@@ -14,16 +14,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ErrAnotherBuildLive refuses the decisions step's third phase while processes.Live lists a
+// ErrAnotherBuildLive refuses the decisions step's second phase while processes.Live lists a
 // process of a commit other than the caller's (DecisionStep.anotherBuildLive): any other build can
 // write a row without its node, and reads the documents the phase moves, so the phase waits until
 // the fleet is one build. It refuses the phase before it starts, and stops a pass at the issue
 // whose transaction finds such a process live, which it rolls back (restoreIssue).
 //
 // kept for one release: decisions-step
-var ErrAnotherBuildLive = errors.New("docs: a process of another build is live, so the decisions step's third phase waits")
+var ErrAnotherBuildLive = errors.New("docs: a process of another build is live, so the decisions step's second phase waits")
 
-// DecisionIssueFailure is an issue the third phase could not restore or convert: its transaction
+// DecisionIssueFailure is an issue the second phase could not restore or convert: its transaction
 // rolled back, nothing of it was written, and the next pass tries it again.
 //
 // kept for one release: decisions-step
@@ -32,7 +32,7 @@ type DecisionIssueFailure struct {
 	Err   error
 }
 
-// DecisionIssueLeft is an issue the third phase left for a later pass with nothing of it written:
+// DecisionIssueLeft is an issue the second phase left for a later pass with nothing of it written:
 // a document of it owes its block index (Reason, errBlockIndexOwed), and the pass after the
 // block-index reconciliation has indexed that document takes it. The decisions document a pass
 // takes out of its retirement leaves no issue so: that pass brings its block index current itself
@@ -45,7 +45,7 @@ type DecisionIssueLeft struct {
 	Reason error
 }
 
-// DecisionPass is what a pass of the third phase did (RestoreAndConvert): each issue it touched
+// DecisionPass is what a pass of the second phase did (RestoreAndConvert): each issue it touched
 // (Done); each it left with nothing written because a document of it owes its block index (Left),
 // which a later pass takes once the block-index reconciliation has indexed that document; and
 // each whose transaction failed (Failed).
@@ -57,9 +57,9 @@ type DecisionPass struct {
 	Failed []DecisionIssueFailure
 }
 
-// RestoreAndConvert is the decisions step's third phase over the issues of project, or of every
+// RestoreAndConvert is the decisions step's second phase over the issues of project, or of every
 // project for "", on a fleet of this one build: ErrAnotherBuildLive otherwise, with nothing done.
-// A tick (Tick) and a command run by hand (RunByHand) each run it under phase 3's lock.
+// A tick (Tick) and a command run by hand (RunByHand) each run it under phase 2's lock.
 // Where convert, it first rewrites each list of gated steps that holds `decisions` without it, a
 // list of `decisions` alone becoming `[spec]` (F6; no design_gates row is deleted), and then, for
 // each issue that holds a decisions document (decisions_documents()) or an answered ask the
@@ -80,7 +80,7 @@ type DecisionPass struct {
 func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, convert, dryRun bool) (DecisionPass, error) {
 	var pass DecisionPass
 	if s.documents == nil {
-		return pass, errors.New("docs: the decisions step's third phase has no document service to write through")
+		return pass, errors.New("docs: the decisions step's second phase has no document service to write through")
 	}
 	other, err := s.anotherBuildLive(ctx, s.database.Pool)
 	if err != nil {
@@ -139,7 +139,7 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 		}
 		result, err := s.restoreIssue(ctx, issue, byIssue[issue], convert, dryRun)
 		if errors.Is(err, ErrAnotherBuildLive) {
-			s.log().Info("dispatch: decisions step stopped its third phase: a process of another build went live during the pass",
+			s.log().Info("dispatch: decisions step stopped its second phase: a process of another build went live during the pass",
 				"issue", issue, "touched", len(pass.Done), "dry_run", dryRun)
 			return pass, err
 		}
@@ -181,7 +181,7 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 	return pass, nil
 }
 
-// restoreIssue runs the third phase on one issue in a transaction of its own, which it commits,
+// restoreIssue runs the second phase on one issue in a transaction of its own, which it commits,
 // or, under dryRun, rolls back. The transaction is that one issue's restore and no more: it begins
 // and ends here, and no other issue's work and no request runs in it. It first reads the fleet
 // (anotherBuildLive) and answers ErrAnotherBuildLive, with nothing written, where a process of
@@ -385,21 +385,19 @@ var ErrDryRunSchedulesCompaction = errors.New("docs: the decisions step's dry ru
 	"which would compact what the dry run reads on a transaction of its own; build that service with Deps.NoCompactionQueue")
 
 // RunByHand is the step as a command runs it (`envoy-dispatch restore-answered-asks` and
-// `convert-decisions`): it waits for the step's lock, so no process's tick runs the first two
-// phases beside it, runs phase 1 where a row stands unmarked and phase 2 once, then releases that
-// lock and waits for phase 3's (takeRestoreLock), so no tick runs phase 3 beside it and no booting
-// process waits behind it, and runs phase 3 over the issues of project (RestoreAndConvert),
-// whatever DISPATCH_TEST_HOLD_DECISIONS_STEP says, since that setting holds a server's boot and
-// tick alone. Phase 3 still waits for a fleet of the step's own build (ErrAnotherBuildLive). It
-// answers what phase 3 did (DecisionPass), the issues it left for their block index among it, so
-// the command reports an issue it still owes.
+// `convert-decisions`): it waits for the step's lock, so no process's tick runs phase 1 beside it,
+// runs phase 1 where a row stands unmarked, then releases that lock and waits for phase 2's
+// (takeRestoreLock), so no tick runs phase 2 beside it and no booting process waits behind it,
+// and runs phase 2 over the issues of project (RestoreAndConvert), whatever
+// DISPATCH_TEST_HOLD_DECISIONS_STEP says, since that setting holds a server's boot and tick alone.
+// Phase 2 still waits for a fleet of the step's own build (ErrAnotherBuildLive). It answers what
+// phase 2 did (DecisionPass), the issues it left for their block index among it, so the command
+// reports an issue it still owes.
 //
 // dryRun writes nothing: it refuses a document service whose compaction queue runs
 // (ErrDryRunSchedulesCompaction) before it takes a lock or reads a row, refuses a database phase 1
-// owes a row of (ErrDryRunOwesBackfill), since phase 1 commits, runs no phase 2, which commits each
-// ask it catches up, and runs phase 3 with each of its transactions rolled back. A dry run's phase
-// 3 reads an answer another build wrote since the last catch-up as the node holds it, as a tick's
-// would before its catch-up. Its context is marked for the pool's nested-acquire guard, as Boot's
+// owes a row of (ErrDryRunOwesBackfill), since phase 1 commits, and runs phase 2 with each of its
+// transactions rolled back. Its context is marked for the pool's nested-acquire guard, as Boot's
 // and Tick's are.
 //
 // kept for one release: decisions-step
@@ -427,14 +425,6 @@ func (s *DecisionStep) RunByHand(ctx context.Context, project string, convert, d
 	if owed {
 		if err := s.backfill(ctx); err != nil {
 			return DecisionPass{}, err
-		}
-	}
-	// kept for one release: catch-up
-	if !dryRun {
-		if failed, err := s.catchUp(ctx); err != nil {
-			return DecisionPass{}, err
-		} else if failed {
-			return DecisionPass{}, errors.New("docs: the decisions step's catch-up failed on an ask; run the command again")
 		}
 	}
 	if _, err := conn.takeRestoreLock(ctx, true); err != nil {

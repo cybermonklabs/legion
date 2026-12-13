@@ -167,14 +167,11 @@ var askOpeningWriterCensus = map[string]string{
 // leave the ask open, for the one writer (Queue in askOpeningWriterCensus) to write, by the
 // change's constructor and the function, mapped to its module-relative file: an issue's reopen
 // writes a withdrawn ask open again (asks.Reopened, in docs.WriteRestoredAsks, which only
-// prepareRestoration calls), settlement restores a retracted ask to the state it held before
-// (asks.Restored, in restoreRetractedAsk), and the decisions step's catch-up states on an ask's
-// node the state that a process of the release before recorded in the ask's event
-// (asks.Recorded, in applyCaughtUpEvent).
+// prepareRestoration calls), and settlement restores a retracted ask to the state it held before
+// (asks.Restored, in restoreRetractedAsk).
 var askOpeningChangeCensus = map[string]string{
 	"asks.Reopened: WriteRestoredAsks":   "internal/dispatch/docs/ask_row.go",
 	"asks.Restored: restoreRetractedAsk": "internal/dispatch/docs/ask_blocks.go",
-	"asks.Recorded: applyCaughtUpEvent":  "internal/dispatch/docs/decision_step_catch_up.go",
 }
 
 // askOpeningChanges names each function of sources outside the asks package that builds a change

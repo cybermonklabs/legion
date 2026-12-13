@@ -602,9 +602,6 @@ var indexPasses = map[string]string{
 	// Beside it, the retraction of each removed_by the node of an ask whose block reads again
 	// holds, which it reads only to state what moved.
 	"docs/ask_blocks.go#planRemovalRetractions": "the asks whose blocks the settlement's reconciliation read again, and the removed_by each of their nodes holds",
-	// The catch-up of a follow a process of the release before recorded: the follower rows that
-	// build wrote, stated on the ask's node where the node does not state them yet.
-	"asks/followers.go#CatchUpFollower": "the follower rows another build recorded and what the ask's node already states of them",
 	// The boot step's backfill of the asks and their followers written before this release.
 	"graphcensus/backfill_asks.go#writeAskBatch":         "each pre-store asks row's own content",
 	"graphcensus/backfill_asks.go#writeAskFollowerBatch": "each pre-store ask_followers row's own content",

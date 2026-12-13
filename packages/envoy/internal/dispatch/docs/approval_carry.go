@@ -690,8 +690,8 @@ func askAgreesWithItsNode(node *pmdoc.Node, ask, onNode model.Ask) bool {
 // the ones a version keeps once the fleet is one build (keptAskState), written from onNode, the
 // ask as its node holds it (onItsNode), as every write on a fleet of one build writes them; the
 // same ones written from the row, as such a write keeps them where the node is behind the row
-// (keptFromItsNode), while the decisions step's catch-up has not yet stated on the node what a
-// process of the release before wrote into the row - among them an open row, which that release
+// (keptFromItsNode), where a process of the release before wrote into the row what the node does
+// not hold - among them an open row, which that release
 // reopened while the node still holds the answer, whose copy shows its provenance and no state;
 // the roll window's write without the answer's words (rollWindowAskAttributesWithheld) from the
 // row; or the roll window's write with them (rollWindowAskAttributes) from the row, as a version
@@ -703,7 +703,6 @@ func showsItsAsksState(node *pmdoc.Node, ask, onNode model.Ask, copied string) b
 		// kept for one release: stored-ask-state
 		!keptAskState(onNode, copied)(attributesOf(node)) ||
 		// kept for one release: stored-ask-state
-		// kept for one release: catch-up
 		!keptAskState(ask, copied)(attributesOf(node)) ||
 		// kept for one release: roll-window-attributes
 		!rollWindowAskAttributesWithheld(ask, copied)(attributesOf(node)) ||

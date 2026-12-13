@@ -212,9 +212,9 @@ var askReadColumns = askRowColumns + `, lr.author, lr.created_at, ` + waitingOnE
 // (openApprovalAsksStatement) - picks the open ask aliased ask: its row's state open, which the
 // partial index asks_open (0001) holds, so the index picks the candidates out of every ask
 // stored, and its node's state open (asks.NodeStateOf), which decides (R3). An ask its node holds
-// anything but open is never picked. The two agree outside a roll; inside its window the row is
-// the newer of the two, written by a process of the release before and not yet stated on the node
-// by the decisions step's catch-up, so an ask that process answered is left out until then.
+// anything but open is never picked. The two agree but where a process of the release before
+// wrote the row alone, which is then the newer of the two, so an ask that process answered is
+// left out.
 func askOpenOf(ask string) string {
 	return ask + `.state = '` + asks.StateOpen + `' and ` + asks.NodeStateOf(ask) + ` = '` + asks.StateOpen + `'`
 }
@@ -227,12 +227,11 @@ func askOpenOf(ask string) string {
 // The vector search ranks the ask by is still built from its row (asks_search, over asks.answer:
 // migrations 0087 and 20261120021308). The row is the node's projection, which the one writer of
 // an answer state writes in the same transaction (asks.Settle), so the two hold the same words but
-// in two cases: inside a roll's window, where a process of the release before wrote the row alone
-// and the decisions step's catch-up has not stated it on the node yet, and on an ask its node holds
-// resolved, whose row keeps the answer it held, which no read shows. A query can match such words,
-// and the hit then shows the question and the options without them; the vector ranks and shows no
-// answer, and moving it onto the node would take a trigger over graph_tuples and a rewrite of every
-// ask's vector, a migration of its own.
+// in two cases: where a process of the release before wrote the row alone, and on an ask its node
+// holds resolved, whose row keeps the answer it held, which no read shows. A query can match such
+// words, and the hit then shows the question and the options without them; the vector ranks and
+// shows no answer, and moving it onto the node would take a trigger over graph_tuples and a
+// rewrite of every ask's vector, a migration of its own.
 func askSearchTextOf(ask string) string {
 	return ask + `.question || ' ' || ask_search_suffix(` + ask + `.options, ` + asks.NodeAnswerJSONOf(ask) + `)`
 }

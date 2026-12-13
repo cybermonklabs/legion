@@ -29,9 +29,10 @@ const previousCLISpec = "# Decided asks\n\nThe service ships behind a flag.\n\n"
 	":::ask{#third urgency=\"med\" multiple=\"false\"}\nShip the third part?\n\n- Ship: Now.\n- Hold: Later.\n:::\n\n" +
 	":::ask{#fourth urgency=\"med\" multiple=\"false\"}\nShip the fourth part?\n\n- Ship: Now.\n- Hold: Later.\n:::\n"
 
-// answeredBeforeTheCatchUpSpec is the spec the previous build writes for the row of the window
-// before this build's catch-up: a paragraph of prose and one ask, which the previous build answers.
-const answeredBeforeTheCatchUpSpec = "# An answered ask\n\nThe service ships behind a flag.\n\n" +
+// answeredOnItsRowSpec is the spec the previous build writes for the row of the window in which
+// the previous build's answer stands on its asks row alone: a paragraph of prose and one ask, which
+// the previous build answers.
+const answeredOnItsRowSpec = "# An answered ask\n\nThe service ships behind a flag.\n\n" +
 	":::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip the service?\n\n- Ship: Now.\n- Hold: Later.\n:::\n"
 
 // eightAskAttributes is any of the eight server-owned attributes of an ask block as an opening
@@ -174,16 +175,15 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 	t.Logf("the previous build's CLI requested approval:\n%s\nthe spec's version %d:\n%s", requested, number, markdown)
 }
 
-// The window before this build's catch-up. This build's decisions step is held
-// (DISPATCH_TEST_HOLD_DECISIONS_STEP), so its catch-up never states on the ask's node an answer the
-// previous build records, as a step whose last tick ran before that answer has not. Whether the
-// row reaches that window is the previous build's to say, and the row reads which build it runs
-// beside from what that build does, before this build starts (previousStatesAnswersOnAskNodes). A
-// build from before answers on ask nodes, as a release from before this change is, records a
-// person's answer and states none on the ask's node, so the node holds no answer until a catch-up
-// states it. A build that states them, such as this tree built as the previous build in the merge
-// group's dispatch-two-builds-same, states the answer on the ask's node as it records it, so there
-// is no window and the node holds the answer throughout.
+// The window in which the previous build's answer stands on its asks row alone. This build's
+// decisions step is held (DISPATCH_TEST_HOLD_DECISIONS_STEP), so nothing of this build states on
+// the ask's node an answer the previous build records. Whether the row reaches that window is the
+// previous build's to say, and the row reads which build it runs beside from what that build does,
+// before this build starts (previousStatesAnswersOnAskNodes). A build from before answers on ask
+// nodes, as a release from before this change is, records a person's answer and states none on the
+// ask's node, so the node holds no answer. A build that states them, such as this tree built as the
+// previous build in the merge group's dispatch-two-builds-same, states the answer on the ask's node
+// as it records it, so there is no window and the node holds the answer throughout.
 //
 // The previous build writes the spec and a person answers its one ask there; the previous build
 // stops and leaves the fleet; through this build an agent changes one word of the spec's prose,
@@ -192,14 +192,14 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 // answerer and the time the previous build's own version stored (R5), and none of selected,
 // answer and invalid; and the previous build's CLI then requests approval of the spec against this
 // build's server and is refused nothing.
-func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatchUp(t *testing.T) {
+func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredOnItsRowAlone(t *testing.T) {
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)
 	statesAnswers := previousStatesAnswersOnAskNodes(t, ctx, builds)
 	t.Logf("the %s states a person's answer on the ask's node as it records it: %t", builds.previousName(), statesAnswers)
 	current := builds.startCurrent(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"})
-	issue, spec, ship := answeredThroughThePrevious(t, ctx, builds, "PRW", "The window before the catch-up", "An answered ask")
+	issue, spec, ship := answeredThroughThePrevious(t, ctx, builds, "PRW", "The window of an answer on its row alone", "An answered ask")
 
 	// The previous build's version of its answer: the opener the previous build's CLI reads.
 	answeredVersion, answeredMarkdown := latestVersionOf(t, previous, spec)
@@ -234,7 +234,7 @@ func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatch
 				ship, nodeAnsweredBy, nodeAnsweredAt, answeredBy, answered.Attrs.Block["answered_at"], answeredVersion)
 		}
 	} else if nodeState == asks.StateAnswered {
-		t.Fatalf("the node of ask %s holds the previous build's answer while this build's decisions step is held: the row does not reach the window before the catch-up", ship)
+		t.Fatalf("the node of ask %s holds the previous build's answer while this build's decisions step is held: the row does not reach the window of an answer on its row alone", ship)
 	}
 
 	// The agent's one-word change of prose, the spec's first accepted write on one build.
@@ -297,7 +297,7 @@ func previousStatesAnswersOnAskNodes(t *testing.T, ctx context.Context, builds *
 
 // answeredThroughThePrevious makes, through the previous build, a project whose key starts with
 // prefix and whose name is projectName, and in it an issue titled issueTitle whose spec is
-// answeredBeforeTheCatchUpSpec; it waits for the ask of the spec's block ship, answers it there as
+// answeredOnItsRowSpec; it waits for the ask of the spec's block ship, answers it there as
 // the test's person, and waits until the spec owes no settlement. It answers the issue, the spec
 // and the ask.
 func answeredThroughThePrevious(t *testing.T, ctx context.Context, builds *twoBuilds, prefix, projectName, issueTitle string) (issue, spec, ask string) {
@@ -305,7 +305,7 @@ func answeredThroughThePrevious(t *testing.T, ctx context.Context, builds *twoBu
 	previous := builds.previous()
 	project := uniqueProjectKey(t, prefix)
 	previous.createProject(t, project, projectName)
-	issue, spec = previous.createIssueIn(t, project, issueTitle, answeredBeforeTheCatchUpSpec)
+	issue, spec = previous.createIssueIn(t, project, issueTitle, answeredOnItsRowSpec)
 	ask = settledAskOf(t, previous, issue, "ship")
 	answerThrough(t, previous, ask, "Ship", "Ship it now.")
 	waitForNoSettlementOwed(t, ctx, builds, spec)

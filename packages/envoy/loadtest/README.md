@@ -6333,7 +6333,6 @@ caught up and sees no other build has no reason to run catch-up again
 | `item-block-index` | `refs.IndexOwedItemBlocks`, `refs/item_blocks.go:1210,1215` | Set the real comment's `comment_block_state.owed_at`; the block-index drain must clear it, retaining a positive revision |
 | `edit-notice` | `docs.Service.sendEditNotice`, `docs/edit_notices.go:297,302` | Insert a due notice for the real document's latest version and fixture person; the sweep must claim it and append `artifact.human_edited` |
 | `reference-excerpt` | `docs.Service.recordReconciledExcerpts`, `docs/reference_excerpts.go:959,964` | Upload a citing document, then clear its issue mention's excerpt stamp; reconciliation must restore that version's stamp |
-| `decision-step-catch-up` | `docs.DecisionStep.catchUpAsk`, `docs/decision_step_catch_up.go:285,303` | Under the hold, remove the tuples of the ask's node that state its real `ask.opened` event (which the broker appended), as an older writer appends that event with no tuple; a booted process's catch-up must state that event on the ask's node again |
 | `document-window` | `docs.Service.windowDrift`, document arm, `docs/block_index.go:658,1277` | Once ordinary windowing finishes, set the document's `windows_owed_at` under the issue-owner hold; the running block-index tick must clear it after release |
 
 The holder remains past 5 s once the waiter is seen. At the head each sampled waiter transaction
@@ -6430,7 +6429,7 @@ A drive's site replaces a not-driven entry only when it executes that same call 
 test or inventory entry substitutes for driving a wait.
 
 `decisions-restore-issue` drives `docs.DecisionStep.restoreIssue` (`docs/decision_step_restore.go`,
-the restore of an issue's decisions by the decisions step's third phase) through
+the restore of an issue's decisions by the decisions step's second phase) through
 `envoy-dispatch restore-answered-asks --project <KEY>`. No request of this build gives the restore
 work: it runs only for an issue holding a decisions document, which this build refuses to make
 (`409 DECISIONS_ARE_NODES`), or an answered question ask whose block the spec no longer holds and
@@ -6449,7 +6448,7 @@ stages that write and nothing else:
   document with the ask owed, and that the live fleet (`server_processes` within
   `processes.LiveWindow`) is one build, the one the restore runs on (`anotherBuildLive`); either
   missing fails the site.
-- A server's tick restores what the count finds owed wherever it takes the third phase's lock
+- A server's tick restores what the count finds owed wherever it takes the second phase's lock
   (`DecisionStep.Tick`, `takeRestoreLock` tried once). Before staging the role, the staging session
   holds that lock
   (`restore-gate`, the key `decisionRestoreLock`) until the command's step connection is queued

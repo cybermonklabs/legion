@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -35,8 +34,8 @@ const (
 )
 
 // askDrives are the drives of the sites of the register of the store's writers that write an ask's
-// answer state, a Keep of an agent's decision, the decisions step's restore and conversion, its
-// catch-up, and the settlement's writes beyond the ask it opens, each the real site reached as its
+// answer state, a Keep of an agent's decision, the decisions step's restore and conversion, and
+// the settlement's writes beyond the ask it opens, each the real site reached as its
 // own lock-step driver reaches it, over the rig the drives before them wrote (importedDrives). They
 // run in this order: alice's answer of the ask a session opened; the close of an issue of its own
 // holding an open ask, and its reopen; alice's Keep of a decision a session uploaded; an upload of a
@@ -46,9 +45,9 @@ const (
 // the settlement that carries a person's approval onto an approval request a session opened; a
 // person's edit that takes the block of an answered ask out of its document; an upload that changes
 // nothing, whose version no index pass plans; the settlement of a person's upload that writes the
-// answered ask's block back, which retracts that person's removal; the decisions step's conversion
-// of an issue whose decisions document holds one section a session wrote and a person kept; and
-// the step's catch-up of an unfollow a build before this one recorded.
+// answered ask's block back, which retracts that person's removal; and the decisions step's
+// conversion of an issue whose decisions document holds one section a session wrote and a person
+// kept.
 func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 	t.Helper()
 	ctx := context.Background()
@@ -354,47 +353,6 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		},
 		// The retraction of alice's removed_by on the answered ask's node.
 		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindAsk, graphstore.TupleRemovedBy}: {"ask_removal"}},
-	}, {
-		// The decisions step's catch-up (a tick of docs.DecisionStep) of an unfollow a build before
-		// this one recorded: that build deleted the follower row of the follower route's follow and
-		// appended its ask.follower_removed, and stated nothing on the store, so the catch-up
-		// retracts the followed_by the ask's node still asserts (asks.CatchUpFollower).
-		Name: "asks/followers.go#CatchUpFollower, an unfollow", Database: r.database,
-		Sites: []string{"asks/followers.go#CatchUpFollower"},
-		Ready: func(t *testing.T) {
-			tx, err := r.database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the unfollow of the build before: %v", err)
-			}
-			defer tx.Rollback(ctx)
-			if err := store.LockOwner(ctx, tx, store.IssueOwner(r.issue)); err != nil {
-				t.Fatalf("take %s's owner lock: %v", r.issue, err)
-			}
-			if _, err := tx.Exec(ctx, `delete from ask_followers where ask_id = $1::uuid and session_id = 'ses_follower'`, r.ask); err != nil {
-				t.Fatalf("delete the follower row as the build before: %v", err)
-			}
-			by := model.Actor{Kind: "session", ID: "ses_follower"}
-			if _, err := events.NewBroker().Append(ctx, tx, model.Event{
-				IssueKey: &r.issue, Type: "ask.follower_removed", Actor: by,
-				Payload: model.AskFollowerEventPayload{AskID: r.ask, SessionID: "ses_follower", By: by},
-			}); err != nil {
-				t.Fatalf("append the unfollow's ask.follower_removed: %v", err)
-			}
-			if err := tx.Commit(ctx); err != nil {
-				t.Fatalf("commit the unfollow of the build before: %v", err)
-			}
-		},
-		Drive: func(t *testing.T) {
-			if err := docs.NewDecisionStep(r.database, "", nil).Tick(ctx); err != nil {
-				t.Fatalf("tick the decisions step: %v", err)
-			}
-			r.awaitTrue(t, "the catch-up retracting ses_follower's followed_by", `
-				select not t.asserted from graph_tuples t
-				where t.from_kind = $1 and t.from_id = $2 and t.kind = $3 and t.to_id = 'ses_follower'
-				order by t.seq desc limit 1
-			`, graphstore.KindAsk, r.ask, graphstore.TupleFollowedBy)
-		},
-		Counts: followCounted,
 	}, {
 		// The decisions step's conversion of an issue of a project of its own, whose decisions
 		// document holds one section an agent's session wrote and a person kept

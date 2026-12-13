@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// The decisions step's third phase: for each issue, in one
+// The decisions step's second phase: for each issue, in one
 // transaction, the restore of every answered ask an agent moved out of the issue's spec (R6, R7),
 // then the conversion of every section of the issue's decisions document (R9), and the retirement
 // of that document once it holds no section (R11). Both are the server's own writes, made in
@@ -30,13 +30,13 @@ import (
 // owner-verified mark (withOwnerVerified), which a closed issue's spec takes as a settlement's
 // version does: an issue is restored and converted whether it is open or closed.
 
-// DecisionStepActor is the actor the decisions step's third phase writes as: the versions it
+// DecisionStepActor is the actor the decisions step's second phase writes as: the versions it
 // writes, their events, and the facts it appends.
 //
 // kept for one release: decisions-step
 var DecisionStepActor = model.Actor{Kind: "system", ID: "dispatch-decisions-step"}
 
-// DecisionIssue is what the third phase did for one issue, or, under a dry run, would have done.
+// DecisionIssue is what the second phase did for one issue, or, under a dry run, would have done.
 //
 // kept for one release: decisions-step
 type DecisionIssue struct {
@@ -77,7 +77,7 @@ type DecisionIssue struct {
 	Rebuilt []RebuiltDocument
 }
 
-// RebuiltDocument is one document whose stored history a write of the third phase rebuilt past the
+// RebuiltDocument is one document whose stored history a write of the second phase rebuilt past the
 // decode cap (rebuildUpload): its artifact id, what the rebuild removed (RebuildReport), the head
 // of its fresh history, and how many clients of the replaced history it retired.
 //
@@ -307,7 +307,7 @@ type sectionKeep struct {
 	matches bool
 }
 
-// issueRestore is the third phase's work on one issue, in the transaction it holds.
+// issueRestore is the second phase's work on one issue, in the transaction it holds.
 //
 // kept for one release: decisions-step
 type issueRestore struct {
@@ -409,7 +409,7 @@ func (r *issueRestore) presentIn(document string) *presentEdits {
 // kept for one release: decisions-step
 var errBlockIndexOwed = errors.New("docs: a document of the issue owes its block index, so the decisions step leaves the issue for a later pass")
 
-// restoreIssueDecisions runs the third phase on issue in tx, which ctx joined with its writes run
+// restoreIssueDecisions runs the second phase on issue in tx, which ctx joined with its writes run
 // at once (joinAtOnce), so each read below sees every write made before it: the restore of work,
 // the answered asks and the decisions document's ask blocks the finder read for it, and, where
 // convert, the conversion of its decisions document and that document's retirement once it holds

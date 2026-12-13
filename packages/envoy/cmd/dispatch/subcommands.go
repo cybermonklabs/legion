@@ -501,9 +501,9 @@ func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) 
 // convert false) and `envoy-dispatch convert-decisions --project <KEY> [--dry-run]` (convert
 // true): the decisions step by hand (docs.DecisionStep.RunByHand) over the issues of one project.
 // Each migrates the database as every database subcommand does (openMigrated), waits for the
-// step's lock, runs the step's first two phases - the backfill of the rows the release before
-// wrote and the catch-up of what another build appended - and then its third phase for the
-// project, whatever DISPATCH_TEST_HOLD_DECISIONS_STEP says, and only on a fleet of this binary's
+// step's lock, runs the step's first phase - the backfill of the rows the release before wrote -
+// and then its second phase for the project, whatever DISPATCH_TEST_HOLD_DECISIONS_STEP says, and
+// only on a fleet of this binary's
 // own build (buildCommit), as a server's step compares its own commit: the restore of every
 // answered ask that left an issue's spec alone, or, for convert-decisions, the rewrite of the
 // project's gated steps without `decisions`, that restore, and the conversion of each issue's
@@ -514,8 +514,8 @@ func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) 
 //
 // --dry-run writes nothing: it applies no migration and refuses, with exit 1, a database that
 // has one of this build's migrations still to apply (openUnmigrated), refuses one whose rows the
-// step's first phase has still to state (docs.ErrDryRunOwesBackfill), runs no catch-up, runs the
-// third phase with the rewrite of the gated steps and each issue's transaction rolled back, and
+// step's first phase has still to state (docs.ErrDryRunOwesBackfill), runs the second phase with
+// the rewrite of the gated steps and each issue's transaction rolled back, and
 // writes through a document service that schedules no compaction of the documents the phase reads
 // (gatedDocumentService's dryRun).
 //

@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -834,7 +833,6 @@ var legacyOwnerPasses = []struct {
 	{"settlement/settleRoomWithin", readyLegacySettlement},
 	{"edit-notices/sendEditNotice", readyLegacyEditNotice},
 	{"reference-excerpts/recordReconciledExcerpts", readyLegacyExcerptRecord},
-	{"decisions-step/catchUpAsk", readyLegacyAskCatchUp},
 	{"live-write/WithPrepared", readyLegacyPreparedEdit},
 }
 
@@ -1014,37 +1012,6 @@ func readyLegacyExcerptRecord(t *testing.T) legacyOwnerPass {
 		wrote: func(t *testing.T) bool {
 			freshness := excerptFreshnessOf(t, database, id)
 			return freshness != nil && *freshness == 1
-		},
-	}
-}
-
-// readyLegacyAskCatchUp is the decisions step's catch-up (catchUp, catchUpAsk) of an ask the
-// release before answered, which locks the ask's issue's owner first and states the answer on the
-// ask's node. A catch-up that fails on an ask logs it and answers failed, so a failed pass answers
-// its context's end where that ended.
-func readyLegacyAskCatchUp(t *testing.T) legacyOwnerPass {
-	t.Helper()
-	database := storetest.Open(t)
-	ask, issue := seedCatchUpAsk(t, database, "HELD")
-	answered := answerAsThePreviousBuild(t, database, issue, ask, "Ship")
-	runner := storetest.SingleConnection(t, database)
-	step := NewDecisionStep(runner, catchUpCommit, nil)
-	return legacyOwnerPass{
-		database: database,
-		runner:   runner,
-		owner:    store.IssueOwner(issue),
-		run: func(ctx context.Context) error {
-			failed, err := step.catchUp(ctx)
-			if err == nil && failed {
-				if err = ctx.Err(); err == nil {
-					err = errors.New("the catch-up failed on an ask")
-				}
-			}
-			return err
-		},
-		wrote: func(t *testing.T) bool {
-			state, event := newestAnswerState(t, database, ask)
-			return state == asks.StateAnswered && event == answered
 		},
 	}
 }

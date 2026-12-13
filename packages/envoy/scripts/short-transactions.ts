@@ -4347,7 +4347,6 @@ type SetupName =
   | "due-edit-notice"
   | "excerpt-document"
   | "owed-excerpt"
-  | "untupled-ask-opened"
   | "owed-document-windows"
   | "quiet-owner"
   | "stale-excerpt"
@@ -6894,29 +6893,6 @@ export const SITES: Site[] = [
       ),
   },
   {
-    id: "decision-step-catch-up",
-    site: "docs.DecisionStep.catchUpAsk (docs/decision_step_catch_up.go:285, 303), the running decisions step",
-    lock: "owner",
-    key: issueKey,
-    setup: ["issue", "ask"],
-    afterHold: ["untupled-ask-opened"],
-    reach: "boot",
-    eventual: true,
-    waitingApplication: "short-transactions-catch-up",
-    request: () => ({
-      method: "BOOT",
-      path: "boot decisions catch-up",
-      as: "agent",
-      env: { PGAPPNAME: "short-transactions-catch-up" },
-    }),
-    proof: (c) =>
-      rowProof(
-        "the decisions step stated the ask's opening event on the ask's node again",
-        "select 1 from graph_tuples where from_kind='ask' and from_id=$1 and source_event=$2::bigint",
-        [c.o.ask ?? "", c.o.catchUpEvent ?? "0"]
-      ),
-  },
-  {
     id: "document-window",
     site: "docs.Service.windowDrift, document arm (docs/block_index.go:658,1277), the running block-index tick",
     lock: "owner",
@@ -7617,13 +7593,13 @@ export const SITES: Site[] = [
         [c.o.comment ?? ""]
       ),
   },
-  // The decisions step's third phase as `envoy-dispatch restore-answered-asks` runs it: the restore
+  // The decisions step's second phase as `envoy-dispatch restore-answered-asks` runs it: the restore
   // of an issue's decisions document's ask block into the issue's spec, one issue a transaction
   // under the issue's owner. This build stores no decisions document (409 DECISIONS_ARE_NODES), so
   // the drive uploads an ordinary document holding an ask block, and under the hold gives it the
   // role a build before stored its decisions document with (decisions-role), the one fact that
   // build's write leaves apart from this one's. Before staging that role, the staging session
-  // holds the third phase's own lock until the command waits for it (restore-gate,
+  // holds the second phase's own lock until the command waits for it (restore-gate,
   // passRestoreGate), so no server tick restores the staged document first.
   {
     id: "decisions-restore-issue",
@@ -13049,27 +13025,6 @@ export async function setupSite(
         name,
         status: 200,
         detail: `staged asks.node_kind null for ${c.o.ask} under the holder, as the release before wrote the row`,
-      });
-    } else if (name === "untupled-ask-opened") {
-      // Under the hold: the ask's real opening event, which the broker appended, left with no
-      // tuple of the ask's node stating it (its tuples sourced from it removed), as a writer of
-      // the release before appends ask.opened with no tuple. A booted process's catch-up reads
-      // such an event (caughtUpRead) and states it under the ask's owner lock.
-      const opened: { id: string; removed: number }[] = await phase.stage`
-        with opened as (select e.id from events e where e.issue_key = ${c.o.key} and e.type = 'ask.opened'
-          and e.payload->>'id' = ${c.o.ask} order by e.id desc limit 1),
-        removed as (delete from graph_tuples t using opened
-          where t.source_event = opened.id and t.from_kind = 'ask' and t.from_id = ${c.o.ask} returning 1)
-        select opened.id::text as id, (select count(*) from removed)::int as removed from opened`;
-      c.o.catchUpEvent = id(opened[0]?.id, name);
-      if ((opened[0]?.removed ?? 0) === 0)
-        throw new Error(
-          `the ask's opening event ${c.o.catchUpEvent} had no tuple of the ask's node to remove`
-        );
-      record.setup.push({
-        name,
-        status: 200,
-        detail: `staged the ask's opening event ${c.o.catchUpEvent} with no tuple of ${c.o.ask}'s node stating it (${opened[0]?.removed} removed), as a preceding writer can leave it`,
       });
     } else if (name === "premortem-document") {
       const uploaded = await send(

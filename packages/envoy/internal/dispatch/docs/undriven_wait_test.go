@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -223,8 +222,8 @@ func testHeldBlockIDs(t *testing.T) {
 
 // TestThePassesWaitForTheirDocumentOwnerOutsideTheirTransactions holds the owner a background
 // pass of the serving process takes first - the edit notice sweep's (sendEditNotice), the
-// reference excerpt reconciliation's record (recordReconciledExcerpts), the decisions step's
-// catch-up of an ask (catchUpAsk) and its restore of an issue (restoreIssue) - in another session
+// reference excerpt reconciliation's record (recordReconciledExcerpts) and the decisions step's
+// restore of an issue (restoreIssue) - in another session
 // for HeldWaitSpan once the pass's backend queues behind it. Each pass waits on the hold's
 // statement with no transaction older than HeldWaitTransactionBound, and once the lock is given
 // back writes what it writes.
@@ -232,7 +231,6 @@ func TestThePassesWaitForTheirDocumentOwnerOutsideTheirTransactions(t *testing.T
 	// Not parallel: every row checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
 	t.Run("edit-notices/sendEditNotice", testHeldEditNotice)
 	t.Run("reference-excerpts/recordReconciledExcerpts", testHeldExcerptRecord)
-	t.Run("decisions-step/catchUpAsk", testHeldAskCatchUp)
 	for _, protocol := range heldOwnerProtocols {
 		t.Run("decisions-step/restoreIssue/"+protocol.name, func(t *testing.T) {
 			requireHeldDocumentRunOutside(t, protocol, storetest.HeldWaitSpan, readyHeldIssueRestore)
@@ -287,29 +285,7 @@ func testHeldExcerptRecord(t *testing.T) {
 	}
 }
 
-func testHeldAskCatchUp(t *testing.T) {
-	database := storetest.Open(t)
-	ask, issue := seedCatchUpAsk(t, database, "HELD")
-	answered := answerAsThePreviousBuild(t, database, issue, ask, "Ship")
-	runner := storetest.SingleConnection(t, database)
-	step := NewDecisionStep(runner, catchUpCommit, nil)
-	got, samples := storetest.HoldPastTries(t, database, backendOf(t, runner), storetest.HeldOwner(store.IssueOwner(issue), store.OwnerHoldStatement), func() error {
-		failed, err := step.catchUp(context.Background())
-		if err == nil && failed {
-			err = errors.New("the catch-up failed on an ask")
-		}
-		return err
-	})
-	samples.RequireOutside(t, store.OwnerHoldStatement)
-	if got != nil {
-		t.Fatalf("the catch-up after the hold: %v", got)
-	}
-	if state, event := newestAnswerState(t, database, ask); state != asks.StateAnswered || event != answered {
-		t.Fatalf("the ask's node holds answer_state %q under event %d, want answered under the previous build's ask.answered %d", state, event, answered)
-	}
-}
-
-// readyHeldIssueRestore is an issue whose decisions document the decisions step's third phase
+// readyHeldIssueRestore is an issue whose decisions document the decisions step's second phase
 // restores and retires (RestoreAndConvert, restoreIssue), which takes the issue's owner first. What
 // it writes is read from the database: the decisions document's retirement row.
 func readyHeldIssueRestore(t *testing.T) heldDocumentRun {

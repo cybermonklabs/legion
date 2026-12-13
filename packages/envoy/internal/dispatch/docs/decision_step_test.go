@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -25,8 +24,7 @@ import (
 )
 
 // catchUpCommit is the commit the step of these tests serves. No process is registered, so
-// processes.Live lists none and the fleet reads as one build: a step's first tick is the final pass
-// its catch-up owes.
+// processes.Live lists none and the fleet reads as one build.
 const catchUpCommit = "1150115011501150115011501150115011501150"
 
 // catchUpFixCommit is another commit of this release, as a fix rolled forward after a rollback
@@ -104,12 +102,12 @@ func storeGatedProject(t *testing.T, database *store.Store, key string) {
 
 // The step's tick never stops for want of work: a process of another build can go live after a
 // tick found nothing to do - a rollback, or a process of the release before that starts late - and
-// only a tick that still runs catches up what it writes. /healthz goes on answering the last
-// tick's count (Owed).
+// only a tick that still runs reads what it writes. /healthz goes on answering the last tick's
+// count (Owed).
 //
-// Run ticks on an empty database until its catch-up's final pass is behind it and its ticks find
-// nothing to do. It is still running after many such ticks, and once a project stores a list of
-// gated steps that holds `decisions`, with the event its write appends, a later tick counts it.
+// Run ticks on an empty database until its ticks find nothing to do. It is still running after
+// many such ticks, and once a project stores a list of gated steps that holds `decisions`, with
+// the event its write appends, a later tick counts it.
 func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -159,7 +157,7 @@ var wholeTableRead = regexp.MustCompile(`\b(from|join)\s+(issues|artifacts|asks|
 // retired decisions document is owed again. The last probe reads the retirements table and
 // looks up the documents by id. The full count and graphcensus.AsksOwed do not run.
 //
-// The step boots on an empty database, runs the tick that takes its catch-up's final pass and the
+// The step boots on an empty database, runs its first tick and the
 // one that counts after it, and then three more ticks, every statement of which a tracer on the
 // step's pool records. Each probes retirements and none counts whole documents, asks or projects.
 // The step still counts zero. A project then stores a list of gated steps holding `decisions`, with
@@ -231,68 +229,21 @@ func specVersions(t *testing.T, database *store.Store, document string) int {
 	return count
 }
 
-// A tick runs no pass of phase 3 after a catch-up that failed:
-// the restore's finder reads an ask's answer from its node, which an answer of another build that
-// the catch-up did not state there leaves unanswered, so the restore waits for a tick whose
-// catch-up went through, as RunByHand refuses to run it after one that failed.
-//
-// An answered ask's block left issue DOC-1's spec, which phase 3 owes, and the previous build
-// answers an ask of another issue that this build marked, whose catch-up's one write of the asks
-// row fails once. The first tick's catch-up fails, and the tick writes no version of the spec; the
-// next tick's catch-up goes through, and its phase 3 restores the ask.
-func TestATickRunsNoRestoreAfterACatchUpThatFailed(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	issue := newRestoreIssue(t, "# Spec\n\n:::ask{#q-tick urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
-	issue.answer(issue.spec, "q-tick", "The base release.")
-	issue.replace(issue.spec, "# Spec\n\nThe corpus.\n")
-	caught, other := seedCatchUpAsk(t, issue.database, "CATCH")
-	answered := answerAsThePreviousBuild(t, issue.database, other, caught, "Ship")
-	if _, err := issue.database.Pool.Exec(ctx, failFirstAskWrite); err != nil {
-		t.Fatalf("install the trigger that fails the first write of an asks row: %v", err)
-	}
-	before := specVersions(t, issue.database, issue.spec)
-	step := NewDecisionStep(issue.database, catchUpCommit, nil)
-	step.UseDocuments(issue.service)
-
-	if err := step.Tick(ctx); err != nil {
-		t.Fatalf("run the tick whose catch-up fails: %v", err)
-	}
-	if _, event := newestAnswerState(t, issue.database, caught); event == answered {
-		t.Fatalf("the first tick's catch-up stated the previous build's ask.answered %d, want its write to have failed", answered)
-	}
-	if owed := step.Owed(); owed == nil || owed.AnswersLeftSpec != 1 {
-		t.Fatalf("the step's count reads %+v, want the spec's answer that left it owed", owed)
-	}
-	if got := specVersions(t, issue.database, issue.spec); got != before {
-		t.Fatalf("the tick whose catch-up failed wrote the spec %d versions, want none: no restore after a failed catch-up", got-before)
-	}
-	if err := step.Tick(ctx); err != nil {
-		t.Fatalf("run the tick after the failed catch-up: %v", err)
-	}
-	if state, event := newestAnswerState(t, issue.database, caught); state != asks.StateAnswered || event != answered {
-		t.Fatalf("the next tick's catch-up left answer_state %q under event %d, want answered under the previous build's ask.answered %d", state, event, answered)
-	}
-	if spec := issue.latest(issue.spec); !strings.Contains(spec, "#q-tick urgency=") {
-		t.Fatalf("the tick after a catch-up that went through restored no ask:\n%s", spec)
-	}
-}
-
 // A booting process waits for the step's lock while phase 1 owes a row, so every process has
 // phase 1 behind it before it serves, and for nothing else of the step's (cmd/dispatch's boot):
-// a pass of phase 3 - every issue the restore and the conversion
+// a pass of phase 2 - every issue the restore and the conversion
 // owe, one transaction each - holds a lock of its own (decisionRestoreLock) and not the step's,
-// which a tick lets go of once phases 1 and 2 are behind it.
+// which a tick lets go of once phase 1 is behind it.
 //
 // newRestoreIssue writes issue DOC-1 and its spec as the release before left them, naming no
 // node, and phase 1's pass over documents takes each one's issue row (graphcensus'
 // lockObjectOwners), so phase 1 states them before the test's own transaction takes that row: a
-// tick would otherwise wait on it in phase 1, under the step's lock. A tick's pass of phase 3 then
+// tick would otherwise wait on it in phase 1, under the step's lock. A tick's pass of phase 2 then
 // queues behind the row. An ask of another issue then stands as the release before writes it, so
 // a second process's boot owes phase 1 and takes the step's lock. That boot answers within ten
 // seconds while the pass still waits, having marked the ask, and once the row is let go the pass
 // restores the issue's answered ask.
-func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
+func TestABootWaitsForNoPassOfTheSecondPhase(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	issue := newRestoreIssue(t, "# Spec\n\n:::ask{#q-boot urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
@@ -302,7 +253,7 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 		t.Fatalf("state the issue and its spec on their nodes: %v", err)
 	}
 	if owed, err := graphcensus.AsksOwed(ctx, issue.database); err != nil || owed {
-		t.Fatalf("phase 1 owes a row %t (%v) after it ran, want none, so the pass the tick waits in on the issue is phase 3's", owed, err)
+		t.Fatalf("phase 1 owes a row %t (%v) after it ran, want none, so the pass the tick waits in on the issue is phase 2's", owed, err)
 	}
 	holder, err := issue.database.Pool.Begin(ctx)
 	if err != nil {
@@ -327,9 +278,9 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 	defer cancel()
 	started := time.Now()
 	if err := booting.Boot(bootCtx); err != nil {
-		t.Fatalf("a boot while a pass of phase 3 waits answered %v after %s, want it to wait for no part of that pass", err, time.Since(started))
+		t.Fatalf("a boot while a pass of phase 2 waits answered %v after %s, want it to wait for no part of that pass", err, time.Since(started))
 	}
-	t.Logf("the boot answered in %s while the pass of phase 3 waited on the issue", time.Since(started))
+	t.Logf("the boot answered in %s while the pass of phase 2 waited on the issue", time.Since(started))
 	if !askMarked(t, issue.database, owedAsk) {
 		t.Fatal("the boot answered with the release before's ask unmarked, want its phase 1 to have marked it")
 	}
@@ -350,7 +301,7 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 }
 
 // A booting process waits for the step's lock only while phase 1 owes a row (cmd/dispatch's
-// boot). A tick holds that lock while it runs phases 1 and 2, and a
+// boot). A tick holds that lock while it runs phase 1, and a
 // process stopped or stalled while its tick holds it keeps it for as long as its session stays
 // open. Where phase 1 owes nothing, such a holder keeps no boot waiting. Where phase 1 owes a row,
 // the boot waits for the lock, so every process has phase 1 behind it before it serves.
@@ -488,7 +439,7 @@ func readRetired(t *testing.T, database *store.Store, document string) bool {
 	return retired
 }
 
-// A pass of the third phase converts nothing once a process of another build goes live during it
+// A pass of the second phase converts nothing once a process of another build goes live during it
 // (the spec's Design): that build reads the decisions documents the pass retires, and would meet
 // them half moved. Each issue's transaction reads the fleet again (restoreIssue), so the pass stops
 // at the issue after the process joined, with that issue's transaction rolled back, and answers
@@ -500,7 +451,7 @@ func readRetired(t *testing.T, database *store.Store, document string) bool {
 // ErrAnotherBuildLive with DOC-1 alone touched and its decisions document retired, while DOC-2's
 // decisions document stands at the one version it was written at and its spec gains no version.
 // Once that process leaves the fleet, the next pass converts DOC-2 and retires its document.
-func TestAPassOfTheThirdPhaseStopsWhereAProcessOfAnotherBuildGoesLiveDuringIt(t *testing.T) {
+func TestAPassOfTheSecondPhaseStopsWhereAProcessOfAnotherBuildGoesLiveDuringIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const section = "# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database.\n"
@@ -547,82 +498,6 @@ func TestAPassOfTheThirdPhaseStopsWhereAProcessOfAnotherBuildGoesLiveDuringIt(t 
 	}
 	if !readRetired(t, database, secondDecisions) {
 		t.Errorf("DOC-2's decisions document stands after the later pass converted it, want it retired")
-	}
-}
-
-// announceBuild records an announcement of commit in server_build_announcements, as the announcer
-// records each build the whole fleet serves (startup's announcer), dated by the database now.
-func announceBuild(t *testing.T, database *store.Store, commit string) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `insert into server_build_announcements (commit) values ($1)`, commit); err != nil {
-		t.Fatalf("announce %s: %v", commit, err)
-	}
-}
-
-// The release before's answer on a row this build marked reaches the ask's node after a rollback
-// and a second roll forward (R3, the roll window), and so does the restore it owes, which leaves
-// what the step owes at 0 (decisions_step_owed). A rollback announces the release before again
-// under a new seq, after that answer, so the catch-up's window opens where the fleet last stood
-// whole on a build that marks no row before the asks rows' marker migration was applied
-// (catchUpWindowOpens), and not at the newest announcement of all: a window opened at the
-// rollback's announcement would open after the answer, and no process of this build would ever
-// state it on the node, which the Decisions read and the restore's finder read.
-//
-// The release before is announced, then this build: DOC-1's spec holds an open ask this build
-// marked, and a process of this build ticks on a fleet of its one build. A process of the release
-// before goes live and that process of this build ticks once more, its last. The release before
-// answers the ask on its row alone and its agent takes the ask's block out of the spec, and it is
-// announced whole; its process leaves, and this build is announced again. A new process of this
-// build ticks until its count reads nothing owed: the ask's node holds the answer under the
-// release before's ask.answered, the spec holds the ask's block again, and the count reads 0.
-func TestTheReleaseBeforesAnswerReachesTheNodeAfterARollBackAndAnotherRollForward(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	const head = "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n"
-	issue := newRestoreIssue(t, head+"\n:::ask{#q-roll urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
-	database := issue.database
-	ask := blockAskOn(t, issue.service, issue.spec, "q-roll").ID
-	if !askMarked(t, database, ask) {
-		t.Fatalf("ask %s names no node, want this build to have marked it as it opened it", ask)
-	}
-	announceBuild(t, database, "the-release-before")
-	announceBuild(t, database, catchUpCommit)
-	first := NewDecisionStep(database, catchUpCommit, nil)
-	first.UseDocuments(issue.service)
-	if err := first.Tick(ctx); err != nil {
-		t.Fatalf("tick on a fleet of this build: %v", err)
-	}
-	instance := registerTheReleaseBefore(t, database)
-	if err := first.Tick(ctx); err != nil {
-		t.Fatalf("tick once the release before is live: %v", err)
-	}
-	answered := answerAsThePreviousBuild(t, database, issue.key, ask, "The base release")
-	issue.replace(issue.spec, head)
-	announceBuild(t, database, "the-release-before")
-	leaveTheFleet(t, database, instance)
-	announceBuild(t, database, catchUpCommit)
-
-	second := NewDecisionStep(database, catchUpCommit, nil)
-	second.UseDocuments(issue.service)
-	for ticks := 1; ; ticks++ {
-		if err := second.Tick(ctx); err != nil {
-			t.Fatalf("tick %d of the process of the roll forward: %v", ticks, err)
-		}
-		if owed := second.Owed(); owed != nil && owed.Total == 0 && strings.Contains(issue.latest(issue.spec), "#q-roll urgency=") {
-			t.Logf("the process of the roll forward owed nothing after %d ticks", ticks)
-			break
-		}
-		if ticks == 5 {
-			state, event := newestAnswerState(t, database, ask)
-			t.Fatalf("after %d ticks the step owes %+v, the ask's node holds answer_state %q under event %d, and the spec reads:\n%s\nwant the release before's ask.answered %d stated, the ask restored and nothing owed",
-				ticks, second.Owed(), state, event, issue.latest(issue.spec), answered)
-		}
-	}
-	if state, event := newestAnswerState(t, database, ask); state != asks.StateAnswered || event != answered {
-		t.Errorf("the ask's node holds answer_state %q under event %d, want answered under the release before's ask.answered %d", state, event, answered)
-	}
-	if total := second.OwedTotal(); total == nil || *total != 0 {
-		t.Errorf("decisions_step_owed reads %v, want 0", total)
 	}
 }
 
@@ -699,7 +574,7 @@ func tickAfter(t *testing.T, ctx context.Context, step *DecisionStep, recorder *
 // count (decisionStepOwedMoved), and leaves the count standing; an event of such a write is
 // counted at the next tick all the same.
 //
-// The step boots on an empty database and runs the tick that takes its catch-up's final pass and
+// The step boots on an empty database and runs its first tick and
 // the one that counts after it. An issue is then claimed, with the issue.claimed its write appends,
 // and the next tick, every statement of which a tracer on the step's pool records, reads the
 // events since and none of the tables the count reads, and the count stands at nothing owed. A
@@ -776,7 +651,7 @@ func appendVersion(t *testing.T, database *store.Store, project, issue, slug str
 // again. The read of the events since reaches each table, the documents its versions name among
 // them, through an index condition, and never reads the documents whole.
 //
-// The step boots on an empty database and runs the tick that takes its catch-up's final pass and
+// The step boots on an empty database and runs its first tick and
 // the one that counts after it. An issue is claimed, and its notes, a document that is neither its
 // spec nor its decisions document, gain a version, with the artifact.version its write appends.
 // The next tick, every statement of which a tracer on the step's pool records, reads the events

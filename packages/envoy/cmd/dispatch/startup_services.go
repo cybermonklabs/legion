@@ -70,7 +70,7 @@ func (startup *startupState) prepareServices() {
 		os.Exit(1)
 	}
 	publishRoomFigures(documentService)
-	// The decisions step's third phase writes the issues' documents through this service: the
+	// The decisions step's second phase writes the issues' documents through this service: the
 	// restore of the answered asks that left their specs and the conversion of the decisions
 	// documents, on the step's tick, which startStoreLoops starts.
 	// kept for one release: decisions-step

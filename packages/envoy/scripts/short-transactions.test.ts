@@ -2030,7 +2030,6 @@ test("the moved-wait inventory includes the new loop and document-owner entry po
     "item-block-index",
     "edit-notice",
     "reference-excerpt",
-    "decision-step-catch-up",
     "document-window",
     "excerpt-stale-sweep",
     "project-patch-v2",

@@ -20,14 +20,8 @@ import (
 // database to the first tick of the decisions step, which a server with no test hook runs as it
 // starts to listen (cmd/dispatch's go decisionStep.Run, docs.DecisionStep.Tick). The step is given
 // a document service over database (UseDocuments), as the server gives it its own, so the tick
-// runs the third phase, the restore and the conversion (RestoreAndConvert), wherever the count its
-// probe takes finds work for them. No process is registered, so that tick is also the step's final
-// catch-up pass (phase 2): on a seeded database its window opens at the first event
-// (catchUpWindowOpens), and it states each ask event that no tuple of the ask's node names unless
-// the node's newest answer_state names a newer event (applyCaughtUpEvent). A node whose answer
-// state the server's own writers stated (an ask's create and transitions, or
-// graphcensus.BackfillAsks over a row that named no node) names an event the catch-up reads as
-// stated or newer, so the tick leaves the ask as it is. A seeded ask must read the same. The check
+// runs the second phase, the restore and the conversion (RestoreAndConvert), wherever the count its
+// probe takes finds work for them. A seeded ask must read as the seed wrote it. The check
 // reads the seeded asks' rows and nodes before and after the tick, not only their states: the tick
 // must append no tuple to an ask's node (followed_by among them), leave every ask's node, every
 // asks row and every ask_followers row whole as the seed wrote it, and so every ask in the state

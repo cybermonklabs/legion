@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The section reader of an issue's decisions document, which the decisions step's third phase
+// The section reader of an issue's decisions document, which the decisions step's second phase
 // converts section by section. It is the step's own: api's reader of
 // the document goes with this release, and this package cannot import api. It cuts the document
 // as that reader cut it - a section is each `##` heading outside `## Replaced`, and each `###`
@@ -24,7 +24,7 @@ import (
 // of an ask (sectionTies).
 //
 // The Keep on a heading of a standing decisions document (DecisionHeading, heading-keep) and the
-// census of the third phase (ReadDecisionsCensus, decisions-documents-fn) read sections through it
+// census of the second phase (ReadDecisionsCensus, decisions-documents-fn) read sections through it
 // too, and nothing that stays reads it. Each declaration of the reader carries the step's marker:
 // the step goes once decisions_step_owed reads zero, which counts every standing decisions
 // document, so by then decisions_documents() answers none and those two readers go as well.
@@ -283,7 +283,7 @@ func tiesOf(section decisionSection, ties map[string][]string) []string {
 }
 
 // ReadDecisionsCensus reads, through q, what the census of `census --store` prints of the
-// decisions step's third phase (graphcensus.DecisionsCensus): the decisions documents that stand
+// decisions step's second phase (graphcensus.DecisionsCensus): the decisions documents that stand
 // (decisions_documents()), how many sections they hold still - each one a section no rule has
 // converted yet, read off the newest version of each through the section reader - and each spec
 // whose answered asks left it (graphcensus.ReadRestoreWork), with those asks. A newest version

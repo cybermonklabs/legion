@@ -197,8 +197,8 @@ func (startup *startupState) openDatabase() {
 	// failure stops the boot, and the release before keeps serving in a roll until this process
 	// can. The process waits here for the step's lock only while the first phase owes a row, so a
 	// process that holds the lock, stalled or not, keeps no boot waiting when nothing is owed. Its
-	// catch-up, its count of what the restore and the conversion owe, and its later passes run on
-	// its own tick (decisionStep.Run, which startStoreLoops starts): the boot reads only what the
+	// count of what the restore and the conversion owe, and its later passes run on its own tick
+	// (decisionStep.Run, which startStoreLoops starts): the boot reads only what the
 	// first phase reads, so a table it does not need, held by another transaction, keeps no
 	// process from serving.
 	// kept for one release: decisions-step

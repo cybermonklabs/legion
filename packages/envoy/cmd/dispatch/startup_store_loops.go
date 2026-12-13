@@ -179,9 +179,8 @@ func (startup *startupState) startStoreLoops() {
 	// would otherwise drain none of it, and a document's row is settled only by this build's own index.
 	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
 	// The decisions step's tick, for as long as the process runs: the backfill while a row the
-	// release before wrote stands unmarked, the catch-up of what a process of another build
-	// writes while one lives, and, once the fleet is this one build, the restore of the answered
-	// asks that left their specs and the conversion of every decisions document.
+	// release before wrote stands unmarked, and, once the fleet is this one build, the restore of
+	// the answered asks that left their specs and the conversion of every decisions document.
 	// kept for one release: decisions-step
 	if !boot.HoldDecisionsStep {
 		go decisionStep.Run(ctx)

@@ -243,7 +243,7 @@ func (issue *restoreIssue) answer(document, blockID, text string) string {
 	return ask.ID
 }
 
-// run runs the decisions step's third phase over DOC, converting where convert, and answers what
+// run runs the decisions step's second phase over DOC, converting where convert, and answers what
 // it did to DOC-1.
 func (issue *restoreIssue) run(convert bool) DecisionIssue {
 	t := issue.t
@@ -253,10 +253,10 @@ func (issue *restoreIssue) run(convert bool) DecisionIssue {
 	pass, err := step.RestoreAndConvert(context.Background(), "DOC", convert, false)
 	done, failed := pass.Done, pass.Failed
 	if err != nil || len(failed) > 0 {
-		t.Fatalf("the third phase answered %v with failures %+v", err, failed)
+		t.Fatalf("the second phase answered %v with failures %+v", err, failed)
 	}
 	if len(done) != 1 || done[0].Issue != "DOC-1" {
-		t.Fatalf("the third phase touched %+v, want DOC-1 alone", done)
+		t.Fatalf("the second phase touched %+v, want DOC-1 alone", done)
 	}
 	return done[0]
 }
@@ -1253,7 +1253,7 @@ func (issue *restoreIssue) partOf(ask string) string {
 	return ""
 }
 
-// restoreWith runs the third phase on DOC-1 alone over work, the finder's read of an earlier
+// restoreWith runs the second phase on DOC-1 alone over work, the finder's read of an earlier
 // moment, as a pass that read its work before the issue's lock does, converting where convert, and
 // answers what it did.
 func (issue *restoreIssue) restoreWith(work []graphcensus.RestoreWork, convert bool) DecisionIssue {
@@ -1263,7 +1263,7 @@ func (issue *restoreIssue) restoreWith(work []graphcensus.RestoreWork, convert b
 	step.UseDocuments(issue.service)
 	result, err := step.restoreIssue(context.Background(), "DOC-1", work, convert, false)
 	if err != nil {
-		t.Fatalf("the third phase on DOC-1 answered %v", err)
+		t.Fatalf("the second phase on DOC-1 answered %v", err)
 	}
 	return result
 }
@@ -1271,8 +1271,8 @@ func (issue *restoreIssue) restoreWith(work []graphcensus.RestoreWork, convert b
 // Every ask block a decisions document holds moves into the spec in the second shape of the
 // restore, whatever its ask's state: in that shape an ask block present in decisions.md moves,
 // with one moved_to tuple, and the section that held it converts (R9). An
-// open ask, a declined one and one the release before answered on its row alone - whose node no
-// catch-up has stated answered yet - each move: the finder reads it as the restore's work, its row
+// open ask, a declined one and one the release before answered on its row alone - whose node holds
+// it open - each move: the finder reads it as the restore's work, its row
 // names its block in the spec, its node's part_of names the spec, a moved_to goes from its block's
 // address in the decisions document to its address in the spec, the spec's newest version holds
 // the block and the decisions document's no longer does. The section that held it, whose words no
