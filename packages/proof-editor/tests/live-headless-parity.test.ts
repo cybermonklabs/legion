@@ -1447,13 +1447,28 @@ for (const emphasis of ["*", "_"]) {
         ranges: [["emphasis", 1, 6], ["strong", 2, 6]],
       },
       {
-        name: `trailing strong space, emphasis ${emphasis}, strong ${strong}`,
+        name: `trailing strong space at emphasis start, emphasis ${emphasis}, strong ${strong}`,
         content: [
           { type: "text", text: "Zed ", marks: [italic, bold] },
           { type: "text", text: "x", marks: [italic] },
           { type: "text", text: "y" },
         ],
-        ranges: [["emphasis", 0, 5], ["strong", 0, 4]],
+        ranges: [
+          ["emphasis", 0, 5],
+          ["strong", 0, 4],
+        ],
+      },
+      {
+        name: `trailing strong space at emphasis end, emphasis ${emphasis}, strong ${strong}`,
+        content: [
+          { type: "text", text: "x", marks: [italic] },
+          { type: "text", text: "Zed ", marks: [italic, bold] },
+          { type: "text", text: "y" },
+        ],
+        ranges: [
+          ["emphasis", 0, 5],
+          ["strong", 1, 5],
+        ],
       },
     ];
     for (const row of rows) {
@@ -1500,7 +1515,7 @@ for (const emphasis of ["*", "_"]) {
   });
 }
 
-function markRangesOf(doc: ProseMirrorNode): MarkRange[] {
+function markRangesOf(doc: ProseMirrorNode): readonly MarkRange[] {
   const ranges: [string, number, number][] = [];
   let from = 0;
   doc.descendants((node) => {
