@@ -9,6 +9,8 @@ Only `//packages/daemon/internal/leakguard:leakguard_prepush_step_test` inherits
 
 Use Linux with native `ptrace` support, Bash 4.2 or later, GCC, glibc's `ldd`, GNU coreutils, GNU make, curl, tar, xz, patch and Python 3.
 The installer needs network access to Launchpad.
+Build on Ubuntu 24.04, the system of CI's `ubuntu-24.04` runner, whose own strace is this 6.8.
+The 6.8 source does not build on Debian 13 (glibc 2.41, gcc 14.2): it stops at `io_uring.c`'s size check of `io_uring_buf_reg` with the system's kernel headers, and at a second `struct sched_attr` with its own bundled ones (`--enable-bundled=yes`).
 A gVisor pod cannot run the recorder or the native tests.
 
 From the repository root, choose a dedicated writable directory and run:

@@ -15,14 +15,14 @@ Its 45-minute limit is a first-run ceiling, not a measurement.
 
 The two arms differ in the inner recorder alone.
 The corrected recorder is the checkout's `install.sh` build.
-The base recorder is the build of the `install.sh` in the worktree (`BASE_DIR`) of `BASE`, the commit `refs/tags/preserve/INFRA-8089/base-strace-recorder` names: the head with only the recorder correction taken out of the recipe, a constructed arm and not an untouched `main`.
+The base recorder is the build of the `install.sh` in the worktree (`BASE_DIR`) of `BASE`, the commit `refs/tags/preserve/INFRA-8089/base-strace-recorder-r2` names: the head with only the recorder correction taken out of the recipe, a constructed arm and not an untouched `main`.
 Both arms run the same head tree, helper, overlay, launcher, supervisor, outer tracer and `LEGION_PREPUSH_STRACE` interface; [the helpers' document](./prepush-strace-helpers.md) gives the process tree, the filter, the selected query and its witness.
 
 |step|what it runs|
 |:---|:---|
 |`prerequisites`|the tools, on native Linux, and a fresh evidence directory|
 |`base`|the tag fetched by name, `git diff BASE HEAD` held to the correction's removal, and `BASE_DIR`|
-|`recorders`|both `install.sh` builds, their two lines of standard output, `install-identity.json` files and SHA-256s|
+|`recorders`|both `install.sh` builds, their two lines of standard output, `install-identity.json` files and SHA-256s; for each, a second run that reuses the build unchanged, `install.sh --check` accepting it, and `--check` refusing a copy whose binary gained one byte|
 |`helpers`|the three C helpers, compiled with the runner's gcc, the overlay, and the frozen test environment|
 |`mechanics`|the mechanics-only arm: the corrected recorder in the fault mode on the disposable helper alone, with no legion kit, under the launcher, supervisor and outer tracer|
 |`corrected-recorder`|on the corrected recorder, with no overlay: `TestPrepushRecorderRequiresAbsoluteTool`, `TestPushStepRecorderRecordsExecs`, and the two named compatibility checks, the served-destination case and `TestPushStepRunsNothingForALocalPush/jj_git_push/a_push_by_path_to_the_listed_local_repository`|

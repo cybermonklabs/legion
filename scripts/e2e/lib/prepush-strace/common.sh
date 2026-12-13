@@ -4,7 +4,7 @@
 # ps_lib, ps_kind, ps_timeout and ps_outcome, sources lib/run-verdict.sh and lib/print-log.sh, and
 # traps EXIT to ps_cleanup.
 
-ps_tag=refs/tags/preserve/INFRA-8089/base-strace-recorder
+ps_tag=refs/tags/preserve/INFRA-8089/base-strace-recorder-r2
 ps_case=TestPushStepTrustsNoUnlistedDestination/jj_git_push/a_served_repository_the_role_lists_itself
 ps_pattern='^TestPushStepTrustsNoUnlistedDestination$/^jj_git_push$/^a_served_repository_the_role_lists_itself$'
 ps_work=''
@@ -124,7 +124,9 @@ ps_setup() {
 }
 
 # ps_install ARM TREE builds ARM's recorder with TREE's own install.sh into the evidence and holds
-# its two lines of standard output to the binary it built.
+# its two lines of standard output to the binary it built. Then it holds the reuse the hosted
+# action relies on: a second run reuses the build unchanged, --check accepts it, and --check
+# refuses a copy whose binary gained one byte.
 ps_install() {
   local arm=$1 tree=$2 dest=$evidence/recorders/$1 hash
   printf 'bash %q %q\n' "$tree/.github/actions/install-strace/install.sh" "$dest" >"$evidence/recorders/$arm.command"
@@ -136,6 +138,23 @@ ps_install() {
     ps_fail "the $arm arm's install.sh printed other lines than its binary's path and SHA-256 (recorders/$arm.stdout)"
   [ -f "$dest/install-identity.json" ] || ps_fail "the $arm arm's install.sh wrote no install-identity.json"
   "$dest/bin/strace" -V >"$evidence/recorders/$arm.version" 2>&1 || ps_fail "the $arm arm's strace -V failed"
+  local installer=$tree/.github/actions/install-strace/install.sh before tampered=$ps_work/tampered-$arm
+  before=$(stat -c '%d:%i:%s:%Y' "$dest/bin/strace")
+  bash "$installer" "$dest" >"$evidence/recorders/$arm.reuse.stdout" 2>"$evidence/recorders/$arm.reuse.log" ||
+    ps_fail "the $arm arm's second install.sh run failed (recorders/$arm.reuse.log)"
+  cmp -s "$evidence/recorders/$arm.stdout" "$evidence/recorders/$arm.reuse.stdout" &&
+    grep -q 'matches its install-identity.json' "$evidence/recorders/$arm.reuse.log" &&
+    [ "$(stat -c '%d:%i:%s:%Y' "$dest/bin/strace")" = "$before" ] ||
+    ps_fail "the $arm arm's second install.sh run did not reuse its build unchanged (recorders/$arm.reuse.log)"
+  bash "$installer" --check "$dest" >"$evidence/recorders/$arm.check.stdout" 2>"$evidence/recorders/$arm.check.log" &&
+    cmp -s "$evidence/recorders/$arm.stdout" "$evidence/recorders/$arm.check.stdout" ||
+    ps_fail "the $arm arm's install.sh --check did not accept its build (recorders/$arm.check.log)"
+  cp -a "$dest" "$tampered"
+  printf '\0' >>"$tampered/bin/strace"
+  if bash "$installer" --check "$tampered" >/dev/null 2>"$evidence/recorders/$arm.tampered.log"; then
+    ps_fail "the $arm arm's install.sh --check accepted a binary that gained one byte"
+  fi
+  rm -rf -- "$tampered"
   printf '%s  %s\n' "$hash" "$arm" >>"$evidence/recorders/sha256.txt"
   printf 'the %s recorder: %s, sha256 %s\n' "$arm" "$dest/bin/strace" "$hash"
   if [ "$arm" = corrected ]; then
