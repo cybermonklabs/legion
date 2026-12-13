@@ -1,16 +1,18 @@
 /** Every Markdown document of the pmdoc corpus but the seven deep ones (`DEEP_DOCUMENTS`, which
  *  also names the two documents made from deep ones with headings, so they are left out here),
- *  stored as an issue's spec and drawn on the page of its version 1 at a 1280 by 720 window, then
- *  read again on that page once the window is resized to 390 by 844, at the base
- *  (`e2e/nesting-layout.ts`, "THE BASE") and at the head.
+ *  stored as an issue's spec and opened on the page of its version 1 at both a 1280 by 720 window
+ *  and a 390 by 844 window, at the base (`e2e/nesting-layout.ts`, "THE BASE") and at the head.
  *
  *  At each window a document is kept where the base draws it within the layout rule
  *  (`measureLayout`, `e2e/layout-measure.ts`) with twenty zeros of room for every text block that
- *  holds text, which are steps 1 and 3 of `e2e/deep-layout.e2e.ts`; every other document is left
- *  out, and the row records why. Each block of a kept document must draw at the head within 1 px
- *  of the box the base draws it in. A control holds that comparison able to fail: the head's page
- *  with every list's and quote's indent moved by 2 px must part from the base on each kept
- *  document that draws a list item or a quote's block.
+ *  holds text, which are steps 1 and 3 of `e2e/deep-layout.e2e.ts`: step 3 reads only text the
+ *  page draws, and an inline text block's room on its line (`TextBox`). A block the page does not
+ *  draw, such as an ask's options its card folds, still counts in every block's box and in the
+ *  tree the page must draw. Every other document is left out, and the row records why. Each block
+ *  of a kept document must draw at the head within 1 px of the box the base draws it in. A control
+ *  holds that comparison able to fail: the head's page with every list's and quote's indent moved
+ *  by 2 px must part from the base on each kept document that draws a list item or a quote's
+ *  block.
  *
  *  A document is left out only for what the base draws, or where the server refuses one of the
  *  texts `REFUSED_TEXTS` names, which neither build can then draw. Every other fault fails the
@@ -18,14 +20,16 @@
  *  read of the tree the server stores for it, a page that draws no version of it, and a head that
  *  draws another tree than the server stores.
  *
- *  Each page opens a document once and reads it at both windows. At each window the row waits
- *  once for the document's blocks to hold still (`settledBlocks`), after the draw and after the
- *  resize. A read after a change of the page's styles, the nesting gates taken out or the
- *  control's 2 px put on, is one read after the frames that follow the change:
+ *  Each page opens the document afresh at each window, sized to that window before it loads
+ *  (`drawVersion`), and records the size and the time origin of every document it loads, so a
+ *  reading at a window of a document loaded at another size, or loaded for an earlier window,
+ *  fails the row (`checkLoad`). After each load the row waits once for the document's blocks to
+ *  hold still (`settledBlocks`). A read after a change of the page's styles, the nesting gates
+ *  taken out or the control's 2 px put on, is one read after the frames that follow the change:
  *  `getBoundingClientRect` lays the page out before it answers. In the default mode the settled
  *  read is the head's, and the base's is read on the same page with the gates taken out. With
- *  another build as the base, the head's page is opened only where the base keeps the document at
- *  a window, and goes through the windows in the order the base's page did.
+ *  another build as the base, the head's page opens the document only at the windows where the
+ *  base keeps it, in the order the base's page did.
  *
  *  The documents are split over `PARTS` rows by their place in the corpus's sorted order, so the
  *  legs of the lane share them. Each document runs under a deadline the row holds for both windows
@@ -37,13 +41,18 @@
  *  A part's own documents may hold no list or quote the base keeps at a window, so the control row
  *  holds the 2 px control to the whole corpus: it reads the documents whose tree holds a list or a
  *  quote, in the corpus's order and as a part does, until at each window the control has parted a
- *  kept document from the base, and fails where the corpus runs out first.
+ *  kept document from the base, and fails where the corpus runs out first. The boxless control
+ *  holds that step 3 passes over `ask`'s folded options, still reports its question drawn 0 px
+ *  wide, and reads it drawn through a `display: contents` paragraph. The task control holds that
+ *  `tasks` is kept as drawn and that step 3 reports its inline paragraphs where a box beside them
+ *  leaves their line short of twenty zeros in an item that is wide enough. The load control holds
+ *  that `checkLoad` refuses a page loaded at 1280 by 720 and then resized to 390 by 844.
  *
  *  @stack real each row stores its documents through the server's API, and each page fetches the
  *  version it draws from the server
  */
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
-import { type PmdocFixture, pmdocFixtures } from "../web/src/__tests__/pmdoc-fixtures";
+import { fixture, type PmdocFixture, pmdocFixtures } from "../web/src/__tests__/pmdoc-fixtures";
 
 import { nextFrames } from "./frames";
 import { measureLayout } from "./layout-measure";
@@ -65,6 +74,7 @@ import {
   NESTING_GATE_RULES,
   narrowTexts,
   nudgeIndents,
+  ONE_PARAGRAPH,
   openLayoutPage,
   PHONE,
   readBlocks,
@@ -88,7 +98,7 @@ const SHALLOW = pmdocFixtures.filter(({ name }) => !DEEP_NAMES.includes(name));
 /** How many rows share the documents. */
 const PARTS = 12;
 
-/** The windows a document is read at, in order: drawn at the first, then resized to the next. */
+/** The windows a document is read at, in order, each on a page that loads it at that window. */
 const WINDOWS: readonly Viewport[] = [WINDOW, PHONE];
 
 /** How long a page may take to draw a version, and to hold its blocks still at a window. */
@@ -116,12 +126,26 @@ const REFUSED_TEXTS: Readonly<Record<string, string>> = {
  *  not, the document draws no list item or quote's block to move, or the control did not run. */
 type Control = "parted" | "held" | "draws no list or quote" | "not run";
 
+/** The time origin distinguishes loads; the size is captured before page scripts can resize it. */
+interface PageLoad {
+  readonly height: number;
+  readonly timeOrigin: number;
+  readonly width: number;
+}
+
+declare global {
+  interface Window {
+    __dispatchShallowLoad?: PageLoad;
+  }
+}
+
 /** One document at one window. `reasons` are why the base leaves it out; `problems` are faults of
  *  the run itself, each of which fails the row. */
 interface ShallowReading {
   readonly name: string;
   readonly window: string;
   kept: boolean;
+  readonly loads: Partial<Record<"base" | "head", PageLoad>>;
   readonly reasons: string[];
   readonly problems: string[];
   blocks: number;
@@ -149,6 +173,7 @@ function readingOf(name: string, window: Viewport): ShallowReading {
     control: "not run",
     differences: [],
     kept: false,
+    loads: {},
     name,
     problems: [],
     reasons: [],
@@ -179,28 +204,35 @@ function textRefusal(error: unknown, name: string): string | undefined {
   return `${code}: ${String(words)}`;
 }
 
-function sizedAt(page: Page, viewport: Viewport): boolean {
-  const now = page.viewportSize();
-  return now?.width === viewport.width && now.height === viewport.height;
-}
-
-/** Opens `path` on `page` at the first window and waits for its editor. The settle at the first
- *  window (`settleAt`) waits for what the editor draws. */
-async function drawVersion(page: Page, path: string): Promise<void> {
-  if (!sizedAt(page, WINDOW)) await page.setViewportSize(WINDOW);
+async function drawVersion(page: Page, path: string, viewport: Viewport): Promise<void> {
+  await page.setViewportSize(viewport);
   await visit(page, path);
   await awaitEditor(page, "version", DRAW_MS);
 }
 
-/** `page`'s blocks at `viewport`, resized to it where it stands at another window, once two reads
- *  a quarter of a second apart agree: the one wait for a page at a window. */
-async function settleAt(page: Page, viewport: Viewport): Promise<BlockReading> {
-  if (!sizedAt(page, viewport)) {
-    await page.setViewportSize(viewport);
-    // The page's own answer to the resize, such as a media query's listener, runs in these frames.
-    await nextFrames(page);
+/** The load record exposes a desktop load followed by a phone resize, or a reused document. */
+async function checkLoad(
+  page: Page,
+  viewport: Viewport,
+  reading: ShallowReading,
+  side: "base" | "head",
+  seen: Set<number>
+): Promise<void> {
+  const load = await page.evaluate(() => window.__dispatchShallowLoad);
+  if (load === undefined) {
+    reading.problems.push(`the ${side} has no load-time viewport record`);
+    return;
   }
-  return settledBlocks(editorOf(page, "version"), DRAW_MS);
+  reading.loads[side] = load;
+  if (load.width !== viewport.width || load.height !== viewport.height) {
+    reading.problems.push(
+      `the ${side} loaded at ${load.width}x${load.height}, not ${windowName(viewport)}`
+    );
+  }
+  if (seen.has(load.timeOrigin)) {
+    reading.problems.push(`the ${side} reused a document load at ${windowName(viewport)}`);
+  }
+  seen.add(load.timeOrigin);
 }
 
 /** Why the base's page, as it stands, leaves its document out: each breach of the layout rule,
@@ -291,36 +323,33 @@ async function compareDocument(
   const signature = JSON.stringify(treeSignature(stored));
   const drawsStored = async (page: Page): Promise<boolean> =>
     JSON.stringify(treeSignature(await editorTree(editorOf(page, "version")))) === signature;
-  // A page that draws no version shows nothing of the layout a document is left out for, so it
-  // fails the row, the base's as the head's. In the default mode the base's page is the head's.
   const basePage = base ?? head;
-  const baseSide = base === undefined ? "the head" : "the base";
-  const drawn = await drawVersion(basePage, version.path).then(() => undefined, errorText);
-  if (drawn !== undefined) {
-    fault(`${baseSide} draws no version of it: ${drawn}`);
-    return;
-  }
-  // With another build as the base, its blocks at each window that keeps the document, which the
-  // head's page is held to after.
+  const baseSide = base === undefined ? "head" : "base";
+  const baseLoads = new Set<number>();
   const kept = new Map<AtWindow, BlockReading>();
-  for (const [index, at] of windows.entries()) {
-    const { reading } = at;
-    // In the default mode this is the head's drawing, the page as this build draws it.
-    const settled = await settleAt(basePage, at.viewport);
-    if (index === 0) {
-      if (!(await drawsStored(basePage))) {
-        // Another build that draws another tree than the server stores is what the base shows.
-        if (base === undefined) {
-          fault("the head draws a tree other than the one the server stores");
-        } else {
-          leaveOut("the base draws a tree other than the one the server stores");
-        }
-        return;
+  for (const at of windows) {
+    const { reading, viewport } = at;
+    const drawn = await drawVersion(basePage, version.path, viewport).then(
+      () => undefined,
+      errorText
+    );
+    if (drawn !== undefined) {
+      reading.problems.push(`the ${baseSide} draws no version of it: ${drawn}`);
+      continue;
+    }
+    await checkLoad(basePage, viewport, reading, baseSide, baseLoads);
+    const settled = await settledBlocks(editorOf(basePage, "version"), DRAW_MS);
+    if (!(await drawsStored(basePage))) {
+      if (base === undefined) {
+        reading.problems.push("the head draws a tree other than the one the server stores");
+      } else {
+        reading.reasons.push("the base draws a tree other than the one the server stores");
       }
-      if (base !== undefined) {
-        const gates = await setNestingGates(base, "count");
-        reading.problems.push(...gateProblems("the base's page", gates, 0));
-      }
+      continue;
+    }
+    if (base !== undefined) {
+      const gates = await setNestingGates(base, "count");
+      reading.problems.push(...gateProblems("the base's page", gates, 0));
     }
     const baseBlocks = base === undefined ? await blocksWithoutGates(head, reading) : settled;
     if (base !== undefined) reading.reasons.push(...(await baseReasons(base)));
@@ -329,41 +358,44 @@ async function compareDocument(
     if (base === undefined) await compareHead(head, settled, baseBlocks, reading);
     else kept.set(at, baseBlocks);
   }
-  if (kept.size === 0) return;
-  // The head's page goes through the windows the base's page did, in the same order, up to the
-  // last that keeps the document, and is held to the base at each that keeps it.
-  const headDrawn = await drawVersion(head, version.path).then(() => undefined, errorText);
-  if (headDrawn !== undefined) {
-    fault(`the head draws no version of it: ${headDrawn}`);
-    return;
-  }
-  for (const [index, at] of windows.entries()) {
-    const headBlocks = await settleAt(head, at.viewport);
-    if (index === 0) {
-      if (!(await drawsStored(head))) {
-        at.reading.problems.push("the head draws a tree other than the one the server stores");
-      }
-      const gates = await setNestingGates(head, "count");
-      at.reading.problems.push(...gateProblems("the head's page", gates, NESTING_GATE_RULES));
+  const headLoads = new Set<number>();
+  for (const [at, baseBlocks] of kept) {
+    const { reading, viewport } = at;
+    const drawn = await drawVersion(head, version.path, viewport).then(() => undefined, errorText);
+    if (drawn !== undefined) {
+      reading.problems.push(`the head draws no version of it: ${drawn}`);
+      continue;
     }
-    const baseBlocks = kept.get(at);
-    if (baseBlocks !== undefined) {
-      await compareHead(head, headBlocks, baseBlocks, at.reading);
-      kept.delete(at);
+    await checkLoad(head, viewport, reading, "head", headLoads);
+    const headBlocks = await settledBlocks(editorOf(head, "version"), DRAW_MS);
+    if (!(await drawsStored(head))) {
+      reading.problems.push("the head draws a tree other than the one the server stores");
     }
-    if (kept.size === 0) return;
+    const gates = await setNestingGates(head, "count");
+    reading.problems.push(...gateProblems("the head's page", gates, NESTING_GATE_RULES));
+    await compareHead(head, headBlocks, baseBlocks, reading);
   }
 }
 
-/** The pages the documents are read on, opened at the first window: the head's, and the base
- *  dist's where the base is another build. */
+/** The pages the documents are read on, opened at the first window, each recording every load
+ *  (`PageLoad`): the head's, and the base dist's where the base is another build. */
 async function openPages(
   browser: Browser,
   base: BaseSource
 ): Promise<{ readonly base?: LayoutPage; readonly head: LayoutPage }> {
   const head = await openLayoutPage(browser, WINDOW);
-  if (base.kind !== "build") return { head };
-  return { base: await openLayoutPage(browser, WINDOW, base.dist), head };
+  const other =
+    base.kind === "build" ? await openLayoutPage(browser, WINDOW, base.dist) : undefined;
+  for (const layout of [head, other]) {
+    await layout?.page.addInitScript(() => {
+      window.__dispatchShallowLoad = {
+        height: window.innerHeight,
+        timeOrigin: performance.timeOrigin,
+        width: window.innerWidth,
+      };
+    });
+  }
+  return other === undefined ? { head } : { base: other, head };
 }
 
 /** Stores each of `documents` in turn as a version and reads it at each window
@@ -488,9 +520,8 @@ function readingFailures(readings: readonly ShallowReading[]): string[] {
 for (let part = 0; part < PARTS; part += 1) {
   const documents = SHALLOW.filter((_, index) => index % PARTS === part);
   const title = `corpus documents that fit their column draw where the base does, part ${part + 1}`;
-  // SLOW(>=2s): a part of the corpus stored through the API, each document drawn once at the base
-  // and at most once at the head and read at two windows, every block's box read and the 2 px
-  // control run.
+  // SLOW(>=2s): each corpus document opened at each viewport at the base and at kept viewports at
+  // the head, every block's box compared and the 2 px control run.
   test(title, async ({ browser }, testInfo) => {
     // Each document ends at its own deadline (`DOCUMENT_MS`); this budget is their sum, with room
     // for the seeds and the pages.
@@ -576,4 +607,209 @@ test(CONTROL_TITLE, async ({ browser }, testInfo) => {
     ),
   ];
   expect(failures, `the 2 px control against ${baseName(base)}`).toEqual([]);
+});
+
+/** `read`'s answer with `css` put over the page's rules in a style sheet of the row's own, which
+ *  is taken off after. Putting it on waits for the frames that lay the page out again; a read
+ *  after it is off lays the page out itself. */
+async function underStyle<Value>(
+  page: Page,
+  css: string,
+  read: () => Promise<Value>
+): Promise<Value> {
+  const id = "shallow-layout-control-style";
+  await page.evaluate(
+    ({ css, id }) => {
+      const style = document.createElement("style");
+      style.id = id;
+      style.textContent = css;
+      document.head.append(style);
+    },
+    { css, id }
+  );
+  try {
+    await nextFrames(page);
+    return await read();
+  } finally {
+    await page.evaluate((id) => document.getElementById(id)?.remove(), id);
+  }
+}
+
+const BOXLESS_CONTROL_TITLE =
+  "step 3 passes over text the page does not draw and reports text it draws 0 px wide";
+
+const QUESTION = "Which transport should we expose?";
+
+const ZERO_WIDTH_TEXT = ".milkdown .editor p { width: 0px !important; }";
+
+const TEXT_WITHOUT_BOX = ".milkdown .editor p { display: contents !important; }";
+
+// SLOW(>=2s): a corpus ask stored through the API, drawn on its version page and read four times.
+test(BOXLESS_CONTROL_TITLE, async ({ browser }, testInfo) => {
+  test.setTimeout(DRAW_MS + 60_000);
+  await seedProject();
+  const version = await seedView("version", fixture("ask").markdown, BOXLESS_CONTROL_TITLE);
+  const { context, page } = await openLayoutPage(browser, WINDOW);
+  const editor = editorOf(page, "version");
+  const record: Record<string, unknown> = {};
+  try {
+    await drawVersion(page, version.path, WINDOW);
+    await settledBlocks(editor, DRAW_MS);
+    // What decides the control's scope: the ask's card folds its options, so the page draws
+    // nothing of their paragraphs.
+    const undrawn = await editor.evaluate((root) =>
+      [...root.querySelectorAll("p")]
+        .filter((paragraph) => {
+          const range = document.createRange();
+          range.selectNodeContents(paragraph);
+          return range.getClientRects().length === 0;
+        })
+        .map((paragraph) => paragraph.textContent ?? "")
+    );
+    record.undrawn = undrawn;
+    expect(undrawn).toEqual(["REST: Matches the existing platform", "gRPC: Adds streaming"]);
+    const drawn = await readLevels(editor);
+    record.drawn = drawn.texts;
+    expect(drawn.texts.map(({ layout, text }) => ({ layout, text }))).toEqual([
+      { layout: "block", text: QUESTION },
+    ]);
+    const reasons = await baseReasons(page);
+    record.reasons = reasons;
+    expect(reasons, "the base's reasons for the ask as drawn").toEqual([]);
+
+    const zeroWidth = await underStyle(page, ZERO_WIDTH_TEXT, () => baseReasons(page));
+    record.zeroWidth = zeroWidth;
+    expect(
+      zeroWidth.some((reason) =>
+        reason.startsWith(`the text block ${JSON.stringify(QUESTION)} has 0.00 px of room`)
+      ),
+      zeroWidth.join("\n")
+    ).toBe(true);
+
+    const contents = await underStyle(page, TEXT_WITHOUT_BOX, async () => ({
+      blocks: await readBlocks(editor),
+      geometry: await readLevels(editor),
+    }));
+    record.contents = contents;
+    expect(contents.geometry.texts.map(({ layout, text }) => ({ layout, text }))).toEqual([
+      { layout: "inline", text: QUESTION },
+    ]);
+    expect(narrowTexts(contents.geometry), "the question drawn without a box of its own").toEqual(
+      []
+    );
+    const hidden = await underStyle(page, ".milkdown .editor p { display: none !important; }", () =>
+      readBlocks(editor)
+    );
+    record.hidden = hidden;
+    const baseParagraphs = contents.blocks.boxes.filter(([type]) => type === "paragraph");
+    const hiddenParagraphs = hidden.boxes.filter(([type]) => type === "paragraph");
+    expect(baseParagraphs.map((box) => box.slice(0, 5))).toEqual(
+      hiddenParagraphs.map((box) => box.slice(0, 5))
+    );
+    expect(baseParagraphs.map((box) => box[5])).toEqual([true, false, false]);
+    expect(hiddenParagraphs.map((box) => box[5])).toEqual([false, false, false]);
+    expect(boxDifferences(hiddenParagraphs, baseParagraphs)).not.toEqual([]);
+  } finally {
+    await attachRecord(testInfo, BOXLESS_CONTROL_TITLE, record);
+    await context.close();
+  }
+});
+
+const TASK_CONTROL_TITLE =
+  "step 3 reports a task's inline paragraph whose line a box beside it leaves short of twenty " +
+  "zeros in an item wide enough for them";
+
+/** The task's checkbox floated to the end of its item's line, taking all of it but 140 px: room
+ *  for the task's word, which so stays beside it, and less than twenty zeros of its font. */
+const TASK_LINE_TAKEN =
+  ".milkdown li.proof-task-item > .proof-task-checkbox" +
+  " { float: right !important; width: calc(100% - 140px) !important; }";
+
+// SLOW(>=2s): a corpus task list stored through the API, drawn on its version page and read three
+// times.
+test(TASK_CONTROL_TITLE, async ({ browser }, testInfo) => {
+  test.setTimeout(DRAW_MS + 60_000);
+  await seedProject();
+  const version = await seedView("version", fixture("tasks").markdown, TASK_CONTROL_TITLE);
+  const { context, page } = await openLayoutPage(browser, WINDOW);
+  const editor = editorOf(page, "version");
+  const record: Record<string, unknown> = {};
+  try {
+    await drawVersion(page, version.path, WINDOW);
+    await settledBlocks(editor, DRAW_MS);
+    const drawn = await readLevels(editor);
+    record.drawn = drawn;
+    expect(drawn.texts.map(({ layout, text }) => ({ layout, text }))).toEqual([
+      { layout: "inline", text: "unchecked" },
+      { layout: "inline", text: "checked" },
+    ]);
+    const reasons = await baseReasons(page);
+    record.reasons = reasons;
+    expect(reasons, "the base's reasons for the tasks as drawn").toEqual([]);
+
+    const taken = await underStyle(page, TASK_LINE_TAKEN, async () => ({
+      geometry: await readLevels(editor),
+      reasons: await baseReasons(page),
+    }));
+    record.taken = taken;
+    // What decides the control's scope: each item keeps room for twenty zeros, so only the line
+    // its paragraph is drawn on can leave the paragraph short.
+    expect(
+      taken.geometry.levels.filter(({ twenty, width }) => width < twenty),
+      "the items under the control's style"
+    ).toEqual([]);
+    expect(narrowTexts(taken.geometry).map(({ text }) => text)).toEqual(["unchecked", "checked"]);
+    for (const text of ["unchecked", "checked"]) {
+      expect(
+        taken.reasons.some((reason) =>
+          reason.startsWith(`the text block ${JSON.stringify(text)} has `)
+        ),
+        taken.reasons.join("\n")
+      ).toBe(true);
+    }
+    const boxed = await underStyle(
+      page,
+      ".milkdown li.proof-task-item > p { display: inline-block; width: 20px; }",
+      () => readLevels(editor)
+    );
+    record.boxed = boxed;
+    expect(narrowTexts(boxed).map(({ text }) => text)).toEqual(["unchecked", "checked"]);
+  } finally {
+    await attachRecord(testInfo, TASK_CONTROL_TITLE, record);
+    await context.close();
+  }
+});
+
+const LOAD_CONTROL_TITLE = "a page loaded at 1280x720 and resized to 390x844 is no load at 390x844";
+
+// SLOW(>=2s): a one-paragraph document stored through the API and drawn on its version page twice.
+test(LOAD_CONTROL_TITLE, async ({ browser }, testInfo) => {
+  test.setTimeout(2 * DRAW_MS + 60_000);
+  await seedProject();
+  const version = await seedView("version", fixture(ONE_PARAGRAPH).markdown, LOAD_CONTROL_TITLE);
+  const { head } = await openPages(browser, { kind: "gates-removed" });
+  const { page } = head;
+  const seen = new Set<number>();
+  const readings: ShallowReading[] = [];
+  const loadProblems = async (viewport: Viewport): Promise<string[]> => {
+    const reading = readingOf(LOAD_CONTROL_TITLE, viewport);
+    readings.push(reading);
+    await checkLoad(page, viewport, reading, "head", seen);
+    return reading.problems;
+  };
+  try {
+    await drawVersion(page, version.path, PHONE);
+    expect(await loadProblems(PHONE), "a page loaded at the phone's window").toEqual([]);
+    await drawVersion(page, version.path, WINDOW);
+    expect(await loadProblems(WINDOW), "a page loaded at the desktop window").toEqual([]);
+    await page.setViewportSize(PHONE);
+    await nextFrames(page);
+    expect(await loadProblems(PHONE), "the desktop load resized to the phone's window").toEqual([
+      "the head loaded at 1280x720, not 390x844",
+      "the head reused a document load at 390x844",
+    ]);
+  } finally {
+    await attachRecord(testInfo, LOAD_CONTROL_TITLE, readings);
+    await head.context.close();
+  }
 });

@@ -355,10 +355,15 @@ interface TextBlock {
   readonly level: number;
 }
 
-/** A document as the deep rows hold it: its text blocks in order, and its deepest level. */
+/** A document as the deep rows hold it: its text blocks in order, its deepest level, and its
+ *  structure. The structure opens and closes each list, item, quote and typed block around the
+ *  kinds of the text blocks it holds, in document order, so two sibling items each holding a
+ *  paragraph part from one item holding both, whose text blocks have the same kinds, text and
+ *  level. A heading's kind carries its level, in a text block's path and in the structure. */
 export interface DocumentShape {
   readonly blocks: readonly TextBlock[];
   readonly deepest: number;
+  readonly structure: readonly string[];
 }
 
 const TEXT_BLOCKS: Readonly<Record<string, true>> = {
@@ -372,10 +377,10 @@ function nodeText(node: DocumentJSON): string {
   return node.type === "text" ? (node.text ?? "") : (node.content ?? []).map(nodeText).join("");
 }
 
-function shapeOfBlocks(blocks: readonly TextBlock[]): DocumentShape {
+function shapeOfBlocks(blocks: readonly TextBlock[], structure: readonly string[]): DocumentShape {
   let deepest = 0;
   for (const block of blocks) deepest = Math.max(deepest, block.level);
-  return { blocks, deepest };
+  return { blocks, deepest, structure };
 }
 
 /** The shape of a tree as ProseMirror writes it as JSON. A list and its item are one level, a
@@ -384,24 +389,31 @@ function shapeOfBlocks(blocks: readonly TextBlock[]): DocumentShape {
  *  alone. */
 export function shapeOf(tree: DocumentJSON): DocumentShape {
   const blocks: TextBlock[] = [];
+  const structure: string[] = [];
   const walk = (node: DocumentJSON, path: readonly string[], level: number): void => {
     for (const child of node.content ?? []) {
       if (TEXT_BLOCKS[child.type] === true) {
-        blocks.push({ level, path: [...path, child.type].join(">"), text: nodeText(child) });
+        const kind =
+          child.type === "heading" ? `heading ${String(child.attrs?.level)}` : child.type;
+        structure.push(kind);
+        blocks.push({ level, path: [...path, kind].join(">"), text: nodeText(child) });
       } else if (child.type !== "text") {
+        structure.push(`open ${child.type}`);
         walk(child, [...path, child.type], level + (LISTS[child.type] === true ? 0 : 1));
+        structure.push(`close ${child.type}`);
       }
     }
   };
   walk(tree, [], 0);
-  return shapeOfBlocks(blocks);
+  return shapeOfBlocks(blocks, structure);
 }
 
 /** The shape the editor draws, read off its DOM, in the terms `shapeOf` reads a tree in: an `ul`
  *  or an `ol` is a list, an `li` its item, a `blockquote` a quote, a `section` that names a block
- *  type that typed block, and a `p`, a heading or a `pre` a text block, whose text is its text but
- *  for what the editor draws that is not the document's (`contenteditable="false"`, a
- *  collaborator's caret). Any other element is read through. Runs in the page. */
+ *  type that typed block, and a `p`, a heading of its level or a `pre` a text block, whose text is
+ *  its text but for what the editor draws that is not the document's (`contenteditable="false"`,
+ *  a collaborator's caret). Any other element is read through, so a wrapper a node view draws
+ *  around a block's content opens no level and parts no siblings. Runs in the page. */
 function readDrawnShape(root: Element): string {
   const kinds: Record<string, string> = {
     BLOCKQUOTE: "blockquote",
@@ -410,12 +422,12 @@ function readDrawnShape(root: Element): string {
     UL: "bullet_list",
   };
   const texts: Record<string, string> = {
-    H1: "heading",
-    H2: "heading",
-    H3: "heading",
-    H4: "heading",
-    H5: "heading",
-    H6: "heading",
+    H1: "heading 1",
+    H2: "heading 2",
+    H3: "heading 3",
+    H4: "heading 4",
+    H5: "heading 5",
+    H6: "heading 6",
     P: "paragraph",
     PRE: "code_block",
   };
@@ -433,11 +445,13 @@ function readDrawnShape(root: Element): string {
     return text;
   };
   const blocks: { level: number; path: string; text: string }[] = [];
+  const structure: string[] = [];
   const walk = (element: Element, path: readonly string[], level: number): void => {
     for (const child of element.children) {
       if (chrome(child)) continue;
       const text = texts[child.tagName];
       if (text !== undefined) {
+        structure.push(text);
         blocks.push({ level, path: [...path, text].join(">"), text: textOf(child) });
         continue;
       }
@@ -447,18 +461,23 @@ function readDrawnShape(root: Element): string {
         walk(child, path, level);
       } else {
         const list = kind === "bullet_list" || kind === "ordered_list";
+        structure.push(`open ${kind}`);
         walk(child, [...path, kind], level + (list ? 0 : 1));
+        structure.push(`close ${kind}`);
       }
     }
   };
   walk(root, [], 0);
-  return JSON.stringify(blocks);
+  return JSON.stringify({ blocks, structure });
 }
 
 /** The shape the editor draws. The row calls it once `awaitDrawn` has read the drawing still. */
 export async function drawnShape(editor: Locator): Promise<DocumentShape> {
-  const text = await editor.evaluate(readDrawnShape);
-  return shapeOfBlocks(JSON.parse(text) as TextBlock[]);
+  const { blocks, structure } = JSON.parse(await editor.evaluate(readDrawnShape)) as {
+    blocks: TextBlock[];
+    structure: string[];
+  };
+  return shapeOfBlocks(blocks, structure);
 }
 
 /** The editor's own document, as ProseMirror writes it as JSON, read as text through the check's
@@ -515,7 +534,8 @@ function cut(text: string): string {
 }
 
 /** How `actual`, a shape `what` names, parts from `expected`: its count of text blocks, its deepest
- *  level and the first text block whose kinds or text differ. Empty where they agree. */
+ *  level, the first item of its structure that differs and the first text block whose kinds or
+ *  text differ. Empty where they agree. */
 export function shapeDifferences(
   what: string,
   expected: DocumentShape,
@@ -535,6 +555,18 @@ export function shapeDifferences(
         `${expected.deepest}`
     );
   }
+  const items = Math.max(actual.structure.length, expected.structure.length);
+  for (let index = 0; index < items; index += 1) {
+    if (actual.structure[index] !== expected.structure[index]) {
+      differences.push(
+        `${what}: its structure differs from the corpus file's at item ${index}: ` +
+          `${JSON.stringify(actual.structure.slice(Math.max(0, index - 2), index + 3))} ` +
+          "where the corpus file holds " +
+          JSON.stringify(expected.structure.slice(Math.max(0, index - 2), index + 3))
+      );
+      break;
+    }
+  }
   const count = Math.max(actual.blocks.length, expected.blocks.length);
   for (let index = 0; index < count; index += 1) {
     const mine = actual.blocks[index];
@@ -551,7 +583,7 @@ export function shapeDifferences(
 }
 
 /** `shape` with `typed` after the text of the last block at its deepest level: what typing at the
- *  end of that block leaves. */
+ *  end of that block leaves, with every other block and the structure as they were. */
 export function typedAtDeepest(shape: DocumentShape, typed: string): DocumentShape {
   let last = -1;
   shape.blocks.forEach((block, index) => {
@@ -560,7 +592,8 @@ export function typedAtDeepest(shape: DocumentShape, typed: string): DocumentSha
   return shapeOfBlocks(
     shape.blocks.map((block, index) =>
       index === last ? { ...block, text: `${block.text}${typed}` } : block
-    )
+    ),
+    shape.structure
   );
 }
 
@@ -581,10 +614,16 @@ interface LevelBox {
   readonly twenty: number;
 }
 
-/** One text block that holds text: its level, its content width, the width of twenty zeros in its
- *  font, and the start of its text. */
+/** One text block the page draws, which a range over its contents finds a client rectangle for:
+ *  its level, how it is laid out, the room its text has, the width of twenty zeros in its font,
+ *  and the start of its text. A block laid out as a block has its content box's width. One drawn
+ *  inline (`inline`, `inline-block`, `contents`), such as a task's paragraph beside its checkbox,
+ *  has the width its text can wrap into on its first line: from where its text starts to the
+ *  nearest end of that line, the content edge of the block that lays out its lines or a drawn box
+ *  beside it on that line, whichever is nearer. */
 export interface TextBox {
   readonly depth: number;
+  readonly layout: "block" | "inline";
   readonly width: number;
   readonly twenty: number;
   readonly text: string;
@@ -597,8 +636,8 @@ export interface Geometry {
 }
 
 /** What the in-page readers take for a level (a list's item, a quote, a typed block's content
- *  hole) and for a text block. `readGeometry` and `deepestEnd` take them as their argument, so
- *  the depth step 5 clicks at is the depth steps 3 and 4 read. */
+ *  hole) and for a text block. `readGeometry` and `deepestEnd` read them, so the depth step 5
+ *  clicks at is the depth steps 3 and 4 read. */
 const SELECTORS = {
   levels: "li, blockquote, [data-proof-block-content]",
   texts: "p, h1, h2, h3, h4, h5, h6, pre",
@@ -606,7 +645,11 @@ const SELECTORS = {
 
 /** Reads the levels and the text blocks of the document drawn under `root`, in document order.
  *  Twenty zeros are drawn in a probe on the body in each font a box uses, never inside the
- *  editor, whose DOM the editor owns. Runs in the page. */
+ *  editor, whose DOM the editor owns. A text block the page draws nothing of, such as an ask's
+ *  options its card folds, is no text box, but each level's twenty zeros still take its font. The
+ *  boxes that can end an inline text block's line include page chrome, but exclude the block
+ *  itself, its descendants and its ancestors.
+ *  Runs in the page. */
 function readGeometry(root: Element, selectors: typeof SELECTORS): string {
   const chrome = (element: Element): boolean => {
     for (let at: Element | null = element; at !== null && at !== root; at = at.parentElement) {
@@ -699,14 +742,54 @@ function readGeometry(root: Element, selectors: typeof SELECTORS): string {
       width: own.width,
     };
   });
-  const textBoxes = blocks
-    .filter((element) => (element.textContent ?? "") !== "")
-    .map((element) => ({
-      depth: depthOf(element),
-      text: (element.textContent ?? "").slice(0, 40),
-      twenty: twentyOf(element),
-      width: content(element).width,
+  let drawn: { readonly element: Element; readonly rects: readonly DOMRect[] }[] | undefined;
+  const lineRoom = (element: Element, line: DOMRect): number => {
+    let holder = element.parentElement ?? root;
+    while (holder !== root) {
+      const display = getComputedStyle(holder).display;
+      if (display !== "inline" && display !== "contents") break;
+      holder = holder.parentElement ?? root;
+    }
+    const edge = content(holder);
+    const rtl = getComputedStyle(element).direction === "rtl";
+    const start = rtl ? line.right : line.left;
+    let end = rtl ? edge.left : edge.left + edge.width;
+    drawn ??= [...document.querySelectorAll("*")].map((other) => ({
+      element: other,
+      rects: [...other.getClientRects()],
     }));
+    for (const other of drawn) {
+      if (element.contains(other.element) || other.element.contains(element)) continue;
+      for (const rect of other.rects) {
+        const beside =
+          rect.width > 0 &&
+          rect.height > 0 &&
+          rect.top < line.bottom &&
+          rect.bottom > line.top &&
+          (rtl ? rect.right < start : rect.left > start);
+        if (beside) end = rtl ? Math.max(end, rect.right) : Math.min(end, rect.left);
+      }
+    }
+    return Math.max(0, rtl ? start - end : end - start);
+  };
+  const textBoxes = blocks.flatMap((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const rects = [...range.getClientRects()];
+    const [firstRect] = rects;
+    if (firstRect === undefined) return [];
+    const display = getComputedStyle(element).display;
+    const drawnInline = display === "contents" || display === "inline";
+    return [
+      {
+        depth: depthOf(element),
+        layout: drawnInline ? "inline" : "block",
+        text: (element.textContent ?? "").slice(0, 40),
+        twenty: twentyOf(element),
+        width: drawnInline ? lineRoom(element, firstRect) : content(element).width,
+      },
+    ];
+  });
   return JSON.stringify({ levels: levelBoxes, rootWidth: rootBox.width, texts: textBoxes });
 }
 
@@ -717,9 +800,8 @@ export async function readLevels(editor: Locator): Promise<Geometry> {
   return JSON.parse(text) as Geometry;
 }
 
-/** The text blocks of `geometry` whose content box is narrower than twenty zeros of their font.
- *  A layout unit's rounding is no breach, so a box short by less than a hundredth of a pixel
- *  holds. */
+/** The text blocks of `geometry` whose room is narrower than twenty zeros of their font. A layout
+ *  unit's rounding is no breach, so room short by less than a hundredth of a pixel holds. */
 export function narrowTexts(geometry: Geometry): TextBox[] {
   return geometry.texts.filter((text) => text.width < text.twenty - 0.01);
 }
@@ -1119,9 +1201,16 @@ export function gateProblems(page: string, gates: GateCount, expected: number): 
 // ------------------------------------------------------------------------------------------------
 // Block boxes, for the shallow rows.
 
-/** A block of the document and its box in the document's coordinates: its node type, left, top,
- *  width and height, each to a hundredth of a pixel. */
-type BlockBox = readonly [type: string, left: number, top: number, width: number, height: number];
+/** The drawn bit distinguishes hidden blocks from drawn `display: contents` blocks: both have
+ *  a zero element box, but only the latter has drawn contents. All coordinates remain paired. */
+type BlockBox = readonly [
+  type: string,
+  left: number,
+  top: number,
+  width: number,
+  height: number,
+  drawn: boolean,
+];
 
 /** Every block node of the editor's document, in document order, with the box of the DOM the
  *  editor draws it as (`view.nodeDOM`), and whether the drawing holds a list or a quote that
@@ -1130,17 +1219,24 @@ function readBlockBoxes(dom: Element): string {
   const handle = window.__dispatchEditorHandles?.get(dom);
   if (handle === undefined) throw new Error("the editor has no test handle");
   const round = (value: number): number => Math.round(value * 100) / 100;
-  const boxes: (string | number)[][] = [];
+  const boxes: BlockBox[] = [];
   handle.view.state.doc.descendants((node, pos) => {
     if (!node.isBlock) return false;
     const drawn = handle.view.nodeDOM(pos);
     const box = drawn instanceof Element ? drawn.getBoundingClientRect() : new DOMRect(0, 0, 0, 0);
+    let visible = drawn instanceof Element && drawn.getClientRects().length > 0;
+    if (drawn instanceof Element && !visible) {
+      const range = document.createRange();
+      range.selectNodeContents(drawn);
+      visible = range.getClientRects().length > 0;
+    }
     boxes.push([
       node.type.name,
       round(box.left + window.scrollX),
       round(box.top + window.scrollY),
       round(box.width),
       round(box.height),
+      visible,
     ]);
     return true;
   });
@@ -1202,8 +1298,7 @@ export async function readBlocks(editor: Locator): Promise<BlockReading> {
   return JSON.parse(await editor.evaluate(readBlockBoxes)) as BlockReading;
 }
 
-/** Each way the head's blocks part from the base's: a count or a node type that differs, or a box
- *  edge or size more than `TOLERANCE_PX` away. */
+/** Missing, undrawn and geometrically changed blocks are differences, never eligibility reasons. */
 export function boxDifferences(head: readonly BlockBox[], base: readonly BlockBox[]): string[] {
   if (head.length !== base.length) {
     return [`the head draws ${head.length} blocks where the base draws ${base.length}`];
@@ -1216,25 +1311,33 @@ export function boxDifferences(head: readonly BlockBox[], base: readonly BlockBo
       differences.push(`block ${index} is a ${mine[0]} where the base draws a ${theirs[0]}`);
       return;
     }
+    if (mine[5] !== theirs[5]) {
+      differences.push(
+        `block ${index} (${mine[0]}) is ${mine[5] ? "drawn" : "undrawn"} where the base ` +
+          `is ${theirs[5] ? "drawn" : "undrawn"}`
+      );
+    }
     const parted = [1, 2, 3, 4].some(
       (field) => Math.abs(Number(mine[field]) - Number(theirs[field])) > TOLERANCE_PX
     );
     if (parted) {
       differences.push(
-        `block ${index} (${mine[0]}) is at [${mine.slice(1).join(", ")}] where the base draws ` +
-          `it at [${theirs.slice(1).join(", ")}] (left, top, width, height)`
+        `block ${index} (${mine[0]}) is at [${mine.slice(1, 5).join(", ")}] where the base draws ` +
+          `it at [${theirs.slice(1, 5).join(", ")}] (left, top, width, height)`
       );
     }
   });
   return differences;
 }
 
-/** The node types of `tree` in document order, each after its depth, with the text of each text
- *  node: what the editor's document must hold for a version page to have drawn the stored one. */
+/** The node types of `tree` in document order, each after its depth and a heading with its level,
+ *  with the text of each text node: what the editor's document must hold for a version page to
+ *  have drawn the stored one. The depths keep where one sibling ends and the next starts. */
 export function treeSignature(tree: DocumentJSON): string[] {
   const out: string[] = [];
   const walk = (node: DocumentJSON, depth: number): void => {
-    out.push(node.type === "text" ? `${depth} text ${node.text ?? ""}` : `${depth} ${node.type}`);
+    const kind = node.type === "heading" ? `heading ${String(node.attrs?.level)}` : node.type;
+    out.push(node.type === "text" ? `${depth} text ${node.text ?? ""}` : `${depth} ${kind}`);
     for (const child of node.content ?? []) walk(child, depth + 1);
   };
   walk(tree, 0);
@@ -1263,9 +1366,9 @@ export async function nudgeIndents(page: Page, on: boolean): Promise<void> {
 // ------------------------------------------------------------------------------------------------
 // Typing at the end of the last block of the deepest level.
 
-/** The text of the last text block of the deepest level, and the point at the end of its last
- *  line, inside its content box, after it is scrolled to the middle of the window. Runs in the
- *  page. */
+/** The text of the last text block of the deepest level, the document position its content
+ *  starts at, and the point at the end of its last line, inside its content box, after it is
+ *  scrolled to the middle of the window. Runs in the page. */
 function deepestEnd(root: Element, selectors: typeof SELECTORS): string {
   const levels = new Set(root.querySelectorAll(selectors.levels));
   const chrome = (element: Element): boolean => {
@@ -1289,6 +1392,9 @@ function deepestEnd(root: Element, selectors: typeof SELECTORS): string {
     }
   }
   if (deepest === undefined) throw new Error("the document draws no text block");
+  const handle = window.__dispatchEditorHandles?.get(root);
+  if (handle === undefined) throw new Error("the editor has no test handle");
+  const start = handle.view.state.doc.resolve(handle.view.posAtDOM(deepest, 0)).start();
   deepest.scrollIntoView({ block: "center", inline: "nearest" });
   const box = deepest.getBoundingClientRect();
   const style = getComputedStyle(deepest);
@@ -1300,41 +1406,104 @@ function deepestEnd(root: Element, selectors: typeof SELECTORS): string {
   const last = lines.item(lines.length - 1) ?? box;
   return JSON.stringify({
     depth,
+    start,
     text: deepest.textContent ?? "",
     x: Math.min(last.right + 8, contentRight - 1),
     y: last.top + last.height / 2,
   });
 }
 
+interface TypingTarget {
+  readonly depth: number;
+  readonly start: number;
+  readonly text: string;
+}
+
 /** Clicks at the end of the last text block of the deepest level and types `typed` with the page's
- *  keyboard, and answers that block's text before the click and its level. */
+ *  keyboard, and answers that block as it stood before the click. Its position is read before the
+ *  click, so a caret that typing or a later move takes to another block is read against it. */
 export async function typeAtDeepestEnd(
   page: Page,
   editor: Locator,
   typed: string
-): Promise<{ readonly depth: number; readonly text: string }> {
+): Promise<TypingTarget> {
   const end = JSON.parse(await editor.evaluate(deepestEnd, SELECTORS)) as {
     depth: number;
+    start: number;
     text: string;
     x: number;
     y: number;
   };
   await page.mouse.click(end.x, end.y);
   await page.keyboard.type(typed);
-  return { depth: end.depth, text: end.text };
+  return { depth: end.depth, start: end.start, text: end.text };
 }
 
-/** The caret's rectangle and the part of the document's column the window shows, read through the
- *  check's handle (`view.coordsAtPos` of the selection's head). */
-export async function caretPlace(editor: Locator): Promise<{
+interface CaretReading {
   readonly caret: Box;
   readonly column: Box;
+  readonly diagnostics: unknown;
   readonly inside: boolean;
-}> {
-  const text = await editor.evaluate((dom) => {
+  readonly problems: readonly string[];
+}
+
+/** The caret after typing at the end of `target`, whose text now holds what was typed, read through
+ *  the check's handle. The editor must hold the focus, the page's selection must be one collapsed
+ *  range inside `target`'s block at the editor's own collapsed selection, and that selection must
+ *  stand at the block's end. The editor's model position alone survives a blur and a page
+ *  selection moved elsewhere, so it is not read alone. */
+export async function caretPlace(editor: Locator, target: TypingTarget): Promise<CaretReading> {
+  const text = await editor.evaluate((dom, wanted) => {
     const handle = window.__dispatchEditorHandles?.get(dom);
     if (handle === undefined) throw new Error("the editor has no test handle");
-    const at = handle.view.coordsAtPos(handle.view.state.selection.head);
+    const { view } = handle;
+    const model = view.state.selection;
+    const resolved = view.state.doc.resolve(wanted.start);
+    const block = resolved.parent;
+    const end = resolved.end();
+    const targetDOM = resolved.depth > 0 ? view.nodeDOM(resolved.before()) : null;
+    const selection = window.getSelection();
+    const anchor = selection?.anchorNode ?? null;
+    const focus = selection?.focusNode ?? null;
+    const focused = view.hasFocus();
+    const inTarget =
+      targetDOM instanceof Element &&
+      anchor !== null &&
+      focus !== null &&
+      targetDOM.contains(anchor) &&
+      targetDOM.contains(focus);
+    const mappingErrors: string[] = [];
+    const positionOf = (node: Node | null, offset: number): number | null => {
+      if (node === null || !view.dom.contains(node)) return null;
+      try {
+        return view.posAtDOM(node, offset);
+      } catch (error) {
+        mappingErrors.push(error instanceof Error ? error.message : String(error));
+        return null;
+      }
+    };
+    const anchorPos = positionOf(anchor, selection?.anchorOffset ?? 0);
+    const focusPos = positionOf(focus, selection?.focusOffset ?? 0);
+    const problems: string[] = [];
+    if (!focused) problems.push("the editor does not have focus");
+    if (selection?.rangeCount !== 1 || selection.isCollapsed !== true) {
+      problems.push("the DOM selection is not one collapsed range");
+    }
+    if (!inTarget) problems.push("the DOM selection is outside the last/deepest target block");
+    if (!model.empty || anchorPos !== model.head || focusPos !== model.head) {
+      problems.push("the DOM selection does not equal the collapsed model selection");
+    }
+    if (
+      !block.isTextblock ||
+      resolved.start() !== wanted.start ||
+      block.textContent !== wanted.text
+    ) {
+      problems.push("the target block does not hold the text typing should leave");
+    }
+    if (model.head !== end) {
+      problems.push("the model selection is not at the end of the last/deepest target block");
+    }
+    const at = view.coordsAtPos(model.head);
     const column = dom.getBoundingClientRect();
     const top = Math.max(column.top, 0);
     const bottom = Math.min(column.bottom, window.innerHeight);
@@ -1343,13 +1512,37 @@ export async function caretPlace(editor: Locator): Promise<{
     return JSON.stringify({
       caret: { height: at.bottom - at.top, left: at.left, top: at.top, width: at.right - at.left },
       column: { height: bottom - top, left, top, width: right - left },
+      diagnostics: {
+        activeElement: {
+          className: document.activeElement?.className ?? null,
+          id: document.activeElement?.id ?? null,
+          tag: document.activeElement?.tagName ?? null,
+        },
+        dom: {
+          anchorNode: anchor?.nodeName ?? null,
+          anchorOffset: selection?.anchorOffset ?? null,
+          anchorPos,
+          collapsed: selection?.isCollapsed ?? false,
+          focusNode: focus?.nodeName ?? null,
+          focusOffset: selection?.focusOffset ?? null,
+          focusPos,
+          inTarget,
+          mappingErrors,
+          ranges: selection?.rangeCount ?? 0,
+        },
+        focused,
+        model: { anchor: model.anchor, empty: model.empty, head: model.head },
+        target: { ...wanted, actualText: block.textContent, end },
+      },
+      problems,
     });
-  });
-  const { caret, column } = JSON.parse(text) as { caret: Box; column: Box };
+  }, target);
+  const reading = JSON.parse(text) as Omit<CaretReading, "inside">;
+  const { caret, column } = reading;
   const inside =
     caret.left >= column.left - TOLERANCE_PX &&
     caret.left + caret.width <= column.left + column.width + TOLERANCE_PX &&
     caret.top >= column.top - TOLERANCE_PX &&
     caret.top + caret.height <= column.top + column.height + TOLERANCE_PX;
-  return { caret, column, inside };
+  return { ...reading, inside };
 }

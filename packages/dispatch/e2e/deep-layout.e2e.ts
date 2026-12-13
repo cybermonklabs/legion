@@ -6,8 +6,8 @@
  *  that hangs fails alone and the row goes on:
  *
  *  0. what the page draws, the editor's own document and the server's stored tree each hold the
- *     corpus file's text blocks, with their kinds, their text, their count and the deepest level.
- *     A row whose document differs stops here, before it reads any geometry;
+ *     corpus file's text blocks, heading levels and ordered container boundaries, with their
+ *     text, their count and the deepest level. A difference stops the row before any geometry;
  *  1. the layout rule's instrument (`measureLayout`, `e2e/layout-measure.ts`) finds no breach;
  *  2. the chrome stands as it stands on the same page with a one-paragraph document, both read
  *     from the window's top-left corner with the same sidebar and margin state: the sidebar's
@@ -16,8 +16,10 @@
  *     row; and the sidebar's sticky panel, and the comments column's on a document's page, whole,
  *     at the top of the page and again 720 px further down, or at its bottom, where the page
  *     scrolls (`chromeDifferences`, `e2e/nesting-layout.ts`);
- *  3. every text block that holds text, at every depth, has a content box at least as wide as
- *     twenty zeros of its own font;
+ *  3. every text block that holds text and that the page draws, at every depth, has room at least
+ *     as wide as twenty zeros of its own font: its content box where it is laid out as a block,
+ *     and the width its text can wrap into on its first line where it is drawn inline
+ *     (`TextBox`, `e2e/nesting-layout.ts`);
  *  4. each list, quote and typed-block level keeps the base's indent from the level that holds it
  *     where the base's indent and twenty zeros fit that level's content width, the zeros in the
  *     widest font among the text blocks the level holds at the head, its nested levels' included,
@@ -26,14 +28,19 @@
  *  5. on the editable page alone, a click at the end of the last block of the deepest level and
  *     the keys `zz` leave that block's text followed by `zz` in the drawing, in the editor's
  *     document and in its `getMarkdown()` read back by the headless engine, with every other block
- *     and the nesting unchanged and the caret inside the part of the column the window shows;
- *     steps 1 and 2 then hold again.
+ *     and the nesting unchanged. The editor keeps focus and a collapsed DOM selection at the
+ *     model's intended position in that block, inside the visible column; steps 1 and 2 hold again.
  *
  *  The base must fail step 1 or step 3 for `list-nested-33-deep` and `quotes-nested-100-deep` on
  *  each page, which those rows hold, so the rows see the defect they hold the head against; the
- *  two documents with headings hold the head alone, and ask nothing of the base. The
- *  control row stores `list-nested-33-deep` with its deepest level taken off and holds that step 0
- *  refuses it before any geometry is read. The chrome control row draws `list-nested-33-deep` as a
+ *  two documents with headings hold the head alone, and ask nothing of the base. Three control
+ *  rows store a corpus file changed in one way and hold that step 0 refuses it in what the page
+ *  draws, the editor's document and the server's stored tree before any geometry is read:
+ *  `list-nested-33-deep` without its deepest level, `headings` with its h1 stored as an h2, and
+ *  `blockquote` with its two sibling items merged into one item that holds both paragraphs. The
+ *  caret control types into `blockquote` on the editable page and holds that step 5's caret check
+ *  passes there, and reports the editor's blur, a selection that is not collapsed and a caret moved
+ *  to another block. The chrome control row draws `list-nested-33-deep` as a
  *  priority's description beside a one-paragraph one, holds that step 2 passes there and that the
  *  page scrolls, and holds that step 2 reports each of four changes made to that page in turn: the
  *  sidebar's column moved 2 px, the priority's margin 2 px shorter, the sidebar's sticky panel
@@ -330,8 +337,8 @@ async function checkDeepView(
         "step 3",
         narrow.map(
           (text) =>
-            `the text block ${JSON.stringify(text.text)} at depth ${text.depth} is ` +
-            `${text.width.toFixed(2)} px wide, under the ${text.twenty.toFixed(2)} px of ` +
+            `the ${text.layout} text block ${JSON.stringify(text.text)} at depth ${text.depth} ` +
+            `has ${text.width.toFixed(2)} px of room, under the ${text.twenty.toFixed(2)} px of ` +
             "twenty zeros"
         )
       );
@@ -437,7 +444,7 @@ async function checkDeepView(
           .toEqual([])
           .catch(() => undefined);
         const state = await editorState(editor);
-        const caret = await caretPlace(editor);
+        const caret = await caretPlace(editor, { ...before, text: `${before.text}${TYPED}` });
         const readBack = await engineDocumentWithin(state.markdown, ENGINE_MS);
         return {
           before,
@@ -465,6 +472,7 @@ async function checkDeepView(
         ]);
       }
       fail("step 5", typed);
+      fail("step 5", caret.problems);
       if (!caret.inside) {
         fail("step 5", [
           `the caret stands at ${JSON.stringify(caret.caret)}, outside the part of the column ` +
@@ -537,6 +545,12 @@ for (const { deepest, name } of DEEP_DOCUMENTS) {
   }
 }
 
+const STEP_0_SOURCES = [
+  "the drawn page",
+  "the editor's document",
+  "the server's stored tree",
+] as const;
+
 const CONTROL_TITLE =
   "a version stored without its deepest level fails step 0 before any geometry is read";
 
@@ -562,11 +576,156 @@ test(CONTROL_TITLE, async ({ browser }, testInfo) => {
   expect(record.steps.map(({ step }) => step)).toEqual([REFERENCE_STEP, STEP_0]);
   expect(record.failures.length).toBeGreaterThan(0);
   expect(record.failures.filter((failure) => !failure.startsWith("step 0: "))).toEqual([]);
-  const shallower = `deepest level is ${expected.deepest - 1} where the corpus file's is `;
-  expect(
-    record.failures.some((failure) => failure.includes(`${shallower}${expected.deepest}`)),
-    record.failures.join("\n")
-  ).toBe(true);
+  for (const source of STEP_0_SOURCES) {
+    const shallower =
+      `step 0: ${source}: its deepest level is ${expected.deepest - 1} where the corpus ` +
+      `file's is ${expected.deepest}`;
+    expect(
+      record.failures.some((failure) => failure.startsWith(shallower)),
+      record.failures.join("\n")
+    ).toBe(true);
+  }
+});
+
+/** A sibling merge keeps every text block's path, text and level; only the structure sees it. */
+const SHAPE_CONTROLS = [
+  {
+    blocksPart: true,
+    corpus: ["heading 1", "heading 2", "heading 3"],
+    document: "headings",
+    pattern: /^# /m,
+    replacement: "## ",
+    stored: ["heading 2", "heading 2", "heading 3"],
+    title: "a version stored with its h1 as an h2 fails step 0 before any geometry is read",
+  },
+  {
+    blocksPart: false,
+    corpus: [
+      "open blockquote",
+      "paragraph",
+      "open bullet_list",
+      "open list_item",
+      "paragraph",
+      "close list_item",
+      "open list_item",
+      "paragraph",
+      "close list_item",
+      "close bullet_list",
+      "close blockquote",
+    ],
+    document: "blockquote",
+    pattern: /^> - second item$/m,
+    replacement: ">\n>   second item",
+    stored: [
+      "open blockquote",
+      "paragraph",
+      "open bullet_list",
+      "open list_item",
+      "paragraph",
+      "paragraph",
+      "close list_item",
+      "close bullet_list",
+      "close blockquote",
+    ],
+    title:
+      "a version stored with two sibling items merged into one fails step 0 before any " +
+      "geometry is read",
+  },
+] as const;
+
+for (const control of SHAPE_CONTROLS) {
+  // SLOW(>=2s): two documents stored through the API, one drawn on its page and read back.
+  test(control.title, async ({ browser }, testInfo) => {
+    test.setTimeout(ROW_BUDGET_MS);
+    const entry = fixture(control.document);
+    const expected = shapeOf(entry.pm_json);
+    const markdown = entry.markdown.replace(control.pattern, control.replacement);
+    const stored = shapeOf(engineDocument(markdown));
+    expect(expected.structure, "the corpus file's structure").toEqual(control.corpus);
+    expect(stored.structure, "the stored text's structure").toEqual(control.stored);
+    expect(stored.blocks.map(({ text }) => text)).toEqual(expected.blocks.map(({ text }) => text));
+    expect(stored.deepest).toBe(expected.deepest);
+    expect(
+      JSON.stringify(stored.blocks) !== JSON.stringify(expected.blocks),
+      "whether the text blocks alone part the stored text from the corpus file"
+    ).toBe(control.blocksPart);
+    const record = await checkDeepView(browser, testInfo, {
+      expected,
+      markdown,
+      name: control.title,
+      view: "version",
+    });
+    expect(record.steps.map(({ step }) => step)).toEqual([REFERENCE_STEP, STEP_0]);
+    expect(record.failures.filter((failure) => !failure.startsWith("step 0: "))).toEqual([]);
+    for (const source of STEP_0_SOURCES) {
+      expect(
+        record.failures.some((failure) =>
+          failure.startsWith(`step 0: ${source}: its structure differs`)
+        ),
+        record.failures.join("\n")
+      ).toBe(true);
+    }
+  });
+}
+
+const CARET_CONTROL_TITLE = "step 5 rejects blur, a range and a moved DOM selection";
+
+// SLOW(>=2s): a corpus document drawn in its live editor and typed into through its room.
+test(CARET_CONTROL_TITLE, async ({ browser }, testInfo) => {
+  test.setTimeout(DEADLINES.draw + DEADLINES.type + 60_000);
+  const entry = fixture("blockquote");
+  await seedProject();
+  const seeded = await seedView("editable", entry.markdown, CARET_CONTROL_TITLE);
+  const { context, page } = await openLayoutPage(browser, WINDOW);
+  const record: Record<string, unknown> = {};
+  try {
+    await visit(page, seeded.path);
+    await awaitDrawn(page, "editable", DEADLINES.draw);
+    const editor = editorOf(page, "editable");
+    const before = await typeAtDeepestEnd(page, editor, TYPED);
+    const target = { ...before, text: `${before.text}${TYPED}` };
+    const typed = typedAtDeepest(shapeOf(entry.pm_json), TYPED);
+    await expect
+      .poll(async () => shapeDifferences("drawn", typed, await drawnShape(editor)))
+      .toEqual([]);
+    const clean = await caretPlace(editor, target);
+    record.clean = clean;
+    expect(clean.problems, JSON.stringify(clean)).toEqual([]);
+    expect(clean.inside, JSON.stringify(clean)).toBe(true);
+
+    await editor.evaluate((dom) => {
+      const view = window.__dispatchEditorHandles?.get(dom)?.view;
+      if (view === undefined) throw new Error("the editor has no test handle");
+      view.dom.blur();
+    });
+    const blurred = await caretPlace(editor, target);
+    record.blurred = blurred;
+    expect(blurred.problems).toContain("the editor does not have focus");
+    await editor.evaluate((dom) => window.__dispatchEditorHandles?.get(dom)?.view.focus());
+    expect((await caretPlace(editor, target)).problems).toEqual([]);
+
+    await page.keyboard.press("Shift+ArrowLeft");
+    const range = await caretPlace(editor, target);
+    record.range = range;
+    expect(range.problems).toContain("the DOM selection is not one collapsed range");
+
+    await editor.evaluate((dom) => {
+      const first = dom.querySelector("p");
+      if (first === null) throw new Error("the control draws no first paragraph");
+      const range = document.createRange();
+      range.selectNodeContents(first);
+      range.collapse(true);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    });
+    const moved = await caretPlace(editor, target);
+    record.moved = moved;
+    expect(moved.problems).toContain("the DOM selection is outside the last/deepest target block");
+  } finally {
+    await attachRecord(testInfo, CARET_CONTROL_TITLE, record);
+    await context.close();
+  }
 });
 
 const CHROME_CONTROL_TITLE =
