@@ -728,8 +728,9 @@ var actorRowOwnedBy = map[string]string{
 
 // actorRowOwnsValue reports whether a row this case owns holds val in src: the column equal to it,
 // or, where contains is true, the column's text carrying it, as a lens finding's node id carries
-// the lens and the block it names. A time is read from its text on both sides, so a stored
-// nanosecond the database rounds is rounded alike.
+// the lens and the block it names. A time matches within one microsecond: an answer can carry the
+// nanoseconds of the Go value the row was written from, which the database stores truncated, or
+// the text of a JSON member, which a cast rounds.
 func actorRowOwnsValue(t *testing.T, stack *identifierRoleStack, rec *actorRowRecord, src actorRowSource, val string, contains bool) bool {
 	t.Helper()
 	owned, ok := actorRowOwnedBy[src.table]
@@ -743,7 +744,7 @@ func actorRowOwnsValue(t *testing.T, stack *identifierRoleStack, rec *actorRowRe
 	cmp := `(` + expr + `)::text = $1::text`
 	switch {
 	case src.time:
-		cmp = `(` + expr + `) = ($1::text)::timestamptz`
+		cmp = `(` + expr + `) BETWEEN ($1::text)::timestamptz - interval '1 microsecond' AND ($1::text)::timestamptz + interval '1 microsecond'`
 	case contains:
 		cmp = `strpos((` + expr + `)::text, $1::text) > 0`
 	}

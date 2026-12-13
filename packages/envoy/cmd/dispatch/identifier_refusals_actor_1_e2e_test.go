@@ -9,6 +9,17 @@ import (
 )
 
 func init() {
+	// These routes, or the source PUT the deletes seed with, read the repository through the
+	// GitHub App, so each runs on fresh stacks that serve one.
+	registerIdentifierGitHubEntries(
+		"r01-put-api-v1-projects-key-architecture-sources-owner-repo-actor-id",
+		"r01-put-api-v2-projects-key-architecture-sources-owner-repo-actor-id",
+		"r01-delete-api-v1-projects-key-architecture-sources-owner-repo-actor-id",
+		"r01-delete-api-v2-projects-key-architecture-sources-owner-repo-actor-id",
+		"r01-put-api-v1-projects-key-spec-sources-owner-repo-actor-id",
+		"r01-put-api-v1-settings-delivery-actor-id",
+		"r01-put-api-v2-settings-delivery-actor-id",
+	)
 	actorRowRegister([]actorRowSpec{
 		{
 			id:      "r01-post-api-v1-issues-key-artifacts-actor-id-json",
