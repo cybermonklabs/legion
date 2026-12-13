@@ -90,29 +90,40 @@ for (const nested of [true, false]) {
   test(`Escape closes only the topmost ${nested ? "nested" : "sibling"} controlled dialog`, async () => {
     const user = userEvent.setup();
     const closed = { outer: 0, inner: 0 };
-    const inner = (
-      <Sheet
-        label="Inner"
-        open
-        onClose={() => {
-          closed.inner += 1;
-        }}
-      />
-    );
-    const view = render(
-      <KeymapProvider>
+    const page = (withInner: boolean) => {
+      const inner = withInner ? (
         <Sheet
-          label="Outer"
+          label="Inner"
           open
           onClose={() => {
-            closed.outer += 1;
+            closed.inner += 1;
           }}
-        >
-          {nested ? inner : null}
-        </Sheet>
-        {nested ? null : inner}
-      </KeymapProvider>
-    );
+        />
+      ) : null;
+      return (
+        <KeymapProvider>
+          <Sheet
+            label="Outer"
+            open
+            onClose={() => {
+              closed.outer += 1;
+            }}
+          >
+            {nested ? inner : null}
+          </Sheet>
+          {nested ? null : inner}
+        </KeymapProvider>
+      );
+    };
+    const view = render(page(nested));
+    if (!nested) {
+      // A sibling opens over the open dialog, as the Inbox drawer opens over the phone nav sheet.
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "First control of Outer" })).toHaveFocus()
+      );
+      view.rerender(page(true));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Outer" })).toBeNull());
+    }
     try {
       await user.keyboard("{Escape}");
       expect(closed).toEqual({ outer: 0, inner: 1 });
@@ -698,9 +709,23 @@ test("under StrictMode an unrelated modal closes the panel on each opening", asy
   }
 });
 
+/** Whether the page's scroll is locked: the overflow of the element that scrolls the viewport,
+ *  which Base UI's scroll lock writes as `overflow-y`/`overflow-x` a task after a modal opens. */
+function pageScrollLocked(): boolean {
+  return [document.documentElement, document.body].some((element) =>
+    /hidden|clip/.test(getComputedStyle(element).overflowY)
+  );
+}
+
+/** The inline styles a scroll lock writes and its release must put back exactly. */
+function pageInlineStyles(): readonly string[] {
+  return [document.documentElement.style.cssText, document.body.style.cssText];
+}
+
 test("nested modals isolate the page and keep scroll locked until the last modal closes", async () => {
   const user = userEvent.setup();
-  const before = [document.body.style.overflow, document.documentElement.style.overflow];
+  const before = pageInlineStyles();
+  expect(pageScrollLocked()).toBe(false);
   const view = render(
     <KeymapProvider>
       <button type="button">Behind</button>
@@ -711,21 +736,16 @@ test("nested modals isolate the page and keep scroll locked until the last modal
     await user.click(screen.getByRole("button", { name: "Opener" }));
     expect(screen.queryByRole("button", { name: "Behind" })).toBeNull();
     expect(screen.getByRole("button", { name: "First control of Inner" })).toBeInTheDocument();
-    expect(`${document.body.style.overflow} ${document.documentElement.style.overflow}`).toContain(
-      "hidden"
-    );
+    await waitFor(() => expect(pageScrollLocked()).toBe(true));
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("button", { name: "Behind" })).toBeNull();
-    expect(`${document.body.style.overflow} ${document.documentElement.style.overflow}`).toContain(
-      "hidden"
-    );
+    // A released lock comes off a task later, so the outer modal's lock is read after that task.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(pageScrollLocked()).toBe(true);
     await user.keyboard("{Escape}");
     expect(screen.getByRole("button", { name: "Behind" })).toBeInTheDocument();
-    await waitFor(() =>
-      expect([document.body.style.overflow, document.documentElement.style.overflow]).toEqual(
-        before
-      )
-    );
+    await waitFor(() => expect(pageInlineStyles()).toEqual(before));
+    expect(pageScrollLocked()).toBe(false);
   } finally {
     view.unmount();
   }
@@ -870,7 +890,8 @@ test("a kept-mounted thread closed while focus is in its portalled list returns 
     expect(thread.contains(list)).toBe(false);
     expect(list.contains(document.activeElement)).toBe(true);
     act(() => closeThread.current());
-    expect(screen.queryByRole("dialog", { name: "Thread" })).toBeNull();
+    // A kept-mounted popup finishes its exit after the close commits.
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Thread" })).toBeNull());
     expect(opener).toHaveFocus();
   } finally {
     view.unmount();
