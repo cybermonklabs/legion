@@ -15,7 +15,7 @@ Its 45-minute limit is a first-run ceiling, not a measurement.
 
 The two arms differ in the inner recorder alone.
 The corrected recorder is the checkout's `install.sh` build.
-The base recorder is the build of the `install.sh` in the worktree (`BASE_DIR`) of `BASE`, the commit `refs/tags/preserve/INFRA-8089/base-strace-recorder-r5` names: the head with only the recorder correction taken out of the recipe, a constructed arm and not an untouched `main`.
+The base recorder is the build of the `install.sh` in the worktree (`BASE_DIR`) of `BASE`, the commit `refs/tags/preserve/INFRA-8089/base-strace-recorder-r6` names: the head with only the recorder correction taken out of the recipe, a constructed arm and not an untouched `main`.
 Both arms run the same head tree, helper, overlay, launcher, supervisor, outer tracer and `LEGION_PREPUSH_STRACE` interface; [the helpers' document](./prepush-strace-helpers.md) gives the process tree, the filter, the selected query and its witness.
 
 |step|what it runs|
