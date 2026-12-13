@@ -3039,7 +3039,7 @@ func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 			t.Fatal("precondition: the new client's consumer request was already answered")
 		}
 		if deleted, err := consumers.Delete(testwait.Context(t), "ses.no.consumer", nil); err != nil || deleted != (SessionConsumerDelete{}) {
-			t.Fatalf("Delete of an id that names no consumer = %+v, %v; want no deletion, nil", deleted, err)
+			t.Fatalf("Delete of an id that names no consumer = %+v, %v; want the zero answer, nil", deleted, err)
 		}
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("a fixed-mode delete that sent no consumer request recorded an answer")
@@ -3051,7 +3051,7 @@ func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 			t.Fatal("precondition: the new client's consumer request was already answered")
 		}
 		if deleted, err := consumers.Delete(testwait.Context(t), "ses.no.consumer", nil); err != nil || deleted != (SessionConsumerDelete{}) {
-			t.Fatalf("Delete of a key the naming rule refuses = %+v, %v; want no deletion, nil", deleted, err)
+			t.Fatalf("Delete of a key the naming rule refuses = %+v, %v; want the zero answer, nil", deleted, err)
 		}
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("a fresh-mode delete of a refused key recorded a consumer answer")
@@ -3063,7 +3063,7 @@ func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 			t.Fatal("precondition: the new client's consumer request was already answered")
 		}
 		if deleted, err := consumers.Delete(testwait.Context(t), "ses_no_selection_record", nil); err != nil || deleted != (SessionConsumerDelete{}) {
-			t.Fatalf("Delete of a session with no selection record = %+v, %v; want no deletion, nil", deleted, err)
+			t.Fatalf("Delete of a session with no selection record = %+v, %v; want the zero answer, nil", deleted, err)
 		}
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("a fresh-mode delete with no current consumer recorded a consumer answer")
@@ -3101,14 +3101,14 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		_, consumers := sessionConsumersOnStream(t)
 		ctx := testwait.Context(t)
 		if deleted, answered, err := consumers.DeleteAnswered(ctx, "ses_missing_answer", nil); deleted != (SessionConsumerDelete{}) || !answered || err != nil {
-			t.Fatalf("DeleteAnswered of a missing consumer = %+v, %t, %v; want no deletion, true, nil", deleted, answered, err)
+			t.Fatalf("DeleteAnswered of a missing consumer = %+v, %t, %v; want the zero answer, true, nil", deleted, answered, err)
 		}
 		if !consumers.ConsumerCallAnswered() {
 			t.Fatal("the real not-found reply did not set the permanent reply record")
 		}
 		for range 2 {
 			if deleted, answered, err := consumers.DeleteAnswered(ctx, "ses.no.consumer", nil); deleted != (SessionConsumerDelete{}) || answered || err != nil {
-				t.Fatalf("no-call DeleteAnswered after an earlier reply = %+v, %t, %v; want no deletion, false, nil", deleted, answered, err)
+				t.Fatalf("no-call DeleteAnswered after an earlier reply = %+v, %t, %v; want the zero answer, false, nil", deleted, answered, err)
 			}
 		}
 	})
@@ -3145,7 +3145,7 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		}
 		for _, key := range []string{sessionID, "ses_no_selection_record", "ses.no.consumer"} {
 			if deleted, answered, err := consumers.DeleteAnswered(ctx, key, nil); deleted != (SessionConsumerDelete{}) || answered || err != nil {
-				t.Fatalf("fresh no-call DeleteAnswered(%q) after an earlier reply = %+v, %t, %v; want no deletion, false, nil", key, deleted, answered, err)
+				t.Fatalf("fresh no-call DeleteAnswered(%q) after an earlier reply = %+v, %t, %v; want the zero answer, false, nil", key, deleted, answered, err)
 			}
 		}
 	})
@@ -3154,7 +3154,7 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		consumers := sessionConsumersOn(clientOwning(conn), 0, nil)
 		deleted, answered, err := consumers.DeleteAnswered(testwait.Context(t), "ses_denied_delete", nil)
 		if deleted != (SessionConsumerDelete{}) || answered || !errors.Is(err, ErrConsumerNotGranted) || !errors.Is(err, ErrPublishDenied) {
-			t.Fatalf("denied DeleteAnswered = %+v, %t, %v; want no deletion, false, ErrConsumerNotGranted wrapping ErrPublishDenied", deleted, answered, err)
+			t.Fatalf("denied DeleteAnswered = %+v, %t, %v; want the zero answer, false, ErrConsumerNotGranted wrapping ErrPublishDenied", deleted, answered, err)
 		}
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("the denied request set the permanent reply record")
@@ -3199,7 +3199,7 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		for range 256 {
 			for _, key := range []string{"ses.no.consumer", "ses_concurrent_no_selection"} {
 				if deleted, answered, err := consumers.DeleteAnswered(ctx, key, nil); deleted != (SessionConsumerDelete{}) || answered || err != nil {
-					t.Fatalf("no-call DeleteAnswered(%q) beside answered Info calls = %+v, %t, %v; want no deletion, false, nil", key, deleted, answered, err)
+					t.Fatalf("no-call DeleteAnswered(%q) beside answered Info calls = %+v, %t, %v; want the zero answer, false, nil", key, deleted, answered, err)
 				}
 			}
 		}
