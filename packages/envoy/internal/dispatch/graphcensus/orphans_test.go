@@ -301,7 +301,7 @@ func TestTheStaleLensSweepTakesTheStoreLockOrder(t *testing.T) {
 	nodeRow := func(name, kind, id string) *lockstep.Hold {
 		return lockstep.HoldRow(t, database, &lockstep.Hold{
 			Name: name, Step: lockstep.StepNode, Taken: true, Kind: kind, ID: id,
-			Statement: "with active as materialized (",
+			Statement: "insert into graph_nodes (",
 		}, `select 1 from graph_nodes where kind = $1 and id = $2 for update`, kind, id)
 	}
 	findingRow := nodeRow("the finding's node row", refs.BlockNodeKind, finding)

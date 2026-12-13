@@ -341,7 +341,7 @@ func requireEarlyTupleAppendIsDetected(t *testing.T) {
 	}, []graphstore.Node{node}, nil)
 	tuples := holdFirstTupleAppend(t, database, &lockstep.Hold{
 		Name: "the early real tuple append", Step: lockstep.StepTuple, Taken: true,
-		Statement: "with written as (",
+		Statement: "insert into graph_tuples (",
 	})
 	writer := storetest.SingleConnection(t, database)
 	var pid uint32

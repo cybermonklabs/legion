@@ -135,6 +135,17 @@ Only the party-owned branch consumes that fact; a held primary project ignores i
 A tuple end or message-block node with an empty primary copy uses the ownership resolver with the statement's cached viewer set.
 Native message nodes select the branch from their own project and parties, without an owner lookup.
 
+**A restored-plant cache proof needs a genuine head transition.**
+The `plant`-tagged API checks use an isolated restored database through `DISPATCH_PLANT_DATABASE_URL`.
+The timing copy keeps its original corpus and first full fill; preparation must not synthesize document history there.
+When the complete natural-head scan finds no eligible document, the auxiliary proof requires `DISPATCH_PLANT_AUX_DATABASE_URL` for a distinct clone of the same frozen plant, made before either first fill.
+`DISPATCH_PLANT_AUX_SOURCE` identifies the frozen source and `DISPATCH_PLANT_AUX_COPY` identifies that clone.
+Reserve storage for both databases, their migration and fill writes, and WAL.
+Run auxiliary preparation after the timing series, never during a timing or control window.
+Its latency is separate from the untouched timing copy's first-read cost.
+The fault-control overlay is written under `DISPATCH_PLANT_CACHE_OVERLAY_DIR` inside `TMPDIR`; compile it with `go test -overlay=<directory>/overlay.json -tags plant -c`.
+Only the `fresh-load observation failed` refusal establishes the version-only cache control, not an earlier preparation failure.
+
 **Copied approvals retain the review's carried version.**
 Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
 It backfills existing requests and fills older builds' later writes, without overwriting an explicit member or rewriting events.
