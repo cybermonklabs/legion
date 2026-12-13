@@ -385,7 +385,7 @@ func footnoteReferenceLabels(doc *Node) []string {
 // label matches it, and a reference that matches none stays text. Each document reads its
 // references in document order with the label each carries. A label of 1,500 characters is past
 // the 999 characters that parser takes for a label, so neither its definition nor its references
-// read as footnotes, where goldmark's footnote parser bounded no label's length.
+// read as footnotes.
 func TestFootnoteReferencesResolveAsTheBrowserReadsThem(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("l", 1500)

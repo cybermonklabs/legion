@@ -85,7 +85,6 @@ func TestEveryTableReadsAsWideAsItsHeader(t *testing.T) {
 		}
 		return text.String()
 	}
-	// The same seeded sequence goldmark's comparison drew: 21,174 tables, 5,000 of which it compared.
 	for index := range 21174 {
 		prefix := []string{"", "> ", "- "}[random.IntN(3)]
 		var source strings.Builder
@@ -143,10 +142,9 @@ func TestEveryTableReadsAsWideAsItsHeader(t *testing.T) {
 	t.Logf("%d inputs: %d tables read, %d refused for a wide row", len(inputs), tables, wide)
 }
 
-// Every table goldmark reads is paid for before its cells are built, however it is written: body
-// rows narrower than the delimiter row, which goldmark pads with the rest; a setext underline
-// under the table, which goldmark's setext parser asks the table transformer about first; and
-// rows of `=`, each such a question.
+// A table whose short rows would be padded past the padding limit is refused within a bounded
+// allocation, however it is written: body rows narrower than the delimiter row, a setext underline
+// under the table, and rows of `=` under it.
 func TestParseChargesEveryTableGoldmarkReads(t *testing.T) {
 	const maximumAllocation = 8 << 20
 	for _, shape := range []struct {
@@ -191,9 +189,7 @@ func TestParseChargesEveryTableGoldmarkReads(t *testing.T) {
 	}
 }
 
-// Goldmark's setext parser asks about every line opening with `=` or `-` under an open paragraph,
-// and each asks whether the paragraph's lines make a table: read once each, a paragraph of such
-// lines costs what its lines do, where reading them all for every question cost their square.
+// Thousands of lines opening with `=` under a paragraph or a table read within a fixed allocation.
 func TestSetextLookAheadReadsEachLineOnce(t *testing.T) {
 	const maximumAllocation = 32 << 20
 	for _, shape := range []struct {
@@ -221,11 +217,9 @@ func TestSetextLookAheadReadsEachLineOnce(t *testing.T) {
 }
 
 // A cell ends at every `|` that no odd run of backslashes stands before, inside code and links too,
-// and goldmark drops the cells a body row holds past its delimiter row's, which the browser editor's
-// parser keeps: a row whose code span holds a bare `|` lost the rest of its text when it was stored.
-// Such a row is refused, in a container and after text in its paragraph too, naming what it holds
-// and both ways to write it, as is one a `|` after two backslashes widens; written `\|`, the same
-// row is read whole.
+// and a row holding more cells than its table is refused, in a container and after text in its
+// paragraph too, naming what it holds and both ways to write it, as is one a `|` after two
+// backslashes widens; written `\|`, the same row is read whole.
 func TestParseRefusesARowHoldingMoreCellsThanItsTable(t *testing.T) {
 	t.Parallel()
 	const row = "| `runtime.ts` | Hold `x: Promise<void> | undefined`; every caller waits. |\n"
@@ -250,7 +244,7 @@ func TestParseRefusesARowHoldingMoreCellsThanItsTable(t *testing.T) {
 	if _, err := ParseForWrite("| a | b |\n| - | - |\n| p | q | z \\|\n", nil); err == nil || !strings.Contains(err.Error(), `written "| p | q | z \|"`) {
 		t.Errorf("a row holding a backslash is refused with %v, want it quoted as written", err)
 	}
-	// Past the table's width goldmark drops only blank cells here, and the text is all kept.
+	// Past the table's width only blank cells are dropped here, and the text is all kept.
 	blank, err := ParseForWrite("| a | b |\n| - | - |\n| x | y | |\n", nil)
 	if err != nil {
 		t.Fatalf("a row whose third cell is blank = %v, want it read", err)
@@ -267,9 +261,8 @@ func TestParseRefusesARowHoldingMoreCellsThanItsTable(t *testing.T) {
 	}
 }
 
-// Goldmark drops a row's closing pipe whatever stands before it, so `| x | y \|` read `y \`, where
-// the browser editor's parser reads a closing pipe an odd run of backslashes escapes as the last
-// cell's text. After an even run the pipe closes the row in both.
+// The browser editor's parser reads a closing pipe an odd run of backslashes escapes as the last
+// cell's text. After an even run the pipe closes the row.
 func TestParseKeepsAnEscapedClosingPipeInTheLastCell(t *testing.T) {
 	t.Parallel()
 	for markdown, want := range map[string][2]string{
@@ -328,10 +321,9 @@ func TestParseReadsASplitRowEndingInAnEscapedPipe(t *testing.T) {
 }
 
 // The browser editor's parser pairs backslashes before a `|` in a table row, so a `|` after an even
-// run of them, two or more, ends the cell and one after an odd run is the cell's text, where
-// goldmark ends a cell only at a `|` with no backslash right before it. Parse reads each row's
-// cells as that parser does: in a body row, in the header, where the row opens, and in a code
-// span, which a `|` ends a cell in as it does anywhere. A header that reads wider than its
+// run of them, two or more, ends the cell and one after an odd run is the cell's text. Parse reads
+// each row's cells as that parser does: in a body row, in the header, where the row opens, and in
+// a code span, which a `|` ends a cell in as it does anywhere. A header that reads wider than its
 // delimiter row makes no table there, and the lines stay a paragraph. Each table renders as
 // markdown that reads back the same.
 func TestParseEndsACellAtAPipeAfterAnEvenRunOfBackslashes(t *testing.T) {

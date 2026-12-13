@@ -100,11 +100,11 @@ func TestEngineWriteJSONIsNodeJSON(t *testing.T) {
 	}
 }
 
-// The writer reads only each type's declared attributes, as main's Go writer did, so the
-// engine's input leaves out every attribute a node or mark carries outside them: an annotation a
-// Yjs peer set (here a channel, which no JSON can hold, and a number), a malformed value of a
-// declared attribute (a heading's level as a string) and a mark's unknown key. Node.JSON keeps
-// them all and still refuses the channel. A typed block's declared attributes are its own and stay.
+// The writer reads only each type's declared attributes, so the engine's input leaves out every
+// attribute a node or mark carries outside them: an annotation a Yjs peer set (here a channel,
+// which no JSON can hold, and a number), a malformed value of a declared attribute (a heading's
+// level as a string) and a mark's unknown key. Node.JSON keeps them all and still refuses the
+// channel. A typed block's declared attributes are its own and stay.
 func TestEngineWriteJSONLeavesOutAttributesTheWriterDoesNotRead(t *testing.T) {
 	t.Parallel()
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
