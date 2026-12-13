@@ -142,11 +142,13 @@ An agent host's own poll sends `since` 72 hours before the present (`packages/en
 So under a token that carries a cut, that poll gets the items from that time to the cut, which are none when the cut is more than 72 hours old, and it is never refused.
 At a cut, `GET /api/v1/asks/open` counts each `age_seconds` from the cut.
 
-**Two members already named `as_of`** keep their meaning: the database time at which the answer stands.
+**A response member named `as_of`** is not proof that Dispatch read at a cut.
 `GET /api/v1/asks/open` answers `as_of`, and at a cut that member is the cut.
 `GET /api/v1/me/replies` answers `as_of`, the time of the snapshot that Mark all read passes back, and that route keeps no history and refuses the parameter `as_of`.
-Neither member tells a client that Dispatch read at a cut, because a build before this change sends them too.
-Only `Dispatch-As-Of` does.
+Present-time `GET /api/v2/asks` also answers `as_of`, from `statement_timestamp()` in its repeatable-read transaction ([`listAsksV2`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/v2_asks.go)).
+That member adds no historical-cut support to the route.
+A build before historical reads already sent the v1 members.
+Only `Dispatch-As-Of` tells a client that Dispatch read at a cut.
 
 **The error of a cut.**
 Nothing records when a transaction committed.

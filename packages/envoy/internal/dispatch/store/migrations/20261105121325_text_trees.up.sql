@@ -6,10 +6,12 @@
 -- sjawhar/legion#2712 (INFRA-635): a response carries the display tree of every stored text it
 -- answers with (api's display_trees.go), and until now every one of those trees was read from the
 -- markdown on the request, kept only in the 64 MiB byte-LRU one process holds
--- (pmdoc.DisplayCacheBytes), which a restart loses. A tree stored here outlives the process: the
--- write that stores a text hands the store of its tree to background work after commit
--- (`api.storeTreesDetached`), so it answers without waiting for that derived insert. A read
--- before the tree lands reads the markdown and answers the same bytes.
+-- (pmdoc.DisplayCacheBytes), which a restart loses. A tree stored here outlives the process.
+-- API writes that call `api.storeTreesDetached` hand its insert to background work after
+-- commit and answer without waiting. Document-version writes collected by `docs.Ledger`
+-- instead attempt the insert synchronously after the version transaction commits, before
+-- `Ledger.Commit` returns. Tree storage is optional: a read missing its tree from both the
+-- cache and the table parses the markdown and answers the same bytes.
 --
 --   sum         the SHA-256 of the text, exactly as pmdoc keys its own cache of the trees it reads
 --               (displayCacheKey). Keying on the text rather than on the row that holds it means a
@@ -46,6 +48,7 @@
 -- (`internal/dispatch/store/README.md`). No existing row is read, refused or rewritten, and
 -- rolling back past it is an image rollback alone.
 -- replaces: 20261105121325_text_trees.up.sql sha256:78e0c8d1efe106f20f537e25107852113e9cf58b229d88cb9d3138bc0663a548
+-- replaces: 20261105121325_text_trees.up.sql sha256:5a92152c866e561ea2552ba94e88b59c2c000bb2d605bdd651be04855e3bbf1d
 create table text_trees (
     sum bytea not null,
     mode smallint not null,

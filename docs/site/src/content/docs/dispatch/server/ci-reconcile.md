@@ -212,7 +212,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   The loop reads a head it failed on again 1 minute later, and after each further failure of the episode waits twice as long, up to 8 minutes (`verifyRetryAfter`); a new episode is read at once.
   A status listing GitHub refuses costs the answer the head's statuses alone; a rate limit counts as no failure, and only a limit on the App's budget ends the loop's pass.
   While another App's check suite of the head has not completed and has runs in it, the loop writes what it read and no answer.
-  A GitHub Actions suite that has not completed holds the answer while one of its runs on the head is unfinished, while its newest change is inside `actionsSuiteQuiet`, or while one of those times does not parse.
+  The loop skips an unfinished suite whose `latest_check_runs_count` is missing, invalid or nonpositive before considering its timestamps or App.
+  A GitHub Actions suite that has not completed and has a positive `latest_check_runs_count` holds the answer while one of its runs on the head is unfinished, while its newest change is inside `actionsSuiteQuiet`, or while one of those times does not parse.
   The newest change is the latest of the suite's `updated_at` and its runs' `completed_at`.
   Once quiet, a whole read can answer when no run of the suite is unfinished and, where this process has a prior set of its run ids, none was added since that read.
   The loop logs `ci verify answered past an open GitHub Actions suite whose runs all completed` with the suite and its newest change.

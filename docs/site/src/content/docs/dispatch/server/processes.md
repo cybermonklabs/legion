@@ -556,11 +556,13 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Shared listeners alone own the stream and its configuration generation (`dispatch.stream-generation`, `streamConfigGeneration` in `internal/bus/stream.go`).
   An earlier Dispatch build that still owns the stream may reconcile it until that process stops.
   Delivery durables still carry `dispatch.consumer-generation`, and a durable configuration change takes a new generation (`consumerConfigGeneration` in `internal/dispatch/delivery/intake.go`).
-  An intake that finds a higher generation recreates its durable with the deployed configuration, so build N does not revert what build N+1 set.
+  An intake that finds a higher generation uses the deployed configuration when taking over its durable, so build N does not revert what build N+1 set (`takeOverConfig` and `keptConfig` in [`delivery/takeover_start.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/takeover_start.go)).
+  The take-over keeps and updates the existing consumer where allowed and recreates it otherwise ([`delivery/held_durable_takeover.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/held_durable_takeover.go)).
   Each client uses the transport the deployed stream's subjects call for (`bus.Client.UsesCoreTransport`).
   A topic that an older build does not store itself but a newer listener added to the stream is published with its message id.
   A topic the client stores itself is never sent over core NATS.
-  If the deployed stream does not capture it, the publish sends nothing and fails with `bus.ErrSubjectNotDeployed`, so a queued message to a session no listener holds settles failed and the build announcer leaves its announcement unpublished for the next pass.
+  If a successful fresh read of the deployed stream's subjects confirms that it does not capture the topic, the publish sends nothing and fails with `bus.ErrSubjectNotDeployed`, so a queued message to a session no listener holds settles failed and the build announcer leaves its announcement unpublished for the next pass.
+  If no fresh subjects answer is available, the publisher attempts JetStream instead (`undeployedOnFreshRead` in [`internal/bus/nats.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/bus/nats.go) and `publishAckOn` in [`internal/bus/publish_transport.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/bus/publish_transport.go)).
   Retiring a subject remains an operator step once no deployed build needs it (`streamReconciliation`).
   Each delivery durable has one intake holder at a time, the process that holds its `duty.Hold` (above).
 
