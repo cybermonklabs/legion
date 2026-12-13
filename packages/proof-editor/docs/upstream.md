@@ -83,6 +83,12 @@ Bun's test runtime reads one build of each pair, `lib/` and `dist/index.js`, so 
 It also checks that each named local `tests/….test.ts` file exists.
 It does not check the repository-root Playwright paths.
 
+`bun run parity-fuzz --phase patches` compares the four parser optimizations against matching-version unpatched packages.
+Before comparison, `scripts/parity-oracle.ts` checks each source in its optimization-marker inventory: every marker must be present in the workspace and absent from the oracle.
+An oracle with only one core optimization, whether the label-end scan or the list-continuation fast path, is refused before either engine loads.
+These markers identify optimizations under comparison, not correctness-only changes.
+`tests/parity-oracle.test.ts` checks clean references, each optimization alone in a reference and each optimization missing from the workspace, using installed sources and the repository's patches.
+
 `@milkdown/plugin-clipboard` carries no patch: the paste behaviour its patch held is `src/clipboard-paste.ts`, and `tests/clipboard-paste.test.ts`'s first row fails if a patch of that package comes back holding a `legion:` region.
 
 `src/caret-on-focus.ts` is legion's own module, not a patch.
