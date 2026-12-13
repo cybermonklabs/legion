@@ -91,8 +91,13 @@ func typeScope(fact Fact) treelock.Scope {
 		}
 		return treelock.ForPullRequestHead(f.Repo, f.Branch, f.BaseRepository())
 	case ListenerWake:
-		if f.Kind == ListenerWakeRole {
+		switch f.Kind {
+		case ListenerWakeRole:
 			return treelock.ForClaims(f.Role)
+		case ListenerWakeAgent, ListenerWakeFollowed:
+			// An agent's message and a followed topic are read and written by their session
+			// (workflow's wake): the tree of the claim that holds it, or no tree where none does.
+			return treelock.ForSessions(f.Session)
 		}
 		return treelock.Exclusive()
 	case CatchUpApplied:

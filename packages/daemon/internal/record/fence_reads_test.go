@@ -39,6 +39,10 @@ var projectReadAllowed = map[string]string{
 	"internal/platform/pg Lock":                                "an advisory lock statement, which names the outbox only in its lock's key and reads no row",
 	"internal/platform/pg TakeLock":                            "an advisory lock statement, which names the outbox only in its lock's key and reads no row",
 	"internal/record readMergeSchema":                          "a read of the catalog, which names issues and pull_requests to to_regclass and reads no row",
+	"internal/record Postgres.SessionClaim": "one session's claim, by the key (project, kind, name) of claim_sessions, " +
+		"which the classifier does not read as a key predicate",
+	"internal/treelock withSessionClaims": "the claims of the sessions a scope names, by the key of claim_sessions, " +
+		"which the classifier does not read as a key predicate",
 	"internal/treelock ProjectReadOfAncestors": "the ancestor guard's own read: the issue rows of the ancestors it is given, by key from " +
 		"an array (key = an element of unnest($1)), which the classifier does not read as a key predicate",
 }
