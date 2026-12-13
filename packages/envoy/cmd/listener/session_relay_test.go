@@ -2984,7 +2984,7 @@ func TestARefusedFrameComesBackOnTheLadderRatherThanEverySecond(t *testing.T) {
 			break
 		}
 	}
-	for _, phase := range []string{"probe", "pause", "registration"} {
+	for _, phase := range []string{"probe", "pause", "registration", "role claim refusal", "role copy refusal"} {
 		t.Run("paused "+phase, func(t *testing.T) {
 			testPausedProbeNakPacing(t, phase)
 		})
@@ -3003,7 +3003,19 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 	agent := contracts.LegacyAgentSubject(sessionID)
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	first, _ := rig.storeEvent(t, agent)
+	roleRefusal := phase == "role claim refusal" || phase == "role copy refusal"
+	const role = "paused-probe-refusal"
+	var first contracts.Envelope
+	if roleRefusal {
+		grantRoleClaim(t, rig.mux, sessionID, role, "", false)
+		first = listenerTestEnvelope(agent, "probe-role-"+id.New())
+		first.Role = role
+		if _, err := rig.harness.client.JS().Publish(agent, marshalListenerEnvelope(t, first)); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		first, _ = rig.storeEvent(t, agent)
+	}
 	var frame relayedFrame
 	for delivery := range 3 {
 		frame = standIn.receive(t, 1)[0]
@@ -3016,16 +3028,33 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 		}
 	}
 	naks := recordRelayNaks(t, rig, []relayedFrame{frame})
+	var run *relayRun
+	withHeldRelayFrame(t, rig, frame, func(held *relayFrame) { run = held.run })
 	expireReceiptWait(t, fake)
 	backoff := fake.Now().Add(relayPauseFirst)
 	fake.AwaitArmedAt(t, "the pause on the third delivery", backoff)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	later, _ := rig.storeEvent(t, agent)
-	if phase != "pause" {
-		fake.Set(backoff)
-		frame = standIn.receive(t, 1)[0]
-		requireFrames(t, []relayedFrame{frame}, first)
-		fake.AwaitArmedAt(t, "the third delivery probe's receipt wait", fake.Now().Add(relayReceiptWait))
+	var refuse atomic.Bool
+	if roleRefusal {
+		refuse.Store(true)
+		setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{
+			relayClaimRead: func(string) error {
+				if phase == "role claim refusal" && refuse.Load() {
+					return errDelivererRefused
+				}
+				return nil
+			},
+			relayCopy: func(string, uint64) error {
+				if refuse.Load() {
+					return errDelivererRefused
+				}
+				return nil
+			},
+		})
+		if phase == "role copy refusal" {
+			releaseRoleThrough(t, rig.mux, rig.harness.registry, sessionID, role, "")
+		}
 	}
 	readConsumer := func() *jetstream.ConsumerInfo {
 		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
@@ -3035,12 +3064,26 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 		return info
 	}
 	before := readConsumer()
+	if phase != "pause" {
+		fake.Set(backoff)
+		if roleRefusal {
+			if got := testwait.Receive(t, "the retained role probe's refusal NAK", naks); got != thirdDelay {
+				t.Fatalf("role refusal asked for NAK delay %s, want %s", got, thirdDelay)
+			}
+		} else {
+			frame = standIn.receive(t, 1)[0]
+			requireFrames(t, []relayedFrame{frame}, first)
+			fake.AwaitArmedAt(t, "the third delivery probe's receipt wait", fake.Now().Add(relayReceiptWait))
+		}
+	}
 	until := fake.Now().Add(thirdDelay)
-	standIn.reply(frame, relayReplyNak)
+	if !roleRefusal {
+		standIn.reply(frame, relayReplyNak)
+	}
 	testwait.Until(t, "the existing NAK delay to guard the full rewind", func() ([]time.Time, bool) {
 		after := readConsumer()
 		if after.Name != before.Name || !after.Created.Equal(before.Created) {
-			t.Fatalf("a paused probe's NAK recreated the consumer before its %s delay", thirdDelay)
+			t.Fatalf("%s: a paused probe's NAK recreated the consumer before its %s delay", phase, thirdDelay)
 		}
 		armed := fake.Armed()
 		return armed, slices.ContainsFunc(armed, until.Equal)
@@ -3050,9 +3093,26 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 		t.Fatalf("retained probe NAK invoked the unfenced old acker with %s", got)
 	default:
 	}
+	refuse.Store(false)
+	if phase == "role copy refusal" {
+		grantRoleClaim(t, rig.mux, sessionID, role, "", false)
+	}
 	if phase == "registration" {
 		// A same-epoch heartbeat does not bypass a NAK delay; only a new epoch restarts at once.
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+		mark := rig.deps.consumers.mark()
+		rig.relays.registered(sessionID, false, mark)
+		testwait.Until(t, "the relay manager to apply the same-epoch heartbeat", func() (uint64, bool) {
+			run.exitMu.Lock()
+			defer run.exitMu.Unlock()
+			select {
+			case got := <-run.resume:
+				run.resume <- got
+				return got, got == mark
+			default:
+				return 0, false
+			}
+		})
 		requireRelayStillPaused(t, fake, until, standIn)
 		after := readConsumer()
 		if after.Name != before.Name || !after.Created.Equal(before.Created) {

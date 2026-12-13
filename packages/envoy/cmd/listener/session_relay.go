@@ -1618,9 +1618,9 @@ func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayR
 	return ctx.Err() == nil
 }
 
-// probeNATS changes no consumer delivery state. The exact stored read supplies the bytes,
-// never the old acker's memory copy. Uncertainty takes the normal restart, which also
-// restores unseen messages discarded with the old pull.
+// probeNATS resends the exact stored message, never the old acker's memory copy. A valid silent
+// probe changes no consumer delivery state. Role handling keeps its copy/ACK/NAK rules, and a
+// refusal's NAK deadline survives the full rewind that restores unseen discarded messages.
 func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun) relayOutcome {
 	if ctx.Err() != nil {
 		return relayEnded
@@ -1660,7 +1660,15 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun) relayOutco
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
 		StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
 	verdict := m.edgeWithholds(run.sessionID, msg)
-	if verdict.action != framePass || m.takeOverFrame(callCtx, run.sessionID, msg) {
+	if verdict.action != framePass {
+		return relayRewind
+	}
+	if taken := m.takeOverFrame(callCtx, run.sessionID, msg); taken.handled {
+		m.framesMu.Lock()
+		if taken.nakUntil.After(frame.nakUntil) {
+			frame.nakUntil = taken.nakUntil
+		}
+		m.framesMu.Unlock()
 		return relayRewind
 	}
 	if ctx.Err() != nil {
@@ -1908,7 +1916,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		// A role message whose role another session holds, or none does, is copied to the role's
 		// kept lane rather than sent (takeOverFrame); a gap the restart named stays on the next
 		// frame this run sends.
-		if m.takeOverFrame(ctx, sessionID, msg) {
+		if taken := m.takeOverFrame(ctx, sessionID, msg); taken.handled {
 			continue
 		}
 		if owed == "" {
