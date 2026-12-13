@@ -42,7 +42,9 @@ import (
 // conversation's file, a project's architecture and the names read of a document neither summary
 // lists (which answers whether a delete marked it). Each is what a drawn reference reads of one
 // record (packages/dispatch/web/src/features/refs/reference-target.ts), at the path its client
-// sends. referenceReadsMux refuses a table that does not hold one of them.
+// sends; that is what the page sends, not a bound: a names read's member answers every ref its
+// read names, as its single read does. referenceReadsMux refuses a table that does not hold one of
+// them.
 var referenceReadRoutes = []string{
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}",
 	"GET /api/v1/asks/{id}",
