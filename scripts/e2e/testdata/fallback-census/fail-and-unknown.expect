@@ -1,0 +1,1 @@
+FAIL: HandoffComplete fell back on 3 of 40 facts that began shared (7.5%), above 5%; and UNKNOWN: ./internal/api has no census lines
