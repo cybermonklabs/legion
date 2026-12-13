@@ -374,6 +374,37 @@ func TestBareURLShapesParseAndRenderLinearly(t *testing.T) {
 	runEngineCostRow(t)
 }
 
+func TestPlainAddressesBesideLinksRenderLinearly(t *testing.T) {
+	runEngineCostRow(t)
+}
+
+func plainAddressesBesideLinksShapes() []countedShape {
+	leaf := linearShape("plain addresses alternating with links", "Render", "address")
+	leaf.sizes = [2]int{256, 512}
+	leaf.seriesEnd = 8_192
+	leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
+		content := make([]*Node, 0, 2*size)
+		for range size {
+			content = append(content,
+				&Node{Type: "text", Text: "https://x.test "},
+				&Node{Type: "text", Text: "known", Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://known.test"), Title: Null[string]()}}}}},
+			)
+		}
+		tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: content}}}
+		return size, size * len("https://x.test [known](https://known.test)"), func() countedResult {
+			markdown, err := Render(tree)
+			if err != nil {
+				t.Fatalf("Render at %d addresses: %v", size, err)
+			}
+			if strings.Count(markdown, "[]()") != size || strings.Count(markdown, "[known](https://known.test)") != size {
+				t.Fatalf("Render at %d addresses lost a plain address boundary or a link", size)
+			}
+			return countedResult{text: markdown, rendered: true}
+		}
+	}
+	return []countedShape{leaf}
+}
+
 // bareURLShapes keeps the rejected address spellings and the escaped opener/closer pairs apart.
 func bareURLShapes() []countedShape {
 	var shapes []countedShape

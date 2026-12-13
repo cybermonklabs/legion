@@ -180,6 +180,7 @@ var engineCostRows = map[string]func() []countedShape{
 	"TestParseIsLinearInATableOfEscapedPipes":                                            escapedPipeTableShapes,
 	"TestParseIsLinearInFootnoteReferences":                                              footnoteReferenceShapes,
 	"TestBareURLShapesParseAndRenderLinearly":                                            bareURLShapes,
+	"TestPlainAddressesBesideLinksRenderLinearly":                                       plainAddressesBesideLinksShapes,
 	"TestUnclosedRawHTMLShapesParseAndRenderLinearly":                                    unclosedRawHTMLShapes,
 	"TestDisplayBodyIsLinearInItsComments":                                               displayBodyCommentShapes,
 	"TestSearchSnippetIsLinearInItsSource":                                               searchSnippetShapes,
