@@ -405,7 +405,7 @@ func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName s
 		}
 		both := outputs[groupCancelProcesses[0]] + outputs[groupCancelProcesses[1]]
 		count := len(groupCancelLines(both, "dispatch: merge group cancel outcome"))
-		return readWith(count, both), count >= 5
+		return readWith(count, h.outputs()), count >= 5
 	})
 	for _, name := range groupCancelProcesses {
 		if strings.Contains(outputs[name], "ghs_") {
