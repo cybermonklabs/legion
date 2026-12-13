@@ -186,7 +186,7 @@ function ParentLink({ line, tabStops }: { line: ParentLine; tabStops: boolean })
  * (deleted-post R3).
  */
 export function DeletedLine({ deleted }: { deleted: PostDeletion }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(deleted.by);
   return (
     <DeletedBody
       {...(deleted.by === null ? {} : { actorName: agentText.author(deleted.by) })}

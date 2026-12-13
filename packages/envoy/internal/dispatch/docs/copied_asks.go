@@ -37,12 +37,17 @@ import (
 // never shows a decision on a question it does not ask. A block whose text the copy changes, or
 // whose earlier-wording match does not count, opens an ask as any new block does. An ask settlement
 // retracted because its block left its document is no source: a block cut from one document and
-// pasted into another is the only one left, and opens an ask as any new block does. Of several
-// sources, the earliest asked is the original, whichever wording it matched on, since a copy that
-// opened asks of its own before copies were recognised came after it; two unrelated asks of one
-// owner under one id asking the same thing are therefore one question to a copy, the earlier. The
-// copy shows its source's state as of its own last settlement, and an answer, a resolution or a
-// restoration of the source settles it again. The rows are read, never locked or written:
+// pasted into another is the only one left, and opens an ask as any new block does. Nor is an ask
+// the delete of its document withdrew (deleteWithdrawn): a copy of it opens an ask of its own,
+// which it keeps after the restore, while a decided ask of a deleted document is still a source.
+// A process of the build before this one does not know that withdrawal: a settlement of the copy
+// it runs while the release rolls shows the withdrawn source as resolved, and the copy's next
+// settlement on this build opens the copy's own ask. Of several sources, the earliest asked is the
+// original, whichever wording it matched on, since a copy that opened asks of its own before copies
+// were recognised came after it; two unrelated asks of one owner under one id asking the same thing
+// are therefore one question to a copy, the earlier. The copy shows its source's state as of its
+// own last settlement, and an answer, a resolution or a restoration of the source settles it again.
+// The rows are read, never locked or written:
 // settlement holds this document's owner lock and room lock, and a source's answer route takes the
 // source's owner lock before its own document's room. A project document's settlement also takes
 // its project's copy lock first (lockProjectCopies), and then reads the sources
@@ -109,7 +114,10 @@ func readCopiedAskSources(
 				ask = pending
 			}
 		}
-		if settlementRetracted(ask) {
+		// An ask the delete of its document withdrew is no source either, as an ask settlement
+		// retracted is none: the copy opens an ask of its own, which it keeps after the restore.
+		// A decided ask of a deleted document is still a source, and the copy shows its decision.
+		if settlementRetracted(ask) || deleteWithdrawn(ask) {
 			continue
 		}
 		document := refs.ArtifactRef(issueKey, project, nil, slug, kind, primary)
@@ -236,9 +244,8 @@ const projectCopiesLock = `select pg_advisory_xact_lock($1, hashtext($2))`
 // locks (store.LockOwner, "OWNR"), the owner lock gate (store.OwnerLockGateNamespace, "OWNG"),
 // duty's leases (duty.leaseNamespace, "LOOP"), a conditional edit's admission
 // (conditionalEditQueueLockNamespace), the test hooks (the api package's
-// testHookLockNamespace, "HOOK", taken only under DISPATCH_TEST_HOOKS), a person's marks (the
-// api package's personMarksLockNamespace, "MARK") and the boot's repository rename pass
-// (store.repoRenameLockNamespace, "RNAM"), and with the hashtext of a name by the
+// testHookLockNamespace, "HOOK", taken only under DISPATCH_TEST_HOOKS) and a person's marks (the
+// api package's personMarksLockNamespace, "MARK"), and with the hashtext of a name by the
 // issue-dependency locks (api's lockProjectIssueDependencies and the deployment's own,
 // lockDeploymentIssueDependencies); no two of those first keys are equal.
 const copiedAsksLockNamespace int32 = 0x434F5059
@@ -271,11 +278,11 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // package's personMarksLockNamespace), under which one person's writes of several mark rows take
 // turns, a conditional edit's admission's (conditionalEditQueueLockNamespace), the issue
 // dependencies' (api's
-// lockProjectIssueDependencies, hashtext('dispatch-issue-dependencies')), the one dependency lock
-// that is no project's, which every dependency write takes last (api's
-// lockDeploymentIssueDependencies, hashtext('dispatch-issue-dependencies-deployment')), and the
-// boot's repository rename pass's (store.repoRenameLockNamespace), so a copy lock cannot collide
-// with any of those. hashtext is 32 bits wide, so two projects can still share the second key.
+// lockProjectIssueDependencies, hashtext('dispatch-issue-dependencies')) and the one dependency
+// lock that is no project's, which every dependency write takes last (api's
+// lockDeploymentIssueDependencies, hashtext('dispatch-issue-dependencies-deployment')), so a copy
+// lock cannot collide with any of those. hashtext is 32 bits wide, so two projects can still share
+// the second key.
 // They then take turns on their copy bookkeeping and on nothing else, and
 // cannot deadlock: a holder takes the copy lock before any doc_settlements_pending row and before
 // any event append (TestCopyLockComesBeforeEveryPendingRowAndEvent), and an append takes only its
@@ -349,11 +356,13 @@ func copiedAskSourcesQuery(owner artifactOwner) (string, string) {
 // (document_blocks) holds a block of a waiting type under one of the ids with no ask of its own
 // under that id, read through asks_block_id_unique as copiedAskSourcesQuery reads it. A document
 // whose index stands at no version or an older one is answered with its latest version's
-// markdown and the ids that have no ask of their own on it, for copiesOf to read. The ask is
-// looked for by a scalar subquery, `(select … limit 1) is null`, not by NOT EXISTS: Postgres may
-// run a NOT EXISTS as a hashed subplan, whose hash table it builds from a full scan of asks
-// (Postgres 18 does even with sequential scans disabled), while it runs a scalar subquery once per
-// candidate document and block, each run one probe of the index.
+// markdown and the ids that have no ask of their own on it, for copiesOf to read. A deleted
+// document is left out (its row of artifact_deletions), so no settlement of copies is owed of one
+// and none writes it: its restore settles it (SettleRestoredDocument). The ask is looked for by a
+// scalar subquery, `(select … limit 1) is null`, not by NOT EXISTS: Postgres may run a NOT EXISTS
+// as a hashed subplan, whose hash table it builds from a full scan of asks (Postgres 18 does even
+// with sequential scans disabled), while it runs a scalar subquery once per candidate document and
+// block, each run one probe of the index.
 func owedCopiesQuery(owner artifactOwner) (string, string) {
 	documents, ownerKey := ownerDocuments(owner)
 	unowned := `(
@@ -362,6 +371,7 @@ func owedCopiesQuery(owner artifactOwner) (string, string) {
 					and a.block_id = copied.block_id
 				limit 1
 			) is null`
+	live := `not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = d.id and deletion.deleted_at is not null)`
 	return `
 		select d.id::text, null::text, null::text[]
 		from artifacts d
@@ -370,7 +380,7 @@ func owedCopiesQuery(owner artifactOwner) (string, string) {
 			where v.artifact_id = d.id order by v.number desc limit 1
 		) latest on true
 		join document_block_versions indexed on indexed.artifact_id = d.id and indexed.version = latest.number
-		where ` + documents + ` and d.id <> $2 and exists (
+		where ` + documents + ` and d.id <> $2 and ` + live + ` and exists (
 			select 1 from unnest($1::text[]) as copied(block_id)
 			join document_blocks b on b.artifact_id = d.id and b.block_id = copied.block_id and b.type = any($4::text[])
 			where ` + unowned + `
@@ -386,7 +396,7 @@ func owedCopiesQuery(owner artifactOwner) (string, string) {
 			where v.artifact_id = d.id order by v.number desc limit 1
 		) latest on true
 		left join document_block_versions indexed on indexed.artifact_id = d.id
-		where ` + documents + ` and d.id <> $2 and indexed.version is distinct from latest.number
+		where ` + documents + ` and d.id <> $2 and ` + live + ` and indexed.version is distinct from latest.number
 		order by 1
 	`, ownerKey
 }
@@ -645,7 +655,31 @@ func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
 		return err
 	}
 	ledger := ledgerFrom(ctx)
-	ledger.copies = append(ledger.copies, copies...)
+	ledger.owedSettlements = append(ledger.owedSettlements, copies...)
+	return nil
+}
+
+// SettleCopiesOfWithdrawn marks owed, as SettleCopiesOf does for one ask, the settlement of every
+// other document of each ask's owner showing a copy of one of asks, for the delete of a document,
+// which withdraws its open block asks and writes no block of them (api.withdrawDocumentAsks): it
+// reads nothing ahead of a block write. Every ask's copies are marked in this one call, so every
+// copy lock comes before the first pending row (lockedCopiesOf); asks of one document are read
+// together (blockAskDocuments). Each of asks is a block ask, its BlockID and BlockArtifactID set,
+// and the caller holds each one's owner lock, under which it read it.
+func (s *Service) SettleCopiesOfWithdrawn(ctx context.Context, asks ...model.Ask) error {
+	if len(asks) == 0 {
+		return nil
+	}
+	tx, documents, err := blockAskDocuments(ctx, asks)
+	if err != nil {
+		return err
+	}
+	copies, err := owedCopiesOf(ctx, tx, nil, documents...)
+	if err != nil {
+		return err
+	}
+	ledger := ledgerFrom(ctx)
+	ledger.owedSettlements = append(ledger.owedSettlements, copies...)
 	return nil
 }
 
@@ -665,6 +699,34 @@ func blockAskDocument(ctx context.Context, ask model.Ask) (pgx.Tx, documentAsks,
 		return nil, documentAsks{}, err
 	}
 	return tx, documentAsks{artifactID: *ask.BlockArtifactID, owner: owner, asks: []model.Ask{ask}}, nil
+}
+
+// blockAskDocuments is the transaction ctx joined and the documents of asks, each a block ask,
+// once each in the order asks first names them, each with its asks and its owner read once in
+// that transaction without locking it (documentOwner): what SettleCopiesOfWithdrawn reads the
+// copies of asks over.
+func blockAskDocuments(ctx context.Context, asks []model.Ask) (pgx.Tx, []documentAsks, error) {
+	tx, joined := txFromContext(ctx)
+	if !joined {
+		return nil, nil, errUnjoined
+	}
+	documents := make([]documentAsks, 0, 1)
+	for _, ask := range asks {
+		if ask.BlockID == nil || ask.BlockArtifactID == nil {
+			return nil, nil, fmt.Errorf("ask %q is not a block ask", ask.ID)
+		}
+		i := slices.IndexFunc(documents, func(document documentAsks) bool { return document.artifactID == *ask.BlockArtifactID })
+		if i < 0 {
+			owner, err := documentOwner(ctx, tx, *ask.BlockArtifactID)
+			if err != nil {
+				return nil, nil, err
+			}
+			i = len(documents)
+			documents = append(documents, documentAsks{artifactID: *ask.BlockArtifactID, owner: owner})
+		}
+		documents[i].asks = append(documents[i].asks, ask)
+	}
+	return tx, documents, nil
 }
 
 // asks reports whether block asks content, an ask row's wording: the same question, options,

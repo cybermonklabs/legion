@@ -1102,9 +1102,9 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 // version passed (which checks nothing), MarkStaleExcerpts over a version written with no record
 // (which owes the rows stamped below it and so checks nothing, leaving the version for the
 // reconciliation's record of it) and over a document main wrote, which has none - the document
-// holds one row at the version it was last checked at. ForgetDocument deletes the row of the
-// document it removes, and rebuild-refs' orphan sweep the row of a document that is gone, each
-// leaving every other document's.
+// holds one row at the version it was last checked at. rebuild-refs' orphan sweep deletes the row
+// of a document that is gone, leaving every other document's; a delete removes no document now
+// (it marks it).
 func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1174,8 +1174,8 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	writeInTx(t, ctx, database.Pool, record(4))
 	requireFreshness(t, database.Pool, "the reconciliation's record of version 4", checked, 4)
 
-	// A document gone without ForgetDocument - removed by a build that keeps no freshness - leaves
-	// its mentions and its freshness row behind, and the orphan sweep deletes both.
+	// A document gone - removed by a build that deleted documents, or by one that kept no
+	// freshness - leaves its mentions and its freshness row behind, and the orphan sweep deletes both.
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		for _, statement := range []string{
 			`delete from artifact_versions where artifact_id = $1`,
@@ -1193,21 +1193,5 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 	requireFreshness(t, database.Pool, "the orphan sweep", removed, 0)
 	requireFreshness(t, database.Pool, "the orphan sweep", checked, 4)
 	requireFreshness(t, database.Pool, "the orphan sweep", kept, 1)
-
-	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-		if err := ForgetDocument(ctx, tx, checked); err != nil {
-			t.Fatalf("forget %s: %v", checked, err)
-		}
-		for _, statement := range []string{
-			`delete from artifact_versions where artifact_id = $1`,
-			`delete from artifacts where id = $1`,
-		} {
-			if _, err := tx.Exec(ctx, statement, checked); err != nil {
-				t.Fatalf("remove %s: %v", checked, err)
-			}
-		}
-	})
-	requireFreshness(t, database.Pool, "ForgetDocument", checked, 0)
-	requireFreshness(t, database.Pool, "ForgetDocument", kept, 1)
-	requireFreshness(t, database.Pool, "ForgetDocument", mains, 1)
+	requireFreshness(t, database.Pool, "the orphan sweep", mains, 1)
 }

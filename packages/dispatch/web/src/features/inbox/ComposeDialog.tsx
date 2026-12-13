@@ -74,8 +74,8 @@ import {
   sendKind,
   sendMethod,
 } from "../conversation/send-request";
-import { useAgents } from "../conversation/useAgents";
 import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
+import { useAgentRows } from "../refs/agent-registry";
 import { loadedEngine, useLoadedMarkdownEngine } from "../refs/engine-state";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { partyMention } from "../refs/party-mention";
@@ -410,7 +410,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   const [sendOnLoad, setSendOnLoad] = useState(false);
   const writes = useWrites();
   const heldSends = useHeldSends();
-  const { agents, current, refilling } = useAgents(true, true);
+  const { agents, current, refilling } = useAgentRows();
   // Every registry row a recipient was last listed with: a picked session the newest answer no
   // longer lists keeps its title and what it advertised.
   const seen = useRef(new Map<string, Agent>());

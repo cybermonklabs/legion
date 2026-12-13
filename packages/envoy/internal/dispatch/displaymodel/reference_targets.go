@@ -65,7 +65,9 @@ type ReferenceTarget struct {
 	// the post carries them (model.Comment, model.Message). A member naming the post is not gone, since the
 	// post keeps its place, and its name is "", the body the delete cleared; a member naming a
 	// block of it is gone, with no name and no tree, since the delete removed every block, and
-	// the mark says why. Both are absent on a post that stands and on every other kind.
+	// the mark says why. A deleted document and its blocks are not gone and carry the same
+	// mark. The document keeps its name, but its blocks have no name or tree.
+	// Both fields are absent on live targets and on other kinds.
 	DeletedAt *time.Time   `json:"deleted_at,omitempty"`
 	DeletedBy *model.Actor `json:"deleted_by,omitempty"`
 	// Author is the actor that made the target, on a member naming a comment, a message or an
