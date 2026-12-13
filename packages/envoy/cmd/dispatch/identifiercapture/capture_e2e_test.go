@@ -17,6 +17,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"net/textproto"
 	"os"
 	"os/exec"
@@ -86,7 +87,8 @@ type rig struct {
 	records    []map[string]any
 	skipped    []map[string]string
 	counter    int
-	agentSeq   int
+	projects   int
+	prs        int
 }
 
 type lockedBuffer struct {
@@ -139,6 +141,11 @@ func startRig(t *testing.T, binary, out, admin string) *rig {
 		db: conn, stderr: &lockedBuffer{}, timings: map[string]float64{}, exited: make(chan error, 1),
 	}
 	home := t.TempDir()
+	registry := startRegistryStandIn(t)
+	accountToken := filepath.Join(home, "listener-account-token")
+	if err := os.WriteFile(accountToken, []byte("l3242-capture-listener-account-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	held := cmdtest.HoldPort(t)
 	r.port = held.Port
 	r.base = "http://127.0.0.1:" + strconv.Itoa(held.Port)
@@ -159,6 +166,8 @@ func startRig(t *testing.T, binary, out, admin string) *rig {
 		"DISPATCH_WEB_DIST=" + home,
 		"DISPATCH_NATS_DISABLED=1",
 		"DISPATCH_SPEC_ROOTS=SPEC-1",
+		"ENVOY_URL=" + registry.URL,
+		"ENVOY_ACCOUNT_TOKEN_FILE=" + accountToken,
 	}
 	held.Pass(cmd, "DISPATCH_LISTEN_FD")
 	r.stderrPath = filepath.Join(out, "private", "warning-process.stderr")
@@ -654,7 +663,7 @@ func (r *rig) captureHealth() {
 		"content_type":     "application/json (curl -o keeps no headers; the route writes JSON)",
 		"seconds":          r.timings["health_request_seconds"],
 		"shape":            map[string]any{"members": members, "commit": health["commit"], "fleet_commit": health["fleet_commit"], "idempotency_keys": health["idempotency_keys"], "schema_version": health["schema_version"]},
-		"process_settings": "DISPATCH_IDENTITY=header:X-Dispatch-User (trusted), DISPATCH_NATS_DISABLED=1, DISPATCH_SPEC_ROOTS=SPEC-1, no ENVOY_URL, files in Postgres",
+		"process_settings": "DISPATCH_IDENTITY=header:X-Dispatch-User (trusted), DISPATCH_NATS_DISABLED=1, DISPATCH_SPEC_ROOTS=SPEC-1, ENVOY_URL the in-test registry stand-in, files in Postgres",
 	}
 	raw, err = json.MarshalIndent(meta, "", "  ")
 	if err != nil {
@@ -815,6 +824,27 @@ func (r *rig) captureT15(small bool) {
 	}
 }
 
-func (r *rig) captureFull() {
-	r.captureT15(false)
+// startRegistryStandIn serves the listener reads the captured refusals need, as the Dispatch
+// tests' stand-in listeners do: no session list, and a live registry record for a session whose id
+// starts with holder- (a claim's holder) and none for any other (a broadcast's absent recipient).
+// Every other call answers 404.
+func startRegistryStandIn(t *testing.T) *httptest.Server {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/holder-"):
+			record, _ := json.Marshal(map[string]any{
+				"session_id": strings.TrimPrefix(r.URL.Path, "/v1/registry/"), "title": "capture holder", "state": "live",
+				"last_seen": time.Now().UnixMilli(), "capabilities": []string{"steer", "btw", "aside"},
+			})
+			_, _ = w.Write(record)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"not found"}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
 }
