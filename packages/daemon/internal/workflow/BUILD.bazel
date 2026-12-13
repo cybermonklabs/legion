@@ -96,6 +96,7 @@ go_library(
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/timewords",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/steprecord",

@@ -33,13 +33,16 @@ const (
 // claim's tree; every other type runs exclusive.
 func wantScopes() map[string][]scopeCase {
 	pr := treelock.ForPullRequests(treelock.PullRequestRef{Repo: scopeRepo, Number: 7})
+	// A synchronize, a close and a dequeue take their pull request's tree where it is recorded and
+	// no tree where it is not, which their handlers read again in their transactions.
+	ifRecorded := treelock.ForPullRequestIfRecorded(treelock.PullRequestRef{Repo: scopeRepo, Number: 7})
 	issue := treelock.ForIssues(scopeIssue)
 	exclusive := treelock.Exclusive()
 	one := func(fact Fact, want treelock.Scope) []scopeCase { return []scopeCase{{fact: fact, want: want}} }
 	return map[string][]scopeCase{
 		// The ten pull request events, each by its repository and number.
 		"PullRequestOpened":       one(PullRequestOpened{Repo: scopeRepo, Number: 7}, pr),
-		"PullRequestSynchronized": one(PullRequestSynchronized{Repo: scopeRepo, Number: 7}, pr),
+		"PullRequestSynchronized": one(PullRequestSynchronized{Repo: scopeRepo, Number: 7}, ifRecorded),
 		// A review takes its pull request's tree; an approval runs exclusive: the review App's
 		// approval moves its issue out of reviewing, which reads across trees (the load cell's
 		// smoke at 27e85b77: each such approval refused under its tree, "needs exclusive").
@@ -55,8 +58,8 @@ func wantScopes() map[string][]scopeCase {
 		"PullRequestReviewRequests":   one(PullRequestReviewRequests{Repo: scopeRepo, Number: 7}, pr),
 		// A merge tells the open pull requests based on its branch, of any tree (exclusive).
 		"PullRequestMerged":   one(PullRequestMerged{Repo: scopeRepo, Number: 7}, exclusive),
-		"PullRequestClosed":   one(PullRequestClosed{Repo: scopeRepo, Number: 7}, pr),
-		"PullRequestDequeued": one(PullRequestDequeued{Repo: scopeRepo, Number: 7}, pr),
+		"PullRequestClosed":   one(PullRequestClosed{Repo: scopeRepo, Number: 7}, ifRecorded),
+		"PullRequestDequeued": one(PullRequestDequeued{Repo: scopeRepo, Number: 7}, ifRecorded),
 		// A push to an issue's branch takes that issue's tree where it is recorded; a push to any
 		// other branch is a linked head's, which takes every tree with a pull request on it and
 		// allows the read of the open pull requests based on it.
@@ -157,7 +160,9 @@ func wantScopes() map[string][]scopeCase {
 		"ForeignIssue":              one(ForeignIssue{}, exclusive),
 		"RankDecisionRead":          one(RankDecisionRead{}, exclusive),
 		"RankExpired":               one(RankExpired{}, exclusive),
-		"BasePush":                  one(BasePush{Repo: scopeRepo, Branch: "main"}, exclusive),
+		// A base push takes no tree, and may read the open pull requests based on its branch; its
+		// handler runs it again exclusive where it finds one.
+		"BasePush": one(BasePush{Repo: scopeRepo, Branch: "main"}, treelock.ForBase(scopeRepo, "main")),
 	}
 }
 
