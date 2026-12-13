@@ -5,7 +5,9 @@ package store_test
 
 import (
 	"context"
+	"fmt"
 	"go/ast"
+	"io/fs"
 	"iter"
 	"maps"
 	"path/filepath"
@@ -16,6 +18,9 @@ import (
 	"sync"
 	"testing"
 
+	pg "github.com/pganalyze/pg_query_go/v6"
+	"google.golang.org/protobuf/reflect/protoreflect"
+
 	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -24,7 +29,7 @@ var followedBaseColumns = map[string][]string{
 	"issues":    {"key", "project_key"},
 	"artifacts": {"issue_key", "project_key", "session_id", "slug", "ref_key"},
 	"comments":  {"issue_key", "artifact_id"},
-	"asks":      {"issue_key", "artifact_id", "block_artifact_id"},
+	"asks":      {"issue_key", "artifact_id"},
 	"messages":  {"issue_key", "source_project"}, "check_results": {"issue_key", "check_issue_key"},
 	"events": {"project_key", "issue_key", "artifact_id", "type", "payload"}, "going_requests": {"project"},
 	"document_blocks": {"artifact_id", "node_id"},
@@ -61,22 +66,28 @@ func sourceInventoryStatements(t *testing.T) iter.Seq[sourcetest.Statement] {
 		}
 	}
 }
-func sourceInventoryControl(t *testing.T, name string, judge func(sourcetest.Statement) []string) {
+func sourceInventoryControls(t *testing.T, name string) []sourcetest.Statement {
 	t.Helper()
 	source := sourcetest.ParseFixture(t, filepath.Join("testdata", "rule_project", "source_controls.go.txt"))
 	constants, err := sourcetest.StringConstants([]sourcetest.Source{source})
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
+	var controls []sourcetest.Statement
 	for _, statement := range sourcetest.GoStatements([]sourcetest.Source{source}, constants) {
 		if statement.Function == name {
-			found = true
-			sourcetest.RequireControl(t, name, judge(statement))
+			controls = append(controls, statement)
 		}
 	}
-	if !found {
+	if len(controls) == 0 {
 		t.Fatalf("no control %s", name)
+	}
+	return controls
+}
+func sourceInventoryControl(t *testing.T, name string, judge func(sourcetest.Statement) []string) {
+	t.Helper()
+	for _, statement := range sourceInventoryControls(t, name) {
+		sourcetest.RequireControl(t, name, judge(statement))
 	}
 }
 func sourceInventoryProblems(t *testing.T, problems []string) {
@@ -87,15 +98,287 @@ func sourceInventoryProblems(t *testing.T, problems []string) {
 	}
 }
 
+// An older lookup definition may still serve during a roll.
+// A projection or forwarding edge is safe only when its payload consumer is inspected too.
+func lookupPayloadKeys(texts map[string]string) (keys, readers map[string]bool, err error) {
+	type definition struct {
+		site   string
+		inputs []string
+		body   *pg.Node
+	}
+	definitions := map[string][]definition{}
+	for _, name := range slices.Sorted(maps.Keys(texts)) {
+		text := texts[name]
+		tree, err := sourcetest.ParseSQL(text)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: read lookup definitions: %w", name, err)
+		}
+		for _, raw := range tree.GetStmts() {
+			fn := raw.GetStmt().GetCreateFunctionStmt()
+			parts := fn.GetFuncname()
+			if len(parts) == 0 {
+				continue
+			}
+			lookup := parts[len(parts)-1].GetString_().GetSval()
+			if !strings.HasPrefix(lookup, sourcetest.LookupPrefix) {
+				continue
+			}
+			if fn.GetSqlBody() == nil {
+				end := len(text)
+				if raw.GetStmtLen() > 0 {
+					end = int(raw.GetStmtLocation() + raw.GetStmtLen())
+				}
+				if strings.Contains(strings.ToLower(text[raw.GetStmtLocation():end]), "payload") {
+					return nil, nil, fmt.Errorf("%s: %s names payload outside an SQL-standard body", name, lookup)
+				}
+				continue
+			}
+			var inputs []string
+			for _, parameter := range fn.GetParameters() {
+				switch parameter.GetFunctionParameter().GetMode() {
+				case pg.FunctionParameterMode_FUNC_PARAM_OUT, pg.FunctionParameterMode_FUNC_PARAM_TABLE:
+				default:
+					inputs = append(inputs, parameter.GetFunctionParameter().GetName())
+				}
+			}
+			definitions[lookup] = append(definitions[lookup], definition{site: name + " " + lookup, inputs: inputs, body: fn.GetSqlBody()})
+		}
+	}
+	forwardsToPayload := func(call *pg.FuncCall, index int) bool {
+		parts := call.GetFuncname()
+		if call.GetFuncVariadic() || len(parts) == 0 || len(parts) > 2 || len(parts) == 2 && parts[0].GetString_().GetSval() != "public" {
+			return false
+		}
+		callees := definitions[parts[len(parts)-1].GetString_().GetSval()]
+		for _, callee := range callees {
+			if index >= len(callee.inputs) || callee.inputs[index] != "payload" {
+				return false
+			}
+		}
+		return len(callees) > 0
+	}
+	keys, readers = map[string]bool{}, map[string]bool{}
+	for _, lookup := range slices.Sorted(maps.Keys(definitions)) {
+		for _, d := range definitions[lookup] {
+			parameter := int32(slices.Index(d.inputs, "payload") + 1)
+			if parameter > 0 {
+				readers[lookup] = true
+			}
+			isPayload := func(node *pg.Node) bool {
+				if reference := node.GetParamRef(); reference != nil {
+					return parameter > 0 && reference.GetNumber() == parameter
+				}
+				fields := node.GetColumnRef().GetFields()
+				return len(fields) > 0 && fields[len(fields)-1].GetString_().GetSval() == "payload"
+			}
+			traced := map[*pg.Node]bool{}
+			aliases := map[string]bool{}
+			touches := parameter > 0
+			sourcetest.WalkSQL(d.body.ProtoReflect(), func(message protoreflect.Message) {
+				node, ok := message.Interface().(*pg.Node)
+				if !ok {
+					return
+				}
+				switch {
+				case node.GetAExpr() != nil:
+					expression := node.GetAExpr()
+					operator := expression.GetName()
+					key := expression.GetRexpr().GetAConst().GetSval()
+					if len(operator) == 1 && (operator[0].GetString_().GetSval() == "->" || operator[0].GetString_().GetSval() == "->>") &&
+						isPayload(expression.GetLexpr()) && key != nil {
+						traced[expression.GetLexpr()] = true
+						keys[key.GetSval()] = true
+					}
+				case node.GetFuncCall() != nil:
+					for index, argument := range node.GetFuncCall().GetArgs() {
+						if isPayload(argument) && forwardsToPayload(node.GetFuncCall(), index) {
+							traced[argument] = true
+						}
+					}
+				case node.GetRangeSubselect() != nil:
+					subquery := node.GetRangeSubselect()
+					if alias := subquery.GetAlias().GetAliasname(); alias != "" {
+						aliases[alias] = true
+					}
+					for _, target := range subquery.GetSubquery().GetSelectStmt().GetTargetList() {
+						projected := target.GetResTarget()
+						if isPayload(projected.GetVal()) && (projected.GetName() == "payload" || projected.GetName() == "" && projected.GetVal().GetColumnRef() != nil) {
+							traced[projected.GetVal()] = true
+						}
+					}
+				case node.GetRangeVar() != nil:
+					relation := node.GetRangeVar()
+					aliases[relation.GetRelname()] = true
+					if alias := relation.GetAlias().GetAliasname(); alias != "" {
+						aliases[alias] = true
+					}
+					touches = touches || relation.GetRelname() == "events"
+				}
+			})
+			untraced, wholeRow := false, false
+			sourcetest.WalkSQL(d.body.ProtoReflect(), func(message protoreflect.Message) {
+				node, ok := message.Interface().(*pg.Node)
+				if !ok {
+					return
+				}
+				if isPayload(node) {
+					touches = true
+					untraced = untraced || !traced[node]
+					return
+				}
+				fields := node.GetColumnRef().GetFields()
+				if len(fields) > 0 && (fields[len(fields)-1].GetAStar() != nil || len(fields) == 1 && aliases[fields[0].GetString_().GetSval()]) {
+					wholeRow = true
+				}
+			})
+			if untraced || touches && wholeRow {
+				return nil, nil, fmt.Errorf("%s uses a payload other than by a literal key or as a parsed lookup's payload argument", d.site)
+			}
+		}
+	}
+	return keys, readers, nil
+}
+
+var followedEventPayloadKeys = sync.OnceValues(func() (map[string]bool, error) {
+	names, err := fs.Glob(store.Migrations(), "migrations/*.up.sql")
+	if err != nil {
+		return nil, err
+	}
+	texts := map[string]string{}
+	for _, name := range names {
+		body, err := fs.ReadFile(store.Migrations(), name)
+		if err != nil {
+			return nil, err
+		}
+		if text := string(body); strings.Contains(strings.ToLower(text), sourcetest.LookupPrefix) {
+			texts[name] = text
+		}
+	}
+	keys, readers, err := lookupPayloadKeys(texts)
+	if err != nil {
+		return nil, err
+	}
+	for _, lookup := range []string{"dispatch_rule_project_of_event_row", "dispatch_rule_project_of_event_source_row"} {
+		if !readers[lookup] {
+			return nil, fmt.Errorf("no payload dependency metadata for %s", lookup)
+		}
+	}
+	return keys, nil
+})
+
+var plainPayloadPath = regexp.MustCompile(`^\{[a-z_][a-z0-9_]*(?:,[a-z0-9_]+)*\}$`)
+
+func followedPayloadBuiltin(call *pg.FuncCall, name string) bool {
+	parts := call.GetFuncname()
+	return len(parts) == 1 && parts[0].GetString_().GetSval() == name ||
+		len(parts) == 2 && parts[0].GetString_().GetSval() == "pg_catalog" && parts[1].GetString_().GetSval() == name
+}
+
+// The module scanner lowercases each statement, so a written key matches a followed key in any case.
+func followsPayloadKey(followed map[string]bool, key string) bool {
+	for name := range followed {
+		if strings.EqualFold(name, key) {
+			return true
+		}
+	}
+	return false
+}
+
+func preservesPayloadSourceKeys(node *pg.Node, alias string, followed map[string]bool) bool {
+	if fields := node.GetColumnRef().GetFields(); len(fields) > 0 {
+		return len(fields) == 1 && fields[0].GetString_().GetSval() == "payload" ||
+			len(fields) == 2 && fields[0].GetString_().GetSval() == alias && fields[1].GetString_().GetSval() == "payload"
+	}
+	if call := node.GetFuncCall(); followedPayloadBuiltin(call, "jsonb_set") && !call.GetFuncVariadic() {
+		args := call.GetArgs()
+		if len(args) != 3 && len(args) != 4 {
+			return false
+		}
+		path := args[1].GetAConst().GetSval()
+		if path == nil || !plainPayloadPath.MatchString(path.GetSval()) {
+			return false
+		}
+		key, _, _ := strings.Cut(strings.TrimSuffix(strings.TrimPrefix(path.GetSval(), "{"), "}"), ",")
+		return !followsPayloadKey(followed, key) && preservesPayloadSourceKeys(args[0], alias, followed)
+	}
+	if expression := node.GetAExpr(); expression != nil {
+		operator := expression.GetName()
+		object := expression.GetRexpr().GetFuncCall()
+		if len(operator) != 1 || operator[0].GetString_().GetSval() != "||" ||
+			!followedPayloadBuiltin(object, "jsonb_build_object") || object.GetFuncVariadic() ||
+			len(object.GetArgs())%2 != 0 || !preservesPayloadSourceKeys(expression.GetLexpr(), alias, followed) {
+			return false
+		}
+		for index := 0; index < len(object.GetArgs()); index += 2 {
+			key := object.GetArgs()[index].GetAConst().GetSval()
+			if key == nil || followsPayloadKey(followed, key.GetSval()) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func eventPayloadPreservesProjectSource(sql string, keys map[string]bool) bool {
+	tree, err := sourcetest.ParseSQL(sql)
+	if err != nil {
+		return false
+	}
+	found := false
+	for _, write := range sourcetest.Writes(tree) {
+		if write.Kind != "update" || write.Table != "events" {
+			continue
+		}
+		var relation *pg.RangeVar
+		var targets []*pg.Node
+		if update := write.Node.GetUpdateStmt(); update != nil {
+			relation, targets = update.GetRelation(), update.GetTargetList()
+		} else if insert := write.Node.GetInsertStmt(); insert != nil {
+			relation, targets = insert.GetRelation(), insert.GetOnConflictClause().GetTargetList()
+		}
+		alias := relation.GetRelname()
+		if relation.GetAlias() != nil {
+			alias = relation.GetAlias().GetAliasname()
+		}
+		for _, target := range targets {
+			assignment := target.GetResTarget()
+			if assignment.GetName() != "payload" {
+				continue
+			}
+			found = true
+			if len(assignment.GetIndirection()) != 0 || !preservesPayloadSourceKeys(assignment.GetVal(), alias, keys) {
+				return false
+			}
+		}
+	}
+	return found
+}
+
 func followedWriteProblems(s sourcetest.Statement) []string {
 	updates, err := sourcetest.Updates(s.SQL)
 	if err != nil {
 		return []string{s.Site() + ": cannot lex an UPDATE string: " + err.Error()}
 	}
 	var problems []string
+	payloadChecked, payloadPreserved := false, false
 	for _, update := range updates {
 		for _, column := range update.Columns {
 			if slices.Contains(followedBaseColumns[update.Table], column) {
+				if update.Table == "events" && column == "payload" {
+					if !payloadChecked {
+						payloadChecked = true
+						keys, err := followedEventPayloadKeys()
+						if err != nil {
+							problems = append(problems, s.Site()+": cannot resolve followed payload paths: "+err.Error())
+						} else {
+							payloadPreserved = eventPayloadPreservesProjectSource(s.SQL, keys)
+						}
+					}
+					if payloadPreserved {
+						continue
+					}
+				}
 				problems = append(problems, s.Site()+": production update of followed column "+update.Table+"."+column)
 			}
 		}
@@ -221,6 +504,35 @@ func TestEachRowHoldsTheProjectItsRuleReads(t *testing.T) {
 	t.Parallel()
 	t.Run("no_production_write_changes_a_followed_column", func(t *testing.T) {
 		sourceInventoryControl(t, "changesBlockAddress", followedWriteProblems)
+		for _, name := range []string{
+			"changesPublishedDocument", "changesMessageSource", "changesMessageSourceFallback",
+			"changesUnknownPayloadPath", "changesUnknownPayloadKey", "replacesEventPayload",
+			"copiesAnotherEventPayload", "changesPayloadAndOwner", "changesPayloadOnConflict",
+		} {
+			sourceInventoryControl(t, name, followedWriteProblems)
+		}
+		for _, name := range []string{"recordsReviewContentHashes", "recordsOpenedEventID"} {
+			for _, statement := range sourceInventoryControls(t, name) {
+				updates, err := sourcetest.Updates(statement.SQL)
+				if err != nil || len(updates) != 1 || updates[0].Table != "events" || !slices.Contains(updates[0].Columns, "payload") {
+					t.Fatalf("positive control %s has no readable events.payload update: updates=%v error=%v", name, updates, err)
+				}
+				sourceInventoryProblems(t, followedWriteProblems(statement))
+			}
+		}
+		discovered, _, err := lookupPayloadKeys(map[string]string{"readsNewPayloadKey": sourceInventoryControls(t, "readsNewPayloadKey")[0].SQL})
+		if err != nil || !discovered["owner_project"] {
+			t.Fatalf("a lookup's direct events.payload key read was not discovered: keys=%v error=%v", discovered, err)
+		}
+		write := sourceInventoryControls(t, "writesNewPayloadKey")[0].SQL
+		if !eventPayloadPreservesProjectSource(write, map[string]bool{}) || eventPayloadPreservesProjectSource(write, discovered) {
+			t.Fatal("negative control writesNewPayloadKey is not refused by the key readsNewPayloadKey discovers")
+		}
+		if _, _, err := lookupPayloadKeys(map[string]string{"forwardsPayloadElsewhere": sourceInventoryControls(t, "forwardsPayloadElsewhere")[0].SQL}); err == nil {
+			t.Fatal("negative control forwardsPayloadElsewhere was not refused")
+		} else {
+			t.Logf("negative control forwardsPayloadElsewhere refused: %v", err)
+		}
 		constants, err := sourceInventoryConstants()
 		if err != nil {
 			t.Fatal(err)

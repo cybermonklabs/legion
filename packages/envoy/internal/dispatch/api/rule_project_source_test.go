@@ -2716,6 +2716,7 @@ func producerProblems(class []string, inserts map[string]bool) []string {
 
 // runtimeInsertPrefix matches a literal that ends where an INSERT's table goes.
 var runtimeInsertPrefix = regexp.MustCompile(`(?is)\binsert\s+into\s+(?:public\.)?$`)
+var tableName = regexp.MustCompile(`^(?:public\.)?([a-z_][a-z0-9_]*)$`)
 
 // unresolvedInsertReasons are the files whose INSERT takes its table from its caller alone, none
 // of them a table of Dispatch's schema.

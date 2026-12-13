@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -285,9 +286,64 @@ func ruleProjectSeedGuardRows(t *testing.T, world *driveWorld) {
 func ruleProjectSameBaseRows(t *testing.T, path string, before, after map[string][]json.RawMessage) {
 	t.Helper()
 	for _, table := range slices.Sorted(maps.Keys(before)) {
-		if !reflect.DeepEqual(before[table], after[table]) {
-			t.Errorf("%s changed base rows of %s\nbefore: %s\nafter: %s", path, table, before[table], after[table])
+		if difference := ruleProjectRowDifference(before[table], after[table]); difference != "" {
+			t.Errorf("%s changed base rows of %s: %s", path, table, difference)
 		}
+	}
+}
+
+func ruleProjectRowDifference(before, after []json.RawMessage) string {
+	// Decoding JSON can hide absent/null and rounded-number differences.
+	if reflect.DeepEqual(before, after) {
+		return ""
+	}
+	row := 0
+	for row < min(len(before), len(after)) && slices.Equal(before[row], after[row]) {
+		row++
+	}
+	var beforeRow, afterRow json.RawMessage
+	if row < len(before) {
+		beforeRow = before[row]
+	}
+	if row < len(after) {
+		afterRow = after[row]
+	}
+	offset := 0
+	for offset < min(len(beforeRow), len(afterRow)) && beforeRow[offset] == afterRow[offset] {
+		offset++
+	}
+	start := max(0, offset-32)
+	return fmt.Sprintf("before_rows=%d after_rows=%d row=%d: %.768s; before_bytes=%d before_sha256=%x after_bytes=%d after_sha256=%x; byte=%d before=%q after=%q",
+		len(before), len(after), row, firstJSONDifference(afterRow, beforeRow),
+		len(beforeRow), sha256.Sum256(beforeRow), len(afterRow), sha256.Sum256(afterRow), offset,
+		beforeRow[start:min(len(beforeRow), offset+64)], afterRow[start:min(len(afterRow), offset+64)])
+}
+
+func TestRuleProjectRowDiagnostics(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name          string
+		before, after []json.RawMessage
+		equal         bool
+	}{
+		{"equal", []json.RawMessage{json.RawMessage(`{"kept":1}`)}, []json.RawMessage{json.RawMessage(`{"kept":1}`)}, true},
+		{"first_changed_row", []json.RawMessage{json.RawMessage(`{}`), json.RawMessage(`{"kept":1}`)}, []json.RawMessage{json.RawMessage(`{}`), json.RawMessage(`{"kept":2}`)}, false},
+		{"removed_row", []json.RawMessage{json.RawMessage(`{}`)}, nil, false},
+		{"added_row", nil, []json.RawMessage{json.RawMessage(`{}`)}, false},
+		{"missing_is_not_null", []json.RawMessage{json.RawMessage(`{"kept":null}`)}, []json.RawMessage{json.RawMessage(`{}`)}, false},
+		{"rounded_numbers_are_not_equal", []json.RawMessage{json.RawMessage(`{"kept":9007199254740992}`)}, []json.RawMessage{json.RawMessage(`{"kept":9007199254740993}`)}, false},
+		{"json_member_order_is_not_byte_equality", []json.RawMessage{json.RawMessage(`{"a":1,"b":2}`)}, []json.RawMessage{json.RawMessage(`{"b":2,"a":1}`)}, false},
+		{"large_row", []json.RawMessage{json.RawMessage(`{"kept":"` + strings.Repeat("a", 16384) + `"}`)}, []json.RawMessage{json.RawMessage(`{"kept":"` + strings.Repeat("a", 16383) + `b"}`)}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			difference := ruleProjectRowDifference(test.before, test.after)
+			if (difference == "") != test.equal {
+				t.Fatalf("byte equality = %t, want %t; diagnostic=%q", difference == "", test.equal, difference)
+			}
+			if len(difference) > 2048 {
+				t.Fatalf("row diagnostic holds %d bytes, want at most 2048", len(difference))
+			}
+		})
 	}
 }
 

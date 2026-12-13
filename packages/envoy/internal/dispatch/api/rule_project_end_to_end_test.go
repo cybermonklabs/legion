@@ -4,8 +4,10 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +16,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type ruleProjectReader struct {
@@ -61,16 +67,37 @@ func testRuleProjectEndToEndAnswers(t *testing.T) {
 	routeCorpus := sync.OnceValue(func() *ruleProjectCorpus { return newRuleProjectCorpus(t) })
 	for _, visibility := range []string{"every_project_public", "one_project_private"} {
 		t.Run(visibility, func(t *testing.T) {
+			readOrigin := sync.OnceValue(func() *ruleProjectSnapshot {
+				corpus := routeCorpus()
+				database := corpus.database(t)
+				func() {
+					drain := testcleanup.Scope(t)
+					defer drain()
+					lifetime, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					corpus.configure(t, corpus.seed)
+					world := corpus.world(t, database, lifetime)
+					if visibility == "one_project_private" {
+						makeRLSPrivate(t, database, world.rig.deps.Events, driveProject)
+					}
+					if err := world.waitReadWork(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				}()
+				return ruleProjectCapture(t, database, database, t.TempDir())
+			})
 			for _, name := range []string{"owner", "full_member_on_no_list", "limited_member_by_group", "limited_member_listed", "limited_member_unlisted", "personal_token", "shared_token_without_a_party", "broker_listing_private_project", "broker_listing_no_project"} {
 				t.Run(name, func(t *testing.T) {
 					base, corpus := baseline(), routeCorpus()
 					worlds := map[string]*driveWorld{}
 					readers := map[string]ruleProjectReader{}
 					openPhase := func(t *testing.T, phase string) {
-						world := corpus.open(t)
-						if visibility == "one_project_private" {
-							makeRLSPrivate(t, world.raw, world.rig.deps.Events, driveProject)
+						origin := readOrigin()
+						database := corpus.database(t)
+						if err := origin.restore(t.Context(), database); err != nil {
+							t.Fatal(err)
 						}
+						world := corpus.world(t, database, t.Context())
 						ruleProjectPreparePhase(t, base, world.raw, phase)
 						for _, reader := range ruleProjectReaders(t, world) {
 							if reader.name == name {
@@ -207,28 +234,31 @@ func ruleProjectCompareWrites(t *testing.T, base *ruleProjectBaseline) {
 				caller := fixture.reader(owner, readerName)
 				owner.Run("the_four_clones", func(run *testing.T) {
 					phases := []string{"base", "half_filled", "filled", "reading_off"}
-					sweeps := make([]*actorSweep, len(phases))
-					generated := make([]*ruleProjectGenerated, len(phases))
-					seed := make([]map[string][]json.RawMessage, len(phases))
-					for index, phase := range phases {
-						tour := fixture.clone(run, owner)
-						seed[index] = base.rows(run, tour.database.Pool)
-						ruleProjectPreparePhase(run, base, tour.database, phase)
-						ruleProjectStaleSources(run, tour.database)
-						sweeps[index] = &actorSweep{routeTour: tour, refused: &refusedStatements{}, project: "COMPARE", owner: rlsGrouped}
-						generated[index] = &ruleProjectGenerated{}
-						generated[index].prime(seed[index])
+					history, err := store.Open(run.Context(), fixture.database.Pool.Config().ConnString())
+					if err != nil {
+						run.Fatal(err)
 					}
+					testcleanup.Add(run, history.Pool.Close)
+					databases := []*store.Store{storetest.Open(run), storetest.Open(run), history, storetest.Open(run)}
+					var keys int32
 					for number, name := range slices.Sorted(maps.Keys(writes)) {
 						run.Run(name, func(t *testing.T) {
-							var want *httptest.ResponseRecorder
-							var wantRows map[string][]json.RawMessage
-							for index, sweep := range sweeps {
-								write := writes[name]
-								sweep.caller = writeCaller{name: "owner", login: rlsOwner}
-								who := fmt.Sprintf("ses_copied_project_%d", number)
-								sweep.stand = who
-								request := write.setup(t, sweep, who)
+							write := writes[name]
+							stand := fmt.Sprintf("ses_copied_project_%d", number)
+							who := stand
+							var request actorRequest
+							var sent tourRequest
+							func() {
+								drain := testcleanup.Scope(t)
+								defer drain()
+								lifetime, cancel := context.WithCancel(t.Context())
+								defer cancel()
+								tour := fixture.open(t, history, lifetime)
+								tour.keys.Store(keys)
+								sweep := &actorSweep{routeTour: tour, refused: &refusedStatements{}, project: "COMPARE", owner: rlsGrouped,
+									caller: writeCaller{name: "owner", login: rlsOwner}, stand: who}
+								request = write.setup(t, sweep, who)
+								keys = tour.keys.Load()
 								if request.session != "" {
 									who = request.session
 								}
@@ -236,40 +266,90 @@ func ruleProjectCompareWrites(t *testing.T, base *ruleProjectBaseline) {
 								if !exists {
 									t.Fatalf("write drive names unmounted route %s", name)
 								}
-								sent := tourRequest{Path: request.path, Query: request.query, Header: request.header, Body: request.withoutActor(t), As: caller}
+								sent = tourRequest{Path: request.path, Query: request.query, Header: request.header, Body: request.withoutActor(t), As: caller}
 								if caller.Login == "" && slices.ContainsFunc(routeRequestTypes(route), takesSessionActor) {
 									sent.Body = request.sent(t, who)
 								}
-								before := base.rows(t, sweep.database.Pool)
-								response := sweep.send(t, route, sent, "")
-								awaitQuietDatabase(t, sweep.database, false)
-								if response.Code >= 500 {
-									t.Fatalf("%s route failed before comparison: %d %s", phases[index], response.Code, response.Body.String())
+								awaitQuietDatabase(t, history, false)
+							}()
+							// Keep prior compared writes, but share setup's durable stamps and supplied times.
+							origin := ruleProjectCapture(t, history, history, t.TempDir())
+							seed := base.rows(t, history.Pool)
+							var want *httptest.ResponseRecorder
+							var wantRows map[string][]json.RawMessage
+							for index, database := range databases {
+								if err := origin.restore(t.Context(), database); err != nil {
+									t.Fatal(err)
 								}
-								if response.Code >= 200 && response.Code < 300 && write.stored != nil {
-									sweep.caller = writeCaller{login: caller.Login}
-									write.stored(t, sweep, sweepSent{request: request, session: who, response: response})
-								}
-								response.Body = bytes.NewBufferString(generated[index].text(response.Body.String()))
-								after := base.rows(t, sweep.database.Pool)
-								rows := base.normalizeRowsWith(generated[index], seed[index], after)
-								if phases[index] == "filled" {
-									var changed []string
-									for table, values := range after {
-										if !reflect.DeepEqual(before[table], values) {
-											changed = append(changed, table)
+								ruleProjectPreparePhase(t, base, database, phases[index])
+								ruleProjectStaleSources(t, database)
+							}
+							var wireRequest *http.Request
+							var wireBody []byte
+							var wireHeaders []byte
+							for index, database := range databases {
+								func() {
+									// Restored rows must not meet caches from a different request history.
+									drain := testcleanup.Scope(t)
+									defer drain()
+									lifetime, cancel := context.WithCancel(t.Context())
+									defer cancel()
+									tour := fixture.open(t, database, lifetime)
+									sweep := &actorSweep{routeTour: tour, refused: &refusedStatements{}, project: "COMPARE", owner: rlsGrouped,
+										caller: writeCaller{login: caller.Login}, stand: stand}
+									route, exists := sweep.routes[name]
+									if !exists {
+										t.Fatalf("write drive names unmounted route %s", name)
+									}
+									if wireRequest == nil {
+										wireRequest = tour.request(t, route, sent, "")
+										var err error
+										wireBody, err = io.ReadAll(wireRequest.Body)
+										wireRequest.Body.Close()
+										if err != nil {
+											t.Fatal(err)
+										}
+										wireHeaders, err = json.Marshal(wireRequest.Header)
+										if err != nil {
+											t.Fatal(err)
 										}
 									}
-									ruleProjectAssertCopiedWrites(t, sweep.database, changed)
-								}
-								if index == 0 {
-									want, wantRows = response, rows
-									continue
-								}
-								if difference := allPublicDifference(response, want, nil); difference != "" {
-									t.Errorf("%s: %s", phases[index], difference)
-								}
-								ruleProjectSameBaseRows(t, phases[index]+" "+name, wantRows, rows)
+									sending := wireRequest.Clone(t.Context())
+									sending.Body = io.NopCloser(bytes.NewReader(wireBody))
+									before := base.rows(t, database.Pool)
+									response := sweep.serve(sending)
+									awaitQuietDatabase(t, database, false)
+									if response.Code >= 500 {
+										t.Fatalf("%s route failed before comparison: %d %s", phases[index], response.Code, response.Body.String())
+									}
+									if response.Code >= 200 && response.Code < 300 && write.stored != nil {
+										write.stored(t, sweep, sweepSent{request: request, session: who, response: response})
+										awaitQuietDatabase(t, database, false)
+									}
+									generated := &ruleProjectGenerated{}
+									generated.prime(seed)
+									generated.prime(map[string][]json.RawMessage{"request": {wireBody, wireHeaders, json.RawMessage(wireRequest.URL.RequestURI())}})
+									response.Body = bytes.NewBufferString(generated.text(response.Body.String()))
+									after := base.rows(t, database.Pool)
+									rows := base.normalizeRowsWith(generated, seed, after)
+									if phases[index] == "filled" {
+										var changed []string
+										for table, values := range after {
+											if !reflect.DeepEqual(before[table], values) {
+												changed = append(changed, table)
+											}
+										}
+										ruleProjectAssertCopiedWrites(t, database, changed)
+									}
+									if index == 0 {
+										want, wantRows = response, rows
+										return
+									}
+									if difference := allPublicDifference(response, want, nil); difference != "" {
+										t.Errorf("%s: %s", phases[index], difference)
+									}
+									ruleProjectSameBaseRows(t, phases[index]+" "+name, wantRows, rows)
+								}()
 							}
 						})
 					}

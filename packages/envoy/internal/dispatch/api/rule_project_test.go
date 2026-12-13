@@ -169,10 +169,7 @@ func (t catalogTrigger) update() bool   { return t.kind&16 != 0 }
 func (t catalogTrigger) truncate() bool { return t.kind&32 != 0 }
 func (t catalogTrigger) key() string    { return t.table + "." + t.name }
 
-// catalogFunction is one function of schema public that no extension holds: its name, identity
-// arguments, language, body (the SQL-standard body where it has one, else prosrc), whether it is a
-// security definer, whether its body is SQL-standard, whether it returns trigger, and the names of
-// its parameters of type text[].
+// PostgreSQL allows both the name and the input ordinal to reference an argument.
 type catalogFunction struct {
 	name, identity, language, source string
 	definer, sqlBody, returnsTrigger bool
@@ -260,8 +257,15 @@ func readRuleProjectCatalog(t *testing.T, database *store.Store) *ruleProjectCat
 		select p.proname::text, pg_get_function_identity_arguments(p.oid), l.lanname::text,
 			coalesce(pg_get_function_sqlbody(p.oid), p.prosrc), p.prosecdef, p.prosqlbody is not null,
 			p.prorettype = 'trigger'::regtype,
-			array(select a.name from unnest(coalesce(p.proallargtypes, p.proargtypes::oid[]), coalesce(p.proargnames, '{}')) a(type, name)
-				where a.type = 'text[]'::regtype and coalesce(a.name, '') <> '')
+			array(select reference
+				from (
+					select a.type, a.name, row_number() over (order by a.place) as input_place
+					from unnest(coalesce(p.proallargtypes, p.proargtypes::oid[]),
+						coalesce(p.proargnames, '{}'), coalesce(p.proargmodes, '{}'::"char"[]))
+						with ordinality a(type, name, mode, place)
+					where coalesce(a.mode, 'i') in ('i', 'b', 'v')
+				) a cross join lateral unnest(array[a.name, '$' || a.input_place::text]) reference
+				where a.type = 'text[]'::regtype and coalesce(reference, '') <> '')
 		from pg_proc p join pg_language l on l.oid = p.prolang
 		where p.pronamespace = 'public'::regnamespace
 			and not exists (select from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
@@ -864,9 +868,9 @@ func projectMentionsWord(text, word string) bool {
 // a string constant, whose text a word test never reads; and the depth of parentheses it stands at,
 // an opening and its closing parenthesis at the depth outside them.
 type sqlToken struct {
-	text  string
-	str   bool
-	depth int
+	text        string
+	str, quoted bool
+	depth       int
 }
 
 // sqlTokens is one statement as sqlStatementsOf splits it.
@@ -905,7 +909,7 @@ func sqlStatementsOf(sql string) ([]sqlTokens, error) {
 		if strings.HasPrefix(text, `"`) {
 			word = strings.ReplaceAll(strings.Trim(text, `"`), `""`, `"`)
 		}
-		current = append(current, sqlToken{text: word, depth: depth})
+		current = append(current, sqlToken{text: word, quoted: strings.HasPrefix(text, `"`), depth: depth})
 		if text == "(" {
 			depth++
 		}
@@ -1818,13 +1822,20 @@ func rawStatements(file *ast.File, constants map[string]string) []sourcetest.Loc
 	return statements
 }
 
-// readsWithoutBaseBranch reports whether the statement names a copy, a word of copies, and neither
-// calls dispatch_viewer_projects() or dispatch_rule_project_reading() nor names one of parameters,
-// a parameter that carries the viewer's set: words a comment or a string constant holds, or another
-// statement of the same string, count for nothing (sqlStatementsOf).
+// The catalog supplies only names and ordinals of text[] inputs, not other arguments.
 func (s sqlTokens) readsWithoutBaseBranch(copies map[string]bool, parameters []string) bool {
 	return s.readsAny(copies) && !s.calls("dispatch_viewer_projects") && !s.calls("dispatch_rule_project_reading") &&
-		!slices.ContainsFunc(parameters, s.names)
+		!slices.ContainsFunc(parameters, func(parameter string) bool {
+			for index := range s {
+				previous := s.word(index - 1)
+				if s.word(index) == parameter && (!strings.HasPrefix(parameter, "$") || !s[index].quoted) &&
+					previous != "." && previous != "as" && previous != "from" && previous != "join" && previous != "with" &&
+					s.word(index+1) != "." && s.word(index+1) != "(" {
+					return true
+				}
+			}
+			return false
+		})
 }
 
 // readsAny reports whether the statement reads any of words: names one outside its string
@@ -1908,6 +1919,49 @@ func everyCopyReaderHasItsBaseBranch(t *testing.T, inventory *ruleProjectInvento
 		}
 		if want := []string{"aliasBesideARead", "guardInABlockComment", "guardInALineComment", "guardInASecondStatement", "guardInAStringConstant"}; !slices.Equal(slices.Sorted(maps.Keys(named)), want) {
 			t.Fatalf("the reading of the Go SQL names %v in %s, want %v and neither guardedRead nor shadowAlias", slices.Sorted(maps.Keys(named)), fixture.Path, want)
+		}
+	})
+	t.Run("only_the_typed_set_argument_guards_a_read", func(t *testing.T) {
+		for _, function := range []struct {
+			name, parameter, ordinal, other string
+		}{
+			{"dispatch_block_address_visible", "viewer_projects", "$2", "$1"},
+			{"dispatch_bm25_item_matches_for_projects", "p_viewer_projects", "$6", "$5"},
+		} {
+			catalog, found := inventory.head.function(function.name)
+			if !found {
+				t.Fatalf("no function %s for the typed-argument control", function.name)
+			}
+			for _, control := range []struct {
+				name, sql string
+				want      bool
+			}{
+				{"named input", "select rule_project from comments where " + function.parameter + " is not null", false},
+				{"positional input", "select rule_project from comments where " + function.ordinal + " is not null", false},
+				{"non-array input", "select rule_project from comments where " + function.other + " is not null", true},
+				{"another ordinal", "select rule_project from comments where " + function.ordinal + "0 is not null", true},
+				{"qualified column", "select c.rule_project from comments c where c." + function.parameter + " is not null", true},
+				{"output alias", "select rule_project as " + function.parameter + " from comments", true},
+				{"relation name", "select rule_project from " + function.parameter, true},
+				{"quoted ordinal", "select rule_project, \"" + function.ordinal + "\" from comments", true},
+				{"comment", "select rule_project from comments /* " + function.ordinal + " */", true},
+				{"string", "select rule_project, '" + function.ordinal + "' from comments", true},
+				{"second statement", "select rule_project from comments; select " + function.ordinal, true},
+				{"no set", "select rule_project from comments", true},
+			} {
+				t.Run(function.name+"/"+control.name, func(t *testing.T) {
+					statements, err := sqlStatementsOf(control.sql)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got := slices.ContainsFunc(statements, func(statement sqlTokens) bool {
+						return statement.readsWithoutBaseBranch(sectionOneCopies, catalog.textArrayParameters)
+					})
+					if got != control.want {
+						t.Errorf("unguarded read = %t, want %t: %s (text[] references %v)", got, control.want, control.sql, catalog.textArrayParameters)
+					}
+				})
+			}
 		}
 	})
 	if !inventory.requireCopyColumnsFunction(t) {

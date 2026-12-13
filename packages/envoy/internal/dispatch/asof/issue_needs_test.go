@@ -13,7 +13,7 @@ func TestAnEventsNeedsKeyLeavesTheIssueLinksShadowToBlockedBy(t *testing.T) {
 	w.project("NEEDS", "alice", made)
 	issue := newIssue("NEEDS-1", "NEEDS", 1, "A waiting issue", made)
 	w.insertIssue(issue)
-	cuts := []struct {
+	for _, row := range []struct {
 		at, kind string
 		fields   map[string]any
 		want     []string
@@ -21,8 +21,7 @@ func TestAnEventsNeedsKeyLeavesTheIssueLinksShadowToBlockedBy(t *testing.T) {
 		{"2026-12-01T00:01:00Z", "issue.created", map[string]any{"blocked_by": []string{"NEEDS-2"}}, []string{"NEEDS-2"}},
 		{"2026-12-01T00:02:00Z", "issue.updated", map[string]any{"needs": []string{"NEEDS-3"}, "blocked_by": []string{"NEEDS-3"}}, []string{"NEEDS-3"}},
 		{"2026-12-01T00:03:00Z", "issue.updated", map[string]any{"needs": []string{}, "blocked_by": []string{}}, []string{}},
-	}
-	for _, row := range cuts {
+	} {
 		var payload map[string]any
 		if err := json.Unmarshal(w.encode(issue), &payload); err != nil {
 			t.Fatal(err)
@@ -33,8 +32,6 @@ func TestAnEventsNeedsKeyLeavesTheIssueLinksShadowToBlockedBy(t *testing.T) {
 			payload[field] = value
 		}
 		w.event(issueOwned(issue.Key), row.kind, alice, payload, when(t, row.at))
-	}
-	for _, row := range cuts {
 		var got []string
 		if err := w.database.Pool.QueryRow(atCut(t, row.at), `select coalesce(array_agg(target_key order by target_key), '{}')
 			from issue_links where issue_key = $1 and kind = 'blocked_by'`, issue.Key).Scan(&got); err != nil || !slices.Equal(got, row.want) {

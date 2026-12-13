@@ -101,7 +101,7 @@ func testRuleProjectMixedAnswers(t *testing.T) {
 						}
 						switch table {
 						case "issue_links":
-							copiedProjectExec(t, database.Pool, `insert into issue_links(issue_key,target_key,kind) values ($1,$2,'blocks')`, left, right)
+							copiedProjectExec(t, database.Pool, `insert into issue_links(issue_key,target_key,kind) values ($1,$2,'blocked_by')`, left, right)
 						case "graph_tuples", "priority_tuples":
 							copiedProjectExec(t, database.Pool, "insert into "+table+`(from_kind,from_id,kind,to_kind,to_id,at,who,source_event) values ('issue',$1,'probe','issue',$2,now(),'{}',0)`, left, right)
 							for _, end := range []string{"value", "supertag", "attribute", "component", "issue"} {
@@ -193,7 +193,7 @@ func ruleProjectSourceDatabase(t *testing.T) *store.Store {
 	copiedProjectExec(t, database.Pool, `insert into messages(id,author,body,target,source_project) values ($1::uuid,'{"kind":"user","id":"owner@example.com"}','A private-source conversation','session:fixture-session','ACME')`, message)
 	copiedProjectExec(t, database.Pool, `insert into graph_nodes(kind,id,supertag,visibility,state,made_at,made_by,source_event,parties) values ('message',$1,'message','parties','live',now(),'{}',0,'{person:owner@example.com,session:fixture-session}')`, message)
 	copiedProjectExec(t, database.Pool, `insert into graph_nodes(kind,id,supertag,visibility,state,made_at,made_by,source_event,project_key) values ('message_block','message/'||$1||'#b','paragraph','parties','live',now(),'{}',0,'BETA')`, message)
-	copiedProjectExec(t, database.Pool, `insert into message_blocks(message_id,block_id,position,type,text_sha256,excerpt,node_id,made_at) values ($1::uuid,'b',0,'paragraph','hash','A message block','message/'||$1||'#b',now())`, message)
+	copiedProjectExec(t, database.Pool, `insert into message_blocks(message_id,block_id,position,type,text_sha256,excerpt,node_id,made_at,changed_at) values ($1::uuid,'b',0,'paragraph','hash','A message block','message/'||$1||'#b',now(),now())`, message)
 	copiedProjectExec(t, database.Pool, `insert into graph_tuples(from_kind,from_id,kind,to_kind,to_id,at,who,source_event) values ('message',$1,'source-probe','value','x',now(),'{}',0),('message_block','message/'||$1||'#b','block-source-probe','value','x',now(),'{}',0)`, message)
 	copiedProjectExec(t, database.Pool, `insert into refs(from_kind,from_id,to_kind,to_id) values ('message',$1,'issue','BETA-1'),('other','message-source','message',$1),('other','message-block-source','message_block','message/'||$1||'#b')`, message)
 	copiedProjectExec(t, database.Pool, `insert into events(seq,type,actor,payload,notify) values (1,'message.created','{}',jsonb_build_object('message_id',$1::text,'session_id','fixture-session'),false)`, message)

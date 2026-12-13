@@ -147,7 +147,7 @@ func testRuleProjectPolicyCalls(t *testing.T) {
 				database := storetest.Open(t)
 				seedCopiedProjectOwners(t, database)
 				copiedProjectExec(t, database.Pool, `update projects set visibility='private' where key='ACME'`)
-				copiedProjectExec(t, database.Pool, `insert into issue_links(issue_key,target_key,kind) values ('ACME-1','BETA-1','blocks')`)
+				copiedProjectExec(t, database.Pool, `insert into issue_links(issue_key,target_key,kind) values ('ACME-1','BETA-1','blocked_by')`)
 				counter := newRuleProjectCounter(t, database)
 				ruleProjectAs(t, database, model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"ACME"}}, func(ctx context.Context, tx pgx.Tx) {
 					copiedProjectExec(t, tx, "set local plan_cache_mode="+mode)
@@ -219,7 +219,7 @@ func testRuleProjectInitPlanCalls(t *testing.T) {
 		`insert into comments(issue_key,author,body) select 'ACME-1','{}','a comment' from generate_series(1,$1::int)`,
 		`update comments set body=body where id in (select id from comments order by id limit $1)`,
 		`delete from comments where id in (select id from comments order by id limit $1)`,
-		`insert into comment_watermarks(issue_key,seq) select 'ACME-'||n,1 from generate_series(1,$1::int) n on conflict(issue_key) do update set seq=excluded.seq`,
+		`insert into comment_watermarks(issue_key,seq) select 'ACME-'||n,1 from generate_series(1,$1::int) n on conflict(issue_key) where issue_key is not null do update set seq=excluded.seq`,
 	} {
 		t.Run(strings.Fields(statement)[0]+"_"+strconv.Itoa(len(statement)), func(t *testing.T) {
 			var small int64
@@ -227,7 +227,7 @@ func testRuleProjectInitPlanCalls(t *testing.T) {
 				ruleProjectAs(t, database, model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"ACME"}}, func(ctx context.Context, tx pgx.Tx) {
 					copiedProjectExec(t, tx, `set local role none`)
 					copiedProjectExec(t, tx, `insert into issues(key,project_key,number,title,created_by,rank) select 'ACME-'||n,'ACME',n,'probe','{}','a'||n from generate_series(2,8)n on conflict do nothing`)
-					copiedProjectExec(t, tx, `insert into issue_links(issue_key,target_key,kind) select 'ACME-'||n,'BETA-1','blocks' from generate_series(1,$1::int)n`, size)
+					copiedProjectExec(t, tx, `insert into issue_links(issue_key,target_key,kind) select 'ACME-'||n,'BETA-1','blocked_by' from generate_series(1,$1::int)n`, size)
 					copiedProjectExec(t, tx, `insert into comments(issue_key,author,body) select 'ACME-1','{}','seed' from generate_series(1,8)`)
 					copiedProjectExec(t, tx, `set local role dispatch_app`)
 					counter.reset(t)

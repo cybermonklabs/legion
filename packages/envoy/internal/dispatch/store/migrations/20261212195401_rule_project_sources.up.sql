@@ -232,7 +232,7 @@ begin
 	for s in select * from (values
 		('issues', array['key', 'project_key']),
 		('artifacts', array['id', 'issue_key', 'project_key', 'session_id', 'slug', 'ref_key']),
-		('asks', array['id', 'issue_key', 'artifact_id', 'block_artifact_id']),
+		('asks', array['id', 'issue_key', 'artifact_id']),
 		('comments', array['id', 'issue_key', 'artifact_id']),
 		('messages', array['id', 'issue_key', 'source_project']),
 		('check_results', array['id', 'issue_key', 'check_issue_key']),

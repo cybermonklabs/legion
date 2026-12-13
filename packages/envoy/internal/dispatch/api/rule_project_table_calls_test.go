@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -122,19 +123,43 @@ func testRuleProjectWriteCalls(t *testing.T) {
 			if table == "graph_nodes" {
 				held = " where (kind in ('issue','artifact','ask','comment','message','block') and project_key is not null) or (kind='result' and rule_project is not null and check_rule_project is not null)"
 			}
-			if err := database.Pool.QueryRow(t.Context(), "select row_to_json(s)::text from (select "+strings.Join(columns, ",")+" from "+name+held+" order by ctid limit 1)s").Scan(&value); err != nil {
-				t.Fatal(err)
-			}
+			viewer := model.Viewer{Person: "owner@example.com", Open: true, AnyPrivate: true, Sees: []string{"ACME", "BETA"}}
+			ruleProjectAs(t, database, viewer, func(ctx context.Context, tx pgx.Tx) {
+				if err := tx.QueryRow(ctx, "select row_to_json(s)::text from (select "+strings.Join(columns, ",")+" from "+name+held+" order by ctid limit 1)s").Scan(&value); err != nil {
+					t.Fatal(err)
+				}
+			})
 			statements := []string{"update " + name + " set " + column + "=" + column + held}
 			insert := "insert into " + name + "(" + strings.Join(columns, ",") + ")" + overriding + " select " + strings.Join(columns, ",") + " from jsonb_populate_record(null::" + name + ",$1::jsonb)"
+			conflict := ""
 			if len(keys) > 0 {
-				statements = append(statements, insert+" on conflict("+strings.Join(keys, ",")+") do update set "+column+"=excluded."+column)
+				conflict = "(" + strings.Join(keys, ",") + ")"
+			}
+			switch table {
+			case "comment_watermarks":
+				var owner struct {
+					IssueKey *string `json:"issue_key"`
+				}
+				if err := json.Unmarshal([]byte(value), &owner); err != nil {
+					t.Fatal(err)
+				}
+				conflict = "(artifact_id) where artifact_id is not null"
+				if owner.IssueKey != nil {
+					conflict = "(issue_key) where issue_key is not null"
+				}
+			case "doc_ask_block_authors":
+				conflict = "(artifact_id, public.block_id_key(block_id))"
+			case "going_events":
+				conflict = "(request_id, sequence)"
+			}
+			if conflict != "" {
+				statements = append(statements, insert+" on conflict "+conflict+" do update set "+column+"=excluded."+column)
 			} else {
 				statements = append(statements, insert)
 			}
 			for i, statement := range statements {
 				t.Run(fmt.Sprint(i), func(t *testing.T) {
-					ruleProjectAs(t, database, model.Viewer{Person: "owner@example.com", Open: true, AnyPrivate: true, Sees: []string{"ACME", "BETA"}}, func(ctx context.Context, tx pgx.Tx) {
+					ruleProjectAs(t, database, viewer, func(ctx context.Context, tx pgx.Tx) {
 						counter.reset(t)
 						var args []any
 						if strings.Contains(statement, "$1") {

@@ -22,7 +22,7 @@ func testRuleProjectMixedCallCounts(t *testing.T) {
 					switch table {
 					case "issue_links":
 						fromColumn, toColumn = "rule_project", "target_rule_project"
-						copiedProjectExec(t, database.Pool, `insert into issue_links(issue_key,target_key,kind) values ('ACME-1','BETA-1','blocks')`)
+						copiedProjectExec(t, database.Pool, `insert into issue_links(issue_key,target_key,kind) values ('ACME-1','BETA-1','blocked_by')`)
 					case "graph_tuples", "priority_tuples":
 						copiedProjectExec(t, database.Pool, "insert into "+table+`(from_kind,from_id,kind,to_kind,to_id,at,who,source_event) values ('issue','ACME-1','probe','issue','BETA-1',now(),'{}',0)`)
 					case "refs":
@@ -102,7 +102,7 @@ func ruleProjectBlockAddressDatabase(t *testing.T, ownership string, matches int
 			session = fmt.Sprintf("session-%d", n)
 		}
 		copiedProjectExec(t, database.Pool, `insert into artifacts(id,issue_key,project_key,session_id,slug,name,kind,created_by) values($1::uuid,nullif($2,''),nullif($3,''),nullif($4,''),'block-test','Block test','doc','{}')`, id, issue, project, session)
-		copiedProjectExec(t, database.Pool, `insert into document_blocks(artifact_id,block_id,type,text_sha256,excerpt,changed_version,node_id) values($1::uuid,'b','paragraph','hash','Block',1,'shared/address#b')`, id)
+		copiedProjectExec(t, database.Pool, `insert into document_blocks(artifact_id,block_id,type,text_sha256,excerpt,changed_version,node_id,changed_at) values($1::uuid,'b','paragraph','hash','Block',1,'shared/address#b',now())`, id)
 	}
 	copiedProjectExec(t, database.Pool, `update projects set visibility='private'`)
 	return database

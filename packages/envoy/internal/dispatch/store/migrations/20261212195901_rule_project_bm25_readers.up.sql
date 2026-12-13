@@ -58,13 +58,13 @@ begin
     end if;
     visibility_sql := $sql$ ((select public.dispatch_caller_reads_every_row()) or case %1$s.kind
         when 'issue' then case when (select public.dispatch_viewer_projects()) is not null then coalesce((select (select public.dispatch_viewer_projects()) @> array[item_row.project_key] from public.issues item_row where item_row.key = %1$s.id), false) else public.dispatch_issue_visible(%1$s.id) end
-        when 'document' then coalesce((select case when item_row.rule_project is not null and (select public.dispatch_viewer_projects()) is not null then (select public.dispatch_viewer_projects()) @> array[item_row.rule_project] else public.dispatch_artifact_row_visible(item_row.issue_key, item_row.project_key, item_row.session_id) end from public.artifacts item_row where item_row.id = public.dispatch_uuid_of(%1$s.id)), false)
-        when 'comment' then coalesce((select case when item_row.rule_project is not null and (select public.dispatch_viewer_projects()) is not null then (select public.dispatch_viewer_projects()) @> array[item_row.rule_project] else public.dispatch_issue_or_document_visible(item_row.issue_key, item_row.artifact_id) end from public.comments item_row where item_row.id = public.dispatch_uuid_of(%1$s.id)), false)
-        when 'ask' then coalesce((select case when item_row.rule_project is not null and (select public.dispatch_viewer_projects()) is not null then (select public.dispatch_viewer_projects()) @> array[item_row.rule_project] else public.dispatch_issue_or_document_visible(item_row.issue_key, item_row.artifact_id) end from public.asks item_row where item_row.id = public.dispatch_uuid_of(%1$s.id)), false)
+        when 'document' then coalesce((select case when item_row.rule_project is not null and (select public.dispatch_viewer_projects()) is not null then (select public.dispatch_viewer_projects()) @> array[item_row.rule_project] else public.dispatch_artifact_row_visible(item_row.issue_key, item_row.project_key, item_row.session_id) end from public.artifacts item_row where item_row.id = case when %1$s.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then %1$s.id::uuid end), false)
+        when 'comment' then coalesce((select case when item_row.rule_project is not null and (select public.dispatch_viewer_projects()) is not null then (select public.dispatch_viewer_projects()) @> array[item_row.rule_project] else public.dispatch_issue_or_document_visible(item_row.issue_key, item_row.artifact_id) end from public.comments item_row where item_row.id = case when %1$s.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then %1$s.id::uuid end), false)
+        when 'ask' then coalesce((select case when item_row.rule_project is not null and (select public.dispatch_viewer_projects()) is not null then (select public.dispatch_viewer_projects()) @> array[item_row.rule_project] else public.dispatch_issue_or_document_visible(item_row.issue_key, item_row.artifact_id) end from public.asks item_row where item_row.id = case when %1$s.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then %1$s.id::uuid end), false)
         when 'message' then coalesce((select case when (select public.dispatch_viewer_projects()) is not null and (item_row.rule_project is not null or (item_row.issue_key is null and item_row.source_project is not null))
 			then (select public.dispatch_viewer_projects()) @> array_remove(array[item_row.rule_project, case when item_row.issue_key is null then item_row.source_project end], null)
 				and (item_row.issue_key is not null or public.dispatch_message_visible(item_row.id, item_row.author, item_row.target, item_row.in_reply_to))
-			else public.dispatch_message_row_visible(item_row.id, item_row.issue_key, item_row.author, item_row.target, item_row.in_reply_to) end from public.messages item_row where item_row.id = public.dispatch_uuid_of(%1$s.id)), false)
+			else public.dispatch_message_row_visible(item_row.id, item_row.issue_key, item_row.author, item_row.target, item_row.in_reply_to) end from public.messages item_row where item_row.id = case when %1$s.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then %1$s.id::uuid end), false)
         else false end) $sql$;
     visibility := format(visibility_sql, 's');
     name_visibility := format(visibility_sql, 'n');
@@ -88,17 +88,17 @@ begin
             join public.projects p on p.key = a.project_key
             join public.document_search d on d.artifact_id = a.id
             join public.artifact_versions v on v.artifact_id = a.id and v.number = d.number
-            where a.id = public.dispatch_uuid_of(s.id) and a.kind = 'doc' and %2$s offset 0)
+            where a.id = case when s.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then s.id::uuid end and a.kind = 'doc' and %2$s offset 0)
         when 'comment' then exists (select from public.comments c
             left join public.issues i on i.key = c.issue_key
             left join public.artifacts a on a.id = c.artifact_id
-            where c.id = public.dispatch_uuid_of(s.id) and c.deleted_at is null and %3$s offset 0)
+            where c.id = case when s.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then s.id::uuid end and c.deleted_at is null and %3$s offset 0)
         when 'ask' then exists (select from public.asks k
             left join public.issues i on i.key = k.issue_key
             left join public.artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-            where k.id = public.dispatch_uuid_of(s.id) and %3$s offset 0)
+            where k.id = case when s.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then s.id::uuid end and %3$s offset 0)
         when 'message' then exists (select from public.messages m join public.issues i on i.key = m.issue_key
-            where m.id = public.dispatch_uuid_of(s.id) and m.deleted_at is null and %1$s offset 0)
+            where m.id = case when s.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then s.id::uuid end and m.deleted_at is null and %1$s offset 0)
         else false end)$sql$,
         issue_project_filter, artifact_project_filter, owned_project_filter);
     filter_tail := format($sql$
@@ -121,9 +121,9 @@ begin
     -- which can push the custom plan past the generic plan that reads a negation's GIN index whole.
     stands := $sql$/* bm25 stands */
         and (s.kind <> 'comment' or (select post.id from public.comments post
-            where post.id = public.dispatch_uuid_of(s.id) and post.deleted_at is null) is not null)
+            where post.id = case when s.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then s.id::uuid end and post.deleted_at is null) is not null)
         and (s.kind <> 'message' or (select post.id from public.messages post
-            where post.id = public.dispatch_uuid_of(s.id) and post.deleted_at is null) is not null) /* bm25 stands end */$sql$;
+            where post.id = case when s.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then s.id::uuid end and post.deleted_at is null) is not null) /* bm25 stands end */$sql$;
     any_word := format($sql$numnode(plainto_tsquery('english', %1$s)) > 0
         and s.search operator(pg_catalog.@@)
             replace(plainto_tsquery('english', %1$s)::text, ' & ', ' | ')::tsquery$sql$, words);
@@ -271,13 +271,13 @@ AS $function$
     where s.kind = $1 and s.id = $2
       and ((select public.dispatch_caller_reads_every_row()) or case s.kind
         when 'issue' then case when (select public.dispatch_viewer_projects()) is not null then coalesce((select (select public.dispatch_viewer_projects()) @> array[item_row.project_key] from public.issues item_row where item_row.key = s.id), false) else public.dispatch_issue_visible(s.id) end
-        when 'document' then coalesce((select case when item_row.rule_project is not null and (select public.dispatch_viewer_projects()) is not null then (select public.dispatch_viewer_projects()) @> array[item_row.rule_project] else public.dispatch_artifact_row_visible(item_row.issue_key, item_row.project_key, item_row.session_id) end from public.artifacts item_row where item_row.id = public.dispatch_uuid_of(s.id)), false)
-        when 'comment' then coalesce((select case when item_row.rule_project is not null and (select public.dispatch_viewer_projects()) is not null then (select public.dispatch_viewer_projects()) @> array[item_row.rule_project] else public.dispatch_issue_or_document_visible(item_row.issue_key, item_row.artifact_id) end from public.comments item_row where item_row.id = public.dispatch_uuid_of(s.id)), false)
-        when 'ask' then coalesce((select case when item_row.rule_project is not null and (select public.dispatch_viewer_projects()) is not null then (select public.dispatch_viewer_projects()) @> array[item_row.rule_project] else public.dispatch_issue_or_document_visible(item_row.issue_key, item_row.artifact_id) end from public.asks item_row where item_row.id = public.dispatch_uuid_of(s.id)), false)
+        when 'document' then coalesce((select case when item_row.rule_project is not null and (select public.dispatch_viewer_projects()) is not null then (select public.dispatch_viewer_projects()) @> array[item_row.rule_project] else public.dispatch_artifact_row_visible(item_row.issue_key, item_row.project_key, item_row.session_id) end from public.artifacts item_row where item_row.id = case when s.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then s.id::uuid end), false)
+        when 'comment' then coalesce((select case when item_row.rule_project is not null and (select public.dispatch_viewer_projects()) is not null then (select public.dispatch_viewer_projects()) @> array[item_row.rule_project] else public.dispatch_issue_or_document_visible(item_row.issue_key, item_row.artifact_id) end from public.comments item_row where item_row.id = case when s.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then s.id::uuid end), false)
+        when 'ask' then coalesce((select case when item_row.rule_project is not null and (select public.dispatch_viewer_projects()) is not null then (select public.dispatch_viewer_projects()) @> array[item_row.rule_project] else public.dispatch_issue_or_document_visible(item_row.issue_key, item_row.artifact_id) end from public.asks item_row where item_row.id = case when s.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then s.id::uuid end), false)
         when 'message' then coalesce((select case when (select public.dispatch_viewer_projects()) is not null and (item_row.rule_project is not null or (item_row.issue_key is null and item_row.source_project is not null))
 			then (select public.dispatch_viewer_projects()) @> array_remove(array[item_row.rule_project, case when item_row.issue_key is null then item_row.source_project end], null)
 				and (item_row.issue_key is not null or public.dispatch_message_visible(item_row.id, item_row.author, item_row.target, item_row.in_reply_to))
-			else public.dispatch_message_row_visible(item_row.id, item_row.issue_key, item_row.author, item_row.target, item_row.in_reply_to) end from public.messages item_row where item_row.id = public.dispatch_uuid_of(s.id)), false)
+			else public.dispatch_message_row_visible(item_row.id, item_row.issue_key, item_row.author, item_row.target, item_row.in_reply_to) end from public.messages item_row where item_row.id = case when s.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then s.id::uuid end), false)
         else false end)
       and ($4 = '' or s.search operator(pg_catalog.@@) $4::tsquery)
       and (not $5 or (numnode(plainto_tsquery('english', $3)) > 0 and
@@ -295,13 +295,13 @@ AS $function$
     where s.kind = $1 and s.id = $2
       and ((select public.dispatch_caller_reads_every_row()) or case s.kind
         when 'issue' then case when $6 is not null then coalesce((select $6 @> array[item_row.project_key] from public.issues item_row where item_row.key = s.id), false) else public.dispatch_issue_visible(s.id) end
-        when 'document' then coalesce((select case when item_row.rule_project is not null and $6 is not null then $6 @> array[item_row.rule_project] else public.dispatch_artifact_row_visible(item_row.issue_key, item_row.project_key, item_row.session_id) end from public.artifacts item_row where item_row.id = public.dispatch_uuid_of(s.id)), false)
-        when 'comment' then coalesce((select case when item_row.rule_project is not null and $6 is not null then $6 @> array[item_row.rule_project] else public.dispatch_issue_or_document_visible(item_row.issue_key, item_row.artifact_id) end from public.comments item_row where item_row.id = public.dispatch_uuid_of(s.id)), false)
-        when 'ask' then coalesce((select case when item_row.rule_project is not null and $6 is not null then $6 @> array[item_row.rule_project] else public.dispatch_issue_or_document_visible(item_row.issue_key, item_row.artifact_id) end from public.asks item_row where item_row.id = public.dispatch_uuid_of(s.id)), false)
+        when 'document' then coalesce((select case when item_row.rule_project is not null and $6 is not null then $6 @> array[item_row.rule_project] else public.dispatch_artifact_row_visible(item_row.issue_key, item_row.project_key, item_row.session_id) end from public.artifacts item_row where item_row.id = case when s.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then s.id::uuid end), false)
+        when 'comment' then coalesce((select case when item_row.rule_project is not null and $6 is not null then $6 @> array[item_row.rule_project] else public.dispatch_issue_or_document_visible(item_row.issue_key, item_row.artifact_id) end from public.comments item_row where item_row.id = case when s.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then s.id::uuid end), false)
+        when 'ask' then coalesce((select case when item_row.rule_project is not null and $6 is not null then $6 @> array[item_row.rule_project] else public.dispatch_issue_or_document_visible(item_row.issue_key, item_row.artifact_id) end from public.asks item_row where item_row.id = case when s.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then s.id::uuid end), false)
         when 'message' then coalesce((select case when $6 is not null and (item_row.rule_project is not null or (item_row.issue_key is null and item_row.source_project is not null))
 			then $6 @> array_remove(array[item_row.rule_project, case when item_row.issue_key is null then item_row.source_project end], null)
 				and (item_row.issue_key is not null or public.dispatch_message_visible(item_row.id, item_row.author, item_row.target, item_row.in_reply_to))
-			else public.dispatch_message_row_visible(item_row.id, item_row.issue_key, item_row.author, item_row.target, item_row.in_reply_to) end from public.messages item_row where item_row.id = public.dispatch_uuid_of(s.id)), false)
+			else public.dispatch_message_row_visible(item_row.id, item_row.issue_key, item_row.author, item_row.target, item_row.in_reply_to) end from public.messages item_row where item_row.id = case when s.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then s.id::uuid end), false)
         else false end)
       and ($4 = '' or s.search operator(pg_catalog.@@) $4::tsquery)
       and (not $5 or (numnode(plainto_tsquery('english', $3)) > 0 and

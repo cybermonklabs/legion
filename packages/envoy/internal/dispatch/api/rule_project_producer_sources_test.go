@@ -3,12 +3,14 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -34,16 +36,30 @@ func seedRuleProjectSourceProducers(t *testing.T, world *driveWorld) {
 		world.values["producer"+project+"Result"] = result.ID
 		world.as(t, ruleProjectProducerPerson, http.MethodPost, "/api/v1/results/"+result.ID+"/retract", map[string]string{"reason": "The producer fixture keeps the retraction beside the result."}, http.StatusCreated)
 	}
-	answer := personScopedTokenAnswer(world.caller.jkt)
-	answer.Session, answer.Person = driveSession, ruleProjectProducerPerson
-	answer.Projects = []string{"ACME", "BETA"}
-	const token = "the-producer-session-token"
-	world.rig.broker.Says(token, answer)
-	resolved := world.rig.serve(world.caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
-	if resolved.Code != http.StatusOK {
-		t.Fatalf("resolve the producer's session: %d %s", resolved.Code, resolved.Body.String())
-	}
+	sessions := map[string]string{"ACME": "ses_00000000ac01", "BETA": "ses_00000000be01"}
+	records := []string{driveSessionsJSON[1 : len(driveSessionsJSON)-1]}
 	for _, project := range []string{"ACME", "BETA"} {
+		records = append(records, strings.ReplaceAll(records[0], driveSession, sessions[project]))
+	}
+	listener := driveListener(t, "["+strings.Join(records, ",")+"]", nil)
+	served := world.rig.served
+	previousListener := served.deps.Envoy
+	served.deps.Envoy = dispatchenvoy.New(listener,
+		dispatchenvoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener)),
+		dispatchenvoy.WithTimeout(pastTheRun))
+	defer func() { served.deps.Envoy = previousListener }()
+	for _, project := range []string{"ACME", "BETA"} {
+		session := sessions[project]
+		world.values["producer"+project+"SourceSession"] = session
+		answer := personScopedTokenAnswer(world.caller.jkt)
+		answer.Session, answer.Person = session, ruleProjectProducerPerson
+		answer.Projects = []string{"ACME", "BETA"}
+		token := "the-producer-session-token-" + strings.ToLower(project)
+		world.rig.broker.Says(token, answer)
+		resolved := world.rig.serve(world.caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+		if resolved.Code != http.StatusOK {
+			t.Fatalf("resolve the producer's session: %d %s", resolved.Code, resolved.Body.String())
+		}
 		issue := world.values["producer"+project+"Issue"]
 		opened := world.rig.serve(world.caller.presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", token, map[string]any{"question": "Which way does the producer go?"}))
 		if opened.Code != http.StatusCreated {
@@ -57,9 +73,9 @@ func seedRuleProjectSourceProducers(t *testing.T, world *driveWorld) {
 			return id, err == nil && id != ""
 		})
 		world.values["producer"+project+"SourceMessage"] = question
-		world.asSession(t, driveSession, http.MethodPost, "/api/v1/messages/"+question+"/reply", map[string]any{"attempt": 1, "body": "The producer writes project rows."}, http.StatusCreated)
+		world.asSession(t, session, http.MethodPost, "/api/v1/messages/"+question+"/reply", map[string]any{"attempt": 1, "body": "The producer writes project rows."}, http.StatusCreated)
 		waitAskRewrite(t, world.raw, ask, model.RewriteRewritten)
-		request := newDispatchRequest(t, http.MethodPost, "/api/v1/agents/"+driveSession+"/messages", map[string]any{
+		request := newDispatchRequest(t, http.MethodPost, "/api/v1/agents/"+session+"/messages", map[string]any{
 			"body": "The person's keyed reply keeps its parent's source project.", "delivery": "btw", "in_reply_to": question,
 		}, ruleProjectProducerPerson)
 		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
@@ -69,10 +85,10 @@ func seedRuleProjectSourceProducers(t *testing.T, world *driveWorld) {
 			t.Fatalf("the keyed source reply: %d %s", response.Code, response.Body.String())
 		}
 		world.values["producer"+project+"KeyedMessage"] = idOf(t, "keyed source reply", response)
-		root := idOf(t, "person's direct root", world.as(t, ruleProjectProducerPerson, http.MethodPost, "/api/v1/agents/"+driveSession+"/messages", map[string]any{
+		root := idOf(t, "person's direct root", world.as(t, ruleProjectProducerPerson, http.MethodPost, "/api/v1/agents/"+session+"/messages", map[string]any{
 			"body": "A person's direct thread for the dismissal producer.", "delivery": "btw",
 		}, http.StatusCreated))
-		world.asSession(t, driveSession, http.MethodPost, "/api/v1/messages/"+root+"/reply", map[string]any{"attempt": 1, "body": "The session answered the direct root."}, http.StatusCreated)
+		world.asSession(t, session, http.MethodPost, "/api/v1/messages/"+root+"/reply", map[string]any{"attempt": 1, "body": "The session answered the direct root."}, http.StatusCreated)
 		if got := dismissRows(t, world.rig.handler, world.raw, ruleProjectProducerPerson, inboxDismissAgentPrefix+root); got != 1 {
 			t.Fatalf("dismissed %d real Agent roots, want one", got)
 		}
@@ -88,6 +104,18 @@ func seedRuleProjectSourceProducers(t *testing.T, world *driveWorld) {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range []string{"ACME", "BETA"} {
+		var reached []string
+		if err := world.raw.Pool.QueryRow(t.Context(), `select coalesce(array_agg(project_key order by project_key),'{}'::text[]) from session_projects where session_id=$1`, sessions[project]).Scan(&reached); err != nil {
+			t.Fatal(err)
+		}
+		if len(reached) != 1 || reached[0] != project {
+			t.Fatalf("%s's source session reached %v, want only %s", project, reached, project)
+		}
+	}
+	if err := world.waitReadWork(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 }

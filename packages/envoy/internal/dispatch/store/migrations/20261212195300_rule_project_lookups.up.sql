@@ -202,6 +202,7 @@ return case
 	when $1 = 'graph_nodes' then array['rule_project', 'check_rule_project', 'source_rule_project']
 	when $1 = 'graph_tuples' then array['from_rule_project', 'to_rule_project', 'from_check_rule_project', 'to_check_rule_project', 'from_source_rule_project', 'to_source_rule_project']
 	when $1 = 'refs' then array['from_rule_project', 'to_rule_project', 'from_source_rule_project', 'to_source_rule_project', 'to_check_rule_project']
+	when $1 = 'priority_members' then array['rule_projects']
 	when $1 in ('message_block_refs', 'message_block_state', 'message_blocks', 'message_deliveries',
 		'message_send_request_keys', 'user_agent_thread_dismissed', 'post_body_history', 'kept_delivery_expiries',
 		'embedding_window_states', 'search_term_queue', 'events', 'event_write_ids',
@@ -534,25 +535,29 @@ set search_path = pg_catalog, public
 begin atomic
 	select case
 		when $1 then case $2
-			when 'comment' then public.dispatch_rule_project_of_comment(public.dispatch_uuid_of($3))
-			when 'ask' then public.dispatch_rule_project_of_ask(public.dispatch_uuid_of($3))
-			when 'message' then public.dispatch_rule_project_of_message(public.dispatch_uuid_of($3))
-			when 'artifact' then public.dispatch_rule_project_of_document(public.dispatch_uuid_of($3))
+			when 'comment' then public.dispatch_rule_project_of_comment(addressed.id)
+			when 'ask' then public.dispatch_rule_project_of_ask(addressed.id)
+			when 'message' then public.dispatch_rule_project_of_message(addressed.id)
+			when 'artifact' then public.dispatch_rule_project_of_document(addressed.id)
 		end
 		else case $2
 			when 'issue' then public.dispatch_rule_project_of_issue($3)
 			when 'artifact' then public.dispatch_rule_project_of_document_by_ref_key($3)
-			when 'ask' then public.dispatch_rule_project_of_ask(public.dispatch_uuid_of($3))
-			when 'comment' then public.dispatch_rule_project_of_comment(public.dispatch_uuid_of($3))
-			when 'message' then public.dispatch_rule_project_of_message(public.dispatch_uuid_of($3))
+			when 'ask' then public.dispatch_rule_project_of_ask(addressed.id)
+			when 'comment' then public.dispatch_rule_project_of_comment(addressed.id)
+			when 'message' then public.dispatch_rule_project_of_message(addressed.id)
 			when 'block' then public.dispatch_rule_project_of_block_node($3)
 			when 'component' then split_part($3, '/', 1)
-			when 'comment_block' then public.dispatch_rule_project_of_comment(public.dispatch_uuid_of(split_part(split_part($3, '#', 1), '/', 2)))
-			when 'ask_block' then public.dispatch_rule_project_of_ask(public.dispatch_uuid_of(split_part(split_part($3, '#', 1), '/', 2)))
-			when 'message_block' then public.dispatch_rule_project_of_message(public.dispatch_uuid_of(split_part(split_part($3, '#', 1), '/', 2)))
-			when 'result' then public.dispatch_rule_project_of_check_result(public.dispatch_uuid_of($3))
+			when 'comment_block' then public.dispatch_rule_project_of_comment(addressed.id)
+			when 'ask_block' then public.dispatch_rule_project_of_ask(addressed.id)
+			when 'message_block' then public.dispatch_rule_project_of_message(addressed.id)
+			when 'result' then public.dispatch_rule_project_of_check_result(addressed.id)
 		end
-	end;
+	end
+	from (select case when $2 in ('comment_block', 'ask_block', 'message_block')
+		then split_part(split_part($3, '#', 1), '/', 2) else $3 end as id offset 0) source
+	cross join lateral (select case when source.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+		then source.id::uuid end as id offset 0) addressed;
 end;
 
 create function public.dispatch_rule_project_of_workflow_node(node_kind text, node_id text, node_attributes jsonb) returns text
@@ -661,8 +666,11 @@ end;
 create function public.dispatch_rule_project_of_ref_source(from_end boolean, end_kind text, end_id text) returns text
 language sql volatile security invoker set search_path = pg_catalog, public
 begin atomic
-	select case when $2='message' then public.dispatch_rule_project_of_message_party(public.dispatch_uuid_of($3))
-		when not $1 and $2='message_block' then public.dispatch_rule_project_of_message_party(public.dispatch_uuid_of(split_part(split_part($3,'#',1),'/',2))) end;
+	select case when $2='message' then public.dispatch_rule_project_of_message_party(
+		case when $3 ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then $3::uuid end)
+		when not $1 and $2='message_block' then public.dispatch_rule_project_of_message_party(
+			case when split_part(split_part($3,'#',1),'/',2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+				then split_part(split_part($3,'#',1),'/',2)::uuid end) end;
 end;
 
 create function public.dispatch_rule_project_of_event_source_row(project_key text, issue_key text, artifact_id uuid, event_type text, payload jsonb) returns text

@@ -279,14 +279,14 @@ func (s *server) projectOfArtifact(ctx context.Context, q queryer, r *http.Reque
 // belongs to an issue or a document, and takes that owner's project.
 func (s *server) projectOfAsk(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
 	return ownerProject(ctx, q, `
-		select coalesce(case when a.issue_key is not null and (select public.dispatch_rule_project_reading()) then a.rule_project end, i.project_key, ar.project_key, ''),
-			coalesce(p.visibility = 'private', false)
+		select coalesce(owning.project_key, ''), coalesce(p.visibility = 'private', false)
 		from asks a
 		left join issues i on i.key = a.issue_key
 		left join artifacts ar on ar.id = a.artifact_id
-		left join projects p on p.key = coalesce(
+		cross join lateral (select coalesce(
 			case when a.issue_key is not null and (select public.dispatch_rule_project_reading()) then a.rule_project end,
-			i.project_key, ar.project_key)
+			i.project_key, ar.project_key) as project_key offset 0) owning
+		left join projects p on p.key = owning.project_key
 		where a.id = $1
 	`, r.PathValue("id"))
 }
@@ -294,14 +294,14 @@ func (s *server) projectOfAsk(ctx context.Context, q queryer, r *http.Request) (
 // A document-owned comment keeps the document's stored project, not its issue's.
 func (s *server) projectOfComment(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
 	return ownerProject(ctx, q, `
-		select coalesce(case when c.issue_key is not null and (select public.dispatch_rule_project_reading()) then c.rule_project end, i.project_key, ar.project_key, ''),
-			coalesce(p.visibility = 'private', false)
+		select coalesce(owning.project_key, ''), coalesce(p.visibility = 'private', false)
 		from comments c
 		left join issues i on i.key = c.issue_key
 		left join artifacts ar on ar.id = c.artifact_id
-		left join projects p on p.key = coalesce(
+		cross join lateral (select coalesce(
 			case when c.issue_key is not null and (select public.dispatch_rule_project_reading()) then c.rule_project end,
-			i.project_key, ar.project_key)
+			i.project_key, ar.project_key) as project_key offset 0) owning
+		left join projects p on p.key = owning.project_key
 		where c.id = $1
 	`, r.PathValue("id"))
 }
@@ -312,13 +312,13 @@ func (s *server) projectOfComment(ctx context.Context, q queryer, r *http.Reques
 // scopeSession rather than this.
 func (s *server) projectOfMessage(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
 	return ownerProject(ctx, q, `
-		select coalesce(case when m.issue_key is not null and (select public.dispatch_rule_project_reading()) then m.rule_project end, i.project_key, ''),
-			coalesce(p.visibility = 'private', false)
+		select coalesce(owning.project_key, ''), coalesce(p.visibility = 'private', false)
 		from messages m
 		left join issues i on i.key = m.issue_key
-		left join projects p on p.key = coalesce(
+		cross join lateral (select coalesce(
 			case when m.issue_key is not null and (select public.dispatch_rule_project_reading()) then m.rule_project end,
-			i.project_key)
+			i.project_key) as project_key offset 0) owning
+		left join projects p on p.key = owning.project_key
 		where m.id = $1
 	`, r.PathValue("id"))
 }
@@ -330,13 +330,13 @@ func (s *server) projectOfMessage(ctx context.Context, q queryer, r *http.Reques
 // (retractCheckResult), as the record route does (readResultRequest).
 func (s *server) projectOfCheckResult(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
 	return ownerProject(ctx, q, `
-		select coalesce(case when c.issue_key is not null and (select public.dispatch_rule_project_reading()) then c.rule_project end, i.project_key, ''),
-			coalesce(p.visibility = 'private', false)
+		select coalesce(owning.project_key, ''), coalesce(p.visibility = 'private', false)
 		from check_results c
 		left join issues i on i.key = c.issue_key
-		left join projects p on p.key = coalesce(
+		cross join lateral (select coalesce(
 			case when c.issue_key is not null and (select public.dispatch_rule_project_reading()) then c.rule_project end,
-			i.project_key)
+			i.project_key) as project_key offset 0) owning
+		left join projects p on p.key = owning.project_key
 		where c.id = $1
 	`, r.PathValue("id"))
 }
