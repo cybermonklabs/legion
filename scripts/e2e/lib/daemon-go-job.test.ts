@@ -14,7 +14,9 @@ const connectionSetting = /(?:^|\s)max_connections=(\d+)(?:\s|$)/.exec(
   postgresCommand.stdout.toString()
 );
 if (postgresCommand.exitCode !== 0 || !connectionSetting) {
-  throw new Error(`could not read PostgreSQL connection limit: ${postgresCommand.stderr.toString()}`);
+  throw new Error(
+    `could not read PostgreSQL connection limit: ${postgresCommand.stderr.toString()}`
+  );
 }
 const maxConnections = Number(connectionSetting[1]);
 
