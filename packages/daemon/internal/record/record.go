@@ -4812,6 +4812,9 @@ type Store interface {
 	// every recorded issue of its own daemon's project its own.
 	Assignments(ctx context.Context, tx pgx.Tx, project string) (map[string][]Assignment, error)
 	Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error)
+	// HoldsSlot is whether issue holds a slot, by its own key: no project read, so a fact of one
+	// tree may ask it under that tree's key (WaitsForSlot).
+	HoldsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error
 	ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error
 	// MarkSlotWait records whether issue's slot holder waits on another issue while it keeps the
