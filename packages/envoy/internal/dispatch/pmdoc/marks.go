@@ -527,9 +527,9 @@ func (at TextblockAt) CrossedSpan(r, removed Range, spelled Spelling, written *W
 			}
 			inside := o.from <= r.From && r.To <= pos
 			covers := r.From <= o.from && pos <= r.To
-			removesWhole := removed.From <= o.from && pos <= removed.To
 			spanRange := Range{From: o.from, To: pos}
 			runs := children[o.first:index]
+			removesWhole := removesWritten(runs, o.from, removed)
 			if !removesWhole && writtenAsItsText(o.mark, runs) {
 				return newSpan(o.mark, runs, spanRange), CutsLinkWrittenAsItsText
 			}
@@ -585,6 +585,21 @@ func (at TextblockAt) CrossedSpan(r, removed Range, spelled Spelling, written *W
 		pos += nodeSize(child)
 	}
 	return Span{}, CrossesNoSpan
+}
+
+// removesWritten reports whether removed covers all of runs, a span starting at from, that the
+// renderer writes. It drops an empty formula (asWritten), which an earlier operation of a batch can
+// leave before the document is read again, so an edit that removes the rest removes the span.
+func removesWritten(runs []*Node, from int, removed Range) bool {
+	pos := from
+	for _, run := range runs {
+		end := pos + nodeSize(run)
+		if (pos < removed.From || removed.To < end) && !emptyMathInline(run) {
+			return false
+		}
+		pos = end
+	}
+	return true
 }
 
 // newSpan is the span mark covers over runs, which stand at r.

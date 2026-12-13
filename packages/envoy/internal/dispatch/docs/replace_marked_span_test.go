@@ -573,7 +573,9 @@ func TestABoldSpanReplaceIsWeighedByTheWriterOfTheDocumentItsBatchLeaves(t *test
 // is weighed as a removal of the whole formula (findEditQuote). In a link that holds only the
 // formula, a delete, or a replace whose with is empty in canonical form, is refused where its find
 // spells the link with another URL, as a delete of a plain link's text is, and taken where it
-// spells the link as it is; an edit that leaves a source is taken whatever URL its find spells.
+// spells the link as it is; an edit that leaves a source is taken whatever URL its find spells. A
+// formula an earlier operation of the batch emptied writes nothing either, so a link it shares
+// with the formula a later operation empties is removed whole (pmdoc.TextblockAt.CrossedSpan).
 func TestAnEditThatEmptiesAFormulaIsWeighedAsRemovingItWhole(t *testing.T) {
 	// Not parallel: seedRebuildableMath and onMathBuild use pmdoc.CreateStagedForTest, which the
 	// whole process shares.
@@ -582,14 +584,15 @@ func TestAnEditThatEmptiesAFormulaIsWeighedAsRemovingItWhole(t *testing.T) {
 	for _, build := range mathBuilds {
 		for _, row := range []struct {
 			name, markdown string
-			op             model.EditOp
-			// want is the document the edit leaves, "" where it is refused for the link.
+			ops            []model.EditOp
+			// want is the document the batch leaves, "" where it is refused for the link.
 			want string
 		}{
-			{"a delete that spells another URL", linked, model.EditOp{Op: "delete", Find: "[x](https://b.example/2)"}, ""},
-			{"an empty replace that spells another URL", linked, model.EditOp{Op: "replace", Find: "[x](https://b.example/2)", With: " "}, ""},
-			{"a delete that spells the link as it is", linked, model.EditOp{Op: "delete", Find: "[x](https://a.example/1)"}, "See  now.\n"},
-			{"a replace that leaves a source and spells another URL", "See [$xy$](https://a.example/1) now.\n", model.EditOp{Op: "replace", Find: "[x](https://b.example/2)", With: "z"}, "See [$zy$](https://a.example/1) now.\n"},
+			{"a delete that spells another URL", linked, []model.EditOp{{Op: "delete", Find: "[x](https://b.example/2)"}}, ""},
+			{"an empty replace that spells another URL", linked, []model.EditOp{{Op: "replace", Find: "[x](https://b.example/2)", With: " "}}, ""},
+			{"a delete that spells the link as it is", linked, []model.EditOp{{Op: "delete", Find: "[x](https://a.example/1)"}}, "See  now.\n"},
+			{"a replace that leaves a source and spells another URL", "See [$xy$](https://a.example/1) now.\n", []model.EditOp{{Op: "replace", Find: "[x](https://b.example/2)", With: "z"}}, "See [$zy$](https://a.example/1) now.\n"},
+			{"a delete after one that empties the formula beside it", "See [$x$$y$](https://a.example/1) now.\n", []model.EditOp{{Op: "delete", Find: "x"}, {Op: "delete", Find: "[y](https://b.example/2)"}}, ""},
 		} {
 			t.Run(build.name+", "+row.name, func(t *testing.T) {
 				// The service settles after an hour, so the live document shows what the edit left
@@ -597,7 +600,7 @@ func TestAnEditThatEmptiesAFormulaIsWeighedAsRemovingItWhole(t *testing.T) {
 				service, artifactID, _, _, _ := seedRebuildableMath(t, row.markdown)
 				before, _ := latestVersionOf(t, service.store, artifactID)
 				onMathBuild(t, build.creating)
-				_, err := joinedApplyOps(service, artifactID, []model.EditOp{row.op}, alice, nil)
+				_, err := joinedApplyOps(service, artifactID, row.ops, alice, nil)
 				if row.want != "" {
 					if err != nil {
 						t.Fatalf("the edit = %v, want it taken", err)
