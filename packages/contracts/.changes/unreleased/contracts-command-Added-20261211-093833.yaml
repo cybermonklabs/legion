@@ -71,6 +71,10 @@ body: |-
   incidental Dispatch and block-schema matches.
   GitHub's commit-comparison status reader keeps its identity when a merge-base reader adds
   another declaration with the same symbol.
+  The tool register includes the reopen-comment, accept-suggestion, reject-suggestion and
+  artifact-rename Go outputs in both its generation command and output inventory.
+  Existing tool argument-literal rows keep their tool identities after those four insertions,
+  without changing their classifications, deleting children or history rules.
 time: 2026-12-11T09:38:33Z
 custom:
   Issue: contracts-command
