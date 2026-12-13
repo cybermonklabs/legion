@@ -183,7 +183,8 @@ jobs:
       - run: bun install --frozen-lockfile --ignore-scripts
       # visual-guard.e2e.ts reads the OpenAPI document assembled from the committed entries.
       # The job's sum counts it at its measured maximum, 2 s.
-      - name: Generate Dispatch API types
+      - &generate_dispatch_api
+        name: Generate Dispatch API types
         run: bun packages/contracts/scripts/gen-api.ts
       # why: .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
       - name: Build contracts for dispatch e2e
@@ -393,6 +394,7 @@ jobs:
         run: chmod +x packages/envoy/out/dispatch-e2e-broker/*
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
+      - *generate_dispatch_api
       # why: .github/ci-notes/dispatch-browser.md#alone-contracts
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
@@ -525,6 +527,7 @@ jobs:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
         run: packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --out "$DISPATCH_PREVIOUS_BUILD"
+      - *generate_dispatch_api
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-contracts
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
@@ -650,6 +653,7 @@ jobs:
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-{0}-{1}-', runner.os, runner.arch) || '' }}
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
+      - *generate_dispatch_api
       - name: Build contracts for dispatch e2e
         # why: .github/ci-notes/dispatch-browser.md#embedder-contracts
         run: bun run build:dispatch
@@ -751,6 +755,7 @@ jobs:
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-{0}-{1}-', runner.os, runner.arch) || '' }}
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
+      - *generate_dispatch_api
       - name: Build contracts for dispatch e2e
         # why: .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
         run: bun run build:dispatch

@@ -122,6 +122,9 @@ The tool names are `bun`, `bun_checkout`, `checkout_state`, `go`, `go_workspace`
   It still detects executable-bit changes and setgid changes on regular files.
   A stale or modified developer install is refused, not trusted or overwritten.
   An undeclared workspace `node_modules` is also refused.
+  On an archive mismatch, the same helper compares a second canonical stream with the declared archive and reports the first differing entry's relative path, type, mode, size and content or link-target SHA-256.
+  It prints no file contents or link targets and examines at most 65,536 member pairs or 256 MiB of payload; exceeding either diagnostic bound still refuses the original mismatch.
+  `//bazel/tools:bun_checkout_test` exercises publication and real byte, type, link, mode, extra-entry and undeclared-workspace refusals without changing existing installs.
   A workflow can run `bazel run --config=ci //bazel/tools:publish_bun_checkout` to publish or verify the checkout before later steps consume the declared install.
   That entry delegates to the same `publish` command for the checkout it runs from and applies the same refusal rules.
   `setup-bazel` offers `publish-bun-checkout: 'true'` to run that entry after cache restores and before its one runner identity computation, even without a remote cache.

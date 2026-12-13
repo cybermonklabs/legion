@@ -1004,6 +1004,10 @@ It hashes the supplied prepared inputs without building them or starting a provi
 The default profile and explicit `--profile shard` retain the existing shard projection.
 
 Every profile requires the actual Dispatch executable, positive connection count and native PostgreSQL phase metadata.
+Each job runs the existing `packages/contracts/scripts/gen-api.ts` producer after its script-free Bun install and before building contracts or declaring inputs.
+That producer assembles both OpenAPI documents from the committed schema entries and renders both generated TypeScript modules in the job's checkout.
+`build:dispatch` only bundles runtime modules; it does not render these ignored files.
+Building the `e2e_data` filegroup declares the producer sources but runs no generation action and transports no generated checkout output.
 Explicit prepared-path callers keep repeatable `--browser-path` and `--native-path`.
 The workflow's `prepare <profile> <connections>` mode in `dispatch-browser-shard-by-name.sh` instead passes `--discover-runtime` to the same Go writer.
 That mode reads the current Playwright configuration and package-script project selectors through the installed registry, choosing Chromium's headless shell, Firefox or WebKit as the selected project does.
