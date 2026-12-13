@@ -478,7 +478,7 @@ function watchSteps(
         pages.set(writer, watch);
         watch.steps.push({ at: Date.now(), step: each.step });
       }
-      await each.run(place);
+      return each.run(place);
     },
   });
   return {
