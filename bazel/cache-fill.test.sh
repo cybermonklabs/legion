@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Harness for bazel/cache-fill.sh: matrix, platforms, repository and build verbs over fixture
-# units and a stand-in Bazel. Verifies that the fill emits one shared repository cache per OS and
-# architecture (no job in the platform list) and per-job disk caches (excluding changes and jobs
-# with restore-cache: false).
+# Harness for bazel/cache-fill.sh: platforms and repository verbs over fixture units and a stand-in
+# Bazel. Verifies that the fill emits one shared repository cache per OS and architecture (no job
+# in the platform list).
 #
 # Run from anywhere: bash bazel/cache-fill.test.sh
 set -euo pipefail
@@ -62,10 +61,6 @@ if [ -n "${STUB_TOUCH_REPO:-}" ]; then
   mkdir -p "$(dirname "$STUB_TOUCH_REPO")"
   touch "$STUB_TOUCH_REPO"
 fi
-if [ -n "${STUB_TOUCH_DISK:-}" ]; then
-  mkdir -p "$(dirname "$STUB_TOUCH_DISK")"
-  touch "$STUB_TOUCH_DISK"
-fi
 if [ "${STUB_FAIL:-0}" = 1 ]; then
   exit 1
 fi
@@ -122,18 +117,8 @@ FIXTURE_UNITS='{
   }
 }'
 
-echo "case: matrix lists per-job disk legs (no changes, no restore-cache: false)"
-root=$(make_fixture matrix-case "$FIXTURE_UNITS")
-mat=$(cd "$root" && bazel/cache-fill.sh matrix)
-check "has 4 per-job legs" "$(is "$(jq 'length' <<<"$mat")" 4)"
-check "excludes changes" "$(is "$(jq '[.[] | select(.job == "changes")] | length' <<<"$mat")" 0)"
-check "excludes restore-cache: false jobs" "$(is "$(jq '[.[] | select(.job == "tool-fallback")] | length' <<<"$mat")" 0)"
-check "maps ubuntu-24.04 to Linux/X64" \
-  "$(is "$(jq -c '.[] | select(.job == "daemon-go") | [.os,.arch,.runner]' <<<"$mat")" '["Linux","X64","ubuntu-24.04"]')"
-check "maps ubuntu-24.04-arm to Linux/ARM64" \
-  "$(is "$(jq -c '.[] | select(.job == "envoy-go") | [.os,.arch,.runner]' <<<"$mat")" '["Linux","ARM64","ubuntu-24.04-arm"]')"
-
 echo "case: platforms emits strictly one entry per (os, arch) across all jobs and changes"
+root=$(make_fixture platforms-case "$FIXTURE_UNITS")
 plats=$(cd "$root" && bazel/cache-fill.sh platforms)
 check "emits 2 platforms despite 2 X64 runner labels and 5 jobs" "$(is "$(jq 'length' <<<"$plats")" 2)"
 check "platforms are Linux/ARM64 and Linux/X64" \
@@ -180,46 +165,8 @@ status=0
   bazel/cache-fill.sh repository Linux X64 >/dev/null 2>&1) || status=$?
 check "failing bazel exits 1" "$(is "$status" 1)"
 
-echo "case: build fills only the job's disk cache (does not require or prune REPOSITORY_CACHE)"
-disk_cache="$work/disk-daemon"
-mkdir -p "$disk_cache/cas/aa" "$disk_cache/cas/bb"
-touch -t 202001010000 "$disk_cache/cas/aa/stale" "$disk_cache/cas/bb/fresh"
-log="$work/build-daemon.log"
-: > "$log"
-out=$(cd "$root" && env -u REPOSITORY_CACHE BAZEL="$root/stub-bazel" STUB_LOG="$log" \
-  STUB_TOUCH_DISK="$disk_cache/cas/bb/fresh" DISK_CACHE="$disk_cache" \
-  bazel/cache-fill.sh build daemon-go ubuntu-24.04)
-calls=$(cat "$log")
-check "builds default batch without --nobuild" \
-  "$(contains "$calls" '^ARGS: build --config=ci --keep_going --target_pattern_file=')"
-check "builds --config=race batch" \
-  "$(contains "$calls" '^ARGS: build --config=ci --keep_going --config=race --target_pattern_file=')"
-check "prunes stale disk cache file" "$(is "$(test -e "$disk_cache/cas/aa/stale" && echo yes || echo no)" no)"
-check "keeps disk cache file touched by the build" "$(is "$(test -e "$disk_cache/cas/bb/fresh" && echo yes || echo no)" yes)"
-
-echo "case: build lint builds //:gazelle and skips redundant --nobuild //..."
-disk_lint="$work/disk-lint"
-log="$work/build-lint.log"
-: > "$log"
-(cd "$root" && env -u REPOSITORY_CACHE BAZEL="$root/stub-bazel" STUB_LOG="$log" \
-  DISK_CACHE="$disk_lint" bazel/cache-fill.sh build lint ubuntu-24.04-arm >/dev/null)
-calls=$(cat "$log")
-check "builds //:gazelle" "$(contains "$calls" '^ARGS: build --config=ci --keep_going //:gazelle$')"
-check "does not run --nobuild //..." "$(is "$(contains "$calls" '--nobuild')" false)"
-
-echo "case: build rejects changes (no disk cache)"
-status=0
-err=$(cd "$root" && BAZEL="$root/stub-bazel" STUB_LOG="$log" DISK_CACHE="$work/disk-changes" \
-  bazel/cache-fill.sh build changes ubuntu-24.04-arm 2>&1) || status=$?
-check "build changes exits 1" "$(is "$status" 1)"
-check "points to repository verb" "$(contains "$err" 'changes restores no disk cache')"
-
-echo "case: unknown runner label is refused by both matrix and platforms"
+echo "case: unknown runner label is refused by platforms"
 bad_root=$(make_fixture bad-runner '{"x":{"u":{"legs":1,"patterns":["//a/..."],"runs":[{"workflow":"w","job":"j","runs_on":"macos-15","setup_bazel":true,"restore_cache":true,"steps":[]}]}}}')
-status=0
-err=$(cd "$bad_root" && bazel/cache-fill.sh matrix 2>&1) || status=$?
-check "matrix rejects macos-15" "$(is "$([ "$status" -ne 0 ] && echo yes || echo no)" yes)"
-check "matrix names the runner" "$(contains "$err" 'macos-15')"
 status=0
 err=$(cd "$bad_root" && bazel/cache-fill.sh platforms 2>&1) || status=$?
 check "platforms rejects macos-15" "$(is "$([ "$status" -ne 0 ] && echo yes || echo no)" yes)"

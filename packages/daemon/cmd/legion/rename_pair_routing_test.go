@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
 // bothOwnersInstalled is namedTokens answering that the App is installed on both accounts of the
@@ -40,7 +41,7 @@ func pairRoutedBundle(t *testing.T) string {
 		t.Fatalf("build the bundle: %v", err)
 	}
 	root := filepath.Join(t.TempDir(), "gh")
-	if _, err := ghconfig.WriteBundle(root, bundle); err != nil {
+	if _, err := ghconfig.WriteBundle(root, bundle, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	return root
@@ -148,7 +149,7 @@ func TestAGhCommandRunsWithTheOneDirectoryEveryRepositoryItNamesRoutesTo(t *test
 		Default: "sjawhar",
 		Dirs:    map[string]ghconfig.Rendered{"sjawhar": ghconfig.Render("ghs_implement_write_sjawhar", "implement", time.Now().Add(time.Hour))},
 		Pairs:   []ghrepo.Rename{ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion")},
-	}); err != nil {
+	}, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	routedMissing := func(owner, name string) (string, error) { return ghroute.DirFor(missing, owner, name) }
@@ -175,7 +176,7 @@ func TestAPairWhoseNewOwnerHasNoDirectoryRefusesNamingThePair(t *testing.T) {
 		Default: "sjawhar",
 		Dirs:    map[string]ghconfig.Rendered{"sjawhar": ghconfig.Render("ghs_implement_write_sjawhar", "implement", time.Now().Add(time.Hour))},
 		Pairs:   []ghrepo.Rename{ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion")},
-	}); err != nil {
+	}, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	if dir, err := ghroute.DirFor(root, "sjawhar", "legion"); err == nil {
