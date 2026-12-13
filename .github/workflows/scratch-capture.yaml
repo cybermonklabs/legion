@@ -3,91 +3,75 @@ on:
   push:
     branches: [scratch/capture]
 jobs:
-  network:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
+  bazel-log-surface:
     permissions:
       contents: read
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
     steps:
-      - name: Capture the network audit's host fixtures
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: c90cbd4b5c37196b33011631c391f2077e4e2d08
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: ./.github/actions/setup-bazel
+        with:
+          restore-cache: 'false'
+      - name: Observe the unchanged Bazel test stdout descriptor
         run: |
-          set +e -uo pipefail
-          out="$RUNNER_TEMP/capture/network-${{ matrix.arch }}"
-          mkdir -p "$out"
-          cap() {
-            label=$1; shift
-            line='# command:'
-            for arg in "$@"; do line+=" '${arg//\'/\'\\\'\'}'"; done
-            printf '%s\n' "$line" > "$out/$label.txt"
-            "$@" >> "$out/$label.txt" 2> "$out/$label.stderr"
-            printf '%s\n' "$?" > "$out/$label.status"
-            echo "== $label $(cat "$out/$label.status")"
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/capture"
+          cat > "$RUNNER_TEMP/fd-observe.go" <<'GO'
+          package main
+          import (
+            "encoding/json"
+            "fmt"
+            "os"
+            "os/exec"
+            "syscall"
+          )
+          func main() {
+            if len(os.Args) < 2 { panic("missing executable") }
+            info, err := os.Stat("/proc/self/fd/1")
+            if err != nil { panic(err) }
+            link, err := os.Readlink("/proc/self/fd/1")
+            if err != nil { panic(err) }
+            reader, err := os.Open("/proc/self/fd/1")
+            if err != nil { panic(err) }
+            reader.Close()
+            out, err := os.Create(os.Getenv("FD_PROBE_FILE"))
+            if err != nil { panic(err) }
+            err = json.NewEncoder(out).Encode(map[string]any{
+              "regular": info.Mode().IsRegular(), "mode": info.Mode().String(),
+              "path": link, "uid": os.Getuid(), "pid": os.Getpid(),
+              "target": os.Getenv("TEST_TARGET"), "executable": os.Args[1],
+            })
+            if err != nil { panic(err) }
+            if err := out.Close(); err != nil { panic(err) }
+            if !info.Mode().IsRegular() { panic("Bazel test stdout is not a regular file") }
+            executable, err := exec.LookPath(os.Args[1])
+            if err != nil { panic(err) }
+            if err := syscall.Exec(executable, os.Args[1:], os.Environ()); err != nil { panic(fmt.Sprint(err)) }
           }
-          cap sudo-n-true sudo -n true
-          cap cgroup-fs-type stat -f -c %T /sys/fs/cgroup
-          cap cgroup-controllers cat /sys/fs/cgroup/cgroup.controllers
-          cap self-cgroup cat /proc/self/cgroup
-          cap init-cgroup cat /proc/1/cgroup
-          cap systemctl-version systemctl --version
-          cap systemd-run-version systemd-run --version
-          cap docker-control-group systemctl show docker -p ControlGroup
-          cap containerd-control-group systemctl show containerd -p ControlGroup
-          cap iptables-version iptables --version
-          cap ip6tables-version ip6tables --version
-          cap iptables-path readlink -f /usr/sbin/iptables
-          cap iptables-save sudo -n iptables-save
-          cap ip6tables-save sudo -n ip6tables-save
-          cap iptables-rules sudo -n iptables -S
-          cap ip6tables-rules sudo -n ip6tables -S
-          cap iptables-docker-user sudo -n iptables -S DOCKER-USER
-          cap ip6tables-docker-user sudo -n ip6tables -S DOCKER-USER
-          cap iptables-output-counters sudo -n iptables -L OUTPUT -v -x -n --line-numbers
-          cap resolv-conf cat /etc/resolv.conf
-          cap resolvectl-status resolvectl status
-          cap resolvectl-dns resolvectl dns
-          cap docker-info docker info --format '{{json .}}'
-          cap docker-networks docker network ls --format '{{json .}}'
-          cap ip-addresses ip -o addr show
-          cap ghcr-ipv4 getent ahostsv4 ghcr.io
-          cap ghcr-ipv6 getent ahostsv6 ghcr.io
-          cap holder-start sudo -n systemd-run --unit=legion-netaudit-holder --slice=legion-netaudit.slice -p Delegate=yes --collect sleep 600
-          cap holder-show systemctl show legion-netaudit-holder.service -p ControlGroup -p MainPID -p Delegate -p Slice
-          cap slice-show systemctl show legion-netaudit.slice -p ControlGroup
-          cap slice-tree find /sys/fs/cgroup/legion.slice -maxdepth 2 -name cgroup.procs
-          for t in iptables ip6tables; do
-            cap "$t-new-chain" sudo -n "$t" -N LEGION-NETAUDIT-CAPTURE
-            cap "$t-cgroup-rule" sudo -n "$t" -A LEGION-NETAUDIT-CAPTURE -m cgroup --path legion.slice/legion-netaudit.slice -j REJECT
-            cap "$t-missing-cgroup-rule" sudo -n "$t" -A LEGION-NETAUDIT-CAPTURE -m cgroup --path legion.slice/no-such.slice -j REJECT
-            cap "$t-jump" sudo -n "$t" -I OUTPUT 1 -j LEGION-NETAUDIT-CAPTURE
-            cap "$t-check-jump" sudo -n "$t" -C OUTPUT -j LEGION-NETAUDIT-CAPTURE
-            cap "$t-chain-rules" sudo -n "$t" -S LEGION-NETAUDIT-CAPTURE
-            cap "$t-output-rules" sudo -n "$t" -S OUTPUT
-          done
-          cap probe-ipv4-in-slice sudo -n systemd-run --quiet --wait --pipe --collect --slice=legion-netaudit.slice --uid="$(id -u)" bash -c 'exec 3<>/dev/tcp/ghcr.io/443'
-          cap probe-ipv6-in-slice sudo -n systemd-run --quiet --wait --pipe --collect --slice=legion-netaudit.slice --uid="$(id -u)" bash -c 'a=$(getent ahostsv6 ghcr.io | head -1 | cut -d" " -f1); exec 3<>"/dev/tcp/$a/443"'
-          cap probe-ipv4-outside bash -c 'exec 3<>/dev/tcp/ghcr.io/443'
-          for t in iptables ip6tables; do
-            cap "$t-chain-counters" sudo -n "$t" -L LEGION-NETAUDIT-CAPTURE -v -x -n
-            cap "$t-delete-jump" sudo -n "$t" -D OUTPUT -j LEGION-NETAUDIT-CAPTURE
-            cap "$t-flush-chain" sudo -n "$t" -F LEGION-NETAUDIT-CAPTURE
-            cap "$t-delete-chain" sudo -n "$t" -X LEGION-NETAUDIT-CAPTURE
-            cap "$t-save-restored" sudo -n "$t-save"
-          done
-          cap holder-stop sudo -n systemctl stop legion-netaudit-holder.service
-          cap slice-after systemctl show legion-netaudit.slice -p ActiveState
+          GO
+          go build -o "$RUNNER_TEMP/fd-observe" "$RUNNER_TEMP/fd-observe.go"
+          bazel test --config=ci --nocache_test_results --test_output=all \
+            --test_arg=-test.v --test_arg='-test.run=^TestIdentityChangesOnlyMeasuredInput$' \
+            --test_env=FD_PROBE_FILE="$RUNNER_TEMP/capture/fd.json" \
+            --run_under="$RUNNER_TEMP/fd-observe" \
+            //tools/runtimeids:runtimeids_test 2>&1 | tee "$RUNNER_TEMP/capture/test.log"
+          jq -e '.regular == true and .target == "//tools/runtimeids:runtimeids_test"' "$RUNNER_TEMP/capture/fd.json"
+          grep -F 'TestIdentityChangesOnlyMeasuredInput' "$RUNNER_TEMP/capture/test.log"
       - name: Keep the capture
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: network-${{ matrix.arch }}
+          name: bazel-log-surface
           path: ${{ runner.temp }}/capture
           if-no-files-found: error
           include-hidden-files: true
