@@ -371,11 +371,13 @@ func movedValues(sources linkValueSources, marked []byte, moved func(gmtext.Segm
 	}
 	destination, title = nil, nil
 	if sources.HasDestination {
-		destination = moved(sources.Destination).Value(marked)
+		segment := moved(sources.Destination)
+		destination = segment.Value(marked)
 	}
 	if sources.Title != nil {
 		for index := range sources.Title.Len() {
-			title = append(title, moved(sources.Title.At(index)).Value(marked)...)
+			segment := moved(sources.Title.At(index))
+			title = append(title, segment.Value(marked)...)
 		}
 	}
 	return destination, title
