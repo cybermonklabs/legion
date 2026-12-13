@@ -9,7 +9,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -322,7 +321,8 @@ func TestAReleaseThatRacesItsOwnHoldersRenewalFreesTheClaim(t *testing.T) {
 // (bus.KeyValue.Get says why such a copy can answer). Every other call is the bucket's own, and a
 // read from the stream's leader does not go through this handle (bus.KeyValue.GetFromLeader).
 // beforeFirstDelete, when it is set, runs before the first delete reaches the bucket; deletes
-// counts the deletes sent, so it runs once.
+// counts the deletes sent through this handle or its jetstream twin (roleCopyBehindJS), so it
+// runs once.
 type roleCopyBehindKV struct {
 	natsgo.KeyValue
 	key               string
@@ -439,11 +439,14 @@ func TestAReleaseFreesTheClaimACopyBehindTheLeaderAnswers(t *testing.T) {
 					}
 				}
 			}
-			reg.roleKV = bus.NewKeyValue(copyBehind, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+			reg.roleKV = withTwin(copyBehind, reg.roleKV)
 
 			removed, err := reg.Remove(context.Background(), holder, []string{roleTopic}, releasedByItsProcess)
 			if err != nil {
 				t.Fatalf("hand %s's role back past the copy: %v", holder, err)
+			}
+			if tc.renews && copyBehind.deletes == 0 {
+				t.Fatalf("the release sent no delete through the copy-behind handle, so the holder's renewal never landed under its first delete and this row ran the control's scenario")
 			}
 			if entry, err := raw.Get(role); !errors.Is(err, natsgo.ErrKeyNotFound) {
 				t.Fatalf("the bucket holds %s's claim %v (%v) after its holder's process handed it back, want none: the release decided on what the copy answered", role, entry, err)
