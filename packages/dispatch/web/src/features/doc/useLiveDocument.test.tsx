@@ -409,6 +409,23 @@ test("H15: losing and recovering the socket keeps the editor and pending edits r
   expect(result.current).toMatchObject({ phase: "built", connection: "connected", editor });
 });
 
+test("H22: the header gets a connected document's kept edits, their clearing by its admission, and a later edit's wait", async () => {
+  const f = fixture();
+  const { result } = f.render();
+  await flush();
+  const kept = { count: 4, oldestAt: 1_000, readOnly: false, rebuiltAt: undefined, stored: true };
+  act(() => f.fake.pending(kept));
+  act(() => f.fake.status("connected"));
+  await act(async () => f.fake.sync());
+  expect(result.current).toMatchObject({ connection: "connected", pending: kept });
+  const cleared = { count: 0, readOnly: false, rebuiltAt: undefined, stored: true };
+  await act(async () => f.fake.pending(cleared));
+  expect(result.current.pending).toEqual(cleared);
+  const typed = { ...kept, count: 1, oldestAt: 2_000 };
+  await act(async () => f.fake.pending(typed));
+  expect(result.current.pending).toEqual(typed);
+});
+
 test("H16: consecutive refusals back off and the sixth stops with a reload message", async () => {
   await onFakeClock(async () => {
     const f = fixture();

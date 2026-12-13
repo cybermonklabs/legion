@@ -17,7 +17,7 @@ import {
   isDocumentUnloadable,
 } from "../../api/client";
 import { importWhenOnline } from "../shell/DeploymentResilience";
-import { type ConnectionState, pendingNotice } from "./connection";
+import { awaitsAcknowledgement, type ConnectionState, pendingNotice } from "./connection";
 import { liveTextQueryOptions } from "./document-queries";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import { DocumentRuntime } from "./runtime";
@@ -113,11 +113,21 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
     let status: ConnectionState = "connecting";
     let pendingReport: PendingState | undefined;
     let lastNotice: string | undefined;
+    let lastAwaitingCount = 0;
+    let lastOldestAt: number | undefined;
+    // While connected edits await acknowledgement, the header times their wait from `oldestAt`
+    // and names their count once it is late (`ConnectionDot`).
     const publishPendingNotice = () => {
-      const notice = pendingNotice(status, pendingReport);
-      if (notice === lastNotice) return;
+      const pending = pendingReport;
+      const notice = pendingNotice(status, pending);
+      const awaiting = pending !== undefined && awaitsAcknowledgement(status, pending);
+      const count = awaiting ? pending.count : 0;
+      const oldestAt = awaiting ? pending.oldestAt : undefined;
+      if (notice === lastNotice && count === lastAwaitingCount && oldestAt === lastOldestAt) return;
       lastNotice = notice;
-      setPending(pendingReport);
+      lastAwaitingCount = count;
+      lastOldestAt = oldestAt;
+      setPending(pending);
     };
     const reportConnection = (next: ConnectionState) => {
       if (status === next) return;
@@ -232,8 +242,7 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
             },
             onPending: (state) => {
               if (!active) return;
-              // The waiter needs every report. React needs only the notice in the header:
-              // a connected writer's changing queue length is not drawn.
+              // The waiter needs every report; React needs only what the header draws of one.
               pendingReport = state;
               publishPendingNotice();
               latest.current.onPending?.(artifactId, state);
