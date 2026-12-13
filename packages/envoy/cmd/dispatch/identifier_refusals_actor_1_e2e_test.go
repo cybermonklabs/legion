@@ -10,7 +10,6 @@ import (
 
 func init() {
 	actorRowRegister([]actorRowSpec{
-		// Artifact uploads: issue, project and agent owners across JSON, multipart form and v1 query.
 		{
 			id:      "r01-post-api-v1-issues-key-artifacts-actor-id-json",
 			method:  http.MethodPost,
@@ -131,8 +130,6 @@ func init() {
 			branch:  "multipart-form",
 			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildAgentUploadMultipart("/api/v2", false) },
 		},
-
-		// Named versions and edits.
 		{
 			id:      "r01-post-api-v1-artifacts-id-versions-actor-id",
 			method:  http.MethodPost,
@@ -197,8 +194,6 @@ func init() {
 			branch:  "default",
 			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildArtifactEditByID("/api/v2") },
 		},
-
-		// Artifact rename, delete and restore.
 		{
 			id:      "r01-patch-api-v1-artifacts-id-actor-id",
 			method:  http.MethodPatch,
@@ -247,8 +242,6 @@ func init() {
 			branch:  "default",
 			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildArtifactRestore("/api/v2") },
 		},
-
-		// Approval requests and plan reviews.
 		{
 			id:      "r01-post-api-v1-artifacts-id-approval-requests-actor-id",
 			method:  http.MethodPost,
@@ -281,8 +274,6 @@ func init() {
 			branch:  "default",
 			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildPlanReview("/api/v2") },
 		},
-
-		// Architecture and spec sources.
 		{
 			id:      "r01-put-api-v1-projects-key-architecture-sources-owner-repo-actor-id",
 			method:  http.MethodPut,
@@ -323,8 +314,6 @@ func init() {
 			branch:  "default",
 			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildSpecSourcePut() },
 		},
-
-		// Delivery session groups.
 		{
 			id:      "r01-post-api-v1-delivery-session-groups-actor-id",
 			method:  http.MethodPost,
@@ -385,8 +374,6 @@ func init() {
 				return c.buildSessionGroupDelete("/api/v2/session-groups")
 			},
 		},
-
-		// Priorities.
 		{
 			id:      "r01-post-api-v1-priorities-actor-id",
 			method:  http.MethodPost,
@@ -435,8 +422,6 @@ func init() {
 			branch:  "default",
 			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildPriorityDelete("/api/v2/priorities") },
 		},
-
-		// Projects, controller, delivery settings and Legion daemon settings.
 		{
 			id:      "r01-post-api-v1-projects-actor-id",
 			method:  http.MethodPost,

@@ -48,16 +48,12 @@ type actorRowCase struct {
 	project    string
 	actorID    string
 	sideTokens []identifierSideTokenPair
+	tag        string
+	seeds      []actorRowSeed
 }
 
-// actorRowSource names a database column that a generated JSON value of an answer comes from.
-// kind is "id" for an identifier, "req-time" for a time the request itself wrote (held to the
-// operation window by the comparator) and "seed-time" for a time a seed wrote before the request.
-type actorRowSource struct {
-	table  string
-	column string
-	kind   string
-	expr   string
+func (c *actorRowCase) recordSeed(source, value string) {
+	c.seeds = append(c.seeds, actorRowSeed{source: source, value: value})
 }
 
 var (
@@ -137,6 +133,7 @@ func actorRowNewCase(t *testing.T, env *identifierCaseEnv, entry identifierInven
 		project:    actorRowProjectKey(entry.ID, env.Seq),
 		actorID:    val,
 		sideTokens: tokens,
+		tag:        strings.ToLower(actorRowShortTag(entry.ID, form)),
 	}
 }
 
@@ -288,14 +285,23 @@ func (c *actorRowCase) built(r actorRowReq) identifierBuiltRequest {
 		}
 		req.AfterWarningWrite = stored
 	}
-	sources := append(slices.Clone(r.sources),
-		actorRowSource{table: "events", column: "id", kind: "id"},
-		actorRowSource{table: "events", column: "created_at", kind: "req-time"},
-		actorRowSource{table: "events", column: "created_at", kind: "seed-time"},
-	)
+	sources := append(slices.Clone(r.sources), actorRowEventSources...)
+	var seededAt time.Time
+	if err := c.stack.Pool.QueryRow(context.Background(), `SELECT clock_timestamp()`).Scan(&seededAt); err != nil {
+		c.t.Fatalf("read %s clock after seeding %s/%s: %v", c.stack.Role, c.entry.ID, c.form, err)
+	}
+	actorRowRecords.Store(actorRowRecordKey{stack: c.stack, id: c.entry.ID, form: c.form, seq: c.env.Seq}, &actorRowRecord{
+		project:  c.project,
+		tag:      c.tag,
+		seeds:    slices.Clone(c.seeds),
+		seededAt: seededAt,
+	})
+	id, form, seq := c.entry.ID, c.form, c.env.Seq
 	req.AfterComparison = func(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
 		t.Helper()
-		actorRowBindDifferences(t, built, leftStack, rightStack, leftAns, rightAns, binder, sources)
+		left := actorRowTakeRecord(t, leftStack, id, form, seq)
+		right := actorRowTakeRecord(t, rightStack, id, form, seq)
+		actorRowBindDifferences(t, built, leftStack, rightStack, left, right, leftAns, rightAns, binder, sources)
 	}
 	return req
 }
@@ -334,18 +340,75 @@ func (c *actorRowCase) storedAbsent(query string, args ...any) func(*testing.T, 
 	}
 }
 
-// actorRowBindDifferences binds each scalar that differs between B's and H's answers to the row
-// it names in each program's own database, from the sources the builder declared; a value no
-// declared source holds on both sides stays unbound and the comparator reports it.
+// actorRowRecordKey names one build of one case on one stack. B and H build a case with one Seq,
+// so the comparison finds both programs' records of the case it compares.
+type actorRowRecordKey struct {
+	stack *identifierRoleStack
+	id    string
+	form  string
+	seq   int64
+}
+
+type actorRowSeed struct {
+	source string
+	value  string
+}
+
+// actorRowRecord is what one build of a case wrote before its request: the project and tag every
+// row it owns is found by, each value its seeds created in order, and the database's clock once
+// they had, which divides the times its seeds wrote from the times its request wrote.
+type actorRowRecord struct {
+	project  string
+	tag      string
+	seeds    []actorRowSeed
+	seededAt time.Time
+}
+
+var actorRowRecords sync.Map
+
+func actorRowTakeRecord(t *testing.T, stack *identifierRoleStack, id, form string, seq int64) *actorRowRecord {
+	t.Helper()
+	value, ok := actorRowRecords.LoadAndDelete(actorRowRecordKey{stack: stack, id: id, form: form, seq: seq})
+	if !ok {
+		t.Fatalf("no seed record of %s/%s (seq %d) on %s", id, form, seq, stack.Role)
+	}
+	return value.(*actorRowRecord)
+}
+
+// actorRowBindDifferences binds each scalar that differs between B's and H's answers. A value one
+// of the case's own seeds created binds to its counterpart from the other program's seeds, in seed
+// order. Any other value binds only where a row this case owns in each program's own database
+// holds it, from the sources the builder declared: an id as a generated id, a time as written by
+// the request when both sides wrote it after their seeds (the comparator holds it to the
+// operation window) and as preexisting when both sides wrote it before. A value no source holds
+// for this case stays unbound, and the comparator reports it.
 func actorRowBindDifferences(
 	t *testing.T,
 	built *identifierBuiltRequest,
 	leftStack, rightStack *identifierRoleStack,
+	left, right *actorRowRecord,
 	leftAns, rightAns httpAnswer,
 	binder *identifierIDBinder,
 	sources []actorRowSource,
 ) {
 	t.Helper()
+	if len(left.seeds) != len(right.seeds) {
+		t.Fatalf("%s seeded %d values and %s %d", leftStack.Role, len(left.seeds), rightStack.Role, len(right.seeds))
+	}
+	seedPairs := map[string]actorRowSeed{}
+	for i := range left.seeds {
+		l, r := left.seeds[i], right.seeds[i]
+		if l.source != r.source {
+			t.Fatalf("seed %d is %s on %s and %s on %s", i, l.source, leftStack.Role, r.source, rightStack.Role)
+		}
+		if l.value == r.value {
+			continue
+		}
+		if err := binder.BindPair(l.value, r.value, l.source); err != nil {
+			t.Fatalf("bind seed %d (%s): %v", i, l.source, err)
+		}
+		seedPairs[l.value] = r
+	}
 	if len(leftAns.body) == 0 || len(rightAns.body) == 0 {
 		return
 	}
@@ -354,7 +417,43 @@ func actorRowBindDifferences(
 	if lErr != nil || rErr != nil {
 		return
 	}
-	ctx := context.Background()
+	bindScalar := func(path, ls, rs string) {
+		if seed, ok := seedPairs[ls]; ok && seed.value == rs {
+			built.IDPaths[path] = seed.source
+			return
+		}
+		lt, ltErr := time.Parse(time.RFC3339Nano, ls)
+		rt, rtErr := time.Parse(time.RFC3339Nano, rs)
+		if ltErr == nil && rtErr == nil {
+			for _, src := range sources {
+				if !src.time || !actorRowOwnsValue(t, leftStack, left, src, lt) || !actorRowOwnsValue(t, rightStack, right, src, rt) {
+					continue
+				}
+				leftWritten, rightWritten := !lt.Before(left.seededAt), !rt.Before(right.seededAt)
+				if leftWritten != rightWritten {
+					return
+				}
+				built.TimestampPaths[path] = identifierTimestampBinding{
+					SourceColumn:  src.label(),
+					LeftExpected:  lt,
+					RightExpected: rt,
+					Preexisting:   !leftWritten,
+				}
+				return
+			}
+			return
+		}
+		for _, src := range sources {
+			if src.time || !actorRowOwnsValue(t, leftStack, left, src, ls) || !actorRowOwnsValue(t, rightStack, right, src, rs) {
+				continue
+			}
+			if err := binder.BindPair(ls, rs, src.label()); err != nil {
+				t.Fatalf("bind %s (%s): %v", path, src.label(), err)
+			}
+			built.IDPaths[path] = src.label()
+			return
+		}
+	}
 	var walk func(path string, l, r any)
 	walk = func(path string, l, r any) {
 		switch lv := l.(type) {
@@ -387,85 +486,107 @@ func actorRowBindDifferences(
 			}
 			ls, lok := jsonScalarString(l)
 			rs, rok := jsonScalarString(r)
-			if !lok || !rok || ls == "" || rs == "" {
-				return
-			}
-			lt, ltErr := time.Parse(time.RFC3339Nano, ls)
-			rt, rtErr := time.Parse(time.RFC3339Nano, rs)
-			bothTime := ltErr == nil && rtErr == nil
-			for _, src := range sources {
-				label := src.table + "." + src.column
-				switch src.kind {
-				case "req-time":
-					if bothTime && actorRowHasTime(ctx, leftStack, src, lt) && actorRowHasTime(ctx, rightStack, src, rt) {
-						built.TimestampPaths[path] = identifierTimestampBinding{SourceColumn: label, LeftExpected: lt, RightExpected: rt}
-						return
-					}
-				case "seed-time":
-					if bothTime && actorRowHasTime(ctx, leftStack, src, lt) && actorRowHasTime(ctx, rightStack, src, rt) {
-						built.IDPaths[path] = label
-						if err := binder.BindPair(ls, rs, label); err != nil {
-							t.Fatalf("bind seed time %s (%s): %v", path, label, err)
-						}
-						return
-					}
-				case "id":
-					if !bothTime && actorRowHasID(ctx, leftStack, src, ls) && actorRowHasID(ctx, rightStack, src, rs) {
-						built.IDPaths[path] = label
-						if err := binder.BindPair(ls, rs, label); err != nil {
-							t.Fatalf("bind id %s (%s): %v", path, label, err)
-						}
-						return
-					}
-				}
+			if lok && rok && ls != "" && rs != "" {
+				bindScalar(path, ls, rs)
 			}
 		}
 	}
 	walk("$", lVal, rVal)
 }
 
-func actorRowHasID(ctx context.Context, stack *identifierRoleStack, src actorRowSource, val string) bool {
-	if !isSafeSQLIdent(src.table) || !isSafeSQLIdent(src.column) {
-		return false
-	}
-	expr := src.column + "::text"
-	if src.expr != "" {
-		expr = src.expr
-	}
-	var ok bool
-	err := stack.Pool.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s WHERE %s = $1)`, src.table, expr), val).Scan(&ok)
-	return err == nil && ok
+// actorRowSource names a column a generated JSON value of an answer comes from.
+type actorRowSource struct {
+	table  string
+	column string
+	time   bool
+	expr   string
 }
 
-func actorRowHasTime(ctx context.Context, stack *identifierRoleStack, src actorRowSource, val time.Time) bool {
-	if !isSafeSQLIdent(src.table) || !isSafeSQLIdent(src.column) {
-		return false
+func (s actorRowSource) label() string {
+	return s.table + "." + s.column
+}
+
+const (
+	actorRowCaseIssues    = `(SELECT key FROM issues WHERE project_key = $2)`
+	actorRowCaseArtifacts = `(SELECT id FROM artifacts WHERE project_key = $2 OR issue_key IN ` + actorRowCaseIssues +
+		` OR (session_id IS NOT NULL AND name ILIKE '%' || $3 || '%'))`
+	actorRowCaseAsks     = `(SELECT id FROM asks WHERE issue_key IN ` + actorRowCaseIssues + ` OR artifact_id IN ` + actorRowCaseArtifacts + `)`
+	actorRowCaseComments = `(SELECT id FROM comments WHERE issue_key IN ` + actorRowCaseIssues + ` OR artifact_id IN ` + actorRowCaseArtifacts + `)`
+	actorRowCaseMessages = `(SELECT id FROM messages WHERE issue_key IN ` + actorRowCaseIssues + ` OR target ILIKE '%' || $3 || '%' OR id::text = ANY($4))`
+	actorRowCaseResults  = `(SELECT id FROM check_results WHERE issue_key IN ` + actorRowCaseIssues + `)`
+	actorRowCaseWorkflow = `(SELECT id FROM workflow_nodes WHERE id LIKE '%' || $2 || '%' OR attributes::text LIKE '%' || $2 || '%')`
+)
+
+// actorRowOwnedBy is, for each table a source reads, the rows that belong to one case: $2 is the
+// case's project key, $3 its tag, which the names and ids of the global rows it writes carry, and
+// $4 the values its seeds created, which name the direct messages it wrote to another session.
+var actorRowOwnedBy = map[string]string{
+	"issues":                   `project_key = $2`,
+	"projects":                 `key = $2 OR key = 'AP' || substr($2, 3)`,
+	"artifacts":                `id IN ` + actorRowCaseArtifacts,
+	"artifact_versions":        `artifact_id IN ` + actorRowCaseArtifacts,
+	"artifact_deletions":       `artifact_id IN ` + actorRowCaseArtifacts,
+	"artifact_reviews":         `artifact_id IN ` + actorRowCaseArtifacts,
+	"events":                   `issue_key IN ` + actorRowCaseIssues + ` OR project_key = $2 OR artifact_id IN ` + actorRowCaseArtifacts + ` OR payload::text ILIKE '%' || $3 || '%'`,
+	"asks":                     `id IN ` + actorRowCaseAsks,
+	"ask_followers":            `ask_id IN ` + actorRowCaseAsks,
+	"comments":                 `id IN ` + actorRowCaseComments,
+	"comment_deliveries":       `comment_id IN ` + actorRowCaseComments,
+	"messages":                 `id IN ` + actorRowCaseMessages,
+	"message_deliveries":       `message_id IN ` + actorRowCaseMessages,
+	"check_results":            `id IN ` + actorRowCaseResults,
+	"check_result_retractions": `result_id IN ` + actorRowCaseResults,
+	"graph_nodes":              `project_key = $2`,
+	"graph_tuples":             `(from_kind, from_id) IN (SELECT kind, id FROM graph_nodes WHERE project_key = $2)`,
+	"handoffs":                 `issue_key IN ` + actorRowCaseIssues,
+	"project_controllers":      `project_key = $2`,
+	"architecture_sources":     `project_key = $2`,
+	"spec_sources":             `project_key = $2`,
+	"legion_settings":          `project = $2`,
+	"delivery_settings":        `singleton`,
+	"delivery_session_groups":  `name ILIKE '%' || $3 || '%'`,
+	"priority_nodes":           `id ILIKE '%' || $3 || '%'`,
+	"priority_tuples":          `from_id ILIKE '%' || $3 || '%'`,
+	"workflow_nodes":           `id IN ` + actorRowCaseWorkflow,
+	"workflow_tuples":          `from_id IN ` + actorRowCaseWorkflow,
+}
+
+func actorRowOwnsValue(t *testing.T, stack *identifierRoleStack, rec *actorRowRecord, src actorRowSource, val any) bool {
+	t.Helper()
+	owned, ok := actorRowOwnedBy[src.table]
+	if !ok || !isSafeSQLIdent(src.table) || !isSafeSQLIdent(src.column) {
+		t.Fatalf("source %s has no ownership rule", src.label())
 	}
 	expr := src.column
 	if src.expr != "" {
 		expr = src.expr
 	}
-	var ok bool
-	err := stack.Pool.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s WHERE %s = $1::timestamptz)`, src.table, expr), val).Scan(&ok)
-	return err == nil && ok
+	cmp := expr + `::text = $1::text`
+	if src.time {
+		cmp = expr + ` = $1::timestamptz`
+	}
+	var found bool
+	// $2-$4 are typed before the rule reads them: a rule that names none of them (the delivery
+	// settings' singleton) leaves Postgres no other place to infer their types from.
+	query := fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s WHERE $2::text IS NOT NULL AND $3::text IS NOT NULL AND $4::text[] IS NOT NULL AND %s AND (%s))`, src.table, cmp, owned)
+	seeded := make([]string, 0, len(rec.seeds))
+	for _, seed := range rec.seeds {
+		seeded = append(seeded, seed.value)
+	}
+	if err := stack.Pool.QueryRow(context.Background(), query, val, rec.project, rec.tag, seeded).Scan(&found); err != nil {
+		t.Fatalf("read %s ownership of %s: %v", stack.Role, src.label(), err)
+	}
+	return found
 }
 
 func actorRowID(table, col string) actorRowSource {
-	return actorRowSource{table: table, column: col, kind: "id"}
-}
-
-func actorRowReqTime(table, col string) actorRowSource {
-	return actorRowSource{table: table, column: col, kind: "req-time"}
-}
-
-func actorRowSeedTime(table, col string) actorRowSource {
-	return actorRowSource{table: table, column: col, kind: "seed-time"}
+	return actorRowSource{table: table, column: col}
 }
 
 func actorRowTimes(table string, cols ...string) []actorRowSource {
-	var out []actorRowSource
+	out := make([]actorRowSource, 0, len(cols))
 	for _, col := range cols {
-		out = append(out, actorRowReqTime(table, col), actorRowSeedTime(table, col))
+		out = append(out, actorRowSource{table: table, column: col, time: true})
 	}
 	return out
 }
@@ -479,6 +600,10 @@ func actorRowJoin(groups ...[]actorRowSource) []actorRowSource {
 }
 
 var (
+	actorRowEventSources = actorRowJoin(
+		[]actorRowSource{actorRowID("events", "id")},
+		actorRowTimes("events", "created_at"),
+	)
 	actorRowArtifactSources = actorRowJoin(
 		[]actorRowSource{actorRowID("artifacts", "id"), actorRowID("artifact_versions", "id")},
 		actorRowTimes("artifacts", "created_at"),
@@ -489,32 +614,31 @@ var (
 		[]actorRowSource{actorRowID("asks", "id"), actorRowID("artifacts", "id")},
 		actorRowTimes("asks", "created_at", "edited_at"),
 		[]actorRowSource{
-			{table: "asks", column: "resolution", kind: "req-time", expr: "(resolution->>'at')::timestamptz"},
-			{table: "ask_followers", column: "since", kind: "req-time"},
+			{table: "asks", column: "resolution", time: true, expr: "(resolution->>'at')::timestamptz"},
+			{table: "ask_followers", column: "since", time: true},
 		},
 	)
 	actorRowCommentSources = actorRowJoin(
-		[]actorRowSource{actorRowID("comments", "id"), actorRowID("artifacts", "id"), actorRowID("artifact_versions", "id")},
+		[]actorRowSource{
+			actorRowID("comments", "id"), actorRowID("artifacts", "id"), actorRowID("artifact_versions", "id"),
+			actorRowID("comment_deliveries", "envelope_id"),
+		},
 		actorRowTimes("comments", "created_at", "edited_at", "deleted_at", "resolved_at"),
 		actorRowTimes("comment_deliveries", "created_at", "claimed_at"),
 	)
 	actorRowMessageSources = actorRowJoin(
-		[]actorRowSource{actorRowID("messages", "id")},
+		[]actorRowSource{actorRowID("messages", "id"), actorRowID("message_deliveries", "envelope_id")},
 		actorRowTimes("messages", "created_at", "edited_at", "deleted_at"),
 		actorRowTimes("message_deliveries", "created_at", "claimed_at", "accepted_at"),
 	)
 	actorRowIssueSources = actorRowJoin(
 		[]actorRowSource{actorRowID("artifacts", "id")},
-		actorRowTimes("issues", "created_at", "updated_at"),
-		[]actorRowSource{
-			{table: "issues", column: "claimed_by", kind: "req-time", expr: "(claimed_by->>'at')::timestamptz"},
-			{table: "issues", column: "claimed_by", kind: "seed-time", expr: "(claimed_by->>'at')::timestamptz"},
-		},
+		actorRowTimes("issues", "created_at", "updated_at", "claimed_at"),
 	)
 	actorRowGraphSources = actorRowJoin(
 		[]actorRowSource{
 			actorRowID("graph_nodes", "id"),
-			{table: "graph_nodes", column: "id", kind: "id", expr: "'dispatch://' || kind || '/' || id"},
+			{table: "graph_nodes", column: "address", expr: "'dispatch://' || kind || '/' || id"},
 			actorRowID("graph_tuples", "seq"),
 		},
 		actorRowTimes("graph_nodes", "made_at"),
@@ -613,6 +737,8 @@ func (c *actorRowCase) seedIssue() actorRowIssue {
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.Key == "" {
 		c.t.Fatalf("decode seeded issue: err=%v body=%s", err, string(ans.body))
 	}
+	c.recordSeed("issues.key", out.Key)
+	c.recordSeed("artifacts.id", out.PrimaryArtifactID)
 	return out
 }
 
@@ -652,13 +778,15 @@ func (c *actorRowCase) seedDoc(ownerPath, name, content string) actorRowArtifact
 	if err := json.Unmarshal(ans.body, &resp); err != nil {
 		c.t.Fatalf("decode seeded artifact: %v (body=%s)", err, string(ans.body))
 	}
+	seeded := actorRowArtifact{ID: resp.ID, Slug: resp.Slug, Name: resp.Name}
 	if resp.Artifact != nil && resp.Artifact.ID != "" {
-		return actorRowArtifact{ID: resp.Artifact.ID, Slug: resp.Artifact.Slug, Name: resp.Artifact.Name}
+		seeded = actorRowArtifact{ID: resp.Artifact.ID, Slug: resp.Artifact.Slug, Name: resp.Artifact.Name}
 	}
-	if resp.ID == "" {
+	if seeded.ID == "" {
 		c.t.Fatalf("seeded artifact missing id: %s", string(ans.body))
 	}
-	return actorRowArtifact{ID: resp.ID, Slug: resp.Slug, Name: resp.Name}
+	c.recordSeed("artifacts.id", seeded.ID)
+	return seeded
 }
 
 func (c *actorRowCase) seedIssueDoc(issueKey, name string) actorRowArtifact {
@@ -692,6 +820,7 @@ func (c *actorRowCase) seedAsk(issueKey string, owned bool) string {
 		"actor":    actorRowSession(author),
 	}, credSharedAgent, http.StatusCreated)
 	id := actorRowExtractID(c.t, ans.body)
+	c.recordSeed("asks.id", id)
 	if owned {
 		c.rewriteAuthor("asks", id)
 	}
@@ -709,6 +838,7 @@ func (c *actorRowCase) seedComment(issueKey string, owned bool) string {
 		"actor": actorRowSession(author),
 	}, credSharedAgent, http.StatusCreated)
 	id := actorRowExtractID(c.t, ans.body)
+	c.recordSeed("comments.id", id)
 	if owned {
 		c.rewriteAuthor("comments", id)
 	}
@@ -732,7 +862,9 @@ func (c *actorRowCase) seedSuggestion(issueKey string) string {
 		"suggestion": map[string]string{"replace_with": "omega"},
 		"actor":      actorRowSession(actorRowSeedSession),
 	}, credSharedAgent, http.StatusCreated)
-	return actorRowExtractID(c.t, ans.body)
+	id := actorRowExtractID(c.t, ans.body)
+	c.recordSeed("comments.id", id)
+	return id
 }
 
 func (c *actorRowCase) seedMessage(issueKey string, owned bool) string {
@@ -746,16 +878,18 @@ func (c *actorRowCase) seedMessage(issueKey string, owned bool) string {
 		"actor": actorRowSession(author),
 	}, credSharedAgent, http.StatusCreated)
 	id := actorRowExtractID(c.t, ans.body)
+	c.recordSeed("messages.id", id)
 	if owned {
 		c.rewriteAuthor("messages", id)
 	}
 	return id
 }
 
-// seedMentionedComment writes a comment mentioning actorRowOtherSession, then gives its first
-// delivery attempt to this case's actor, sent, as a delivered mention of that session stands.
+// seedMentionedComment writes a comment mentioning actorRowOtherSession, which the stack's
+// listener knows, so attempt 1 is a real delivery that session owns.
 func (c *actorRowCase) seedMentionedComment(issueKey string) (commentID, target string) {
 	c.t.Helper()
+	c.stack.ensureListenerSession(c.t, actorRowOtherSession)
 	target = "session:" + actorRowOtherSession
 	ans := c.seedCall(http.MethodPost, "/api/v1/issues/"+issueKey+"/comments", map[string]any{
 		"body":     "A question for the other session.",
@@ -764,21 +898,15 @@ func (c *actorRowCase) seedMentionedComment(issueKey string) (commentID, target 
 		"actor":    actorRowSession(actorRowSeedSession),
 	}, credSharedAgent, http.StatusCreated)
 	commentID = actorRowExtractID(c.t, ans.body)
-	if c.form != "only" {
-		c.seedSQL(`
-			INSERT INTO comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
-			VALUES ($1::uuid, $2, 1, 'steer', $3, 'sent')
-			ON CONFLICT (comment_id, target, attempt)
-			DO UPDATE SET session_id = EXCLUDED.session_id, state = 'sent', reply_id = NULL, error = NULL
-		`, commentID, target, c.actorID)
-	}
+	c.recordSeed("comments.id", commentID)
 	return commentID, target
 }
 
-// seedTargetedMessage writes an issue message targeting actorRowOtherSession and gives its first
-// attempt to this case's actor, sent.
+// seedTargetedMessage writes an issue message targeting actorRowOtherSession, which the stack's
+// listener knows, so attempt 1 is a real delivery that session owns.
 func (c *actorRowCase) seedTargetedMessage(issueKey string) string {
 	c.t.Helper()
+	c.stack.ensureListenerSession(c.t, actorRowOtherSession)
 	ans := c.seedCall(http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", map[string]any{
 		"body":     "A message for the other session.",
 		"target":   "session:" + actorRowOtherSession,
@@ -786,36 +914,23 @@ func (c *actorRowCase) seedTargetedMessage(issueKey string) string {
 		"actor":    actorRowSession(actorRowSeedSession),
 	}, credSharedAgent, http.StatusCreated)
 	id := actorRowExtractID(c.t, ans.body)
-	if c.form != "only" {
-		c.seedSQL(`
-			INSERT INTO message_deliveries (message_id, attempt, delivery, session_id, state)
-			VALUES ($1::uuid, 1, 'steer', $2, 'sent')
-			ON CONFLICT (message_id, attempt)
-			DO UPDATE SET session_id = EXCLUDED.session_id, state = 'sent', reply_id = NULL, error = NULL
-		`, id, c.actorID)
-	}
+	c.recordSeed("messages.id", id)
 	return id
 }
 
-// seedDirectMessage writes a person's direct message to actorRowOtherSession and gives it, and its
-// fresh first attempt, to this case's actor, as a message the person sent that session stands.
+// seedDirectMessage writes a person's direct message to actorRowOtherSession, which the stack's
+// listener knows, so the send's own first attempt is that session's. No session id holding a
+// control character can own a delivery (model.ParseRoute), so every form of an accept is sent
+// against this delivery a clean session owns.
 func (c *actorRowCase) seedDirectMessage() string {
 	c.t.Helper()
+	c.stack.ensureListenerSession(c.t, actorRowOtherSession)
 	ans := c.seedCall(http.MethodPost, "/api/v1/agents/"+url.PathEscape(actorRowOtherSession)+"/messages", map[string]any{
 		"body":     "A direct message from the person.",
 		"delivery": "steer",
 	}, credPersonCookie, http.StatusCreated)
 	id := actorRowExtractID(c.t, ans.body)
-	if c.form != "only" {
-		c.seedSQL(`UPDATE messages SET target = $2 WHERE id = $1::uuid`, id, "session:"+c.actorID)
-		c.seedSQL(`
-			INSERT INTO message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, created_at)
-			VALUES ($1::uuid, 1, 'steer', $2, 'sent', $3::jsonb, now())
-			ON CONFLICT (message_id, attempt)
-			DO UPDATE SET session_id = EXCLUDED.session_id, state = 'sent', accepted_at = NULL, accepted_as = NULL,
-			              error = NULL, created_at = now(), requested_by = EXCLUDED.requested_by
-		`, id, c.actorID, actorRowMarshal(c.t, map[string]string{"kind": "user", "id": idRefPersonEmail}))
-	}
+	c.recordSeed("messages.id", id)
 	return id
 }
 
@@ -826,7 +941,9 @@ func (c *actorRowCase) seedSessionGroup() string {
 		"sessions": []string{fmt.Sprintf("seed-member-%s-%d", strings.ToLower(actorRowShortTag(c.entry.ID, c.form)), c.env.Seq)},
 		"actor":    actorRowSession(actorRowSeedSession),
 	}, credSharedAgent, http.StatusCreated)
-	return actorRowExtractID(c.t, ans.body)
+	id := actorRowExtractID(c.t, ans.body)
+	c.recordSeed("delivery_session_groups.id", id)
+	return id
 }
 
 func (c *actorRowCase) priorityID(prefix string) string {
@@ -841,6 +958,7 @@ func (c *actorRowCase) seedPriority() string {
 		"title": "Seed priority",
 		"actor": actorRowSession(actorRowSeedSession),
 	}, credSharedAgent, http.StatusCreated)
+	c.recordSeed("priority_nodes.id", id)
 	return id
 }
 
@@ -878,6 +996,7 @@ func (c *actorRowCase) seedResult(issueKey string, owned bool) string {
 		c.seedSQL(`UPDATE check_results SET session = $1, actor = $2::jsonb WHERE id = $3::uuid`,
 			c.actorID, actorRowMarshal(c.t, c.actorMap()), id)
 	}
+	c.recordSeed("check_results.id", id)
 	return id
 }
 
@@ -897,6 +1016,8 @@ func (c *actorRowCase) seedLens(issueKey, kind string) actorRowLens {
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" {
 		c.t.Fatalf("decode seeded lens: err=%v body=%s", err, string(ans.body))
 	}
+	c.recordSeed("graph_nodes.id", out.ID)
+	c.recordSeed("graph_nodes.address", out.Address)
 	return out
 }
 

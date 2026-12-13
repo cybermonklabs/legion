@@ -11,7 +11,6 @@ import (
 
 func init() {
 	actorRowRegister([]actorRowSpec{
-		// Asks: open, resolve, v2 state, reword.
 		{
 			id:      "r01-post-api-v1-asks-id-resolve-actor-id",
 			method:  http.MethodPost,
@@ -84,8 +83,6 @@ func init() {
 			branch:  "reword/session-writer",
 			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildAskReword("/api/v2") },
 		},
-
-		// Comment and message corrections.
 		{
 			id:      "r01-patch-api-v1-comments-id-actor-id",
 			method:  http.MethodPatch,
@@ -158,8 +155,6 @@ func init() {
 			branch:  "default",
 			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentBodyPutV2() },
 		},
-
-		// Comment state transitions.
 		{
 			id:      "r01-post-api-v1-comments-id-resolve-actor-id",
 			method:  http.MethodPost,
@@ -224,8 +219,6 @@ func init() {
 			branch:  "state:rejected",
 			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentStateV2("rejected") },
 		},
-
-		// Comment creation, replies and deliveries.
 		{
 			id:      "r01-post-api-v1-issues-key-comments-actor-id",
 			method:  http.MethodPost,
@@ -294,8 +287,6 @@ func init() {
 			branch:  "default",
 			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentDelivery("/api/v2") },
 		},
-
-		// Issue messages, deliveries, accept and replies.
 		{
 			id:      "r01-post-api-v1-issues-key-messages-actor-id",
 			method:  http.MethodPost,
@@ -364,8 +355,6 @@ func init() {
 				return c.buildMessageReply("/api/v2/messages/", "/replies")
 			},
 		},
-
-		// Ask and comment-thread followers (own-session and other-session-no-person).
 		{
 			id:      "r01-put-api-v1-asks-id-followers-session-id-actor-id-own-session",
 			method:  http.MethodPut,
@@ -462,8 +451,6 @@ func init() {
 			branch:  "other-session-no-person",
 			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildCommentFollower(false, true) },
 		},
-
-		// Issue and artifact subscriber removals (own-session and other-session-no-person).
 		{
 			id:      "r01-delete-api-v1-issues-key-subscribers-session-id-actor-id-own-session",
 			method:  http.MethodDelete,
@@ -694,11 +681,11 @@ func (c *actorRowCase) buildArtifactCommentCreate(prefix string) identifierBuilt
 func (c *actorRowCase) buildCommentReply(prefix, suffix string) identifierBuiltRequest {
 	issue := c.seedIssue()
 	commentID, target := c.seedMentionedComment(issue.Key)
-	bodyText := "Answer to the mention."
 	return c.built(actorRowReq{
 		path:    prefix + commentID + suffix,
-		body:    map[string]any{"target": target, "attempt": 1, "body": bodyText, "actor": c.actorMap()},
+		body:    map[string]any{"target": target, "attempt": 1, "body": "Answer to the mention.", "actor": c.deliveryOwnerActor()},
 		sources: actorRowCommentSources,
+		stored:  c.storedAbsent(`SELECT count(*) FROM events WHERE actor->>'id' = $1`, c.actorID),
 	})
 }
 
@@ -731,22 +718,34 @@ func (c *actorRowCase) buildMessageDelivery(prefix string) identifierBuiltReques
 	})
 }
 
+// deliveryOwnerActor is the clean session that owns attempt 1 for the ordinary form; every other
+// form names this form's actor, which cannot own a delivery (model.ParseRoute), so W and B refuse
+// it 403 (ACCEPT_FORBIDDEN or REPLY_FORBIDDEN) or, for a lone CR alone, 400 ACTOR_KIND.
+func (c *actorRowCase) deliveryOwnerActor() map[string]string {
+	if c.form == "ordinary" {
+		return actorRowSession(actorRowOtherSession)
+	}
+	return c.actorMap()
+}
+
+func (c *actorRowCase) buildMessageAccept(path string, body map[string]any) identifierBuiltRequest {
+	body["actor"] = c.deliveryOwnerActor()
+	return c.built(actorRowReq{
+		path:    path,
+		body:    body,
+		sources: actorRowMessageSources,
+		stored:  c.storedAbsent(`SELECT count(*) FROM events WHERE actor->>'id' = $1`, c.actorID),
+	})
+}
+
 func (c *actorRowCase) buildMessageAcceptV1() identifierBuiltRequest {
 	msgID := c.seedDirectMessage()
-	return c.built(actorRowReq{
-		path:    "/api/v1/messages/" + msgID + "/deliveries/1/accept",
-		body:    map[string]any{"actor": c.actorMap()},
-		sources: actorRowMessageSources,
-	})
+	return c.buildMessageAccept("/api/v1/messages/"+msgID+"/deliveries/1/accept", map[string]any{})
 }
 
 func (c *actorRowCase) buildMessageAcceptV2() identifierBuiltRequest {
 	msgID := c.seedDirectMessage()
-	return c.built(actorRowReq{
-		path:    "/api/v2/messages/" + msgID + "/deliveries/1/state",
-		body:    map[string]any{"state": "accepted", "actor": c.actorMap()},
-		sources: actorRowMessageSources,
-	})
+	return c.buildMessageAccept("/api/v2/messages/"+msgID+"/deliveries/1/state", map[string]any{"state": "accepted"})
 }
 
 func (c *actorRowCase) buildMessageReply(prefix, suffix string) identifierBuiltRequest {
@@ -754,8 +753,9 @@ func (c *actorRowCase) buildMessageReply(prefix, suffix string) identifierBuiltR
 	msgID := c.seedTargetedMessage(issue.Key)
 	return c.built(actorRowReq{
 		path:    prefix + msgID + suffix,
-		body:    map[string]any{"attempt": 1, "body": "Answer to the message.", "actor": c.actorMap()},
+		body:    map[string]any{"attempt": 1, "body": "Answer to the message.", "actor": c.deliveryOwnerActor()},
 		sources: actorRowMessageSources,
+		stored:  c.storedAbsent(`SELECT count(*) FROM events WHERE actor->>'id' = $1`, c.actorID),
 	})
 }
 

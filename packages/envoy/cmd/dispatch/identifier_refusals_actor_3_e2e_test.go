@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,7 +19,6 @@ import (
 
 func init() {
 	actorRowRegister([]actorRowSpec{
-		// Issue claims.
 		{
 			id:      "r01-post-api-v1-issues-key-claim-actor-id",
 			method:  http.MethodPost,
@@ -50,8 +51,6 @@ func init() {
 			branch:  "default",
 			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildIssueClaimRelease("/api/v2") },
 		},
-
-		// Issue create, patch, status writes, status change, design gates.
 		{
 			id:      "r01-post-api-v1-issues-actor-id",
 			method:  http.MethodPost,
@@ -124,8 +123,6 @@ func init() {
 			branch:  "default",
 			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildIssueDesignGatesV1() },
 		},
-
-		// Role holders (daemon-only compat entries).
 		{
 			id:      "r01-put-api-v1-issues-key-role-holders-actor-id",
 			method:  http.MethodPut,
@@ -152,8 +149,6 @@ func init() {
 				return c.buildRoleHolders("/api/v2", "/role-holder-session-set")
 			},
 		},
-
-		// Handoffs.
 		{
 			id:      "r01-post-api-v1-issues-key-handoffs-phase-actor-id",
 			method:  http.MethodPost,
@@ -170,8 +165,6 @@ func init() {
 			branch:  "default",
 			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildHandoffV2() },
 		},
-
-		// Node state and settle (no-person-credential).
 		{
 			id:      "r01-post-api-v1-issues-key-nodes-id-state-actor-id-no-person-credential",
 			method:  http.MethodPost,
@@ -188,8 +181,6 @@ func init() {
 			branch:  "no-person-credential",
 			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildNodeSettle() },
 		},
-
-		// Plans and steps (daemon-only compat entries, v1 and v2).
 		{
 			id:      "r01-put-api-v1-issues-key-plans-id-actor-id",
 			method:  http.MethodPut,
@@ -270,8 +261,6 @@ func init() {
 			branch:  "default",
 			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildIssueStepCommitSet("/api/v2") },
 		},
-
-		// Reasoning graph: lenses, findings, risks, constraints, pointers, premortem convert.
 		{
 			id:      "r01-post-api-v1-issues-key-lenses-actor-id",
 			method:  http.MethodPost,
@@ -328,8 +317,6 @@ func init() {
 			branch:  "default",
 			build:   func(c *actorRowCase) identifierBuiltRequest { return c.buildPremortemConvert() },
 		},
-
-		// Check results, dry runs and retractions.
 		{
 			id:      "r01-post-api-v1-issues-key-results-actor-id",
 			method:  http.MethodPost,
@@ -549,10 +536,20 @@ func (c *actorRowCase) buildNodeSettle() identifierBuiltRequest {
 	})
 }
 
+// runID is the uuid of this case's plan or step run: plan and step records are addressed by the
+// uuid the daemon derives, and B and H build one case with one Seq, so both name the same run.
+func (c *actorRowCase) runID(label string) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d|%s", c.entry.ID, c.form, c.env.Seq, label)))
+	sum[6] = sum[6]&0x0f | 0x40
+	sum[8] = sum[8]&0x3f | 0x80
+	h := hex.EncodeToString(sum[:16])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+}
+
 func (c *actorRowCase) buildIssuePlan(prefix string) identifierBuiltRequest {
 	issue := c.seedIssue()
 	return c.built(actorRowReq{
-		path: prefix + "/issues/" + issue.Key + "/plans/p1",
+		path: prefix + "/issues/" + issue.Key + "/plans/" + c.runID("plan"),
 		body: map[string]any{
 			"generation": 1,
 			"source":     "default",
@@ -579,7 +576,7 @@ func (c *actorRowCase) stepBase(issueKey string) map[string]any {
 func (c *actorRowCase) seedDaemonStep(issueKey string) {
 	c.t.Helper()
 	proj, _, _ := strings.Cut(issueKey, "-")
-	c.seedCall(http.MethodPut, "/api/v1/issues/"+issueKey+"/steps/s1", map[string]any{
+	c.seedCall(http.MethodPut, "/api/v1/issues/"+issueKey+"/steps/"+c.runID("step"), map[string]any{
 		"task":       "t1",
 		"step":       1,
 		"kind":       "step",
@@ -594,7 +591,7 @@ func (c *actorRowCase) seedDaemonStep(issueKey string) {
 func (c *actorRowCase) buildIssueStep(prefix string) identifierBuiltRequest {
 	issue := c.seedIssue()
 	return c.built(actorRowReq{
-		path:    prefix + "/issues/" + issue.Key + "/steps/s1",
+		path:    prefix + "/issues/" + issue.Key + "/steps/" + c.runID("step"),
 		body:    c.stepBase(issue.Key),
 		sources: actorRowWorkflowSources,
 	})
@@ -607,7 +604,7 @@ func (c *actorRowCase) buildIssueStepRating(prefix string) identifierBuiltReques
 	body["rating"] = 4
 	body["rating_reason"] = "Clean run"
 	return c.built(actorRowReq{
-		path:    prefix + "/issues/" + issue.Key + "/steps/s1/rating",
+		path:    prefix + "/issues/" + issue.Key + "/steps/" + c.runID("step") + "/rating",
 		body:    body,
 		sources: actorRowWorkflowSources,
 	})
@@ -620,7 +617,7 @@ func (c *actorRowCase) buildIssueStepExperiment(prefix string) identifierBuiltRe
 	body["experiment"] = "exp-a"
 	body["variant"] = "control"
 	return c.built(actorRowReq{
-		path:    prefix + "/issues/" + issue.Key + "/steps/s1/experiment",
+		path:    prefix + "/issues/" + issue.Key + "/steps/" + c.runID("step") + "/experiment",
 		body:    body,
 		sources: actorRowWorkflowSources,
 	})
@@ -634,7 +631,7 @@ func (c *actorRowCase) buildIssueStepCommitSet(prefix string) identifierBuiltReq
 	body["end_commit"] = idRefGitHubRollbackCommit
 	body["fix_check"] = "k1"
 	return c.built(actorRowReq{
-		path:    prefix + "/issues/" + issue.Key + "/steps/s1/commit-set",
+		path:    prefix + "/issues/" + issue.Key + "/steps/" + c.runID("step") + "/commit-set",
 		body:    body,
 		sources: actorRowWorkflowSources,
 	})
@@ -726,7 +723,7 @@ func actorRowLoadPremortemFixture(t *testing.T) (string, int) {
 		if err != nil {
 			panic(fmt.Sprintf("read premortem fixture %s: %v", path, err))
 		}
-		var cap struct {
+		var capture struct {
 			Document struct {
 				Markdown string `json:"markdown"`
 			} `json:"document"`
@@ -734,11 +731,11 @@ func actorRowLoadPremortemFixture(t *testing.T) (string, int) {
 				Index int `json:"index"`
 			} `json:"risks"`
 		}
-		if err := json.Unmarshal(raw, &cap); err != nil {
+		if err := json.Unmarshal(raw, &capture); err != nil {
 			panic(fmt.Sprintf("decode premortem fixture %s: %v", path, err))
 		}
-		actorRowPremortemMarkdown = cap.Document.Markdown
-		actorRowPremortemRisks = len(cap.Risks)
+		actorRowPremortemMarkdown = capture.Document.Markdown
+		actorRowPremortemRisks = len(capture.Risks)
 	})
 	return actorRowPremortemMarkdown, actorRowPremortemRisks
 }
