@@ -33,7 +33,11 @@ type askBlockScannerCase struct {
 // four columns or more past its containers opens no block: it is indented code. A later line of a
 // paragraph there, an inline code span's among them, can open no block either, but a write
 // refuses such a line, so no version holds one. After a front-matter opener that no line closes,
-// no typed block opens at the document's level (frontmatterAttempt).
+// no typed block opens at the document's level (frontmatterAttempt). A document that starts with a
+// byte order mark is read as the document without it, as Parse reads it: an ask block opened on
+// the first line behind the mark opens, and front matter behind it is front matter. A second mark
+// is the first line's first character, so the line behind two marks opens no block and no front
+// matter.
 func TestQuestionBlocksReadTheAskBlocksPmdocReads(t *testing.T) {
 	raw, err := os.ReadFile("testdata/ask-block-scanner.json")
 	if err != nil {

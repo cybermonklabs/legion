@@ -55,6 +55,10 @@ type QuestionBlock struct {
 //   - No line of the front matter the document opens with opens a block (frontMatterEnd). After a
 //     front-matter opener that no later line closes, no quote, list, footnote definition or typed
 //     block opens at the document's level (frontmatterAttempt).
+//   - A byte order mark the document starts with is dropped before its first line is read
+//     (text.WithoutLeadingMark), as the parser drops it, so front matter behind it is front matter
+//     and an `ask` opened behind it opens; a second mark after it is the first line's first
+//     character.
 //
 // HTML blocks, which the server refuses in a write, are not read.
 func QuestionBlocks(markdown string) []QuestionBlock {
@@ -97,11 +101,12 @@ func AnswerAttributeSpans(markdown string) []AnswerSpan {
 // of every ask opener where answers (AnswerAttributeSpans), which costs the scan the byte offset
 // of each line and a map per opener and is paid by that reader alone.
 func scanBlocks(markdown string, answers bool) *blockScan {
-	lines := strings.Split(markdown, "\n")
+	unmarked, mark := text.WithoutLeadingMark(markdown)
+	lines := strings.Split(unmarked, "\n")
 	var starts []int
 	if answers {
 		starts = make([]int, len(lines))
-		at := 0
+		at := mark
 		for index, line := range lines {
 			starts[index] = at
 			at += len(line) + 1
@@ -123,9 +128,9 @@ func scanBlocks(markdown string, answers bool) *blockScan {
 	}
 	document := &scanBlock{kind: scanDocument}
 	var line scanLine
-	for index, text := range scan.lines {
+	for index, written := range scan.lines {
 		scan.index = index
-		line = scanLine{text: text}
+		line = scanLine{text: written}
 		scan.readLine(document, &line)
 	}
 	return scan

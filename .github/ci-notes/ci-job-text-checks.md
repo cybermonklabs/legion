@@ -2,7 +2,6 @@
 
 Derivations of `.github/workflows/ci-job-text-checks.yaml`.
 The citations that point here name the sections below.
-The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-harness-pool.
 
 ## Why no step of the job runs in the harness pool
 

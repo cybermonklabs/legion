@@ -41,9 +41,11 @@ type personNode struct {
 	// `Dispatch-Trees: 1`: the page draws the row's line through the one renderer every body is
 	// drawn with, so without the tree beside it the browser would parse the line itself. It
 	// stands on this row rather than on a read shape of its own because no event payload carries
-	// a person's node row.
-	Title     string                   `json:"title"`
-	TitleTree displaymodel.DisplayTree `json:"title_tree,omitempty"`
+	// a person's node row. TitlePiece carries the rule refs.FirstLineWithin cut the title by to
+	// shapePersonNodeTitles: a piece keeps a leading U+FEFF as text rather than a byte order mark.
+	Title      string                   `json:"title"`
+	TitlePiece bool                     `json:"-"`
+	TitleTree  displaymodel.DisplayTree `json:"title_tree,omitempty"`
 	// CreatedAt is when the node was written, which is the order the page reads in.
 	CreatedAt time.Time `json:"created_at"`
 	// Href is the dashboard path the row opens, as askItemRefExpression answers one for an ask:
@@ -323,7 +325,7 @@ func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 func shapePersonNodeTitles(rows []personNode, trees bool) {
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range rows {
-			reader.textIn(texttrees.ModeOfKind(rows[index].Kind), &rows[index].TitleTree, rows[index].Title)
+			reader.firstLineIn(texttrees.ModeOfKind(rows[index].Kind), &rows[index].TitleTree, rows[index].Title, rows[index].TitlePiece)
 		}
 	})
 }
@@ -379,7 +381,7 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 			return personNodes{}, false, err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
-		row.Title = refs.FirstLineWithin(body, s.deps.Origins, personNodeTitleRunes)
+		row.Title, row.TitlePiece = refs.FirstLineWithin(body, s.deps.Origins, personNodeTitleRunes)
 		row.CreatedAt = row.CreatedAt.UTC()
 		if editedAt != nil {
 			edited := editedAt.UTC()

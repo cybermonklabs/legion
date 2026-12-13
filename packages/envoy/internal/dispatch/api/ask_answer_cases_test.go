@@ -68,7 +68,7 @@ func TestTheRepliesReadShowsTheSharedAnswerCases(t *testing.T) {
 			t.Fatalf("%s: alice's ask: status=%d body=%s", c.Name, asked.Code, asked.Body.String())
 		}
 		ask := decodeBody[model.Ask](t, asked)
-		want := refs.FirstLine(c.Line, testOrigins)
+		want, _ := refs.FirstLine(c.Line, testOrigins)
 
 		answer := map[string]any{"selected": selected, "text": written}
 		if c.Line == "" {

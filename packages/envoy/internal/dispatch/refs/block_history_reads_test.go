@@ -819,7 +819,8 @@ func subjectResolvePrefix(ctx context.Context, database *store.Store, documents 
 // mainBlockCandidate is main's blockCandidate over a row of its prefix statements: a block of the
 // document the row's columns name, body its text.
 func mainBlockCandidate(blockID, body string, id, issueKey *string, project string, session, slug, kind *string, primary *bool) refs.Candidate {
-	candidate := refs.Candidate{Kind: "block", ID: blockID, FirstLine: refs.FirstLine(body, historyOrigins)}
+	line, _ := refs.FirstLine(body, historyOrigins)
+	candidate := refs.Candidate{Kind: "block", ID: blockID, FirstLine: line}
 	if id != nil {
 		ref := refs.ArtifactRef(issueKey, project, session, *slug, *kind, *primary)
 		candidate.Ref = refs.BlockRef(ref, blockID)

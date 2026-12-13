@@ -847,9 +847,9 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	// somebody else made, which is either the ask's own answer (answerReplyRows, kind answer),
 	// read in the latest mode too, or a post of the thread, read in the body mode: a message
 	// under a message row and a comment under every other, an ask's thread holding comments and
-	// an Agent row's reply being an agent's comment. Both are cuts - the subject by
-	// refs.FirstLine, the line of the reply's own text - which no writer stores a tree of, so
-	// each is read where it stands (shapeBuilt), neither asked of the table nor stored in it.
+	// an Agent row's reply being an agent's comment. Each line is read by the rule refs.FirstLine
+	// cut it by: as the whole text it starts or as a piece (firstLineIn). No writer stores a tree
+	// of either cut, so each is read where it stands (shapeBuilt).
 	shapeBuilt(read.trees, func(reader *displayTreeReader) {
 		for index := range response.Rows {
 			row := &response.Rows[index]
@@ -864,8 +864,8 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 			case kind == "message":
 				line = "message"
 			}
-			reader.textIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject)
-			reader.textIn(texttrees.ModeOfKind(line), &row.Reply.FirstLineTree, row.Reply.FirstLine)
+			reader.firstLineIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject, row.SubjectPiece)
+			reader.firstLineIn(texttrees.ModeOfKind(line), &row.Reply.FirstLineTree, row.Reply.FirstLine, row.Reply.FirstLinePiece)
 		}
 	})
 	return response, nil
@@ -981,7 +981,7 @@ func (s *server) readMyReplyRows(
 		row.Project = &projectKey
 		row.ReadThrough = &readThrough
 		row.Version = &version
-		row.Subject = refs.FirstLine(subject, s.deps.Origins)
+		row.Subject, row.SubjectPiece = refs.FirstLine(subject, s.deps.Origins)
 		if replyID != nil {
 			row.Reply.ID = *replyID
 		}
@@ -1003,7 +1003,7 @@ func (s *server) readMyReplyRows(
 			}
 			row.Anchor = &value
 		}
-		row.Reply.FirstLine = refs.FirstLine(body, s.deps.Origins)
+		row.Reply.FirstLine, row.Reply.FirstLinePiece = refs.FirstLine(body, s.deps.Origins)
 		read = append(read, row)
 	}
 	if err := rows.Err(); err != nil {
@@ -1058,7 +1058,7 @@ func answerReplyRows(ctx context.Context, tx pgx.Tx, read []displaymodel.MyReply
 		reply := &read[rowOf[id]].Reply
 		reply.Kind = "answer"
 		reply.Author = model.Actor{Kind: "user", ID: ask.Answer.User}
-		reply.FirstLine = refs.FirstLine(ask.Answer.Line(), origins)
+		reply.FirstLine, reply.FirstLinePiece = refs.FirstLine(ask.Answer.Line(), origins)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the answers of my replies: %w", err)

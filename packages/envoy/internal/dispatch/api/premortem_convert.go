@@ -262,12 +262,15 @@ func markdownHeading(line string) (int, string) {
 // each under its level-2 heading. A section runs to the next heading of its level or above, and its
 // text is its lines word for word, without the blank lines around them. Headings are read line by
 // line (markdownHeading), and a line that starts inside a fenced or an indented code block is the
-// code's own text, by the one code rule (text.CodeBlockLines). A section missing, a risk numbered
-// twice, and a risk without its early warning or its prevention are refused, naming what is wrong.
+// code's own text, by the one code rule (text.CodeBlockLines). A byte order mark the markdown starts
+// with is dropped before its first line is read, as the browser's reader drops it; a second mark
+// is that line's first character. A section missing, a risk numbered twice, and a risk without its
+// early warning or its prevention are refused, naming what is wrong.
 func parsePremortem(markdown string) (premortem, error) {
 	markdown = strings.ReplaceAll(markdown, "\r\n", "\n")
-	lines := strings.Split(markdown, "\n")
-	code := text.CodeBlockLines(markdown)
+	unmarked, _ := text.WithoutLeadingMark(markdown)
+	lines := strings.Split(unmarked, "\n")
+	code := text.CodeBlockLines(unmarked)
 	var headings []documentHeading
 	for index, line := range lines {
 		if code[index] {

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1860,9 +1861,9 @@ func TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepo
 // carries one result commit already. With no merge, it asks no branch-commit question.
 func TestAfterMergeResultWithNoPullRequestWaitsForAMerge(t *testing.T) {
 	t.Parallel()
-	calls := 0
+	var calls atomic.Int64
 	handler, _ := resultsGitHub(t, map[string]bool{"acme/widgets": true}, func(base, head string) string {
-		calls++
+		calls.Add(1)
 		if base == "main" && head == mergeCommit {
 			return "behind"
 		}
@@ -1872,7 +1873,7 @@ func TestAfterMergeResultWithNoPullRequestWaitsForAMerge(t *testing.T) {
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 	onTrunk := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", mergeCommit, nil)))
 	offTrunk := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", strayCommit, nil)))
-	before := calls
+	before := calls.Load()
 	if before != 0 {
 		t.Fatalf("recording a result made %d compare calls, want none", before)
 	}
@@ -1880,11 +1881,11 @@ func TestAfterMergeResultWithNoPullRequestWaitsForAMerge(t *testing.T) {
 	comparedNothing(t, read, "k2", model.ReasonNotMerged, model.PassStandsNo)
 	standsAt(t, read, "k2", onTrunk.Result.ID, "a trunk result before this work merged", model.CommitOtherCommit, false)
 	standsAt(t, read, "k2", offTrunk.Result.ID, "an unmerged-branch result before this work merged", model.CommitOtherCommit, false)
-	if spent := calls - before; spent != 0 {
+	if spent := calls.Load() - before; spent != 0 {
 		t.Fatalf("an issue without a merge asked %d branch questions, want none", spent)
 	}
 	readResults(t, handler, issue.Key)
-	if spent := calls - before; spent != 0 {
+	if spent := calls.Load() - before; spent != 0 {
 		t.Fatalf("a second read without a merge asked %d branch questions, want none", spent)
 	}
 }
@@ -1902,9 +1903,9 @@ func TestAfterMergeResultWithNoPullRequestWaitsForAMerge(t *testing.T) {
 // default-branch check the integration branch's yes.
 func TestAfterMergeResultFollowsTheBranchTheIssueMergedInto(t *testing.T) {
 	t.Parallel()
-	calls := 0
+	var calls atomic.Int64
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true}, func(base, head string) string {
-		calls++
+		calls.Add(1)
 		if base == "integration/x" && head == integrationCommit {
 			return "behind"
 		}
@@ -1944,10 +1945,10 @@ func TestAfterMergeResultFollowsTheBranchTheIssueMergedInto(t *testing.T) {
 	}
 	// Each of the three questions is stored under the branch it asked about — a yes for good,
 	// a no for five minutes — so a second read inside them spends no compare call at all.
-	before := calls
+	before := calls.Load()
 	readResults(t, handler, issue.Key)
-	if calls != before {
-		t.Fatalf("a second read made %d compare calls, want none (every answer is stored)", calls-before)
+	if spent := calls.Load() - before; spent != 0 {
+		t.Fatalf("a second read made %d compare calls, want none (every answer is stored)", spent)
 	}
 }
 
@@ -2096,9 +2097,9 @@ func TestAfterMergeResultIsUnknownWhenTheAppCannotReadTheRepository(t *testing.T
 // keyed by the branch to keep.
 func TestAfterMergeResultReadsTheBaseBranchOrTheDefaultBranch(t *testing.T) {
 	t.Parallel()
-	calls := 0
+	var calls atomic.Int64
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true}, func(base, head string) string {
-		calls++
+		calls.Add(1)
 		switch {
 		case base == "integration/x" && head == integrationCommit:
 			return "behind"
@@ -2134,10 +2135,10 @@ func TestAfterMergeResultReadsTheBaseBranchOrTheDefaultBranch(t *testing.T) {
 		"a default-branch result at a commit only the integration branch holds", model.CommitOtherCommit, false)
 	// Every question is stored under the branch it asked about — a yes for good, a no for five
 	// minutes — so a second read inside them spends no compare call at all.
-	before := calls
+	before := calls.Load()
 	readResults(t, handler, issue.Key)
-	if calls != before {
-		t.Fatalf("a second read made %d compare calls, want none (every answer is stored)", calls-before)
+	if spent := calls.Load() - before; spent != 0 {
+		t.Fatalf("a second read made %d compare calls, want none (every answer is stored)", spent)
 	}
 }
 
@@ -2147,9 +2148,9 @@ func TestAfterMergeResultReadsTheBaseBranchOrTheDefaultBranch(t *testing.T) {
 // delivery resolved, so the check names that branch once and the walk asks about it once.
 func TestAfterMergeResultOfAnIssueMergedIntoTheTrunkSpendsOneCompareReadACommit(t *testing.T) {
 	t.Parallel()
-	calls := 0
+	var calls atomic.Int64
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true}, func(base, head string) string {
-		calls++
+		calls.Add(1)
 		if base == "main" && head == mergeCommit {
 			return "behind"
 		}
@@ -2162,7 +2163,7 @@ func TestAfterMergeResultOfAnIssueMergedIntoTheTrunkSpendsOneCompareReadACommit(
 	landed := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", mergeCommit, nil)))
 	stray := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", strayCommit, nil)))
 
-	before := calls
+	before := calls.Load()
 	read := readResultsAfterDrain(t, handler, issue.Key)
 	standsAt(t, read, "k2", landed.Result.ID,
 		"an after-merge result of an issue merged into the trunk, at a commit the trunk carries",
@@ -2170,7 +2171,7 @@ func TestAfterMergeResultOfAnIssueMergedIntoTheTrunkSpendsOneCompareReadACommit(
 	standsAt(t, read, "k2", stray.Result.ID,
 		"an after-merge result of an issue merged into the trunk, at a commit no branch carries",
 		model.CommitOtherCommit, false)
-	if spent := calls - before; spent != 2 {
+	if spent := calls.Load() - before; spent != 2 {
 		t.Fatalf("one read of two result commits made %d compare calls, want one for each commit", spent)
 	}
 }
@@ -2373,10 +2374,10 @@ func TestAfterMergeResultStandsAtItsMergedBranchWithNoAppKey(t *testing.T) {
 // span, as every no is, so the second pass spends the base branch's call and no other.
 func TestAfterMergeResultIsUnknownWhenTheBaseBranchReadFails(t *testing.T) {
 	t.Parallel()
-	compares := 0
+	var compares atomic.Int64
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(base, _ string) (int, string) {
-			compares++
+			compares.Add(1)
 			if base == "integration/x" {
 				return http.StatusInternalServerError, ""
 			}
@@ -2401,20 +2402,20 @@ func TestAfterMergeResultIsUnknownWhenTheBaseBranchReadFails(t *testing.T) {
 			t.Fatalf("after %s the check answers pass_stands %+v, want unknown", what, stood)
 		}
 	}
-	before := compares
+	before := compares.Load()
 	unknownAtTheBaseBranch(readResults(t, handler, issue.Key), "an after-merge result no branch answer is stored for")
-	if spent := compares - before; spent != 0 {
+	if spent := compares.Load() - before; spent != 0 {
 		t.Fatalf("the first read made %d compare calls, want none: it owes them", spent)
 	}
 	drainResultsComparisonPass(t, served)
-	if spent := compares - before; spent != 2 {
+	if spent := compares.Load() - before; spent != 2 {
 		t.Fatalf("the delivery reconcile made %d compare calls, want one for the base branch and one for the trunk", spent)
 	}
 	unknownAtTheBaseBranch(readResults(t, handler, issue.Key), "an after-merge result whose base branch GitHub failed on")
 
-	before = compares
+	before = compares.Load()
 	drainResultsComparisonPass(t, served)
-	if spent := compares - before; spent != 1 {
+	if spent := compares.Load() - before; spent != 1 {
 		t.Fatalf("the second pass made %d compare calls, want the base branch's own: a failure holds nothing, and the trunk's no is stored", spent)
 	}
 	unknownAtTheBaseBranch(readResults(t, handler, issue.Key), "the same result read again")
@@ -2753,14 +2754,14 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
 	})
 	var childKey string
-	var askedParent, askedChild bool
+	var askedParent, askedChild atomic.Bool
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
 		if r.PathValue("repo") != "gadgets" {
-			askedParent = true
+			askedParent.Store(true)
 			fmt.Fprint(w, `[]`)
 			return
 		}
-		askedChild = true
+		askedChild.Store(true)
 		fmt.Fprintf(w, `[{"number":31,"title":%q,"body":"","html_url":"https://github.com/acme/gadgets/pull/31",
 			"state":"open","merged":false,"updated_at":"2026-01-01T00:00:00Z",
 			"head":{"ref":"legion/child","sha":%q},"base":{"ref":"main"}}]`, childKey+" work", headCommit)
@@ -2786,10 +2787,10 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 
 	recorded := decodeBody[recordedResult](t, recordResult(t, handler, child.Key, resultBody("k1", "pass", headCommit, nil)))
 
-	if !askedParent {
+	if !askedParent.Load() {
 		t.Fatalf("the read-through never asked the repository the check's issue resolves to")
 	}
-	if askedChild {
+	if askedChild.Load() {
 		t.Fatalf("the read-through asked the recording issue's own repository, which R4 rules out")
 	}
 	var stored int
@@ -2808,7 +2809,7 @@ func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing
 	standsAt(t, readResults(t, handler, parent.Key), "k1", recorded.Result.ID,
 		"the child's result before the owed reads landed", model.CommitUnknown, false)
 	drainResultsComparisonPass(t, served)
-	if askedChild {
+	if askedChild.Load() {
 		t.Fatalf("the delivery reconcile asked the recording issue's own repository, which R4 rules out")
 	}
 	standsAt(t, readResults(t, handler, parent.Key), "k1", recorded.Result.ID,

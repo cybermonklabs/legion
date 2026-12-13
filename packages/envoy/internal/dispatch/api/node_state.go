@@ -617,9 +617,11 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 	// Each excerpt is a cut of the node's text, which no writer stores a tree of, so it is read
 	// where it stands (shapeBuilt), in the mode of the node it was cut from (graphTextMode), as an
 	// edge's excerpt is (graphEdgeReads): an excerpt cut from a document's block with the footnotes
-	// it calls that its document defines outside the block, its source under its node's target
-	// (registerBlockTree), and every other excerpt from its text alone. The list is made whole
-	// before any of its fields is registered, so no registered field moves as the list grows.
+	// it calls that its document defines outside the block, its source under its node's target,
+	// one cut from a document's block or from a block of a comment's or a message's body as a
+	// piece, and the head of a node's own text as the whole text it starts (registerGraphText).
+	// The list is made whole before any of its fields is registered, so no registered field moves
+	// as the list grows.
 	wantsTrees := wantsDisplayTrees(r)
 	footnotes := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
 	var listed []refs.Target
@@ -637,7 +639,7 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 			shapeNodeRead(&read.Nodes[index].Node, node.Node, trees)
 			if node.Excerpt != nil {
 				read.Nodes[index].Excerpt = &proposedExcerptRead{GraphExcerpt: *node.Excerpt}
-				registerBlockTree(trees, graphTextMode(node.Node), &read.Nodes[index].Excerpt.TextTree, node.Excerpt.Text, footnotes[target])
+				registerGraphText(trees, node.Node, node.Excerpt.BlockID, &read.Nodes[index].Excerpt.TextTree, node.Excerpt.Text, footnotes[target])
 			}
 		}
 	})
