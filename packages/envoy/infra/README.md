@@ -4947,10 +4947,9 @@ stream of the account. With the setting `false`, its default, the service answer
 kind's grant whole, as it did before the narrowing existed. Every stream Envoy declares is
 therefore made at deploy time, by the operator, and every program beside the auth service starts
 with `ENVOY_STREAMS_OPERATOR_MADE=1`, reads its streams and makes none. A missing stream is
-named, with `envoy-infra streams update`: a listener's start stops there; Dispatch, which connects
-in the background, fails its client's reconnect hook on a missing `ENVOY_NOTIFICATIONS`, which its
-client runs again, and each webhook sweep's open on a missing redelivery bucket, which the next
-sweep tries again
+named, with `envoy-infra streams update`: a listener's start stops there; Dispatch's bounded start
+check refuses a confirmed missing `ENVOY_NOTIFICATIONS` before Dispatch binds a port; each webhook
+sweep fails its open when the redelivery bucket is missing, and the next sweep tries again
 ([Running Dispatch](../../../docs/site/src/content/docs/dispatch/running-dispatch.md)). A missing
 copied bucket is `envoy-infra buckets create`'s to make, and a listener waits for it.
 

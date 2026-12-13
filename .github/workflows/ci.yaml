@@ -585,7 +585,6 @@ jobs:
       job: envoy-infra-build
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # The hold proofs use the same configured plan as the other infra callers.
   envoy-infra-hold:
     needs: changes
     if: needs.changes.outputs.envoy_infra_hold == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')

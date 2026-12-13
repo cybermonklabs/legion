@@ -10,9 +10,9 @@ body: |-
   with `ENVOY_STREAMS_OPERATOR_MADE=1` reads its streams
   and buckets and makes, raises or reconciles none. It runs no keeper and leaves the session bucket's
   age as it is. A missing stream is named, with `envoy-infra streams update`: a listener's start
-  stops there; Dispatch, which connects in the background, fails its client's reconnect hook on a
-  missing `ENVOY_NOTIFICATIONS`, which its client runs again, and each webhook sweep's open on a
-  missing redelivery bucket, which the next sweep tries again. `0` or unset keeps today's
+  stops there; Dispatch's bounded start check refuses a confirmed missing `ENVOY_NOTIFICATIONS`
+  before Dispatch binds a port; each webhook sweep fails its open when the redelivery bucket is
+  missing, and the next sweep tries again. `0` or unset keeps today's
   behaviour, and any other value refuses startup. The new `envoy-infra streams check` reads every
   declared stream and writes nothing. Its package also holds `Update`, which makes each missing
   protected stream but a copied bucket, and a missing `ENVOY_MEASURE`, and raises each one there by
