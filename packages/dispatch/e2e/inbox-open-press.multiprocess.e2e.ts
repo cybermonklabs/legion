@@ -706,7 +706,11 @@ async function press(
           current: element !== null && element.getAttribute("elementtiming") === entry.identifier,
         };
       });
-      return { ...value, bodies, entries };
+      const commits = performance
+        .getEntriesByType("mark")
+        .filter((mark) => mark.name.startsWith("inbox-open-diagnosis:"))
+        .map((mark) => ({ name: mark.name, startTime: mark.startTime }));
+      return { ...value, bodies, commits, entries };
     }, row.drawn);
     writeFileSync(`${base}.cpuprofile`, JSON.stringify(profile));
     writeFileSync(`${base}.trace.json`, trace);
@@ -716,6 +720,7 @@ async function press(
         ? null
         : {
             bodies: seen.bodies,
+            commits: seen.commits,
             entries: seen.entries,
             found: seen.found,
             jsonReads: state.jsonReads.filter((entry) => entry.start >= (found?.inputAt ?? 0)),

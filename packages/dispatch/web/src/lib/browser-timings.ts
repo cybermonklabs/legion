@@ -591,6 +591,7 @@ export function drawInboxOpenResult(
   const current = () =>
     !press.marked && stillHere(press.visit) && isCurrent() && (estimated || pressInTime(press));
   const committedAt = performance.now();
+  performance.mark(`inbox-open-diagnosis:${selectionId}`, { startTime: committedAt });
   makeRoomForNamedDraw();
   const cancel = draws.waitForDraw(
     current,
