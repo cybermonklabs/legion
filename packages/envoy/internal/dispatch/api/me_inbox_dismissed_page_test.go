@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -281,6 +282,318 @@ func TestTheDismissedKindMatchesBeforeItsPageIsCut(t *testing.T) {
 	if nodes := meInboxNodes(after); !slices.Equal(nodes, wantAfter) || after.Horizon < event {
 		t.Fatalf("after the hold ends the read answers %v at horizon %d, want %v at or above event %d",
 			nodes, after.Horizon, wantAfter, event)
+	}
+}
+
+// EXPLAIN rounds a scan's rows per loop, so equal work can total a row or two apart.
+const meInboxKeyVersionsMargin = 2
+
+// A page's relation reads must not walk a key's versions. Both 500 and 1,000 extra versions
+// exceed the whole-read gate, so this compares the per-row path at both sizes. Assertions and
+// retractions alternate without changing which relations stand; their newest moments must
+// still reach the answer. Grouping once also prevents an aggregate per page row.
+func TestAStatesRelationsCostOneProbeAKeyWhateverItsVersions(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	// ANALYZE would invalidate the prepared plan and let unrelated kind discovery change its
+	// fixed work. Compare one generic plan while its keys grow instead.
+	if _, err := database.Pool.Exec(context.Background(), "alter table graph_tuples set (autovacuum_enabled = false)"); err != nil {
+		t.Fatal(err)
+	}
+	issue := createTestIssue(t, handler, "KEYS", "Relation keys of many versions")
+	roots := make([]string, 3)
+	for index := range roots {
+		root := createThreadComment(t, handler, issue, map[string]any{"body": fmt.Sprintf("Thread %d", index)}, dismissedScaleLogin)
+		createThreadComment(t, handler, issue, map[string]any{"body": "A reply.", "reply_to": root.ID}, "bob")
+		roots[index] = root.ID
+	}
+	const into, outOf = "me_inbox_versions_into", "me_inbox_versions_out_of"
+	type relationKey struct {
+		root, kind, direction string
+		stands                bool
+	}
+	relations := []relationKey{
+		{roots[0], into, meInboxInbound, true},
+		{roots[1], outOf, meInboxOutbound, true},
+		{roots[2], into, meInboxInbound, false},
+	}
+	base := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	versions := func(relation relationKey, first, count int) []graphstore.Tuple {
+		tuples := make([]graphstore.Tuple, count)
+		for index := range tuples {
+			at := base.Add(time.Duration(first+index) * time.Second)
+			if relation.direction == meInboxInbound {
+				tuples[index] = meInboxTuple(graphstore.KindComment, relation.root, relation.kind, graphstore.KindPerson, dismissedScaleLogin, at)
+			} else {
+				tuples[index] = meInboxTuple(graphstore.KindPerson, dismissedScaleLogin, relation.kind, graphstore.KindComment, relation.root, at)
+			}
+			tuples[index].Asserted = ((count-1-index)%2 == 0) == relation.stands
+		}
+		return tuples
+	}
+	seed := meInboxSeed{t: t, database: database}
+	for _, relation := range relations {
+		count := 1
+		if !relation.stands {
+			count = 2
+		}
+		seed.tuples(versions(relation, 0, count)...)
+	}
+	connection, err := database.Pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Release()
+	statement, args, err := meInboxStatement(model.Actor{Kind: "user", ID: dismissedScaleLogin}, 0,
+		meInboxRequest{state: myRepliesStateInbox}, false, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const prepared = "relation_versions"
+	described, err := connection.Conn().Prepare(context.Background(), prepared, statement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := connection.Conn().Deallocate(context.Background(), prepared); err != nil {
+			t.Error(err)
+		}
+	}()
+	read := func(extra int) dismissedPagePlan {
+		t.Helper()
+		when := fmt.Sprintf("each key at %d extra versions", extra)
+		newest := base.Add(time.Duration(1+extra) * time.Second)
+		answer := readMeInboxAs(t, handler, dismissedScaleLogin, url.Values{"state": {myRepliesStateInbox}})
+		if len(answer.Entries) != len(roots) {
+			t.Fatalf("%s: alice's Inbox holds %v, want the three roots", when, meInboxNodes(answer))
+		}
+		for _, relation := range relations {
+			entry, held := meInboxEntryOfNode(answer, graphstore.KindComment, relation.root)
+			if !held || entry.Thread == nil {
+				t.Fatalf("%s: alice's Inbox holds %v, want root %s as a Reply row", when, meInboxNodes(answer), relation.root)
+			}
+			stands := slices.ContainsFunc(entry.Relations, func(carried meInboxRelation) bool {
+				return carried.Kind == relation.kind && carried.Direction == relation.direction && carried.At.Equal(newest)
+			})
+			named := slices.ContainsFunc(entry.Relations, func(carried meInboxRelation) bool { return carried.Kind == relation.kind })
+			if stands != relation.stands || named != relation.stands {
+				t.Errorf("%s: root %s carries %+v, want %s/%s at %s: %t", when, relation.root, entry.Relations,
+					relation.kind, relation.direction, newest, relation.stands)
+			}
+		}
+		args[4] = answer.Horizon
+		execute := "execute " + prepared + dismissedScaleLiterals(t, connection.Conn(), when, described.ParamOIDs, args)
+		t.Logf("explaining %s at the actual request's horizon %d", when, answer.Horizon)
+		plan := dismissedPagePlan{pile: when, byNode: map[string]float64{}}
+		plan.plan, plan.text = explainDismissedScaleStatement(t, connection.Conn(), when, execute, nil, meInboxSettings...)
+		countDismissedPageScans(t, &plan)
+		requireRelationsGroupedOnce(t, plan)
+		return plan
+	}
+	for _, relation := range relations {
+		seed.tuples(versions(relation, 2, 500)...)
+	}
+	if _, err := database.Pool.Exec(context.Background(), "analyze graph_tuples"); err != nil {
+		t.Fatal(err)
+	}
+	few := read(500)
+	for _, relation := range relations {
+		seed.tuples(versions(relation, 502, 500)...)
+	}
+	many := read(1_000)
+	fewRows, fewBuffers := meInboxTupleReads(t, few)
+	manyRows, manyBuffers := meInboxTupleReads(t, many)
+	// Index growth can add a level to every descent without walking a key's versions.
+	t.Logf("the statement's scans of graph_tuples take %.0f rows in %.0f buffer accesses at 500 extra versions, and %.0f in %.0f at 1000 extra versions",
+		fewRows, fewBuffers, manyRows, manyBuffers)
+	if math.Abs(manyRows-fewRows) > meInboxKeyVersionsMargin {
+		t.Errorf("the statement's scans of graph_tuples take %.0f rows at 1000 extra versions of each key and %.0f at 500, want within %d: a key costs a read of its versions\nat 500:\n%s\nat 1000:\n%s",
+			manyRows, fewRows, meInboxKeyVersionsMargin, few.scans, many.scans)
+	}
+	if t.Failed() {
+		for _, plan := range []dismissedPagePlan{few, many} {
+			t.Logf("%s, the generic plan:\n%s", plan.pile, plan.text)
+		}
+	}
+}
+
+// The whole-read gate counts tuples, not standing keys: at a page's worth it may read them
+// whole; one past that it must probe each row instead. A second kind's long history makes an
+// ungated whole read exceed the page-derived bound in either direction. Its first page key is
+// retracted and its next is above the horizon, so only its last key can make an outbound kind
+// stand. Explicit page and kind lists isolate the fragment's counts, whole reads and probes.
+func TestAStatesWholeRelationReadStopsAtThePagesSize(t *testing.T) {
+	t.Parallel()
+	for _, direction := range []string{meInboxInbound, meInboxOutbound} {
+		t.Run(direction, func(t *testing.T) {
+			handler, database := newTestHandlerWithStore(t)
+			issue := createTestIssue(t, handler, "GATE", "The whole relation read's bound")
+			roots := make([]string, 3)
+			for index := range roots {
+				root := createThreadComment(t, handler, issue, map[string]any{"body": fmt.Sprintf("Thread %d", index)}, dismissedScaleLogin)
+				roots[index] = root.ID
+			}
+			const boundary, history = "me_inbox_gate_boundary", "me_inbox_gate_history"
+			base := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+			tuple := func(root, kind string, at time.Time) graphstore.Tuple {
+				if direction == meInboxInbound {
+					return meInboxTuple(graphstore.KindComment, root, kind, graphstore.KindPerson, dismissedScaleLogin, at)
+				}
+				return meInboxTuple(graphstore.KindPerson, dismissedScaleLogin, kind, graphstore.KindComment, root, at)
+			}
+			seed := meInboxSeed{t: t, database: database}
+			versions := make([]graphstore.Tuple, 1_000)
+			for index := range versions {
+				versions[index] = tuple(roots[2], history, base.Add(time.Duration(index)*time.Second))
+			}
+			seed.tuples(versions...)
+			retracted := tuple(roots[0], history, base)
+			seed.tuples(retracted)
+			retracted.Asserted = false
+			future := tuple(roots[1], history, base)
+			future.SourceEvent = writeEventOf(t, database, "comment.created", roots[1])
+			seed.tuples(retracted, future)
+			versions = versions[:len(roots)]
+			for index := range versions {
+				versions[index] = tuple(roots[0], boundary, base.Add(time.Duration(index)*time.Second))
+			}
+			seed.tuples(versions...)
+			fragment := strings.NewReplacer(meInboxVisibility, "$1", meInboxKindsParam, "$2", meInboxProject, "$3").
+				Replace(meInboxPageEntries("(t.source_event <= $8::bigint or t.source_event = 0)", func(string) string { return "true" }))
+			kinds := func(end string) string {
+				if direction == end {
+					return `select 'person'::text, $4::text, kind from unnest($6::text[]) k(kind)`
+				}
+				return `select null::text, null::text, null::text where false`
+			}
+			statement := `with
+				person_nodes(kind, id) as (values ('person'::text, $4::text)),
+				page_rows(node_kind, node_id, page, moment, agent_session, agent) as (
+					select 'comment'::text, id, 'thread'::text, now(), null::text, null::jsonb
+					from unnest($5::text[]) p(id)
+				),
+				kinds_in(node_kind, node_id, kind) as (` + kinds(meInboxInbound) + `),
+				kinds_out(node_kind, node_id, kind) as (` + kinds(meInboxOutbound) + `),` + fragment + `
+				answer as (select count(*) from entries)
+				select (select whole from kind_reads where kind = $7::text), (select count from answer),
+				       (select array_agg(node_id order by node_id) from entries where $9::text = any(kinds))`
+			_, requestArgs, err := meInboxStatement(model.Actor{Kind: "user", ID: dismissedScaleLogin}, 0,
+				meInboxRequest{state: myRepliesStateInbox}, false, false, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := []any{requestArgs[3], nil, "", dismissedScaleLogin, roots, []string{boundary, history}, boundary, int64(0), history}
+			connection, err := database.Pool.Acquire(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer connection.Release()
+			for _, extra := range []int{0, 1} {
+				if extra != 0 {
+					seed.tuples(tuple(roots[0], boundary, base.Add(time.Duration(len(roots))*time.Second)))
+				}
+				if _, err := connection.Exec(context.Background(), "analyze graph_tuples"); err != nil {
+					t.Fatal(err)
+				}
+				wantWhole := extra == 0
+				var whole bool
+				var entries int
+				var historyNodes []string
+				if err := connection.QueryRow(context.Background(), statement, args...).Scan(&whole, &entries, &historyNodes); err != nil {
+					t.Fatal(err)
+				}
+				if whole != wantWhole || entries != len(roots) || !slices.Equal(historyNodes, []string{roots[2]}) {
+					t.Errorf("at %d tuples: whole=%t entries=%d history nodes=%v, want whole=%t entries=%d and only %s",
+						len(roots)+extra, whole, entries, historyNodes, wantWhole, len(roots), roots[2])
+				}
+				plan := dismissedPagePlan{pile: fmt.Sprintf("%s: %d tuples for %d page rows", direction, len(roots)+extra, len(roots))}
+				plan.plan, plan.text = explainDismissedScaleGeneric(t, connection.Conn(), plan.pile, statement, args, meInboxSettings...)
+				var wholeLoops, probeLoops float64
+				nodes := explaintest.Nodes(t, plan.plan)
+				for _, node := range nodes {
+					if node.Relation != "graph_tuples" {
+						continue
+					}
+					condition := node.IndexCond + " " + node.RecheckCond + " " + node.Filter
+					if meInboxWholeRelationNode.MatchString(condition) {
+						wholeLoops += node.Loops
+					}
+					probe := direction == meInboxInbound && strings.Contains(condition, "ki.kind")
+					if direction == meInboxOutbound {
+						for above := node.Parent; above >= 0; above = nodes[above].Parent {
+							if nodes[above].SubplanName == "CTE probes" {
+								probe = true
+								break
+							}
+						}
+					}
+					if node.Index == "graph_tuples_current" && probe {
+						probeLoops += node.Loops
+					}
+				}
+				wantWholeLoops, wantProbeLoops := float64(1), float64(len(roots))
+				relationRows := 2 * len(roots)
+				if !wantWhole {
+					wantWholeLoops, wantProbeLoops = 0, 2*float64(len(roots))
+				} else if direction == meInboxOutbound {
+					wantProbeLoops++
+					relationRows += len(roots)
+				}
+				if wholeLoops != wantWholeLoops || probeLoops != wantProbeLoops {
+					t.Errorf("%s: whole scans run %.0f times and per-row probes %.0f, want %.0f and %.0f\n%s",
+						plan.pile, wholeLoops, probeLoops, wantWholeLoops, wantProbeLoops, plan.text)
+				}
+				rows, _ := meInboxTupleReads(t, plan)
+				bound := float64(2*(len(roots)+1) + relationRows + meInboxKeyVersionsMargin)
+				t.Logf("%s: whole=%t whole_scan_loops=%.0f per_row_probe_loops=%.0f graph_tuples_rows=%.0f bound=%.0f",
+					plan.pile, whole, wholeLoops, probeLoops, rows, bound)
+				if rows > bound {
+					t.Errorf("%s: the statement's scans of graph_tuples take %.0f rows, want at most %.0f: two counts of at most page+1, the whole read or cached probes, the whole choice's lazy prefix, and rounding\n%s",
+						plan.pile, rows, bound, plan.text)
+				}
+			}
+		})
+	}
+}
+
+func meInboxTupleReads(t *testing.T, plan dismissedPagePlan) (rows, buffers float64) {
+	t.Helper()
+	for _, node := range explaintest.Nodes(t, plan.plan) {
+		if node.Relation == "graph_tuples" {
+			rows += node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
+			buffers += node.SharedHitBlocks + node.SharedReadBlocks
+		}
+	}
+	return rows, buffers
+}
+
+var (
+	meInboxPageRowNode       = regexp.MustCompile(`\bp(_\d+)?\.node_id\b`)
+	meInboxWholeRelationNode = regexp.MustCompile(`\br(_\d+)?\.node_id\b`)
+)
+
+// An aggregate per row repeats the grouping even when each underlying key probe is bounded.
+func requireRelationsGroupedOnce(t *testing.T, plan dismissedPagePlan) {
+	t.Helper()
+	nodes := explaintest.Nodes(t, plan.plan)
+	probes := 0
+	repeated := map[int]bool{}
+	for _, node := range nodes {
+		probe := node.Relation == "graph_tuples" || node.Type == "Bitmap Index Scan"
+		if !probe || node.Index != "graph_tuples_current" || !meInboxPageRowNode.MatchString(node.IndexCond) {
+			continue
+		}
+		probes++
+		for above := node.Parent; above >= 0; above = nodes[above].Parent {
+			if nodes[above].Type == "Aggregate" && nodes[above].Loops > 1 && !repeated[above] {
+				repeated[above] = true
+				t.Errorf("%s: the %s above the relation probe %s (%s) runs %.0f times, want once: the page's relations are grouped a row at a time",
+					plan.pile, nodes[above], node, node.IndexCond, nodes[above].Loops)
+			}
+		}
+	}
+	if probes == 0 {
+		t.Errorf("%s: no scan of graph_tuples_current is keyed by a page row's node; the generic plan:\n%s", plan.pile, plan.text)
 	}
 }
 
