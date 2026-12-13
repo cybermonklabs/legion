@@ -486,6 +486,27 @@ func TestARefusalReadTwiceIsRecordedOnce(t *testing.T) {
 	}
 }
 
+// A refusal whose answer carries no machine-readable code (OutcomeUnrecognised, which is "") still
+// names a reason, as the lane's contract requires of every refusal.
+func TestARefusalWithNoCodeNamesItUnrecognised(t *testing.T) {
+	h := newBareHarness(t)
+	events := workerFacts(h)
+	c := queuedClaim()
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "the task", Reason: "operator task"})
+	sent := h.wantPrompts(1)[0].DeliveryID
+	h.m.Wait()
+	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: sent, Error: "the worker refused this prompt", ConnSequence: h.conn.Sequence()})
+	h.m.Wait()
+	if facts := factsOf(events(), sent); !slices.Contains(facts, "prompt_refused:unrecognised") {
+		t.Fatalf("facts of the prompt = %v, want its refusal named unrecognised", facts)
+	}
+}
+
 // The lane is published in the order its rows commit, so a prompt's result whose write stalled can
 // land after a later prompt's events: the process the first prompt went to was let go while that
 // write waited, its refusal moved the task to a delivery of its own, and that delivery went to the

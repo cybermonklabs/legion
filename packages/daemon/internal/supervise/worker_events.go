@@ -139,7 +139,7 @@ func (m *Machine) recordPromptRefused(ctx context.Context, r StreamLateRefusal) 
 	prompt.refused = true
 	m.rememberPrompt(prompt)
 	m.recordWorkerEvent(ctx, WorkerEvent{Kind: WorkerEventPromptRefused, Issue: m.claim.Issue, Role: string(m.claim.Role),
-		Session: prompt.session, Delivery: r.DeliveryID, Reason: cmp.Or(string(r.Outcome), string(runtime.OutcomeUnrecognised))})
+		Session: prompt.session, Delivery: r.DeliveryID, Reason: cmp.Or(string(r.Outcome), "unrecognised")})
 }
 
 // recordWorkerEvent queues a worker event whose loss leaves the lane short of one fact and
