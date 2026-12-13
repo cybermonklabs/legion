@@ -971,11 +971,7 @@ buildActionID), and the two Go installs are one archive, so a restored object is
 key holds GOROOT (linkActionID), so a binary the fill linked under setup-go's GOROOT is linked
 again, from the restored objects, in the job.
 
-A job that runs no setup-bazel keeps setup-go: envoy-go's and envoy-go-race-docs' legs, the
-formal-models jobs, envoy-e2e-local, envoy-go-build's readme-guard job, the binaries and ask-card
-jobs of dispatch-browser.yaml, and the jobs of ci-caches.yaml, cache-sweep.yaml, cache-upload.yaml,
-ci-proof-reader.yaml, ci-results.yaml, codeql.yaml, dispatch-browser-nightly.yaml,
-dispatch-grant-backfill.yaml, e2e.yaml and the release workflows.
+A job that runs no setup-bazel keeps setup-go, because it would otherwise start Bazel only to get Go.
 
 ## The Bazel caches
 
