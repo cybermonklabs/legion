@@ -41,6 +41,10 @@ var projectReadAllowed = map[string]string{
 	"internal/record readMergeSchema":                          "a read of the catalog, which names issues and pull_requests to to_regclass and reads no row",
 	"internal/record Postgres.SessionClaim": "one session's claim, by the key (project, kind, name) of claim_sessions, " +
 		"which the classifier does not read as a key predicate",
+	"internal/store PodRecords.ClaimBySession": "one session's claim, by the claims' session index (md5(session) = md5($2) " +
+		"and session = $2), which the classifier does not read as a key predicate",
+	"internal/store PodRecords.ClaimInReleaseBySession": "one session's claim in a release, by the claims' session index, " +
+		"which the classifier does not read as a key predicate",
 	"internal/treelock withSessionClaims": "the claims of the sessions a scope names, by the key of claim_sessions, " +
 		"which the classifier does not read as a key predicate",
 	"internal/treelock withNewsTrees":     "the claims of the standing deliveries that carry news of the scope's trees, read before the take",
