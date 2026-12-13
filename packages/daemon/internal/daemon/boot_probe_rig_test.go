@@ -321,14 +321,14 @@ func (r *imageProbeRig) probeOverrides(b *imageProbeBoot) overrides {
 	o.orphanSweep = time.Hour
 	o.supervising = func(sup *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
 		b.sup.Store(sup)
-		go func() {
-			select {
-			case <-sup.restored:
-				opened := time.Now()
-				b.opened.Store(&opened)
-			case <-r.t.Context().Done():
-			}
-		}()
+	}
+	// Record the last settle step before close(restored): a goroutine woken by the close can run
+	// after RestoreReleased or the admitted hello has already armed RegistrationDue.
+	o.beforeSettleStep = func(_ context.Context, step settleStep) {
+		if step == settleTerminal {
+			opened := time.Now()
+			b.opened.Store(&opened)
+		}
 	}
 	o.dropConsumedEvent = func(fact intake.Fact) bool {
 		if issue, ok := fact.(intake.DispatchIssue); ok && issue.Key == r.dispatch.Key && issue.Seq == r.dispatch.Seq {
