@@ -18,7 +18,7 @@ var _ = declareRow(func(s *server) routeRow {
 			asOfTypelessVersionV2AtACut+" An issue made after the cut is 404 ISSUE_NOT_FOUND.", "at"),
 		Description: "List the checks of the issue's Verification document in document order. Each carries its attributes " +
 			"(when, surface, run, negative_control, ci_check, ci_repo, subject and program), serves, its text, the version its words last changed in and their digest. " +
-			"ci_repo is owner/repo as written and is absent when unspecified. serves preserves its written references and order and is absent when unspecified. " +
+			"ci_repo is owner/repo as written and is absent when unspecified; it names the repository an ordinary or CI-derived check applies to. serves preserves its written references and order and is absent when unspecified. " +
 			"Text drops words containing a URL with a scheme, including bare URLs and autolinks, but keeps dispatch:// addresses. Other Markdown links keep their words, not targets. " +
 			"Dispatch-Trees: 1 adds the whole displayed text_tree, with links and references, and each result's observed_tree. " +
 			"Results from every recording issue come newest first by created_at, the recording transaction's start, then id descending. " +
@@ -93,8 +93,12 @@ var _ = declareRow(func(s *server) routeRow {
 			countInWords(wholeDurationUnits(delivery.CommitPullSettledFor, time.Hour), "hour") + " before retrying. " +
 			"\n\nA check is CI-proved only with ci_check, when=before_merge, no run, a negative_control and no recorded result. " +
 			"Otherwise ci_check leaves it an ordinary check. CI reads every open head, or the newest merged final head if none is open. " +
-			"ci_repo restricts bases, required heads and CI reads to that repository. Names compare without case, trim one trailing .git and apply known renames. " +
-			"Without ci_repo, all applicable repositories participate. An unordered merged set gives read_failed. " +
+			"ci_repo restricts bases, required heads and CI reads to that repository, and every check class to that repository's actual heads or branches, " +
+			"including the merge required on a branch and the current deploy of a production or graph check. " +
+			"Names compare without case, trim one trailing .git and apply known renames. " +
+			"A result of another repository never counts, even at the same SHA. Missing applicable heads or invalid nonempty scope " +
+			"do not fall back to the issue's repository. Without ci_repo, all applicable repositories participate, and a blank " +
+			"ci_repo retains all unscoped required-head obligations. Ordinary checks derive no CI result. An unordered merged set gives read_failed. " +
 			"Paged runs are read once per distinct repository/head within one shared " + countWord(wholeDurationUnits(ciReadDeadline, time.Second)) +
 			"-second deadline. For an exact run name, the highest run ID decides. No CI-proved check means no check-run reads. " +
 			"ci gives run, state, case, detail, line and applicable commit, repo and result. The top-level ci describes the first selected head, " +
