@@ -356,3 +356,60 @@ func TestPrivateNamesBoundStopsAtTheNextRecordedGroup(t *testing.T) {
 		})
 	}
 }
+
+func TestPrivateNamesCountsConsecutiveOmissionOnce(t *testing.T) {
+	for _, early := range []bool{false, true} {
+		t.Run(fmt.Sprintf("already_wrong=%t", early), func(t *testing.T) {
+			r := readFixture[privateNamesRecord](t, "private-names", "static-group-should-admit")
+			r.Groups[1].Members = nil
+			r.Groups[1].LeftOut = r.Groups[0].LeftOut
+			third := r.Groups[1]
+			third.ID = "g3"
+			third.PassAt = third.PassAt.Add(time.Hour)
+			r.Groups = append(r.Groups, third)
+			if early {
+				start := r.Groups[0].PassAt.Add(-30 * time.Minute)
+				end := r.Groups[0].PassAt.Add(-20 * time.Minute)
+				runs := r.CheckRuns["aaa"]
+				runs[0].StartedAt, runs[0].CompletedAt = &start, &end
+			}
+			out := checkPrivateNames(&r, options{})
+			if len(out.failures) != 1 || !strings.Contains(strings.Join(out.summary, "\n"), "3 read, 1 wrong") {
+				t.Fatalf("consecutive omission: %+v; want one wrong omission", out)
+			}
+		})
+	}
+}
+
+func TestPrivateNamesCountsSeparatedOmissionsIndependently(t *testing.T) {
+	r := readFixture[privateNamesRecord](t, "private-names", "static-group-should-admit")
+	start := r.Groups[0].PassAt.Add(-30 * time.Minute)
+	end := r.Groups[0].PassAt.Add(-20 * time.Minute)
+	runs := r.CheckRuns["aaa"]
+	runs[0].StartedAt, runs[0].CompletedAt = &start, &end
+	third := r.Groups[0]
+	third.ID = "g3"
+	third.PassAt = r.Groups[1].PassAt.Add(time.Hour)
+	r.Groups = append(r.Groups, third)
+	out := checkPrivateNames(&r, options{})
+	if len(out.failures) != 2 || !strings.Contains(strings.Join(out.summary, "\n"), "2 read, 2 wrong") {
+		t.Fatalf("separated omissions: %+v; want two wrong omissions", out)
+	}
+}
+
+func TestPrivateNamesCountsOmissionsAcrossForcePushIndependently(t *testing.T) {
+	r := readFixture[privateNamesRecord](t, "private-names", "static-group-should-admit")
+	r.Groups[1].Members = nil
+	r.Groups[1].LeftOut = r.Groups[0].LeftOut
+	start := r.Groups[0].PassAt.Add(-30 * time.Minute)
+	end := r.Groups[0].PassAt.Add(-20 * time.Minute)
+	runs := r.CheckRuns["aaa"]
+	runs[0].StartedAt, runs[0].CompletedAt = &start, &end
+	base := r.Bases["101"]
+	base.Events = append(base.Events, privateNamesBaseEvent{Type: "HeadRefForcePushedEvent", CreatedAt: r.Groups[0].PassAt.Add(time.Hour)})
+	r.Bases["101"] = base
+	out := checkPrivateNames(&r, options{})
+	if len(out.failures) != 2 || !strings.Contains(strings.Join(out.summary, "\n"), "2 read, 2 wrong") {
+		t.Fatalf("force-pushed omissions: %+v; want two wrong omissions", out)
+	}
+}
