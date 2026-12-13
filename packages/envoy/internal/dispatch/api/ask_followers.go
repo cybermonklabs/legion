@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -123,12 +124,15 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 // followerPathSession is the session a follower route's path names ({session_id}), trimmed: the id
 // the route compares with the caller's own session, and the exact key it follows, unfollows or
 // records a comment thread's choice under, in the row and in the event. A blank id is 400
-// FOLLOWER_INPUT. An id that holds a lone carriage return is warned of (warnOfALoneCR), read before
-// the trim could remove one. ok is false once it has written the refusal. The ask follower routes
-// of both versions and the comment thread's read it here.
+// FOLLOWER_INPUT. A lone carriage return in the raw path value is refused before trimming.
+// ok is false once it has written the refusal. The ask follower routes of both versions and the
+// comment thread's read it here.
 func followerPathSession(w http.ResponseWriter, r *http.Request) (string, bool) {
 	sent := r.PathValue("session_id")
-	warnOfALoneCR(r, "session_id", sent)
+	if err := loneCRFollowerRefusal(sent); err != nil {
+		writeAPIError(w, r, err)
+		return "", false
+	}
 	sessionID := strings.TrimSpace(sent)
 	if sessionID == "" {
 		writeError(w, r, apicode.FollowerInput, "follower session id is required")
@@ -155,6 +159,9 @@ func (s *server) askFollowerActor(
 	switch {
 	case sessionErr == nil && asTheSession.ID == sessionID:
 		return asTheSession, true
+	case errors.Is(sessionErr, errLoneCRActorID) && named != nil && named.ID == sessionID:
+		s.writeHandlerError(w, r, sessionErr)
+		return model.Actor{}, false
 	case person:
 		// Putting another session on an ask or a thread is the person's act, so it is recorded as
 		// the person with the agent beside them. actingPerson cannot refuse the scope here, which
@@ -168,7 +175,7 @@ func (s *server) askFollowerActor(
 	default:
 		// The body still has to name a session, so a bearer that names none is told that first,
 		// as it always was (400 ACTOR_KIND).
-		if sessionErr != nil {
+		if sessionErr != nil && !errors.Is(sessionErr, errLoneCRActorID) {
 			s.writeHandlerError(w, r, sessionErr)
 			return model.Actor{}, false
 		}

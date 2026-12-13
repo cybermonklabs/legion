@@ -277,6 +277,7 @@ UNKNOWN_CHECK 400
 WAIT_INPUT 400
 
 # Added on main after c8a44f97.
+ACT_SESSION_INPUT 400 # an acting session holds a lone carriage return
 ANSWERED_ASK_KEPT 409 # #4173, an answered ask's block stays in its document, and only a person's own write takes it out
 APPROVE_ONLY_TOKEN 403 # #5239, an approve-only token calls only the routes the approve list names, and answers only an approval request
 ARTIFACT_DELETED 410 # #6573, delete and restore a document of an issue or a project, and a read of a deleted one answers who deleted it and when

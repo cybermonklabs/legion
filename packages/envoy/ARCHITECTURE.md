@@ -34,6 +34,9 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - `internal/contracts`: envelopes and NATS subject names, whose topics and payloads for subscribers are in `docs/site/src/content/docs/dispatch/envoy.md` at the repository root;
   `listenerwire` holds the bodies of the listener's `/v1` API, which every Go client of the listener uses.
 
+- `internal/lonecr`: the shared scalar policy for lone carriage returns in identifier diagnostics and display text.
+  It imports only the standard library, replaces a lone-CR identifier with fixed diagnostic words, and converts lone CR to LF in text without changing CRLF pairs.
+
 - `internal/cistore`: each pull-request head's CI record, whose settlement publishes the pull request's `checks` event.
   Dispatch's `internal/dispatch/cireconcile` records commit statuses from GitHub; the listener drops GitHub's `status` event, which names no pull request.
   A commit status is a separate entry from a check run with the same name, so a check run cannot retire that status (`internal/cistore/cistore.go`).
@@ -111,6 +114,8 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 - `.dispatch/architecture/envoy.md`: Envoy, with the packages no child note claims.
 
 - `.dispatch/architecture/envoy-listener.md`: the Envoy listener.
+
+- `.dispatch/architecture/lone-cr-diagnostics.md`: the shared lone-carriage-return display policy.
 
 - `.dispatch/architecture/mcp-bridge.md`: the generic MCP ingestion bridge.
 

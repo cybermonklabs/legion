@@ -393,6 +393,9 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	switch {
 	case sessionErr == nil && asTheSession.ID == sessionID:
 		return asTheSession, true
+	case errors.Is(sessionErr, errLoneCRActorID) && named != nil && named.ID == sessionID:
+		s.writeHandlerError(w, r, sessionErr)
+		return model.Actor{}, false
 	case caller.Credential.Holds(model.ScopePerson):
 		// actingPerson cannot refuse the scope here, which the caller has just been read to
 		// hold; it still refuses a `session` parameter naming a session other than the one a
@@ -402,7 +405,7 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 			return model.Actor{}, false
 		}
 		return actSessionFromBody(w, r, acting, named)
-	case sessionErr != nil:
+	case sessionErr != nil && !errors.Is(sessionErr, errLoneCRActorID):
 		s.writeHandlerError(w, r, sessionErr)
 		return model.Actor{}, false
 	default:

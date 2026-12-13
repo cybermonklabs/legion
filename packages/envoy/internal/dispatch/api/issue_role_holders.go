@@ -538,14 +538,18 @@ func putIssueRoleHoldersFrom[A any](
 	shape roleHolderShape[A],
 	checkUnchanged bool,
 ) {
+	key := r.PathValue("key")
 	writer, err := s.requestWriter(r, input.Actor)
 	if err != nil {
+		if errors.Is(err, errLoneCRActorID) {
+			writeError(w, r, apicode.RoleHolderForbidden, fmt.Sprintf(
+				"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that acts for no person or on its own broker token, which holds %s and proves that session, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
+				key, legionProjectOf(key), legionDaemonSessionOf(key), model.ScopeLegionStatus, model.ScopeLegionStatus))
+			return
+		}
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	key := r.PathValue("key")
-	// Whether the actor is a daemon that writes the issue's records: the issue's project's daemon,
-	// or another project's daemon whose broker token proves its session and names its project.
 	if !s.isIssueDaemon(r, writer.actor, key) {
 		writeError(w, r, apicode.RoleHolderForbidden, fmt.Sprintf(
 			"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that acts for no person or on its own broker token, which holds %s and proves that session, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",

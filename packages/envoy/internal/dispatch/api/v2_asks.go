@@ -856,7 +856,15 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if ask.State == "answered" && ask.Answer != nil {
-			warnLoneCRActSession(r, actor, body.Actor)
+			if actor.Act != nil {
+				noOpActor := actor
+				act := *actor.Act
+				act.Session = ""
+				noOpActor.Act = &act
+				if _, ok := actSessionFromBody(w, r, noOpActor, body.Actor); !ok {
+					return
+				}
+			}
 			// Before the compare, as recordAnswer holds every answer to it: an answer actor may not
 			// make is refused, never answered as it stands by a no-op, and an approve-only token's
 			// answer of an ask that is no approval request is 403 APPROVE_ONLY_TOKEN. A request that
@@ -909,7 +917,15 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == model.AskResolutionDeclined {
-			warnLoneCRActSession(r, actor, body.Actor)
+			if actor.Act != nil {
+				noOpActor := actor
+				act := *actor.Act
+				act.Session = ""
+				noOpActor.Act = &act
+				if _, ok := actSessionFromBody(w, r, noOpActor, body.Actor); !ok {
+					return
+				}
+			}
 			// The notes compared with line feeds alone: the sent one as recordDecline stores it,
 			// trimmed, and the stored one as every reader of it reads it, so a note an earlier
 			// write stored with its carriage returns is still the note sent again.

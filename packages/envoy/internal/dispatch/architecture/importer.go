@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 const SourceDir = ".dispatch/architecture"
@@ -816,12 +817,12 @@ func (i *Importer) storeComponentTrees(ctx context.Context, project string, pars
 }
 
 // proseLineFeeds is components with each prose's lone carriage returns written as line feeds
-// (pmdoc.LoneCRLineFeeds): components itself where no prose holds one, and otherwise a copy made
+// (lonecr.LoneCRLineFeeds): components itself where no prose holds one, and otherwise a copy made
 // once, as only prose changes, so the caller's model stays as notes.Parse read it.
 func proseLineFeeds(components []notes.Component) []notes.Component {
 	out, copied := components, false
 	for index := range components {
-		prose := pmdoc.LoneCRLineFeeds(components[index].Prose)
+		prose := lonecr.LoneCRLineFeeds(components[index].Prose)
 		if prose == components[index].Prose {
 			continue
 		}

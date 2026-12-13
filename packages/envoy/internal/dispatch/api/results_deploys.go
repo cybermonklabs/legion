@@ -156,9 +156,8 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if input.ImageDigest != nil && !deployImageDigest.MatchString(*input.ImageDigest) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "image_digest must be sha256: and 64 lowercase hexadecimal characters")
 	}
-	warnOfALoneCR(r, "url", input.URL)
-	if input.ConfigFingerprint != nil {
-		warnOfALoneCR(r, "config_fingerprint", *input.ConfigFingerprint)
+	if err := loneCRDeployRefusal(input.URL, input.ConfigFingerprint); err != nil {
+		return displaymodel.Deploy{}, false, err
 	}
 	if input.ConfigFingerprint != nil && !validDeployFingerprint(*input.ConfigFingerprint) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployInput, "config_fingerprint must be 1 to %d characters", deployFingerprintMax)

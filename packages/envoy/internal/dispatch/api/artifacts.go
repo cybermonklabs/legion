@@ -373,7 +373,7 @@ func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, targe
 	var ok bool
 	switch requestType {
 	case "application/json":
-		input, ok = s.jsonArtifactUpload(w, r)
+		input, ok = s.jsonArtifactUpload(w, r, target)
 	case "multipart/form-data":
 		input, ok = s.multipartArtifactUpload(w, r)
 	default:
@@ -392,14 +392,21 @@ func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, targe
 // (uploadArtifactV2). It refuses what the upload cannot store and answers the stored version 201,
 // in the body answer gives.
 func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artifactUploadInput, target artifactTarget, answer uploadAnswer) {
-	actor, ok := s.requireActor(w, r, input.supplied)
-	if !ok {
+	actor, err := s.actorFrom(r, input.supplied)
+	if err != nil {
+		if errors.Is(err, errLoneCRActorID) && target.Session != "" && !input.file {
+			if input.name == "" {
+				writeError(w, r, apicode.InvalidArtifact, "artifact name is required")
+				return
+			}
+			writeError(w, r, apicode.ArtifactInput, agentOwnsFilesOnly)
+			return
+		}
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	// The summary is free text, stored with line feeds alone (pmdoc.LineFeeds), as every free text
-	// a write stores is. The name is an identifier, trimmed and stored as before: each reader of
-	// the upload warned of one that holds a lone carriage return before it trimmed the name
-	// (warnOfALoneCR).
+	// a write stores is.
 	input.summary = pmdoc.LineFeeds(input.summary)
 	if input.name == "" {
 		writeError(w, r, apicode.InvalidArtifact, "artifact name is required")
@@ -453,7 +460,7 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 // jsonArtifactUpload reads an inline upload's JSON body. As decodeJSON does, it ignores a member
 // jsonArtifactUpload does not declare and logs it at debug with the route; it keeps its own size
 // refusal for the artifact cap.
-func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request) (artifactUploadInput, bool) {
+func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request, target artifactTarget) (artifactUploadInput, bool) {
 	var body jsonArtifactUpload
 	var read bytes.Buffer
 	decoder := json.NewDecoder(io.TeeReader(r.Body, &read))
@@ -475,7 +482,12 @@ func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request) (art
 		return artifactUploadInput{}, false
 	}
 	logUndeclaredMembers(r, &body, read.Bytes())
-	warnOfALoneCR(r, "name", body.Name)
+	if target.Session == "" {
+		if err := loneCRArtifactNameRefusal(body.Name); err != nil {
+			s.writeHandlerError(w, r, err)
+			return artifactUploadInput{}, false
+		}
+	}
 	input, err := jsonUploadInput(body)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -592,7 +604,10 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 		return artifactUploadInput{}, false
 	}
 	sentName := r.FormValue("name")
-	warnOfALoneCR(r, "name", sentName)
+	if err := loneCRArtifactNameRefusal(sentName); err != nil {
+		s.writeHandlerError(w, r, err)
+		return artifactUploadInput{}, false
+	}
 	name := strings.TrimSpace(sentName)
 	file, header, err := r.FormFile("file")
 	if len(r.MultipartForm.Value["content"]) > 0 {

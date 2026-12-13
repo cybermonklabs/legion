@@ -63,6 +63,10 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 	// The name is trimmed of spaces before every rule, as an upload's name is
 	// (jsonArtifactUpload), so the rules read what would be stored.
 	name := strings.TrimSpace(input.Name)
+	if err := loneCRArtifactNameRefusal(input.Name); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Artifact{}, false
+	}
 	tx, artifact, target, ok := s.beginArtifactWrite(w, r)
 	if !ok {
 		return model.Artifact{}, false
@@ -80,7 +84,6 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 		writeError(w, r, apicode.InvalidArtifact, "artifact name is required")
 		return model.Artifact{}, false
 	}
-	warnOfALoneCR(r, "name", input.Name)
 	if refusal := newArtifactNameRefusal(name); refusal != nil {
 		s.writeHandlerError(w, r, refusal)
 		return model.Artifact{}, false
