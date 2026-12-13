@@ -378,17 +378,14 @@ test("a header is as wide and as tall before its controls come as after @phone",
   });
   const { comment, issue } = await seedTableSpecAndComment();
   await expectHeadersKeepTheirBoxes((await openSpecTables(page, issue.key)).first(), "spec");
-  let commentTable: Locator;
-  if (isPhone(page)) {
-    await page.goto(`/issues/${issue.key}/conversation`);
-    // Open with the keyboard so pointer entry cannot activate the frame before this idle read.
-    await conversationTurn(page, "comment", comment.id)
-      .getByRole("button", { name: "Expand thread" })
-      .press("Enter");
-    commentTable = page.getByRole("dialog", { name: "Thread" }).locator(POST_TABLE);
-  } else {
-    commentTable = await openCommentTable(page, issue.key, comment.id);
-  }
+  await page.goto(`/issues/${issue.key}/conversation`);
+  const turn = conversationTurn(page, "comment", comment.id);
+  // Pointer entry activates the frame before the held-idle measurement.
+  await turn.getByRole("button", { name: "Expand thread" }).press("Enter");
+  const commentTable = isPhone(page)
+    ? page.getByRole("dialog", { name: "Thread" }).locator(POST_TABLE)
+    : turn.locator(POST_TABLE);
+  await expect(commentTable).toBeVisible();
   await expectHeadersKeepTheirBoxes(commentTable, "comment");
 });
 
