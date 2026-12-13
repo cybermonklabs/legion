@@ -627,12 +627,12 @@ func (d legionDaemonPrincipals) stops(r *http.Request) []string {
 //     ciphertoken.Options.ServesReadOnly), so a token narrowed to reading, which keeps the
 //     projects of the same trade, reaches no route.
 //
-// It lets a daemon do two things beyond its own session, and no more: make the clean stop of
-// another session's registration, of a session whose every project the view answers public or is
-// the token's one project (sessionDeleteRefusal), as a daemon's own principal does for the
-// projects ENVOY_LEGION_DAEMON_PRINCIPALS names for it; and send its notices uncounted by the
-// sender limit (senderLimit.take), since they have no sender, as the shared bearer it replaces
-// does. Each route that reads it says which of the two it is.
+// It lets a daemon make the clean stop of another session's registration only when
+// the view answers every project of that session public or the token's own project
+// (sessionDeleteRefusal), as its own principal does for its configured projects.
+// Its notices have no sender and do not count against the sender limit (senderLimit.take).
+// A daemon's publish also gets no recipient count and costs none (publishHandler),
+// since the daemon reads only the holder of its answer.
 func daemonCaller(r *http.Request) bool {
 	caller, proved := brokerCaller(r)
 	if !proved || !caller.LegionStatus || caller.ProjectScope != ciphertoken.ProjectScopeNamed || len(caller.Projects) != 1 {

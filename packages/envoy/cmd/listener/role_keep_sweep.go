@@ -688,17 +688,13 @@ func takenRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig) map[stri
 // copy still inside its keep window where that lane's handover with no holder stopped, holds a
 // copy the listener kept with at least twenty minutes of its keep window left (keptLaneWakesItsRole).
 // The report is published once, under the message id of the interval the listener's clock falls in
-// (publishSweptRoleWake), on bus.LegionWakeTopic in the form of the role's project as the view
-// answers it (roleWakeAnswer), so every listener that sweeps the role in that interval names the
-// same report and the stream stores one. While the view cannot tell the role's project no report
-// is raised: the daemon reads the wake in the public form alone, and the next pass raises it once
-// the view can tell, if a copy still waits for a holder then, which the handover the view's answer
-// starts decides first (handOverWhenAnswered). A lane whose copies read nothing that answers is
-// passed over under a debug line, and the next sweep reads it again. It runs after the sweep's
-// handover of the role has given back the role's guard, so neither this read, which can take up to
-// roleKeepDrainWindow, nor the report's publish holds up a handover of the role that the claim
-// route, a keep or a registration started; it runs under that handover's sweep slot, which is
-// given back after it (sweepKeptRoleLanes).
+// (publishSweptRoleWake), on the shared and project wake subjects in the form the view
+// answers for the role (roleWakeAnswer). The key deduplicates each copy across listeners.
+// While the view cannot tell the project, the next sweep retries without storing a report.
+// A role of no project is counted (wakesWithoutProjectMetric). A lane whose copies read
+// nothing that answers is passed over under a debug line and read again next sweep.
+// This runs after handover has released the role's guard, under its sweep slot
+// (sweepKeptRoleLanes), so neither this read nor publication holds up a handover.
 func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, waiting []keptLaneWait) {
 	answer := roleWakeAnswer(cfg.privateProjects, role)
 	if answer.unknown() {
@@ -729,7 +725,7 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		wakes = wakes || laneWakes
 	}
 	if wakes {
-		publishSweptRoleWake(ctx, cfg.clk(), cfg.client, cfg.logger, answer.form(bus.LegionWakeTopic), role, now)
+		publishSweptRoleWake(ctx, cfg.clk(), cfg.client, cfg.logger, cfg.wakesWithoutProject, role, now, answer)
 	}
 }
 

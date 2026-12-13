@@ -178,6 +178,7 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 var reviewedUnownedSequences = map[string]struct{ table, reason string }{
 	"merge_window_queue_requests":        {"pull_request_window_facts", "its next value is the table's queue_request ordering token, so an older queue read cannot clear a newer move"},
 	"pull_request_link_read_generations": {"pull_request_link_reads", "its next value is the table's generation, so an old head read cannot end newer owed work"},
+	"merge_window_judgements":            {"merge_bot_judgements", "the evaluator allocates a judgement on its lease connection; the bot's system-only marker accepts it, and the request role holds no sequence privilege"},
 }
 
 // TestTheRequestRoleHoldsExactlyTheGrantsOfEachClass compares the fully migrated catalog with
@@ -400,13 +401,15 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// main's relays of refs_forms_owed into refs_store_forms_owed (20261206140100) and
 	// refs_result_forms_owed (20261211023100) read only the deleted sources and write those class N
 	// queues, as the decisions relay does.
-	"refs_store_forms_relay":              invoker,
-	"refs_result_forms_relay":             invoker,
-	"dispatch_pull_request_heads_in_repo": definer("ReadWindow's open heads by lower(repo), through the expression index: returns only primary keys passing the head's policy, for the request-role read to probe"),
-	"dispatch_document_version_event":     definer("decisionread's event of a visible document version, found through the JSON expression index as owner; checks the document policy and returns an event id alone"),
-	"dispatch_post_created_event":         definer("keyed post recovery's audience: reads only the named post's creation events through the JSON expression indexes, applies the existing event rule to each candidate, and returns one id alone, which the request re-reads by primary key under row security"),
-	"dispatch_decision_actor_relations":   definer("only the newest standing decided_by/authored_by actor kind/id of a source passing its project/party policy and canonical author reservation under the authenticated request viewer; reads no target-node detail"),
-	"dispatch_graph_author":               invoker,
+	"refs_store_forms_relay":                 invoker,
+	"refs_result_forms_relay":                invoker,
+	"dispatch_pull_request_heads_in_repo":    definer("ReadWindow's open heads by lower(repo), through the expression index: returns only primary keys passing the head's policy, for the request-role read to probe"),
+	"dispatch_merge_bot_queue_head_reads":    definer("queue-entry history reads JSON containment through its GIN index as owner, applies the existing repository policy, and returns only primary keys re-read under row security"),
+	"dispatch_merge_bot_queue_unnamed_reads": definer("queue-entry uncertainty reads the partial unnamed-history index as owner, applies the existing repository policy, and returns only primary keys re-read under row security"),
+	"dispatch_document_version_event":        definer("decisionread's event of a visible document version, found through the JSON expression index as owner; checks the document policy and returns an event id alone"),
+	"dispatch_post_created_event":            definer("keyed post recovery's audience: reads only the named post's creation events through the JSON expression indexes, applies the existing event rule to each candidate, and returns one id alone, which the request re-reads by primary key under row security"),
+	"dispatch_decision_actor_relations":      definer("only the newest standing decided_by/authored_by actor kind/id of a source passing its project/party policy and canonical author reservation under the authenticated request viewer; reads no target-node detail"),
+	"dispatch_graph_author":                  invoker,
 	// Main's mirror of issue_role_holders by session (20261203183106) writes the session set's row
 	// of the row its invoker wrote, under issue_role_session_holders' policy, which is that row's
 	// rule (20261206113005).
@@ -1029,10 +1032,12 @@ var reviewedPublicCalls = map[string]string{
 
 	"dispatch_document_anchor_target_asks": readsOnly("the ids of asks whose anchor targets a document, regardless of their block document"),
 
-	"dispatch_pull_request_heads_in_repo": readsOnly("primary keys of open heads of a repository, each passing its head's issue-or-repository rule"),
-	"dispatch_document_version_event":     readsOnly("the id of the event of a visible document version, with its document's policy checked"),
-	"dispatch_post_created_event":         readsOnly("one creation-event id of a named post, only where the existing event policy passes it"),
-	"dispatch_decision_actor_relations":   readsOnly("opaque actor relation ids of a visible source node, never a session's title or other detail"),
+	"dispatch_pull_request_heads_in_repo":    readsOnly("primary keys of open heads of a repository, each passing its head's issue-or-repository rule"),
+	"dispatch_merge_bot_queue_head_reads":    readsOnly("primary keys of queue-history rows containing a head, each passing the repository rule"),
+	"dispatch_merge_bot_queue_unnamed_reads": readsOnly("primary keys of queue-history rows with unnamed entries, each passing the repository rule"),
+	"dispatch_document_version_event":        readsOnly("the id of the event of a visible document version, with its document's policy checked"),
+	"dispatch_post_created_event":            readsOnly("one creation-event id of a named post, only where the existing event policy passes it"),
+	"dispatch_decision_actor_relations":      readsOnly("opaque actor relation ids of a visible source node, never a session's title or other detail"),
 	// The lookups of main's reads through deploys_repository_deployed, events_issue_parent and
 	// events_issue_blocked_by (20261206113007, 20261206113010).
 	"dispatch_repository_first_deploy": readsOnly("the first deployed_at of a repository's deploys"),

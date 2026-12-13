@@ -1604,7 +1604,12 @@ func legionPopulationIssue(t *testing.T, w hiddenParentWorld, login, version, ke
 		}
 		raw = body.Legion
 	}
-	return decodeLegionIssue(t, raw)
+	decodeLegionIssue(t, raw)
+	var answer legionIssueResponse
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		t.Fatal(err)
+	}
+	return answer
 }
 
 func TestLegionCurrentHiddenAskReadsAsAMissingAsk(t *testing.T) {

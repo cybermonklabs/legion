@@ -1421,6 +1421,44 @@ var indexDisposition = map[string]indexUse{
 	"pull_request_reads_owed_repo_number":  {group: "H", systemOnly: "no request read keys it: no statement of the request packages reads pull_request_reads_owed, whose rows the triggers of pull_request_heads write by its primary key; the boot's repository-rename pass (store/repo_rename_pass.go) reads the table by lower(repo) on the system store"},
 	"pull_request_texts_keys":              {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts"},
 	"pull_request_texts_messages_not_read": {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts"},
+	"merge_bot_queue_reads_groups": {group: "H", readers: []indexReader{
+		{at: "mergebot/mergebotstore/queue_entry_start.go Store.QueueEntryStart, first presence", form: indexFormOwnerCandidates,
+			explain: mergeBotQueueIndexExplain("dispatch_merge_bot_queue_head_reads")},
+		{at: "mergebot/mergebotstore/queue_entry_start.go Store.QueueEntryStart, predecessor presence", form: indexFormOwnerCandidates,
+			explain: mergeBotQueueIndexExplain("dispatch_merge_bot_queue_head_reads")},
+	}},
+	"merge_bot_queue_reads_unnamed": {group: "H", readers: []indexReader{
+		{at: "mergebot/mergebotstore/queue_entry_start.go Store.QueueEntryStart, ambiguity", form: indexFormOwnerCandidates,
+			explain: mergeBotQueueIndexExplain("dispatch_merge_bot_queue_unnamed_reads")},
+	}},
+}
+
+// The history has one rare matching head and one unnamed read among complete reads.
+// The lookup must use its original JSON index as owner, and the outer request-role
+// read must re-read each returned primary key under the repository policy.
+func mergeBotQueueIndexExplain(function string) *indexExplain {
+	arguments := []any{"acme/widgets"}
+	parameters := "$1"
+	if function == "dispatch_merge_bot_queue_head_reads" {
+		arguments = append(arguments, 1000, "head1000")
+		parameters += ", $2, $3"
+	}
+	return &indexExplain{
+		viewer: groupCViewer,
+		fixture: []string{
+			`insert into merge_bot_queue_reads (repo, read_at, groups)
+			 select 'acme/widgets', '2026-12-07'::timestamptz + n * interval '1 second',
+			    jsonb_build_array(jsonb_build_object('entries', jsonb_build_array(
+			        case when n = 1001 then '{}'::jsonb else
+			            jsonb_build_object('number', n, 'head', 'head' || n::text) end)))
+			 from generate_series(1, 2000) n`,
+		},
+		statement: "select q.read_at from public." + function + "(" + parameters + `) found
+			join merge_bot_queue_reads q on q.repo = found.repo and q.read_at = found.read_at`,
+		arguments:          arguments,
+		candidates:         function,
+		candidateArguments: arguments,
+	}
 }
 
 // The fixture of group G: groupCRows stored pull request heads, each of a repository of its own
@@ -2414,7 +2452,7 @@ func requirePriorityFieldsReadsKeepTheirIndexes(t *testing.T, database *store.St
 // transaction appends through s.deps.Events.Append and reads thread logins through
 // events.ThreadLogins) and asks (api's ask followers read through asks.Followers on
 // s.deps.Store.Pool). itemblocks, which the handlers call too, holds no SQL.
-var requestSQLPackages = []string{"api", "refs", "delivery", "legion", "sessionanswers", "asof", "graphstore", "access", "embedqueue", "decisionread", "docs", "events", "asks"}
+var requestSQLPackages = []string{"api", "refs", "delivery", "legion", "sessionanswers", "asof", "graphstore", "access", "embedqueue", "decisionread", "docs", "events", "asks", "mergebot/mergebotstore"}
 
 // productionCollation is the collation of production's Dispatch database, which a pattern
 // condition's index use depends on: datcollate en_US.UTF8 under the libc provider, read from
