@@ -58,6 +58,28 @@ export const REQUIRED_TEXTS = [
   { name: "quote-autolink-line-feed-reference", md: "> <https://x.y/a>&#10;\n" },
   { name: "feff-before-underscore", md: "\uFEFF_under_ Quokka words" },
   { name: "underscore-without-feff-control", md: "_under_ Quokka words" },
+  ...[
+    [
+      "bullet-sublist-sibling",
+      "* </pre>\n  * Bravo\n* Charlie\n",
+      "- </pre>\n  - Bravo\n- Charlie\n",
+    ],
+    [
+      "bullet-later-item-sublist",
+      "* Alpha\n* </pre>\n  * Bravo\n",
+      "- Alpha\n- </pre>\n  - Bravo\n",
+    ],
+    ["ordered-sublist-sibling", "1. </pre>\n   1. Bravo\n2. Charlie\n", undefined],
+    [
+      "quote-bullet-sublist",
+      "> * </pre>\n>   * Bravo\n> * Charlie\n",
+      "> - </pre>\n>   - Bravo\n> - Charlie\n",
+    ],
+    ["ordered-nested-sublist", "1. Alpha\n   1. </pre>\n      1. Bravo\n", undefined],
+  ].flatMap(([name, browser, rendered]) => [
+    { name: `closing-pre:${name}:browser`, md: browser as string },
+    ...(rendered === undefined ? [] : [{ name: `closing-pre:${name}:rendered`, md: rendered }]),
+  ]),
   { name: "quote-line-feed-reference-control", md: "> a&#10;b\n" },
   { name: "paragraph-line-feed-reference-control", md: "a&#10;b\n" },
   {
@@ -65,6 +87,29 @@ export const REQUIRED_TEXTS = [
     md: `## Summary\n\n${"é ".repeat(12000)}\n\n## Requirements\n\n${"é ".repeat(12000)}\n`,
   },
   { name: "spec-rune-bound-no-heading", md: "é ".repeat(12000) },
+  // The paired span rows of pmdoc/testdata/display-html-provenance.json (main's rendered bytes),
+  // then a closed and an opening-alone span of each data-proof kind and of data-dispatch="ask".
+  ...[
+    '<span data-proof="comment" data-id="c1" data-by="ai:x">\n\nAfter\n',
+    '<span data-proof="authored" data-by="ai:x">\\\nnext\n\nAfter\n',
+    '<span data-proof="comment" data-id="c1" data-by="ai:x">\n\n- After\n',
+    '> <span data-proof="comment" data-id="c1" data-by="ai:x">\n>\n> - After\n',
+    '> <span data-proof="comment" data-id="c1" data-by="ai:x">\n',
+    '- Alpha\n\n  <span data-proof="comment" data-id="c1" data-by="ai:x">\n\n  - Bravo\n',
+    '# <span data-proof="authored" data-by="ai:x">\n',
+    '# <span data-proof="authored" data-by="ai:x"><i>\n',
+  ].map((md, index) => ({ name: `paired-span:${index + 5}`, md })),
+  ...[
+    ["comment", 'data-proof="comment" data-id="c1" data-by="ai:x"'],
+    ["suggestion", 'data-proof="suggestion" data-id="s1" data-by="ai:x" data-kind="replace"'],
+    ["authored", 'data-proof="authored" data-by="ai:x"'],
+    ["flagged", 'data-proof="flagged" data-by="ai:x"'],
+    ["approved", 'data-proof="approved" data-by="ai:x"'],
+    ["ask", 'data-dispatch="ask" data-id="a1" data-by="ai:x"'],
+  ].flatMap(([kind, attributes]) => [
+    { name: `span:${kind}:closed`, md: `Before <span ${attributes}>Zed</span> after.\n` },
+    { name: `span:${kind}:opening-alone`, md: `<span ${attributes}>\n\nAfter\n` },
+  ]),
   {
     name: "check-program-empty-quoted",
     md: 'Checks\n\n:::check{#c-first surface="cli" run="go test ./first" when="before_merge" program=""}\nThe first check passes.\n:::\n\n:::check{#c-second surface="api" run="go test ./second" when="before_merge"}\nThe second check passes.\n:::\n',

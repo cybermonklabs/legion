@@ -13,6 +13,7 @@ import {
   QUOTE_MARKER_LINE_CLASS,
 } from "./autolink-ends.ts";
 import { BLOCK_CUT_CLASS, type BlockCuts, TRAILING_CODE_LINES_CLASS } from "./block-cuts.ts";
+import { CLOSING_TAG_ITEM_CLASS, type ClosingTagItem } from "./closing-tag-item.ts";
 import {
   DATA_DISPATCH_CLASS,
   DATA_PROOF_CLASS,
@@ -71,6 +72,8 @@ export interface RecordResult {
   dispatchUnknown?: true;
   /** A U+FEFF right before an underscore run, read as text or as emphasis. */
   feffUnderscore?: FeffUnderscore;
+  /** A list item whose first line is a closing HTML tag followed by another block. */
+  closingTagItem?: ClosingTagItem;
   /** Each class main refuses by its own words: [class, field, main's answer, the head's]. */
   mainRefusals?: [string, string, MainAnswer, HeadAnswer][];
   /** A text within the store's 1 MiB bound: whether each revision's rendering is over it. */
@@ -151,6 +154,7 @@ export class Counts {
   tagOutcomes: Record<string, number> = {};
   dispatchUnknown: Record<string, number> = {};
   feff: Record<string, Record<FeffUnderscore | "texts", number>> = {};
+  closingTagItem: Record<string, Record<ClosingTagItem | "texts", number>> = {};
   mainRefusalTexts: Record<string, number> = {};
   mainRefusalFields: Record<string, number> = {};
   rendering: Record<
@@ -256,6 +260,7 @@ export class Counts {
       [DATA_PROOF_CLASS, result.dataProof],
       [DATA_DISPATCH_CLASS, result.dataDispatch],
       [FEFF_UNDERSCORE_CLASS, result.feffUnderscore],
+      [CLOSING_TAG_ITEM_CLASS, result.closingTagItem],
     ] as const) {
       if (!inClass) continue;
       for (const [field, kind] of result.outcomes) {
@@ -365,10 +370,14 @@ export class Counts {
       this.tags[name] ??= {};
       const byGroup = this.tags[name];
       byGroup[group] ??= Object.fromEntries(
-        [...TAG_COLUMNS, ...kinds, "head keeps a tag", "head drops the tag"].map((column) => [
-          column,
-          0,
-        ])
+        [
+          ...TAG_COLUMNS,
+          ...kinds,
+          "main unclosed tag",
+          "main closed tag",
+          "head keeps a tag",
+          "head drops the tag",
+        ].map((column) => [column, 0])
       );
       const row = byGroup[group];
       if (!tags) continue;
@@ -376,6 +385,8 @@ export class Counts {
       const reading = READING_COLUMNS[tags.reading];
       row[reading] = (row[reading] ?? 0) + 1;
       for (const kind of tags.kinds) row[kind] = (row[kind] ?? 0) + 1;
+      if (tags.unclosed) row["main unclosed tag"] = (row["main unclosed tag"] ?? 0) + 1;
+      if (tags.closed) row["main closed tag"] = (row["main closed tag"] ?? 0) + 1;
       if (tags.headKeepsTag !== undefined) {
         const column = tags.headKeepsTag ? "head keeps a tag" : "head drops the tag";
         row[column] = (row[column] ?? 0) + 1;
@@ -393,6 +404,17 @@ export class Counts {
     if (result.feffUnderscore) {
       this.feff[group].texts++;
       this.feff[group][result.feffUnderscore]++;
+    }
+    this.closingTagItem[group] ??= {
+      texts: 0,
+      pmdocBlockEngineAbsorbed: 0,
+      bothBlock: 0,
+      bothAbsorbed: 0,
+      other: 0,
+    };
+    if (result.closingTagItem) {
+      this.closingTagItem[group].texts++;
+      this.closingTagItem[group][result.closingTagItem]++;
     }
   }
 
@@ -565,7 +587,10 @@ export class Counts {
       lines.push(`${group}\t${row.trailingWhitespaceTexts}\t${row.trailingWhitespaceCodeLines}`);
     }
     for (const [name, heading] of [
-      [DATA_PROOF_CLASS, "literal data-proof authored, flagged, approved or comment tags"],
+      [
+        DATA_PROOF_CLASS,
+        "literal data-proof authored, flagged, approved, comment or suggestion tags",
+      ],
       [DATA_DISPATCH_CLASS, "literal data-dispatch ask tags"],
     ] as const) {
       const byGroup = this.tags[name] ?? {};
@@ -607,6 +632,30 @@ export class Counts {
       );
       for (const [key, texts] of feffOutcomes)
         lines.push(`${key.slice(feffPrefix.length)}\t${texts}`);
+    }
+    lines.push(
+      "",
+      `${CLOSING_TAG_ITEM_CLASS}: a list item opening with a closing HTML tag followed by another block`,
+      "input class\ttexts\tmain keeps block, engine absorbs\tboth keep block\tboth absorb\tother"
+    );
+    for (const [group, row] of byKey(this.closingTagItem)) {
+      lines.push(
+        `${group}\t${row.texts}\t${row.pmdocBlockEngineAbsorbed}\t${row.bothBlock}\t${row.bothAbsorbed}\t${row.other}`
+      );
+    }
+    const closingPrefix = `${CLOSING_TAG_ITEM_CLASS}\t`;
+    const closingOutcomes = byKey(this.tagOutcomes).filter(([key]) =>
+      key.startsWith(closingPrefix)
+    );
+    if (closingOutcomes.length > 0) {
+      lines.push(
+        "",
+        `${CLOSING_TAG_ITEM_CLASS}: caller outcomes`,
+        "input class\tfield\tkind\ttexts"
+      );
+      for (const [key, texts] of closingOutcomes) {
+        lines.push(`${key.slice(closingPrefix.length)}\t${texts}`);
+      }
     }
     return lines;
   }

@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { autolinkEnds } from "./autolink-ends.ts";
 import { closedLabel, closedRefusal, OTHER, vocabularyOf } from "./closed.ts";
+import { closingTagListItem } from "./closing-tag-item.ts";
 import { tagClasses } from "./data-proof.ts";
 import { createParityEngine, type JSONNode } from "./engine.ts";
 import { htmlAfterBreak } from "./html-after-break.ts";
@@ -99,6 +100,21 @@ describe("the closed vocabulary", () => {
 });
 
 describe("the U+0085 boundary class", () => {
+  // The engine's display read of pmdoc/nesting_test.go's 1 MiB of `>`: 100 quotes, then one text
+  // node of the 1,048,476 markers past the block bound, more code points than Bun takes as one
+  // call's arguments.
+  const pastTheBlockBound = (content: JSONNode[]): JSONNode => {
+    let node: JSONNode = { type: "paragraph", content };
+    for (let depth = 0; depth < 100; depth++) node = { type: "blockquote", content: [node] };
+    return { type: "doc", content: [node] };
+  };
+  test("the text past the block bound of a mebibyte of quote markers is read whole", () => {
+    const markers = ">".repeat(1_048_476);
+    expect(nelBoundaryRanges(pastTheBlockBound([text(markers)]))).toEqual([]);
+    expect(
+      nelBoundaryRanges(pastTheBlockBound([text(`${markers}\u0085`), text("!Zed", "strong")]))
+    ).toEqual([{ mark: "strong", isolation: "isolated" }]);
+  });
   // x, U+0085, then strong over `!Zed`: U+0085 right outside the strong's opening edge and `!`
   // right inside it.
   const marked = paragraph(text("x\u0085"), text("!Zed", "strong"), text(" y"));
@@ -468,6 +484,8 @@ describe("the data-proof and data-dispatch classes", () => {
     expect(proof(authoredHtml, marked("proofAuthored"))).toEqual({
       reading: "pmdocHtmlEngineMark",
       kinds: ["authored"],
+      unclosed: false,
+      closed: true,
     });
     expect(proof(marked("proofFlagged"), marked("proofFlagged"))).toEqual({
       reading: "bothMark",
@@ -476,11 +494,58 @@ describe("the data-proof and data-dispatch classes", () => {
     expect(proof(tagged("<span data-proof='approved'>"), authoredHtml)).toEqual({
       reading: "bothHtml",
       kinds: ["authored", "approved"],
+      unclosed: false,
+      closed: true,
     });
     expect(proof(tagged('<span data-proof="comment">'), marked("proofComment"))?.kinds).toEqual([
       "comment",
     ]);
+    expect(
+      proof(tagged('<span data-proof="suggestion" data-id="s1">'), marked("proofSuggestion"))
+    ).toEqual({
+      reading: "pmdocHtmlEngineMark",
+      kinds: ["suggestion"],
+      unclosed: false,
+      closed: true,
+    });
     expect(proof(authoredHtml, paragraph(text("Zed")))?.reading).toBe("other");
+  });
+
+  // The paired span rows of pmdoc/testdata/display-html-provenance.json: an opening tag alone on
+  // its line, which main keeps as an HTML atom and the engine reads as a mark over the next
+  // block, or drops where no block follows inside its container.
+  test("an opening tag main never sees closed is counted as an unclosed span", () => {
+    const opening = html('<span data-proof="comment" data-id="c1" data-by="ai:x">');
+    const mainPaired5: JSONNode = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [opening] },
+        { type: "paragraph", content: [text("After")] },
+      ],
+    };
+    expect(proof(mainPaired5, marked("proofComment"))).toEqual({
+      reading: "pmdocHtmlEngineMark",
+      kinds: ["comment"],
+      unclosed: true,
+      closed: false,
+    });
+    const quoted = (content: JSONNode[]): JSONNode => ({
+      type: "doc",
+      content: [{ type: "blockquote", content: [{ type: "paragraph", content }] }],
+    });
+    expect(proof(quoted([opening]), quoted([]))).toEqual({
+      reading: "other",
+      kinds: ["comment"],
+      unclosed: true,
+      closed: false,
+    });
+    const ask = html('<span data-dispatch="ask" data-id="a1" data-by="ai:x">');
+    expect(tagClasses(paragraph(ask, text("Zed")), marked("dispatchAsk")).dataDispatch).toEqual({
+      reading: "pmdocHtmlEngineMark",
+      kinds: ["ask"],
+      unclosed: true,
+      closed: false,
+    });
   });
 
   test("whether the head's writing keeps the tag is counted with it", () => {
@@ -498,7 +563,12 @@ describe("the data-proof and data-dispatch classes", () => {
   test("a data-dispatch ask tag is a class of its own, and an unknown kind a defect", () => {
     const ask = tagged('<span data-dispatch="ask" data-id="a1" data-by="ai:x">');
     expect(tagClasses(ask, marked("dispatchAsk"))).toEqual({
-      dataDispatch: { reading: "pmdocHtmlEngineMark", kinds: ["ask"] },
+      dataDispatch: {
+        reading: "pmdocHtmlEngineMark",
+        kinds: ["ask"],
+        unclosed: false,
+        closed: true,
+      },
     });
     expect(tagClasses(tagged('<span data-dispatch="bogus" data-id="b1">'), undefined)).toEqual({
       dispatchUnknown: true,
@@ -510,6 +580,38 @@ describe("the data-proof and data-dispatch classes", () => {
       expect(tagClasses(tagged(opening), paragraph(text("Zed")))).toEqual({});
     }
     expect(tagClasses(paragraph(text("Zed", "strong")), undefined)).toEqual({});
+  });
+});
+
+describe("the closing-tag list item class", () => {
+  const item = (...content: JSONNode[]): JSONNode => ({ type: "list_item", content });
+  const list = (...items: JSONNode[]): JSONNode => ({
+    type: "doc",
+    content: [{ type: "bullet_list", content: items }],
+  });
+  const line = (...content: JSONNode[]): JSONNode => ({ type: "paragraph", content });
+  // `* </pre>\n  * Bravo\n* Charlie\n`: main's display tree keeps the nested list after the
+  // closing tag, the engine reads the tag and the next line as one HTML block.
+  const mainKeeps = list(
+    item(line(html("</pre>")), list(item(line(text("Bravo"))))),
+    item(line(text("Charlie")))
+  );
+  const engineAbsorbs = list(item(line(html("</pre>\n* Bravo"))), item(line(text("Charlie"))));
+
+  test("a following block main keeps and the engine absorbs is counted by each reading", () => {
+    expect(closingTagListItem(mainKeeps, engineAbsorbs)).toBe("pmdocBlockEngineAbsorbed");
+    expect(closingTagListItem(mainKeeps, mainKeeps)).toBe("bothBlock");
+    expect(closingTagListItem(engineAbsorbs, engineAbsorbs)).toBe("bothAbsorbed");
+    expect(closingTagListItem(mainKeeps, undefined)).toBe("other");
+  });
+
+  test("a closing tag alone in its item, an opening tag or a plain list is not counted", () => {
+    const alone = list(item(line(html("</pre>"))), item(line(text("Charlie"))));
+    expect(closingTagListItem(alone, alone)).toBeUndefined();
+    const opening = list(item(line(html("<pre>")), list(item(line(text("Bravo"))))));
+    expect(closingTagListItem(opening, opening)).toBeUndefined();
+    const plain = list(item(line(text("Alpha")), list(item(line(text("Bravo"))))));
+    expect(closingTagListItem(plain, plain)).toBeUndefined();
   });
 });
 
@@ -936,16 +1038,22 @@ describe("a counts-only report", () => {
   test("it counts the written data-proof tag and its caller outcomes", () => {
     expect(
       rowUnder(
-        "data-proof-literal: literal data-proof authored, flagged, approved or comment tags in stored text"
+        "data-proof-literal: literal data-proof authored, flagged, approved, comment or suggestion tags in stored text"
       )
-    ).toBe("production:comment\t1\t1\t0\t0\t0\t1\t0\t0\t0\t0\t0");
+      // One text: main HTML and the engine the mark, authored, a closed span.
+    ).toBe("production:comment\t1\t1\t0\t0\t0\t1\t0\t0\t0\t0\t0\t1\t0\t0");
     expect(lines).toContain("production:comment\tread:parse\tequal\t1");
     expect(rowUnder("data-dispatch-literal: literal data-dispatch ask tags in stored text")).toBe(
-      "production:comment\t0\t0\t0\t0\t0\t0\t0\t0"
+      "production:comment\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0"
     );
     expect(rowUnder("data-dispatch tags of a kind with no mark (a defect, no reading class)")).toBe(
       "production:comment\t0"
     );
+    expect(
+      rowUnder(
+        "closing-tag-list-item: a list item opening with a closing HTML tag followed by another block"
+      )
+    ).toBe("production:comment\t0\t0\t0\t0\t0");
   });
 
   test("it counts the code block main's code reader misses and its differing snippets", () => {

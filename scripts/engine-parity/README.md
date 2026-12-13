@@ -12,7 +12,7 @@ Each input is a Markdown text or a ProseMirror document (a tree the editor holds
 For a text, the run compares:
 
 - each read policy's tree, or its refusal: `parse` (`Parse`), `parse_rendering` (`ParseRendering`), `written` and `written_replacement` (`ParseWritten` and `ParseWrittenAsReplacement`, with their read-back check), `fragment` and `fragment_open` (`ParseFragment` after and at a document's start), `fragment_into_ask` and `fragment_into_decision` (`ParseFragmentInto`), `inline` (`ParseInline`) and `display_latest`, `display_version` and `display_body` (`ReadForDisplay` in each mode);
-- the source facts each caller uses: `source_starts` (`ParseWithSourceStarts`), `outline` (`RenderingOutline`), `version_source` (`VersionSource`), `question_blocks`, `decision_card`, `tasks` (`CountTasksMarkdown`), `leading_block_marker`, `leading_task_checkbox`, `measure` (`MeasureDocument`), `display_json_<mode>` (`DisplayJSON`), `written_rendering`, and the reference index's and excerpts' `code_ranges` (`text.CodeRanges`), `mentions` (`mentions.Mentions`) and `head_refs` (`mentions.HeadRefs` at 24, 80 and 280 characters);
+- the source facts each caller uses: `source_starts` (`ParseWithSourceStarts`), `outline` (`RenderingOutline`), `version_source` (`VersionSource`), `question_blocks`, `decision_card`, `tasks` (`CountTasksMarkdown`), `leading_block_marker`, `leading_task_checkbox`, `measure` (`MeasureDocument`), `display_json_<mode>` (`DisplayJSON`), `display_exact` (`DisplayExact`, which sets a priority's `description_tree_exact` and decides whether a writer's editor may take the markdown; at stage 1, whether the engine's strict read answers a tree), `written_rendering`, and the reference index's and excerpts' `code_ranges` (`text.CodeRanges`), `mentions` (`mentions.Mentions`) and `head_refs` (`mentions.HeadRefs` at 24, 80 and 280 characters);
 - the writing of the tree `parse` reads, where both sides read the text as one tree: the Markdown bytes (`Render`), each identified block's offsets and written attributes (`RenderWithBlockOffsets`), the layout (`RenderWithLayout`) and the tree the bytes read back as.
 
 For a tree, it compares the writing alone: the bytes, the offsets, the layout and the read-back.
@@ -28,10 +28,12 @@ At stage 1, each `pmdoc` entry point is answered by the engine read its caller m
 | --- | --- |
 | `Parse`, `ParseRendering`, `ParseFragment` at a document's start | strict read, soft breaks `space`, raw HTML refused |
 | `ParseWritten`, `ParseWrittenAsReplacement` | strict read, then the write and its read-back, refused where the read-back is another tree |
-| `ReadForDisplay` `DisplayVersion` | strict read |
-| `ReadForDisplay` `DisplayLatest` | read-only read |
-| `ReadForDisplay` `DisplayBody` | read-only read, raw HTML as text |
+| `ReadForDisplay` `DisplayVersion` | live read, soft breaks `space`, raw HTML refused, no ids minted, block HTML's terminal line feeds trimmed |
+| `ReadForDisplay` `DisplayLatest` | read-only read, soft breaks `space`, raw HTML refused, no ids minted, block HTML's terminal line feeds trimmed |
+| `ReadForDisplay` `DisplayBody` | read-only read, soft breaks `space`, raw HTML as text, no ids minted |
 | `Render` and its variants | write, after stripping the marks `Render` does not write (Proof and Dispatch anchors) |
+
+The display rows are `DISPLAY_POLICIES` in `engine.ts`; `bash scripts/engine-parity/display-policies.test.sh --head <dir>` builds the head's Go dump and holds each of them to the server's own `displayPolicy` (`api/display_policy_test.go`), and a Version read with strict typed blocks fails it.
 
 A read or a fact the engine does not give is counted as uncompared, with its reason, never as equal.
 Until the server's engine host (`packages/proof-editor/src/engine-host.ts`) is in the head, the engine is the headless entry point (`createHeadlessProof`), which gives no source facts, block offsets or layouts, reads no fragment without front matter and has no inline-only or typed-block-children read.
@@ -82,7 +84,8 @@ Every input is answered by that revision, not by a replacement expectation.
 | Attention-matrix projections | set `inventories` | `attention-corpus.ts` |
 | Broker extract inputs | set `inventories` | `fixtures/spec-extract.jsonl` and `required-inputs.ts`; every text also goes through the broker callers |
 | Typed-block cut controls | set `inventories` | `fixtures/block-cuts.jsonl` |
-| U+FEFF before an underscore run, with a control | set `inventories` | `required-inputs.ts` |
+| U+FEFF before an underscore run, with a control; the five closing-`pre` list spellings, as browser and rendered bytes where they differ | set `inventories` | `required-inputs.ts` |
+| The eight paired span rows of `pmdoc/testdata/display-html-provenance.json`, and a closed and an opening-alone span of each `data-proof` kind and of `data-dispatch="ask"` | set `inventories` | `required-inputs.ts` |
 | Check blocks with quoted or bare empty `program`, with and without `subject`, and absent/nonempty controls | set `inventories` | `required-inputs.ts` |
 | Browser-writer → Go-reader refusals | set `inventories` | `fixtures/projection-read-errors.jsonl` |
 | Document-edit operations | set `operations`; `run.sh` | `OPERATIONS` in `collect-inputs.ts`; `run.sh` also applies `fixtures/html-replacement.jsonl` for the `<br>` class |
@@ -301,13 +304,15 @@ A failed statement prints its SQLSTATE alone.
 - The mixed build (`mixed-inputs.ts`, a step of its own): where the head reads a text and stores it as other bytes it reads back, `main`'s own dump reads those bytes, as a `main` server does after the head stored them.
   It prints each input class's texts the head stores otherwise and, per main-refusal class, the texts whose stored bytes a `main` read (not a display read) refuses with the class's words, split into those whose original text `main` read and those it refused too; for example `x[^n]\n\n* [^n]: | a |\n      | - |\n      | b |\n  tail\n`, which the head stores as bytes `main` refuses as a lazy line after a table.
 - `rendering-over-1mib` (`rendering-limit.ts`): the texts of at most 1,048,576 bytes that the head renders (writes their parse tree, as the store renders a version), with how many renderings are over the store's 1 MiB bound at `main`, at the head, at the head alone, and at the head where `main` refused the text and so rendered nothing (for one, the engine pads table cells, and `main` refuses a text past its element budget).
-- `data-proof-literal` and `data-dispatch-literal` (`data-proof.ts`) are separate classes: literal authored, flagged, approved or comment `data-proof` tags, and literal `data-dispatch="ask"` tags.
+- `data-proof-literal` and `data-dispatch-literal` (`data-proof.ts`) are separate classes: literal authored, flagged, approved, comment or suggestion `data-proof` tags, and literal `data-dispatch="ask"` tags.
   They are recognized independently on inline HTML opening tags and the corresponding editor marks, using the base browser's trees in a stage-2 production run.
-  Each class prints its texts by reading (`main` HTML and the engine the mark, both the mark, both HTML, other), tag kind, and whether the head's writing retains a tag of that family.
+  Each class prints its texts by reading (`main` HTML and the engine the mark, both the mark, both HTML, other), tag kind, whether `main`'s tree holds an unclosed span (an opening tag with no `</span>` after it among its siblings, such as an opening tag alone on its line before another block, which the engine reads as a mark over that block or drops) or a closed one, and whether the head's writing retains a tag of that family.
   Each caller field's outcome is counted separately: the display and written reads, writer Markdown and offsets, and read-back.
   Unknown `data-dispatch` kinds have a separate defect count, not an accepted reading class.
 - `feff-before-underscore` (`feff-underscore.ts`): the texts whose Markdown holds U+FEFF right before an underscore run, such as `\ufeff_under_ Quokka words`, split by how the two trees read the run: `main` as text with its underscores and the engine as emphasis, both as emphasis, both as text, or another reading.
   For the texts in it, each caller field's outcome is counted, among them the display reads and the search snippet of each such line (`fact:feff_snippet_hits`, `api/feff_snippet_test.go`, `SearchSnippet` in latest display with the first word after the U+FEFF as the hit).
+- `closing-tag-list-item` (`closing-tag-item.ts`): the texts with a list item whose first line is a complete closing HTML tag followed by another block, such as `* </pre>\n  * Bravo\n`, split by how the two trees read it: `main` keeps the following block and the engine reads the tag and the later lines as one HTML block (CommonMark's type-7 HTML block, which runs to a blank line or the item's end), both keep the block, both absorb, or another reading.
+  For the texts in it, each caller field's outcome is counted: every read's tree or refusal, the source facts, the writer's offsets and `display_exact`.
 - `code-block-after-html-block` (`snippet-fence.ts`): the texts where a code block the head's code reader reads (`text.CodeRanges`, which reads the editor parser's tree at H) holds a byte other than whitespace that no code block of `main`'s scanner covers, such as code after a fence that opens below a closed HTML comment block (where `main`'s scanner pairs the fences otherwise and covers only the fence lines); it compares the two revisions' `code_ranges` facts, so a stage-2 run (the production read's) counts it.
   For the search cut inside such a block it also compares `SearchSnippet` (latest display) at both revisions: the fact `snippet_fence_hits` (`api/snippet_fence_test.go`) picks, from the bytes alone, up to three headlines (the first non-blank line after each fence-marker line that follows a line opening with `<`, its first word as the hit), so both revisions answer the same hits.
   It prints per class the texts both revisions answered the facts for, those in the class, those of them after a line opening with `<`, their hits, the hits whose answers differ by code-block framing alone (with the fence lines dropped, one answer holds the other) and those that differ otherwise, and the hits and differing hits of texts outside the class.
@@ -360,12 +365,12 @@ all classes, distinct across classes	…
 
 - `collect-inputs.ts`, `literals.ts`, `probe-trees.ts`: the input sets.
 - `dump_test.go` and `api/*_test.go`: the Go dump, built with the tag `engineparity` inside a copy of a revision's `packages/envoy`; each api file registers one part of `pmdoc`'s API, so a revision that lacks it leaves that file out.
-- `engine.ts`: the one module the engine is reached through; `engine-dump.ts`: the engine's dump.
+- `engine.ts`: the one module the engine is reached through, and the display read policies; `engine-dump.ts`: the engine's dump; `display-policies.test.sh`: the display policies' test.
 - `canonical.ts`: the canonical tree and the shape of a difference; `compare.ts`: the kinds and the report; `counts.ts`: the counts and their tables; `jsonl.ts`: the line reader and writer.
 - `closed.ts`: the closed vocabulary of a counts-only report; `nel-boundary.ts`: the U+0085 boundary class; `html-after-break.ts`: the hard-break HTML class; `autolink-ends.ts`: the two autolink paragraph-end classes; `closed-vocabulary.test.ts`: their test.
 - `url-end-inputs.ts`: the web-address trees, `main`'s spellings of them and the omit-break candidate spellings.
 - `run.sh`: the driver, with `lib.sh`, its steps; `production.ts`: the production read's coordinator, plan, pipelines and checkpoint; `serve.ts`: the protocol of its long-lived steps; `database.ts`: its one connection and CPU gate; `production.sh`: its one read-only statement; `production.test.sh`: its test.
 - `sizes.ts`: the sizes read; `sizes.test.sh`: its test.
 - `ops/docs_dump_test.go`: the document-edit operation dump, built in a copy of a revision's `internal/dispatch/docs`.
-- `html-paragraph.ts`: the tag-alone paragraph class; `table-row-line.ts`: the table-row line class; `main-refusals.ts`: the main-refusal classes and the mixed-build count; `mixed-inputs.ts`: the mixed build's inputs; `data-proof.ts`: the `data-proof` and `data-dispatch` tag classes; `snippet-fence.ts`: the snippet-fence class; `rendering-limit.ts`: the 1 MiB rendering class.
+- `html-paragraph.ts`: the tag-alone paragraph class; `table-row-line.ts`: the table-row line class; `main-refusals.ts`: the main-refusal classes and the mixed-build count; `mixed-inputs.ts`: the mixed build's inputs; `data-proof.ts`: the `data-proof` and `data-dispatch` tag classes; `closing-tag-item.ts`: the closing-tag list item class; `snippet-fence.ts`: the snippet-fence class; `rendering-limit.ts`: the 1 MiB rendering class.
 - `fixtures/projection-read-errors.jsonl`: the inherited browser-writer → Go-reader refusal rows; `projection-refusals.ts`: their per-row writer, read-back and reader answers.

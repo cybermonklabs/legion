@@ -16,6 +16,7 @@ import { BLOCK_ID, canonicalTree, dropMintedIds, stableJSON, treeDifference } fr
 import {
   type BlockSpan,
   createParityEngine,
+  DISPLAY_POLICIES,
   type JSONNode,
   type ReadAnswer,
   type ReadPolicy,
@@ -49,12 +50,6 @@ const only = values.reads ? new Set(values.reads.split(",")) : undefined;
 const engine = await createParityEngine(values.root, values.engine as "auto" | "host" | "headless");
 
 const strict: ReadPolicy = { softBreaks, rawHtml: "refuse", typedBlocks: "strict", mintIds: true };
-const readOnly: ReadPolicy = {
-  softBreaks: "space",
-  rawHtml: "refuse",
-  typedBlocks: "readOnly",
-  mintIds: false,
-};
 const POLICIES: Record<string, ReadPolicy | "written" | "unsupported"> = {
   parse: strict,
   parse_rendering: strict,
@@ -65,9 +60,7 @@ const POLICIES: Record<string, ReadPolicy | "written" | "unsupported"> = {
   fragment_into_ask: "unsupported",
   fragment_into_decision: "unsupported",
   inline: "unsupported",
-  display_latest: readOnly,
-  display_version: { ...strict, softBreaks: "space" },
-  display_body: { ...readOnly, rawHtml: "text" },
+  ...DISPLAY_POLICIES,
 };
 
 /** The marks pmdoc's writer writes (renderedMarkTypes): its Render strips every other mark (the
@@ -222,6 +215,7 @@ function textRecord(input: Input, markdown: string): Record<string, unknown> {
   const facts: Record<string, unknown> = {
     tasks:
       "doc" in parsed ? { value: tasksOf(parsed.doc) } : { unsupported: "the strict read refuses" },
+    display_exact: { value: "doc" in parsed },
     source_starts:
       "doc" in parsed && parsed.blocks
         ? {
