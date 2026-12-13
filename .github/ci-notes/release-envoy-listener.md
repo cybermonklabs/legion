@@ -429,12 +429,12 @@ release's files.
 
 ## Why the Envoy image carries its release version
 
-A pin reader that follows the image's releases, such as theorem-labs/agent-infra's Renovate check
-(INFRA-1464), needs a tag that sorts by release and that names the release's own index, the digest
-that attest attested. The commit tags name that index but do not sort. `latest` sorts by nothing
-and names another digest: Advance latest image writes a new index with the
-`org.opencontainers.image.revision` annotation, whose digest differs from the attested index even
-though it lists the same platform manifests, and that new index has no attestation.
+A pin reader that follows the image's releases, such as the deployment repository's Renovate check,
+needs a tag that sorts by release and that names the release's own index, the digest that attest
+attested. The commit tags name that index but do not sort. `latest` sorts by nothing and names
+another digest: Advance latest image writes a new index with the `org.opencontainers.image.revision`
+annotation, whose digest differs from the attested index even though it lists the same platform
+manifests, and that new index has no attestation.
 
 So once the GitHub release of `legion-envoy-vX.Y.Z` exists, Tag the Envoy image with the release
 version tags `envoy:X.Y.Z` on this run's attested index, as release.yaml's worker_image_release tags
