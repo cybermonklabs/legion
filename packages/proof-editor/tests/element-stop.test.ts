@@ -1,4 +1,3 @@
-
 import { beforeAll, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { createEngineHost, type EngineAnswer, type EngineHost } from "../src/engine-host.js";

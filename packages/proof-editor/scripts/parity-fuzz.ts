@@ -316,10 +316,18 @@ const strictElementCount = {
     ],
   },
   elementGuard: {
-    null: [() => { elementsCounted += 1; }],
+    null: [
+      () => {
+        elementsCounted += 1;
+      },
+    ],
   },
   elementGuardMatch: {
-    null: [() => { elementsCounted += 1; }],
+    null: [
+      () => {
+        elementsCounted += 1;
+      },
+    ],
   },
 };
 

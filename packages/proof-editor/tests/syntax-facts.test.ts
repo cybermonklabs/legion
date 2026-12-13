@@ -501,27 +501,41 @@ test("recording inline source facts changes neither documents nor syntax apart f
 
 test("HTML text attempts keep their native ranges before rollback", async () => {
   expect(await inlineSourceOf("<span", "htmlTextAttempt")).toContainEqual({
-    type: "htmlTextAttempt", start: 0, end: 5, closed: false,
+    type: "htmlTextAttempt",
+    start: 0,
+    end: 5,
+    closed: false,
   });
   expect(await inlineSourceOf("<span>x", "htmlTextAttempt")).toContainEqual({
-    type: "htmlTextAttempt", start: 0, end: 6, closed: true,
+    type: "htmlTextAttempt",
+    start: 0,
+    end: 6,
+    closed: true,
   });
   expect(await inlineSourceOf("`<span`", "htmlTextAttempt")).toEqual([]);
 });
 
 test("autolink attempts keep their native ranges before rollback", async () => {
   expect(await inlineSourceOf("<https:", "autolinkAttempt")).toContainEqual({
-    type: "autolinkAttempt", start: 0, end: 7, closed: false,
+    type: "autolinkAttempt",
+    start: 0,
+    end: 7,
+    closed: false,
   });
   expect(await inlineSourceOf("<https://example.com>", "autolinkAttempt")).toContainEqual({
-    type: "autolinkAttempt", start: 0, end: 21, closed: true,
+    type: "autolinkAttempt",
+    start: 0,
+    end: 21,
+    closed: true,
   });
   expect(await inlineSourceOf("`<https:`", "autolinkAttempt")).toEqual([]);
 });
 
 test("an image start attempt keeps its bang only when it fails", async () => {
   expect(await inlineSourceOf("!", "imagePrefix")).toContainEqual({
-    type: "imagePrefix", start: 0, end: 1,
+    type: "imagePrefix",
+    start: 0,
+    end: 1,
   });
   expect(await inlineSourceOf("![a](b)", "imagePrefix")).toEqual([]);
   expect(await inlineSourceOf("\\!", "imagePrefix")).toEqual([]);
@@ -529,7 +543,11 @@ test("an image start attempt keeps its bang only when it fails", async () => {
 
 test("container facts visit recorded lines rather than sparse line-number holes", () => {
   const processor = unified().use(remarkParse).use(remarkSyntaxFacts).freeze();
-  const handler = processor.data().fromMarkdownExtensions?.at(-1)?.exit?.gfmFootnoteDefinitionLabel;
+  const extension = processor.data().fromMarkdownExtensions?.at(-1);
+  if (extension === undefined || Array.isArray(extension)) {
+    throw new Error("the syntax-fact extension was not installed");
+  }
+  const handler = extension.exit?.gfmFootnoteDefinitionLabel;
   if (handler === undefined) throw new Error("the footnote-label fact handler was not installed");
   const sparse: (number | undefined)[] = [];
   sparse[1_000_003] = 71;
@@ -553,7 +571,12 @@ test("container facts visit recorded lines rather than sparse line-number holes"
     {
       data: {},
       stack: [node],
-      tokenStack: [[{ type: "gfmFootnoteDefinition", _contentStarts: recorded, _contentColumns: recorded }, undefined]],
+      tokenStack: [
+        [
+          { type: "gfmFootnoteDefinition", _contentStarts: recorded, _contentColumns: recorded },
+          undefined,
+        ],
+      ],
     } as unknown as ThisParameterType<typeof handler>,
     { type: "gfmFootnoteDefinitionLabel", start: point, end: point }
   );
