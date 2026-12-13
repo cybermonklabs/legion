@@ -354,19 +354,6 @@ func leaveEmpty(t testing.TB, s *server) {
 	}
 }
 
-// external is the running server LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL name: its
-// client URL and its monitoring endpoint's base URL, without a trailing slash, as the reset appends
-// /varz and /connz to it. Neither set is no external server, both empty; one set without the other
-// is an error naming both.
-func external() (string, string, error) {
-	server, monitoring := os.Getenv(externalURLEnv), os.Getenv(externalMonitorEnv)
-	if (server == "") != (monitoring == "") {
-		return "", "", fmt.Errorf("set both %s and %s to use a running NATS server, or neither to start a container (%s is %q, %s is %q)",
-			externalURLEnv, externalMonitorEnv, externalURLEnv, server, externalMonitorEnv, monitoring)
-	}
-	return server, strings.TrimSuffix(monitoring, "/"), nil
-}
-
 // take holds a server of pool for t until t ends: the one freed last, or, when every server
 // started is held and fewer are started (or starting) than capacity allows, a new one; otherwise
 // it waits for a test to free one. The pools share holders, so a test already holding either kind,
@@ -457,11 +444,6 @@ func heldBy(t testing.TB) *server {
 // one is named, and otherwise as many as the test binary runs tests at once, its -test.parallel
 // (GOMAXPROCS unless the run sets it).
 func capacity(pool *serverPool) int {
-	if pool == &legacyPool {
-		if url, _, _ := external(); url != "" {
-			return 1
-		}
-	}
 	if parallel := flag.Lookup("test.parallel"); parallel != nil {
 		if n, err := strconv.Atoi(parallel.Value.String()); err == nil && n > 0 {
 			return n
@@ -473,13 +455,6 @@ func capacity(pool *serverPool) int {
 // newServer is a server for the pool: the external one when LEGION_TEST_NATS_URL and
 // LEGION_TEST_NATS_MONITOR_URL name it, and otherwise a container of Image (start).
 func newServer() (*server, error) {
-	url, monitoring, err := external()
-	if err != nil {
-		return nil, err
-	}
-	if url != "" {
-		return &server{url: url, monitor: monitoring}, nil
-	}
 	container, err := start(Image, startOptions{})
 	if err != nil {
 		return nil, err
