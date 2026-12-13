@@ -336,8 +336,8 @@ only when it succeeds. `latest` still moves, since the image carries no changelo
 
 release_publish moves `latest` and, when release_build decided a release, publishes it: confirms the
 version against the tags inside the concurrency group, checks what build, release_build and
-dispatch_grant handed over, writes SHA256SUMS, tags the commit, tags the release's own Envoy index
-with the version, attests the host binaries, creates the GitHub release and dispatches ci.yaml's
+dispatch_grant handed over, writes SHA256SUMS, tags the commit, attests the host binaries, creates
+the GitHub release, tags the release's own Envoy index with the version and dispatches ci.yaml's
 two-build job at the tag beside the release before it.
 When another run took the version first, it publishes nothing and sees to it that a run releases
 this commit ("Confirm the version"). It runs no Go, no bun and no built binary, only
@@ -436,15 +436,16 @@ and names another digest: Advance latest image writes a new index with the
 `org.opencontainers.image.revision` annotation, whose digest differs from the attested index even
 though it lists the same platform manifests, and that new index has no attestation.
 
-So once Tag release pushed `legion-envoy-vX.Y.Z`, Tag the Envoy image with the release version tags
-`envoy:X.Y.Z` on this run's attested index, as release.yaml's worker_image_release tags the worker
-image: it verifies the index's attestation, makes the tag with `--prefer-index=false`, which with
-one source writes a copy of the source's manifest rather than a new index, and fails unless the
-tag names that same digest. It tags only the index this run built and attested, never a newer one
-that Determine latest picked, so `envoy:X.Y.Z` is the build of the commit `legion-envoy-vX.Y.Z`
-names. The merge-window image gets no version tag: its pin follows the commit of the Dispatch
-release it is paired with, not a release order of its own. `latest` and its annotation stay as they
-are for their readers.
+So once the GitHub release of `legion-envoy-vX.Y.Z` exists, Tag the Envoy image with the release
+version tags `envoy:X.Y.Z` on this run's attested index, as release.yaml's worker_image_release tags
+the worker image: it verifies the index's attestation, makes the tag with `--prefer-index=false`,
+which with one source writes a copy of the source's manifest rather than a new index, and fails
+unless the tag names that same digest. It tags only the index this run built and attested, never a
+newer one that Determine latest picked, so `envoy:X.Y.Z` is the build of the commit
+`legion-envoy-vX.Y.Z` names. The merge-window image gets no version tag: its pin follows the commit
+of the Dispatch release it is paired with, not a release order of its own. `latest` and its
+annotation stay as they are for their readers. A failure of this step leaves the release whole and
+the image with no version tag, so a reader of the version tags stays on the release before it.
 
 ## Why release_publish dispatches the Dispatch builds of ci-caches.yaml
 
