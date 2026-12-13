@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -1349,7 +1350,7 @@ func TestTheRigPanesGhIsTheStandIn(t *testing.T) {
 	if err := execfile.Write(legion, []byte("#!/bin/sh\necho \"legion $*\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := workerbin.Install(stateDir, legion, os.Getenv("PATH")); err != nil {
+	if err := workerbin.Install(stateDir, legion, os.Getenv("PATH"), paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(runDir, "bin"), 0o755); err != nil {

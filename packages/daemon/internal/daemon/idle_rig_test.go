@@ -566,11 +566,11 @@ func (r *idleWakeRig) boot() {
 		clock = r.clock
 	}
 	go func() {
-		done <- run(ctx, r.cfg, logger, overrides{
+		done <- run(ctx, r.cfg, logger, bootEnviron(r.cfg, overrides{
 			listen: heldListen, streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime, clock: clock,
 			idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep, orphanSweep: r.orphanSweep,
 			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t), owedRest: testOwedPassRest,
-		})
+		}))
 	}()
 	r.stopMu.Lock()
 	r.stop, r.done = cancel, done

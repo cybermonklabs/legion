@@ -465,13 +465,15 @@ func (r *lateCompletionLive) pushedHead() string {
 
 // overrides is the daemon this proof boots: the local runtime's own wiring (daemonOverrides), the
 // workflow's App tokens stood in for, and GitHub's stand-in. Claude Code's paths also reach the
-// daemon's own environment, so its boot resolves the same launch the local runtime uses.
+// daemon's own environment, so its boot resolves the same launch the local runtime uses: the
+// process's environment, then tmuxBootEnviron's launcher-first PATH and gh, which the boot
+// requires and which outrank it (envValue), then Claude Code's paths.
 func (r *lateCompletionLive) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	o.workflowTokens, o.githubAPI = r.tokens, r.github.url
 	if launch := r.rt.claude; launch.Binary != "" {
-		o.environ = append(os.Environ(),
-			toolEnv("claude")+"="+launch.Binary, toolEnv("bun")+"="+launch.Bun, claudePluginDirEnv+"="+launch.PluginDir)
+		o.environ = append(os.Environ(), tmuxBootEnviron(r.cfg.StateDir,
+			toolEnv("claude")+"="+launch.Binary, toolEnv("bun")+"="+launch.Bun, claudePluginDirEnv+"="+launch.PluginDir)...)
 	}
 	return o
 }
@@ -923,17 +925,24 @@ func inputOf(call *paneCall) string {
 // pushed head, open on base main, mergeable and clean (its merge state, which the harness's
 // stand-in answers only where a proof sets one); its reviews as none, since the one review the
 // proof reads is the envelope step 5 publishes; and, beyond the stand-in's own answers (its
-// also), the same pull request listed open on the issue's branch, which is the read the
-// implementer's completion in implementing makes of GitHub (api's implementationPullRequest).
+// also), two reads. One is the same pull request listed open on the issue's branch, which is the
+// read the implementer's completion in implementing makes of GitHub (api's
+// implementationPullRequest). The other is main's head, at a commit of its own, which each launch
+// reads before it reads the repository's role file at that commit (repositoryRoles.fetch). The
+// stand-in answers that file 404, so each launch carries none, as a repository with no
+// `.legion/roles/` composes.
 func (r *lateCompletionLive) serveGitHub() {
 	branch := "legion/" + r.key
 	r.github = &liveGitHub{
 		t: r.t, key: r.key, number: r.number, base: "main", sha: r.head, mergeState: "clean",
-		also: map[string]any{"/pulls": []any{map[string]any{
-			"number": r.number, "state": "open",
-			"base": map[string]any{"ref": "main", "repo": map[string]string{"full_name": liveRepo}},
-			"head": map[string]any{"ref": branch, "sha": r.head, "repo": map[string]string{"full_name": liveRepo}},
-		}}},
+		also: map[string]any{
+			"/pulls": []any{map[string]any{
+				"number": r.number, "state": "open",
+				"base": map[string]any{"ref": "main", "repo": map[string]string{"full_name": liveRepo}},
+				"head": map[string]any{"ref": branch, "sha": r.head, "repo": map[string]string{"full_name": liveRepo}},
+			}},
+			"/git/ref/heads/main": map[string]any{"ref": "refs/heads/main", "object": map[string]string{"sha": "1a7e000000000000000000000000000000000000"}},
+		},
 	}
 	r.github.url = githubtest.Server(r.t, githubtest.Spec{Handle: r.github.ServeHTTP})
 }
