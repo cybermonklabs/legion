@@ -955,6 +955,7 @@ for shape in "success()" '"!cancelled()"' "always() && needs.changes.outputs.img
   "github.event.action != 'closed' && needs.changes.outputs.img == 'true'" \
   "github.run_attempt == '1'" \
   "github.run_attempt == '1' && needs.changes.outputs.img == 'true'" \
+  "\${{ (needs.changes.result != 'success' && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload')) || needs.changes.outputs.img == 'true' }}" \
   "\${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && needs.changes.outputs.img == 'true' }}"; do
   shape_index=$((shape_index + 1))
   root=$(fixture "gate-neutral-$shape_index")

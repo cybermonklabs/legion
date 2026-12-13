@@ -55,6 +55,9 @@ These commands use the workflow files at that ref.
 The omp-payload plan records `scope: omp-payload`, retains the actual event and comparison base, and
 requests no ordinary configured population.
 The root also excludes its native test, envoy-go and envoy-go-race-docs fallbacks and its always-run jobs.
+The browser and pgvector image callers put this scope's guard in their failed-planning fallback.
+Successful planning already selects neither image; keeping each planner output as its own disjunct
+lets the image-trigger validator trace its coverage without an exception for the proof scope.
 ci-ok still requires successful planning and the selected proof caller, while accepting those
 explicitly excluded jobs' skips.
 Its pass line says that ordinary CI was not selected.

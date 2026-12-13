@@ -798,7 +798,7 @@ jobs:
 
   browser-image:
     needs: changes
-    if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload') && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.browser_image == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && ((needs.changes.result != 'success' && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload')) || needs.changes.outputs.browser_image == 'true') }}
     uses: ./.github/workflows/ci-image-build.yaml
     permissions: &image-build
       contents: read
@@ -815,7 +815,7 @@ jobs:
 
   pgvector-textsearch-image:
     needs: changes
-    if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload') && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.pgvector_textsearch_image == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && ((needs.changes.result != 'success' && !(github.event_name == 'workflow_dispatch' && inputs.download-retry && inputs.download-retry-scope == 'omp-payload')) || needs.changes.outputs.pgvector_textsearch_image == 'true') }}
     uses: ./.github/workflows/ci-image-build.yaml
     permissions: *image-build
     with:

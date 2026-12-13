@@ -405,7 +405,8 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             ctx["needs"]["changes"]["result"] = "failure"
             self.assertFalse(any(runs(CI_DOC["jobs"][name], Evaluator(ctx, failure=True), name)
                                  for name in ("test", "envoy-go", "envoy-go-race-docs", "lint",
-                                              "priority-conflicts", "browser-image", "typecheck")))
+                                              "priority-conflicts", "browser-image",
+                                              "pgvector-textsearch-image", "typecheck")))
 
         for extra in ({"every-job": True}, {"two-builds-previous": OLD_SHA}, {"formal-models-deep": True}):
             refused = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
