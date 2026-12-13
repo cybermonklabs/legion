@@ -374,6 +374,11 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     Its source-fact translation moves source positions only; fence widths, flags, compressed-run counts/steps/columns and value-lead columns keep their own units.
     The private compressed container record follows the native node's data through drawing, so those facts need not expand into one array entry per line and ancestor.
 
+95. Plain text holding a web address or an email stays plain, through legion's own `./plain-addresses`.
+    `src/lib-headless.ts`'s `serializeProcessor` uses the module's `remarkPlainAddresses` last, right after `remarkWholeCharacterReferences` (84), with a comment naming the module, and the live editor writes through that writer (85).
+    Where a paragraph, heading or table cell holds plain text a GFM literal autolink could read, it reads the whole writing back through the engine's own syntax reader, and writes an empty link inside each literal the textblock does not hold as a link, which the document drops.
+    `./without-empty-texts` exports `textblocksOf` and `withReplaced` for it.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.
