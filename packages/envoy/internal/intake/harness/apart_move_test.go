@@ -104,20 +104,14 @@ func TestAnApartMoveRetriesATransientRefusalAndFailsAPersistentOne(t *testing.T)
 				cancel()
 				moveCtx = ended
 			}
-			refused, err := apartMoveOne(moveCtx, driver, id, "apart-listener-2")
+			started := time.Now()
+			err = apartMoveOne(moveCtx, driver, id, "apart-listener-2")
 			if (err != nil) != row.wantErr {
 				t.Fatalf("the move answered %v, want an error %v", err, row.wantErr)
 			}
 			sent := next.registrations()
 			if len(sent) != row.wantSent {
 				t.Fatalf("the next listener was sent %d registrations, want %d", len(sent), row.wantSent)
-			}
-			wantRefused := min(row.refusals, row.wantSent)
-			if row.ended {
-				wantRefused = 1
-			}
-			if refused != wantRefused {
-				t.Fatalf("the move counted %d failed attempts, want %d", refused, wantRefused)
 			}
 			first := start.registrations()[0]
 			for i, got := range sent {
@@ -129,15 +123,37 @@ func TestAnApartMoveRetriesATransientRefusalAndFailsAPersistentOne(t *testing.T)
 					t.Fatalf("registration %d of the move resumes at %+v, want stream-a at 7, the start's answer", i, got.Delivery.Resume)
 				}
 			}
-			var refusedSeen int
-			for _, rec := range driver.Registrations() {
-				if rec.ListenerInstance == "apart-listener-2" && rec.Status == http.StatusServiceUnavailable {
-					refusedSeen++
-				}
+			wantRefused, wantRetried := min(row.refusals, row.wantSent), 0
+			if row.refusals > 0 && !row.wantErr {
+				wantRetried = 1
 			}
-			if want := min(row.refusals, row.wantSent); refusedSeen != want {
-				t.Fatalf("the registration transcript holds %d refused registrations at the next listener, want %d", refusedSeen, want)
+			refused, retried := apartMoveRefusals(driver.Registrations(), "apart-listener-2", started)
+			if refused != wantRefused || retried != wantRetried {
+				t.Fatalf("the registration transcript reads %d refused move registrations and %d retried moves, want %d and %d", refused, retried, wantRefused, wantRetried)
 			}
 		})
+	}
+}
+
+// A migration's refusal counts read only each session's move attempts: its registrations at the
+// new listener from the move's start up to the first one taken. A refusal before the move, at
+// another listener, or after the session's move was taken is not one of them.
+func TestAMigrationReadsOnlyMoveAttemptsFromTheTranscript(t *testing.T) {
+	t.Parallel()
+	started := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)
+	at := func(seconds int) time.Time { return started.Add(time.Duration(seconds) * time.Second) }
+	registrations := []envoyload.RegistrationTranscript{
+		{SessionID: "a", ListenerInstance: "apart-listener-2", At: at(3), Status: http.StatusOK},
+		{SessionID: "a", ListenerInstance: "apart-listener-2", At: at(1), Status: http.StatusServiceUnavailable},
+		{SessionID: "a", ListenerInstance: "apart-listener-2", At: at(2), Err: "connection reset"},
+		{SessionID: "a", ListenerInstance: "apart-listener-2", At: at(9), Status: http.StatusServiceUnavailable},
+		{SessionID: "b", ListenerInstance: "apart-listener-2", At: at(-5), Status: http.StatusServiceUnavailable},
+		{SessionID: "b", ListenerInstance: "apart-listener-1", At: at(4), Status: http.StatusServiceUnavailable},
+		{SessionID: "b", ListenerInstance: "apart-listener-2", At: at(5), Status: http.StatusOK},
+		{SessionID: "c", ListenerInstance: "apart-listener-2", At: at(6), Status: http.StatusServiceUnavailable},
+	}
+	refused, retried := apartMoveRefusals(registrations, "apart-listener-2", started)
+	if refused != 3 || retried != 1 {
+		t.Fatalf("the transcript reads %d refused move registrations and %d retried moves, want 3 (a twice, c once) and 1 (a)", refused, retried)
 	}
 }

@@ -66,8 +66,9 @@ type apartProfileWork struct {
 
 // apartMigration is one move of the profile's live sessions to a new listener process within
 // apartMoveBound, and the sessions a failed churn left stopped that it started again there.
-// RefusedAttempts counts every move attempt that answered an error, a failed move's last one
-// included, and RetriedMoves the moves the listener took after at least one such attempt.
+// RefusedAttempts and RetriedMoves are read from the sessions' registration transcript
+// (apartMoveRefusals): the move registrations the new listener did not take, and the moved
+// sessions that needed at least one more attempt.
 type apartMigration struct {
 	Instance        string    `json:"instance"`
 	StartedAt       time.Time `json:"started_at"`
@@ -582,9 +583,9 @@ const (
 // move moves every live session to next and starts again there each session a failed churn left
 // stopped, all within apartMoveBound. A move takes the registration retry the profile's other
 // registrations take (apartRegistrationCall), as a client retries a listener's transient refusal;
-// each refused attempt stays in the sessions' registration transcript and is counted here. Each
-// move or start that still fails is recorded as an operation failure, and the migration it
-// returns counts them, so a caller's check reads the move whole.
+// each refused attempt stays in the sessions' registration transcript, which the migration's
+// refusal counts are read from. Each move or start that still fails is recorded as an operation
+// failure, and the migration it returns counts them, so a caller's check reads the move whole.
 func (w *apartProfileWork) move(t *testing.T, next *listenertest.Listener) apartMigration {
 	t.Helper()
 	w.mu.Lock()
@@ -628,17 +629,13 @@ func (w *apartProfileWork) move(t *testing.T, next *listenertest.Listener) apart
 		go func() {
 			defer wg.Done()
 			for id := range ch {
-				refused, err := apartMoveOne(moveCtx, w.sessions, id, instance)
+				err := apartMoveOne(moveCtx, w.sessions, id, instance)
 				counted.Lock()
 				if err != nil {
 					migration.MoveFailed++
 				} else {
 					migration.Moved++
-					if refused > 0 {
-						migration.RetriedMoves++
-					}
 				}
-				migration.RefusedAttempts += refused
 				counted.Unlock()
 				if err != nil {
 					w.failed("session-move", err)
@@ -654,6 +651,7 @@ func (w *apartProfileWork) move(t *testing.T, next *listenertest.Listener) apart
 		}()
 	}
 	wg.Wait()
+	migration.RefusedAttempts, migration.RetriedMoves = apartMoveRefusals(w.sessions.Registrations(), instance, migration.StartedAt)
 	for _, spec := range restore {
 		// The wrapper records a failed start, and in a baseline run keeps the session among the
 		// failed churn rather than among the live ones.
@@ -678,19 +676,39 @@ type apartMover interface {
 }
 
 // apartMoveOne moves session id to instance, retrying a transient refusal as the profile's other
-// registrations do (apartRegistrationCall), and answers how many of its attempts answered an
-// error. A retried MoveSession sends the same session, epoch, client instance, roles and resume
-// point, since a failed attempt leaves the session it moves in place.
-func apartMoveOne(ctx context.Context, sessions apartMover, id, instance string) (int, error) {
-	refused := 0
-	err := apartRegistrationCall(ctx, func() error {
-		err := sessions.MoveSession(ctx, id, instance)
-		if err != nil {
-			refused++
+// registrations do (apartRegistrationCall). A retried MoveSession sends the same session, epoch,
+// client instance, roles and resume point, since a failed attempt leaves the session it moves in
+// place.
+func apartMoveOne(ctx context.Context, sessions apartMover, id, instance string) error {
+	return apartRegistrationCall(ctx, func() error { return sessions.MoveSession(ctx, id, instance) })
+}
+
+// apartMoveRefusals reads a move to instance that started at started from the registration
+// transcript: each session's registrations at instance up to the first one the listener took are
+// its move attempts, since a session registers there on its own only after its move succeeded.
+// It answers the attempts the listener refused or that got no answer, and the sessions it took
+// after at least one of them.
+func apartMoveRefusals(registrations []envoyload.RegistrationTranscript, instance string, started time.Time) (refused, retried int) {
+	slices.SortStableFunc(registrations, func(a, b envoyload.RegistrationTranscript) int { return a.At.Compare(b.At) })
+	taken := map[string]bool{}
+	refusedBy := map[string]bool{}
+	for _, rec := range registrations {
+		if rec.ListenerInstance != instance || rec.At.Before(started) || taken[rec.SessionID] {
+			continue
 		}
-		return err
-	})
-	return refused, err
+		if rec.Status == http.StatusOK {
+			taken[rec.SessionID] = true
+			continue
+		}
+		refused++
+		refusedBy[rec.SessionID] = true
+	}
+	for id := range refusedBy {
+		if taken[id] {
+			retried++
+		}
+	}
+	return refused, retried
 }
 
 func (w *apartProfileWork) snapshot(t *testing.T, start, end time.Time) envoyload.StorageToReceiptSummary {
