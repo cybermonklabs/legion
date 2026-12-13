@@ -313,11 +313,11 @@ func TestSpanEscapeReadsAProofMarkInsideAnAsk(t *testing.T) {
 	}
 }
 
-// spanSpaceStartGoParagraph is what Go's Render writes for the paragraph `  Zed` under any span
-// mark, as main writes it. Canonical Markdown keeps only the marks in renderedMarkTypes
-// (marks.go), so Render writes no span: it writes the paragraph as it writes it without the mark,
-// its first space a character reference, so that a reader keeps both spaces.
-const spanSpaceStartGoParagraph = "&#32; Zed\n"
+// spanSpaceStartRendering is what Render writes for the paragraph `  Zed` under any span mark.
+// Canonical Markdown keeps only the marks in renderedMarkTypes (marks.go), so Render writes no
+// span: it writes the paragraph as it writes it without the mark, its first space a character
+// reference, so that a reader keeps both spaces.
+const spanSpaceStartRendering = "&#x20; Zed\n"
 
 // The comparison fixture span-escape-space-start is one document of seven paragraphs of `  Zed`:
 // the first unmarked, each other under one of the six marks the editor writes as a span. Each
@@ -329,8 +329,8 @@ const spanSpaceStartGoParagraph = "&#32; Zed\n"
 // `Zed` under the span. The engine reads every span as its mark, with the fixture's attributes.
 // Go's reader reads a comment, a suggestion and an ask as the mark too, and authorship, a flag and
 // an approval as the inline HTML of the span's two tags around `Zed`, the opening tag as the
-// fixture gives it (goReadsAs). Go's Render writes no span, so it writes each paragraph as main
-// does (spanSpaceStartGoParagraph), a blank line between two paragraphs, and both readers read
+// fixture gives it (goReadsAs). Render writes no span, so it writes each paragraph as
+// spanSpaceStartRendering gives, a blank line between two paragraphs, and both readers read
 // each paragraph back as the unmarked `  Zed`. The headless engine writes the bytes the fixture
 // records: the case's row for a paragraph alone, and the entry's rendered_by_milkdown for the
 // whole document.
@@ -443,7 +443,7 @@ func TestSpanSpaceStartKeepsBothSpacesFromEachWriterInBothReaders(t *testing.T) 
 				goReads = append(goReads, append([]string{"paragraph"}, spanEscapeReading(reading, mark)...))
 				engineReads = append(engineReads, append([]string{"paragraph"}, spanEscapeReading(reading, asMark)...))
 			}
-			goWrites := strings.Join(slices.Repeat([]string{spanSpaceStartGoParagraph}, len(input.marks)), "\n")
+			goWrites := strings.Join(slices.Repeat([]string{spanSpaceStartRendering}, len(input.marks)), "\n")
 			for offset, writing := range []struct {
 				writer, markdown, exact string
 				goReads, engineReads    [][]string

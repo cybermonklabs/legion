@@ -25,7 +25,7 @@ import {
   quotedListSpacingHandlers,
   quotedListSpacingJoin,
 } from "./quoted-list-spacing.js";
-import { continuesTable, tableContinuationJoin } from "./table-continuation.js";
+import { continuesTable } from "./table-continuation.js";
 import { writtenFootnoteHandlers } from "./written-footnotes.js";
 
 const directive = directiveToMarkdown().handlers?.containerDirective;
@@ -152,7 +152,7 @@ function sublistOnMarkerLineAfterTable(
  *  after a table that no paragraph of words stands right before (`beforeTable`). A lone `-` ends a
  *  standalone table in older readers, where `*` and `+` become refused body rows; after a
  *  paragraph of words `-` would underline it instead. */
-export function hyphenEndsTable(
+function hyphenEndsTable(
   list: Block & { readonly children?: readonly (Block & { readonly checked?: unknown })[] },
   beforeTable: Block | undefined
 ): boolean {
@@ -235,7 +235,7 @@ const extension: Options = {
     ...codeSpanHandlers,
     ...quotedListSpacingHandlers,
   },
-  join: [tableContinuationJoin, quotedListSpacingJoin],
+  join: [quotedListSpacingJoin],
   unsafe: [
     // A `<` in a destination written raw is escaped: a leading one would open an angle-bracket
     // destination, and the escape of any other reads back as the same character.

@@ -1,19 +1,16 @@
 /**
- * remark-stringify `join` rule: a blank line after a table in a tight list item, before a block
- * whose first line the table's body would take as one more row.
+ * Whether a block's first line, written on the line right after a table's last row in a tight
+ * list item, would read back as one more row of the table.
  *
- * A tight item writes its blocks on consecutive lines, and a GFM table's body takes the next line
- * as a row when that line opens no block able to interrupt a paragraph. Four blocks open with such
- * a line: a paragraph, another table, a heading written setext (level 1 or 2, holding a line
- * break), and an ordered list that starts at a number other than 1. Written on the line after the
- * table, each reads back as rows of the table, and its text and marks are lost from the item. The
- * blank line keeps it a block, and the item then reads back spread, as an item holding two
- * paragraphs does. Every other block opens on the line after the table and keeps the item tight.
- * It copies the Go renderer's `continuesTable` (packages/envoy/internal/dispatch/pmdoc/
- * render_list_spacing.go at main 33d76c4f), which wrote this blank line before the one writer.
+ * A GFM table's body takes the next line as a row when that line opens no block able to interrupt
+ * a paragraph. Four blocks open with such a line: a paragraph, another table, a heading written
+ * setext (level 1 or 2, holding a line break), and an ordered list that starts at a number other
+ * than 1. Written on the line after the table, each reads back as rows of the table, and its text
+ * and marks are lost from the item, so the item's join (`nonInterruptingSublistJoin` in
+ * ./empty-list-paragraph.ts) writes a blank line before it, and the item then reads back spread.
+ * Every other block opens on the line after the table and keeps the item tight, a list whose
+ * first item is empty among them: its bare marker ends the table.
  */
-import type { Join } from "mdast-util-to-markdown";
-
 interface Holder {
   readonly type: string;
   readonly value?: unknown;
@@ -48,8 +45,3 @@ export function continuesTable(
       return false;
   }
 }
-
-export const tableContinuationJoin: Join = (left, right, parent) => {
-  if (left.type !== "table" || parent.type !== "listItem" || parent.spread !== false) return;
-  if (continuesTable(right)) return 1;
-};

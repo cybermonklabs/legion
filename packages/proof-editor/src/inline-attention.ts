@@ -1156,14 +1156,15 @@ function needsHeldUnderscore(node: StrongOrEmphasis, parent: Parent, index: numb
   });
 }
 
-/** Touching same-type marks over plain text are one mark to the reader, whatever their stored
- *  markers and junction. Merge those mdast siblings before their handlers run, so their closing
- *  and opening runs never join into literal markers. Raw-control textblocks keep their nesting
- *  repair unchanged. */
+/** Touching same-type marks that hold no strong or emphasis of their own are one mark to the
+ *  reader, whatever their stored markers and junction, and whatever other marks (a strikethrough,
+ *  a link, code) their words carry. Merge those mdast siblings before their handlers run, so their
+ *  closing and opening runs never join into literal markers. Raw-control textblocks keep their
+ *  nesting repair unchanged. */
 export function mergeWordMarks(children: readonly Phrasing[]): Phrasing[] {
   if (children.some(holdsRawControl)) return children as Phrasing[];
   const plain = (node: Phrasing | undefined): node is StrongOrEmphasis =>
-    isStrongOrEmphasis(node) && node.children.every((child) => child.type === "text");
+    isStrongOrEmphasis(node) && !node.children.some(isStrongOrEmphasis);
   const out: Phrasing[] = [];
   for (const node of children) {
     const prior = out.at(-1);

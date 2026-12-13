@@ -39,9 +39,7 @@ import (
 // editor can hold spread true on an item of one block, as Enter leaves it. A block that would read
 // as part of a quote, a sublist or a table right before it in a tight item is written after a blank
 // line, which both readers read as the item's spread, so the rows that hold one assert that item's
-// spread (writerTreeRow.goSpread). The three rows of an italic space and a bold-italic emoji
-// leave Parse's reading of the live editor's writing unasked (writerTreeRow.liveUnreadInGo); the
-// stored-rendering read still reads it back.
+// spread (writerTreeRow.proofSpread).
 func TestBothWritersKeepTheEditorsTreeForBothReaders(t *testing.T) {
 	t.Parallel()
 	rows := writerTreeRows(t)
@@ -58,14 +56,14 @@ func TestBothWritersKeepTheEditorsTreeForBothReaders(t *testing.T) {
 	}
 	const liveWriter = "the live Proof editor"
 	live, headless := liveProofWritings(t, docs), headlessProofWritings(t, docs)
-	// The engine reads every row's writings in one batch: Go's, where Go renders the tree, then
+	// The engine reads every row's writings in one batch: Render's, where it renders the tree, then
 	// both Proof writers'. firstWriting is the index of each row's first writing in that batch.
 	writings := make([][]treeWriting, len(rows))
 	firstWriting := make([]int, len(rows))
 	markdowns := make([]string, 0, 3*len(rows))
 	for index, row := range rows {
 		if renderErrs[index] == nil {
-			writings[index] = append(writings[index], treeWriting{"Go", renderings[index], row.goWrites, row.goSpread})
+			writings[index] = append(writings[index], treeWriting{"Render", renderings[index], row.proofWrites, row.proofSpread})
 		}
 		writings[index] = append(writings[index],
 			treeWriting{liveWriter, live[index], row.proofWrites, row.proofSpread},
@@ -84,15 +82,11 @@ func TestBothWritersKeepTheEditorsTreeForBothReaders(t *testing.T) {
 			want := asMarkdownHoldsIt(row.doc)
 			for _, writing := range writings[index] {
 				wanted := want
-				if writing.writer != "Go" && row.proofRead != nil {
+				if row.proofRead != nil {
 					wanted = row.proofRead
 				}
 				if writing.exact != "" && writing.markdown != writing.exact {
 					t.Errorf("%s writes the tree as %q, want %q", writing.writer, writing.markdown, writing.exact)
-				}
-				if writing.writer == liveWriter && row.liveUnreadInGo != "" {
-					t.Logf("%s writes the tree as %q, which Go's reader is not asked to read back: %s", writing.writer, writing.markdown, row.liveUnreadInGo)
-					continue
 				}
 				if back, err := Parse(writing.markdown); err != nil {
 					t.Errorf("%s writes the tree as %q, which Go does not read: %v", writing.writer, writing.markdown, err)
@@ -102,7 +96,7 @@ func TestBothWritersKeepTheEditorsTreeForBothReaders(t *testing.T) {
 			}
 			for offset, writing := range writings[index] {
 				wanted := want
-				if writing.writer != "Go" && row.proofRead != nil {
+				if row.proofRead != nil {
 					wanted = row.proofRead
 				}
 				if engine := readings[firstWriting[index]+offset]; engine == nil {
@@ -200,8 +194,9 @@ func TestAnEmojiAfterARunOfMarksThatHoldWordsIsWrittenAsItself(t *testing.T) {
 // Runs whose markers differ before a tab under a bold that also holds words (mergedTailThenTab,
 // the tab's bold holding `d`), with a U+0000 at the end, a line feed inside, or a hard break after
 // them in a heading of level 2, which is written setext, or of level 3, where the break is written
-// as a space. The engine reads Render's writing of each back as the tree, the U+0000 written as the
-// same tree holding U+FFFD in its place, and the layout's splice writes each block as Render does.
+// as a space. Render writes each, the U+0000 as the same tree holding U+FFFD in its place, and the
+// layout's splice writes each block as Render does. Markdown holds none of them exactly: a line
+// feed in a text and a hard break in a heading of level 3 are written as a hard break and a space.
 func TestTheEndOfAMergedTextOutlivesEachCopyOfIt(t *testing.T) {
 	t.Parallel()
 	hardBreak := func() *Node {
@@ -230,9 +225,7 @@ func TestTheEndOfAMergedTextOutlivesEachCopyOfIt(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Render: %v", err)
 			}
-			if tree.same == nil {
-				readsBackThroughRender(t, doc)
-			} else {
+			if tree.same != nil {
 				same, err := Render(holdingInline(t, tree.seed, tree.same()))
 				if err != nil {
 					t.Fatalf("Render: %v", err)
@@ -248,9 +241,9 @@ func TestTheEndOfAMergedTextOutlivesEachCopyOfIt(t *testing.T) {
 
 // A code text under bold runs whose markers differ, split at a `|` after an odd run of
 // backslashes in a table cell, the code going on after the `|` or ending in it, then a space under
-// the later bold. The engine reads Render's writing of the table back as the tree, the layout's
-// splice writes it as Render does, and the scan of the stored cell for such code (TableCodePipes)
-// names the one span.
+// the later bold. Render writes the table, the layout's splice writes it as Render does, and the
+// scan of the stored cell for such code (TableCodePipes) names the one span. A `|` in a table
+// cell's code is written outside the code, so the cell reads back with the `|` unmarked.
 func TestTheEndOfAMergedCodeTextOutlivesItsSplitInATableCell(t *testing.T) {
 	t.Parallel()
 	code := Mark{Type: "inlineCode"}
@@ -268,7 +261,9 @@ func TestTheEndOfAMergedCodeTextOutlivesItsSplitInATableCell(t *testing.T) {
 				textNode(" ", []Mark{strongMark("*")}),
 			}
 			doc := holdingInline(t, "| X |\n| - |\n| c |\n", cellNodes)
-			readsBackThroughRender(t, doc)
+			if _, err := Render(doc); err != nil {
+				t.Fatalf("Render: %v", err)
+			}
 			spliceBeforeAParagraph(t, "| X |\n| - |\n| c |\n", cellNodes)
 			pipes, err := TableCodePipes(doc.Children[0])
 			if err != nil {
@@ -360,19 +355,13 @@ type writerTreeRow struct {
 	name string
 	// doc is the tree the editor held.
 	doc *Node
-	// proofRead is the browser writers' expected tree where Milkdown moves an edge space out
-	// of a mark holding words. Go keeps that mark, so its expected tree is still doc.
+	// proofRead, where set, is the tree each writing reads back as, where the writer moves an edge
+	// space out of a mark holding words; elsewhere it is doc.
 	proofRead *Node
-	// goWrites and proofWrites are the exact Markdown Go's Render and the Proof editor write for
-	// doc, compared where set.
-	goWrites, proofWrites string
-	// goSpread and proofSpread are the spread the item itemHoldingBlockAfterContainer finds reads
-	// back with from Go's and from the Proof editor's Markdown.
-	goSpread, proofSpread spreadWant
-	// liveUnreadInGo, where set, is why the live Proof editor's Markdown is not read back in Go's
-	// reader: a fault of that writer that another change fixes. The engine still reads it back, and
-	// Go's reader still reads back the other writers' Markdown.
-	liveUnreadInGo string
+	// proofWrites is the exact Markdown each writer writes for doc, compared where set.
+	proofWrites string
+	// proofSpread is the spread the item itemHoldingBlockAfterContainer finds reads back with.
+	proofSpread spreadWant
 }
 
 // treeWriting is the Markdown one writer writes for a row's tree, with what the row asserts of it.
@@ -821,15 +810,6 @@ func indented(block string, width int) string {
 	return strings.Join(lines, "\n")
 }
 
-// bareDashAfterTable is what Go's Render writes, by the item's marker, for a tight item whose first
-// paragraph is empty and which holds a table and then a list whose only item is empty: the bare `-`
-// on the line right after the table's last row, which both readers read as an empty item there, and
-// the item tight. The Proof editor writes a blank line before that list.
-var bareDashAfterTable = map[string]string{
-	"- ":  "- | a |\n  | --- |\n  | b |\n  - \n",
-	"1. ": "1. | a |\n   | --- |\n   | b |\n   - \n",
-}
-
 // writerTreeRows is the rows of TestBothWritersKeepTheEditorsTreeForBothReaders, each named for
 // its edit: each built from a seed that Parse reads as the tree the editor's seed made, then
 // edited as the editor edited it.
@@ -867,30 +847,30 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	// Each tight row whose item holds a table and then a block that would read as one more row of
 	// it, on the line right after its last row, asserts that item's spread.
 	for _, deleted := range []struct {
-		name, seed            string
-		goSpread, proofSpread spreadWant
+		name, seed  string
+		proofSpread spreadWant
 	}{
-		{"two markers right after an item's words", "- P\n  - - X\n", spreadUnasserted, spreadUnasserted},
-		{"three markers right after an item's words", "- P\n  - - - X\n", spreadUnasserted, spreadUnasserted},
-		{"two markers, the inner an ordered list past 1, right after an item's words", "- P\n\n  - 2. X\n", spreadUnasserted, spreadUnasserted},
-		{"an empty sub-item over a sublist past 1 as the first item", "- 2. X\n", spreadUnasserted, spreadUnasserted},
-		{"an item over an ordered sublist past 1 that holds words, right after an item's words (BX made B)", "- P\n\n  - 2. BX\n", spreadUnasserted, spreadUnasserted},
+		{"two markers right after an item's words", "- P\n  - - X\n", spreadUnasserted},
+		{"three markers right after an item's words", "- P\n  - - - X\n", spreadUnasserted},
+		{"two markers, the inner an ordered list past 1, right after an item's words", "- P\n\n  - 2. X\n", spreadUnasserted},
+		{"an empty sub-item over a sublist past 1 as the first item", "- 2. X\n", spreadUnasserted},
+		{"an item over an ordered sublist past 1 that holds words, right after an item's words (BX made B)", "- P\n\n  - 2. BX\n", spreadUnasserted},
 		// Both writers write the list on its first item's marker line, `- - ` and `1. - `, which
 		// interrupts the table, with no blank line before it.
-		{"two markers right after a table in an item (`*` marker)", "- | a |\n  | - |\n  | b |\n\n  * - X\n", spreadUnasserted, spreadUnasserted},
-		{"two markers right after a table in an item (ordered marker)", "- | a |\n  | - |\n  | b |\n\n  1. - X\n", spreadUnasserted, spreadUnasserted},
-		// For the `*` row Go writes the bare `-` there (bareDashAfterTable); for the ordered row it
-		// writes a blank line before the list (continuesTable), which reads back spread.
-		{"an empty item right after a table in an item (`*` marker)", "- | a |\n  | - |\n  | b |\n\n  * X\n", readsTight, readsSpread},
-		{"an empty item right after a table in an item (ordered marker)", "- | a |\n  | - |\n  | b |\n\n  1. X\n", readsSpread, readsSpread},
+		{"two markers right after a table in an item (`*` marker)", "- | a |\n  | - |\n  | b |\n\n  * - X\n", spreadUnasserted},
+		{"two markers right after a table in an item (ordered marker)", "- | a |\n  | - |\n  | b |\n\n  1. - X\n", spreadUnasserted},
+		// For the `*` row the writer writes a lone `-` there, which ends the table; for the ordered
+		// row it writes a blank line before the list, which reads back spread.
+		{"an empty item right after a table in an item (`*` marker)", "- | a |\n  | - |\n  | b |\n\n  * X\n", readsTight},
+		{"an empty item right after a table in an item (ordered marker)", "- | a |\n  | - |\n  | b |\n\n  1. X\n", readsSpread},
 		// Both writers write the code block's fence on the item's marker line.
-		{"an empty paragraph and a code block right after a table in an item", "- | a |\n  | - |\n  | b |\n\n  * X\n    ```\n    c\n    ```\n", spreadUnasserted, spreadUnasserted},
-		{"a paragraph right after a table in an item", "- | a |\n  | - |\n  | b |\n\n  X Y\n", readsSpread, readsSpread},
+		{"an empty paragraph and a code block right after a table in an item", "- | a |\n  | - |\n  | b |\n\n  * X\n    ```\n    c\n    ```\n", spreadUnasserted},
+		{"a paragraph right after a table in an item", "- | a |\n  | - |\n  | b |\n\n  X Y\n", readsSpread},
 	} {
 		name := "X deleted (Backspace) from " + deleted.name
 		add(writerTreeRow{name: name}, deleted.seed, deleting("X"))
 		if strings.Contains(deleted.seed, "\n\n") {
-			add(writerTreeRow{name: name + ", every list made tight", goSpread: deleted.goSpread, proofSpread: deleted.proofSpread}, deleted.seed, deleting("X"), tightening)
+			add(writerTreeRow{name: name + ", every list made tight", proofSpread: deleted.proofSpread}, deleted.seed, deleting("X"), tightening)
 		}
 		add(writerTreeRow{name: name + ", in a quote"}, quoted(deleted.seed), deleting("X"))
 	}
@@ -938,8 +918,8 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	// `y` after a quote or a sublist that ends in a paragraph would read as a lazy line of that
 	// paragraph, so both writers write a blank line before it, and the item holding it reads back
 	// spread. Inside a quote, a sublist's item followed by that blank line reads back tight in both
-	// readers, from every writer's Markdown, Go's Render's included: neither reads the line `>`
-	// there as a blank line between the outer item's blocks.
+	// readers, from every writer's Markdown: neither reads the line `>` there as a blank line between
+	// the outer item's blocks.
 	for _, after := range []struct{ name, seed string }{
 		{"a quote and then y in a tight sub-item whose first paragraph is empty, bullet sublist under a bullet list", "- P\n  - > q\n\n    y\n  - b\n- Q\n"},
 		{"a quote and then y in a tight sub-item whose first paragraph is empty, ordered sublist under a bullet list", "- P\n  1. > q\n\n     y\n  2. b\n- Q\n"},
@@ -948,19 +928,19 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		{"a quote and then y in a tight item whose first paragraph holds words", "- x\n  > q\n\n  y\n"},
 		{"a sublist whose last item holds a, then y, in a tight item that holds x", "- x\n  - a\n\n  y\n"},
 	} {
-		add(writerTreeRow{name: after.name, goSpread: readsSpread, proofSpread: readsSpread}, after.seed, tightening)
+		add(writerTreeRow{name: after.name, proofSpread: readsSpread}, after.seed, tightening)
 		inQuote := readsSpread
 		if strings.HasPrefix(after.name, "a sublist") {
 			inQuote = readsTight
 		}
-		add(writerTreeRow{name: after.name + ", in a quote", goSpread: inQuote, proofSpread: inQuote}, quoted(after.seed), tightening)
+		add(writerTreeRow{name: after.name + ", in a quote", proofSpread: inQuote}, quoted(after.seed), tightening)
 	}
 
 	// A sublist that ends in an empty item, then another block of the spread item that holds it:
 	// the sublist's only words deleted, and then the item's own where the name says so, which
-	// leaves the item spread. goldmark ends an item at a blank line after an empty item inside it,
-	// so both writers write the next block on the line right after the empty item's marker; the
-	// item's spread is left unasserted.
+	// leaves the item spread. goldmark, which the server builds before the one engine read with, ends
+	// an item at a blank line after an empty item inside it, so the writer writes the next block on
+	// the line right after the empty item's marker; the item's spread is left unasserted.
 	for _, emptied := range []struct {
 		name, seed string
 		words      []string
@@ -975,31 +955,29 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 			edits = append(edits, deleting(word))
 		}
 		name := "a sublist ending in an empty item, " + emptied.name
-		add(writerTreeRow{name: name, goSpread: spreadUnasserted, proofSpread: spreadUnasserted}, emptied.seed, edits...)
-		add(writerTreeRow{name: name + ", in a quote", goSpread: spreadUnasserted, proofSpread: spreadUnasserted}, quoted(emptied.seed), edits...)
+		add(writerTreeRow{name: name, proofSpread: spreadUnasserted}, emptied.seed, edits...)
+		add(writerTreeRow{name: name + ", in a quote", proofSpread: spreadUnasserted}, quoted(emptied.seed), edits...)
 	}
 
 	// The heading handler drops its final run of hard breaks. Empty or left on one ATX line,
 	// a heading opens right after the table or quote without spreading the item.
 	for _, before := range []struct {
-		name, block, goBlock, proofBlock string
+		name, block, proofBlock string
 	}{
-		{"table", "| a |\n| :- |\n| b |", "| a |\n| :--- |\n| b |", "| a  |\n| :- |\n| b  |"},
-		{"quote", "> q", "> q", "> q"},
+		{"table", "| a |\n| :- |\n| b |", "| a  |\n| :- |\n| b  |"},
+		{"quote", "> q", "> q"},
 	} {
 		seed := "- P\n" + indented(before.block, 2) + "\n  # Zed\n"
 		for _, empty := range []bool{true, false} {
-			heading, goHeading, proofHeading := "a heading ending in two hard breaks", "# Zed", "# Zed"
+			heading, proofHeading := "a heading ending in two hard breaks", "# Zed"
 			edit := insertingBreaks("Zed", 2, false, noSoftBreak)
 			if empty {
-				heading, goHeading, proofHeading = "an empty heading", "# ", "#"
+				heading, proofHeading = "an empty heading", "#"
 				edit = deleting("Zed")
 			}
 			add(writerTreeRow{
 				name:        "a " + before.name + " then " + heading + " in a tight item",
-				goWrites:    "- P\n" + indented(before.goBlock, 2) + "\n  " + goHeading + "\n",
 				proofWrites: "* P\n" + indented(before.proofBlock, 2) + "\n  " + proofHeading + "\n",
-				goSpread:    readsTight,
 				proofSpread: readsTight,
 			}, seed, edit, tightening)
 		}
@@ -1037,56 +1015,45 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	add(writerTreeRow{name: "a strikethrough space between Zed and More"}, "ZedXMore\n", replacingText("X", " ", "strike_through"))
 	// Space-only attention marks must not merge with a neighbouring asterisk mark. The two
 	// browser writers and Go use underscores for the space mark, at either end and in the middle.
-	for _, space := range []struct{ name, seed, mark, goWrites, proofWrites string }{
-		{"italic Zed then a bold space", "*Zed*X\n", "strong", "*Zed*__&#32;__\n", "*Zed*__&#x20;__\n"},
-		{"bold Zed then an italic space and More", "**Zed**XMore\n", "emphasis", "**Zed**_&#32;_&#77;ore\n", "**Zed**_&#x20;_&#x4D;ore\n"},
-		{"a bold space before italic More", "X*More*\n", "strong", "__&#32;__*More*\n", "__&#x20;__*More*\n"},
-		{"a bold space between italic words", "*Zed*X*More*\n", "strong", "*Zed*__&#32;__*More*\n", "*Zed*__&#x20;__*More*\n"},
-		{"an italic space before bold More", "X**More**\n", "emphasis", "_&#32;_**More**\n", "_&#x20;_**More**\n"},
-		{"an italic space before bold x", "X**x**\n", "emphasis", "_&#32;_**x**\n", "_&#x20;_**x**\n"},
-		{"an italic space after bold Zed", "**Zed**X\n", "emphasis", "**Zed**_&#32;_\n", "**Zed**_&#x20;_\n"},
+	for _, space := range []struct{ name, seed, mark, proofWrites string }{
+		{"italic Zed then a bold space", "*Zed*X\n", "strong", "*Ze&#x64;***&#x20;**\n"},
+		{"bold Zed then an italic space and More", "**Zed**XMore\n", "emphasis", "**Ze&#x64;***&#x20;*&#x4D;ore\n"},
+		{"a bold space before italic More", "X*More*\n", "strong", "**&#x20;***&#x4D;ore*\n"},
+		{"a bold space between italic words", "*Zed*X*More*\n", "strong", "*Ze&#x64;***&#x20;***&#x4D;ore*\n"},
+		{"an italic space before bold More", "X**More**\n", "emphasis", "*&#x20;***&#x4D;ore**\n"},
+		{"an italic space before bold x", "X**x**\n", "emphasis", "_&#x20;_**x**\n"},
+		{"an italic space after bold Zed", "**Zed**X\n", "emphasis", "**Ze&#x64;***&#x20;*\n"},
 	} {
-		add(writerTreeRow{name: space.name, goWrites: space.goWrites, proofWrites: space.proofWrites},
+		add(writerTreeRow{name: space.name, proofWrites: space.proofWrites},
 			space.seed, replacingText("X", " ", space.mark))
 	}
-	for _, astral := range []struct{ name, character, hex, decimal string }{
-		{"an emoji", "😀", "&#x1F600;", "&#128512;"},
-		{"an astral letter", "𝐀", "&#x1D400;", "&#119808;"},
+	for _, astral := range []struct{ name, character, hex string }{
+		{"an emoji", "😀", "&#x1F600;"},
+		{"an astral letter", "𝐀", "&#x1D400;"},
 	} {
 		for _, mark := range []struct{ kind, delimiter string }{
 			{"strong", "**"}, {"emphasis", "*"}, {"strike_through", "~~"},
 		} {
 			for _, before := range []bool{true, false} {
 				where, seed := "before", astral.character+"XMore\n"
-				goWrites := astral.decimal + mark.delimiter + "&#32;" + mark.delimiter + "&#77;ore\n"
 				proofWrites := astral.hex + mark.delimiter + "&#x20;" + mark.delimiter + "&#x4D;ore\n"
 				if !before {
 					where, seed = "after", "ZedX"+astral.character+"\n"
-					goWrites = "Ze&#100;" + mark.delimiter + "&#32;" + mark.delimiter + astral.decimal + "\n"
 					proofWrites = "Ze&#x64;" + mark.delimiter + "&#x20;" + mark.delimiter + astral.hex + "\n"
 				}
 				add(writerTreeRow{
-					name:     astral.name + " " + where + " a " + mark.kind + " space",
-					goWrites: goWrites, proofWrites: proofWrites,
+					name:        astral.name + " " + where + " a " + mark.kind + " space",
+					proofWrites: proofWrites,
 				}, seed, replacingText("X", " ", mark.kind))
 			}
 		}
 	}
 	add(writerTreeRow{
 		name:        "both spaces when an outer bold mark also holds words",
-		goWrites:    "Ze&#100;**&#32;*&#32;*&#77;ore**\n",
-		proofWrites: "Zed ***&#x20;*&#x4D;ore**\n",
+		proofWrites: "Ze&#x64;**&#x20;*&#x20;*&#x4D;ore**\n",
 	}, "Zed**X*Y*More**\n", replacingText("X", " ", ""), replacingText("Y", " ", ""))
-	// Milkdown moves the outer mark's first space out; the nested space and More keep their marks.
-	browserRead, err := Parse("Zed ***Y*More**\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	replacingText("Y", " ", "")(t, browserRead)
-	rows[len(rows)-1].proofRead = browserRead
 	add(writerTreeRow{
 		name:        "a space between bold words inside italic words",
-		goWrites:    "*Use&#32;****Ctrl****&#32;****C****&#32;to copy*\n",
 		proofWrites: "*Use **Ctrl** **C** to copy*\n",
 	}, "*Use **Ctrl** **C** to copy*\n")
 
@@ -1119,69 +1086,68 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	// again, beside a mark of only spaces or tabs: bold Zed (`_`), a bold-italic space (`*`) and bold
 	// More (`*`) in a paragraph, a quote and a list item, and the inputs of a generated sweep over
 	// mixed markers (mixed-marker sweep), each in its own container. Every writer's Markdown reads
-	// back in both readers with every mark, and no delimiter as text; goWrites is the paragraph's line
-	// as Go writes it, after the container's markers. Both readers read every marker as `*`, so the
-	// two Zed texts of sweep 11, whose marks differ only in their markers, read back as one text
-	// (asMarkdownHoldsIt).
+	// back in both readers with every mark, and no delimiter as text. Both readers read every marker
+	// as `*`, so the two Zed texts of sweep 11, whose marks differ only in their markers, read back as
+	// one text (asMarkdownHoldsIt).
 	boldItalic := func(value, marker string) *Node {
 		return textNode(value, []Mark{strongMark(marker), emphasisMark(marker)})
 	}
 	for _, input := range []struct {
-		name, container, goWrites string
-		nodes                     []*Node
+		name, container string
+		nodes           []*Node
 	}{
-		{"bold Zed marked _, a bold-italic space marked *, bold More marked *", "", "**Ze&#100;*****&#32;*&#77;ore**", []*Node{
+		{"bold Zed marked _, a bold-italic space marked *, bold More marked *", "", []*Node{
 			bold("Zed", "_"), boldItalic(" ", "*"), bold("More", "*"),
 		}},
-		{"mixed-marker sweep 1: an italic double space, bold-italic x and an italic flag", "a list item", "*&#32;&#32;****x****🇺🇸*", []*Node{
+		{"mixed-marker sweep 1: an italic double space, bold-italic x and an italic flag", "a list item", []*Node{
 			italic("  ", "*"), boldItalic("x", "_"), italic("🇺🇸", "*"),
 		}},
-		{"mixed-marker sweep 2: bold-italic punctuation, a bold flag, a bold-italic tab and a bold emoji", "a list item", "***!*&#127482;&#127480;*****&#9;*&#128512;**", []*Node{
+		{"mixed-marker sweep 2: bold-italic punctuation, a bold flag, a bold-italic tab and a bold emoji", "a list item", []*Node{
 			boldItalic("!", "_"), bold("🇺🇸", "_"), boldItalic("\t", "*"), bold("😀", "*"),
 		}},
-		{"mixed-marker sweep 3: bold d, a bold-italic double space and bold words", "a list item", "**&#100;*****&#32;&#32;*&#97; b**", []*Node{
+		{"mixed-marker sweep 3: bold d, a bold-italic double space and bold words", "a list item", []*Node{
 			bold("d", "_"), boldItalic("  ", "*"), bold("a b", "*"),
 		}},
-		{"mixed-marker sweep 4: italic x, a bold emoji, a bold-italic double space and bold punctuation", "a list item", "*&#120;***&#128512;*****&#32;&#32;*!**", []*Node{
+		{"mixed-marker sweep 4: italic x, a bold emoji, a bold-italic double space and bold punctuation", "a list item", []*Node{
 			italic("x", "*"), bold("😀", "_"), boldItalic("  ", "*"), bold("!", "*"),
 		}},
-		{"mixed-marker sweep 5: a bold emoji, a bold-italic space and a bold emoji", "a list item", "**&#128512;*****&#32;*&#128512;**", []*Node{
+		{"mixed-marker sweep 5: a bold emoji, a bold-italic space and a bold emoji", "a list item", []*Node{
 			bold("😀", "_"), boldItalic(" ", "*"), bold("😀", "*"),
 		}},
-		{"mixed-marker sweep 6: bold Zed and a flag, a bold-italic space and a bold flag", "a quote", "**Zed\U0001F1FA&#127480;*****&#32;*&#127482;\U0001F1F8**", []*Node{
+		{"mixed-marker sweep 6: bold Zed and a flag, a bold-italic space and a bold flag", "a quote", []*Node{
 			bold("Zed🇺🇸", "*"), boldItalic(" ", "_"), bold("🇺🇸", "_"),
 		}},
-		{"mixed-marker sweep 7: bold words, a bold-italic double space, a bold flag and strikethrough x", "a quote", "**a &#98;*****&#32;&#32;*&#127482;\U0001F1F8**~~x~~", []*Node{
+		{"mixed-marker sweep 7: bold words, a bold-italic double space, a bold flag and strikethrough x", "a quote", []*Node{
 			bold("a b", "_"), boldItalic("  ", "*"), bold("🇺🇸", "*"), textNode("x", []Mark{{Type: "strike_through"}}),
 		}},
-		{"mixed-marker sweep 8: bold words, a bold-italic tab and bold punctuation", "a quote", "**a &#98;*****&#9;*!**", []*Node{
+		{"mixed-marker sweep 8: bold words, a bold-italic tab and bold punctuation", "a quote", []*Node{
 			bold("a b", "_"), boldItalic("\t", "*"), bold("!", "*"),
 		}},
-		{"mixed-marker sweep 9: bold-italic d, italic x, a bold-italic tab and italic punctuation", "a quote", "***d**&#120;****&#9;**!*", []*Node{
+		{"mixed-marker sweep 9: bold-italic d, italic x, a bold-italic tab and italic punctuation", "a quote", []*Node{
 			boldItalic("d", "*"), italic("x", "*"), boldItalic("\t", "_"), italic("!", "_"),
 		}},
-		{"mixed-marker sweep 10: a bold emoji, a bold-italic space and bold punctuation", "a quote", "**&#128512;*****&#32;*!**", []*Node{
+		{"mixed-marker sweep 10: a bold emoji, a bold-italic space and bold punctuation", "a quote", []*Node{
 			bold("😀", "_"), boldItalic(" ", "*"), bold("!", "*"),
 		}},
-		{"mixed-marker sweep 11: an italic double space, bold-italic words with different markers and italic words", "a paragraph", "*&#32;&#32;****ZedZed****Zed*", []*Node{
+		{"mixed-marker sweep 11: an italic double space, bold-italic words with different markers and italic words", "a paragraph", []*Node{
 			italic("  ", "*"), boldItalic("Zed", "_"), boldItalic("Zed", "*"), italic("Zed", "*"),
 		}},
-		{"mixed-marker sweep 12: an italic double space, bold-italic x, italic d and bold x", "a paragraph", "*&#32;&#32;****x****d***x**", []*Node{
+		{"mixed-marker sweep 12: an italic double space, bold-italic x, italic d and bold x", "a paragraph", []*Node{
 			italic("  ", "*"), boldItalic("x", "_"), italic("d", "*"), bold("x", "_"),
 		}},
-		{"mixed-marker sweep 13: an italic double space, bold-italic Zed and an italic emoji", "a paragraph", "*&#32;&#32;****Zed****😀*", []*Node{
+		{"mixed-marker sweep 13: an italic double space, bold-italic Zed and an italic emoji", "a paragraph", []*Node{
 			italic("  ", "_"), boldItalic("Zed", "*"), italic("😀", "_"),
 		}},
-		{"mixed-marker sweep 14: an italic space, bold-italic d and italic punctuation", "a paragraph", "*&#32;****d****!*", []*Node{
+		{"mixed-marker sweep 14: an italic space, bold-italic d and italic punctuation", "a paragraph", []*Node{
 			italic(" ", "*"), boldItalic("d", "_"), italic("!", "*"),
 		}},
-		{"mixed-marker sweep 15: bold words, a bold-italic space and bold x", "a paragraph", "**a &#98;*****&#32;*&#120;**", []*Node{
+		{"mixed-marker sweep 15: bold words, a bold-italic space and bold x", "a paragraph", []*Node{
 			bold("a b", "_"), boldItalic(" ", "*"), bold("x", "*"),
 		}},
-		{"mixed-marker sweep 16: italic d, bold Zed, a bold-italic double space and a bold flag", "a paragraph", "*d***Ze&#100;*****&#32;&#32;*&#127482;\U0001F1F8**", []*Node{
+		{"mixed-marker sweep 16: italic d, bold Zed, a bold-italic double space and a bold flag", "a paragraph", []*Node{
 			italic("d", "*"), bold("Zed", "_"), boldItalic("  ", "*"), bold("🇺🇸", "*"),
 		}},
-		{"mixed-marker sweep 17: bold-italic x, bold punctuation, a bold-italic double space and bold punctuation", "a paragraph", "***&#120;*****!*****&#32;&#32;*!**", []*Node{
+		{"mixed-marker sweep 17: bold-italic x, bold punctuation, a bold-italic double space and bold punctuation", "a paragraph", []*Node{
 			boldItalic("x", "*"), bold("!", "_"), boldItalic("  ", "*"), bold("!", "*"),
 		}},
 	} {
@@ -1195,32 +1161,22 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 				copied := *node
 				nodes[at] = &copied
 			}
-			add(writerTreeRow{name: input.name + ", in " + container.name, goWrites: container.markers + input.goWrites + "\n"},
+			add(writerTreeRow{name: input.name + ", in " + container.name},
 				container.seed, setInline(nodes))
 		}
 	}
 
 	// An emoji, a flag or a ZWJ sequence at the edge of a word mark beside a mark of only a space, in
-	// a paragraph, a quote and a list item. Go's reader counts the character as punctuation, and the
-	// engine reads one UTF-16 unit of it, which is neither whitespace nor punctuation to it, so each
-	// writer writes each delimiter beside it to open or close in both readers. In the last input the
-	// italic covers the space and the emoji, so Milkdown moves the space out of that mark, and both
-	// browser writers write the space unmarked (proofRead); Go keeps the italic on the space and
-	// writes the emoji after the fused run `****` as a character reference
-	// (closesBeforeAstralPunctuation). The live editor writes the `x` after `***😀***` unencoded,
-	// which Go's reader reads as text: a delimiter at a punctuation boundary between a mark that
-	// holds words and the text outside it, which the repair of the inline writers fixes, so for those
-	// three rows the engine alone reads that writing back (liveUnreadInGo). Each row also gives the
-	// exact line Go writes.
+	// a paragraph, a quote and a list item. The engine reads one UTF-16 unit of the character, which
+	// is neither whitespace nor punctuation to it, so the writer writes each delimiter beside it to
+	// open or close. In the last input the italic covers the space and the emoji, and the writings
+	// read back as browserNodes give (proofRead).
 	type emojiEdge struct {
 		name  string
 		nodes func() []*Node
 		// browserNodes, where set, is the paragraph's children as both browser writers' Markdown
 		// reads back, where Milkdown moves a space out of a mark.
 		browserNodes func() []*Node
-		// goWrites is the paragraph's line as Go writes it, after the container's markers.
-		goWrites       string
-		liveUnreadInGo string
 	}
 	var edges []emojiEdge
 	for _, character := range []struct{ name, value string }{{"an emoji", "😀"}, {"a flag", "🇺🇸"}, {"a ZWJ sequence", "👩\u200d💻"}} {
@@ -1229,7 +1185,6 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 			nodes: func() []*Node {
 				return []*Node{textNode("A", nil), italic(character.value+"Mid", "*"), bold(" ", "*"), textNode("x", nil)}
 			},
-			goWrites: "&#65;*" + character.value + "Mid*__&#32;__&#120;",
 		})
 	}
 	edges = append(edges, emojiEdge{
@@ -1237,24 +1192,16 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		nodes: func() []*Node {
 			return []*Node{textNode("A", nil), italic(" ", "*"), bold("😀", "*"), textNode("x", nil)}
 		},
-		goWrites: "&#65;_&#32;_**&#128512;**&#120;",
 	}, emojiEdge{
 		name: "A, an italic space, a bold-italic emoji and x",
 		nodes: func() []*Node {
 			return []*Node{textNode("A", nil), italic(" ", "*"), boldItalic("😀", "*"), textNode("x", nil)}
 		},
 		browserNodes: func() []*Node { return []*Node{textNode("A ", nil), boldItalic("😀", "*"), textNode("x", nil)} },
-		goWrites:     "&#65;*&#32;****&#128512;***&#120;",
-		liveUnreadInGo: "the live editor writes the x after the bold-italic emoji unencoded, a delimiter at a punctuation " +
-			"boundary between a mark that holds words and the text outside it, which the repair of the inline writers fixes",
 	})
 	for _, edge := range edges {
 		for _, container := range inlineContainers {
-			add(writerTreeRow{
-				name:           "emoji edge: " + edge.name + ", in " + container.name,
-				goWrites:       container.markers + edge.goWrites + "\n",
-				liveUnreadInGo: edge.liveUnreadInGo,
-			}, container.seed, setInline(edge.nodes()))
+			add(writerTreeRow{name: "emoji edge: " + edge.name + ", in " + container.name}, container.seed, setInline(edge.nodes()))
 			if edge.browserNodes == nil {
 				continue
 			}
@@ -1313,22 +1260,21 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	// empty item, whose first paragraph holds only a soft line break, hard breaks that end in one, or
 	// a soft line break and then a hard break: a paragraph both writers write as nothing, so the
 	// sub-item writes its sublist on its marker's line, and the sublist stays in it; at the top level
-	// and in a quote. The last pins Go's writing (goWrites).
+	// and in a quote.
 	const softBreakSeed = "- P\n  | a |\n  | - |\n  | b |\n\n  - Z\n\n    -\n    - Kid\n"
 	for _, holds := range []struct {
-		what     string
-		breaks   int
-		soft     softBreak
-		goWrites string
+		what   string
+		breaks int
+		soft   softBreak
 	}{
-		{"only a soft line break", 1, softLast, ""},
-		{"two hard breaks and a soft line break", 3, softLast, ""},
-		{"a soft line break and a hard break", 2, softFirst, "- P\n  | a |\n  | --- |\n  | b |\n  - - \n    - Kid\n"},
+		{"only a soft line break", 1, softLast},
+		{"two hard breaks and a soft line break", 3, softLast},
+		{"a soft line break and a hard break", 2, softFirst},
 	} {
 		name := "a sub-item right after a table whose first paragraph holds " + holds.what + ", over a sublist, every list tight"
 		edit := insertingBreaks("Z", holds.breaks, true, holds.soft)
-		add(writerTreeRow{name: name, goWrites: holds.goWrites}, softBreakSeed, edit, tightening)
-		add(writerTreeRow{name: name + ", in a quote", goWrites: quoted(holds.goWrites)}, quoted(softBreakSeed), edit, tightening)
+		add(writerTreeRow{name: name}, softBreakSeed, edit, tightening)
+		add(writerTreeRow{name: name + ", in a quote"}, quoted(softBreakSeed), edit, tightening)
 	}
 
 	// A heading's final run of hard breaks, by Shift+Enter at the end of Zed and as nodes, after Zed
@@ -1466,16 +1412,15 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 							}
 							row := writerTreeRow{name: fmt.Sprintf("grid: %s then %s, %s item %s, %s%s", first.name, second.name, kind, opening, spread, where)}
 							if tight && keptApart[first.name+" then "+second.name] {
-								row.goSpread, row.proofSpread = readsSpread, readsSpread
+								row.proofSpread = readsSpread
 								switch {
 								case first.name == "a sublist ending in words" && inQuote:
 									// As for `y` after a sublist in a quote, above.
-									row.goSpread, row.proofSpread = readsTight, readsTight
+									row.proofSpread = readsTight
 								case first.name == "a table" && words == "X" && strings.HasPrefix(second.name, "an empty item, `"):
-									row.goSpread, row.goWrites = readsTight, bareDashAfterTable[outer]
-									if inQuote {
-										row.goWrites = quoted(row.goWrites)
-									}
+									// The empty item is written as a lone `-`, which ends the table and keeps
+									// the item tight.
+									row.proofSpread = readsTight
 								}
 							}
 							add(row, seed, edits...)
@@ -1491,41 +1436,39 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	// table, an emptied task's block inside its plain item, a text of spaces or tabs alone after a
 	// hard break, under a mark and as a task's words as character references, and a heading ATX
 	// without its final hard breaks. Parse reads a seed's `| - |` as a column with no alignment,
-	// whose delimiter row Go's Render writes as `| --- |` and the Proof editor as `| - |`.
-	written := map[string]struct{ goWrites, proofWrites string }{
-		"Enter before Bravo, three markers": {"- Alpha\n- \n  - \n    - \n    - Bravo\n", "* Alpha\n*\n  *\n    *\n    * Bravo\n"},
-		`"Zed\n" typed as one text at the start of the outer item of the Bravo line, in a quote`:                      {"> - Alpha\n> - Zed\n>\n>   - Bravo\n> - Charlie\n", ""},
-		"Enter at the end of Zed over an empty sub-item":                                                              {"- Zed\n- \n  - \n", "* Zed\n*\n  *\n"},
-		"X deleted (Backspace) from an empty item right after a table in an item (`*` marker), every list made tight": {bareDashAfterTable["- "], ""},
-		"grid: a table then a paragraph, bullet item with words, tight":                                               {"- P\n  | a |\n  | --- |\n  | b |\n\n  y\n", "* P\n  | a |\n  | - |\n  | b |\n\n  y\n"},
-		"grid: a table then an empty item, ordered, bullet item with words, tight":                                    {"- P\n  | a |\n  | --- |\n  | b |\n\n  1. \n", "* P\n  | a |\n  | - |\n  | b |\n\n  1.\n"},
-		"2 hard breaks as nodes after Zed: a quote's paragraph":                                                       {"> Zed\n", "> Zed\n"},
-		"2 hard breaks as nodes in a paragraph of breaks alone: a list item's paragraph":                              {"- \n", "*\n"},
-		"X deleted (Backspace) from a task before a code block, tight":                                                {"- ```\n  c\n  ```\n", "*\n  ```\n  c\n  ```\n"},
-		"Zed, Shift+Enter and a space: a quote's paragraph":                                                           {"> Zed\\\n> &#32;\n", "> Zed\\\n> &#x20;\n"},
-		"Zed, Shift+Enter and a tab: a top-level paragraph":                                                           {"Zed\\\n&#9;\n", "Zed\\\n&#x9;\n"},
-		"Zed, Shift+Enter and a tab: a list item's paragraph":                                                         {"- Zed\\\n  &#9;\n", "* Zed\\\n  &#x9;\n"},
-		"Zed, Shift+Enter and a tab: a quote's paragraph":                                                             {"> Zed\\\n> &#9;\n", "> Zed\\\n> &#x9;\n"},
-		"Shift+Enter at the end of Zed: a level-1 heading":                                                            {"# Zed\n", "# Zed\n"},
-		"2 hard breaks as nodes after Zed: a level-2 heading":                                                         {"## Zed\n", "## Zed\n"},
-		"foo replaced by a space: a task alone":                                                                       {"- [ ] &#32;\n", "* [ ] &#x20;\n"},
-		"foo replaced by a space: a task before a code block":                                                         {"- [ ] &#32;\n  ```\n  c\n  ```\n", "* [ ] &#x20;\n  ```\n  c\n  ```\n"},
-		"foo replaced by a space: a task before a sublist":                                                            {"- [ ] &#32;\n  - k\n", "* [ ] &#x20;\n  * k\n"},
-		"foo replaced by a tab: a task alone":                                                                         {"- [ ] &#9;\n", "* [ ] &#x9;\n"},
-		"foo replaced by a tab: a task before a code block":                                                           {"- [ ] &#9;\n  ```\n  c\n  ```\n", "* [ ] &#x9;\n  ```\n  c\n  ```\n"},
-		"Zed, Shift+Enter and a bold space: a top-level paragraph":                                                    {"Zed\\\n**&#32;**\n", "Zed\\\n**&#x20;**\n"},
-		"Zed, Shift+Enter and a bold space: a list item's paragraph":                                                  {"- Zed\\\n  **&#32;**\n", "* Zed\\\n  **&#x20;**\n"},
-		"Zed, Shift+Enter and a bold space: a quote's paragraph":                                                      {"> Zed\\\n> **&#32;**\n", "> Zed\\\n> **&#x20;**\n"},
-		"a bold space between Zed and More":                                                                           {"Ze&#100;**&#32;**&#77;ore\n", "Ze&#x64;**&#x20;**&#x4D;ore\n"},
-		"a bold tab between Zed and More":                                                                             {"Ze&#100;**&#9;**&#77;ore\n", "Ze&#x64;**&#x9;**&#x4D;ore\n"},
-		"a bold space and tab between Zed and More":                                                                   {"Ze&#100;**&#32;&#9;**&#77;ore\n", "Ze&#x64;**&#x20;&#x9;**&#x4D;ore\n"},
-		"an italic space after Zed":                                                                                   {"Ze&#100;*&#32;*\n", "Ze&#x64;*&#x20;*\n"},
-		"a strikethrough space between Zed and More":                                                                  {"Ze&#100;~~&#32;~~&#77;ore\n", "Ze&#x64;~~&#x20;~~&#x4D;ore\n"},
-		"a bold space alone": {"**&#32;**\n", "**&#x20;**\n"},
+	// whose delimiter row the writer writes as `| - |`.
+	written := map[string]string{
+		"Enter before Bravo, three markers":                                              "* Alpha\n*\n  *\n    *\n    * Bravo\n",
+		"Enter at the end of Zed over an empty sub-item":                                 "* Zed\n*\n  *\n",
+		"grid: a table then a paragraph, bullet item with words, tight":                  "* P\n\n  | a |\n  | - |\n  | b |\n\n  y\n",
+		"grid: a table then an empty item, ordered, bullet item with words, tight":       "* P\n  | a |\n  | - |\n  | b |\n\n  1.\n",
+		"2 hard breaks as nodes after Zed: a quote's paragraph":                          "> Zed\n",
+		"2 hard breaks as nodes in a paragraph of breaks alone: a list item's paragraph": "*\n",
+		"X deleted (Backspace) from a task before a code block, tight":                   "*\n  ```\n  c\n  ```\n",
+		"Zed, Shift+Enter and a space: a quote's paragraph":                              "> Zed\\\n> &#x20;\n",
+		"Zed, Shift+Enter and a tab: a top-level paragraph":                              "Zed\\\n&#x9;\n",
+		"Zed, Shift+Enter and a tab: a list item's paragraph":                            "* Zed\\\n  &#x9;\n",
+		"Zed, Shift+Enter and a tab: a quote's paragraph":                                "> Zed\\\n> &#x9;\n",
+		"Shift+Enter at the end of Zed: a level-1 heading":                               "# Zed\n",
+		"2 hard breaks as nodes after Zed: a level-2 heading":                            "## Zed\n",
+		"foo replaced by a space: a task alone":                                          "* [ ] &#x20;\n",
+		"foo replaced by a space: a task before a code block":                            "* [ ] &#x20;\n  ```\n  c\n  ```\n",
+		"foo replaced by a space: a task before a sublist":                               "* [ ] &#x20;\n  * k\n",
+		"foo replaced by a tab: a task alone":                                            "* [ ] &#x9;\n",
+		"foo replaced by a tab: a task before a code block":                              "* [ ] &#x9;\n  ```\n  c\n  ```\n",
+		"Zed, Shift+Enter and a bold space: a top-level paragraph":                       "Zed\\\n**&#x20;**\n",
+		"Zed, Shift+Enter and a bold space: a list item's paragraph":                     "* Zed\\\n  **&#x20;**\n",
+		"Zed, Shift+Enter and a bold space: a quote's paragraph":                         "> Zed\\\n> **&#x20;**\n",
+		"a bold space between Zed and More":                                              "Ze&#x64;**&#x20;**&#x4D;ore\n",
+		"a bold tab between Zed and More":                                                "Ze&#x64;**&#x9;**&#x4D;ore\n",
+		"a bold space and tab between Zed and More":                                      "Ze&#x64;**&#x20;&#x9;**&#x4D;ore\n",
+		"an italic space after Zed":                                                      "Ze&#x64;*&#x20;*\n",
+		"a strikethrough space between Zed and More":                                     "Ze&#x64;~~&#x20;~~&#x4D;ore\n",
+		"a bold space alone":                                                             "**&#x20;**\n",
 	}
 	for index := range rows {
 		if exact, held := written[rows[index].name]; held {
-			rows[index].goWrites, rows[index].proofWrites = exact.goWrites, exact.proofWrites
+			rows[index].proofWrites = exact
 			delete(written, rows[index].name)
 		}
 	}

@@ -3,7 +3,7 @@ import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 
 import { withBlockIdSpec } from "./editor/schema/block-ids";
-import { hyphenEndsTable } from "./written-values";
+import { continuesTable } from "./table-continuation";
 
 /** A remark-stringify `join` rule. */
 type Join = NonNullable<RemarkStringifyOptions["join"]>[number];
@@ -59,7 +59,7 @@ function asPlainItem(item: ProseMirrorNode, content = item.content): ProseMirror
 
 /** `item` without its first child, the empty paragraph it opens with, written as a plain item if
  *  it was a task (`isEmptiedTaskBeforeBlock`). A sub-item can lose its empty paragraph before its
- *  own runner sees it (`withSpreadSubItemsOnMarkerLine`), so that path clears `checked` here. */
+ *  own runner sees it (`withSubItemsOnMarkerLine`), so that path clears `checked` here. */
 function withoutEmptyParagraph(item: ProseMirrorNode): ProseMirrorNode {
   const content = item.content.cut(item.child(0).nodeSize);
   return item.attrs.checked == null ? item.copy(content) : asPlainItem(item, content);
@@ -108,8 +108,9 @@ function isEmptiedTaskBeforeBlock(item: ProseMirrorNode): boolean {
  * No Markdown reads an empty task back as a task.
  *
  * This writer writes a heading and such a sublist on the marker's line, the first item of a list
- * right after a table's last row there too (`opensListRightAfterTable`), and the block of a
- * spread first sub-item under an item's words (`withSpreadSubItemsOnMarkerLine`).
+ * right after a table's last row or on a footnote definition's label line there too
+ * (`opensListRightAfterTable`, `opensDefinitionLabelLine`), and the block of a first sub-item
+ * under an item's words (`withSubItemsOnMarkerLine`).
  * Before any other block, such as a code block or a footnote definition, an empty first paragraph
  * keeps a bare marker line, with the block on the line after it: `nonInterruptingSublistJoin`
  * writes no blank line between them, and a blank line before the marker when the item opens a
@@ -176,8 +177,8 @@ interface OpenMdastNodes {
  * `state` is the serializer whose list runner opened that list and calls `item`'s runner: the
  * innermost open mdast node is that list, which holds no item yet when `item` is its first, and
  * the one around it is the list item that holds the list.
- * An item that holds only its empty paragraph has no block to write there, and
- * `nonInterruptingSublistJoin` puts a blank line before its list instead (`continuesTable`).
+ * An item that holds only its empty paragraph has no block to write there; its bare marker ends
+ * the table where it stands (`continuesTable` in ./table-continuation.ts).
  */
 function opensListRightAfterTable(state: unknown, item: ProseMirrorNode): boolean {
   if (!opensWithEmptyParagraph(item) || item.childCount < 2) return false;
@@ -194,17 +195,42 @@ function opensListRightAfterTable(state: unknown, item: ProseMirrorNode): boolea
 }
 
 /**
- * Whether `item`, the first item of a sublist right after a paragraph that holds words, is spread
- * and holds an empty paragraph and then a block other than a paragraph or a list.
+ * Whether `item` opens with an empty paragraph followed by another block, and is the first item of
+ * a list written on a footnote definition's label line: the list is the definition's first block,
+ * or the first block of quotes that are. remark indents each later line of the definition by four
+ * columns from where the definition starts, which stands left of the content of an item whose
+ * marker follows the label, so a block written on the line after a bare marker there would read
+ * back outside the item. On the marker's line, the block's first line holds its own syntax and
+ * the item reads back holding it.
+ * `state` is the serializer whose list runner opened that list and calls `item`'s runner
+ * (`OpenMdastNodes`).
+ */
+function opensDefinitionLabelLine(state: unknown, item: ProseMirrorNode): boolean {
+  if (!opensWithEmptyParagraph(item) || item.childCount < 2) return false;
+  const { elements } = state as OpenMdastNodes;
+  const list = elements.at(-1);
+  if (list?.type !== "list" || list.children?.length) return false;
+  for (let at = elements.length - 2; at >= 0; at--) {
+    const container = elements[at];
+    if (container === undefined || container.children?.length) return false;
+    if (container.type === "footnoteDefinition") return true;
+    if (container.type !== "blockquote") return false;
+  }
+  return false;
+}
+
+/**
+ * Whether `item`, the first item of a sublist right after a paragraph that holds words, holds an
+ * empty paragraph and then a block other than a paragraph or a list.
  * Left as it is, it would write its marker alone on its line, which interrupts no paragraph, so
- * `nonInterruptingSublistJoin` would put a blank line between the words and the sublist.
+ * `nonInterruptingSublistJoin` would put a blank line between the words and the sublist, and that
+ * line would read the item around them back spread.
  * A task is no exception: `withoutEmptyParagraph` clears its checked state too, so it reaches
  * remark as a plain item even when its empty paragraph is cut before its own runner sees it.
  */
-function spreadAndOpensWithBlock(item: ProseMirrorNode): boolean {
+function opensWithBlockAfterWords(item: ProseMirrorNode): boolean {
   const second = item.maybeChild(1)?.type.name;
   return (
-    item.attrs.spread === true &&
     opensWithEmptyParagraph(item) &&
     second !== undefined &&
     second !== "paragraph" &&
@@ -214,19 +240,18 @@ function spreadAndOpensWithBlock(item: ProseMirrorNode): boolean {
 
 /**
  * `item` with the empty first paragraph cut from the first item of each sublist that stands right
- * after one of its paragraphs that holds words, where that first item is spread and opens with
- * another block (`spreadAndOpensWithBlock`).
- * remark then writes the block's first line on that item's marker line: `* P\n  * > q\n\n    y`.
+ * after one of its paragraphs that holds words, where that first item opens with another block
+ * (`opensWithBlockAfterWords`).
+ * remark then writes the block's first line on that item's marker line: `* P\n  * > q`.
  * A marker with words after it interrupts a paragraph, so the line reads back as the sublist's
  * first item, right after the words with no blank line between them, and both readers read an
- * item that opens with a block as holding an empty paragraph first.
- * A tight such item keeps its bare marker line, after the blank line `nonInterruptingSublistJoin`
- * writes.
+ * item that opens with a block as holding an empty paragraph first. The item around them keeps
+ * its spread, tight included.
  * A rule there is written with the other bullet, as remark writes every list whose item opens with
  * a rule.
  * Every other item is returned as it is.
  */
-function withSpreadSubItemsOnMarkerLine(item: ProseMirrorNode): ProseMirrorNode {
+function withSubItemsOnMarkerLine(item: ProseMirrorNode): ProseMirrorNode {
   let content = item.content;
   item.forEach((child, _offset, index) => {
     const before = index > 0 ? item.child(index - 1) : null;
@@ -236,7 +261,7 @@ function withSpreadSubItemsOnMarkerLine(item: ProseMirrorNode): ProseMirrorNode 
       !isEmptyParagraph(before) &&
       isListType(child.type.name) &&
       first !== null &&
-      spreadAndOpensWithBlock(first)
+      opensWithBlockAfterWords(first)
     ) {
       const sublist = child.copy(child.content.replaceChild(0, withoutEmptyParagraph(first)));
       content = content.replaceChild(index, sublist);
@@ -259,10 +284,11 @@ function withSpreadSubItemsOnMarkerLine(item: ProseMirrorNode): ProseMirrorNode 
  * It changes only what is written: the document keeps the item's empty first paragraph.
  * The engine reads an item that opens with a heading or a list as holding an empty paragraph
  * first, so the item reads back as it was.
- * Where `opensListRightAfterTable` holds, it hands remark the item without its empty first
- * paragraph too, so that no marker stands alone on the line right after a table's last row.
- * A spread first sub-item that opens with another block after the item's words is handed to
- * remark without its empty paragraph (`withSpreadSubItemsOnMarkerLine`).
+ * Where `opensListRightAfterTable` or `opensDefinitionLabelLine` holds, it hands remark the item
+ * without its empty first paragraph too, so that no marker stands alone on the line right after a
+ * table's last row, and a definition's item keeps its block.
+ * A first sub-item that opens with another block after the item's words is handed to remark
+ * without its empty paragraph (`withSubItemsOnMarkerLine`).
  * It keeps block ids, as `blockIdSchemas` does for every other block.
  * `./lib` installs it right after the block-id plugins, and `./proof-schema`, which builds
  * `./lib-headless`'s schema, right after the block-id schemas.
@@ -278,10 +304,12 @@ export const sublistOnMarkerLineSchema = extendListItemSchemaForTask.extendSchem
           const emptied = withFirstParagraphEmptied(node);
           const item = isEmptiedTaskBeforeBlock(emptied) ? asPlainItem(emptied) : emptied;
           const written =
-            writesSecondBlockOnMarkerLine(item) || opensListRightAfterTable(state, item)
+            writesSecondBlockOnMarkerLine(item) ||
+            opensListRightAfterTable(state, item) ||
+            opensDefinitionLabelLine(state, item)
               ? withoutEmptyParagraph(item)
               : item;
-          spec.toMarkdown.runner(state, withSpreadSubItemsOnMarkerLine(written));
+          spec.toMarkdown.runner(state, withSubItemsOnMarkerLine(written));
         },
       },
     };
@@ -371,49 +399,6 @@ function opensAfterContainer(block: FlowNode): boolean {
 }
 
 /**
- * Whether `block`'s first line, written on the line right after a table's last row, would read
- * back as more of the table rather than as `block`: a paragraph's text, or the text of a heading
- * remark writes setext (a level-one or level-two heading still holding a hard break after the
- * `root` handler's pass takes its final run off), which both readers read as a row; another
- * table's header row, a row too; an ordered list starting past 1, which interrupts no paragraph;
- * and a list whose first item holds only an empty paragraph, which remark writes as its marker
- * alone (a task's box left off too), which interrupts no paragraph either.
- * goldmark, whose block parser the server builds before the one engine read with, reads the table
- * as a paragraph first, so such a build, which a rollout or a rollback runs on the documents this
- * writer saves, takes such a marker or list as one more row of the table, and refuses the document.
- * Every other block opens there: a list whose first item opens with an empty paragraph and another
- * block writes that block on its marker's line (`opensListRightAfterTable`).
- */
-function continuesTable(block: FlowNode): boolean {
-  switch (block.type) {
-    case "paragraph":
-    case "table":
-      return true;
-    case "heading":
-      return block.depth <= 2 && holdsBreak(block.children ?? []);
-    case "list": {
-      if (block.ordered && (block.start ?? 1) !== 1) return true;
-      const first = block.children[0];
-      const only = first?.children.length === 1 ? first.children[0] : undefined;
-      return isEmptyMdastParagraph(only);
-    }
-    default:
-      return false;
-  }
-}
-
-/**
- * Whether `list`, right after the table `table` in the list item `parent`, is written with a lone
- * `-` (`hyphenEndsTable` in ./written-values.ts) in a tight item, which ends the table where it
- * stands and keeps the item tight, so it takes no blank line.
- */
-function standsAloneAfterTable(list: FlowNode, table: FlowNode, parent: FlowNode): boolean {
-  if (list.type !== "list" || parent.type !== "listItem" || parent.spread === true) return false;
-  const at = (parent.children as readonly FlowNode[]).indexOf(table);
-  return hyphenEndsTable(list, at > 0 ? parent.children[at - 1] : undefined);
-}
-
-/**
  * remark-stringify `join` rule for the lines between a list item's blocks.
  * remark writes a tight item's blocks on consecutive lines and a spread item's with one blank line
  * between them, and always one between two paragraphs (`joinDefaults` in mdast-util-to-markdown).
@@ -439,7 +424,7 @@ function standsAloneAfterTable(list: FlowNode, table: FlowNode, parent: FlowNode
  * Between a quote or a list that ends in a paragraph holding text (`endsInParagraph`) and a block
  * that cannot open on the line right after it (`opensAfterContainer`), it writes one blank line,
  * and one between two quotes.
- * The heading checks in `opensAfterContainer` and `continuesTable` read the children already
+ * The heading check in `opensAfterContainer` reads the children already
  * without the final run the `root` handler takes off before any block is written, or none where
  * Milkdown leaves them off.
  * On the line right after that paragraph, the block's first line would read back as a lazy line of
@@ -471,8 +456,8 @@ function standsAloneAfterTable(list: FlowNode, table: FlowNode, parent: FlowNode
  * with an empty paragraph, followed by nothing or by another block, which the rule above puts on
  * the line after the marker. A bare marker interrupts no paragraph. An item
  * `sublistOnMarkerLineSchema` writes on its marker's line reaches remark without its empty
- * paragraph, so it opens with its heading or its list, or a spread item with its block
- * (`withSpreadSubItemsOnMarkerLine`), and is not of this kind.
+ * paragraph, so it opens with its heading or its list, or a first sub-item after words with its
+ * block (`withSubItemsOnMarkerLine`), and is not of this kind.
  * On the line after the paragraph's text, such a list would read back as more of that text, or
  * with `-` as a setext underline that makes the paragraph a heading.
  * The blank line keeps the list a list, and the item then reads back spread.
@@ -483,8 +468,7 @@ function standsAloneAfterTable(list: FlowNode, table: FlowNode, parent: FlowNode
  * or a list whatever its first line holds (`opensAfterContainer`).
  *
  * Between a table and a block whose first line would read back as more of the table on the line
- * right after its last row (`continuesTable`), it writes one blank line, but before a list whose
- * first item is written as a lone `-` (`standsAloneAfterTable`), which ends the table itself.
+ * right after its last row (`continuesTable` in ./table-continuation.ts), it writes one blank line.
  * A spread item writes that blank line already, so the rule changes a tight one alone, which then
  * reads back spread.
  * `./lib` and `./lib-headless` install it.
@@ -495,9 +479,7 @@ export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
     if (parent.children[0] === left) return 0;
     return;
   }
-  if (left.type === "table" && continuesTable(right) && !standsAloneAfterTable(right, left, parent)) {
-    return 1;
-  }
+  if (left.type === "table" && continuesTable(right)) return 1;
   if (left.type === "blockquote" && right.type === "blockquote") return 1;
   if (
     (left.type === "blockquote" || left.type === "list") &&
