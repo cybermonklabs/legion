@@ -19,7 +19,7 @@ jobs:
     steps:
       - name: Capture the network audit's host fixtures
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           out="$RUNNER_TEMP/capture/network-${{ matrix.arch }}"
           mkdir -p "$out"
           cap() {
