@@ -10,8 +10,10 @@ Each of the five static native legs runs the packages `.github/go-legs.yaml` giv
 `.github/scripts/go_legs.py` checks the current package listing and gives an unlisted package to leg 5 with a warning.
 The native command pipes those packages to `packages/envoy/scripts/database-skips.sh --timeout 20m --skip ... --count-table`.
 The skip counter runs `go test -json -count=1`, keeps its events, and holds the database broker suites
-(`./internal/cipher/...`, `./cmd/cipherd/`, and `./internal/holdrecord/`) to run with `BROKER_TEST_DATABASE_URL` set and to skip nothing,
-except the airlock's model comparisons named in `EXPECTED_SKIPS`.
+(`./internal/cipher/...`, `./cmd/cipherd/`, and `./internal/holdrecord/`) to run with `BROKER_TEST_DATABASE_URL` set and no unexpected skips.
+`EXPECTED_SKIPS` names exact roots whose required inputs or subprocess invocations ordinary CI does not supply.
+`TestReuseColdEndingLargeCorpus` needs `HOT_READS_COLD_REUSE_SCALE=1x` or `10x` on an external large-corpus runner.
+Its expected skip is not evidence that the required large-corpus measurement ran or passed.
 A missing run of a table package is `database_skips=UNKNOWN` and fails.
 A leg holding no table package reports `database_skips=NONE`, while a failed test of any package fails the leg.
 The other units of this workflow keep their Bazel execution.
