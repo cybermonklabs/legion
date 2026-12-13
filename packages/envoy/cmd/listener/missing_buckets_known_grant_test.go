@@ -426,6 +426,8 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	if err := cluster.ReloadMember(t, 0, config(before)); err != nil {
 		t.Fatalf("revoke the known-session bucket: %v", err)
 	}
+	keeps.Set(start.Add(30*time.Minute + tick))
+	keeps.AwaitArmedAt(t, "a keeper pass across the revoke", start.Add(30*time.Minute+2*tick))
 	// Explicit reads bypass the schedule here to show a new refusal is logged, but a second
 	// refusal in the same episode is not. Both reads still get the server's permission error.
 	refuse := func() {
