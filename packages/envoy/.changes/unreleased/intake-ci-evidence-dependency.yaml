@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Declare intake's dependency on shared CI evidence so its architecture note
+  covers the components its packages import.
+custom:
+  Issue: pr7752

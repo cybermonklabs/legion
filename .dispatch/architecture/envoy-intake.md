@@ -1,7 +1,7 @@
 ---
 title: Envoy webhook intake
 parent: envoy
-depends_on: [envoy, clock, contracts, dispatch-checks, dispatch-redeliver, envoy-listener]
+depends_on: [envoy, clock, contracts, dispatch-checks, dispatch-redeliver, envoy-listener, envoy-ci-evidence]
 paths:
   - .dispatch/architecture/envoy-intake.md
   - packages/envoy/cmd/intake-hooks
