@@ -1,0 +1,9 @@
+--- FAIL: TestRendererVersionGoldenHoldsTheCorpus (0.10s)
+--- FAIL: TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier (0.00s)
+    --- FAIL: TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier/a_quote_opening_on_the_item's_own_line_holds_the_marker_as_a_paragraph (0.00s)
+    --- FAIL: TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier/a_blank_line_between_the_code_and_that_quote_opens_nothing (0.00s)
+    --- FAIL: TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier/an_ordered_marker_on_the_quote's_own_opening_line_is_that_paragraph_too (0.00s)
+    --- FAIL: TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier/code_the_quote_itself_holds_stays_open_across_the_quote's_whitespace_line (0.00s)
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/dispatch/pmdoc	169.146s
+FAIL

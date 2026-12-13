@@ -129,6 +129,13 @@ The comparison then requires such a row to carry the class, a `captured_at`, and
 
 ## The engine answers
 
+`answers/confined/` is one build Job (run `20261213T111032Z-49c6a355c8d3-bf49`, archive SHA-256 `1cef1ddfb4d1431de390ef892c6dd712129a9191ac7a3ce0222afc90159aaa93`) that applied the confined reference's whole correction to `main` (`answers/confined/correction.diff`: the micromark patch, both Go readers and contracts' reader), put in this branch's harness and the recapture at `38030052`, installed, and ran `bash gen/engine-answers.sh` with no `--run`:
+
+- `engine-answers.log`: the outputs stopped changing after round 3, and the script ended with "the tests failed against the final fixtures".
+- `go-test-3.failures.txt`: in the final round two tests fail, and nothing else: the old rule's 4 rows of `TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier`, and `TestRendererVersionGoldenHoldsTheCorpus`, whose golden the parser change moves. `TestUpdateFromEmptyEqualsAuthoredByBrowser`, `TestEveryAttributeEncodingIsTheBases` and `TestParseMatchesMilkdownForFixtures` pass.
+- `engine-answers.delta.json`: against `main`'s `engine-answers.json`, 7 `decode` answers are replaced by 7 new ones, one for each corrected tree's Go-authored update; no other answer changes, and the delta is the arm-only run's, answer for answer. The final `fixtures.json` is byte for byte `generator/main-49c6a355/corrected-fixtures.json`.
+
+
 `answers/arm-only/` is one build Job (run `20261213T101508Z-49c6a355c8d3-c48a`, archive SHA-256 `886bdad11f9d520a98fc37c007cc9cc629664e42f11dbac2eed1dac819d4932b`) that applied `c601b26d`'s change, the indented-code arm alone, to `main`, put in this branch's harness and a recapture at `c601b26d`, and ran `bash gen/engine-answers.sh` with no `--run`:
 
 - the outputs stopped changing after round 3, and the script ended with "the tests failed against the final fixtures";
