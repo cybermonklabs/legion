@@ -1,4 +1,4 @@
-import { expect, jest, spyOn, test } from "bun:test";
+import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { RumEvent } from "@datadog/browser-rum-slim";
 import type { AgentStreamFrame } from "@legion/contracts";
 import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-constants";
@@ -11,6 +11,7 @@ import { elementPaint, mockFirstScreen } from "../__tests__/first-screen-timing"
 import { nextFrame } from "../__tests__/frames";
 import { createApiClient } from "../api/client";
 import { buildIssuePath } from "../features/refs/page-routes";
+import { type ElementPaint, latestInboxPaint } from "./browser-timing-draws";
 import type * as BrowserTimings from "./browser-timings";
 import {
   beginNamedPress,
@@ -23,7 +24,7 @@ import {
 } from "./browser-timings";
 import * as rum from "./rum";
 import { readRumConfig, scrubRumEvent } from "./rum";
-import { displayTiming } from "./timing-contract";
+import { displayTiming, INBOX_OPEN_BODY_ATTRIBUTE } from "./timing-contract";
 
 const stamp = {
   publishedAt: 1_800_000_000_000,
@@ -1243,5 +1244,472 @@ test.each([
       mark.mockRestore();
       tracking.mockRestore();
     }
+  }
+);
+
+let nativeOpenCase = 0;
+
+async function withNativeInboxOpen(
+  body: (page: {
+    timings: typeof BrowserTimings;
+    screen: {
+      readonly mark: Mock<typeof rum.rumMark>;
+      emit(entries: readonly Pick<ElementPaint, "element" | "identifier" | "renderTime">[]): void;
+    };
+    press: BrowserTimings.NamedInboxPress;
+    result: HTMLElement;
+    content: HTMLElement;
+    pane: HTMLElement;
+    to: (at: number) => void;
+    frame: (at: number) => void;
+  }) => void,
+  support: { readonly entries: unknown } = { entries: ["element"] }
+) {
+  // Each case needs its own page-lifetime observer and visit.
+  const timings: typeof BrowserTimings = await import(
+    `./browser-timings.ts?native-inbox-${nativeOpenCase++}`
+  );
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const pane = document.createElement("section");
+  pane.id = "inbox-pane";
+  const result = document.createElement("div");
+  result.dataset.inboxThread = "row-1";
+  const content = document.createElement("p");
+  content.textContent = "The selected thread's completed content";
+  content.setAttribute("elementtiming", "inbox-open:row-1:root");
+  content.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
+  result.append(content);
+  pane.append(result);
+  main.append(pane);
+  for (const element of [result, content]) {
+    element.getBoundingClientRect = () => new DOMRect(0, 0, 200, 40);
+  }
+  const screen = mockFirstScreen(main);
+  let clock = 0;
+  const to = (at: number) => {
+    screen.now.mockReturnValue(at);
+    jest.advanceTimersByTime(at - clock);
+    clock = at;
+  };
+  const release = timings.holdFirstScreenWithoutContent("inbox");
+  try {
+    screen.observe("/", timings.observeBrowserTimings);
+    Object.defineProperty(PerformanceObserver, "supportedEntryTypes", {
+      configurable: true,
+      value: support.entries,
+    });
+    timings.startBrowserVisit("/", "/", "inbox", undefined);
+    to(100);
+    const press = timings.beginNamedPress("dispatch.inbox.open", {
+      isTrusted: true,
+      target: result,
+      timeStamp: 100,
+      type: "click",
+    });
+    if (press?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
+    timings.armInboxOpenBound(
+      press,
+      () => true,
+      () => undefined
+    );
+    to(200);
+    body({
+      content,
+      frame: (at) => {
+        to(at);
+        screen.runFrame(at);
+      },
+      pane,
+      press,
+      result,
+      screen,
+      timings,
+      to,
+    });
+  } finally {
+    release();
+    timings.identifyBrowserUser(undefined);
+    screen.restore();
+  }
+}
+
+test.each([
+  ["thread", '[data-inbox-thread="row-1"]'],
+  ["ask card", '[data-ask-card="row-1"]'],
+  ["placed ask", '[data-ask-record="row-1"]'],
+  ["approval question", '[data-inbox-approval-question="row-1"]'],
+] as const)(
+  "an Inbox open accepts the %s's painted text descendant before an estimate",
+  async (_, target) => {
+    await withNativeInboxOpen(({ timings, press, result, content, screen, to }) => {
+      result.removeAttribute("data-inbox-thread");
+      const attribute = target.slice(1, target.indexOf("="));
+      result.setAttribute(attribute, "row-1");
+      timings.drawInboxOpenResult(press, `#inbox-pane ${target}`, () => true, false, "row-1");
+      to(250);
+      screen.emit([elementPaint(content, 240)]);
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: 140,
+            element_timing: "supported",
+            press_to_mark_ms: 150,
+            render_source: "element",
+          },
+        ],
+      ]);
+    });
+  }
+);
+
+test("an Inbox open waits past its frame estimate for native content paint and keeps the estimate diagnostic", async () => {
+  await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
+    timings.drawInboxOpenResult(
+      press,
+      '#inbox-pane [data-inbox-thread="row-1"]',
+      () => true,
+      false,
+      "row-1"
+    );
+    frame(216);
+    frame(232);
+    expect(screen.mark).not.toHaveBeenCalled();
+    to(400);
+    screen.emit([elementPaint(content, 300)]);
+    expect(screen.mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        {
+          duration_ms: 200,
+          element_timing: "supported",
+          estimate_ms: 132,
+          press_to_mark_ms: 300,
+          render_source: "element",
+        },
+      ],
+    ]);
+    to(2_000);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+  });
+});
+
+test.each([
+  "outside the result",
+  "previous selection",
+  "no elementtiming",
+  "previous identifier",
+  "future paint",
+  "detached content",
+] as const)(
+  "an Inbox open rejects %s as native content and bounds its missing-entry wait",
+  async (wrong) => {
+    await withNativeInboxOpen(({ timings, press, content, result, pane, screen, frame, to }) => {
+      timings.drawInboxOpenResult(
+        press,
+        '#inbox-pane [data-inbox-thread="row-1"]',
+        () => true,
+        false,
+        "row-1"
+      );
+      const oldPaint = elementPaint(content, 180);
+      if (wrong === "outside the result") pane.append(content);
+      if (wrong === "no elementtiming") content.removeAttribute("elementtiming");
+      const entry = elementPaint(content, wrong === "future paint" ? 500 : 240);
+      if (wrong === "previous identifier") content.setAttribute("elementtiming", "next-selection");
+      if (wrong === "detached content") content.remove();
+      to(250);
+      screen.emit([wrong === "previous selection" ? oldPaint : entry]);
+      expect(screen.mark).not.toHaveBeenCalled();
+      frame(266);
+      frame(282);
+      expect(screen.mark).not.toHaveBeenCalled();
+      to(1_281);
+      expect(screen.mark).not.toHaveBeenCalled();
+      to(1_282);
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: 182,
+            element_timing: "supported",
+            press_to_mark_ms: 1_182,
+            render_bound_ms: 16,
+            render_source: "frame_bound",
+          },
+        ],
+      ]);
+      result.append(content);
+      to(1_300);
+      screen.emit([elementPaint(content, 1_290)]);
+      expect(screen.mark).toHaveBeenCalledTimes(1);
+    });
+  }
+);
+
+test.each([
+  { label: "empty array", platform: [], want: "unsupported" },
+  { label: "resource-only array", platform: ["resource"], want: "unsupported" },
+  { label: "undefined", platform: undefined, want: "unknown" },
+  { label: "string", platform: "element", want: "unknown" },
+  { label: "non-string array", platform: [false], want: "unknown" },
+])(
+  "an Inbox open records platform support $want from $label without waiting for an entry",
+  async ({ platform, want }) => {
+    await withNativeInboxOpen(
+      ({ timings, press, screen, frame }) => {
+        timings.drawInboxOpenResult(
+          press,
+          '#inbox-pane [data-inbox-thread="row-1"]',
+          () => true,
+          false,
+          "row-1"
+        );
+        frame(216);
+        frame(232);
+        expect(screen.mark.mock.calls).toEqual([
+          [
+            "dispatch.inbox.open",
+            {
+              duration_ms: 132,
+              element_timing: want,
+              press_to_mark_ms: 132,
+              render_bound_ms: 16,
+              render_source: "frame_bound",
+            },
+          ],
+        ]);
+      },
+      { entries: platform }
+    );
+  }
+);
+
+test.each(["selection", "hidden", "navigation"] as const)(
+  "an Inbox open abandoned by %s while awaiting paint sends no late mark",
+  async (abandoned) => {
+    await withNativeInboxOpen(({ timings, press, screen, content, frame, to }) => {
+      let current = true;
+      timings.drawInboxOpenResult(
+        press,
+        '#inbox-pane [data-inbox-thread="row-1"]',
+        () => current,
+        false,
+        "row-1"
+      );
+      frame(216);
+      frame(232);
+      expect(screen.mark).not.toHaveBeenCalled();
+      if (abandoned === "selection") current = false;
+      if (abandoned === "hidden") {
+        Object.defineProperty(document, "hidden", { configurable: true, value: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }
+      if (abandoned === "navigation") {
+        history.replaceState(null, "", "/settings");
+        timings.startBrowserVisit("/settings", "/settings", undefined, undefined);
+      }
+      to(400);
+      screen.emit([elementPaint(content, 300)]);
+      to(20_000);
+      expect(screen.mark).not.toHaveBeenCalled();
+    });
+  }
+);
+
+test("an Inbox result estimated just before the press bound remains a missing observation, not a late-content bound", async () => {
+  await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
+    to(14_900);
+    timings.drawInboxOpenResult(
+      press,
+      '#inbox-pane [data-inbox-thread="row-1"]',
+      () => true,
+      false,
+      "row-1"
+    );
+    frame(14_916);
+    frame(14_932);
+    to(15_100);
+    expect(screen.mark).not.toHaveBeenCalled();
+    to(15_300);
+    screen.emit([elementPaint(content, 15_200)]);
+    expect(screen.mark).not.toHaveBeenCalled();
+    to(15_932);
+    expect(screen.mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        {
+          duration_ms: 14_832,
+          element_timing: "supported",
+          press_to_mark_ms: 15_832,
+          render_bound_ms: 16,
+          render_source: "frame_bound",
+        },
+      ],
+    ]);
+  });
+});
+
+test.each([
+  { entries: ["element"], want: "supported" },
+  { entries: [], want: "unsupported" },
+  { entries: undefined, want: "unknown" },
+])(
+  "an over-bound Inbox open keeps platform support $want without a paint entry",
+  async ({ entries, want }) => {
+    await withNativeInboxOpen(
+      ({ screen, to }) => {
+        to(15_100);
+        expect(screen.mark.mock.calls).toEqual([
+          [
+            "dispatch.inbox.open",
+            {
+              element_timing: want,
+              over_bound_ms: 15_000,
+              press_to_mark_ms: 15_000,
+            },
+          ],
+        ]);
+      },
+      { entries }
+    );
+  }
+);
+
+test.each(["visible", "offscreen", "folded"] as const)(
+  "an Inbox open waits for every visible result paint, but not an unpainted %s reply",
+  async (replyVisibility) => {
+    await withNativeInboxOpen(({ timings, press, result, content, screen, frame, to }) => {
+      const reply = document.createElement("p");
+      reply.setAttribute("elementtiming", "inbox-open:row-1:reply");
+      reply.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
+      reply.textContent = "The reply's body";
+      reply.getBoundingClientRect = () =>
+        new DOMRect(0, replyVisibility === "offscreen" ? window.innerHeight + 100 : 50, 200, 40);
+      if (replyVisibility === "folded") reply.hidden = true;
+      const control = document.createElement("button");
+      control.setAttribute("elementtiming", "inbox-open:row-1:reply-control");
+      control.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
+      control.textContent = "Reply";
+      control.getBoundingClientRect = () => new DOMRect(0, 100, 200, 40);
+      result.append(reply, control);
+      timings.drawInboxOpenResult(
+        press,
+        '#inbox-pane [data-inbox-thread="row-1"]',
+        () => true,
+        false,
+        "row-1"
+      );
+      frame(216);
+      frame(232);
+      to(250);
+      screen.emit([elementPaint(content, 240)]);
+      expect(screen.mark).not.toHaveBeenCalled();
+      to(270);
+      screen.emit([elementPaint(control, 260)]);
+      if (replyVisibility === "visible") {
+        expect(screen.mark).not.toHaveBeenCalled();
+        to(310);
+        screen.emit([elementPaint(reply, 300)]);
+      }
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: replyVisibility === "visible" ? 200 : 160,
+            element_timing: "supported",
+            estimate_ms: 132,
+            press_to_mark_ms: replyVisibility === "visible" ? 210 : 170,
+            render_source: "element",
+          },
+        ],
+      ]);
+    });
+  }
+);
+
+test("the visible tagged set completes only when every current identifier has a paint, at the latest paint", () => {
+  const root = document.createElement("p");
+  const reply = document.createElement("p");
+  const offscreen = document.createElement("p");
+  const visible = new Map([
+    [root, "inbox-open:row-1:root"],
+    [reply, "inbox-open:row-1:reply"],
+  ]);
+  const paints = new Map([
+    [root, { at: 240, identifier: "inbox-open:row-1:root" }],
+    [reply, { at: 300, identifier: "inbox-open:row-1:reply" }],
+    [offscreen, { at: 500, identifier: "inbox-open:row-1:offscreen" }],
+  ]);
+  expect(latestInboxPaint(visible, paints)).toBe(300);
+  paints.delete(reply);
+  expect(latestInboxPaint(visible, paints)).toBeUndefined();
+  paints.set(reply, { at: 200, identifier: "inbox-open:row-0:reply" });
+  expect(latestInboxPaint(visible, paints)).toBeUndefined();
+  visible.delete(reply);
+  expect(latestInboxPaint(visible, paints)).toBe(240);
+  visible.clear();
+  expect(latestInboxPaint(visible, paints)).toBeUndefined();
+});
+
+test.each(["pending", "untagged", "never eligible"] as const)(
+  "an Inbox open does not complete from its root while another visible body is %s",
+  async (state) => {
+    await withNativeInboxOpen(({ timings, press, result, content, screen, frame, to }) => {
+      const reply = document.createElement("div");
+      reply.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
+      if (state === "pending") reply.setAttribute("data-markdown-pending", "true");
+      reply.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
+      const text = document.createElement("p");
+      text.textContent = "The reply is still attaching its completed body";
+      text.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
+      reply.append(text);
+      result.append(reply);
+      timings.drawInboxOpenResult(
+        press,
+        '#inbox-pane [data-inbox-thread="row-1"]',
+        () => true,
+        false,
+        "row-1"
+      );
+      frame(216);
+      frame(232);
+      to(250);
+      screen.emit([elementPaint(content, 240)]);
+      expect(screen.mark).not.toHaveBeenCalled();
+      if (state === "never eligible") {
+        to(1_232);
+        expect(screen.mark.mock.calls).toEqual([
+          [
+            "dispatch.inbox.open",
+            {
+              duration_ms: 132,
+              element_timing: "supported",
+              press_to_mark_ms: 1_132,
+              render_bound_ms: 16,
+              render_source: "frame_bound",
+            },
+          ],
+        ]);
+      } else {
+        reply.removeAttribute("data-markdown-pending");
+        text.setAttribute("elementtiming", "inbox-open:row-1:reply");
+        to(310);
+        screen.emit([elementPaint(text, 300)]);
+        expect(screen.mark.mock.calls).toEqual([
+          [
+            "dispatch.inbox.open",
+            {
+              duration_ms: 200,
+              element_timing: "supported",
+              estimate_ms: 132,
+              press_to_mark_ms: 210,
+              render_source: "element",
+            },
+          ],
+        ]);
+      }
+    });
   }
 );

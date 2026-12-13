@@ -308,12 +308,22 @@ test.each([
         to(15_099);
         expect(mark).not.toHaveBeenCalled();
         to(15_100);
-        const press = { over_bound_ms: 15_000, press_to_mark_ms: 15_000 } as const;
+        const press = {
+          element_timing: "unsupported",
+          over_bound_ms: 15_000,
+          press_to_mark_ms: 15_000,
+        } as const;
         if (outcome === "read answered") {
           expect(mark.mock.calls).toEqual([
             [
               "dispatch.inbox.open",
-              { ...press, request_id: timingId, request_ms: 500, request_route: route },
+              {
+                ...press,
+                request_id: timingId,
+                request_ms: 500,
+                request_route: route,
+                request_start_ms: 0,
+              },
             ],
           ]);
         } else if (outcome === "read still out") {
@@ -545,12 +555,14 @@ test("an Inbox open whose first attempt answers with its timing ID sends one mea
         "dispatch.inbox.open",
         {
           duration_ms: 416,
+          element_timing: "unsupported",
           press_to_mark_ms: 416,
           render_bound_ms: 16,
           render_source: "frame_bound",
           request_id: timingId,
           request_ms: 300,
           request_route: "/api/v1/asks/{id}",
+          request_start_ms: 0,
         },
       ],
     ]);
@@ -558,6 +570,37 @@ test("an Inbox open whose first attempt answers with its timing ID sends one mea
     expect(mark).toHaveBeenCalledTimes(1);
   });
 });
+
+test.each([
+  { retried: false, joined: true, start: 0 },
+  { retried: false, joined: false, start: 0 },
+  { retried: true, joined: true, start: 500 },
+])(
+  "an Inbox timed read records the answering attempt's start (retry $retried, joined $joined)",
+  async ({ retried, joined, start }) => {
+    const answer = Promise.withResolvers<Response>();
+    await withAskOpen(
+      retried ? ["refused", answer.promise] : [answer.promise],
+      async ({ mark, runFrame, to }) => {
+        if (retried) await to(600);
+        answer.resolve(
+          Response.json(ASK, {
+            headers: joined
+              ? { [DISPATCH_TIMING_ID_HEADER]: "6b8adbc8-9422-4055-9250-4d858c646d17" }
+              : undefined,
+          })
+        );
+        await to(900);
+        runFrame(1_000);
+        runFrame(1_016);
+        expect(mark).toHaveBeenCalledWith(
+          "dispatch.inbox.open",
+          expect.objectContaining({ request_start_ms: start })
+        );
+      }
+    );
+  }
+);
 
 // A read the page asks again after a failed attempt still draws the open's result, and the retry
 // goes out timed for the open's press: the open's mark names the retry's read, with the attempts
@@ -575,11 +618,13 @@ test("an Inbox open whose read fails once and whose retry draws its result befor
         "dispatch.inbox.open",
         {
           duration_ms: 616,
+          element_timing: "unsupported",
           press_to_mark_ms: 616,
           render_bound_ms: 16,
           render_source: "frame_bound",
           request_attempts: 2,
           request_route: "/api/v1/asks/{id}",
+          request_start_ms: 500,
         },
       ],
     ]);
@@ -600,6 +645,7 @@ test("an Inbox open whose read fails once and whose retry draws its result past 
       [
         "dispatch.inbox.open",
         {
+          element_timing: "unsupported",
           over_bound_ms: 15_000,
           press_to_mark_ms: 15_000,
           request_pending: true,
@@ -644,6 +690,7 @@ test("an Inbox open whose retry is still out at its bound says so in its over-bo
       [
         "dispatch.inbox.open",
         {
+          element_timing: "unsupported",
           over_bound_ms: 15_000,
           press_to_mark_ms: 15_000,
           request_pending: true,
@@ -673,6 +720,7 @@ test("an Inbox open whose retry answers with its timing ID sends one measured ma
         "dispatch.inbox.open",
         {
           duration_ms: 916,
+          element_timing: "unsupported",
           press_to_mark_ms: 916,
           render_bound_ms: 16,
           render_source: "frame_bound",
@@ -680,6 +728,7 @@ test("an Inbox open whose retry answers with its timing ID sends one measured ma
           request_id: timingId,
           request_ms: 300,
           request_route: "/api/v1/asks/{id}",
+          request_start_ms: 500,
         },
       ],
     ]);
@@ -709,6 +758,7 @@ test.each(["still out at its bound", "answered before its bound"] as const)(
             "dispatch.inbox.open",
             {
               duration_ms: 216,
+              element_timing: "unsupported",
               press_to_mark_ms: 216,
               render_bound_ms: 16,
               render_source: "frame_bound",
@@ -723,6 +773,7 @@ test.each(["still out at its bound", "answered before its bound"] as const)(
           [
             "dispatch.inbox.open",
             {
+              element_timing: "unsupported",
               over_bound_ms: 15_000,
               press_to_mark_ms: 15_000,
               request_pending: true,
@@ -806,7 +857,15 @@ test.each(["its own read", "the cache"] as const)(
         expect(mark).not.toHaveBeenCalled();
         await to(15_100);
         expect(mark.mock.calls).toEqual([
-          ["dispatch.inbox.open", { over_bound_ms: 15_000, press_to_mark_ms: 15_000 }],
+          [
+            "dispatch.inbox.open",
+            {
+              element_timing: "unsupported",
+              over_bound_ms: 15_000,
+              press_to_mark_ms: 15_000,
+              ...(own ? { request_start_ms: 0 } : {}),
+            },
+          ],
         ]);
         again.resolve(Response.json(WITH_ROOT));
         await to(20_000);
@@ -839,6 +898,7 @@ test.each(["still out at its bound", "refused to the end"] as const)(
             [
               "dispatch.inbox.open",
               {
+                element_timing: "unsupported",
                 over_bound_ms: 15_000,
                 press_to_mark_ms: 15_000,
                 request_pending: true,
@@ -944,7 +1004,13 @@ test.each(["an Inbox open", "a comment"] as const)(
               () => undefined
             );
           }
-          timings.drawInboxOpenResult(press, `[data-open="${open}"]`, () => true, false);
+          timings.drawInboxOpenResult(
+            press,
+            `[data-open="${open}"]`,
+            () => true,
+            false,
+            String(open)
+          );
         }
       } else {
         const path = `/issues/${issueKey}`;

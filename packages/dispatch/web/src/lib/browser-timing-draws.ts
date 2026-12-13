@@ -1,9 +1,34 @@
-import { PRESS_LIMIT_MS, RENDER_SOURCE, type RenderTiming } from "./timing-contract";
+import {
+  type ElementTimingSupport,
+  INBOX_OPEN_BODY_ATTRIBUTE,
+  PRESS_LIMIT_MS,
+  RENDER_SOURCE,
+  type RenderTiming,
+} from "./timing-contract";
 
 export interface ElementPaint extends PerformanceEntry {
   readonly element: Element | null;
   readonly identifier: string;
   readonly renderTime: number;
+}
+
+export interface InboxPaint {
+  readonly at: number;
+  readonly identifier: string;
+}
+
+export function latestInboxPaint(
+  visibleTargets: ReadonlyMap<Element, string>,
+  paints: ReadonlyMap<Element, InboxPaint>
+): number | undefined {
+  if (visibleTargets.size === 0) return;
+  let latest = 0;
+  for (const [element, identifier] of visibleTargets) {
+    const paint = paints.get(element);
+    if (paint === undefined || paint.identifier !== identifier) return;
+    latest = Math.max(latest, paint.at);
+  }
+  return latest;
 }
 
 export interface Draw {
@@ -14,6 +39,16 @@ export interface Draw {
 export type DrawVisibility = "visible" | "allow-hidden";
 
 const FIRST_SCREEN_ELEMENT_WAIT_MS = 1_000;
+
+export function elementTimingSupport(): ElementTimingSupport {
+  const types =
+    typeof PerformanceObserver === "undefined"
+      ? undefined
+      : PerformanceObserver.supportedEntryTypes;
+  if (!Array.isArray(types) || !types.every((type) => typeof type === "string")) return "unknown";
+  return types.includes("element") ? "supported" : "unsupported";
+}
+
 export const DRAW_ATTRIBUTES = [
   "aria-hidden",
   "class",
@@ -21,6 +56,8 @@ export const DRAW_ATTRIBUTES = [
   "elementtiming",
   "hidden",
 ];
+const INBOX_OPEN_ATTRIBUTES = [...DRAW_ATTRIBUTES, INBOX_OPEN_BODY_ATTRIBUTE];
+const INBOX_OPEN_BODIES = `[${INBOX_OPEN_BODY_ATTRIBUTE}]`;
 // The live view's targets sit in its front view (`data-front`). No other screen's target reads it,
 // so there a change of it only queues a sample like any other change of the page.
 const FIRST_SCREEN_ATTRIBUTES = [...DRAW_ATTRIBUTES, "data-front"];
@@ -173,20 +210,32 @@ export class BrowserDraws {
     };
   }
 
-  /** The watch ends when the step that waits for the draw reaches `PRESS_LIMIT_MS` from its start,
-   *  `started` (`since` unless given). */
+  /** Chromium can deliver the Inbox's body paints after the frames that estimated its draw. */
   waitForDraw(
     isCurrent: () => boolean,
     since: number,
     root: ParentNode & Node,
     selector: string,
-    done: (draw: Draw) => void,
+    done: (draw: Draw, estimateAt?: number) => void,
     {
       started = since,
       stopped,
       watchScroll = false,
-    }: { started?: number; stopped: () => void; watchScroll?: boolean }
+      inboxOpen,
+    }: {
+      started?: number;
+      stopped: () => void;
+      watchScroll?: boolean;
+      inboxOpen?: {
+        readonly support: ElementTimingSupport;
+        readonly identifierPrefix: string;
+        readonly estimated: () => void;
+      };
+    }
   ): () => void {
+    let frameBound: Draw | undefined;
+    const paints = inboxOpen === undefined ? undefined : new Map<Element, InboxPaint>();
+    const visibleTargets = inboxOpen === undefined ? undefined : new Map<Element, string>();
     const finish = (): boolean => {
       if (!watch.stop()) return false;
       clearTimeout(timeout);
@@ -194,7 +243,50 @@ export class BrowserDraws {
       return true;
     };
     const output = (draw: Draw) => {
-      if (finish()) done(draw);
+      if (finish()) done(draw, frameBound?.at);
+    };
+    const completeContent = (): boolean => {
+      if (inboxOpen === undefined || paints === undefined || visibleTargets === undefined) {
+        return false;
+      }
+      visibleTargets.clear();
+      for (const element of root.querySelectorAll("[elementtiming]")) {
+        const identifier = element.getAttribute("elementtiming");
+        if (
+          identifier === null ||
+          !identifier.startsWith(inboxOpen.identifierPrefix) ||
+          identifier.length === inboxOpen.identifierPrefix.length ||
+          element.closest(selector) === null ||
+          !visible(element, true)
+        ) {
+          continue;
+        }
+        if (element.closest("[data-markdown-pending]") !== null) return false;
+        visibleTargets.set(element, identifier);
+      }
+      // A visible body can precede the final text that Chromium is allowed to time.
+      let bodies = 0;
+      for (const body of root.querySelectorAll(INBOX_OPEN_BODIES)) {
+        if (body.closest(selector) === null || !visible(body, true)) continue;
+        bodies++;
+        if (body.closest("[data-markdown-pending]") !== null) return false;
+        for (const pending of body.querySelectorAll("[data-markdown-pending]")) {
+          if (visible(pending, true)) return false;
+        }
+        let witnessed = false;
+        for (const element of visibleTargets.keys()) {
+          if (body.contains(element)) {
+            witnessed = true;
+            break;
+          }
+        }
+        if (!witnessed) return false;
+      }
+      if (bodies === 0) return false;
+      const at = latestInboxPaint(visibleTargets, paints);
+      if (at === undefined) return false;
+      output({ at, context: { render_source: RENDER_SOURCE.element } });
+      return true;
     };
     const drawn = (entry: ElementPaint) => {
       const { element, renderTime } = entry;
@@ -204,10 +296,29 @@ export class BrowserDraws {
         renderTime > since &&
         element?.isConnected &&
         root.contains(element) &&
-        element.matches(selector) &&
+        (inboxOpen === undefined
+          ? element.matches(selector)
+          : element.closest(selector) !== null &&
+            entry.identifier.startsWith(inboxOpen.identifierPrefix) &&
+            entry.identifier.length > inboxOpen.identifierPrefix.length &&
+            entry.identifier === element.getAttribute("elementtiming") &&
+            renderTime <= performance.now() &&
+            renderTime - started < PRESS_LIMIT_MS) &&
         visible(element)
       ) {
-        output(elementDraw(entry));
+        if (paints === undefined) {
+          output(elementDraw(entry));
+        } else {
+          const prior = paints.get(element);
+          if (
+            prior === undefined ||
+            prior.identifier !== entry.identifier ||
+            renderTime < prior.at
+          ) {
+            paints.set(element, { at: renderTime, identifier: entry.identifier });
+          }
+          completeContent();
+        }
       }
     };
     const bound = twoFrameBound(since);
@@ -216,12 +327,30 @@ export class BrowserDraws {
         finish();
         return;
       }
+      if (completeContent() || frameBound !== undefined) return;
       const target = firstVisibleTarget(root, selector);
       const draw = bound(target, performance.now(), watch.queue);
-      if (draw !== undefined) output(draw);
+      if (draw === undefined) return;
+      if (inboxOpen?.support !== "supported") {
+        output(draw);
+        return;
+      }
+      frameBound = draw;
+      clearTimeout(timeout);
+      timeout = setTimeout(() => {
+        if (isCurrent()) output(draw);
+        else finish();
+      }, FIRST_SCREEN_ELEMENT_WAIT_MS);
+      inboxOpen.estimated();
     };
-    const watch = this.watchFrames(root, drawn, sample, watchScroll);
-    const timeout = setTimeout(finish, untilBound(started));
+    const watch = this.watchFrames(
+      root,
+      drawn,
+      sample,
+      watchScroll,
+      inboxOpen === undefined ? DRAW_ATTRIBUTES : INBOX_OPEN_ATTRIBUTES
+    );
+    let timeout = setTimeout(finish, untilBound(started));
     return finish;
   }
 

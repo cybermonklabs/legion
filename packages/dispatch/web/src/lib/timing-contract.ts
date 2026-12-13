@@ -43,6 +43,13 @@ export const PRESS_LIMIT_MS = 15_000;
 
 export const RENDER_SOURCE = { element: "element", frameBound: "frame_bound" } as const;
 export type RenderSource = (typeof RENDER_SOURCE)[keyof typeof RENDER_SOURCE];
+export type ElementTimingSupport = "supported" | "unsupported" | "unknown";
+export const INBOX_OPEN_BODY_ATTRIBUTE = "data-inbox-open-body";
+
+export function inboxOpenElementTiming(threadId: string, bodyOrControlId: string): string {
+  return `inbox-open:${threadId}:${bodyOrControlId}`;
+}
+
 export type RenderTiming =
   | { render_source: typeof RENDER_SOURCE.element }
   | { render_source: typeof RENDER_SOURCE.frameBound; render_bound_ms: number };
@@ -172,7 +179,11 @@ export type TimingMarkContexts = Record<
   [TIMING_MARK.inboxOpen]: NamedPressTiming<
     MeasuredRequest | NoPressRequest,
     OverBoundRequest | NoPressRequest
-  >;
+  > & {
+    element_timing?: ElementTimingSupport;
+    estimate_ms?: number;
+    request_start_ms?: number;
+  };
   [TIMING_MARK.firstScreen]: FirstScreenTiming;
   [TIMING_MARK.send]: SendTiming;
   [TIMING_MARK.display]: DisplaySample & RenderTiming;

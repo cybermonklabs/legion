@@ -173,7 +173,7 @@ export function useInboxOpenRead(queryKey: QueryKey, route: InboxPressRoute) {
       }
       open.timed = queryHash;
       return request(open.press).then((data) => {
-        if (open.press.request !== undefined) {
+        if (open.press.answeredRequestStart !== undefined) {
           open.result = data;
         }
         return data;
@@ -218,6 +218,6 @@ export function useInboxOpenResult(
       target === "ask"
         ? `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], [data-inbox-approval-question="${id}"])`
         : `#inbox-pane [data-inbox-thread="${id}"]`;
-    return drawInboxOpenResult(open.press, selector, open.isCurrent, matchesResponse);
+    return drawInboxOpenResult(open.press, selector, open.isCurrent, matchesResponse, threadId);
   }, [hasResult, matchesResponse, open, target, threadId]);
 }

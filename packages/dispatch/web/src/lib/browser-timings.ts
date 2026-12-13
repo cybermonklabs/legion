@@ -13,6 +13,7 @@ import {
   type DrawVisibility,
   type ElementPaint,
   elementDraw,
+  elementTimingSupport,
   untilBound,
   visible,
 } from "./browser-timing-draws";
@@ -26,6 +27,7 @@ import { DISPATCH_TURN_PREFIX, dispatchId } from "./dispatch-turn-id";
 import { rumMark, rumTracking, setRumUser, startRumView } from "./rum";
 import {
   type AnsweredRequest,
+  inboxOpenElementTiming,
   isSavedWriteId,
   type MeasuredRequest,
   type NamedPressName,
@@ -315,6 +317,7 @@ interface PressState {
   requestOut?: PressRoute;
   /** The request that answered the press (`finishNamedRequest`). */
   request?: PressAnswer;
+  answeredRequestStart?: number;
   /** Cancels the press's bound (`armBound`). */
   cancelBound?: () => void;
 }
@@ -433,6 +436,9 @@ export function armInboxOpenBound(
     rumMark(press.name, {
       over_bound_ms: PRESS_LIMIT_MS,
       ...namedPressContext(press),
+      ...(press.answeredRequestStart === undefined
+        ? {}
+        : { request_start_ms: press.answeredRequestStart - press.started }),
       ...(request !== undefined
         ? request.fields
         : out === undefined
@@ -542,10 +548,10 @@ function finishNamedRequest(
   replayed: boolean
 ): void {
   const at = performance.now();
-  const fields =
-    pressInTime(press, at) && (press.result !== undefined ? rumTracking() : stillHere(press.visit))
-      ? answeredFields(press, route, at - startedAt, id, replayed)
-      : undefined;
+  const current =
+    pressInTime(press, at) && (press.result !== undefined ? rumTracking() : stillHere(press.visit));
+  const fields = current ? answeredFields(press, route, at - startedAt, id, replayed) : undefined;
+  if (current && press.name === TIMING_MARK.inboxOpen) press.answeredRequestStart = startedAt;
   if (fields !== undefined) press.request = { attempts: press.attempts, fields };
   else if (press.name !== TIMING_MARK.inboxOpen) dropNamedPress(press);
 }
@@ -569,29 +575,40 @@ function answeredFields(
   if (press.attempts > 1 && !replayed) return { request_route: route };
 }
 
-/** This watches a committed result. A reused node's paint for the previous row is too old. */
+/** A reused node's paint before this commit belongs to the previous selection or readiness stage. */
 export function drawInboxOpenResult(
   press: NamedInboxPress,
   selector: string,
   isCurrent: () => boolean,
-  matchesResponse: boolean
+  matchesResponse: boolean,
+  selectionId: string
 ): (() => void) | undefined {
   const root = document.getElementById("main-content");
   if (root === null || press.marked || !recent(press) || !isCurrent()) return;
   const request = matchesResponse ? press.request : undefined;
+  const requestStart = matchesResponse ? press.answeredRequestStart : undefined;
+  let estimated = false;
+  const current = () =>
+    !press.marked && stillHere(press.visit) && isCurrent() && (estimated || pressInTime(press));
   const committedAt = performance.now();
   makeRoomForNamedDraw();
   const cancel = draws.waitForDraw(
-    () => !press.marked && recent(press) && isCurrent(),
+    current,
     committedAt,
     root,
     selector,
-    (draw) => {
-      if (!press.marked && recent(press) && isCurrent()) {
+    (draw, estimateAt) => {
+      if (current()) {
         press.marked = true;
         press.cancelBound?.();
         delete press.request;
-        const context = namedResultContext(press, draw);
+        const context = {
+          ...namedResultContext(press, draw),
+          ...(draw.context.render_source === "element" && estimateAt !== undefined
+            ? { estimate_ms: estimateAt - press.started }
+            : {}),
+          ...(requestStart === undefined ? {} : { request_start_ms: requestStart - press.started }),
+        };
         rumMark(
           press.name,
           request === undefined ? context : { ...context, ...measuredFields(request) }
@@ -599,6 +616,15 @@ export function drawInboxOpenResult(
       }
     },
     {
+      inboxOpen: {
+        identifierPrefix: inboxOpenElementTiming(selectionId, ""),
+        estimated: () => {
+          // Waiting for a saved estimate's native entry must not turn it into a late-content run.
+          estimated = true;
+          press.cancelBound?.();
+        },
+        support: elementTimingSupport(),
+      },
       // The open's bound counts from its press, not from the commit.
       started: press.started,
       stopped: () => namedDraws.delete(watcher),
@@ -644,6 +670,7 @@ function namedPressContext(press: NamedPress, viewTiming?: PressEventTiming) {
   const { issueKey, pattern } = press.visit;
   return {
     ...timing,
+    ...(press.name === TIMING_MARK.inboxOpen ? { element_timing: elementTimingSupport() } : {}),
     ...(issueKey === undefined ? {} : { issue_key: issueKey }),
     press_to_mark_ms: performance.now() - press.started,
     ...(onPressView ? {} : { press_view: pattern }),
@@ -1028,6 +1055,7 @@ function timeRequest(
           press.requestStartedAt ??= startedAt;
           timedAttempt = ++press.attempts;
           delete press.request;
+          delete press.answeredRequestStart;
           press.requestOut = route;
           named = true;
         }
