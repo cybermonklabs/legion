@@ -184,6 +184,7 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "acknowledged_edits_multiprocess_test.go",
+        "actions_origins_test.go",
         "answerer_azure_test.go",
         "answerer_test.go",
         "attribute_removal_test.go",
@@ -290,7 +291,6 @@ go_test(
         "rebuild_refs_origins_test.go",
         "redeliver_report_test.go",
         "registry_test.go",
-        "repo_rename_pass_test.go",
         "restore_approvals_test.go",
         "reviewer_test.go",
         "schema_healthz_test.go",

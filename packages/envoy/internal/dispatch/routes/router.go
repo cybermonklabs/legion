@@ -46,7 +46,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -190,6 +189,10 @@ type AppContextOptions struct {
 	App                      *auth.AppConfig
 	GitHubAPIBase            string
 	OIDC                     api.ServiceTokenVerifier
+	// ActionsTokens verifies a CI job's own GitHub Actions OIDC token, nil where the deployment
+	// set no audience for one; cmd/dispatch builds it (actionsTokenVerifier). See
+	// api.DepsInput.
+	ActionsTokens *oidc.LazyVerifier
 	// GitHubRate is the process's one count of its calls to GitHub (cmd/dispatch makes it once,
 	// for the rate reading); see api.DepsInput.
 	GitHubRate *githubrate.Counter
@@ -205,9 +208,6 @@ type AppContextOptions struct {
 	// Lifetime is the process context the API's background work runs on, which New passes to
 	// api.Register as its lifetime; required, since api.Register refuses a nil one.
 	Lifetime context.Context
-	// Renames is the rename pairs main read once at boot (store.ReadRepoRenames). See
-	// api.DepsInput.
-	Renames refs.Renames
 	// MergeWindowRepos is the repositories the merge window runs for, none where it does not run;
 	// see api.DepsInput.
 	MergeWindowRepos []string
@@ -350,7 +350,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		TestModels:               opts.TestModels,
 		Events:                   opts.Events,
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,
-		Renames:                  opts.Renames,
 		MergeWindowRepos:         opts.MergeWindowRepos,
 		MergeWindowQueueCaps:     opts.MergeWindowQueueCaps,
 		ConflictWorker:           opts.ConflictWorker,
@@ -358,6 +357,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		GitHubAPIBase:            opts.GitHubAPIBase,
 		GitHubRate:               opts.GitHubRate,
 		OIDC:                     opts.OIDC,
+		ActionsTokens:            opts.ActionsTokens,
 		BrokerTokens:             opts.BrokerTokens,
 		AgentStream:              opts.AgentStream,
 		AgentPublisher:           opts.AgentPublisher,

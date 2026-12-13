@@ -40,9 +40,11 @@ import {
 // packages/envoy/scripts/dev-airlock.sh runs two: each behind one `dev-proxy-stands front` for the
 // API ports and another for the proxy ports, a byte relay that hands each new connection to the
 // next broker in turn and carries a CONNECT tunnel as it carries anything else. A job reaches
-// Dispatch the way a job in production does: it holds the proxy placeholder of its run's result
-// grant, which `agent-secrets result-grant` gives the command it runs, and writes to Dispatch's
-// public URL, https://dispatch.ci-results.test, through the proxy front. Whichever broker takes
+// Dispatch the way a job on the broker's path does: it holds the proxy placeholder of its run's
+// result grant, which `agent-secrets result-grant` gives the command it runs, and writes to
+// Dispatch's public URL, https://dispatch.ci-results.test, through the proxy front.
+// .github/actions/dispatch-results takes no such path: it writes with the job's own GitHub Actions
+// token. Whichever broker takes
 // the tunnel reads the grant from the database, mints the run's results token bound to its own
 // key, signs a DPoP proof for that public URL and sends the write to Dispatch's own loopback port,
 // the one private destination of its settings (BROKER_PROXY_PRIVATE_UPSTREAM). No resolver
@@ -272,7 +274,8 @@ export interface CIResultsStack {
    *  broker, and its runner's token endpoint. Its check run is added at the stand-in, so Dispatch
    *  reads the job's name there. */
   jobEnv(run: JobRun): Record<string, string>;
-  /** The argv that runs `argv` under `agent-secrets result-grant`, as a job's step runs it. */
+  /** The argv that runs `argv` under `agent-secrets result-grant`, as a job's step on the broker's
+   *  path runs it. */
   jobCommand(argv: readonly string[]): string[];
   /** The spec files of the commit `sha`: every `.yaml` file directly in `dir`; and the workflow
    *  file of the result entry at `sha`, whose jobs are the probe checks' go-checks and lint. */
@@ -376,8 +379,8 @@ function spawnLogged(
   }
 }
 
-/** Builds `./cmd/cipher` as `<bin>/agent-secrets`, the name a job's step runs it by, and answers
- *  its path. */
+/** Builds `./cmd/cipher` as `<bin>/agent-secrets`, the name a job's step on the broker's path runs
+ *  it by, and answers its path. */
 async function buildAgentSecrets(bin: string): Promise<string> {
   const binary = path.join(bin, "agent-secrets");
   const spawned = Bun.spawn(["go", "build", "-o", binary, "./cmd/cipher"], {

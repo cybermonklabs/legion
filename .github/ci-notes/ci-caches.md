@@ -88,11 +88,13 @@ envoy, envoy-darwin-vet and envoy-linux-vet jobs), go-envoy-test
 visual jobs of .github/workflows/dispatch-browser.yaml, which run on its full lane alone, the
 lane ci.yaml's dispatch-browser job and dispatch-browser-nightly.yaml call it with: those two
 build the Dispatch server with cgo on, whose packages
-the go-envoy entry's build of the listener and natsd alone does not hold, the two jobs of
+the go-envoy entry's build of the listener, natsd and fixturebuckets alone does not hold, the two jobs of
 .github/workflows/ci-job-dispatch-two-builds.yaml, whose ceiling step and twobuild test step build
 out of that same set, the dispatch-memory job of .github/workflows/ci-job-dispatch-memory.yaml
-(not its dispatch-memory-cistore, which restores no Go family) and
-dispatch-multiprocess, whose ceiling step and tests read its modules and objects),
+(not its dispatch-memory-cistore, which restores no Go family),
+dispatch-multiprocess, whose ceiling step and tests read its modules and objects, and pi-legion,
+after its go-daemon restore, for its suite's Dispatch server, listener and connections builds,
+.github/ci-notes/ci-job-pi-legion.md#why-pi-legion-restores-go-envoy-test-after-go-daemon),
 go-browser-binaries (the binaries job of
 .github/workflows/dispatch-browser.yaml, which runs for every caller of the file and on every
 lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo build: net and
@@ -274,22 +276,23 @@ runner: the envoy lanes that restore it run on ubuntu-24.04-arm, and envoy-go-bu
 the browser lane's embedder and ask-card, the nightly browser re-record and ci-caches.yaml's
 darwin and linux vets restore it on ubuntu-24.04.
 
-The envoy job builds the two binaries envoy-e2e-local's scripts/e2e-local.sh and
+The envoy job builds the three binaries envoy-e2e-local's scripts/e2e-local.sh and
 envoy-session-stall's test/envoy-stack.ts build, and whose packages listener-server-change compiles
-too: the listener and the in-process NATS server's natsd. An -o ending in a separator names a
-directory, as envoy-stack.ts's build does, so both main packages build in one command.
+too: the listener, the in-process NATS server's natsd and fixturebuckets, which provisions that
+server with the buckets a listener copies. An -o ending in a separator names a directory, as
+envoy-stack.ts's build does, so the three main packages build in one command.
 
 On x64, envoy-go-build also reads this family for its paired architecture-check and spec-check build (.github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks).
 The fill builds those two commands through `.github/scripts/build-envoy-command.sh` inside the working-set window, so `end` keeps what they use.
-That helper builds with `GOWORK=off`: the module versions the commands build with can differ from the workspace's, so the listener and natsd workspace build does not warm them.
+That helper builds with `GOWORK=off`: the module versions the commands build with can differ from the workspace's, so the listener, natsd and fixturebuckets workspace build does not warm them.
 The build populates Go's cache normally; the entry contains no checker verdict or separately saved binary.
 Only x64 warms this pair because its consumer runs on ubuntu-24.04.
 
-On x64 only, the fill also lists the dependencies of every darwin tagged-test set, which extracts the module sources the listener and natsd closure does not reach.
+On x64 only, the fill also lists the dependencies of every darwin tagged-test set, which extracts the module sources the listener, natsd and fixturebuckets closure does not reach.
 The darwin vet's readers restore this entry for their module cache, and the vet downloads each tagged-test module source the entry lacks.
 The step runs `go_build_tags.py . darwin arm64` and lists dependencies with `GOOS=darwin GOARCH=arm64 go list -deps -test "$flag" ./...`.
 The loop uses every generator selection, including empty and negated-tag selections.
-ARM64 keeps its listener and natsd work, since no reader of the darwin vet runs there.
+ARM64 keeps its listener, natsd and fixturebuckets work, since no reader of the darwin vet runs there.
 The step sets `GOCACHE` to `${{ runner.temp }}/go-build-hydration`, a build cache of its own outside the saved `~/go/pkg/mod` and `~/.cache/go-build`.
 `go list -test` writes each listed package's generated test main to the build cache (cmd/go/internal/list/list.go), and the go command writes an index of each module directory it reads there (cmd/go/internal/modindex/read.go).
 In the default build cache those entries would be saved with the entry, and every x64 reader would restore them; the darwin vet reads its own build cache, not them.
@@ -334,11 +337,11 @@ Job, infra8482-k4-cache-proof-rskhn, estimated it cold at 167.4 s against the 10
 
 go-envoy-test is filled on go-envoy's Go and runners, in a job of its own, so its restore comes
 before every build that writes what it restores: it restores its newest entry, then builds the
-listener and natsd as the envoy job does and starts the test binary of every package, and saves. Its
-entry holds go-envoy's objects too, built in that job on its own entry: envoy-go's tests build the
-listener and natsd, and the browser lane's jobs that restore this family build commands of the same
-module. In one job with the envoy fill, this restore unpacked over that fill's build and needed the
-module cache made writable first.
+listener, natsd and fixturebuckets as the envoy job does and starts the test binary of every
+package, and saves. Its entry holds go-envoy's objects too, built in that job on its own entry:
+envoy-go's tests build the listener and natsd, and the browser lane's jobs that restore this family
+build commands of the same module. In one job with the envoy fill, this restore unpacked over that
+fill's build and needed the module cache made writable first.
 
 ## The envoy race lane's family
 
@@ -488,7 +491,7 @@ The fill makes no natslive build: envoy-go's natslive unit is a Bazel run under 
 
 Who reads what.
 The test suites of envoy-go, dispatch-memory, dispatch-multiprocess and dispatch-two-builds are Bazel runs, whose test binaries Bazel's own caches hold, so the host go of those jobs reads the fill's package objects: the `go build -buildvcs=false` of commands that cmdtest runs inside the tests, the `go run` of the sizing program, `go build ./cmd/dispatch`, the `go vet` targets, `go list -export`, and the commands dev-stack.sh builds.
-Two jobs run a host `go test` of a package of the checkout that no overlay changes, and read that package's test binary: database-skips.test.sh, in envoy-go's `skips` unit on ubuntu-24.04-arm, which runs database-skips.sh (a plain `go test -json -count=1`) on `./internal/cipher/api/`, `./cmd/cipherd/`, `./internal/holdrecord/`, `./internal/dispatch/api/` and `./internal/fold/`, and the `go-checks` job of ci-results.yaml, on ubuntu-24.04, which runs `go test` on any package a `.dispatch/spec` check names (none is named today).
+One job runs a host `go test` of a package of the checkout that no overlay changes, and reads that package's test binary: database-skips.test.sh, in envoy-go's `skips` unit on ubuntu-24.04-arm, which runs database-skips.sh (a plain `go test -json -count=1`) on `./internal/cipher/api/`, `./cmd/cipherd/`, `./internal/holdrecord/`, `./internal/dispatch/api/` and `./internal/fold/`.
 Three Bazel tests build a counted test binary with the host go (`go test -c -covermode=<mode> -coverpkg=...`): spec_form_terms_counted_test.go of internal/dispatch/api, and counted_work_test.go of internal/dispatch/specform and of internal/dispatch/pmdoc.
 The packages they cover have cache keys of their own; the API fill now builds its counted binary as described below, while specform's and pmdoc's counted readers remain unmeasured.
 
@@ -861,6 +864,13 @@ to main and again once release-envoy-listener.yaml has tagged a release (the `on
 pull requests and merge groups resolve after the tag is filled within minutes of it. The
 dispatch-builds job runs on ubuntu-24.04, the runner dispatch-two-builds runs on.
 
+The job resolves the previous build's commit with the same step as dispatch-two-builds, so its key names the commit that job restores.
+It reads the first-rollout, base and keyed-write rollback commits from dispatch-two-builds' pins; that job's resolve step also checks that the first-rollout release's tag names its pin.
+The keyed-write rollback build uses the previous-build cache family and path, because the cache version includes the path, so the restore and save keys match dispatch-two-builds' rollback restore.
+After a miss saves it, the job moves that directory aside so the previous build's own restore and build start from an empty path.
+One release build on a miss took 107 s at the median and 118 s at the 90th percentile in dispatch-two-builds on 2026-11-22, and the base release took 84 s in job 149133679547 of run 48539021097.
+At most four builds miss in one run.
+
 ## What dispatch-builds-superseded deletes
 
 The dispatch-builds-superseded job deletes the entries of the two Dispatch builds this repository
@@ -883,19 +893,16 @@ same reasons (cache-superseded.sh).
 
 ## The elan home
 
-Two restores read the elan home: the Lean legs of ci-job-formal-models.yaml, which ci.yaml's
-formal-models calls, and ci-results.yaml's job formal-models, where a program check names a Lean
-model. Both restore the same elan home today. The airlock's `lean-toolchain` names the only Lean
-toolchain, so both restores and ci-caches.yaml's elan job hash that file. If a second model needs
-another Lean toolchain, add its key to both restores and to the elan job.
+The Lean legs of ci-job-formal-models.yaml, which ci.yaml's formal-models calls, restore the elan
+home. The airlock's `lean-toolchain` names the only Lean toolchain, so that restore and
+ci-caches.yaml's elan job hash that file. If a second model needs another Lean toolchain, add its
+key to the restore and to the elan job.
 The key includes the runner's architecture because elan and the toolchain are its binaries.
 The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
-The elan job runs on ubuntu-24.04-arm, the runner both readers use at both depths.
+The elan job runs on ubuntu-24.04-arm, the runner those legs use at both depths.
 
-## The two fuzz corpus families
-
-Two jobs keep the Go fuzz corpus of the models, each in a family of its own.
+## The fuzz corpus family
 
 ci-job-formal-models.yaml's legs, which ci.yaml's formal-models calls, restore
 `formal-models-fuzz-<os>-<arch>-<model>:`. The select job publishes each fuzz model's prefix: the
@@ -907,13 +914,9 @@ using the restore step's `cache-primary-key`, and the one deep run of main these
 deep dispatch of ci.yaml on main. A branch's deep
 dispatch restores but leaves no entry.
 
-ci-results.yaml's job formal-models restores its family `models-fuzz-corpus-<os>-<arch>-` at both
-depths, where a model fuzzes, and saves it at the depth deep alone: the schedule's save is main's,
-and a branch's deep call saves to that branch's cache scope, which main does not read.
-
-Nothing prunes either family. GitHub evicts an entry no run has read for 7 days, and a restore
-reads only the newest entry of a prefix, so a family holds about a week of entries for each ref
-that saves.
+Nothing prunes the family. GitHub evicts an entry no run has read for 7 days, and a restore
+reads only the newest entry of a prefix, so the family holds about a week of main's entries, since
+main alone saves.
 
 ## The entry the changes job restores
 
@@ -1122,11 +1125,11 @@ A difference exits 1, so the command can gate the same-head comparison.
 ### The remote cache
 
 Each job of this repository's runs that builds or tests reads and writes the Bazel remote cache in S3 through `.github/actions/setup-bazel`, with one role: the secret `LEGION_CACHE_WRITER_ROLE`, which a workflow passes as `cache-role` beside `LEGION_CACHE_BUCKET` and `LEGION_CACHE_REGION`.
-Each ci.yaml job whose called job uses the cache passes the three cache secrets by name, through one YAML anchor (`cache-secrets`), never `inherit`, which would hand the called job every secret the run can read, and grants `id-token: write`, the scope the pinned AWS credential action needs to assume the role with the job's OIDC token: the `bazel-cache` permissions most jobs share, and the ci-images and worker-image jobs' own blocks, where worker-image.yaml's workflow-level block declares it for its build too.
+Each ci.yaml job whose called job uses the cache passes the three cache secrets by name, through one YAML anchor (`cache-secrets`, or `go-test-secrets` for a Go test job, which holds the three beside `dispatch_results`), never `inherit`, which would hand the called job every secret the run can read, and grants `id-token: write`, the scope the pinned AWS credential action needs to assume the role with the job's OIDC token: the `bazel-cache` permissions most jobs share, and the ci-images and worker-image jobs' own blocks, where worker-image.yaml's workflow-level block declares it for its build too.
 The job `.github/workflows/ci.yaml#test` passes no secret, and of the file it calls it runs only `.github/workflows/ci-job-test.yaml#test`, which uses no cache.
 The called workflows declare the three as optional `workflow_call` secrets.
 A fork's run gets no secret, and a job with an empty cache input starts no cache: either runs its requested targets uncached.
-So does each call that passes no secret: docs-pages.yaml's call of docs-site.yaml, dispatch-browser-nightly.yaml's of dispatch-browser.yaml and release.yaml's of worker-image.yaml.
+So does each call that passes no cache secret: docs-pages.yaml's call of docs-site.yaml, dispatch-browser-nightly.yaml's of dispatch-browser.yaml and release.yaml's of worker-image.yaml.
 No list of refs narrows the cache: `deploy/aws/ci-cache/Pulumi.yaml` lets every OIDC subject of this repository assume the role from `ci.yaml` and the workflows it calls (`docs-site.yaml`, the `ci-job-*.yaml` files, `dispatch-browser.yaml` and `worker-image.yaml`).
 Its trust still lists the retired `cache-upload.yaml` at `refs/heads/main`; removing the artifact uploader does not change that policy.
 Changing that source does not apply the IAM policy; the owner applies it separately, and until the role's trust admits a workflow, the sign-in of each of its jobs is refused.

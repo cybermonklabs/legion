@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/checkrunjob"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -80,14 +81,12 @@ type CIRunRead struct {
 }
 
 // CIResults reads CI-results runs with Dispatch's own GitHub App and records each one's results
-// once (Read). It holds the pool it records through, the App's client, the rename pairs the boot
-// read, which a project's stored default repository is read under, the clock its page reads wait
-// on, and the reads of GitHub that do not change, held for the life of the process
+// once (Read). It holds the pool it records through, the App's client, the clock its page reads
+// wait on, and the reads of GitHub that do not change, held for the life of the process
 // (specresults.Reads). Its zero value is not usable: NewCIResults makes one.
 type CIResults struct {
-	pool    *store.Pool
-	github  *githubapp.Client
-	renames refs.Renames
+	pool   *store.Pool
+	github *githubapp.Client
 	// clock is what every GitHub page read of a Read waits on between its tries (readGitHubPage):
 	// clock.Real, which NewCIResults gives it, or the intake's clock, which newIntake sets.
 	clock pageClock
@@ -103,16 +102,9 @@ type CIResults struct {
 }
 
 // NewCIResults is the reader of CI-results runs that records through pool and reads GitHub with
-// github, reading each project's default repository under renames, and whose page reads wait
-// between their tries on the real clock.
-func NewCIResults(pool *store.Pool, github *githubapp.Client, renames refs.Renames) *CIResults {
-	return &CIResults{pool: pool, github: github, renames: renames, clock: clock.Real()}
-}
-
-// Renames is the rename pairs c was built with (NewCIResults), which it reads each project's
-// default repository under.
-func (c *CIResults) Renames() refs.Renames {
-	return c.renames
+// github, and whose page reads wait between their tries on the real clock.
+func NewCIResults(pool *store.Pool, github *githubapp.Client) *CIResults {
+	return &CIResults{pool: pool, github: github, clock: clock.Real()}
 }
 
 // ciRunRefusal is the first condition of the read a run fails: its code and its words, which name
@@ -137,11 +129,11 @@ func refusedAs(code apicode.Code, format string, args ...any) *ciRunRefusal {
 // these conditions in this order, and the first it fails is its refusal (specresults.RefuseRead):
 //
 //  1. the repository GitHub names the run by is the one read, and it is project's default
-//     repository under the name it has now, and no other project's
-//     (specresults.DefaultRepositoryProjects): REPOSITORY_NOT_THE_PROJECTS. The record of a read
-//     is one for each run and attempt, whatever its project, so a run of a repository two projects
-//     default to is refused, its words naming each of them, rather than recorded for one of them;
-//     a person mends it by giving one of the projects another default;
+//     repository, and no other project's (specresults.DefaultRepositoryProjects):
+//     REPOSITORY_NOT_THE_PROJECTS. The record of a read is one for each run and attempt, whatever
+//     its project, so a run of a repository two projects default to is refused, its words naming
+//     each of them, rather than recorded for one of them; a person mends it by giving one of the
+//     projects another default;
 //  2. its path and event are one of the two pairs: CIResultsPushPath on a push, or CIResultsPath
 //     on a schedule at the branch main: RUN_NOT_THE_PAIRS;
 //  3. a push run's referenced workflows name a call of the run's repository's CIResultsPath at
@@ -182,7 +174,6 @@ func refusedAs(code apicode.Code, format string, args ...any) *ciRunRefusal {
 // GitHub refuses with its 403 or that storage does not answer; a timeout; and Postgres not
 // answering.
 func (c *CIResults) Read(ctx context.Context, project string, key specresults.RunKey) (CIRunRead, error) {
-	key.Repository = c.renames.Canonical(key.Repository)
 	owner, name, err := refs.SplitGitHubRepo(key.Repository)
 	if err != nil {
 		return CIRunRead{}, fmt.Errorf("read CI-results run %d attempt %d: %w", key.RunID, key.Attempt, err)
@@ -253,7 +244,7 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 			"GitHub names %q as the repository of run %d, which was read as a run of %s: a run's results are recorded as a run of its own repository alone, which must be the default repository of project %s",
 			githubapp.ShownBody(run.Repository), key.RunID, key.Repository, project), nil
 	}
-	projects, err := specresults.DefaultRepositoryProjects(ctx, c.pool, c.renames, run.Repository)
+	projects, err := specresults.DefaultRepositoryProjects(ctx, c.pool, run.Repository)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -321,7 +312,7 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 	for _, id := range checksJobs(judged.tree) {
 		checkRun := id
 		if push {
-			checkRun = callerJob + specresults.CalledJobSeparator + id
+			checkRun = callerJob + checkrunjob.CalledJobSeparator + id
 		}
 		job, refused := reportingJob(jobs, checkRun, id, key)
 		if refused != nil {
@@ -370,9 +361,8 @@ func callsCIResults(path, repository string) bool {
 		strings.HasPrefix(path[len(repository):], "/"+contracts.CIResultsPath+"@")
 }
 
-// mainsCall is repository's CIResultsPath at main, for the one job's uses:.
-// Rule 19 (p) of .github/scripts/check-workflow-files.sh holds this repository's caller to
-// callerShape's shape with no with: mapping.
+// mainsCall is the uses: the legacy CI-results reader accepts in CIResultsPushPath's one job:
+// repository's CIResultsPath at main (callerShape).
 func mainsCall(repository string) string {
 	return repository + "/" + contracts.CIResultsPath + "@" + ciResultsBranch
 }
@@ -420,7 +410,7 @@ func callerShape(content []byte, repository string) (job, why string) {
 	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
 		root = root.Content[0]
 	}
-	jobsNode, why := onlyValue(specresults.YAMLValue(root), "jobs", "it")
+	jobsNode, why := onlyValue(checkrunjob.YAMLValue(root), "jobs", "it")
 	if why != "" {
 		return "", why
 	}
@@ -429,7 +419,7 @@ func callerShape(content []byte, repository string) (job, why string) {
 	}
 	var ids []string
 	for i := 0; i+1 < len(jobsNode.Content); i += 2 {
-		id, called := jobsNode.Content[i].Value, specresults.YAMLValue(jobsNode.Content[i+1])
+		id, called := jobsNode.Content[i].Value, checkrunjob.YAMLValue(jobsNode.Content[i+1])
 		ids = append(ids, fmt.Sprintf("%q", githubapp.ShownBody(id)))
 		if uses, why := onlyValue(called, "uses", "job"); job == "" && why == "" && isCallOf(uses, repository) {
 			job = id
@@ -438,7 +428,7 @@ func callerShape(content []byte, repository string) (job, why string) {
 	if len(ids) != 1 {
 		return job, fmt.Sprintf("holds %d jobs (%s)", len(ids), strings.Join(ids, ", "))
 	}
-	id, called := jobsNode.Content[0].Value, specresults.YAMLValue(jobsNode.Content[1])
+	id, called := jobsNode.Content[0].Value, checkrunjob.YAMLValue(jobsNode.Content[1])
 	if called.Kind != yaml.MappingNode {
 		return job, fmt.Sprintf("holds the job %s, which is no mapping of keys", ids[0])
 	}
@@ -453,7 +443,7 @@ func callerShape(content []byte, repository string) (job, why string) {
 		return job, fmt.Sprintf("holds the job %s, whose keys are %s", ids[0], callerKeys(called))
 	}
 	if permissions.Kind != yaml.MappingNode || len(permissions.Content) != 2 || !isString(permissions.Content[0]) ||
-		permissions.Content[0].Value != "contents" || !isString(specresults.YAMLValue(permissions.Content[1])) || specresults.YAMLValue(permissions.Content[1]).Value != "read" {
+		permissions.Content[0].Value != "contents" || !isString(checkrunjob.YAMLValue(permissions.Content[1])) || checkrunjob.YAMLValue(permissions.Content[1]).Value != "read" {
 		return job, fmt.Sprintf("holds the job %s, whose permissions are not exactly {contents: read}", ids[0])
 	}
 	if !isCallOf(uses, repository) {
@@ -468,7 +458,7 @@ func callerShape(content []byte, repository string) (job, why string) {
 		case len(with.Content) != 2 || !isString(with.Content[0]) || with.Content[0].Value != "depth":
 			return job, fmt.Sprintf("holds the job %s, whose with has keys %s", ids[0], callerKeys(with))
 		}
-		depth := specresults.YAMLValue(with.Content[1])
+		depth := checkrunjob.YAMLValue(with.Content[1])
 		if !isString(depth) || depth.Value != "ci" && depth.Value != "deep" {
 			return job, fmt.Sprintf("holds the job %s, whose with.depth is %s", ids[0], callerValue(depth))
 		}
@@ -522,7 +512,7 @@ func onlyValue(mapping *yaml.Node, key, what string) (*yaml.Node, string) {
 			if value != nil {
 				return nil, fmt.Sprintf("%s names %s twice", what, key)
 			}
-			value = specresults.YAMLValue(mapping.Content[i+1])
+			value = checkrunjob.YAMLValue(mapping.Content[i+1])
 		}
 	}
 	if value == nil {

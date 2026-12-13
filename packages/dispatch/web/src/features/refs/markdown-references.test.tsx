@@ -17,8 +17,14 @@ import { readTextReferences, type TextSource } from "./text-references";
 const origin = "https://dispatch.test";
 
 /** The record every row's text is: a message of CORE-1, whose `#id`s resolve against the
- *  question map the server answers for that source, which the row's `questions` is. */
-const source = { id: "message-1", issue: "CORE-1", kind: "message" } as const satisfies TextSource;
+ *  question map the server answers for that source, which the row's `questions` is. No read
+ *  named its document, so its own source's read binds it. */
+const source = {
+  document: undefined,
+  id: "message-1",
+  issue: "CORE-1",
+  kind: "message",
+} as const satisfies TextSource;
 
 const testWindow = window as unknown as HappyDOMWindow;
 let pageBefore = "about:blank";
@@ -60,8 +66,7 @@ const stillOut = () => new Promise<never>(() => {});
 function spyTitleReads(): () => void {
   const spies: { mockRestore: () => void }[] = [
     spyOn(api, "getAgentArtifact").mockImplementation(stillOut),
-    // A session reference reads the registry, and an unlisted one the batched known-session read.
-    spyOn(api, "listAgents").mockImplementation(stillOut),
+    spyOn(api, "listAgentStates").mockImplementation(stillOut),
     spyOn(api, "getKnownSessions").mockImplementation(stillOut),
     // A person reference reads the people Dispatch knows, for the login it is named by.
     spyOn(api, "listUsers").mockImplementation(stillOut),

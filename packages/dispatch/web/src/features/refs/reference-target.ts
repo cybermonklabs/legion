@@ -37,13 +37,7 @@ import type {
 } from "../../api/types";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useAgentText } from "./AgentName";
-import {
-  agentsQuery,
-  EMPTY_AGENTS,
-  registeredAgent,
-  registeredTitle,
-  useRegistryPolling,
-} from "./agent-registry";
+import { EMPTY_AGENTS, registeredAgent, registeredTitle, useAgentRegistry } from "./agent-registry";
 import { isDocumentBlock, itemOfBlock } from "./block-reference";
 import { knownSessionQuery } from "./known-sessions";
 import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
@@ -175,6 +169,12 @@ export interface ReferenceTarget {
   /** The reading Go made of `description`, which a card draws (`MarkdownPreview`); absent for a
    *  description Dispatch does not store, a GitHub body among them. */
   readonly descriptionTree: DisplayTree | undefined;
+  /** The document a `#id` in the text of an ask, a comment or a message target resolves against
+   *  for this reader, as the target's own read named it (`question_document`,
+   *  `TextSource.document`), and for a block, its holder's, which the block's graph node names on
+   *  its `parent`: what a card drawing `description` names as its source's. Undefined while that
+   *  read is out, from a Dispatch older than the field, and for every other target. */
+  readonly questionDocument: string | null | undefined;
   /** The bytes route of the picture a reference to an image artifact names - the version it pins,
    *  else the latest - for a thumbnail beside the title; undefined for anything else. */
   readonly picture: string | undefined;
@@ -196,7 +196,7 @@ export interface ReferenceTarget {
  *  answered once for every kind at the return (`useReferenceTarget`). */
 type ShownTarget = Omit<
   ReferenceTarget,
-  "cited" | "deleted" | "edited" | "missing" | "known" | "refused" | "status"
+  "cited" | "deleted" | "edited" | "missing" | "known" | "questionDocument" | "refused" | "status"
 >;
 
 /** How a title reads the references in the text it is cut from: it reads none of them, so a
@@ -245,9 +245,8 @@ export const REFERENCE_READ = {
  * `REFERENCE_READ` says (`shouldFetchOptionally`). So the read is a list of zero or one read
  * (`useQueries`): a read that arrives later is a new observer, which subscribes enabled and
  * holds to `REFERENCE_READ` as a read made at mount does. A read that says otherwise for itself
- * keeps what it says - the registry, which the shell's poller refreshes, is never read again on
- * mount. Under a hold (`ReferenceReadsHeld`) the observer stays unsubscribed, and subscribes when
- * the hold ends, under the same rule. Undefined while there is no read.
+ * keeps what it says. Under a hold (`ReferenceReadsHeld`) the observer stays unsubscribed, and
+ * subscribes when the hold ends, under the same rule. Undefined while there is no read.
  */
 export function useReferenceQuery<
   TQueryFnData,
@@ -365,59 +364,79 @@ export const blockQuery = (reference: string | undefined) =>
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
 
+/** What marks a question-map read of a source that is no document (`questionsQuery` of an ask,
+ *  a comment or a message), which the whole-cache refresh after a gap passes by
+ *  (`isSourceBindingQuery` in `api/query-refresh.ts` says why). */
+const SOURCE_BINDING = { sourceBinding: true } as const;
+
 /** `GET /api/v1/references/questions?kind=&id=` for one source: the server's own question map
  *  for that source's text (`refs.ScopeOf` for the document the text belongs to, `refs.QuestionMap`
  *  for the questions that document's latest version declares) - the one map the page and the
- *  reference graph share. Keyed by the source, so two texts of one source read it once. A text
- *  reads it to learn which document it belongs to, and draws its `#id`s from that document's own
- *  read (`useQuestionMap`). A source whose text belongs to no document answers 404, which leaves
- *  its `#id`s as plain text, so the read is not retried. While the document a text belongs to is
- *  deleted, the document's own read and the read of each of its sources answer
- *  `410 ARTIFACT_DELETED`, which names no document. Events keep it fresh (`EVENT_FRESH`,
- *  `questionMapTargets` in `api/event-refresh.ts`): a change of project access reads every source's
- *  read again; a document's delete and its restore read again its own read and each source's read
- *  that names it, and the restore each source's read that holds no answer and was refused
- *  `410 ARTIFACT_DELETED`; a document's own read, which every text bound to it draws from, is read
- *  again by a version of the document and by an ask event of its block asks or of an ask its map
- *  holds; and the whole-cache refresh after a gap in the feed reads them all. */
-export const questionsQuery = (source: TextSource | undefined) =>
+ *  reference graph share. Keyed by the source, so two texts of one source read it once. A
+ *  document's own read is the map every text bound to it draws its `#id`s from
+ *  (`useQuestionMap`); the read of an ask, a comment or a message is that source's binding,
+ *  read only for a text whose document no read named (`TextSource.document` undefined), to
+ *  learn which document it belongs to, and marked so (`SOURCE_BINDING`). A source whose text
+ *  belongs to no document answers 404, which leaves its `#id`s as plain text, so the read is not
+ *  retried. While the document a text belongs to is deleted, the document's own read and the read
+ *  of each of its sources answer `410 ARTIFACT_DELETED`, which names no document.
+ *  Events keep it fresh (`EVENT_FRESH`, `questionMapTargets` in `api/event-refresh.ts`): a change
+ *  of project access reads every question-map read again, each source's binding among them;
+ *  a document's delete and its restore read its own map and each source's read that names it,
+ *  and the restore each source's read that holds no answer and was refused `410 ARTIFACT_DELETED`;
+ *  a document's own read is read again by a version of the document and by an ask event of its
+ *  block asks or of an ask its map holds. The whole-cache refresh after a gap in the feed reads
+ *  every document's map and passes each source's binding by (`isSourceBindingQuery` in
+ *  `api/query-refresh.ts`).
+ */
+export const questionsQuery = (source: Pick<TextSource, "id" | "kind">) =>
   queryOptions({
-    queryKey: ["references", "questions", source?.kind, source?.id] as const,
-    queryFn: async () => {
-      // `useQuestionMap` enables the read only for a text that names its source, so an absent
-      // one never reaches Dispatch.
-      if (source === undefined) {
-        throw new Error("the question map is read for one named source");
-      }
-      return await api.getReferenceQuestions(source.kind, source.id);
-    },
+    queryKey: ["references", "questions", source.kind, source.id] as const,
+    queryFn: async () => await api.getReferenceQuestions(source.kind, source.id),
     retry: false,
     ...EVENT_FRESH,
+    ...(source.kind === "artifact" ? {} : { meta: SOURCE_BINDING }),
   });
+
+/** The read of `document`'s own question map: `questionsQuery` of the document as a source of
+ *  its own, under the key every text bound to it reads it by. */
+function documentQuestionsQuery(document: string) {
+  return questionsQuery({ id: document, kind: "artifact" });
+}
 
 /**
  * The question map a `#id` in `source`'s text resolves against, read while `enabled` (the text
  * writes a `#id`); undefined until it answers, and for a text that names no source or belongs to
- * no document. The read of the source (`questionsQuery`) names the document its text belongs to.
- * A text of a document is that document's read itself; any other text then reads the document
- * named as a source of its own, under the key a text of the document reads it by, so every text
- * bound to the document shares that one read, and an event that changes the map costs one read
- * for the document rather than one for each source (`questionMapTargets` in
- * `api/event-refresh.ts`). It answers the document's map once that read has answered, and the
- * source's until then. Both are reads a drawn reference makes (`useReferenceQuery`).
+ * no document. Which map is read follows `source.document`:
+ * - a named document: that document's own read alone (`questionsQuery` of the document), under
+ *   the key every text bound to it reads it by, so every text bound to the document shares that
+ *   one read, and an event that changes the map costs one read for the document rather than one
+ *   for each source (`questionMapTargets` in `api/event-refresh.ts`). A document's own text
+ *   names itself, so it is that read itself;
+ * - `null`: nothing, since the server said the text belongs to no document for this reader;
+ * - not named (a text held only from a live frame, or an older Dispatch's answer): the read of
+ *   the source (`questionsQuery`) first, which names the document its text belongs to, and that
+ *   document's own read after it. The source's read is keyed by the source, so a text drawn
+ *   twice, or drawn again, reads it once. It answers the document's map once that read has
+ *   answered, and the source's until then.
+ * Each is a read a drawn reference makes (`useReferenceQuery`).
  */
 export function useQuestionMap(
   source: TextSource | undefined,
   enabled: boolean
 ): ReferenceQuestions | undefined {
+  const named = source?.document;
   const sourceRead = useReferenceQuery(
-    enabled && source !== undefined ? questionsQuery(source) : undefined
+    enabled && source !== undefined && named === undefined ? questionsQuery(source) : undefined
   );
-  const document = source?.kind === "artifact" ? undefined : sourceRead?.data?.document;
+  const document =
+    named !== undefined
+      ? (named ?? undefined)
+      : source?.kind === "artifact"
+        ? undefined
+        : sourceRead?.data?.document;
   const documentRead = useReferenceQuery(
-    document === undefined
-      ? undefined
-      : questionsQuery({ id: document, issue: undefined, kind: "artifact" })
+    enabled && document !== undefined ? documentQuestionsQuery(document) : undefined
   );
   return documentRead?.data ?? sourceRead?.data;
 }
@@ -859,35 +878,34 @@ export function useReferenceData(
   const component = (architecture?.data?.components ?? []).find(
     (candidate) => candidate.id === componentRoute?.id
   );
-  // A session is a target while Dispatch holds any record of it: listed in the registry, which
-  // the page already reads, or, for one the registry does not list, answered by the one batched
-  // read of the page's unlisted sessions. An ended session keeps its conversation, so it stays a
-  // link; an id no agent ever held does not (R8). While a session reference is drawn it keeps the
-  // shell's one registry poll running, so a session renamed since the page loaded reads as it is
-  // called now (R4) - in a draft's pill as in the record. A role reference reads the same
-  // registry, by the one rule of what a known role is (`role-holders.ts`), which the picker's
-  // role rows follow too, and keeps the same poll running, so a role a session takes up while
-  // the page is open comes to be named. A reference that holds its reads (`ReferenceReadsHeld`)
-  // keeps no poll running until the hold ends.
+  // A session is a target while Dispatch holds any record of it: listed by the registry's read of
+  // its state, or, for one no registry row lists, answered by the one batched read of the page's
+  // unlisted sessions. An ended session keeps its conversation, so it stays a link; an id no agent
+  // ever held does not (R8). While a session reference is drawn it names its session in the page's
+  // set, so the shell's one registry poll reads its state and a session renamed since the page
+  // loaded reads as it is called now (R4) - in a draft's pill as in the record - without reading
+  // the full roster. A role reference names its role the same way and reads its holders by the
+  // one rule of what a known role is (`role-holders.ts`), which the picker's role rows follow too,
+  // so a role a session takes up while the page is open comes to be named. A reference that holds
+  // its reads (`ReferenceReadsHeld`) names neither and keeps no poll running until the hold ends
+  // (`useAgentRegistry`).
   const sessionRoute = route?.kind === "agent-session" ? route : undefined;
   const roleRoute = route?.kind === "role" ? route : undefined;
-  const readsRegistry = sessionRoute !== undefined || roleRoute !== undefined;
-  const held = useContext(ReferenceReadsHeld);
-  useRegistryPolling(readsRegistry && !held);
-  const registry = useReferenceQuery(
-    readsRegistry ? { ...agentsQuery(), refetchOnMount: false } : undefined
+  const registry = useAgentRegistry(
+    { roles: [roleRoute?.role], sessions: [sessionRoute?.session] },
+    sessionRoute !== undefined || roleRoute !== undefined
   );
   const listed =
-    sessionRoute === undefined ? undefined : registeredAgent(registry?.data, sessionRoute.session);
+    sessionRoute === undefined ? undefined : registeredAgent(registry.rows, sessionRoute.session);
   // The registry answered and does not list the session: only then is Dispatch's record of it
   // read, and only then can that record's answer make the reference missing.
   const unlisted =
-    sessionRoute !== undefined && registry?.data !== undefined && listed === undefined;
+    sessionRoute !== undefined && registry.rows !== undefined && listed === undefined;
   const recorded = useReferenceQuery(
     unlisted ? knownSessionQuery(sessionRoute.session) : undefined
   );
   const listedTitle =
-    sessionRoute === undefined ? undefined : registeredTitle(registry?.data, sessionRoute.session);
+    sessionRoute === undefined ? undefined : registeredTitle(registry.rows, sessionRoute.session);
   // A role is known while a session the registry lists holds it, or while the collaborators of
   // the issue the record is on record it: the issue's stopped roles, which the picker offers
   // under "Not running". Those collaborators are read only for a role the registry answered no
@@ -897,8 +915,8 @@ export function useReferenceData(
   // role of anyone, so it is no answer about this one.
   const recordIssue = useContext(RecordIssue);
   const roleHeld =
-    roleRoute !== undefined && roleHolders(registry?.data ?? EMPTY_AGENTS).has(roleRoute.role);
-  const roleUnheld = roleRoute !== undefined && registry?.isSuccess === true && !roleHeld;
+    roleRoute !== undefined && roleHolders(registry.rows ?? EMPTY_AGENTS).has(roleRoute.role);
+  const roleUnheld = roleRoute !== undefined && registry.known && !roleHeld;
   const collaborators = useReferenceQuery(
     roleUnheld && recordIssue !== undefined ? issueCollaboratorsQuery(recordIssue) : undefined
   );
@@ -1114,6 +1132,12 @@ export function useReferenceTarget(
     kind === "ask" ? ask?.ask.author : kind === "block" ? block?.node.made_by?.[0] : post?.author;
   const cited =
     route === undefined || !citesPost(route) ? undefined : author === undefined ? {} : { author };
+  const questionDocument =
+    kind === "ask"
+      ? ask?.ask.question_document
+      : kind === "block"
+        ? block?.node.parent?.question_document
+        : post?.question_document;
 
   let shown: ShownTarget;
   if (kind === "message") {
@@ -1191,6 +1215,7 @@ export function useReferenceTarget(
     deleted,
     edited,
     missing,
+    questionDocument,
     refused,
     known: kind === "session" && sessionKnown && sessionTitle === undefined,
     status: route !== undefined && issueOfRoute(route) !== undefined ? issue?.status : undefined,
@@ -1294,7 +1319,6 @@ export function useReferenceLabel(
   target: Pick<ReferenceTarget, "cited" | "deleted" | "edited" | "missing" | "refused" | "title">,
   address: boolean
 ): ReferenceLabel {
-  const agentText = useAgentText();
   const cites = address && citesPost(route);
   // Read under the route with its short ids written whole, the read `useReferenceData` keys it
   // by, so no read is made, or cached, under a prefix, and the label adds no request. A
@@ -1304,6 +1328,14 @@ export function useReferenceLabel(
     target.cited
   );
   const kind = route === undefined ? undefined : referenceTargetKind(route);
+  const agentText = useAgentText(
+    cited.author,
+    target.deleted?.by,
+    target.missing,
+    target.refused,
+    cites,
+    kind
+  );
   if (route !== undefined && cites) {
     if (target.missing || target.refused || (target.deleted !== null && kind === "block")) {
       return { deleted: false, text: undefined };

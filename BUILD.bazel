@@ -407,6 +407,7 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/internal/dispatch/checkrunjob:__pkg__",
     ],
 )
 
@@ -577,6 +578,7 @@ filegroup(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy/cmd/spec-check:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
         "//tools/bazelci/configurations:__pkg__",
     ],
 )
@@ -634,8 +636,7 @@ filegroup(
 )
 
 # Every spec file, which envoy-go-build's spec-check step judges whole
-# (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one),
-# and whose program checks rule 19 (m) of check-workflow-files.sh reads.
+# (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one).
 # keep
 filegroup(
     name = "dispatch_spec",
@@ -645,7 +646,6 @@ filegroup(
     ),
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//.github/scripts:__pkg__",
     ],
 )
 
@@ -835,6 +835,7 @@ filegroup(
         "//packages/envoy-client:all_files",
         "//packages/envoy/agentloop:all_files",
         "//packages/envoy/awsbody:all_files",
+        "//packages/envoy/cicase:all_files",
         "//packages/envoy/cievidence:all_files",
         "//packages/envoy/cievidence/kvask:all_files",
         "//packages/envoy/cipheraddr:all_files",
@@ -880,12 +881,14 @@ filegroup(
         "//packages/envoy/infra:all_files",
         "//packages/envoy/infra/aws:all_files",
         "//packages/envoy/infra/aws/rendering:all_files",
+        "//packages/envoy/infra/buckets:all_files",
         "//packages/envoy/infra/cmd/envoy-infra:all_files",
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:all_files",
         "//packages/envoy/infra/core:all_files",
         "//packages/envoy/infra/gcp:all_files",
         "//packages/envoy/infra/host:all_files",
         "//packages/envoy/infra/host/heldportwrapper:all_files",
+        "//packages/envoy/infra/internal/flagerr:all_files",
         "//packages/envoy/infra/internal/natschart:all_files",
         "//packages/envoy/infra/internal/providers:all_files",
         "//packages/envoy/infra/internal/pulumitest:all_files",
@@ -990,6 +993,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest:all_files",
         "//packages/envoy/internal/dispatch/answerswindow:all_files",
         "//packages/envoy/internal/dispatch/api:all_files",
+        "//packages/envoy/internal/dispatch/api/answertreetest:all_files",
         "//packages/envoy/internal/dispatch/api/apicode:all_files",
         "//packages/envoy/internal/dispatch/api/apitest:all_files",
         "//packages/envoy/internal/dispatch/architecture:all_files",
@@ -999,6 +1003,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/auth:all_files",
         "//packages/envoy/internal/dispatch/benchtime:all_files",
         "//packages/envoy/internal/dispatch/bytelru:all_files",
+        "//packages/envoy/internal/dispatch/checkrunjob:all_files",
         "//packages/envoy/internal/dispatch/cipher:all_files",
         "//packages/envoy/internal/dispatch/cireconcile:all_files",
         "//packages/envoy/internal/dispatch/cmd/seed-issue-shape:all_files",
@@ -1170,6 +1175,7 @@ filegroup(
         "//packages/envoy/internal/testcleanup:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:all_files",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets:all_files",
         "//packages/envoy/internal/testnats/cmd/loopbackhost:all_files",
         "//packages/envoy/internal/testnats/cmd/natsd:all_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:all_files",

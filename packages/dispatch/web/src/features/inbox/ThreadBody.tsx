@@ -63,7 +63,7 @@ import { MentionComposer } from "../conversation/MentionComposer";
 import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { AgentName } from "../refs/AgentName";
-import { agentsQuery } from "../refs/agent-registry";
+import { registeredAgent, useAgentStates } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
@@ -96,6 +96,9 @@ interface ThreadTurn {
   readonly kind: "comment" | "message";
   /** The issue that record is on; null for a direct message. */
   readonly issue: string | null;
+  /** The document a `#id` in the body resolves against for this reader, as the read named it
+   *  (`question_document`, `TextSource.document`). */
+  readonly questionDocument: string | null | undefined;
   /** The post's deletion, null for one nobody deleted. */
   readonly deleted: PostDeletion | null;
   /** When the post's author last replaced its body; null for one nobody edited. */
@@ -163,7 +166,7 @@ function ThreadTurnView({
         <PostBody
           deleted={turn.deleted}
           markdown={turn.body}
-          source={textSourceOf(turn.kind, turn.id, turn.issue)}
+          source={textSourceOf(turn.kind, turn.id, turn.issue, turn.questionDocument)}
           surface="inbox-thread-turn"
           tree={turn.tree}
           wholeText
@@ -466,19 +469,41 @@ function CommentThreadBody({
             onSent={noReturn}
             owner={owner}
             replyParent={root}
-            replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment" }}
+            replyTo={{
+              actor: root.author,
+              excerpt: "",
+              id: root.id,
+              parentKind: "comment",
+              questionDocument: root.question_document,
+            }}
             standing
           />
         )
       }
-      markNewest={markNewest}
-      openAtFirstUnread={openAtFirstUnread}
-      replies={replies}
-      root={rootTurn}
-      sending={sending}
-      thread={thread}
+      {...issueThreadTurns(thread, rootTurn, replies, markNewest, openAtFirstUnread, sending)}
     />
   );
+}
+
+/** What the thread of an issue comment and of an issue message both hand `QuotableReplyThread`
+ *  beside the composer: the thread, its root turn and its replies, the read mark's watch, where
+ *  the thread opens and whether a reply to it is out. */
+function issueThreadTurns(
+  thread: MyReplyThreadRow,
+  rootTurn: ThreadTurn | undefined,
+  replies: readonly ThreadTurn[],
+  markNewest: DwellRef,
+  openAtFirstUnread: boolean,
+  sending: boolean
+): Omit<Parameters<typeof QuotableReplyThread>[0], "composer"> {
+  return {
+    markNewest,
+    openAtFirstUnread,
+    replies,
+    root: rootTurn,
+    sending,
+    thread,
+  };
 }
 
 function commentTurn(comment: CommentWithTrees): ThreadTurn {
@@ -491,6 +516,7 @@ function commentTurn(comment: CommentWithTrees): ThreadTurn {
     id: comment.id,
     issue: comment.issue_key,
     kind: "comment",
+    questionDocument: comment.question_document,
     tree: comment.body_tree,
   };
 }
@@ -505,6 +531,7 @@ function messageTurn(message: MessageWithTrees, note?: ReactNode): ThreadTurn {
     id: message.id,
     issue: message.issue_key,
     kind: "message",
+    questionDocument: message.question_document,
     tree: message.body_tree,
     ...(note === undefined ? {} : { note }),
   };
@@ -576,6 +603,7 @@ function MessageThreadBody({
               excerpt: "",
               id: root.id,
               parentKind: "message",
+              questionDocument: root.question_document,
               ...(target === null || target === undefined
                 ? {}
                 : {
@@ -586,12 +614,7 @@ function MessageThreadBody({
           />
         )
       }
-      markNewest={markNewest}
-      openAtFirstUnread={openAtFirstUnread}
-      replies={replies}
-      root={rootTurn}
-      sending={sending}
-      thread={thread}
+      {...issueThreadTurns(thread, rootTurn, replies, markNewest, openAtFirstUnread, sending)}
     />
   );
 }
@@ -697,8 +720,8 @@ function AgentThreadBody({
     ...options,
     queryFn: () => timing.read((press) => api.listAgentMessages(sessionId, press)),
   });
-  const live = useQuery(agentsQuery());
-  const agent = live.data?.find((candidate) => candidate.session_id === sessionId);
+  const live = useAgentStates({ sessions: [sessionId] });
+  const agent = registeredAgent(live.agents, sessionId);
   const sendKey = threadSendKey(thread.thread_id);
   const hold = useSending(sendKey);
   // Read before the loading branches, because the mark below is a hook: the thread's own

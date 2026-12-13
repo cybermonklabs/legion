@@ -4,11 +4,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { type ReactNode, useEffect, useRef } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import {
+  answerQuestionOf,
+  NAMED_ASK,
+  NAMED_DOCUMENT,
+  NAMED_QUESTION,
+} from "../../__tests__/question-answers";
+import { statesOf } from "../../__tests__/registry-states";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -1357,6 +1363,70 @@ test("a comment or message block's card names its item and author, a comment's p
   }
 });
 
+// A block of a comment is the comment's text, so a `#id` in it names a question of the document
+// the comment's text belongs to, which the block node's parent names for this reader
+// (`question_document`): the card draws the `#id` as the question it names, from that
+// document's map alone. A source of the block's document, which an item's block has none of,
+// left the `#id` as the words written.
+test("a comment block's card reads a #id in its text against the document its parent names", async () => {
+  const comment = "11111111-1111-4111-8111-111111111111";
+  const getIssue = mockIssues();
+  const answers = answerQuestionOf("comment", comment);
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [],
+    node: {
+      ...graphNodeFields(),
+      block_id: "b2",
+      id: `comment/${comment}#b2`,
+      issue_key: "CORE-1",
+      kind: "block",
+      made_by: [{ id: "alice", kind: "user" }],
+      parent: {
+        id: comment,
+        kind: "comment",
+        question_document: NAMED_DOCUMENT,
+        ref: `dispatch://CORE-1/comment/${comment}`,
+      },
+      project: "CORE",
+      ref: `dispatch://CORE-1/comment/${comment}#b-b2`,
+      text: "Decide #q2 now.",
+    },
+  });
+  const view = render(
+    <Harness>
+      <Link
+        to="/"
+        {...referenceTriggerProps({
+          block: { id: "b2" },
+          id: comment,
+          key: "CORE-1",
+          kind: "comment",
+        })}
+      >
+        the comment block
+      </Link>
+    </Harness>
+  );
+  try {
+    act(() => {
+      screen.getByRole("link", { name: "the comment block" }).focus();
+    });
+    const card = screen.getByRole("tooltip");
+    await waitFor(() =>
+      expect(card.querySelector(`[data-dispatch-ref="${NAMED_ASK}"]`)?.textContent).toBe(
+        NAMED_QUESTION
+      )
+    );
+    expect(card).toHaveTextContent(`Decide ${NAMED_QUESTION} now.`);
+    expect(answers.questions.mock.calls).toEqual([["artifact", NAMED_DOCUMENT]]);
+  } finally {
+    view.unmount();
+    getReferences.mockRestore();
+    answers.restore();
+    getIssue.mockRestore();
+  }
+});
+
 // A part of an ask heads with the ask and the part's author, as a comment's block heads with its
 // comment: its text is the graph read's, so no ask, issue or document summary is read for it, and
 // its pin names a revision of the ask's parts.
@@ -1546,21 +1616,23 @@ test("a comment card names its agent by its current title and state, without a s
     replies: [],
   };
   const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead);
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
-    {
-      capabilities: [],
-      dir: "/work",
-      host: "m1",
-      last_activity: null,
-      last_seen: Date.now(),
-      machine_id: "m1",
-      open_asks: 0,
-      roles: [],
-      session_id: "ses-hover",
-      state: "live",
-      title: "Current title",
-    },
-  ]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([
+      {
+        capabilities: [],
+        dir: "/work",
+        host: "m1",
+        last_activity: null,
+        last_seen: Date.now(),
+        machine_id: "m1",
+        open_asks: 0,
+        roles: [],
+        session_id: "ses-hover",
+        state: "live",
+        title: "Current title",
+      },
+    ])
+  );
   jest.useFakeTimers();
   const view = render(
     <Harness>
@@ -1591,7 +1663,7 @@ test("a comment card names its agent by its current title and state, without a s
     expect(card.querySelectorAll("a")).toHaveLength(1);
   } finally {
     view.unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     getComment.mockRestore();
     getIssue.mockRestore();
   }

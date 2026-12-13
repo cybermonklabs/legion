@@ -419,8 +419,10 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
  *  tab's `was:` line draws, and not those of the current answer, whose options the payload's
  *  own option trees draw; the Go rows hold which (`api/chosen_label_trees_test.go`).
  *
- *  One field is read as words and not a text: an issue claim event's `reason`, while it holds
- *  one of the words `claimReasons` lists. */
+ *  Two fields are read as words and not a text: an issue claim event's `reason`, while it holds
+ *  one of the words `claimReasons` lists, and an attribution move's `reason`, a fixed description
+ *  of the deciding input that the server answers no tree for and the event's line draws as
+ *  characters (`attribution-move-reason`, `rendered: false`, in `DISPATCH_READING_SURFACES`). */
 const storedTextFields = new Set(TREE_PAIRS.map(pairField));
 
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
@@ -543,6 +545,9 @@ function checkTrees(file: string): number {
       events += 1;
       for (const at of eventTextPaths(event.payload, "payload", "payload", [])) {
         if (isClaimReason(event, at)) continue;
+        if (at === "payload.reason" && event.type === "issue.pull_request_attribution_changed") {
+          continue;
+        }
         expect(
           holdsContent(event.trees?.[at]),
           `${where}: event ${event.id} (${event.type}) answers ${at} without a display tree ` +
@@ -725,9 +730,13 @@ describe("every committed recording answers the display tree of every stored tex
   // a list of events is an array whose items `$ref` one of them. A generator that renamed the
   // map, or wrapped the list in an envelope of its own, would leave the branch matching nothing
   // and every recording would pass it in silence - the drift the row above refuses for the
-  // demand. So the ref it keys on is named here, as the pairs are.
+  // demand. So the refs it keys on are named here, as the pairs are: `Event`, and `ScopedEvent`,
+  // the event an events read answers with the documents its texts resolve against for its reader.
   test("the contract declares which schema an event is", () => {
-    expect([...eventRefs].sort()).toEqual(["#/components/schemas/Event"]);
+    expect([...eventRefs].sort()).toEqual([
+      "#/components/schemas/Event",
+      "#/components/schemas/ScopedEvent",
+    ]);
   });
 
   for (const file of files) {

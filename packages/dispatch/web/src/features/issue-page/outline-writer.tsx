@@ -22,7 +22,7 @@ import {
   type StatementAnchor,
   sameStatement,
 } from "../conversation/send-request";
-import { type AgentText, useAgentText } from "../refs/AgentName";
+import { type AgentText, useCachedAgentText } from "../refs/AgentName";
 import { isViewer } from "../refs/actor";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
@@ -314,7 +314,7 @@ export function OutlineWriterProvider({
   const [statement, setStatement] = useState<StatementTarget | undefined>(
     () => store.get(sendKey)?.request.statement
   );
-  const agentText = useAgentText();
+  const agentText = useCachedAgentText();
   const drawer = useMarginDrawer();
   // The reads the outline is drawn from, under the keys it reads them by and kept fresh as it
   // keeps them (`reference-target.ts`'s `EVENT_FRESH`), so a reply's target costs no request of its
@@ -672,6 +672,9 @@ export interface ReplyItem {
   readonly author: Actor;
   readonly id: string;
   readonly kind: "ask" | "comment" | "message";
+  /** The document a `#id` in its words resolves against for this reader, as the read named it
+   *  (`ReplyTarget.questionDocument`); absent where nothing named it. */
+  readonly questionDocument?: string | null;
   /** Its words, which the line quotes. */
   readonly text: string;
 }
@@ -737,7 +740,7 @@ export function replyItemOf(node: TreeNode): ReplyItem | StatementItem | undefin
   const item = conversationItem(node);
   return item === undefined || node.author === undefined || node.deletedAt !== undefined
     ? undefined
-    : { ...item, author: node.author, text: node.text };
+    : { ...item, author: node.author, questionDocument: node.source?.document, text: node.text };
 }
 
 /** The statement a row of the outline is: a `requirement` block of the issue's spec, which the
@@ -788,6 +791,7 @@ function replyTargetOf(
     actor: item.author,
     excerpt: item.text,
     id: item.id,
+    questionDocument: item.questionDocument,
     to: buildIssuePath({ id: item.id, key: issueKey, kind: item.kind }),
   };
   if (item.kind === "ask") return { ...base, parentKind: "ask" };
