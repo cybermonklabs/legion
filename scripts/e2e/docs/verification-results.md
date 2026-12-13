@@ -102,7 +102,7 @@ Known PRs answer the paginated `/pulls/{number}/commits` route with their messag
 The single-PR and commit-pulls routes return the same complete object, including `html_url`, `user.login`, labels and timestamps.
 `/__fixture/requests` reports both `check_runs` and non-fixture GET counts by pathname as `paths`; every repository seed resets both.
 Each case after the first seeds the issue it drives, with a spec that marks one requirement and a Verification document holding that case's checks.
-The seed then gives the run's session the tester role of that issue through `PUT /api/v1/issues/{key}/role-holders`, written as the Legion daemon of the issue's project (`legion-daemon:<PROJECT>`), which the server takes from the agent token because it runs without `DISPATCH_LEGION_STATUS_SCOPE` and its projects record no proven sessions.
+The seed then gives the run's session the tester role of that issue through `PUT /api/v1/issues/{key}/role-holders`, written as the Legion daemon of the issue's project (`legion-daemon:<PROJECT>`), which the server takes from the agent token because that token names the daemon's session and its projects record no proven sessions.
 Dispatch stores, as a result's role, the role its recording session holds on the issue it is recorded on, so every result the session records there is the tester's, whatever role the call names.
 The probe issue of the first case gets no role: its one result is refused, so no role is stored, and a role-holders write in the setup would stop the negative control's run there, before the case it must fail at.
 
