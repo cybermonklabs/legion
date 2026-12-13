@@ -1148,8 +1148,9 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			// written as its bytes unless the spelling writes it as text with its scheme colon
 			// escaped (bareURLColons): the tokenizer then reads no URL there, so a delimiter run
 			// written after it stays a delimiter run rather than being read on into the URL, and
-			// the transform, which reads the decoded text, links the URL again.
-			bareURL := address && isBareURLLink(n, marks, escapePipes) && literalLength(n.Text) != 0
+			// the transform, which reads the decoded text, links the URL again. An address the
+			// branch above leaves is a bare URL (writtenAsAddress, isBareURLLink).
+			bareURL := address && literalLength(n.Text) != 0
 			if bareURL && !spelling.bareURLColons || bareHere && isBareWWWLink(n, marks, escapePipes) {
 				// The tokenizer reads a bare URL's bytes as they are written, a backslash among
 				// them, so its text takes no escape either. A www URL begins only after some

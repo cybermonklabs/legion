@@ -408,6 +408,6 @@ describe("the pattern the wall-clock projects select their files by", () => {
 test("math timing is isolated and an explicit clock project can select it", () => {
   const file = "e2e/math-speed.e2e.ts";
   expect(clockSpecPattern.test(file)).toBe(true);
-  expect(clockFileOnCommandLine(playwrightArgv(file))).toBe(file);
-  expect(clockFileOnCommandLine(playwrightArgv("--project=chromium-alone", file))).toBeUndefined();
+  expect(timingFileWithoutProject(playwrightArgv(file))).toEqual({ file, kind: "wall-clock" });
+  expect(timingFileWithoutProject(playwrightArgv("--project=chromium-alone", file))).toBeUndefined();
 });
