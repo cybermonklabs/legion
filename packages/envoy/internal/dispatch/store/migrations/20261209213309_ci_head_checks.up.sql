@@ -2,8 +2,8 @@
 --
 -- Dispatch's copy of the CI evidence that Envoy's webhook intake publishes as revisions, and the
 -- record of each difference a results read finds between its CI answer from GitHub and the
--- answer from the copy. A head is keyed by its repository, lower-cased under its canonical name
--- (delivery.CIHeadOf), and its head SHA as GitHub writes it.
+-- answer from the copy. A head is keyed by its repository, lower-cased (delivery.CIHeadOf), and
+-- its head SHA as GitHub writes it.
 --
 --   ci_heads              one row for each head the copy knows: a revision's consumer made it, or
 --                         a results read enrolled it. revision is the number of the newest
@@ -53,7 +53,7 @@
 --
 -- Retention uses the same issue_heads relation as delivery.HeadsAttributedTo over every issue:
 -- every open or merged pull request head attributed to or linked from one. It protects each
--- physical (canonical repository, head SHA) at any age, including repository-scoped and older
+-- physical (lower-cased repository, head SHA) at any age, including repository-scoped and older
 -- named-commit heads. Other heads with a revision become eligible more than 7 days after their
 -- newest revision; an enrolled head with no revision remains pending. The backfill runs this
 -- deletion on each pass (delivery.DeleteCIHeadsTheResultsReadCannotRead).

@@ -1309,19 +1309,20 @@ func issueHeadsTerms() string {
 
 // headsAttributedQuery is HeadsAttributedTo's statement after its WITH list: the rows of
 // issue_heads, those of the one issue its WITH list names, the linked ones naming their
-// repository. `distinct on` the four columns other than linked_repo drops a row both arms read,
-// which a stale attribution can make — one judged while the issue resolved to the pull request's
-// repository — and `linked_repo desc` keeps the linked arm's copy: the row is of a repository the
-// issue does not resolve to, which is what the name says.
+// repository. `distinct on` a pull request's identity, its repository compared without case with
+// its number, head and two times, drops a row both arms read, which a stale attribution can make —
+// one judged while the issue resolved to the pull request's repository — and `linked_repo desc`
+// keeps the linked arm's copy: the row is of a repository the issue does not resolve to, which is
+// what the name says. Pull requests of two repositories that share the rest are two heads.
 var headsAttributedQuery = `
 	select repo, number, head_sha, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule,
 		(not is_open and row_number() over (partition by is_open order by ` + newestMergeFirst + `) = 1) as newest_merged,
 		(not is_open and row_number() over (partition by is_open, lower(repo) order by ` + newestMergeFirst + `) = 1)
 			as newest_merged_in_repo from (
-		select distinct on (number, head_sha, checked_at, event_at)
+		select distinct on (lower(repo), number, head_sha, checked_at, event_at)
 			repo, number, head_sha, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule
 		from issue_heads
-		order by number, head_sha, checked_at, event_at, linked_repo desc
+		order by lower(repo), number, head_sha, checked_at, event_at, linked_repo desc
 	) heads
 	order by greatest(checked_at, event_at) desc nulls last, number desc`
 

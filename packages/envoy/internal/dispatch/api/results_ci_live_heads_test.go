@@ -195,16 +195,24 @@ func liveHeadsCases() []liveHeadsCase {
 			selected: []liveHeadsSelected{{liveHeadsInput{"", liveHeadsLinked}, head(liveHeadsInfra, liveHeadsLinked)}},
 		},
 		{
-			// acme/tools holds a head of the copy at the same commit, which no pull request of it
-			// heads: a retention that keyed a head by its commit alone would keep it.
+			// acme/widgets#80 and acme/infra#80 head one commit and were observed at one moment:
+			// pull requests that share their number, head and times but not their repository are
+			// two heads. acme/tools holds a head of the copy at that commit, which no pull request
+			// of it heads: a retention that keyed a head by its commit alone would keep it.
 			name: "one commit in two repositories", project: "LIVEH",
 			seed: func(t *testing.T, world liveHeadsWorld, issue string) {
 				writeHead(t, world.database, liveHeadsWidgets, 80, liveHeadsShared, "open", issue)
-				writeHead(t, world.database, liveHeadsInfra, 81, liveHeadsShared, "open", issue)
+				writeHead(t, world.database, liveHeadsInfra, 80, liveHeadsShared, "open", issue)
+				if _, err := world.database.Pool.Exec(t.Context(), `update pull_request_heads
+					set checked_at = '2026-11-01T12:00:00Z', event_at = '2026-11-01T12:00:00Z' where issue_key = $1`, issue); err != nil {
+					t.Fatalf("observe both repositories' heads at one moment: %v", err)
+				}
 			},
 			selected: []liveHeadsSelected{
 				{liveHeadsInput{"", none}, head(liveHeadsWidgets, liveHeadsShared)},
 				{liveHeadsInput{"", none}, head(liveHeadsInfra, liveHeadsShared)},
+				{liveHeadsInput{liveHeadsWidgets, none}, head(liveHeadsWidgets, liveHeadsShared)},
+				{liveHeadsInput{liveHeadsInfra, none}, head(liveHeadsInfra, liveHeadsShared)},
 			},
 			outside: []delivery.CIHead{head(liveHeadsTools, liveHeadsShared)},
 		},
@@ -236,11 +244,17 @@ func liveHeadsCases() []liveHeadsCase {
 			unordered: []string{"", liveHeadsWidgets},
 		},
 		{
+			// The stored row keeps GitHub's mixed-case spelling, Acme/Widgets, and no row of
+			// acme/widgets heads its commit: the reads, which compare repositories without case,
+			// select the head under the copy's lower-case key.
 			name: "a stored head under a mixed-case repository", project: "LIVEK",
 			seed: func(t *testing.T, world liveHeadsWorld, issue string) {
 				writeHead(t, world.database, liveHeadsMixedCaseWidgets, 110, liveHeadsMixedCase, "open", issue)
 			},
-			selected: []liveHeadsSelected{{liveHeadsInput{"", none}, head(liveHeadsWidgets, liveHeadsMixedCase)}},
+			selected: []liveHeadsSelected{
+				{liveHeadsInput{"", none}, head(liveHeadsWidgets, liveHeadsMixedCase)},
+				{liveHeadsInput{liveHeadsWidgets, none}, head(liveHeadsWidgets, liveHeadsMixedCase)},
+			},
 		},
 		{
 			name: "a deleted issue's orphan and independently linked head", project: "LIVEL",
