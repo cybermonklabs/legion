@@ -1080,11 +1080,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// it recorded it, so a second daemon of the project is refused naming it.
 		hold.nameBoot(ctx, bootID)
 	}
-	// From here every way the daemon ends halts supervision before anything waits: the signal, at
-	// once, serve's end, or a start that failed. The signal also ends the boot's own steps: those on
-	// starting, and the settle's, which run on ctx. Supervision's start, the settle and serve run on
-	// a goroutine of their own, so run waits for them only until the stop's budget runs out
-	// (awaitStop), and then stamps the boot whatever is still running.
+	// Halting supervision starts the stop's budget before any join. The signal ends starting
+	// and intake, whose cancellation also ends the settle; awaitStop bounds the whole cleanup.
 	starting, endStarting := context.WithCancel(boot)
 	defer endStarting()
 	halting := context.AfterFunc(ctx, func() {
@@ -1094,19 +1091,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	defer halting()
 	failed := make(chan error, 1)
 	lived := make(chan error, 1)
-	// The settle's three steps (the restore of the held catch-ups, the replay of unapplied launch
-	// rows, replayLaunches, and the replay of terminal facts, replayTerminal) run on ctx, each on a
-	// budget of its own, not on starting: the steps of supervision's start before them can spend the
-	// whole of starting's budget. The restore is bounded as each read and fact of a replay is: it
-	// waits at most replayAcquire for a connection of the pool, and each transaction it opens runs
-	// at most bootTimeout from the moment it holds one (store.BoundAfterAcquire). Each replay takes
-	// that bound per read and per fact, since one budget would end it on the number of facts no
-	// daemon applied. All three are boot steps run one after another on start's goroutine after the
-	// claims' restore, so they share one hold mark (a sequential flow).
+	// Each settle step has its own replay bound: restoring claims can spend all of starting's
+	// budget, and one budget for a replay would fail on the number of unapplied facts.
+	var intakeRun *workflowIntake
 	var settle func() error
 	if workflow != nil {
 		settle = func() error {
-			settling := store.WithTransactionTracking(ctx)
+			settling := store.WithTransactionTracking(intakeRun.ctx)
 			if plan.beforeSettleStep != nil {
 				plan.beforeSettleStep(settling, settleCatchUps)
 			}
@@ -1129,7 +1120,16 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 	}
 	go func() {
-		err := s.start(starting, settle)
+		restored, err := s.start(starting)
+		if err == nil {
+			if workflow != nil {
+				intakeRun = startWorkflowIntake(ctx, workflow, log)
+			}
+			err = s.settle(restored, settle)
+		}
+		if intakeRun != nil && ctx.Err() == nil && intakeRun.ctx.Err() != nil {
+			err = context.Cause(intakeRun.ctx)
+		}
 		switch {
 		case ctx.Err() != nil:
 			// The signal came while the daemon booted, and cut its own steps short or would have: the
@@ -1151,11 +1151,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if workflow != nil {
 				log.Info("legion workflow boot stage", "stage", "api")
 			}
-			err = serve(ctx, cfg, st, startedAt, bootID, listener, s, plan, workflow)
+			err = serve(ctx, cfg, st, startedAt, bootID, listener, s, plan, workflow, intakeRun)
 		default:
 			failed <- err
 			s.halt(err)
 			listener.Close()
+		}
+		s.halt(err)
+		if intakeErr := intakeRun.join(); intakeErr != nil && (err == nil || errors.Is(err, context.Canceled)) {
+			err = intakeErr
 		}
 		s.stop()
 		workflow.stop()
@@ -1183,6 +1187,37 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	log.Info("legion daemon stopped", "project", cfg.Project, "boot", bootID)
 
 	return errors.Join(liveErr, stopErr)
+}
+
+type workflowIntake struct {
+	ctx  context.Context
+	stop context.CancelCauseFunc
+	done <-chan struct{}
+	err  error
+}
+
+func startWorkflowIntake(ctx context.Context, workflow *workflowRuntime, log *slog.Logger) *workflowIntake {
+	intakeCtx, stopIntake := context.WithCancelCause(ctx)
+	intakeDone := make(chan struct{})
+	r := &workflowIntake{ctx: intakeCtx, stop: stopIntake, done: intakeDone}
+	log.Info("legion workflow boot stage", "stage", "consumers")
+	go func() {
+		r.err = workflow.runIntake(intakeCtx)
+		if r.err != nil {
+			stopIntake(r.err)
+		}
+		close(intakeDone)
+	}()
+	return r
+}
+
+func (r *workflowIntake) join() error {
+	if r == nil {
+		return nil
+	}
+	r.stop(nil)
+	<-r.done
+	return r.err
 }
 
 // stampBoot stamps the end of the boot id (store.Store.StopBoot) on a context the shutdown did not
@@ -3327,84 +3362,49 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 	s.log.Info("the Envoy session of a role whose process is gone was stopped", "session", session)
 }
 
-// start supervises every claim the store holds. A claim with a live locator is re-adopted — its
-// process told to the runtime and observed from now on, never launched again. Once every claim has
-// its machine, the boot orphan reconciliation has run and settle (the workflow's restore of the
-// held catch-ups and its terminal replay, nil without a workflow) has restored those catch-ups and
-// applied the stored claims' ready and failure facts, hellos are resolved: a shim reconnecting
-// across the restart is admitted by a claim already supervised. The boot settles before any
-// hello is admitted because a restart brings every live shim back at once:
-// each admitted hello's second resolve, its machine's claim write and the facts that machine
-// then applies would compete with the replay for the database and the fact lock, and a boot
-// replaying a few hundred claims behind a few hundred hellos ran out of its budget and exited at
-// every restart while the shims kept redialing. An unrecorded launch is relaunched only
-// after that reconciliation proves any pre-crash pane absent or reaped; a failed listing leaves it
-// launch_uncertain until the bounded retry succeeds. The relaunches run after hellos are
-// resolved, on a goroutine of their own, so start returns, and the API serves, without waiting for
-// any (relaunchUnfinished): every re-adopted claim on another plugin contract is posted its boot
-// stale-plugin relaunch (refreshStalePlugins) before any claim is relaunched, but for one whose
-// record says its end is decided (recordedDeaths), which is relaunched for that end in the
-// unfinished launches' own pass and order, on this daemon's contract; a claim a refused attempt
-// leaves stale is retried at the orphan sweep's own cadence
-// from then on (reconcileOrphans), not just at this boot pass. A daemon that leaves the controller
-// to its operator first stops the controller's claim an earlier
-// boot under `controller: daemon` left (stopLaunchedController), which leaves it absent or
-// retired. The only controller claim among the unrecorded launches is a
-// launch a crash cut short, and by then the stop has retired it, so launchUnfinished would not
-// relaunch it: its ReleaseUncertainLaunch acts only on a launch-uncertain claim. Dropping that token
-// is a second guard beside that check, so boot does not report the retired claim as an unrecorded
-// launch. Before any of that, before the first machine exists, every recorded session name no row
-// holds is held (holdRecordedSessions): restore builds each machine with its timers armed, and a
-// timer decides on its own goroutine the moment it fires, so a restored claim's deadline could
-// otherwise relaunch it into a name the hold had not yet given to no claim, and keep it (review
-// round 9 of #4220). Then every claim recording a name it does not hold is suspended
-// (suspendSessionConflicts); a restored timer that fires between restore and that suspension
-// relaunches its claim into the hold's refusal, which holdRecorded refuses before anything starts
-// and charges one launch failure. The steps before the relaunches run on boot, settle on budgets
-// of its own, and the relaunches on the machines' context; the daemon's stop ends all three (run).
+// start restores claims under the boot budget, before intake can post to their machines.
+// Session holds and the project's pause must precede restore because restored timers can act
+// immediately. The orphan reconciliation shares this budget but does not make a failed listing
+// proof that an uncertain launch's process is absent; settle keeps that relaunch held.
 //
-// The project's pause is read before any claim is restored: the flag holds the open pause
-// before any machine exists, so every launch
-// this boot makes meets the gate. While the project is paused, the boot then asks the stop of each
-// live claim but the controller's that the pause has not stopped (projectPause.askBootStops), and
-// the relaunches and the stale-plugin pass below meet the gate, so the boot launches nothing but
-// the controller (R5). A boot that cannot read the pause, or cannot ask those stops, does not
-// start: it would launch roles a pause holds.
-func (s *supervision) start(boot context.Context, settle func() error) error {
+// Hellos remain behind supervisor.restored until settle finishes the workflow's replays. A
+// reconnecting shim's writes and terminal facts would otherwise compete with those replays before
+// the boot has recovered the durable record.
+func (s *supervision) start(boot context.Context) (restoredClaims, error) {
 	var open store.Pause
 	paused := false
 	if s.pauses != nil {
 		var err error
 		if open, paused, err = s.pauses.service.Load(boot); err != nil {
-			return fmt.Errorf("read whether the project is paused: %w", err)
+			return restoredClaims{}, fmt.Errorf("read whether the project is paused: %w", err)
 		}
 		// Before any claim is restored, so the machines that park a launch again stop its
 		// resume's clock after this has started it (projectPause.startStoppedResumeClocks).
 		if err := s.pauses.startStoppedResumeClocks(boot); err != nil {
-			return err
+			return restoredClaims{}, err
 		}
 	}
 	if err := s.holdRecordedSessions(boot); err != nil {
-		return err
+		return restoredClaims{}, err
 	}
 	unfinished, err := s.supervisor.restore(boot, s.claims)
 	if err != nil {
-		return err
+		return restoredClaims{}, err
 	}
 	if paused {
 		if err := s.pauses.askBootStops(boot, open); err != nil {
-			return fmt.Errorf("ask the stops of pause %d: %w", open.ID, err)
+			return restoredClaims{}, fmt.Errorf("ask the stops of pause %d: %w", open.ID, err)
 		}
 	}
 	if s.cfg.ControllerLaunch != config.ControllerLaunchDaemon {
 		if err := s.stopLaunchedController(boot); err != nil {
-			return err
+			return restoredClaims{}, err
 		}
 		controller := claim.ControllerToken(s.plan.project)
 		unfinished = slices.DeleteFunc(unfinished, func(token claim.Token) bool { return token == controller })
 	}
 	if err := s.suspendSessionConflicts(boot); err != nil {
-		return err
+		return restoredClaims{}, err
 	}
 	pruneAllBut(runtime.SecretsDir(s.cfg.StateDir), s.claims, s.log)
 	reconciled := s.reconcileBootOrphans(boot)
@@ -3413,6 +3413,17 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 			s.log.Warn("supervise: unrecorded launch remains uncertain; not relaunching", "claim", token)
 		}
 	}
+	return restoredClaims{unfinished: unfinished, reconciled: reconciled}, nil
+}
+
+type restoredClaims struct {
+	unfinished []claim.Token
+	reconciled bool
+}
+
+// settle keeps hellos and relaunches behind every workflow replay, even though durable intake
+// can already apply facts and queue their effects in the outbox.
+func (s *supervision) settle(r restoredClaims, settle func() error) error {
 	if settle != nil {
 		if err := settle(); err != nil {
 			return err
@@ -3453,8 +3464,8 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again",
 			"claims", len(deaths))
 	}
-	if len(unfinished) > 0 || len(deaths) > 0 {
-		s.relaunchUnfinished(unfinished, deaths, reconciled)
+	if len(r.unfinished) > 0 || len(deaths) > 0 {
+		s.relaunchUnfinished(r.unfinished, deaths, r.reconciled)
 	}
 	return nil
 }
@@ -4040,7 +4051,7 @@ func (l *servingLatch) serving() bool { return l.served.Load() }
 // anything waits — the workflow's outbox and the controller keeper would otherwise wait on a
 // machine whose relaunch holds it, and the stop on them — and then drains the API until drainBy,
 // letting the decisions its routes asked for finish, and ends them when the drain does (endDrain).
-func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt time.Time, bootID int64, listener net.Listener, s *supervision, p plan, workflow *workflowRuntime) error {
+func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt time.Time, bootID int64, listener net.Listener, s *supervision, p plan, workflow *workflowRuntime, intakeRun *workflowIntake) error {
 	// A daemon with no workflow reads the records through the project's scope as one with it does
 	// (projectRecords), with no lane to wake.
 	records := record.Store(projectRecords{Store: record.NewStore(), project: cfg.Project})
@@ -4237,6 +4248,16 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		return err
 	})
 	if workflow != nil {
+		group.Go(func() error {
+			select {
+			case <-intakeRun.done:
+				return intakeRun.err
+			case <-serving.Done():
+				intakeRun.stop(nil)
+				<-intakeRun.done
+				return nil
+			}
+		})
 		// The workflow's loops, the boot fact, the orphan keeper and the controller watch each run
 		// for the life of the process beside the others, so each takes a hold mark of its own
 		// (store.ForConcurrentWorker): a mark they shared would have one loop's open transaction

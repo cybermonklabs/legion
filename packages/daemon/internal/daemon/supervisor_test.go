@@ -67,7 +67,7 @@ func TestHelloResolverRejectsAnUnknownTokenAtOnceDuringTheBootWait(t *testing.T)
 // A boot token a real claim minted — ClaimByBootTokenHash finds it — is held until restoration,
 // not rejected: a live pane reconnecting while the boot's readiness gate still waits out an
 // unreachable NATS or Dispatch (daemon.go's run, LEGION-580) waits on s.restored alone, with no
-// deadline of its own, and is judged only once restoration closes it (supervision.start, once every
+// deadline of its own, and is judged only once restoration closes it (supervision.settle, once every
 // stored claim has its machine, the boot orphan reconciliation has run and the terminal replay has
 // applied what no daemon applied).
 func TestHelloResolverHoldsAKnownTokenUntilRestoredRatherThanRejectingItAfterTheTimeout(t *testing.T) {

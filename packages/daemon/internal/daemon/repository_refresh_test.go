@@ -150,15 +150,20 @@ func bootingRepositoryRig(t *testing.T, installs *installations, opts ...func(*w
 	return w, client, installs, stream, js
 }
 
-// startRefresher starts w's refresher (refreshRepositories) until the test ends, and returns once
-// its first job has kept GitHub's answer for both anchors' repositories.
+// Subscription repair runs beside the refresher so a held GitHub read cannot prevent a refused
+// consumer update from recovering.
 func startRefresher(t *testing.T, w *workflowRuntime) {
 	t.Helper()
 	startFixtureOwedPasses(t, w)
 	running, stop := context.WithCancel(context.Background())
-	refreshed := make(chan struct{})
-	go func() { w.refreshRepositories(running); close(refreshed) }()
-	t.Cleanup(func() { stop(); <-refreshed })
+	refreshed, republished := make(chan struct{}), make(chan struct{})
+	go func() { w.refreshRepositories(store.ForConcurrentWorker(running)); close(refreshed) }()
+	go func() { w.republishRepositories(store.ForConcurrentWorker(running)); close(republished) }()
+	t.Cleanup(func() {
+		stop()
+		<-refreshed
+		<-republished
+	})
 	testwait.Eventually(t, "the refresher's first job keeping GitHub's answer for acme/widgets and zeta/tools", func() bool {
 		return prepared(w, "acme/widgets") && prepared(w, "zeta/tools")
 	})
@@ -1761,7 +1766,7 @@ func (h *heldRefresher) hold(w *workflowRuntime) {
 
 // wakesWaiting is how many of w's refresher wakes are waiting to be taken.
 func wakesWaiting(w *workflowRuntime) int {
-	return len(w.recoverWake) + len(w.rereadWake) + len(w.liveWake) + len(w.heardWake) + len(w.heldWake) + len(w.followWake)
+	return len(w.recoverWake) + len(w.rereadWake) + len(w.liveWake) + len(w.heldWake) + len(w.followWake)
 }
 
 // park waits until the refresher is stopped in the hook with no wake waiting: every job it was
@@ -2365,10 +2370,8 @@ func TestTheBootHearsTheRecordsRepositoriesAndCachesTheLiveOnes(t *testing.T) {
 	}
 }
 
-// Each of the refresher's six jobs (refreshRepositories) runs on its own cause, with nothing in
-// the sub-test standing in for it: each sub-test fails with its job deleted from the refresher and
-// nothing in its place (dispatch://INFRA-4401 check a-go, item 7). republishHeard, job 4, keeps a
-// test of its own besides (heard_republish_test.go).
+// A missing repository job must fail its cause's row, including subscription repair, which runs
+// beside the refresher rather than behind its GitHub reads.
 func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
 	t.Parallel()
 	t.Run("job 1 prepares the repositories the records name as the refresher starts", func(t *testing.T) {
@@ -2423,8 +2426,8 @@ func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
 		})
 	})
 	t.Run("job 4 publishes the heard set again after JetStream refused an update", func(t *testing.T) {
-		// republishHeard: the consumer update a recording on orbit/gadgets asks for is refused
-		// once, and nothing but the fourth job asks for orbit/gadgets again.
+		// No other read retries this consumer update: removing republishRepositories leaves the
+		// committed record on a repository its consumer never hears.
 		var refused atomic.Bool
 		w, client, _, stream := repositoryRigWith(t, &installations{}, func(w *workflowRuntime) {
 			w.setRepositories = func(ctx context.Context, repositories []ghrepo.Repository) error {

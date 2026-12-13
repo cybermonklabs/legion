@@ -318,16 +318,10 @@ type workflowRuntime struct {
 	// (retryListedWritesOnce).
 	listedWritesMu   sync.Mutex
 	listedWritesOwed map[string]listedWriteOwed
-	// rereadWake, recoverWake, heardWake, heldWake, liveWake and followWake are the refresher's
-	// wakes, one request held at most each (wake): a bad answer kept outside the refresher (its
-	// second job's clock), a repository left unread or answered again (its third,
-	// recoverRepositories), a consumer update JetStream refused (its fourth, republishHeard), a
-	// default branch held through a rate limit (its fifth, rereadHeldBranches), a write that can
-	// change the live records (its sixth, refreshLive), and a follow asked for (its seventh,
-	// followRecorded). heldReads is each repository whose default branch is held through a rate
-	// limit, by its lowercased <owner>/<name>, with the limit's end
-	// (heldThroughLimit), under heldMu. backfillPending marks a record the backfill left without
-	// its repository columns, which the second job tries again (backfillLater).
+	// The refresher's wakes retain one request per job because each run reads its whole set.
+	// heardWake belongs only to republishRepositories, so filter repair never waits on GitHub.
+	// heldReads keeps rate-limit deadlines under heldMu; backfillPending keeps a record's missing
+	// repository columns pending until rereadBadAnswers succeeds.
 	rereadWake, recoverWake, heardWake, heldWake, liveWake, followWake chan struct{}
 	heldMu                                                             sync.Mutex
 	heldReads                                                          map[string]limitedRead
@@ -339,8 +333,8 @@ type workflowRuntime struct {
 	// heardMu, and publishes a set that holds every repository the one before it held; a recording
 	// reads it with no lock at all, so one whose repository it names waits on nothing
 	// (hearRepository, which says why reading it without the lock is sound).
-	// heardPending marks a consumer update JetStream refused, and heardMissed is each repository
-	// whose own addition it refused, under heardMu, which the refresher's next publication adds.
+	// heardPending marks a refused consumer update, and heardMissed keeps its repositories under
+	// heardMu until republishRepositories publishes the whole set.
 	// unread is each repository whose GitHub reads a preparation could not make (leaveUnread) or
 	// the boot's listing did not make (leaveForRecovery), lowercased, with why, under
 	// recoveringMu: while any is, the refresher recovers again of its own and so reads GitHub again
@@ -2675,10 +2669,9 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		// still the freshest thing the daemon holds about it. Each value a summary carries
 		// replaces the copy's only where an older reading wrote it or none did
 		// (record.Store.PutDispatchIssue), so a listing no newer than an event already applied
-		// changes nothing that event wrote. At the boot that refills, no reading of this boot has
-		// reached the copy before this listing: the durable consumers start only in serve, after
-		// the catch-up that follows this listing, and the API serves only from serve too (run), so
-		// the rows the refill emptied are filled from this listing alone.
+		// changes nothing that event wrote. At the boot that refills, intake waits for this listing
+		// and the roots' catch-up, and the API waits for the settle (run), so only this listing
+		// fills the rows the refill emptied.
 		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, scope); err != nil {
 			return err
 		}
@@ -3495,17 +3488,17 @@ func (h droppingHandlers) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// run drains intake and the outbox until ctx ends. Intake ending, or a terminal fact that could not
-// be applied, returns its error so serve stops the daemon: a daemon that answers its API while it
-// reads no events or has lost a held or worker-died fact looks healthy and does nothing.
-func (w *workflowRuntime) run(ctx context.Context) error {
+// runIntake keeps facts current beside the boot's settle. Their queued effects wait for run's
+// outbox, and any MessageMarked post reaches an already-restored machine. A failed intake or
+// supervision fact stops the daemon rather than leave its API serving stale state.
+func (w *workflowRuntime) runIntake(ctx context.Context) error {
 	group, running := errgroup.WithContext(ctx)
 	// Every loop below runs beside the others for the life of the process, so each takes a hold
 	// mark of its own for the pool (store.ForConcurrentWorker): on one shared mark the first loop
 	// to open a transaction would have the pool refuse every other loop its first connection,
 	// while on a mark apiece each is refused only the second connection it asks for while holding
 	// one (store.ErrNestedAcquire). The intake marks each message it hands a loop of its own
-	// (intake's consumeMessage), and the outbox each of its lanes (outbox.runLane).
+	// (intake's consumeMessage).
 	group.Go(func() error {
 		if err := w.consumers.Run(store.ForConcurrentWorker(running), w.consumerHandlers()...); err != nil {
 			// A terminal close's cause is the connection's alone (natsauth.WithLastError).
@@ -3514,15 +3507,11 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-		w.outbox.Run(store.ForConcurrentWorker(running))
-		return nil
-	})
-	group.Go(func() error {
 		w.pollHoldRelease(store.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {
-		w.refreshRepositories(store.ForConcurrentWorker(running))
+		w.republishRepositories(store.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {
@@ -3531,6 +3520,43 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	})
 	group.Go(func() error {
 		w.tickController(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.wakeAtLingerDeadlines(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.wakeForOwedPasses(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.readDeliveryRank(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		select {
+		case err := <-w.failed:
+			return fmt.Errorf("workflow supervision fact: %w", err)
+		case <-running.Done():
+			return nil
+		}
+	})
+	return group.Wait()
+}
+
+// run keeps the outbox and repository preparation behind the settle: queued effects must not run
+// before replay, and GitHub reads must not hold up durable intake.
+func (w *workflowRuntime) run(ctx context.Context) error {
+	group, running := errgroup.WithContext(ctx)
+	// Each loop takes a hold mark of its own for the pool, as runIntake's do (it says why); the
+	// outbox marks each of its lanes (outbox.runLane).
+	group.Go(func() error {
+		w.outbox.Run(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.refreshRepositories(store.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {
@@ -3549,18 +3575,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 			return nil
 		})
 	}
-	group.Go(func() error {
-		w.wakeAtLingerDeadlines(store.ForConcurrentWorker(running))
-		return nil
-	})
-	group.Go(func() error {
-		w.wakeForOwedPasses(store.ForConcurrentWorker(running))
-		return nil
-	})
-	group.Go(func() error {
-		w.readDeliveryRank(store.ForConcurrentWorker(running))
-		return nil
-	})
 	group.Go(func() error {
 		// The start read is the daemon's one read of every issue in the workflow: it covers the
 		// deliveries GitHub made while the daemon was down, which nothing redelivers.
@@ -3601,14 +3615,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		}
 		<-running.Done()
 		return sub.Unsubscribe()
-	})
-	group.Go(func() error {
-		select {
-		case err := <-w.failed:
-			return fmt.Errorf("workflow supervision fact: %w", err)
-		case <-running.Done():
-			return nil
-		}
 	})
 	return group.Wait()
 }
