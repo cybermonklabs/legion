@@ -962,6 +962,8 @@ func famReplayT35Rows() []famReplayT35Row {
 // repeat exchange that answers APPROVAL_WAITS_ON_HUMAN, with the ask id it waits on. When
 // seedLegacyInDB is true (on H, which refuses lone-CR artifact names on upload), a lone-CR name is
 // written into artifacts and asks after opening under a clean name, as a legacy W row would hold.
+// The ask's approval record names the document too, and a renewal reads the summary out of the
+// question by that record's names (docs.ApprovalAskSummary), so the record is renamed with it.
 func (r *famReplayRig) famReplayT35Open(row famReplayT35Row, seedLegacyInDB bool) (famReplayExchange, string) {
 	r.t.Helper()
 	owner := "/api/v1/issues/" + r.newIssue(nil)
@@ -981,6 +983,10 @@ func (r *famReplayRig) famReplayT35Open(row famReplayT35Row, seedLegacyInDB bool
 	changed := false
 	if uploadName != row.name {
 		r.exec(`update artifacts set name = $2 where id = $1::uuid`, doc.Artifact.ID, row.name)
+		r.exec(`update asks set approval = jsonb_set(
+				case when approval ? 'name' then jsonb_set(approval, '{name}', to_jsonb($2::text)) else approval end,
+				'{documents,0,name}', to_jsonb($2::text))
+			where id = $1::uuid`, opened.Ask.ID, row.name)
 		question = strings.ReplaceAll(question, uploadName, row.name)
 		changed = true
 	}
