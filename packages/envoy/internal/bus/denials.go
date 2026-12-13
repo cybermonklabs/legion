@@ -24,11 +24,10 @@ import (
 // publisher sent.
 var publishRefusal = regexp.MustCompile(`Publish to ("(?:[^"\\]|\\.)*")`)
 
-// unloggedPublishRefusals is the nats.Option WithPublishRefusalsUnlogged adds to a client's
-// connections: the server's refusal of a publish goes to record, the client's async error callback
-// (onAsyncError), which records it for the publish that drew it, and not to the callback options
-// sets before it, which logs each refusal at ERROR and then records it the same way. Every other
-// error the connection reports goes to that callback as it would without the option.
+// unloggedPublishRefusals lets a caller report publish refusals from the request's answer without
+// also logging them through options' async error callback. That callback normally logs tracked
+// bucket refusals once per bucket and request kind at WARN, and other publish refusals at ERROR.
+// Every refusal still goes to record, and every other async error keeps the normal callback.
 func unloggedPublishRefusals(record func(*nats.Conn, error)) nats.Option {
 	return func(o *nats.Options) error {
 		logged := o.AsyncErrorCB

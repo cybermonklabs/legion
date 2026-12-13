@@ -424,14 +424,13 @@ func WithStreamMessageReads() ConnectOption {
 	return clientOption(func(o *connectOpts) { o.streamMessageReads = true })
 }
 
-// WithPublishRefusalsUnlogged has the client's connections log no line for the server's refusal of
-// a publish (`Permissions Violation for Publish to "<subject>"`), which every other client logs at
-// ERROR once for each refused message (options' async error callback, unloggedPublishRefusals).
-// The refusal is still recorded for the publish that drew it, which answers ErrPublishDenied
-// naming it (recordPublishDenial), so it is for a client that reports each refusal from that answer
-// itself: `envoy-infra buckets create` sends a refused request again for a bounded wait
-// (refusalWait in infra/buckets) and says so once. A refusal of a subscription, and every other
-// error a connection reports, is logged as every client logs it.
+// WithPublishRefusalsUnlogged lets a caller report publish refusals from the request's answer
+// without an async log line too. By default, tracked bucket refusals log once per bucket and
+// request kind at WARN; other publish refusals log at ERROR (options, unloggedPublishRefusals).
+// The refusal is still recorded, so the request answers ErrPublishDenied naming the subject.
+// `envoy-infra buckets create` uses this because it retries refused requests for a bounded wait
+// (refusalWait in infra/buckets) and reports the refusal once. Subscription refusals and other
+// async errors keep their normal logging.
 func WithPublishRefusalsUnlogged() ConnectOption {
 	return clientOption(func(o *connectOpts) { o.publishRefusalsUnlogged = true })
 }

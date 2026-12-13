@@ -51,6 +51,12 @@ packages/envoy/infra/host/heldportwrapper/Dockerfile.dockerignore
 # import package natschart (go list -deps ./cmd/envoy-infra), so no build of this image reads them.
 packages/envoy/infra/internal/natschart/LICENSE
 packages/envoy/infra/internal/natschart/nats-2.15.1.tgz
+# The Bazel build files, which go build never reads, and the files package aws embeds: envoy-infra
+# does not import package aws (go list -deps ./cmd/envoy-infra), so no build of this image reads them.
+packages/envoy/infra/**/BUILD.bazel
+packages/envoy/infra/aws/dispatch_bootstrap.sh.tmpl
+packages/envoy/infra/aws/rds-global-bundle.pem
+packages/envoy/infra/aws/secretsbroker_bootstrap.sql
 
 # Every package's changelog fragments, which no build reads.
 packages/*/.changes/

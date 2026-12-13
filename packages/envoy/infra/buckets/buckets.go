@@ -466,8 +466,8 @@ func inboxOption(prefix string) ([]bus.ConnectOption, bool) {
 //
 // The connection logs no line for the server's refusal of a publish
 // (bus.WithPublishRefusalsUnlogged): each refused request answers that refusal, and the run sends
-// it again for up to refusalWait and says so once (untilGranted), where a line at ERROR for each
-// refused send would fill that wait.
+// it again for up to refusalWait and says so once (untilGranted), so a line of the connection's
+// own would only repeat it.
 func createCommand(ctx context.Context, stdout, stderr io.Writer, natsURL string, inbox []bus.ConnectOption, breakGlass bool, operator string, buckets []string, replicas int) int {
 	name := connectionName
 	if breakGlass {
