@@ -41,6 +41,14 @@
 -- A row of an unrecorded issue, whose tree the fence finds none of, passes where the transaction
 -- holds that issue's key.
 --
+-- A controller notice of the project's own of a kill of one of the controller's programs (outbox
+-- kind controller_notice, its issue the project's key, its payload's kind memory-guard-kill) is a
+-- row of no tree that every transaction may write, as a state kind's row is: its one writer
+-- (workflow's controllerMemoryGuardKill) writes one for each kill and never folds it into another,
+-- and the one read that folds controller notices (record's ControllerNoticePending) is a project
+-- read, which runs under the exclusive barrier alone. Any other controller notice of the project
+-- is refused under a shared scope as before.
+--
 -- listener_reports leaves the fence (record's open class): its row is the project's last ready
 -- report of the Envoy listener, which its one reader (store's ListenerReadyAt) reads in a
 -- transaction of its own that takes no barrier, and which each write keeps by its greatest()
@@ -196,6 +204,10 @@ begin
   foreach rec in array case tg_op when 'INSERT' then array[to_jsonb(new)] when 'DELETE' then array[to_jsonb(old)]
                               else array[to_jsonb(old), to_jsonb(new)] end loop
     if tg_table_name = 'outbox' and rec->>'kind' in ('state_change', 'state_admission', 'state_boot') then
+      continue;
+    end if;
+    if tg_table_name = 'outbox' and rec->>'kind' = 'controller_notice' and strpos(rec->>'issue', '-') = 0
+        and rec->'payload'->>'kind' = 'memory-guard-kill' then
       continue;
     end if;
     tree := case tg_argv[0]
