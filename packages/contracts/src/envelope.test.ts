@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import dedupeKeys from "../fixtures/dedupe-keys.json";
+import sessionNotices from "../fixtures/role-notices/session.json";
 import { dedupeKeyNamesItsEvent, EnvelopeSchema } from "./envelope";
 import {
   dispatchDocumentSubject,
@@ -244,6 +245,59 @@ describe("EnvelopeSchema", () => {
     );
 
     expect(item.source).toBe("envoy");
+  });
+
+  describe("role notice corpus", () => {
+    const notice = (name: string) => {
+      const found = sessionNotices.cases.find((row) => row.name === name);
+      if (found === undefined) throw new Error(`session.json holds no notice named ${name}`);
+      return found;
+    };
+
+    test.each(
+      sessionNotices.cases
+        .filter(({ nats_msg_id }) => nats_msg_id.startsWith("role-expired:"))
+        .map((row) => [row.name, row] as const)
+    )("round-trips the complete notice id for %s", (_name, row) => {
+      const written = JSON.parse(row.body);
+      const decoded = EnvelopeSchema.parse(written);
+      const carried = EnvelopeSchema.parse(JSON.parse(JSON.stringify(decoded)));
+
+      for (const envelope of [decoded, carried]) {
+        expect(envelope.event_id).toBe(row.nats_msg_id);
+        expect(envelope.dedupe_key).toBe(row.nats_msg_id);
+        expect(envelope.source).toBe("envoy");
+        expect(envelope.topic).toBe(row.subject);
+        expect(dedupeKeyNamesItsEvent(envelope)).toBe(false);
+      }
+      expect(carried).toEqual(written);
+    });
+
+    test.each([
+      ["expired-redelivered", true],
+      ["expired-another-nonce", false],
+    ] as const)("%s retains whether this is the same notice", (name, sameNotice) => {
+      const first = EnvelopeSchema.parse(JSON.parse(notice("expired").body));
+      const other = EnvelopeSchema.parse(JSON.parse(notice(name).body));
+
+      expect(other.source_event_id).toBe(first.source_event_id);
+      expect(other.payload).toBe(first.payload);
+      expect(other.event_id === first.event_id).toBe(sameNotice);
+      expect(other.dedupe_key === first.dedupe_key).toBe(sameNotice);
+    });
+
+    test("round-trips the listener's legacy dead-letter identity without a service nonce", () => {
+      const row = notice("listener-dead-letter");
+      const written = JSON.parse(row.body);
+      const decoded = EnvelopeSchema.parse(written);
+      const carried = EnvelopeSchema.parse(JSON.parse(JSON.stringify(decoded)));
+
+      expect(carried.event_id.startsWith("role-expired:")).toBe(false);
+      expect(carried.dedupe_key).toBe(row.nats_msg_id);
+      expect(carried.source).toBe("envoy");
+      expect(dedupeKeyNamesItsEvent(carried)).toBe(false);
+      expect(carried).toEqual(written);
+    });
   });
 
   test("rejects unknown source with a source validation issue", () => {
