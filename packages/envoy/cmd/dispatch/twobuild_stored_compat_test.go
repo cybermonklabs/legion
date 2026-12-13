@@ -634,25 +634,40 @@ func compatRawControlOutcome(t *testing.T, defaults map[string]map[string]map[st
 }
 
 // compatMarkerControls checks compatMarkerChange on two trees before the row relies on it: it
-// must refuse an emphasis held `_` written with `*` where `_` forms, and accept one where `_`
-// cannot close before a letter.
+// must refuse an emphasis held `_` written with `*` where `_` forms, for that reason, and accept
+// one where `_` cannot close before a letter.
 func compatMarkerControls(t *testing.T, defaults map[string]map[string]map[string]any) {
 	t.Helper()
 	authored := func(before, between, after string) json.RawMessage {
-		return []byte(jsonBody(t, map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": []any{
-			map[string]any{"type": "text", "text": before},
-			map[string]any{"type": "text", "text": "Zed", "marks": []any{map[string]any{"type": "strong", "attrs": map[string]any{"marker": "*"}}}},
-			map[string]any{"type": "text", "text": between},
-			map[string]any{"type": "text", "text": "Mid", "marks": []any{map[string]any{"type": "emphasis", "attrs": map[string]any{"marker": "_"}}}},
-			map[string]any{"type": "text", "text": after},
-		}}}}))
+		var content []any
+		for _, run := range []struct {
+			text  string
+			marks []any
+		}{
+			{before, nil},
+			{"Zed", []any{map[string]any{"type": "strong", "attrs": map[string]any{"marker": "*"}}}},
+			{between, nil},
+			{"Mid", []any{map[string]any{"type": "emphasis", "attrs": map[string]any{"marker": "_"}}}},
+			{after, nil},
+		} {
+			if run.text == "" {
+				continue
+			}
+			text := map[string]any{"type": "text", "text": run.text}
+			if run.marks != nil {
+				text["marks"] = run.marks
+			}
+			content = append(content, text)
+		}
+		return []byte(jsonBody(t, map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": content}}}))
 	}
 	for _, control := range []struct {
 		stored, before, between, after string
 		accepted                       bool
+		why                            string
 	}{
-		{"a **Zed** *Mid* b\n", "a ", " ", " b", false},
-		{"x**Zed***Mid*y\n", "x", "", "y", true},
+		{"a **Zed** *Mid* b\n", "a ", " ", " b", false, "forms with `_`"},
+		{"x**Zed***Mid*y\n", "x", "", "y", true, ""},
 	} {
 		reading, err := pmdoc.Parse(control.stored)
 		if err != nil {
@@ -662,8 +677,9 @@ func compatMarkerControls(t *testing.T, defaults map[string]map[string]map[strin
 		if err != nil {
 			t.Fatal(err)
 		}
-		if accepted, why := compatMarkerChange(t, defaults, authored(control.before, control.between, control.after), got, control.stored); accepted != control.accepted {
-			t.Fatalf("the marker check answers %t (%s) for %q, want %t", accepted, why, control.stored, control.accepted)
+		accepted, why := compatMarkerChange(t, defaults, authored(control.before, control.between, control.after), got, control.stored)
+		if accepted != control.accepted || !strings.Contains(why, control.why) {
+			t.Fatalf("the marker check answers %t (%s) for %q, want %t (%s)", accepted, why, control.stored, control.accepted, control.why)
 		}
 	}
 }
