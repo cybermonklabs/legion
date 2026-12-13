@@ -1,5 +1,12 @@
 import { expect } from "bun:test";
-import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -51,7 +58,7 @@ async function fixture() {
     PATH: `${bin}:${process.env.PATH ?? ""}`,
     TMPDIR: dir,
     KUBECONFIG: join(dir, "kubeconfig"),
-    LEGION_PROJECT: "globex",
+    LEGION_PROJECT: "globex" as string | undefined,
     OWNER: "carol",
     PROJECT: "globex",
     EXTERNAL_CALLS: join(dir, "calls"),
@@ -163,67 +170,115 @@ function site() {
 for (const job of ["build_job", "browser_job"] as const) {
   for (const key of ["owner", "project"] as const) {
     test(`timing refuses missing or invalid ${job} ${key} labels before external calls`, async () => {
-      const { env, run } = await fixture();
-      for (const value of [
-        undefined,
-        null,
+      const { dir, env, run } = await fixture();
+      const invalidLabels = [
         "",
-        "Sami.J",
-        "sjawhar-",
+        "Alice.J",
+        "alice-",
         "alice_",
         "1alice",
         "alice\n",
         "a".repeat(64),
-        7,
-        true,
-        ["alice"],
-      ]) {
+      ];
+      const cases = [undefined, null, ...invalidLabels, 7, true, ["alice"]].map((value) => ({
+        value,
+        fallback: key === "project" && value === undefined ? undefined : "globex",
+      }));
+      if (key === "project") {
+        cases.push(...invalidLabels.map((fallback) => ({ value: undefined, fallback })));
+      }
+      for (const { value, fallback } of cases) {
         const settings = site();
         const labels: Record<string, unknown> = settings[job].metadata.labels;
         labels[key] = value;
+        env.LEGION_PROJECT = fallback;
         const result = run(settings);
-        expect({ value, exitCode: result.exitCode }).toEqual({ value, exitCode: 2 });
+        expect({ value, fallback, exitCode: result.exitCode }).toEqual({
+          value,
+          fallback,
+          exitCode: 2,
+        });
         expect(result.stderr.toString()).toContain(`${job}.metadata.labels.${key}`);
         expect(result.stderr.toString()).toContain("63 characters");
         expect(readFileSync(env.EXTERNAL_CALLS, "utf8")).toBe("");
+        expect(existsSync(join(dir, "out"))).toBe(false);
       }
     });
   }
 }
 
-test("timing renders both Jobs and templates from site labels without environment fallback", async () => {
-  const { dir, env, run } = await fixture();
-  const result = run(site());
-  expect(result.exitCode).toBe(2);
-  expect(result.stderr.toString()).toContain("fixture stops after both dry runs");
-  expect(readFileSync(env.EXTERNAL_CALLS, "utf8").trim().split("\n")).toEqual([
-    "kubectl -n example create --dry-run=server -o name -f -",
-    "kubectl -n example create --dry-run=server -o name -f -",
-  ]);
-  for (const [name, owner, project, size] of [
-    ["build", "alice", "acme", "large"],
-    ["cases", "bob", "widgets", "fixed"],
-  ]) {
-    const role = name === "build" ? "build" : "browser";
-    const manifest = JSON.parse(readFileSync(join(dir, `${name}.json`), "utf8"));
-    expect(manifest.metadata).toMatchObject({
-      namespace: "example",
-      generateName: `example-${role}-`,
-      labels: { owner, project, queue: role },
-      annotations: { note: role },
-    });
-    expect(manifest.spec.template.metadata).toEqual({
-      labels: { owner, project, role },
-      annotations: { size },
-    });
-    expect(manifest.spec.template.spec.nodeSelector).toEqual({ "example.org/class": role });
-    expect(manifest.spec.template.spec.containers[0].resources).toMatchObject(
-      name === "build"
-        ? { requests: { cpu: "7200m", memory: "16Gi" }, limits: { cpu: "10", memory: "16Gi" } }
-        : { requests: { cpu: "2", memory: "8Gi" }, limits: { cpu: "2", memory: "8Gi" } }
-    );
-  }
-});
+for (const { name, buildProject, browserProject, fallback } of [
+  {
+    name: "explicit projects over invalid LEGION_PROJECT",
+    buildProject: "acme",
+    browserProject: "widgets",
+    fallback: "Invalid.Project",
+  },
+  {
+    name: "LEGION_PROJECT for both missing site projects",
+    buildProject: undefined,
+    browserProject: undefined,
+    fallback: "globex",
+  },
+  {
+    name: "an explicit build project and a fallback browser project",
+    buildProject: "acme",
+    browserProject: undefined,
+    fallback: "globex",
+  },
+  {
+    name: "a fallback build project and an explicit browser project",
+    buildProject: undefined,
+    browserProject: "widgets",
+    fallback: "globex",
+  },
+]) {
+  test(`timing renders both Jobs and templates with ${name}`, async () => {
+    const { dir, env, run } = await fixture();
+    const settings = site();
+    const buildLabels: Record<string, unknown> = settings.build_job.metadata.labels;
+    const browserLabels: Record<string, unknown> = settings.browser_job.metadata.labels;
+    buildLabels.project = buildProject;
+    browserLabels.project = browserProject;
+    env.LEGION_PROJECT = fallback;
+    const result = run(settings);
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr.toString()).toContain("fixture stops after both dry runs");
+    expect(readFileSync(env.EXTERNAL_CALLS, "utf8").trim().split("\n")).toEqual([
+      "kubectl -n example create --dry-run=server -o name -f -",
+      "kubectl -n example create --dry-run=server -o name -f -",
+    ]);
+    for (const [name, owner, project, size] of [
+      ["build", "alice", buildProject ?? fallback, "large"],
+      ["cases", "bob", browserProject ?? fallback, "fixed"],
+    ]) {
+      const role = name === "build" ? "build" : "browser";
+      const manifest = JSON.parse(readFileSync(join(dir, `${name}.json`), "utf8"));
+      expect(manifest.metadata).toMatchObject({
+        namespace: "example",
+        generateName: `example-${role}-`,
+        labels: { owner, project, queue: role },
+        annotations: { note: role },
+      });
+      expect(manifest.spec.template.metadata).toEqual({
+        labels: { owner, project, role },
+        annotations: { size },
+      });
+      expect(manifest.spec.template.spec.nodeSelector).toEqual({ "example.org/class": role });
+      expect(manifest.spec.template.spec.containers[0].resources).toMatchObject(
+        name === "build"
+          ? { requests: { cpu: "7200m", memory: "16Gi" }, limits: { cpu: "10", memory: "16Gi" } }
+          : { requests: { cpu: "2", memory: "8Gi" }, limits: { cpu: "2", memory: "8Gi" } }
+      );
+      expect(manifest.spec.template.spec.containers[0].env).toEqual(
+        expect.arrayContaining([
+          { name: "BUCKET", value: "example-bucket" },
+          { name: "OUTPUT_PREFIX", value: "dry-run/" },
+        ])
+      );
+    }
+  });
+}
 
 test("timing permits one-character and 63-character labels unchanged", async () => {
   const { dir, run } = await fixture();
