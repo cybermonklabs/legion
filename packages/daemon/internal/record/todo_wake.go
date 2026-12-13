@@ -23,19 +23,18 @@ var TodoHeldAt = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 // which counts held rows too; under intake's fact lock that leaves at most one held wake per
 // project. The paying pass keeps this row locked until its release or consumption commits.
 //
-// Both reads go through outbox_project_todo (project, next_at, id), which holds the controller
-// todo notices alone, so every filter of both reads is a column or the predicate of that index and
-// neither walks rows of other kinds or other projects. Every project's held wakes share one
-// next_at, and a plan that started from outbox_due's next_at equality would walk every project's
-// held rows (TestHeldTodoWakeReadsOnlyItsProjectsHeldRows,
-// TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment).
+// The scalar subquery keeps the held moment out of a custom plan's next_at value estimate.
+// Otherwise statistics whose most-common values cover the table can estimate that moment at
+// zero rows and favor outbox_due's timestamp-only scan over outbox_project_todo's project-keyed
+// lookup. Every project's held rows share that moment, so that scan would walk other projects'
+// rows.
 func HeldTodoWake(ctx context.Context, tx pgx.Tx, project string) (held OutboxRow, covered bool, err error) {
 	held, err = scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+`, exists (
 		select 1 from outbox publishable where publishable.kind = 'controller_notice'
 			and publishable.project = $1 and publishable.payload->>'kind' = 'todo'
 			and publishable.next_at <> $2)
 		from outbox where kind = 'controller_notice' and project = $1
-			and payload->>'kind' = 'todo' and next_at = $2
+			and payload->>'kind' = 'todo' and next_at = (select $2::timestamptz)
 		order by id limit 1 for update`, project, TodoHeldAt), &covered)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutboxRow{}, false, nil

@@ -78,6 +78,10 @@ body: |-
   of each row across a restart, and the index `outbox_wait_for`. An earlier release names its
   columns in each read and write of `outbox` and ignores the seven, so a rollback takes no step for
   them.
+
+  The outbox's read of a project's held controller todo, and the order and lane rules' reads of
+  an issue's branch, teardown and running rows, read through the project's own index entries, so
+  no plan walks every project's rows at the shared held moment or of one kind.
 time: 2026-11-28T04:57:38Z
 custom:
     Issue: infra-4131
