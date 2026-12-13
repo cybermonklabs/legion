@@ -521,7 +521,10 @@ func (w *Writer) RetireVerify(ctx context.Context, request contracts.CIVerifyReq
 	now := w.store.clock.Now().UnixMilli()
 	head := request.Head
 	outcome := RetirementRefused
-	_, revision, stopped, err := w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), func(state *State) (bool, error) {
+	update := func(key string, value []byte, last uint64) (uint64, error) {
+		return kv.UpdateWithin(ctx, key, value, last)
+	}
+	_, revision, stopped, err := w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), update, func(state *State) (bool, error) {
 		outcome = retirementOf(*state, request)
 		if outcome != RetirementStopped {
 			return false, nil
