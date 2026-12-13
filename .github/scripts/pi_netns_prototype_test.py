@@ -199,9 +199,9 @@ class ParserControls(unittest.TestCase):
                 self.assertNotIn("::/0", json.dumps(chain))
             self.assertNotIn("10.0.0.0/8", json.dumps(rules))
 
-    def test_canary_cleanup_requires_full_identity_not_label(self):
+    def test_initial_canary_requires_source_owned_image_security_and_resources(self):
         image_args = ("source@sha256:pin", "sha256:source", ["PUBLIC=value"], "bridge", "owned")
-        self.assertEqual(len(protocol.canary_identity(canary(), *image_args)), 64)
+        protocol.canary_configuration(canary(), *image_args)
         for path, value in ((["Image"], "substitute"), (["Name"], "/other"), (["Mounts"], ["mount"]),
                             (["Config", "User"], "1000:1000"), (["Config", "Env"], ["SECRET=value"]),
                             (["Config", "Cmd"], ["other"]), (["HostConfig", "NetworkMode"], "host"),
@@ -214,13 +214,13 @@ class ParserControls(unittest.TestCase):
                 target = target[part]
             target[path[-1]] = value
             with self.subTest(path=path), self.assertRaises(protocol.Unsupported):
-                protocol.canary_identity(row, *image_args)
+                protocol.canary_configuration(row, *image_args)
 
     def test_old_python_keepalive_is_not_an_owned_canary(self):
         row = canary()
         row["Config"].update(Entrypoint=["python3"], Cmd=["-c", "import time; time.sleep(120)"])
         with self.assertRaisesRegex(protocol.Unsupported, "^changed-proof-canary$"):
-            protocol.canary_identity(row, "source@sha256:pin", "sha256:source", ["PUBLIC=value"], "bridge", "owned")
+            protocol.canary_configuration(row, "source@sha256:pin", "sha256:source", ["PUBLIC=value"], "bridge", "owned")
 
     def test_lifecycle_requires_actual_nats_processes_and_full_stop(self):
         rows, observed = [], {}
@@ -1225,7 +1225,7 @@ class LifecycleControls(unittest.TestCase):
         p.server.stop.side_effect = lambda: self.calls.append("server-stop")
         p.owned = {10: child, 11: p.server}
         p.canaries, p.canary_intents, p.dropins, p.created_dirs = {}, {}, [], []
-        p.canary_components = {}
+        p.canary_components, p.canary_runtime = {}, {}
         p.image, p.image_was_present, p.services_restored = None, True, False
         p.before = {"services": {"docker.service": {"identity": {"netns": 1}, "config": {}, "unit_bytes": "unit", "exe": "exe", "argv": "argv"}},
                     "socket": {"ActiveState": "active"}, "socket_config": "socket", "settings": {},
@@ -2442,10 +2442,113 @@ class UntouchedPreflightControls(unittest.TestCase):
             self.p.cleanup()
         self.assertFalse(removed)
         self.assertEqual(self.p.canaries[cid], expected)
-        difference, = self.p.report["canary_identity_mismatches"]
-        self.assertTrue(difference["components"]["Created"]["changed"])
-        self.assertFalse(difference["components"]["Config"]["changed"])
+        differences = self.p.report["canary_identity_mismatches"]
+        self.assertEqual(len(differences), 2)
+        for difference in differences:
+            self.assertTrue(difference["components"]["Created"]["changed"])
+            self.assertFalse(difference["components"]["Config"]["changed"])
         self.assertNotIn("private-changed-creation", json.dumps(self.p.report))
+
+    def test_recovery_keeps_known_identity_when_runtime_resources_change(self):
+        containers, removed = self.container_backend()
+        self.container_loopback_failure = self.container_remove_failure = True
+        with mock.patch.object(supervisor, "HeldProcess", return_value=mock.Mock(
+                identity={"pid": 301, "parent": 100, "start_ticks": 20, "netns": 2})):
+            with self.assertRaisesRegex(protocol.Unsupported, "^container-loopback-unhealthy$"):
+                self.p.probe("bridge", 4, "before")
+        cid, = containers
+        expected = self.p.canaries[cid]
+        containers[cid]["HostConfig"]["Memory"] = 1
+        self.container_remove_failure = False
+        self.p.cleanup()
+        self.assertEqual(removed, [cid])
+        self.assertFalse(self.p.canaries or self.p.canary_components or self.p.canary_runtime or self.p.canary_intents)
+        self.assertEqual(self.p.report["restoration"], "verified")
+        self.assertNotIn("canary_identity_mismatches", self.p.report)
+        observations = self.p.report["canary_runtime_observations"]
+        self.assertEqual([row["observation"] for row in observations], ["removal", "recovery", "removal"])
+        self.assertFalse(observations[0]["HostConfig"]["changed"])
+        self.assertTrue(all(row["HostConfig"]["changed"] for row in observations[1:]))
+        self.assertTrue(all(row["identity_sha256"] == expected for row in observations))
+
+    def test_recovery_never_adopts_a_replacement_id_or_other_changed_identity(self):
+        for field in ("Id", "Created", "Image", "Config", "Name", "owner", "unowned"):
+            with self.subTest(field=field):
+                self.setUp()
+                containers, removed = self.container_backend()
+                self.container_loopback_failure = self.container_remove_failure = True
+                with mock.patch.object(supervisor, "HeldProcess", return_value=mock.Mock(
+                        identity={"pid": 301, "parent": 100, "start_ticks": 20, "netns": 2})):
+                    with self.assertRaisesRegex(protocol.Unsupported, "^container-loopback-unhealthy$"):
+                        self.p.probe("bridge", 4, "before")
+                cid, = containers
+                expected = self.p.canaries.copy(), copy.deepcopy(self.p.canary_components)
+                row = containers[cid]
+                if field == "Config":
+                    row["Config"]["Env"] = ["PRIVATE=private-replacement"]
+                elif field in ("owner", "unowned"):
+                    row["Config"]["Labels"] = (
+                        {"org.legion.namespace-prototype": "private-other-owner"} if field == "owner" else {})
+                else:
+                    row[field] = "2" * 64 if field == "Id" else "private-replacement"
+                self.container_remove_failure = False
+                with self.assertRaisesRegex(protocol.Unsupported, "^restoration-failed$"):
+                    self.p.cleanup()
+                self.assertFalse(removed)
+                self.assertEqual((self.p.canaries, self.p.canary_components), expected)
+                self.assertEqual(set(self.p.canaries), {cid})
+                self.assertNotIn("private-replacement", json.dumps(self.p.report))
+                self.assertNotIn("private-other-owner", json.dumps(self.p.report))
+
+    def test_recovery_refuses_a_matching_container_without_a_successful_create_receipt(self):
+        containers, removed = self.container_backend()
+        row = canary()
+        row["Config"]["Image"] = self.pin
+        containers[row["Id"]] = row
+        self.p.canary_intents["owned"] = {"mode": "bridge", "id": None}
+        with self.assertRaisesRegex(protocol.Unsupported, "^restoration-failed$"):
+            self.p.cleanup()
+        self.assertFalse(removed or self.p.canaries)
+        self.assertIn("owned", self.p.canary_intents)
+        self.assertEqual(self.p.report["restoration"], "failed-or-unknown")
+
+    def test_recovery_binds_first_inspection_only_to_the_successfully_created_id(self):
+        containers, removed = self.container_backend()
+        row = canary()
+        row["Config"]["Image"] = self.pin
+        containers[row["Id"]] = row
+        self.p.canary_intents["owned"] = {"mode": "bridge", "id": row["Id"]}
+        self.p.cleanup()
+        self.assertEqual(removed, [row["Id"]])
+        self.assertFalse(self.p.canaries or self.p.canary_intents or self.p.canary_runtime)
+        self.assertEqual(self.p.report["restoration"], "verified")
+
+    def test_successful_canary_probe_retains_runtime_changes_and_all_controls(self):
+        containers, removed = self.container_backend()
+        docker = self.p.docker
+
+        def change_runtime(*args, **options):
+            result = docker(*args, **options)
+            if args[0] == "exec" and args[4] == supervisor.TCP_PROGRAM:
+                containers[args[1]]["HostConfig"]["Memory"] = 1
+            return result
+
+        self.p.docker = change_runtime
+        with mock.patch.object(supervisor, "HeldProcess", side_effect=lambda pid: mock.Mock(
+                identity={"pid": pid, "parent": 100, "start_ticks": 20, "netns": 1 if pid == 300 else 2})):
+            self.p.outside_controls("before")
+        self.assertEqual(set(removed), set(containers))
+        self.assertEqual(len(removed), 4)
+        outside = [row for row in self.p.events if row["kind"] == "outside-control"]
+        self.assertEqual([(row["mode"], row["family"]) for row in outside],
+                         [(mode, family) for mode in ("local", "bridge", "host") for family in (4, 6)])
+        observations = self.p.report["canary_runtime_observations"]
+        self.assertEqual(len(observations), 4)
+        for observation in observations:
+            self.assertTrue(observation["HostConfig"]["changed"])
+            leaf, = observation["HostConfig"]["changed_leaves"]
+            self.assertEqual(leaf["path"], [{"field": "HostConfig"}, {"field": "Memory"}])
+        self.assertNotIn("canary_identity_mismatches", self.p.report)
 
 
 class CanaryDiagnosticControls(unittest.TestCase):
@@ -2455,7 +2558,7 @@ class CanaryDiagnosticControls(unittest.TestCase):
         p = self.p = supervisor.Prototype.__new__(supervisor.Prototype)
         p.directory, p.root, p.env = Path(self.temporary.name), ROOT, {"PRIVATE_ENV": "private-env-value"}
         p.cancelled, p.restoring, p.nsfd, p.host_ns, p.out = None, False, None, 1, None
-        p.canaries, p.canary_components, p.canary_intents = {}, {}, {}
+        p.canaries, p.canary_components, p.canary_runtime, p.canary_intents = {}, {}, {}, {}
         p.events = []
         p.report = {"phase": "baseline-canaries", "facts": p.events}
         p.image, p.image_id, p.image_env = "source@sha256:pin", "sha256:source", ["PUBLIC=value"]
@@ -2479,6 +2582,7 @@ class CanaryDiagnosticControls(unittest.TestCase):
                 self.row["Config"]["Entrypoint"] = [
                     next(word.partition("=")[2] for word in argv if word.startswith("--entrypoint="))]
                 self.row["Config"]["Cmd"] = argv[argv.index(p.image) + 1:]
+                self.created = copy.deepcopy(self.row)
                 stdout = self.row["Id"].encode()
             elif argv[:2] == ["docker", "start"]:
                 status, stderr = 1, self.stderr
@@ -2639,35 +2743,169 @@ class CanaryDiagnosticControls(unittest.TestCase):
         self.assertNotIn("private-other-command", json.dumps(self.p.report))
 
     def test_full_identity_mismatch_records_each_component_without_authorizing_removal(self):
-        for field in ("Id", "Created", "Image", "Config", "HostConfig"):
+        for field in ("Id", "Created", "Image", "Config", "Name", "owner", "unowned"):
             with self.subTest(field=field):
                 self.setUp()
-                original = copy.deepcopy(self.row)
 
                 def change(row):
-                    if field in ("Config", "HostConfig"):
+                    if field == "Config":
                         row[field]["private-key"] = "private-changed-value"
+                    elif field in ("owner", "unowned"):
+                        row["Config"]["Labels"] = (
+                            {"org.legion.namespace-prototype": "private-other-owner"} if field == "owner" else {})
                     else:
                         row[field] = "private-changed-value"
 
                 self.change = change
                 self.start_failure()
+                original, cid = self.created, self.created["Id"]
                 self.assertFalse(self.removed)
-                cid = original["Id"]
                 self.assertEqual(self.p.canaries[cid], protocol.hashed(
-                    {key: original[key] for key in ("Id", "Created", "Image", "Config", "HostConfig")}))
+                    {key: original[key] for key in ("Id", "Created", "Image", "Config", "Name")}))
                 difference, = self.p.report["canary_identity_mismatches"]
-                self.assertEqual(set(difference["components"]), {"Id", "Created", "Image", "Config", "HostConfig"})
+                self.assertEqual(set(difference["components"]), {"Id", "Created", "Image", "Config", "Name"})
+                changed_field = "Config" if field in ("owner", "unowned") else field
                 for key, component in difference["components"].items():
-                    self.assertEqual(component["changed"], key == field)
+                    self.assertEqual(component["changed"], key == changed_field)
                     self.assertEqual(component["before_sha256"], protocol.hashed(original[key]))
                     self.assertEqual(component["after_sha256"], protocol.hashed(self.row[key]))
                 self.assertEqual(self.p.report["canary_cleanup_failures"][0]["exception_class"], "Unsupported")
-                for private in ("private-key", "private-changed-value", "PUBLIC=value", cid):
+                for private in ("private-key", "private-changed-value", "private-other-owner", "PUBLIC=value", cid):
                     self.assertNotIn(private, json.dumps(self.p.report))
                 with self.assertRaisesRegex(protocol.Unsupported, "^canary-identity-changed$"):
                     self.p.remove_canary(cid)
                 self.assertFalse(self.removed)
+
+    def test_host_config_only_changes_are_diagnostic_and_do_not_prevent_owned_removal(self):
+        def change(row):
+            row["HostConfig"].update(Memory=1, Init=False, LogConfig={
+                "Type": "private-driver", "Config": {"private-map-key": "private-log-value"}})
+
+        self.change = change
+        self.start_failure()
+        self.assertEqual(self.removed, [self.created["Id"]])
+        self.assertFalse(self.p.canaries or self.p.canary_components or self.p.canary_runtime or self.p.canary_intents)
+        self.assertNotIn("canary_identity_mismatches", self.p.report)
+        observation, = self.p.report["canary_runtime_observations"]
+        self.assertEqual(set(observation), {"id_sha256", "identity_sha256", "observation", "HostConfig"})
+        self.assertEqual(observation["observation"], "removal")
+        runtime = observation["HostConfig"]
+        self.assertEqual(runtime["before_sha256"], protocol.hashed(self.created["HostConfig"]))
+        self.assertEqual(runtime["after_sha256"], protocol.hashed(self.row["HostConfig"]))
+        self.assertTrue(runtime["changed"])
+        self.assertIn([{"field": "HostConfig"}, {"field": "Memory"}],
+                      [leaf["path"] for leaf in runtime["changed_leaves"]])
+        for private in ("private-driver", "private-map-key", "private-log-value", "PUBLIC=value",
+                        self.created["Id"], self.row["Name"], self.state["Error"]):
+            self.assertNotIn(private, json.dumps(self.p.report))
+
+    def test_unknown_canary_id_refuses_removal_without_inspecting_or_deleting(self):
+        with self.assertRaisesRegex(protocol.Unsupported, "^unknown-canary$"):
+            self.p.remove_canary("2" * 64)
+        self.assertFalse(self.removed or self.commands)
+
+    def test_initial_resource_failure_still_retains_identity_bound_cleanup(self):
+        self.row["HostConfig"]["Memory"] = 1
+        with self.assertRaisesRegex(protocol.Unsupported, "^changed-proof-canary$"):
+            self.p.probe("bridge", 4, "before")
+        cid = self.created["Id"]
+        expected = self.p.canaries[cid]
+        self.row["HostConfig"]["Memory"] = 2
+        self.p.remove_canary(cid)
+        self.assertEqual(self.removed, [cid])
+        observation, = self.p.report["canary_runtime_observations"]
+        self.assertEqual(observation["identity_sha256"], expected)
+        self.assertTrue(observation["HostConfig"]["changed"])
+        self.assertNotIn("canary_identity_mismatches", self.p.report)
+
+    def test_unowned_first_inspection_cannot_be_adopted_after_owner_changes(self):
+        self.row["Config"]["Labels"] = {}
+        with self.assertRaisesRegex(protocol.Unsupported, "^unowned-canary$"):
+            self.p.probe("bridge", 4, "before")
+        name, = self.p.canary_intents
+        expected = self.p.canary_intents[name]["identity_sha256"]
+        self.row["Config"]["Labels"] = {"org.legion.namespace-prototype": "canary"}
+        with self.assertRaisesRegex(protocol.Unsupported, "^canary-identity-changed$"):
+            self.p.bind_canary(self.created["Id"], self.row, name)
+        self.assertEqual(self.p.canary_intents[name]["identity_sha256"], expected)
+        self.assertFalse(self.p.canaries or self.removed)
+
+    def test_identity_binds_every_immutable_field_and_owner_but_not_runtime(self):
+        original = canary()
+        expected = protocol.canary_identity(original)
+        runtime = copy.deepcopy(original)
+        runtime["HostConfig"] = {"private-runtime-key": {"private-nested-key": "private-value"}}
+        self.assertEqual(protocol.canary_identity(runtime), expected)
+        runtime.pop("HostConfig")
+        self.assertEqual(protocol.canary_identity(runtime), expected)
+        for field, value in (("Id", "2" * 64), ("Created", "other-creation"),
+                             ("Image", "sha256:other"), ("Name", "/other")):
+            with self.subTest(field=field):
+                row = copy.deepcopy(original)
+                row[field] = value
+                self.assertNotEqual(protocol.canary_identity(row), expected)
+        row = copy.deepcopy(original)
+        row["Config"]["private-config-key"] = {"private-config-leaf": "private-config-value"}
+        self.assertNotEqual(protocol.canary_identity(row), expected)
+        for field in ("Id", "Created", "Image", "Config", "Name"):
+            with self.subTest(missing=field):
+                row = copy.deepcopy(original)
+                del row[field]
+                with self.assertRaises(protocol.Unsupported):
+                    protocol.canary_identity(row)
+        for labels in ({}, None, {"org.legion.namespace-prototype": "other"}):
+            with self.subTest(labels=labels):
+                row = copy.deepcopy(original)
+                row["Config"]["Labels"] = labels
+                with self.assertRaises(protocol.Unsupported):
+                    protocol.canary_identity(row)
+
+    def test_runtime_leaf_diagnostics_hash_dynamic_keys_values_and_type_changes(self):
+        before = {"Memory": 134217728, "RestartPolicy": {"Name": "no", "MaximumRetryCount": 0},
+                  "LogConfig": {"Type": "json-file", "Config": {"Name": "private-old"}},
+                  "Dns": ["private-resolver"], "private-root-key": {"Memory": "private-nested-old"},
+                  "Devices": [], "Init": None}
+        after = {"Memory": 1, "RestartPolicy": {"Name": "always", "MaximumRetryCount": 0},
+                 "LogConfig": {"Type": "json-file", "Config": {"Name": "private-new", "private-key": "private-added"}},
+                 "Dns": ["private-other-resolver"], "private-root-key": {"Memory": "private-nested-new"},
+                 "Devices": [{"PathOnHost": "private-device", "PathInContainer": "private-target"}],
+                 "Init": False}
+        diagnostic = protocol.canary_runtime_changes(before, after)
+        self.assertEqual(set(diagnostic), {"before_sha256", "after_sha256", "changed", "changed_leaves"})
+        self.assertEqual(diagnostic["before_sha256"], protocol.hashed(before))
+        self.assertEqual(diagnostic["after_sha256"], protocol.hashed(after))
+        self.assertTrue(diagnostic["changed"])
+        leaves = {json.dumps(row["path"], sort_keys=True): row for row in diagnostic["changed_leaves"]}
+        memory = leaves[json.dumps([{"field": "HostConfig"}, {"field": "Memory"}], sort_keys=True)]
+        self.assertEqual(memory, {
+            "path": [{"field": "HostConfig"}, {"field": "Memory"}],
+            "before_present": True, "after_present": True,
+            "before_sha256": protocol.hashed(134217728), "after_sha256": protocol.hashed(1)})
+        policy = leaves[json.dumps([{"field": "HostConfig"}, {"field": "RestartPolicy"}, {"field": "Name"}],
+                                  sort_keys=True)]
+        self.assertEqual((policy["before_sha256"], policy["after_sha256"]),
+                         (protocol.hashed("no"), protocol.hashed("always")))
+        paths = [row["path"] for row in leaves.values()]
+        self.assertIn([{"field": "HostConfig"}, {"field": "LogConfig"}, {"field": "Config"},
+                       {"key_sha256": protocol.hashed("Name")}], paths)
+        self.assertIn([{"field": "HostConfig"}, {"key_sha256": protocol.hashed("private-root-key")},
+                       {"key_sha256": protocol.hashed("Memory")}], paths)
+        self.assertIn([{"field": "HostConfig"}, {"field": "Dns"}, {"index": 0}], paths)
+        self.assertIn([{"field": "HostConfig"}, {"field": "Devices"}, {"index": 0}, {"field": "PathOnHost"}], paths)
+        added = leaves[json.dumps([{"field": "HostConfig"}, {"field": "LogConfig"}, {"field": "Config"},
+                                  {"key_sha256": protocol.hashed("private-key")}], sort_keys=True)]
+        self.assertEqual((added["before_present"], added["before_sha256"], added["after_present"]),
+                         (False, None, True))
+        for private in ("private-", "always", "json-file"):
+            self.assertNotIn(private, json.dumps(diagnostic))
+        self.assertEqual(protocol.canary_runtime_changes(before, copy.deepcopy(before))["changed_leaves"], [])
+        boolean = protocol.canary_runtime_changes({"Init": False}, {"Init": 0})
+        self.assertTrue(boolean["changed"])
+        self.assertEqual(len(boolean["changed_leaves"]), 1)
+        removed = protocol.canary_runtime_changes({"Init": None}, {})
+        leaf, = [row for row in removed["changed_leaves"]
+                 if row["path"] == [{"field": "HostConfig"}, {"field": "Init"}]]
+        self.assertEqual((leaf["after_present"], leaf["after_sha256"]), (False, None))
 
 
 class EntryWitnessControls(unittest.TestCase):

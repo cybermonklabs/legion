@@ -11,6 +11,7 @@ Only --supervise runs privileged operations. launch carries the original identit
 and environment privately before sudo; every Bazel call drops to that identity.
 """
 import base64
+import copy
 import ctypes
 from contextlib import contextmanager
 import hashlib
@@ -29,10 +30,11 @@ import traceback
 from urllib.parse import unquote, urlparse
 
 sys.dont_write_bytecode = True
-from pi_netns_protocol import (CANARY_COMMAND, CANARY_ENTRYPOINT, CANARY_IDENTITY_FIELDS,
+from pi_netns_protocol import (CANARY_COMMAND, CANARY_ENTRYPOINT, CANARY_IDENTITY_FIELDS, CANARY_OWNER_LABEL,
                                CONTROLS, ENDPOINTS, LABEL, REF, HeldProcess, Unsupported,
-                               baseline_state, canary_component_hashes, canary_identity,
-                               canary_start_error, canary_state, check_links, check_routes, control_coverage,
+                               baseline_state, canary_component_hashes, canary_configuration, canary_identity,
+                               canary_runtime_changes, canary_start_error, canary_state,
+                               check_links, check_routes, control_coverage,
                                firewall_configuration_bytes, firewall_rules, firewall_state, hashed,
                                lifecycle_rows, live, loopback,
                                native_command, process, require, tcp)
@@ -456,6 +458,7 @@ class Prototype:
         self.created_dirs = []
         self.canaries = {}
         self.canary_components = {}
+        self.canary_runtime = {}
         self.canary_intents = {}
         self.services_restored = False
         self.owned = {}
@@ -1164,15 +1167,16 @@ class Prototype:
             name = "pi-netns-" + self.directory.name + "-" + mode + "-" + str(family)
             argv = ["create", "--pull=never", "--name=" + name, "--network=" + mode,
                     "--cpus=0.25", "--memory=128m", "--user=0:0", "--read-only", "--cap-drop=ALL",
-                    "--security-opt=no-new-privileges", "--pids-limit=32", "--label=org.legion.namespace-prototype=canary",
+                    "--security-opt=no-new-privileges", "--pids-limit=32", "--label=" + CANARY_OWNER_LABEL + "=canary",
                     "--entrypoint=" + CANARY_ENTRYPOINT[0], self.image, *CANARY_COMMAND]
-            self.canary_intents[name] = mode
+            self.canary_intents[name] = {"mode": mode, "id": None}
             with self.operation("canary-create", mode=mode, family=family):
                 cid = self.docker(*argv)
                 require(re.fullmatch(r"[0-9a-f]{64}", cid) is not None, "invalid-canary-id")
+                self.canary_intents[name]["id"] = cid
                 inspect = self.document(["docker", "inspect", cid])[0]
-                self.canaries[cid] = canary_identity(inspect, self.image, self.image_id, self.image_env, mode, name)
-                self.canary_components[cid] = canary_component_hashes(inspect)
+                self.bind_canary(cid, inspect, name)
+                canary_configuration(inspect, self.image, self.image_id, self.image_env, mode, name)
             try:
                 with self.operation("canary-start", mode=mode, family=family):
                     start_receipt_index = len(self.report.get("command_receipts", []))
@@ -1219,7 +1223,6 @@ class Prototype:
                     self.report.setdefault("canary_cleanup_failures", []).append(failure_site(error))
                     if not primary_failure:
                         raise
-            self.canary_intents.pop(name, None)
         require(set(row) == {"family", "netns", "outcome", "errno"} and row["family"] == family and
                 type(row["netns"]) is int and row["outcome"] in ("connected", "rejected", "unknown") and
                 (row["errno"] is None or type(row["errno"]) is int), "unsafe-outside-control")
@@ -1260,30 +1263,52 @@ class Prototype:
                 diagnostic["inspection_receipt_index"] = inspection_index
             self.save()
 
+    def bind_canary(self, cid, row, name):
+        intent = self.canary_intents.get(name, {})
+        require(intent.get("id") == cid, "unknown-canary")
+        require(cid not in self.canaries and isinstance(row, dict), "canary-created-id-changed")
+        observed = hashed({key: row.get(key) for key in CANARY_IDENTITY_FIELDS})
+        if intent.get("identity_sha256") is None:
+            intent["identity_sha256"] = observed
+        require(observed == intent["identity_sha256"], "canary-identity-changed")
+        require(row.get("Id") == cid and row.get("Name") == "/" + name, "canary-created-id-changed")
+        self.canaries[cid] = canary_identity(row)
+        self.canary_components[cid] = canary_component_hashes(row)
+        self.canary_runtime[cid] = copy.deepcopy(row.get("HostConfig"))
+
+    def check_canary(self, cid, row, observation):
+        require(cid in self.canaries, "unknown-canary")
+        after, before = canary_component_hashes(row), self.canary_components[cid]
+        actual = hashed({key: row.get(key) for key in CANARY_IDENTITY_FIELDS})
+        self.report.setdefault("canary_runtime_observations", []).append({
+            "id_sha256": hashed(cid), "identity_sha256": self.canaries[cid], "observation": observation,
+            "HostConfig": canary_runtime_changes(self.canary_runtime[cid], row.get("HostConfig"))})
+        if actual != self.canaries[cid]:
+            self.report.setdefault("canary_identity_mismatches", []).append({
+                "id_sha256": hashed(cid), "before_sha256": self.canaries[cid], "after_sha256": actual,
+                "components": {key: {"before_sha256": before[key], "after_sha256": after[key],
+                                     "changed": before[key] != after[key]} for key in CANARY_IDENTITY_FIELDS}})
+        try:
+            self.save()
+        except BaseException as error:
+            self.report.setdefault("canary_diagnostic_failures", []).append(failure_site(error))
+        require(actual == self.canaries[cid], "canary-identity-changed")
+
     def remove_canary(self, cid):
-        if cid not in self.canaries:
-            return
+        require(cid in self.canaries, "unknown-canary")
         status, raw = self.run(["docker", "inspect", cid], check=False)
         if status:
             require(cid not in self.docker("ps", "-aq", "--no-trunc").splitlines(), "canary-inspection-unavailable")
         else:
             row = json.loads(raw)[0]
-            actual = hashed({k: row[k] for k in CANARY_IDENTITY_FIELDS})
-            if actual != self.canaries[cid]:
-                after = canary_component_hashes(row)
-                before = self.canary_components[cid]
-                self.report.setdefault("canary_identity_mismatches", []).append({
-                    "id_sha256": hashed(cid), "before_sha256": self.canaries[cid], "after_sha256": actual,
-                    "components": {key: {"before_sha256": before[key], "after_sha256": after[key],
-                                         "changed": before[key] != after[key]} for key in CANARY_IDENTITY_FIELDS}})
-                try:
-                    self.save()
-                except BaseException as error:
-                    self.report.setdefault("canary_diagnostic_failures", []).append(failure_site(error))
-            require(actual == self.canaries[cid], "canary-identity-changed")
+            self.check_canary(cid, row, "removal")
             self.docker("rm", "--force", "--volumes", cid)
         del self.canaries[cid]
         del self.canary_components[cid]
+        del self.canary_runtime[cid]
+        for name, intent in list(self.canary_intents.items()):
+            if intent["id"] == cid:
+                del self.canary_intents[name]
 
     def dns(self, phase):
         for database, name in (("ahostsv4", "localhost"), ("ahostsv6", "localhost"), ("hosts", "example.com")):
@@ -1454,15 +1479,18 @@ class Prototype:
             attempt(lambda: self.run([self.bazel, "shutdown"], user=True, seconds=30))
             if self.server is not None:
                 attempt(self.server.stop)
-        for name, mode in list(self.canary_intents.items()):
-            def recover(name=name, mode=mode):
+        for name, intent in list(self.canary_intents.items()):
+            def recover(name=name, intent=intent):
                 status, raw = self.run(["docker", "container", "inspect", name], check=False)
                 if status == 0:
                     row = json.loads(raw)[0]
-                    identity = canary_identity(row, self.image, self.image_id, self.image_env, mode, name)
-                    if row["Id"] not in self.canaries:
-                        self.canaries[row["Id"]] = identity
-                        self.canary_components[row["Id"]] = canary_component_hashes(row)
+                    cid = intent["id"]
+                    require(cid is not None, "unknown-canary-recovery")
+                    if cid in self.canaries:
+                        self.check_canary(cid, row, "recovery")
+                    else:
+                        self.bind_canary(cid, row, name)
+                        canary_configuration(row, self.image, self.image_id, self.image_env, intent["mode"], name)
                 self.canary_intents.pop(name, None)
             attempt(recover, "canary-recovery")
         for cid in list(self.canaries):

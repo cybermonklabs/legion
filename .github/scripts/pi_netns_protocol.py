@@ -6,8 +6,10 @@ PID/start ticks follow process-tree.sh; pidfds close the check-to-signal race.
 Unrouted IPv6 is a runner fact, not a proven block. Configuration equality excludes
 only recognized save timestamps and standard chain/rule packet and byte counters.
 Container canaries use the pinned image's Perl/Socket support, not a host tool.
-Startup diagnostics expose only recognized rules and typed state observations;
-identity differences retain component hashes without changing removal authority.
+Startup diagnostics expose only recognized rules and typed state observations.
+Removal binds the created Id, Created, Image, full Config, name and owner label.
+HostConfig is runtime state: diagnostics expose schema paths and value hashes,
+with dynamic map keys hashed and array elements identified only by index.
 """
 import errno
 import hashlib
@@ -29,7 +31,37 @@ ENDPOINTS = {4: "1.1.1.1", 6: "2606:4700:4700::1111"}
 REJECT_ERRNOS = {errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EACCES, errno.EPERM, errno.ECONNREFUSED}
 CANARY_ENTRYPOINT = ("/usr/bin/perl",)
 CANARY_COMMAND = ("-e", "sleep 120")
-CANARY_IDENTITY_FIELDS = ("Id", "Created", "Image", "Config", "HostConfig")
+CANARY_IDENTITY_FIELDS = ("Id", "Created", "Image", "Config", "Name")
+CANARY_OWNER_LABEL = "org.legion.namespace-prototype"
+CANARY_RUNTIME_SCHEMA = dict.fromkeys((
+    "AutoRemove", "Binds", "BlkioDeviceReadBps", "BlkioDeviceReadIOps", "BlkioDeviceWriteBps",
+    "BlkioDeviceWriteIOps", "BlkioWeight", "BlkioWeightDevice", "CapAdd", "CapDrop", "Cgroup",
+    "CgroupParent", "CgroupnsMode", "ConsoleSize", "ContainerIDFile", "CpuCount", "CpuPercent",
+    "CpuPeriod", "CpuQuota", "CpuRealtimePeriod", "CpuRealtimeRuntime", "CpuShares", "CpusetCpus",
+    "CpusetMems", "DeviceCgroupRules", "DeviceRequests", "Devices", "Dns", "DnsOptions", "DnsSearch",
+    "ExtraHosts", "GroupAdd", "Init", "IOMaximumBandwidth", "IOMaximumIOps", "IpcMode", "Isolation",
+    "KernelMemory", "KernelMemoryTCP", "Links", "LogConfig", "MaskedPaths", "Memory",
+    "MemoryReservation", "MemorySwap", "MemorySwappiness", "Mounts", "NanoCpus", "NetworkMode",
+    "OomKillDisable", "OomScoreAdj", "PidMode", "PidsLimit", "PortBindings", "Privileged",
+    "PublishAllPorts", "ReadonlyPaths", "ReadonlyRootfs", "RestartPolicy", "Runtime", "SecurityOpt",
+    "ShmSize", "StorageOpt", "Sysctls", "Tmpfs", "UTSMode", "Ulimits", "UsernsMode", "VolumeDriver",
+    "VolumesFrom"))
+CANARY_RUNTIME_SCHEMA.update({
+    "RestartPolicy": dict.fromkeys(("Name", "MaximumRetryCount")),
+    "LogConfig": dict.fromkeys(("Type", "Config")),
+    "Devices": dict.fromkeys(("PathOnHost", "PathInContainer", "CgroupPermissions")),
+    "DeviceRequests": dict.fromkeys(("Driver", "Count", "DeviceIDs", "Capabilities", "Options")),
+    "Ulimits": dict.fromkeys(("Name", "Soft", "Hard")),
+    "Mounts": {
+        **dict.fromkeys(("Type", "Source", "Target", "ReadOnly", "Consistency")),
+        "BindOptions": dict.fromkeys(("Propagation", "NonRecursive", "CreateMountpoint",
+                                     "ReadOnlyNonRecursive", "ReadOnlyForceRecursive")),
+        "VolumeOptions": dict.fromkeys(("NoCopy", "Labels", "Subpath", "DriverConfig")),
+        "TmpfsOptions": dict.fromkeys(("SizeBytes", "Mode", "Options"))},
+    **{key: dict.fromkeys(("Path", "Rate")) for key in (
+        "BlkioDeviceReadBps", "BlkioDeviceReadIOps", "BlkioDeviceWriteBps", "BlkioDeviceWriteIOps")},
+    "BlkioWeightDevice": dict.fromkeys(("Path", "Weight")),
+})
 CANARY_START_ERROR_RULES = (
     ("executable-not-found", "oci-exec-path-missing-v1",
      rb'(?:\A|: )exec: "(?:python3|/usr/bin/perl)": executable file not found in \$PATH(?:: unknown)?(?=\r?\n|\Z)'),
@@ -324,23 +356,63 @@ def canary_state(state):
 
 
 def canary_component_hashes(row):
-    return {key: hashed(row[key]) for key in CANARY_IDENTITY_FIELDS}
+    require(isinstance(row, dict), "invalid-canary-inspection")
+    return {key: hashed(row.get(key)) for key in CANARY_IDENTITY_FIELDS}
 
 
-def canary_identity(row, image, image_id, image_env, mode, name):
+def canary_identity(row):
+    require(isinstance(row, dict) and isinstance(row.get("Config"), dict), "invalid-canary-inspection")
+    require(isinstance(row.get("Id"), str) and re.fullmatch(r"[0-9a-f]{64}", row["Id"]) is not None,
+            "invalid-canary-id")
+    require(isinstance(row.get("Created"), str) and bool(row["Created"]) and
+            isinstance(row.get("Image"), str) and bool(row["Image"]) and
+            isinstance(row.get("Name"), str) and row["Name"].startswith("/") and len(row["Name"]) > 1 and
+            isinstance(row["Config"].get("Labels"), dict) and
+            row["Config"]["Labels"].get(CANARY_OWNER_LABEL) == "canary", "unowned-canary")
+    return hashed({key: row[key] for key in CANARY_IDENTITY_FIELDS})
+
+
+def canary_configuration(row, image, image_id, image_env, mode, name):
+    canary_identity(row)
+    require(isinstance(row.get("HostConfig"), dict), "invalid-canary-inspection")
     config, host = row["Config"], row["HostConfig"]
     require(row["Image"] == image_id and config["Image"] == image and row["Name"] == "/" + name and
             config.get("Entrypoint") == list(CANARY_ENTRYPOINT) and config.get("Cmd") == list(CANARY_COMMAND) and
             config.get("User") == "0:0" and config.get("Env") == image_env and
-            (config.get("Labels") or {}).get("org.legion.namespace-prototype") == "canary" and
             not row["Mounts"] and host["NetworkMode"] == mode and host["NanoCpus"] == 250000000 and
             host["Memory"] == 134217728 and host["ReadonlyRootfs"] is True and host.get("PidsLimit") == 32 and
             host.get("Privileged") is False and not host.get("Binds") and not host.get("Devices") and
             not host.get("CapAdd") and host.get("CapDrop") == ["ALL"] and not host.get("PidMode") and
             host.get("SecurityOpt") == ["no-new-privileges"], "changed-proof-canary")
-    require(isinstance(row["Id"], str) and len(row["Id"]) == 64 and all(c in "0123456789abcdef" for c in row["Id"]),
-            "invalid-canary-id")
-    return hashed({k: row[k] for k in CANARY_IDENTITY_FIELDS})
+
+
+def canary_runtime_changes(before, after):
+    def leaves(value, path, schema, result):
+        if isinstance(value, dict) and value:
+            for key, child in value.items():
+                known = isinstance(schema, dict) and key in schema
+                segment = ("field", key) if known else ("key_sha256", hashed(key))
+                leaves(child, path + (segment,), schema[key] if known else None, result)
+        elif isinstance(value, list) and value:
+            for index, child in enumerate(value):
+                leaves(child, path + (("index", index),), schema, result)
+        else:
+            result[path] = hashed(value)
+
+    old, new = {}, {}
+    root = (("field", "HostConfig"),)
+    leaves(before, root, CANARY_RUNTIME_SCHEMA, old)
+    leaves(after, root, CANARY_RUNTIME_SCHEMA, new)
+    changed = []
+    for path in sorted(old.keys() | new.keys()):
+        if (path in old) != (path in new) or old.get(path) != new.get(path):
+            changed.append({
+                "path": [{kind: value} for kind, value in path],
+                "before_present": path in old, "after_present": path in new,
+                "before_sha256": old.get(path), "after_sha256": new.get(path)})
+    before_hash, after_hash = hashed(before), hashed(after)
+    return {"before_sha256": before_hash, "after_sha256": after_hash,
+            "changed": before_hash != after_hash, "changed_leaves": changed}
 
 
 def native_command(words, plan, selection):
