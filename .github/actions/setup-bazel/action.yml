@@ -85,6 +85,14 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Require admission for either retained scratch caller
+      if: github.job == 'changes' || github.job == 'envoy-session-stall'
+      shell: bash
+      env:
+        ADMITTED: ${{ env.INFRA_8856_STALL_BINDING }}
+        WARM_UP: ${{ env.INFRA_8856_STALL_WARM_UP }}
+        RESTORE_CACHE: ${{ inputs.restore-cache }}
+      run: "set -euo pipefail\n[ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ] &&\n  [ \"$GITHUB_REF\" = 'refs/heads/scratch/infra-8856-warm-stall-b-11a11906838f22c78780bb55b87d02e3c75d1db0-YmzyCz' ] &&\n  [ \"$ADMITTED\" = 'infra-8856-stall-YmzyCz-b-11a11906838f22c78780bb55b87d02e3c75d1db0' ] &&\n  [ \"$RESTORE_CACHE\" = true ] || { echo '::error::scratch cache caller lacks exact-source admission' >&2; exit 1; }\ncase \"$WARM_UP\" in true|false) ;; *) exit 1 ;; esac\n"
     - name: Install bazelisk and the Bazel .bazelversion names
       shell: bash
       env:
@@ -171,12 +179,29 @@ runs:
     # filled by `only: bazel`), the key hits directly; on every other commit the restore-keys prefix
     # takes main's latest save for this platform. Any external repository the shared entry lacks is
     # still downloaded.
-    - if: inputs.restore-cache != 'false'
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    - if: inputs.restore-cache != 'false' && env.INFRA_8856_STALL_BINDING != 'infra-8856-stall-YmzyCz-b-11a11906838f22c78780bb55b87d02e3c75d1db0'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: /tmp/legion-bazel/repository-cache
         key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
         restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
+    - name: Restore the bound scratch repository archive
+      id: scratch-repository
+      if: inputs.restore-cache != 'false' && env.INFRA_8856_STALL_BINDING == 'infra-8856-stall-YmzyCz-b-11a11906838f22c78780bb55b87d02e3c75d1db0'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: /tmp/legion-bazel/repository-cache
+        key: infra-8856-stall-YmzyCz-b-11a11906838f22c78780bb55b87d02e3c75d1db0-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        fail-on-cache-miss: ${{ env.INFRA_8856_STALL_WARM_UP != 'true' }}
+    - name: Require the scratch archive's exact restore outcome
+      shell: bash
+      env:
+        WARM_UP: ${{ env.INFRA_8856_STALL_WARM_UP }}
+        HIT: ${{ steps.scratch-repository.outputs.cache-hit }}
+        MATCHED: ${{ steps.scratch-repository.outputs.cache-matched-key }}
+        PRIMARY: ${{ steps.scratch-repository.outputs.cache-primary-key }}
+      run: "set -euo pipefail\nif [ \"$WARM_UP\" = true ]; then\n  if [ -n \"$MATCHED\" ]; then\n    echo '::error::warm-up requires a new scratch key, not an existing or partial archive' >&2\n    exit 1\n  fi\nelif [ \"$WARM_UP\" = false ]; then\n  if [ \"$HIT\" != true ] || [ -z \"$PRIMARY\" ] || [ \"$MATCHED\" != \"$PRIMARY\" ]; then\n    echo '::error::measurement requires its exact scratch archive; fallback or missing restore is forbidden' >&2\n    exit 1\n  fi\nelse\n  echo '::error::scratch warm-up mode was not admitted' >&2\n  exit 1\nfi\n"
+      if: env.INFRA_8856_STALL_BINDING == 'infra-8856-stall-YmzyCz-b-11a11906838f22c78780bb55b87d02e3c75d1db0'
 
     # The cache needs all three cache inputs and a run that is not from a fork. A fork or an empty
     # input starts no cache and fails no step for that absence. This step and the start step below
