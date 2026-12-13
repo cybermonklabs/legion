@@ -125,7 +125,15 @@ diff --git a/dev/lib/create-tokenizer.js b/dev/lib/create-tokenizer.js
 diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
 --- a/dev/lib/initialize/document.js
 +++ b/dev/lib/initialize/document.js
-@@ -46,6 +46,20 @@
+@@ -18,6 +18,7 @@
+  */
+ 
+ import {ok as assert} from 'devlop'
++import {codeIndented} from 'micromark-core-commonmark'
+ import {factorySpace} from 'micromark-factory-space'
+ import {markdownLineEnding} from 'micromark-util-character'
+ import {splice} from 'micromark-util-chunked'
+@@ -46,6 +47,20 @@
    let childToken
    /** @type {number} */
    let lineStartOffset
@@ -146,7 +154,23 @@ diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
  
    return start
  
-@@ -223,6 +237,23 @@
+@@ -170,10 +185,14 @@
+       // If we do have flow, it could still be a blank line,
+       // but we’d be interrupting it w/ a new container if there’s a current
+       // construct.
++      // Indented code ends when the new container starts, so it does not
++      // impose the list marker restrictions for interrupting a paragraph.
+       // To do: next major: remove `_gfmTableDynamicInterruptHack` (no longer
+       // needed in micromark-extension-gfm-table@1.0.6).
+       self.interrupt = Boolean(
+-        childFlow.currentConstruct && !childFlow._gfmTableDynamicInterruptHack
++        childFlow.currentConstruct &&
++        childFlow.currentConstruct !== codeIndented &&
++        !childFlow._gfmTableDynamicInterruptHack
+       )
+     }
+ 
+@@ -223,6 +242,23 @@
      )
      continued++
      stack.push([self.currentConstruct, self.containerState])
@@ -170,7 +194,7 @@ diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
      // Try another.
      return documentContinued(code)
    }
-@@ -230,13 +261,21 @@
+@@ -230,13 +266,21 @@
    /** @type {State} */
    function flowStart(code) {
      if (code === codes.eof) {
@@ -194,7 +218,7 @@ diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
      effects.enter(types.chunkFlow, {
        _tokenizer: childFlow,
        contentType: constants.contentTypeFlow,
-@@ -285,6 +324,28 @@
+@@ -285,6 +329,28 @@
      childToken = token
      childFlow.defineSkip(token.start)
      childFlow.write(stream)
@@ -223,7 +247,7 @@ diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
  
      // Alright, so we just added a lazy line:
      //
-@@ -320,21 +381,43 @@
+@@ -320,21 +386,43 @@
      // whether the lazy line started a new flow block.
      // If it did, we exit the current containers between the two flow blocks.
      if (self.parser.lazy[token.start.line]) {
@@ -278,7 +302,7 @@ diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
        }
  
        // Note: this algorithm for moving events around is similar to the
-@@ -409,17 +492,39 @@
+@@ -409,17 +497,39 @@
      stack.length = size
    }
  
@@ -602,7 +626,15 @@ diff --git a/lib/create-tokenizer.js b/lib/create-tokenizer.js
 diff --git a/lib/initialize/document.js b/lib/initialize/document.js
 --- a/lib/initialize/document.js
 +++ b/lib/initialize/document.js
-@@ -47,6 +47,20 @@
+@@ -17,6 +17,7 @@
+  *   Construct and its state.
+  */
+ 
++import { codeIndented } from 'micromark-core-commonmark';
+ import { factorySpace } from 'micromark-factory-space';
+ import { markdownLineEnding } from 'micromark-util-character';
+ import { splice } from 'micromark-util-chunked';
+@@ -47,6 +48,20 @@
    let childToken;
    /** @type {number} */
    let lineStartOffset;
@@ -623,7 +655,16 @@ diff --git a/lib/initialize/document.js b/lib/initialize/document.js
    return start;
  
    /** @type {State} */
-@@ -179,6 +193,16 @@
+@@ -146,7 +161,7 @@
+       // construct.
+       // To do: next major: remove `_gfmTableDynamicInterruptHack` (no longer
+       // needed in micromark-extension-gfm-table@1.0.6).
+-      self.interrupt = Boolean(childFlow.currentConstruct && !childFlow._gfmTableDynamicInterruptHack);
++      self.interrupt = Boolean(childFlow.currentConstruct && childFlow.currentConstruct !== codeIndented && !childFlow._gfmTableDynamicInterruptHack);
+     }
+ 
+     // Check if there is a new container.
+@@ -179,6 +194,16 @@
    function containerContinue(code) {
      continued++;
      stack.push([self.currentConstruct, self.containerState]);
@@ -640,7 +681,7 @@ diff --git a/lib/initialize/document.js b/lib/initialize/document.js
      // Try another.
      return documentContinued(code);
    }
-@@ -186,12 +210,18 @@
+@@ -186,12 +211,18 @@
    /** @type {State} */
    function flowStart(code) {
      if (code === null) {
@@ -661,7 +702,7 @@ diff --git a/lib/initialize/document.js b/lib/initialize/document.js
      effects.enter("chunkFlow", {
        _tokenizer: childFlow,
        contentType: "flow",
-@@ -236,6 +266,25 @@
+@@ -236,6 +267,25 @@
      childToken = token;
      childFlow.defineSkip(token.start);
      childFlow.write(stream);
@@ -687,7 +728,7 @@ diff --git a/lib/initialize/document.js b/lib/initialize/document.js
  
      // Alright, so we just added a lazy line:
      //
-@@ -271,19 +320,36 @@
+@@ -271,19 +321,36 @@
      // whether the lazy line started a new flow block.
      // If it did, we exit the current containers between the two flow blocks.
      if (self.parser.lazy[token.start.line]) {
@@ -733,7 +774,7 @@ diff --git a/lib/initialize/document.js b/lib/initialize/document.js
        }
  
        // Note: this algorithm for moving events around is similar to the
-@@ -341,12 +407,34 @@
+@@ -341,12 +408,34 @@
      }
      stack.length = size;
    }
