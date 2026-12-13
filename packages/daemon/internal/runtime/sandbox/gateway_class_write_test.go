@@ -1194,6 +1194,22 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 		l.beforeRunning.arm()
 		l.start(t)
 		l.beforeRunning.awaitReached(t)
+		// The write-back is fenced to the resourceVersion of its read (markFence), since the template
+		// the test leaves carries no counter. The controller stand-in reports the Suspended condition
+		// anew for each generation (reportSuspended, sandbox.condition), so once more after the
+		// launch's template write, at a new resourceVersion; a report landing between that read and
+		// the write-back would fail the fence, and the launch's try would end with the mark due
+		// (markDue), as setLaunchRunning ends it on any write in that window. So the test waits for
+		// the report of the current generation before it takes the mark off; setTemplateMark writes
+		// the tracker directly and leaves the generation as it is, so no report follows it.
+		l.g.eventually("the controller stand-in's report that "+l.name+" is Suspended", func() bool {
+			s := l.g.sandbox(l.name)
+			if s == nil {
+				return false
+			}
+			c := s.condition(conditionSuspended)
+			return c != nil && c.Status == metav1.ConditionTrue
+		})
 		l.g.setTemplateMark(t, l.name, "", "")
 		l.beforeRunning.letGo()
 		l.finish(t)
