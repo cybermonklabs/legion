@@ -278,6 +278,8 @@ func TestABlockAnotherBuildRespelledKeepsItsVersionAcrossTheNextWrites(t *testin
 			"first\n\n***\n\nmiddle\n\n***\n\nClosing paragraph, reworded.\n"},
 		{"identical lists", "first\n\n- x\n- y\n\nmiddle\n\n- x\n- y\n\nClosing paragraph.\n",
 			"first\n\n* x\n* y\n\nmiddle\n\n* x\n* y\n\nClosing paragraph, reworded.\n"},
+		{"a quote ending in marker-only lines", "first\n\n> quoted\n>\n> more\n\nClosing paragraph.\n",
+			"first\n\n> quoted\n>\n> more\n>\n>\n\nClosing paragraph, reworded.\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			tx := windowFixture(t)

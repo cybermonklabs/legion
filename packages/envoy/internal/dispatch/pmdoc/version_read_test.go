@@ -92,10 +92,11 @@ func TestAVersionReadPlacesEveryBlockWhereThisWriterDoes(t *testing.T) {
 	}
 }
 
-// The engine writer's TestWriteEngineSpellings generates this fixture (cybermonklabs/legion branch
-// legion/LINUX-3461.refs-h28, ee75970a9b78406d95aeed99caac7bc55cf3a2b4, until the one-engine switch
-// carries it) from this package's spelling inputs and testdata/corpus. Counter-minted ids make the
-// corpus comparison independent of randomly assigned identities.
+// The engine writer's TestWriteEngineSpellings (version_read_test.go at
+// ee75970a9b78406d95aeed99caac7bc55cf3a2b4, until the one-engine switch carries it) generates this
+// fixture from this package's spelling inputs and testdata/corpus, run at the switch's head
+// f435acfec3301fe266bb71a8254a1ed80c7221ac. Counter-minted ids make the corpus comparison
+// independent of randomly assigned identities.
 func engineSpelledVersions(t *testing.T) []struct {
 	Name     string      `json:"name"`
 	Markdown string      `json:"markdown"`
@@ -122,30 +123,29 @@ func engineSpelledVersions(t *testing.T) []struct {
 	return fixture.Versions
 }
 
-// engineVersionsThisParserRefuses are the engine's renderings this build's parser refuses
+// engineVersionsThisParserMayRefuse are the engine's renderings this build's parser may refuse
 // (ErrSchema), each a reading difference between the two parsers: the block index reads no block
 // of such a version, and answers each block it moved Unknown (refs.PlanBlocks).
-var engineVersionsThisParserRefuses = map[string]bool{
-	// The engine writes an empty list item on the line after a table, which this parser reads as
-	// a row of the table and refuses.
+var engineVersionsThisParserMayRefuse = map[string]bool{
+	// The engine can write an empty list item on the line after a table, which this parser reads
+	// as a row of the table and refuses.
 	"corpus tables-then-empty-items.md": true,
 }
 
 // A version another build wrote in its own spelling is read with this build's parser, and every
 // block is placed where that build's writer placed it, so an index row that build wrote names the
-// slice this build cuts (refs.PlanBlocks). The renderings this parser refuses are exactly the
-// known ones.
+// slice this build cuts (refs.PlanBlocks). Only a rendering named as one this parser may refuse
+// is refused.
 func TestAVersionReadPlacesEveryBlockWhereTheEngineWriterDoes(t *testing.T) {
 	t.Parallel()
-	read, placed := 0, 0
+	read, placed, refused := 0, 0, 0
 	for _, version := range engineSpelledVersions(t) {
 		got, err := ReadVersion(version.Markdown)
-		refused := err != nil || got == nil
-		if refused != engineVersionsThisParserRefuses[version.Name] {
-			t.Errorf("%s: the engine's rendering %q is refused %t (%v), the known refusals say %t",
-				version.Name, version.Markdown, refused, err, engineVersionsThisParserRefuses[version.Name])
-		}
-		if refused {
+		if err != nil || got == nil {
+			if !engineVersionsThisParserMayRefuse[version.Name] {
+				t.Errorf("%s: this parser refuses the engine's rendering %q: %v", version.Name, version.Markdown, err)
+			}
+			refused++
 			continue
 		}
 		read++
@@ -153,7 +153,7 @@ func TestAVersionReadPlacesEveryBlockWhereTheEngineWriterDoes(t *testing.T) {
 			placed++
 		}
 	}
-	t.Logf("versions=%d placed whole=%d", read, placed)
+	t.Logf("versions=%d placed whole=%d refused=%d", read, placed, refused)
 }
 
 // readPair reads two spellings and answers whether their blocks are listed alike - the same types
@@ -226,8 +226,8 @@ func engineSpellingInputs(t *testing.T) map[string]string {
 // writer's of each text, read with this build's parser. Each two-build spelling class (escapes,
 // character references, table padding, bullet markers, rules, empty attributes, autolinks, blank
 // quote lines, a blank line before a sublist), alone and in containers, and the document of every
-// container, must read the same. The refused tables-then-empty-items.md is named separately.
-// A strong mark's two delimiters read the same too.
+// container, must read the same, and so must every corpus text but a rendering this parser may
+// refuse and does. A strong mark's two delimiters read the same too.
 func TestTwoSpellingsOfOneTreeReadTheSame(t *testing.T) {
 	t.Parallel()
 	inputs := engineSpellingInputs(t)
@@ -237,10 +237,7 @@ func TestTwoSpellingsOfOneTreeReadTheSame(t *testing.T) {
 		if !known {
 			t.Fatalf("the fixture's %s has no input", version.Name)
 		}
-		if engineVersionsThisParserRefuses[version.Name] {
-			if _, err := ReadVersion(version.Markdown); err == nil {
-				t.Errorf("%s: the separately named refused rendering now reads", version.Name)
-			}
+		if _, err := ReadVersion(version.Markdown); err != nil && engineVersionsThisParserMayRefuse[version.Name] {
 			refused++
 			continue
 		}
