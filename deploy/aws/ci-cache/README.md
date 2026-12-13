@@ -8,12 +8,13 @@
 - the cache bucket's server access logging into the logs bucket, under a prefix of the cache bucket's name, partitioned by the day of each request;
 - the tag `legion-ci-cache=cache` on both buckets, activated as a cost allocation tag, so the bill and Cost Explorer show the cache's charges apart;
 - the IAM OIDC provider for `https://token.actions.githubusercontent.com`, audience `sts.amazonaws.com`;
-- the writer role, the one role of this repository's CI cache: the jobs of `ci.yaml` and of the workflows it calls (the `ci-job-*.yaml` files, `docs-site.yaml`, `dispatch-browser.yaml` and `worker-image.yaml`), on every event and ref of this repository, may assume it, to read, list and write; its unchanged trust also lists the retired `.github/workflows/cache-upload.yaml` at `refs/heads/main`;
+- the writer role, the role of ordinary CI's cache: the jobs of `ci.yaml` and of the workflows it calls (the `ci-job-*.yaml` files, `docs-site.yaml`, `dispatch-browser.yaml` and `worker-image.yaml`), on every event and ref of this repository, may assume it, to read, list and write; its unchanged trust also lists the retired `.github/workflows/cache-upload.yaml` at `refs/heads/main`;
+- the proof role: only `.github/workflows/merge-group-proof.yaml`, on branches under `scratch/merge-group-proof/`, may assume it, to get and put objects under `scratch/` alone and to list the bucket only with a prefix under `scratch/`; no proof file may match an entry of the writer's trust;
 - the reader role: no workflow reads its secret, so no job assumes it; its trust admits the jobs of `ci.yaml` and of the workflows it calls on this repository's pull requests, merge groups, `main`, `scratch/` branches and the merge bot's `automation/merge-bot/` branches, to read and list, until a later change removes it and its secret;
-- the check role: Legion's check pods assume it with a Google ID token, to read the buckets, their settings, the access logs, the three roles, the GitHub Actions OIDC provider and the bill, and to delete cache objects until 2027-01-31;
-- the Actions secrets `LEGION_CACHE_BUCKET`, `LEGION_CACHE_REGION`, `LEGION_CACHE_READER_ROLE` and `LEGION_CACHE_WRITER_ROLE`.
+- the check role: Legion's check pods assume it with a Google ID token, to read the buckets, their settings, the access logs, the four roles, the GitHub Actions OIDC provider and the bill, and to delete cache objects until 2027-01-31;
+- the Actions secrets `LEGION_CACHE_BUCKET`, `LEGION_CACHE_REGION`, `LEGION_CACHE_READER_ROLE`, `LEGION_CACHE_WRITER_ROLE` and `LEGION_CACHE_PROOF_ROLE`.
 
-The writer role, the reader role and the check role each allow a credential that lasts at most 3600 seconds.
+The writer role, the reader role, the check role and the proof role each allow a credential that lasts at most 3600 seconds.
 That maximum is the longest duration that a job or pod may request when it assumes the role.
 A larger maximum does not change the duration that a job or pod requests.
 
@@ -36,7 +37,7 @@ export PULUMI_BACKEND_URL="s3://$state_bucket?region=us-east-1&awssdk=v2&profile
 pulumi stack select prod
 pulumi preview --diff
 GITHUB_TOKEN=$(gh auth token) pulumi up
-pulumi stack output --show-secrets   # the buckets, the region and the three role ARNs
+pulumi stack output --show-secrets   # the buckets, the region and the four role ARNs
 ```
 
 The provider names the `personal` profile and refuses any account but `unpublished.awsAccount`, so a shell signed in elsewhere changes nothing.
@@ -44,7 +45,7 @@ The provider names the `personal` profile and refuses any account but `unpublish
 ## State and secrets
 
 The stack's state is in an S3 bucket of the same account, with versioning on, so every earlier state can be read back.
-The names and ids this public repository does not show are encrypted leaves of the `unpublished` config object in `Pulumi.prod.yaml`, under the KMS key `alias/pulumi-secrets`: `awsAccount`, `bucket`, `logsBucket`, `writerRole`, `readerRole`, `checkRole` and `checkRoleGoogleSubject`.
+The names and ids this public repository does not show are encrypted leaves of the `unpublished` config object in `Pulumi.prod.yaml`, under the KMS key `alias/pulumi-secrets`: `awsAccount`, `bucket`, `logsBucket`, `writerRole`, `readerRole`, `checkRole`, `proofRole` and `checkRoleGoogleSubject`.
 `pulumi config get --path unpublished.<leaf>` prints one.
 They are leaves of an object because Pulumi YAML reads a top-level config value that looks like a number as a float64, whatever its declared type, and rounds a 21-digit id.
 

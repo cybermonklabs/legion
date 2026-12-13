@@ -57,8 +57,9 @@ inputs:
     default: ""
   cache-role:
     description: >-
-      The role the job assumes to read and write the bucket, the secret LEGION_CACHE_WRITER_ROLE.
-      Only the cache decision and the role sign-in receive it.
+      The role the job assumes to read and write the bucket: the secret LEGION_CACHE_WRITER_ROLE
+      in ordinary CI, or LEGION_CACHE_PROOF_ROLE, which reaches scratch/ alone, in
+      merge-group-proof.yaml. Only the cache decision and the role sign-in receive it.
     required: false
     default: ""
   bazel-diff:
