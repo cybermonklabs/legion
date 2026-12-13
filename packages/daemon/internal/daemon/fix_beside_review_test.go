@@ -280,20 +280,22 @@ func (e *fixEnd) refuseRoles(refused bool, roles ...claim.Role) {
 	}
 }
 
-// conflictsInTesting is the setup of an issue whose pull request opens at X conflicting with its
-// base: the plan and the gate, the stand-in answering X dirty, the implementer taking its task, the
-// pull request opening at X, and the implementer completing there; then the tester takes its task
-// in testing, and its turn stays open. The daemon reads X conflicting at the opening and queues its
-// second read of X for a minute later (conflict_confirm), which the test makes due at once
-// (secondReadNow); the issue stands in testing then, and the base's rules the daemon cannot read
-// (the stand-in answers 404), so it asks the implementer to merge the base forward.
-func (e *fixEnd) conflictsInTesting() {
+// conflictsAskedInImplementing is the setup of an issue whose pull request opens at X conflicting
+// with its base: the plan and the gate, the stand-in answering X dirty, the implementer taking its
+// task and the pull request opening at X, whose conflict the daemon then confirms while the
+// implementer works (awaitAsk). The base's rules the daemon cannot read (the stand-in answers 404),
+// so it asks the implementer to merge the base forward. Implementing is where such an ask is made:
+// a conflict confirmed in testing or reviewing asks nobody (classify.ConflictDefersForRound). It
+// answers the ask; the implementer's turn stays open.
+func (e *fixEnd) conflictsAskedInImplementing() record.MergeForward {
 	e.r.t.Helper()
 	e.planAndGate(phase.Implementing, "implementer", "tester", "reviewer")
 	r := e.at()
 	r.pulls.conflicts(r.number, e.x)
-	e.implementsAtX()
-	e.worker(claim.RoleTester).take()
+	e.worker(claim.RoleImplementer).take()
+	e.opensAtX()
+	r.on(e.key)
+	return e.awaitAsk()
 }
 
 // secondReadNow makes the daemon's second read of X due now, as though its first read had been
@@ -487,16 +489,17 @@ func (e *fixEnd) k1PassesAt(commit string) {
 //     approval starts its retro and tells its owner nothing.
 //   - control-other-footer (issue 3): after the fix's push of Y, a review whose footer names Z is
 //     refused and decides nothing.
-//   - fix-owns-owed-merge (issue 4): in testing at X, with the merge forward of X asked of the
-//     implementer and its ask and the tester's hold still queued, unit fails: the fix takes the
-//     ask, and neither queued message is published. The fix's push of Y lands the merge as the
-//     fix's; the tester's completion at X is taken, and the fix's way starts it again at Y once,
-//     with one return and no other merge message. Its control (issue 5): the implementer's own
-//     merge of X into Y, which no fix took, and the tester's completion at X is refused.
+//   - a fix takes no withdrawn ask (issue 4): the merge forward of X asked of the implementer in
+//     implementing, its completion at X moving the issue to testing, which withdraws the ask; with
+//     the withdrawal still queued, unit fails: the fix opens and takes nothing, the withdrawal is
+//     published and the ask is not, and the fix ends with no commit: the tester's completion at X
+//     is taken, with no return and no start of the tester again. Its control (issue 5): the
+//     implementer's own merge of X into Y in implementing, which no fix took, and the tester's
+//     completion at X is refused.
 //
 // The issues of the merge forward are set up first. The daemon queues its second read of each
-// one's X for a minute after the first; the test makes it due at once when its check begins
-// (secondReadNow), so no check waits out that minute.
+// one's X for a minute after the first; the setup makes it due at once (secondReadNow), so no
+// check waits out that minute.
 func TestFixBesideReviewThroughDispatch(t *testing.T) {
 	t.Parallel()
 	r := newFixRig(t, new(false), fixBesideIssues...)
@@ -523,11 +526,14 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 	r.restart()
 
 	r.walk("the setup of the merge forward", func() {
-		// The implementer's and the tester's topics of issue 4 refuse every publish until the fix
-		// takes the ask, so its ask and the tester's hold stay queued.
-		four.refuseRoles(true, claim.RoleImplementer, claim.RoleTester)
-		four.conflictsInTesting()
-		five.conflictsInTesting()
+		// The implementer's topic of issue 4 refuses every publish until the fix opens, so the ask's
+		// withdrawal is still queued then.
+		four.refuseRoles(true, claim.RoleImplementer)
+		four.conflictsAskedInImplementing()
+		four.completes(claim.RoleImplementer, "implement", four.x)
+		four.at().waitPhase(phase.Testing)
+		four.worker(claim.RoleTester).take()
+		five.conflictsAskedInImplementing()
 	})
 
 	r.walk("plan-and-check and review-beside-ci", func() {
@@ -754,39 +760,46 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 		}
 	})
 
-	r.walk("fix-owns-owed-merge", func() {
+	r.walk("a fix takes no withdrawn ask", func() {
 		e := four
 		er := e.at()
-		if asked := e.awaitAsk(); asked.Fix != nil || asked.Landed != "" {
-			t.Fatalf("%s's merge forward = %+v, want the implementer's ask of X, not landed and taken by no fix", e.key, asked)
+		// The move to testing withdrew the ask from the implementer (workflow's withdrawUnowed): the
+		// completion fence and the merger keep it, and no fix takes it.
+		if asked := e.mergeForward(); asked.Head != e.x || asked.Asked() != claim.RoleImplementer || !asked.Withdrawn || asked.Fix != nil || asked.Landed != "" {
+			t.Fatalf("%s's merge forward = %+v, want the implementer's ask of X, withdrawn at the move to testing, not landed and taken by no fix", e.key, asked)
 		}
 		ids, messages := e.mergeMessages()
-		var ask, hold bool
-		for _, message := range messages {
-			ask = ask || message.Role == claim.RoleImplementer && message.Step == record.MergeForwardAsk && message.Head == e.x
-			hold = hold || message.Role == claim.RoleTester && message.Step == record.MergeForwardHold && message.Head == e.x
+		var ask, withdrawal int64
+		for i, message := range messages {
+			if message.Role != claim.RoleImplementer || message.Head != e.x {
+				continue
+			}
+			switch message.Step {
+			case record.MergeForwardAsk:
+				ask = ids[i]
+			case record.MergeForwardWithdrawn:
+				withdrawal = ids[i]
+			}
 		}
-		if !ask || !hold || er.standingRows(ids) != len(ids) {
-			t.Fatalf("%s's merge-forward rows %v = %+v, %d of them queued; want the implementer's ask and the tester's hold of X, both queued", e.key, ids, messages,
+		// The ask's own row ends undelivered once the issue stands in testing, where the merge is
+		// owed to no role (workflow's leftMergeForwardAt), so only the withdrawal still waits for the
+		// implementer's topic.
+		if ask == 0 || withdrawal == 0 || er.standingRows([]int64{withdrawal}) != 1 {
+			t.Fatalf("%s's merge-forward rows %v = %+v, %d of them queued; want the implementer's ask of X and its withdrawal, the withdrawal still queued", e.key, ids, messages,
 				er.standingRows(ids))
 		}
 
 		run := e.unitFails()
-		owner := record.MergeForwardFix{Generation: 1, Task: "a", Number: 1}
-		if taken := e.mergeForward(); taken.Fix == nil || *taken.Fix != owner || taken.Landed != "" {
-			t.Errorf("%s's merge forward once k-ci failed at X = %+v, want the ask of X taken by fix 1, not landed", e.key, taken)
+		if taken := e.mergeForward(); taken.Fix != nil || taken.Landed != "" {
+			t.Errorf("%s's merge forward once k-ci failed at X = %+v, want the withdrawn ask taken by no fix", e.key, taken)
 		}
-		// The queued rows are made due now and the topics take publishes again: each row runs once
-		// more, and the rows of an ask a fix took finish with nothing published.
-		e.refuseRoles(false, claim.RoleImplementer, claim.RoleTester)
+		e.refuseRoles(false, claim.RoleImplementer)
 		er.exec(`update outbox set next_at = now() where id = any($1)`, ids)
 		er.await(fmt.Sprintf("%s's merge-forward rows %v finished", e.key, ids), func() bool { return er.standingRows(ids) == 0 })
-		for _, id := range ids {
-			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-				if er.publishedRow(notify.RoleTopicPrefix+string(er.tokenOf(e.key, role)), id) {
-					t.Errorf("%s's merge-forward row %d was published to its %s once fix 1 took the ask", e.key, id, role)
-				}
-			}
+		topic := notify.RoleTopicPrefix + string(er.tokenOf(e.key, claim.RoleImplementer))
+		if er.publishedRow(topic, ask) || !er.publishedRow(topic, withdrawal) {
+			t.Errorf("%s's ask row %d published %t and its withdrawal row %d published %t, want the withdrawal alone published", e.key, ask,
+				er.publishedRow(topic, ask), withdrawal, er.publishedRow(topic, withdrawal))
 		}
 
 		e.fixStartsToItsStartRow(t, run)
@@ -794,11 +807,11 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 		e.assertFixTask(t, prompt, holdLine, run)
 		e.assertFixAdopted(t)
 		e.works(claim.RoleImplementer, prompt)
-		y := e.pushesY()
-		if landed := e.mergeForward(); landed.Landed != y || landed.Fix == nil || *landed.Fix != owner {
-			t.Errorf("%s's merge forward once the fix pushed Y = %+v, want it landed at %s by fix 1", e.key, landed, y)
-		}
-		e.completes(claim.RoleImplementer, "implement", y)
+		e.completes(claim.RoleImplementer, "implement", e.x)
+		er.await(e.key+"'s fix ended at X with no commit", func() bool {
+			fixes := e.fixes()
+			return len(fixes) == 1 && fixes[0].state == string(record.FixEnded) && fixes[0].endHead == e.x
+		})
 
 		e.k1PassesAt(e.x)
 		entry := er.phaseOf(claim.RoleTester).Entry
@@ -814,32 +827,32 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 		if tested, ok := fixEndRecordOf(records, "step", 2, 1); !ok || tested.Result != "passed" || fixEndCommit(tested.EndCommit) != e.x {
 			t.Fatalf("%s's tester's record = %+v (found %t), want it passed at X %s", e.key, tested, ok, e.x)
 		}
-		if returns := e.returns(); returns != 1 {
-			t.Fatalf("%s's task counts %d returns, want one", e.key, returns)
+		if returns := e.returns(); returns != 0 {
+			t.Fatalf("%s's task counts %d returns, want none: the fix made no commit", e.key, returns)
 		}
-		var again []record.SuperviseRequest
 		for _, start := range e.starts(claim.RoleTester) {
 			if start.request.Entry > entry {
-				again = append(again, start.request)
+				t.Fatalf("%s's tester started again after its completion at X: %+v, want its pass kept", e.key, start.request)
 			}
 		}
-		if len(again) != 1 || again[0].MoveTo != y {
-			t.Fatalf("%s's tester's starts after its completion at X = %+v, want one, moving to Y %s", e.key, again, y)
-		}
 		if after, messages := e.mergeMessages(); len(after) != len(ids) {
-			t.Fatalf("%s's merge-forward rows after the fix's landing = %+v, want only the %d queued before the fix took the ask", e.key, messages, len(ids))
+			t.Fatalf("%s's merge-forward rows after the fix = %+v, want only the %d queued before it", e.key, messages, len(ids))
 		}
 	})
 
 	r.walk("control: an ordinary merge forward refuses the tester's completion at X", func() {
 		e := five
-		if asked := e.awaitAsk(); asked.Fix != nil {
-			t.Fatalf("%s's merge forward = %+v, want an ask no fix took", e.key, asked)
+		er := e.at()
+		if asked := e.mergeForward(); asked.Head != e.x || asked.Asked() != claim.RoleImplementer || asked.Fix != nil {
+			t.Fatalf("%s's merge forward = %+v, want the implementer's ask of X, which no fix took", e.key, asked)
 		}
 		y := e.pushesY()
 		if landed := e.mergeForward(); landed.Landed != y || landed.Fix != nil {
 			t.Fatalf("%s's merge forward once the implementer pushed Y = %+v, want it landed at %s by no fix", e.key, landed, y)
 		}
+		e.completes(claim.RoleImplementer, "implement", y)
+		er.waitPhase(phase.Testing)
+		e.worker(claim.RoleTester).take()
 		e.k1PassesAt(e.x)
 		if status, code, _ := e.testerCompletesAt(e.x); status == http.StatusOK || code != "HANDOFF_HEAD_MERGED_FORWARD" {
 			t.Fatalf("%s's tester's completion at X after an ordinary merge forward of X = %d %q, want HANDOFF_HEAD_MERGED_FORWARD", e.key, status, code)
