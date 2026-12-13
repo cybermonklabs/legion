@@ -55,7 +55,7 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 			}()
 		}
 	}()
-	dialer, err := socks5Proxy(proxiedLookup(listener.Addr().String()))
+	dialer, err := socks5Proxy(proxiedLookup(listener.Addr().String()), connectTimeout)
 	if err != nil {
 		t.Fatalf("read the proxy setting: %v", err)
 	}
@@ -82,7 +82,7 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 // makes the bus's ten attempts a second apart, so this takes about ten seconds.
 func TestConnectsSharingADialerRecordItsLastError(t *testing.T) {
 	t.Parallel()
-	dialer, err := socks5Proxy(proxiedLookup("127.0.0.1:1"))
+	dialer, err := socks5Proxy(proxiedLookup("127.0.0.1:1"), connectTimeout)
 	if err != nil {
 		t.Fatalf("read the proxy setting: %v", err)
 	}

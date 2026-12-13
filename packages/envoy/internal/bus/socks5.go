@@ -148,14 +148,18 @@ func (d *socks5Dialer) Address() string {
 // value must be host:port (CheckSOCKS5Proxy); anything else is an error naming the variable, before
 // anything dials. The *socks5Dialer it returns is the one value connectTrying takes as its
 // dialer, so the connect reads the address and the last error from it and never reads the lookup
-// itself.
-func socks5Proxy(lookup func(string) (string, bool)) (*socks5Dialer, error) {
+// itself. A positive timeout bounds its TCP dial and SOCKS5 handshake; otherwise connectTimeout
+// is the bound.
+func socks5Proxy(lookup func(string) (string, bool), timeout time.Duration) (*socks5Dialer, error) {
 	address, set := lookup(SOCKS5ProxyEnvVar)
 	if !set {
 		return nil, nil
 	}
 	if err := CheckSOCKS5Proxy(address); err != nil {
 		return nil, fmt.Errorf("%s %w", SOCKS5ProxyEnvVar, err)
+	}
+	if timeout <= 0 {
+		timeout = connectTimeout
 	}
 	// proxy.SOCKS5 hands a host that is not an IP address to the proxy as a domain name, unresolved
 	// (AddrTypeFQDN), and its Dialer bounds the handshake by the context DialContext passes
@@ -164,5 +168,5 @@ func socks5Proxy(lookup func(string) (string, bool)) (*socks5Dialer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", SOCKS5ProxyEnvVar, err)
 	}
-	return &socks5Dialer{address: address, proxy: dialer.(proxy.ContextDialer), timeout: connectTimeout, lastErr: new(atomic.Pointer[error])}, nil
+	return &socks5Dialer{address: address, proxy: dialer.(proxy.ContextDialer), timeout: timeout, lastErr: new(atomic.Pointer[error])}, nil
 }
