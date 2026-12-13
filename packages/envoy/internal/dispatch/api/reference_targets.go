@@ -616,7 +616,7 @@ func sameNodeTypes(a, b []pmdoc.SyntaxNode) bool {
 // after it as spaces, as many as the columns it spans; then the rest of the line as it stands. But
 // a run after a list item's marker that reaches the line's end is kept as it stands, and the walk
 // stops there. Every column is the parser's, recorded at a content start whose run ends where the
-// written run ends (containerFacts.runColumn); ok is false where the parser recorded none for a
+// written run ends (containerFacts.runColumns); ok is false where the parser recorded none for a
 // run written as spaces, and the caller then answers the block uncut. Where a line of a code
 // block's code, or a code span's characters after a line ending, start inside such a run, only the
 // columns before the code are written as spaces, and the code as the parser reads it, a tab in it
@@ -637,6 +637,7 @@ func columnsOff(text string, from, to, columns int, starts pmdoc.ContentRuns, fa
 	if columns == 0 {
 		return text[from:to], false, true
 	}
+	reached := facts.runColumns(text, starts)
 	var written strings.Builder
 	written.Grow(to - from)
 	for lineStart := from; lineStart < to; {
@@ -650,7 +651,7 @@ func columnsOff(text string, from, to, columns int, starts pmdoc.ContentRuns, fa
 		}
 		runStart := at
 		at = runEnd(text[:lineEnd], at)
-		column, recorded := facts.runColumn(text, at, starts)
+		column, recorded := reached[at]
 		if !recorded {
 			return "", false, false
 		}
@@ -671,7 +672,7 @@ func columnsOff(text string, from, to, columns int, starts pmdoc.ContentRuns, fa
 				at = end
 				break
 			}
-			nextColumn, recorded := facts.runColumn(text, next, starts)
+			nextColumn, recorded := reached[next]
 			if !recorded {
 				return "", false, false
 			}

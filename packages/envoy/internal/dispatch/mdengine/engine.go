@@ -310,19 +310,6 @@ func (runs ContentRuns) AtOrAfter(offset int) (start, column int, found bool) {
 	return start, run[3], true
 }
 
-func (runs ContentRuns) AtOrBefore(offset int) (start, column int, found bool) {
-	index := sort.Search(len(runs), func(index int) bool { return runs[index][0] > offset }) - 1
-	if index < 0 {
-		return 0, 0, false
-	}
-	run := runs[index]
-	step := run[1] - 1
-	if run[2] > 0 {
-		step = min(step, (offset-run[0])/run[2])
-	}
-	return run[0] + step*run[2], run[3], true
-}
-
 func (runs *ContentRuns) appendStart(start, column int) {
 	if len(*runs) > 0 {
 		last := &(*runs)[len(*runs)-1]

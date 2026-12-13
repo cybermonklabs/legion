@@ -130,20 +130,25 @@ func (facts containerFacts) markerAt(offset int) (end int, quoted bool) {
 	return -1, false
 }
 
-// Only the queried whitespace end is needed. Materializing every ancestor's line map multiplies
-// the retained heap by container depth even when an excerpt touches only a few lines.
-func (facts containerFacts) runColumn(text string, end int, own pmdoc.ContentRuns) (column int, found bool) {
+// Ancestor records can end at the same whitespace byte. Keep the last column at each distinct
+// end once per extraction, rather than searching every unrelated container for each line.
+func (facts containerFacts) runColumns(text string, own pmdoc.ContentRuns) map[int]int {
+	reached := map[int]int{}
 	add := func(runs pmdoc.ContentRuns) {
-		start, reached, held := runs.AtOrBefore(end)
-		if held && start >= 0 && start <= len(text) && runEnd(text, start) == end {
-			column, found = reached, true
+		for _, run := range runs {
+			for index := range run[1] {
+				start := run[0] + index*run[2]
+				if start >= 0 && start <= len(text) {
+					reached[runEnd(text, start)] = run[3]
+				}
+			}
 		}
 	}
 	add(own)
 	for _, container := range facts.containers {
 		add(container.runs)
 	}
-	return column, found
+	return reached
 }
 
 // writeCodeLead writes the run of spaces and tabs in text from from to end, which reaches the

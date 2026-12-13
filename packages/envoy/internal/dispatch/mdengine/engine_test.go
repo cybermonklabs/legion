@@ -573,29 +573,19 @@ func TestContentRunsFindEveryLogicalStart(t *testing.T) {
 	runs := ContentRuns{{2, 4, 3, 6}, {20, 2, 2, 0}, {22, 1, 0, 4}}
 	starts, columns := []int{2, 5, 8, 11, 20, 22, 22}, []int{6, 6, 6, 6, 0, 0, 4}
 	for query := -1; query <= 25; query++ {
-		first, last := -1, -1
+		first := -1
 		for index, start := range starts {
 			if start >= query && first < 0 {
 				first = index
-			}
-			if start <= query {
-				last = index
 			}
 		}
 		start, column, found := runs.AtOrAfter(query)
 		if found != (first >= 0) || found && (start != starts[first] || column != columns[first]) {
 			t.Fatalf("AtOrAfter(%d) = %d/%d/%t, dense index %d", query, start, column, found, first)
 		}
-		start, column, found = runs.AtOrBefore(query)
-		if found != (last >= 0) || found && (start != starts[last] || column != columns[last]) {
-			t.Fatalf("AtOrBefore(%d) = %d/%d/%t, dense index %d", query, start, column, found, last)
-		}
 	}
 	if _, _, found := (ContentRuns(nil)).AtOrAfter(0); found {
 		t.Fatal("empty runs answered a start")
-	}
-	if _, _, found := (ContentRuns(nil)).AtOrBefore(0); found {
-		t.Fatal("empty runs answered a column")
 	}
 }
 
