@@ -17,11 +17,11 @@
 // difference. The sets, each read whole, repeats included:
 //
 // - `audit`: the 51,864 texts the audit's `chains-fuzz.ts` read with seed 1, regenerated here
-//   (`auditTexts`), and `generated`: `generateTexts()` of cases.ts. The checkout must read each
-//   as both references do.
-// - `known`: the two texts the references read otherwise (`KNOWN`), and `stairs`: the outlines of
-//   `FAMILIES` at 10 and 40 units. The checkout must read each as 3b38c073 does, and as e8f39140
-//   does wherever e8f39140 reads it as 3b38c073 does; each text it reads otherwise is listed.
+//   (`auditTexts`), and `generated`: `generateTexts()` of cases.ts.
+// - `known`: the audit's two exceptional texts and the quoted cascade at lengths 1 through 6;
+//   `stairs`: the outlines of `FAMILIES` at 10 and 40 units.
+// Where the references agree, the checkout must match both. A disagreement requires an explicit
+// editor-derived choice; without one the run stops unjudged, never silently picks a reference.
 //
 // The run also counts the whole texts the checkout's reader reads for each family at 10, 20
 // and 40 units. Each count must be above 0. A family whose count rises from 10 to 20 to 40 units
@@ -151,9 +151,15 @@ async function load(path: string): Promise<Reader> {
   return module as unknown as Reader;
 }
 
+interface EditorChoice {
+  readonly reference: ReferenceName;
+  readonly reading: string;
+}
+
 interface Text {
   readonly id: string;
   readonly text: string;
+  readonly editor?: EditorChoice;
 }
 
 /** The texts the audit of 3b38c073 compared with e8f39140's reading, `chains-fuzz.ts` with
@@ -204,10 +210,20 @@ const STAIRS: readonly (readonly [head: string, unit: string])[] = [
 interface Family {
   readonly id: string;
   readonly text: (units: number, salt: string) => string;
+  readonly editor?: EditorChoice;
 }
 
-/** Each outline ends with an item whose words carry `salt`, as the parse-count row's do, so a
- *  fresh salt gives a text no reader has read. */
+function quotedCascade(units: number, salt = ""): string {
+  return `> - a${salt === "" ? "" : ` ${salt}`}\n${Array.from({ length: units }, () => ">   - -\n>    a").join("\n")}\n>* a\n\t- 1.\n>     + a\n>         +`;
+}
+
+const QUOTED_TAIL: EditorChoice = {
+  reference: "sequential",
+  reading: "the tail is words `a +`, with no empty plus child, at every cascade length",
+};
+
+/** Each outline carries `salt` in an item's words, so a fresh salt gives a text no reader has
+ *  read, without adding a block that changes a lazy tail's reading. */
 const FAMILIES: readonly Family[] = [
   ...STAIRS.map(([head, unit]) => ({
     id: `stair ${JSON.stringify(head)} ${JSON.stringify(unit)}`,
@@ -226,17 +242,37 @@ const FAMILIES: readonly Family[] = [
     text: (units: number, salt: string) =>
       `>* a\n${Array.from({ length: units }, () => "\t- 1.\n>* a").join("\n")}\n- Last ${salt}`,
   },
+  {
+    id: "rejected-prefix",
+    text: (units: number, salt: string) =>
+      `-\n\n- a\n${Array.from({ length: units }, () => "  - - \n  b").join("\n")}\n- Last ${salt}`,
+  },
+  {
+    id: "indented-lazy-prefix",
+    text: (units: number, salt: string) =>
+      `   - a\n    -\n${Array.from({ length: units }, () => "      - - \n      b").join("\n")}\n- Last ${salt}`,
+  },
+  { id: "quoted-cascade-lazy-tail", text: quotedCascade, editor: QUOTED_TAIL },
 ];
 
-/** The texts on which the references read otherwise, from the audit: its quality review's text,
- *  and the one text of `chains-fuzz.ts` with seed 7, quotes mixed per line and CRLF. The audit
- *  found 3b38c073's reading of each the right one, so the checkout must keep it. */
+/** Editor-derived choices apply only where the pinned references disagree; agreeing readings
+ *  remain required from both references. */
 const KNOWN: readonly Text[] = [
-  { id: "quality-review", text: "> - a\n>   > - b\n>       code\n>       -\n>   +\n>     +\n>   \t-\n>     1." },
+  {
+    id: "quality-review",
+    text: "> - a\n>   > - b\n>       code\n>       -\n>   +\n>     +\n>   \t-\n>     1.",
+    editor: { reference: "current", reading: "empty-item depths are 2, 3, 4 and 3" },
+  },
   {
     id: "seed-7-mixed-quotes-crlf",
     text: "\t- [ ]\r\n- -\r\n   - 1.\r\n>* a\r\n\t- 1.\r\n>     + a\r\n>         +\r\n        1. -",
+    editor: { reference: "sequential", reading: "line 3 stays a chain; line 7 stays words, giving `a + 1. -` at depth 2" },
   },
+  ...Array.from({ length: 6 }, (_, index) => ({
+    id: `quoted-cascade-lazy-tail/${index + 1}`,
+    text: quotedCascade(index + 1),
+    editor: QUOTED_TAIL,
+  })),
 ];
 
 /** A line of markers alone under an item's words, which the box reads as an empty item and
@@ -360,13 +396,8 @@ function difference(expected: Reading, actual: Facts, starts: readonly number[])
   };
 }
 
-/** Which reference readings a set holds the checkout to. */
-type Policy = "both" | "current";
-const POLICIES: Record<Policy, string> = {
-  both: "the checkout must read every text as e8f39140 and as 3b38c073 do",
-  current:
-    "the checkout must read every text as 3b38c073 does, and as e8f39140 does wherever e8f39140 reads it as 3b38c073 does; each text e8f39140 reads otherwise is listed in sequentialDisagrees",
-};
+const READING_POLICY =
+  "the checkout must match both agreeing references; each disagreement needs an explicit editor-derived choice, recorded in referenceDisagreements";
 
 interface Mismatch {
   readonly corpus: string;
@@ -400,7 +431,7 @@ interface CorpusResult {
   textsWithChains: number;
   headThrows: number;
   referencesDisagree: number;
-  readonly sequentialDisagrees: Text[];
+  readonly referenceDisagreements: (Text & { readonly editor: EditorChoice })[];
   seconds: number;
 }
 
@@ -420,9 +451,9 @@ interface Work {
   readonly verdict: "bounded" | "grows" | "throws";
 }
 
-/** Reads every text of `texts` at the three readers and counts, for each reference `policy`
- *  holds the checkout to on the text, whether the checkout reads it otherwise. */
-function compareCorpus(run: Run, name: string, source: string, texts: readonly Text[], policy: Policy): CorpusResult {
+/** Reads every entry against both agreeing references, or against its editor-derived choice
+ *  where they disagree, retaining counts for repeated texts. */
+function compareCorpus(run: Run, name: string, source: string, texts: readonly Text[]): CorpusResult {
   if (texts.length === 0) throw new SetupError(`the ${name} set is empty`);
   const started = performance.now();
   const result: CorpusResult = {
@@ -433,21 +464,22 @@ function compareCorpus(run: Run, name: string, source: string, texts: readonly T
     lines: 0,
     mismatches: { current: 0, sequential: 0 },
     name,
-    policy: POLICIES[policy],
+    policy: READING_POLICY,
     referencesDisagree: 0,
     seconds: 0,
-    sequentialDisagrees: [],
+    referenceDisagreements: [],
     source,
     texts: texts.length,
     textsWithChains: 0,
   };
+  const expected = { current: texts.length, sequential: texts.length };
   // Repeated audit entries keep their IDs and comparisons without rereading identical text.
   const readings = new Map<string, {
     readonly starts: readonly number[];
     readonly references: Record<ReferenceName, Reading>;
     readonly head: Facts;
   }>();
-  for (const [index, { id, text }] of texts.entries()) {
+  for (const [index, { id, text, editor }] of texts.entries()) {
     let reading = readings.get(text);
     if (reading === undefined) {
       const starts = lineStarts(text);
@@ -478,10 +510,14 @@ function compareCorpus(run: Run, name: string, source: string, texts: readonly T
     const agree = sameReading(references.sequential, references.current);
     if (!agree) {
       result.referencesDisagree++;
-      if (policy === "current") result.sequentialDisagrees.push({ id, text });
+      if (editor === undefined) {
+        throw new SetupError(`${name} text ${id} has disagreeing references and no editor-derived choice: ${JSON.stringify(text)}`);
+      }
+      result.referenceDisagreements.push({ id, text, editor });
+      expected[editor.reference === "current" ? "sequential" : "current"]--;
     }
     for (const reference of REFERENCE_NAMES) {
-      if (policy === "current" && reference === "sequential" && !agree) continue;
+      if (!agree && reference !== editor?.reference) continue;
       result.compared[reference]++;
       if (!("throws" in head) && sameReading(references[reference], head)) continue;
       result.mismatches[reference]++;
@@ -493,10 +529,9 @@ function compareCorpus(run: Run, name: string, source: string, texts: readonly T
     }
     if ((index + 1) % 10_000 === 0) console.log(`PROGRESS ${name} ${index + 1}/${texts.length}`);
   }
-  const sequentialTexts = policy === "both" ? texts.length : texts.length - result.referencesDisagree;
-  if (result.compared.current !== texts.length || result.compared.sequential !== sequentialTexts) {
+  if (REFERENCE_NAMES.some((reference) => result.compared[reference] !== expected[reference])) {
     throw new SetupError(
-      `${name}: compared ${result.compared.current} of ${texts.length} texts with 3b38c073 and ${result.compared.sequential} of ${sequentialTexts} with e8f39140`
+      `${name}: compared ${JSON.stringify(result.compared)} texts, expected ${JSON.stringify(expected)} after editor choices`
     );
   }
   result.seconds = Math.round((performance.now() - started) / 100) / 10;
@@ -610,8 +645,7 @@ async function main(args: Args) {
         run,
         "control-raw-witness",
         "one chain text, read by the checkout's readerBlocks in place of its boxBlocks; not the audit or generated set",
-        [CONTROL_WITNESS],
-        "both"
+        [CONTROL_WITNESS]
       ),
     ];
   } else {
@@ -623,23 +657,20 @@ async function main(args: Args) {
         run,
         "audit",
         `chains-fuzz.ts of the 3b38c073 audit with SEED=1, MIXQ and CRLF unset: its first ${AUDIT_TEXTS} texts, in order, repeats kept`,
-        audit,
-        "both"
+        audit
       ),
       compareCorpus(
         run,
         "generated",
         "generateTexts() of zz-compare/cases.ts: every text, in order",
-        generateTexts().map(({ id, text }) => ({ id, text })),
-        "both"
+        generateTexts().map(({ id, text }) => ({ id, text }))
       ),
-      compareCorpus(run, "known", "KNOWN: the two texts the references read otherwise", KNOWN, "current"),
+      compareCorpus(run, "known", "KNOWN: two audit exceptions and quoted cascades at lengths 1 through 6", KNOWN),
       compareCorpus(
         run,
         "stairs",
-        "FAMILIES at 10 and 40 units, each ending in `- Last census`",
-        FAMILIES.flatMap(({ id, text }) => [10, 40].map((units) => ({ id: `${id} ×${units}`, text: text(units, "census") }))),
-        "current"
+        "FAMILIES at 10 and 40 units, each with census in an item's words",
+        FAMILIES.flatMap(({ id, text, editor }) => [10, 40].map((units) => ({ id: `${id} ×${units}`, text: text(units, "census"), editor })))
       ),
     ];
   }
@@ -655,7 +686,7 @@ async function main(args: Args) {
     failures,
     firstDifference: run.firstDifference ?? null,
     head: { blob: headBlob, blobIsCurrent: headBlob === REFERENCES.current.blob, path: headPath },
-    known: run.raw ? null : { inputs: KNOWN, policy: POLICIES.current },
+    known: run.raw ? null : { inputs: KNOWN, policy: READING_POLICY },
     mismatches: run.mismatches,
     references: pins,
     verdict: failures.length > 0 ? "fails" : "equal",
@@ -676,8 +707,8 @@ try {
     console.log(
       `CORPUS ${corpus.name} texts=${corpus.texts} distinct=${corpus.distinct} compared.sequential=${compared.sequential} compared.current=${compared.current} lines=${corpus.lines} textsWithChains=${corpus.textsWithChains} chainLines=${chainLines.head}/${chainLines.sequential}/${chainLines.current} headThrows=${corpus.headThrows} referencesDisagree=${corpus.referencesDisagree} mismatches.sequential=${mismatches.sequential} mismatches.current=${mismatches.current} seconds=${corpus.seconds}`
     );
-    for (const each of corpus.sequentialDisagrees) {
-      console.log(`SEQUENTIAL_DISAGREES ${corpus.name} ${each.id} ${JSON.stringify(each.text)}`);
+    for (const each of corpus.referenceDisagreements) {
+      console.log(`EDITOR_CHOICE ${corpus.name} ${each.id} reference=${each.editor.reference} reading=${JSON.stringify(each.editor.reading)} text=${JSON.stringify(each.text)}`);
     }
   }
   if (report.work !== null) {
