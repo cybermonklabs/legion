@@ -30,6 +30,19 @@ go_sdk_tool(
     visibility = ["//visibility:public"],
 )
 
+harness_test(
+    name = "bun_checkout_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel/tools",
+        "bun_checkout_test",
+    ],
+    data = [
+        "bun-checkout.sh",
+        "bun_checkout_test.py",
+    ],
+)
+
 # A tiny file proxy exercises real checksum refusals and native offline builds;
 # it never materializes the repository's full dependency closure.
 harness_test(

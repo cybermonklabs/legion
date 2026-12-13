@@ -70,7 +70,7 @@ while True:
 canonical_archive() {
   local dir=$1
   shift
-  LC_ALL=C TAR_OPTIONS= tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner \
+  LC_ALL=C TAR_OPTIONS='' tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner \
     -cf - -C "$dir" -- "$@" | clear_directory_setgid
 }
 
@@ -82,6 +82,70 @@ archive() {
   else
     canonical_archive "$dir" "$@" > "$out"
   fi
+}
+
+# Entry hashes locate install drift without printing private payload or link targets.
+diagnose_archive_difference() {
+  python3 -c '
+import hashlib
+import json
+import sys
+import tarfile
+
+remaining = 256 * 1024 * 1024
+
+class DiagnosticLimit(Exception):
+    pass
+
+def describe(archive, entry):
+    global remaining
+    if entry is None:
+        return None
+    kinds = {b"0": "file", b"\0": "file", b"1": "hardlink", b"2": "symlink", b"5": "directory"}
+    value = {"path": entry.name[:256], "type": kinds.get(entry.type, entry.type.hex()),
+             "mode": oct(entry.mode), "size": entry.size}
+    if len(entry.name) > 256:
+        value["path_sha256"] = hashlib.sha256(entry.name.encode("utf-8", "surrogateescape")).hexdigest()
+    if entry.isfile():
+        if entry.size > remaining:
+            raise DiagnosticLimit()
+        remaining -= entry.size
+        digest = hashlib.sha256()
+        with archive.extractfile(entry) as payload:
+            while True:
+                chunk = payload.read(65536)
+                if not chunk:
+                    break
+                digest.update(chunk)
+        value["sha256"] = digest.hexdigest()
+    elif entry.islnk() or entry.issym():
+        value["link_sha256"] = hashlib.sha256(entry.linkname.encode("utf-8", "surrogateescape")).hexdigest()
+    return value
+
+try:
+    with tarfile.open(sys.argv[1], mode="r|") as expected, tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as actual:
+        for _ in range(65536):
+            left, right = expected.next(), actual.next()
+            if left is None and right is None:
+                print("bun-checkout.sh: archive difference is outside the bounded entry diagnostics")
+                break
+            pair = {"expected": describe(expected, left), "actual": describe(actual, right)}
+            if pair["expected"] != pair["actual"]:
+                print("bun-checkout.sh: first difference " + json.dumps(pair, ensure_ascii=True, separators=(",", ":")))
+                break
+            expected.members.clear()
+            actual.members.clear()
+        else:
+            raise DiagnosticLimit()
+except DiagnosticLimit:
+    print("bun-checkout.sh: first-difference diagnostic limit reached (65536 member pairs, 256 MiB payload)")
+except (OSError, tarfile.TarError, ValueError) as error:
+    print("bun-checkout.sh: first-difference diagnostic unavailable (" + type(error).__name__ + ")")
+finally:
+    # Finish the producer stream so a found difference does not turn GNU tar into a broken pipe.
+    while sys.stdin.buffer.read(65536):
+        pass
+' "$1"
 }
 
 refuse() {
@@ -138,7 +202,7 @@ publish() {
     local staged
     staged=$(mktemp -d "$root/../.bun-checkout.XXXXXX")
     trap 'rm -rf -- "$staged"' EXIT
-    LC_ALL=C TAR_OPTIONS= tar -xpf "$install" -C "$staged"
+    LC_ALL=C TAR_OPTIONS='' tar -xpf "$install" -C "$staged"
     for member in "${missing[@]}"; do
       mv -T -- "$staged/$member" "$root/$member"
     done
@@ -154,6 +218,9 @@ publish() {
     actual=$(archive "$root" - "${members[@]}" | sha256sum)
     read -r digest < "$deps/install.sha256"
     if [ "${actual%% *}" != "$digest" ]; then
+      if ! archive "$root" - "${members[@]}" | diagnose_archive_difference "$install" >&2; then
+        echo "bun-checkout.sh: first-difference diagnostic failed; the archive mismatch is still refused" >&2
+      fi
       refuse "checkout node_modules differ from the declared Bun install; refusing to run and leaving existing files untouched. Use a clean checkout or move your install aside."
     fi
     echo "bun-checkout.sh: verified the existing install in $root against install.sha256 ${digest:0:12}" >&2
