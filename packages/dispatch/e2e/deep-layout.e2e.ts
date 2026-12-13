@@ -29,7 +29,8 @@
  *     the keys `zz` leave that block's text followed by `zz` in the drawing, in the editor's
  *     document and in its `getMarkdown()` read back by the headless engine, with every other block
  *     and the nesting unchanged. The editor keeps focus and a collapsed DOM selection at the
- *     model's intended position in that block, inside the visible column; steps 1 and 2 hold again.
+ *     model's intended position in that block, with the DOM range's own caret rectangle inside the
+ *     visible column; steps 1 and 2 hold again.
  *
  *  The base must fail step 1 or step 3 for `list-nested-33-deep` and `quotes-nested-100-deep` on
  *  each page, which those rows hold, so the rows see the defect they hold the head against; the
@@ -37,18 +38,22 @@
  *  rows store a corpus file changed in one way and hold that step 0 refuses it in what the page
  *  draws, the editor's document and the server's stored tree before any geometry is read:
  *  `list-nested-33-deep` without its deepest level, `headings` with its h1 stored as an h2, and
- *  `blockquote` with its two sibling items merged into one item that holds both paragraphs. The
- *  caret control types into `blockquote` on the editable page and holds that step 5's caret check
- *  passes there, and reports the editor's blur, a selection that is not collapsed and a caret moved
- *  to another block. The chrome control row draws `list-nested-33-deep` as a
+ *  `blockquote` with its two sibling items merged into one item that holds both paragraphs.
+ *  The drawn-shape control hides a required heading directly or through an ancestor, and keeps
+ *  visible text in boxless and zero-width blocks, visible overrides below hidden ancestors and
+ *  drawn empty blocks. The caret control types into `blockquote` on the editable page and holds
+ *  that step 5 accepts its visible caret, and reports blur, a noncollapsed selection, a caret
+ *  moved to another block, hidden caret text and a missing DOM range.
+ *  The chrome control row draws `list-nested-33-deep` as a
  *  priority's description beside a one-paragraph one, holds that step 2 passes there and that the
  *  page scrolls, and holds that step 2 reports each of four changes made to that page in turn: the
  *  sidebar's column moved 2 px, the priority's margin 2 px shorter, the sidebar's sticky panel
  *  2 px shorter, and that panel scrolling with the page (`nudgeChrome`).
  *
  *  The two ask rows store four corpus documents as versions: `ask`, `ask-in-list-nested-8-deep`,
- *  `ask-in-list-nested-33-deep` and `ask-in-quotes-nested-60-deep`. Step 0 checks each against its
- *  fixture's parsed shape, and its question paragraph must have twenty zeros of room. Step 1 must
+ *  `ask-in-list-nested-33-deep` and `ask-in-quotes-nested-60-deep`. Step 0 checks their full
+ *  structural DOM and stored/editor trees, with the authored question also required to be drawn.
+ *  Its paragraph must have twenty zeros of room. Step 1 must
  *  find no breach at all; the base's breaches are recorded beside the head's and excuse none.
  *  Taking out the nesting gates on the 33-deep list must make step 1 report the editor's
  *  page-scroll.
@@ -106,6 +111,7 @@ import {
   setNestingGates,
   shapeDifferences,
   shapeOf,
+  structuralDOMShape,
   type TextBox,
   typeAtDeepestEnd,
   typedAtDeepest,
@@ -178,6 +184,15 @@ interface BaseReading {
   readonly problems: readonly string[];
 }
 
+async function assertDrawnAskQuestion(editor: Locator, expected: DocumentShape): Promise<void> {
+  const questions = expected.blocks.filter(({ path }) => path.endsWith("ask>paragraph"));
+  expect(questions, "the corpus ask has one authored question").toHaveLength(1);
+  const drawn = await drawnShape(editor);
+  for (const question of questions) {
+    expect(drawn.blocks, "the authored question's text is drawn").toContainEqual(question);
+  }
+}
+
 /** Reads the base's drawing of the document `head` draws: on `head` itself with its nesting gates
  *  taken out and put back after, or on a page of the base's dist, which must draw the same document
  *  and hold no nesting gate. */
@@ -186,9 +201,13 @@ async function readBase(
   base: BaseSource,
   head: Page,
   seeded: SeededView,
-  expected: DocumentShape
+  expected: DocumentShape,
+  source: "drawn" | "structural"
 ): Promise<BaseReading> {
   if (base.kind === "gates-removed") {
+    if (source === "structural") {
+      await assertDrawnAskQuestion(editorOf(head, seeded.view), expected);
+    }
     const gates = await setNestingGates(head, "remove");
     try {
       const geometry = await readLevels(editorOf(head, seeded.view));
@@ -205,7 +224,13 @@ async function readBase(
     await visit(page.page, seeded.path);
     await awaitDrawn(page.page, seeded.view, DEADLINES.draw);
     const editor = editorOf(page.page, seeded.view);
-    const drawn = shapeDifferences("the base's drawn page", expected, await drawnShape(editor));
+    if (source === "structural") await assertDrawnAskQuestion(editor, expected);
+    const shape = source === "drawn" ? await drawnShape(editor) : await structuralDOMShape(editor);
+    const drawn = shapeDifferences(
+      source === "drawn" ? "the base's drawn page" : "the base's structural DOM",
+      expected,
+      shape
+    );
     const gates = await setNestingGates(page.page, "count");
     const geometry = await readLevels(editor);
     // A read of the base's page once `awaitDrawn` read its drawing still.
@@ -217,21 +242,28 @@ async function readBase(
   }
 }
 
-/** Step 0: opens `seeded`'s page, waits for its drawing to hold still, and answers how what the
- *  page draws, the editor's own document and the server's stored tree each part from `expected`. */
-async function drawnDifferences(
+/** Step 0 keeps the full structural DOM of a closed ask independently of the model: the card
+ *  renders its folded options elsewhere. Required deep documents have no folded content and
+ *  must match the strict drawn shape instead. */
+async function documentDifferences(
   page: Page,
   seeded: SeededView,
-  expected: DocumentShape
+  expected: DocumentShape,
+  source: "drawn" | "structural"
 ): Promise<string[]> {
   await visit(page, seeded.path);
   await awaitDrawn(page, seeded.view, DEADLINES.draw);
   const editor = editorOf(page, seeded.view);
-  const drawn = await drawnShape(editor);
+  if (source === "structural") await assertDrawnAskQuestion(editor, expected);
+  const shape = source === "drawn" ? await drawnShape(editor) : await structuralDOMShape(editor);
   const tree = await editorTree(editor);
   const stored = await seeded.stored();
   return [
-    ...shapeDifferences("the drawn page", expected, drawn),
+    ...shapeDifferences(
+      source === "drawn" ? "the drawn page" : "the structural DOM",
+      expected,
+      shape
+    ),
     ...shapeDifferences("the editor's document", expected, shapeOf(tree)),
     ...shapeDifferences(
       "the server's stored tree",
@@ -284,7 +316,7 @@ async function checkDeepView(
     if (!referenceChrome.ok) fail(REFERENCE_STEP, [referenceChrome.error]);
 
     const step0 = await deadlineStep(record.steps, STEP_0, DEADLINES.draw, () =>
-      drawnDifferences(page, seeded, expected)
+      documentDifferences(page, seeded, expected, "drawn")
     );
     const differences = step0.ok ? step0.value : [step0.error];
     record.readings.step0 = {
@@ -364,7 +396,7 @@ async function checkDeepView(
       record.steps,
       `the base's levels (${record.base})`,
       DEADLINES.base,
-      () => readBase(browser, base, page, seeded, expected)
+      () => readBase(browser, base, page, seeded, expected, "drawn")
     );
     if (baseReading.ok) {
       const {
@@ -668,6 +700,160 @@ for (const control of SHAPE_CONTROLS) {
   });
 }
 
+async function underStyle<Value>(
+  page: Page,
+  css: string,
+  read: () => Promise<Value>
+): Promise<Value> {
+  const style = await page.addStyleTag({ content: css });
+  try {
+    await nextFrames(page);
+    return await read();
+  } finally {
+    await style.evaluate((element) => element.remove());
+    await nextFrames(page);
+  }
+}
+
+const DRAWN_CONTROL_TITLE =
+  "step 0 rejects hidden headings and keeps visible boxless, zero-width and empty blocks";
+
+// SLOW(>=2s): two corpus documents stored through the API and drawn with visibility controls.
+test(DRAWN_CONTROL_TITLE, async ({ browser }, testInfo) => {
+  test.setTimeout(2 * DEADLINES.draw + 60_000);
+  await seedProject();
+  const { context, page } = await openLayoutPage(browser, WINDOW);
+  const record: Record<string, unknown> = {};
+  try {
+    const entry = fixture("list-nested-33-deep-with-headings");
+    const expected = shapeOf(entry.pm_json);
+    const version = await seedView("version", entry.markdown, DRAWN_CONTROL_TITLE);
+    await visit(page, version.path);
+    await awaitDrawn(page, "version", DEADLINES.draw);
+    const editor = editorOf(page, "version");
+    expect(shapeDifferences("drawn", expected, await drawnShape(editor))).toEqual([]);
+    expect(expected.blocks.filter(({ path }) => path.endsWith("heading 2"))).toHaveLength(1);
+    await expect(editor.locator("h2")).toHaveCount(1);
+    const controls = [
+      {
+        css: "h2 { display: none !important; }",
+        rejects: true,
+        state: { display: "none", hasBox: false, hasText: false },
+        title: "display none",
+      },
+      {
+        css: "h2 { visibility: hidden !important; }",
+        rejects: true,
+        state: { hasBox: true, hasText: true, visibility: "hidden" },
+        title: "visibility hidden",
+      },
+      {
+        css: "li:has(> h2) { display: none !important; }",
+        rejects: true,
+        state: { hasBox: false, hasText: false, parentDisplay: "none" },
+        title: "display none ancestor",
+      },
+      {
+        css: "li:has(> h2) { visibility: hidden !important; }",
+        rejects: true,
+        state: { hasBox: true, hasText: true, parentVisibility: "hidden", visibility: "hidden" },
+        title: "visibility hidden ancestor",
+      },
+      {
+        css: ":is(li, h1, h2) { display: contents !important; }",
+        rejects: false,
+        state: { display: "contents", hasBox: false, hasText: true, parentDisplay: "contents" },
+        title: "boxless blocks and ancestors",
+      },
+      {
+        css: "h2 { width: 0px !important; }",
+        rejects: false,
+        state: { hasBox: true, hasText: true, width: 0 },
+        title: "zero width",
+      },
+      {
+        css:
+          "li { visibility: hidden !important; } " +
+          ".milkdown .editor :is(p, h1, h2) { visibility: visible !important; }",
+        rejects: false,
+        state: { hasBox: true, hasText: true, parentVisibility: "hidden", visibility: "visible" },
+        title: "visible descendants of hidden ancestors",
+      },
+    ] as const;
+    for (const control of controls) {
+      await underStyle(page, `.milkdown .editor ${control.css}`, async () => {
+        const state = await editor.locator("h2").evaluate((heading) => {
+          const parent = heading.parentElement;
+          if (parent === null) throw new Error("the heading has no parent");
+          const range = document.createRange();
+          range.selectNodeContents(heading);
+          return {
+            display: getComputedStyle(heading).display,
+            hasBox: heading.getClientRects().length > 0,
+            hasText: range.getClientRects().length > 0,
+            parentDisplay: getComputedStyle(parent).display,
+            parentVisibility: getComputedStyle(parent).visibility,
+            visibility: getComputedStyle(heading).visibility,
+            width: heading.getBoundingClientRect().width,
+          };
+        });
+        expect(state, `${control.title} is injected`).toMatchObject(control.state);
+        const drawn = await drawnShape(editor);
+        const structural = await structuralDOMShape(editor);
+        const problems = shapeDifferences("drawn", expected, drawn);
+        record[control.title] = { drawn, problems, state, structural };
+        expect(problems.length > 0, `${control.title} changes the drawn shape`).toBe(
+          control.rejects
+        );
+        expect(shapeDifferences("editor", expected, shapeOf(await editorTree(editor)))).toEqual([]);
+        expect(shapeDifferences("structural DOM", expected, structural)).toEqual([]);
+      });
+      expect(shapeDifferences("restored", expected, await drawnShape(editor))).toEqual([]);
+    }
+    const stored = await version.stored();
+    expect(stored).toBeDefined();
+    expect(shapeDifferences("stored", expected, stored && shapeOf(stored))).toEqual([]);
+
+    const emptyEntry = fixture("nested-empty-items");
+    const emptyExpected = shapeOf(emptyEntry.pm_json);
+    expect(emptyExpected.blocks.filter(({ text }) => text.length === 0).length).toBeGreaterThan(0);
+    const emptyVersion = await seedView(
+      "version",
+      emptyEntry.markdown,
+      `${DRAWN_CONTROL_TITLE} empty`
+    );
+    await visit(page, emptyVersion.path);
+    await awaitDrawn(page, "version", DEADLINES.draw);
+    const emptyStyle = ".milkdown .editor p { display: block !important; width: 0px !important; }";
+    await underStyle(page, emptyStyle, async () => {
+      const emptyBoxes = await editor.evaluate((root) =>
+        [...root.querySelectorAll("p")]
+          .filter((paragraph) => paragraph.textContent === "")
+          .map((paragraph) => ({
+            rectangles: paragraph.getClientRects().length,
+            visibility: getComputedStyle(paragraph).visibility,
+            width: paragraph.getBoundingClientRect().width,
+          }))
+      );
+      expect(emptyBoxes.length).toBeGreaterThan(0);
+      for (const box of emptyBoxes) {
+        expect(box.rectangles).toBeGreaterThan(0);
+        expect(box.visibility).toBe("visible");
+        expect(box.width).toBe(0);
+      }
+      const drawn = await drawnShape(editor);
+      record.empty = { drawn, emptyBoxes };
+      expect(shapeDifferences("drawn empty blocks", emptyExpected, drawn)).toEqual([]);
+    });
+    expect(
+      shapeDifferences("restored empty blocks", emptyExpected, await drawnShape(editor))
+    ).toEqual([]);
+  } finally {
+    await attachRecord(testInfo, DRAWN_CONTROL_TITLE, record);
+    await context.close();
+  }
+});
+
 const CARET_CONTROL_TITLE = "step 5 rejects blur, a range and a moved DOM selection";
 
 /** Where the page's selection stands against step 5's target, read without `caretPlace`, so each
@@ -829,6 +1015,60 @@ test(CARET_CONTROL_TITLE, async ({ browser }, testInfo) => {
     const moved = await caretPlace(editor, target);
     record.moved = moved;
     expect(moved.problems, "step 5 rejects a caret in another block").not.toEqual([]);
+    await clean("clean after the moved caret");
+
+    for (const [name, css] of [
+      ["undrawn", "display: none"],
+      ["invisible", "visibility: hidden"],
+    ] as const) {
+      await underStyle(
+        page,
+        `.milkdown .editor blockquote li:last-child > p { ${css} !important; }`,
+        async () => {
+          await settle(
+            name,
+            (state) =>
+              state.focused &&
+              state.ranges === 1 &&
+              state.collapsed &&
+              state.inTarget &&
+              state.synced &&
+              state.atTargetEnd
+          );
+          const geometry = await editor.evaluate(() => {
+            const selection = window.getSelection();
+            if (selection?.rangeCount !== 1) throw new Error("there is no selection range");
+            const range = selection.getRangeAt(0);
+            const element = range.startContainer.parentElement;
+            if (element === null) throw new Error("the selection has no parent element");
+            return {
+              rectangles: range.getClientRects().length,
+              visibility: getComputedStyle(element).visibility,
+            };
+          });
+          if (name === "undrawn") expect(geometry.rectangles).toBe(0);
+          else {
+            expect(geometry.rectangles).toBeGreaterThan(0);
+            expect(geometry.visibility).toBe("hidden");
+          }
+          const reading = await caretPlace(editor, target);
+          record[name] = { geometry, reading };
+          expect(reading.problems.length, `step 5 rejects the ${name} caret`).toBeGreaterThan(0);
+          expect(reading.caret, "no visible caret rectangle is fabricated").toBeNull();
+          expect(reading.inside).toBe(false);
+        }
+      );
+      await clean(`clean after the ${name} caret`);
+    }
+
+    await editor.evaluate(() => window.getSelection()?.removeAllRanges());
+    await settle("no range", (state) => state.ranges === 0);
+    const missing = await caretPlace(editor, target);
+    record.missing = missing;
+    expect(missing.problems.length, "step 5 rejects a missing DOM range").toBeGreaterThan(0);
+    expect(missing.caret).toBeNull();
+    expect(missing.inside).toBe(false);
+    await clean("clean after the missing range");
   } finally {
     await attachRecord(testInfo, CARET_CONTROL_TITLE, record);
     await context.close();
@@ -1094,7 +1334,7 @@ async function checkAsk(
     askReading(geometry, ask.question, ask.questionLevel);
   try {
     const step0 = await deadlineStep(record.steps, STEP_0, DEADLINES.draw, () =>
-      drawnDifferences(page, ask.seeded, ask.expected)
+      documentDifferences(page, ask.seeded, ask.expected, "structural")
     );
     const differences = step0.ok ? step0.value : [step0.error];
     record.readings.step0 = differences;
@@ -1134,7 +1374,7 @@ async function checkAsk(
       record.steps,
       `the base (${baseName(base)})`,
       DEADLINES.base,
-      () => readBase(browser, base, page, ask.seeded, ask.expected)
+      () => readBase(browser, base, page, ask.seeded, ask.expected, "structural")
     );
     if (baseReading.ok) {
       const { geometry, layout: baseLayout, problems } = baseReading.value;
@@ -1158,7 +1398,8 @@ async function checkAsk(
         record.steps,
         "step 1 with nesting gates removed",
         DEADLINES.layout,
-        () => readBase(browser, { kind: "gates-removed" }, page, ask.seeded, ask.expected)
+        () =>
+          readBase(browser, { kind: "gates-removed" }, page, ask.seeded, ask.expected, "structural")
       );
       if (ungated.ok) {
         fail("the removed nesting gates", ungated.value.problems);

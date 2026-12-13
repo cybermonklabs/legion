@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { EditorState, type Plugin } from "@milkdown/kit/prose/state";
+import { EditorState, type Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import {
   Decoration,
   DecorationSet,
@@ -8,19 +8,17 @@ import {
   type NodeViewConstructor,
 } from "@milkdown/kit/prose/view";
 import { createHeadlessProof } from "../src/lib-headless";
-import { nestingRoom } from "../src/nesting-room";
+import { nestingRoom, nestingRoomPlugin } from "../src/nesting-room";
 import { withDomWindow } from "./dom-window";
-import { withMarksEditor } from "./marks-editor";
+import { typeText, withMarksEditor } from "./marks-editor";
 
-/** Draws a paragraph, a list item and a quote at 10px and a first-level heading at 30px, and,
- *  since happy-dom lays nothing out, twenty zeros ten times as wide as their font is tall: 100px
- *  in the text's font and 300px in the heading's. */
+/** Happy-dom lays nothing out; the probes use 100px for body text and 300px for headings. */
 function drawFonts(view: EditorView): void {
   const document = view.dom.ownerDocument;
   const window = document.defaultView;
   if (window === null) throw new Error("the editor's document has no window");
   const sheet = document.createElement("style");
-  sheet.textContent = "p, li, blockquote { font-size: 10px; } h1 { font-size: 30px; }";
+  sheet.textContent = "p, li, blockquote { font-size: 10px; } h1, h2 { font-size: 30px; }";
   document.head.append(sheet);
   const measure = window.HTMLElement.prototype.getBoundingClientRect;
   window.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement): DOMRect {
@@ -153,14 +151,13 @@ async function withRoomsView(
   });
 }
 
-/** What `act` costs the view's plugin through the six frames after it: the frames it asks for,
- *  the computed styles of the editor's elements it reads, and the transactions that write rooms.
- *  The wait asks for its own frames through the method it found, so they count for nothing. Six
- *  frames hold a reading, the room it writes, and a second reading that write could start. */
+/** Six frames include a room write and any reading it accidentally schedules. The wait uses the
+ *  unwrapped frame method, so only production work counts, including other installed plugins. */
 async function workFor(
   view: EditorView,
   plugin: Plugin<DecorationSet>,
-  act: () => void
+  act: () => void,
+  read?: Set<Element>
 ): Promise<{ frames: number; reads: number; writes: number }> {
   const window = view.dom.ownerDocument.defaultView;
   if (window === null) throw new Error("the editor's document has no window");
@@ -174,6 +171,7 @@ async function workFor(
   };
   window.getComputedStyle = (element, pseudo) => {
     if (view.dom.contains(element)) work.reads += 1;
+    read?.add(element);
     return computed.call(window, element, pseudo);
   };
   view.dispatch = (transaction) => {
@@ -229,6 +227,77 @@ test("typing in a nested list asks for no frame and reads no font, however long 
   }
 });
 
+test("Milkdown heading-id synchronization reads no unrelated font while typing in a long list", async () => {
+  for (const markdown of LISTS) {
+    await withMarksEditor(
+      `${markdown}  - ## Heading\n`,
+      async ({ view }) => {
+        await frames(view);
+        const unrelated = view.dom.querySelector("p");
+        if (unrelated === null) throw new Error("the list's paragraph is not drawn");
+        view.dispatch(
+          view.state.tr.setSelection(TextSelection.create(view.state.doc, endOfLastText(view)))
+        );
+        await frames(view);
+        let text = "Heading";
+        for (const character of "abcd") {
+          const read = new Set<Element>();
+          await workFor(view, nestingRoomPlugin.plugin(), () => typeText(view, character), read);
+          text += character;
+          const heading = view.dom.querySelector("h2");
+          expect(heading?.textContent).toBe(text);
+          expect(heading?.id).toBe(text.toLowerCase());
+          expect(read.has(unrelated)).toBe(false);
+          expect(rooms(view, "li").at(-1)).toBe(300);
+        }
+      },
+      {
+        access: "edit",
+        beforeBuild: (view) => {
+          drawFonts(view);
+          const sheet = view.dom.ownerDocument.createElement("style");
+          sheet.textContent =
+            ".outline-\\[\\#000\\] { color: black; } " +
+            "#root h1, #review-margin p { font-size: 10px; }";
+          view.dom.ownerDocument.head.append(sheet);
+        },
+      }
+    );
+  }
+});
+
+test("a synchronized heading id refreshes its own font and fonts outside its subtree", async () => {
+  for (const selector of ["h2#headingax", 'h2[id$="ax"]']) {
+    await withMarksEditor(
+      "- item\n  - ## Heading\n\n> # Other\n",
+      async ({ view }) => {
+        await frames(view);
+        expect(rooms(view, "li, blockquote")).toEqual([300, 300, 300]);
+        const heading = view.dom.querySelector("h2");
+        if (heading === null) throw new Error("the heading is not drawn");
+        const end = view.posAtDOM(heading, 0) + heading.textContent.length;
+        view.dispatch(view.state.tr.insertText("a", end));
+        await frames(view);
+        expect(view.dom.querySelector("h2")?.id).toBe("headinga");
+        const sheet = view.dom.ownerDocument.createElement("style");
+        sheet.textContent =
+          `${selector} { font-size: 40px; } ` +
+          `body:has(${selector}) blockquote h1 { font-size: 45px; }`;
+        view.dom.ownerDocument.head.append(sheet);
+        view.dispatch(view.state.tr.insertText("x", end + 1));
+        await frames(view);
+        expect(view.dom.querySelector("h2")?.id).toBe("headingax");
+        expect(rooms(view, "li, blockquote")).toEqual([400, 400, 450]);
+        view.dispatch(view.state.tr.delete(end + 1, end + 2));
+        await frames(view);
+        expect(view.dom.querySelector("h2")?.id).toBe("headinga");
+        expect(rooms(view, "li, blockquote")).toEqual([300, 300, 300]);
+      },
+      { access: "edit", beforeBuild: drawFonts }
+    );
+  }
+});
+
 test("a decoration's class refreshes the fonts under it with no change of document or props", async () => {
   await withRoomsView("> # Heading\n", async (view) => {
     const heading = view.dom.querySelector("h1");
@@ -277,6 +346,28 @@ test("an attribute a node view sets on its kept element refreshes the font it dr
     heading.removeAttribute("data-large");
     await frames(view);
     expect(rooms(view, "blockquote")).toEqual([300]);
+  });
+});
+
+test("an attribute on a kept heading refreshes contextual fonts outside its subtree", async () => {
+  await withRoomsView("> # Heading\n\n> other\n", async (view) => {
+    const sheet = view.dom.ownerDocument.createElement("style");
+    sheet.textContent =
+      'body:has(h1[data-large="true"]) blockquote:last-child p { font-size: 45px; }';
+    view.setProps({ nodeViews: { heading: retainedHeading } });
+    await frames(view);
+    const heading = view.dom.querySelector("h1");
+    if (heading === null) throw new Error("the heading is not drawn");
+    expect(rooms(view, "blockquote")).toEqual([300, 100]);
+    // happy-dom retains negative :has() matches after descendant attributes change.
+    view.dom.ownerDocument.head.append(sheet);
+    heading.setAttribute("data-large", "true");
+    await frames(view);
+    expect(view.dom.querySelector("h1")).toBe(heading);
+    expect(rooms(view, "blockquote")).toEqual([300, 450]);
+    heading.removeAttribute("data-large");
+    await frames(view);
+    expect(rooms(view, "blockquote")).toEqual([300, 100]);
   });
 });
 

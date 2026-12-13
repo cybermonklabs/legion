@@ -20,10 +20,10 @@
  * in each font in a probe on the page's body, outside the editor's DOM, and taken out again in
  * the same frame.
  *
- * Text and inline changes inside text blocks schedule nothing. Element changes can affect fonts
- * outside their subtree through contextual CSS selectors, so the next frame refreshes the drawing
- * after an element is added, removed, moved or changes attributes, including retained node views
- * and decorations.
+ * Text and inline changes inside text blocks schedule nothing. A text block's wrapper can also
+ * be replaced just to synchronize its derived id. That replacement needs no font read only when
+ * the applicable stylesheets prove ids irrelevant; otherwise attribute and element changes
+ * refresh the whole drawing because contextual selectors can affect fonts outside their subtree.
  * The observer stays connected during decoration writes: it ignores only style changes confined
  * to the room this plugin last assigned, not other changes made in the same update. A missing
  * room is read again because document replacement can drop decorations while retaining DOM.
@@ -160,6 +160,140 @@ function roomsOf(decorations: readonly Decoration[]): string {
     .join(" ");
 }
 
+function idsUsedByStyles(root: Element): ReadonlySet<string> | undefined {
+  const document = root.ownerDocument;
+  if (root.getRootNode() !== document) return undefined;
+  const ids = new Set<string>();
+  const seen = new Set<CSSStyleSheet>();
+  const sheetIsSafe = (sheet: CSSStyleSheet): boolean => {
+    if (seen.has(sheet)) return true;
+    seen.add(sheet);
+    return rulesAreSafe(sheet.cssRules);
+  };
+  const rulesAreSafe = (rules: CSSRuleList): boolean => {
+    for (const rule of rules) {
+      const styled = rule as CSSStyleRule;
+      if (rule.type === 1) {
+        // A hash escaped inside a utility class is not an id selector. Escapes elsewhere
+        // remain uncertain, including escaped attribute names and pseudo-classes.
+        const selector = styled.selectorText
+          .replace(/\.(?:\\(?:[0-9a-f]{1,6}\s?|[^\r\n\f])|[-\w\u0080-\uffff])+/gi, "")
+          .replace(/#([-\w\u0080-\uffff]+)/g, (_, id: string) => {
+            ids.add(id.toLowerCase());
+            return "";
+          });
+        if (/[#\\]|\[\s*(?:[-\w*]*\|)?id\b|:target\b|\/\*/i.test(selector)) return false;
+      } else if (rule.type === 3) {
+        const imported = (rule as CSSImportRule).styleSheet;
+        if (imported === null || !sheetIsSafe(imported)) return false;
+        continue;
+      } else if (
+        ![4, 5, 7, 8, 10, 12].includes(rule.type) &&
+        rule.constructor.name !== "CSSLayerBlockRule" &&
+        rule.constructor.name !== "CSSLayerStatementRule" &&
+        rule.constructor.name !== "CSSContainerRule" &&
+        rule.constructor.name !== "CSSNestedDeclarationsRule" &&
+        rule.constructor.name !== "CSSPropertyRule"
+      ) {
+        return false;
+      }
+      const initial = (rule as CSSRule & { initialValue?: string }).initialValue ?? "";
+      if (styled.style !== undefined || initial !== "") {
+        const declarations = `${styled.style?.cssText ?? ""} ${initial}`
+          .replace(
+            /\\([0-9a-f]{1,6})\s?|\\(.)/gi,
+            (_, hex: string | undefined, character: string) =>
+              hex === undefined ? character : String.fromCodePoint(Number.parseInt(hex, 16))
+          )
+          .replace(/\/\*[\s\S]*?\*\//g, "");
+        if (/\battr\(\s*(?:[-\w*]*\|)?id\b/i.test(declarations)) return false;
+      }
+      const nested = rule as CSSGroupingRule;
+      if (nested.cssRules !== undefined && !rulesAreSafe(nested.cssRules)) return false;
+    }
+    return true;
+  };
+  try {
+    if ([...document.styleSheets, ...(document.adoptedStyleSheets ?? [])].every(sheetIsSafe)) {
+      return ids;
+    }
+  } catch {
+    // An opaque sheet can contain contextual selectors just as a readable one can.
+  }
+  return undefined;
+}
+
+function replacedTextBlock(
+  record: MutationRecord,
+  records: readonly MutationRecord[]
+): { removal: MutationRecord; before: string | null; after: string | null } | undefined {
+  if (record.addedNodes.length !== 1 || record.removedNodes.length > 1) return undefined;
+  const after = record.addedNodes[0];
+  const position = records.indexOf(record);
+  const removal =
+    record.removedNodes.length === 1
+      ? record
+      : records.find(
+          (candidate, index) =>
+            index > position &&
+            candidate.target === record.target &&
+            candidate.type === "childList" &&
+            candidate.addedNodes.length === 0 &&
+            candidate.removedNodes.length === 1 &&
+            candidate.previousSibling === after
+        );
+  const before = removal?.removedNodes[0];
+  if (after.nodeType !== 1 || before?.nodeType !== 1 || before.parentNode !== null) {
+    return undefined;
+  }
+  const old = before as Element;
+  const fresh = after as Element;
+  if (
+    TEXT_BLOCKS[old.tagName] !== true ||
+    old.tagName !== fresh.tagName ||
+    old.namespaceURI !== fresh.namespaceURI ||
+    old.getAttribute("id") === fresh.getAttribute("id") ||
+    /attr|\\/i.test(fresh.getAttribute("style") ?? "") ||
+    old.attributes.length - Number(old.hasAttribute("id")) !==
+      fresh.attributes.length - Number(fresh.hasAttribute("id"))
+  ) {
+    return undefined;
+  }
+  for (const attribute of old.attributes) {
+    if (attribute.name !== "id" && fresh.getAttribute(attribute.name) !== attribute.value) {
+      return undefined;
+    }
+  }
+  if (
+    removal === undefined ||
+    after.parentNode !== record.target ||
+    after.nextSibling !== removal.nextSibling ||
+    (removal === record && after.previousSibling !== record.previousSibling)
+  ) {
+    return undefined;
+  }
+  // The later removal places the new wrapper immediately before the old one. Any other move
+  // of either wrapper invalidates that positional proof, even if the final siblings agree.
+  let children = 0;
+  for (const candidate of records) {
+    if (candidate.type !== "childList") continue;
+    for (const added of candidate.addedNodes) {
+      if (added === before || (added === after && candidate !== record)) return undefined;
+    }
+    for (const removed of candidate.removedNodes) {
+      if (removed === after || (removed === before && candidate !== removal)) return undefined;
+      if (candidate.target === before) {
+        if (removed !== after.childNodes[children]) return undefined;
+        children += 1;
+      }
+    }
+  }
+  if (old.hasChildNodes() || children === 0 || children !== after.childNodes.length) {
+    return undefined;
+  }
+  return { removal, before: old.getAttribute("id"), after: fresh.getAttribute("id") };
+}
+
 class NestingRoom implements PluginView {
   private readonly widths = new Map<string, number>();
   private given = new WeakMap<Element, string>();
@@ -211,13 +345,36 @@ class NestingRoom implements PluginView {
   };
 
   private readonly changed = (records: readonly MutationRecord[]): void => {
+    let ids: ReadonlySet<string> | undefined;
+    let readIds = false;
+    const unstyledId = (before: string | null, after: string | null): boolean => {
+      if (!readIds) {
+        ids = idsUsedByStyles(this.view.dom);
+        readIds = true;
+      }
+      return (
+        ids !== undefined &&
+        !ids.has((before ?? "").toLowerCase()) &&
+        !ids.has((after ?? "").toLowerCase())
+      );
+    };
+    const replacements = new Set<MutationRecord>();
     for (const record of records) {
+      if (replacements.has(record)) continue;
       if (record.target.nodeType !== 1) continue;
       const target = record.target as Element;
       if (record.type === "attributes") {
         const name = record.attributeName ?? "";
         if (record.oldValue === target.getAttribute(name)) continue;
         if (name === "style" && this.ownStyle(record, target)) continue;
+        if (
+          name === "id" &&
+          TEXT_BLOCKS[target.tagName] === true &&
+          !/attr|\\/i.test(target.getAttribute("style") ?? "") &&
+          unstyledId(record.oldValue, target.getAttribute("id"))
+        ) {
+          continue;
+        }
       } else {
         let elements = false;
         for (const node of record.addedNodes) {
@@ -229,6 +386,11 @@ class NestingRoom implements PluginView {
           }
         }
         if (!elements) continue;
+        const replacement = replacedTextBlock(record, records);
+        if (replacement !== undefined && unstyledId(replacement.before, replacement.after)) {
+          replacements.add(replacement.removal);
+          continue;
+        }
       }
       // readLevels reads neither inside text blocks (a typed mark wraps inline content there) nor
       // in slots and widgets. Attributes start at the parent so the target's own changes count.

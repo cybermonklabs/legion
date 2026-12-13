@@ -18,6 +18,7 @@ import {
   seedProject,
   seedView,
   shapeOf,
+  structuralDOMShape,
   visit,
   WINDOW,
 } from "./nesting-layout";
@@ -86,12 +87,22 @@ test(TITLE, async ({ browser }, testInfo) => {
     const storedShape = stored === undefined ? undefined : shapeOf(stored);
     const editorShape = shapeOf(await editorTree(editor));
     const drawn = await drawnShape(editor);
-    record.readings.document = { drawn, editor: editorShape, expected, stored: storedShape };
+    const structural = await structuralDOMShape(editor);
+    record.readings.document = {
+      drawn,
+      editor: editorShape,
+      expected,
+      stored: storedShape,
+      structural,
+    };
     expect.soft(storedShape, "the server stores the complete corpus document").toEqual(expected);
     expect
       .soft(editorShape, "the version editor holds the complete stored document")
       .toEqual(expected);
-    expect.soft(drawn, "the version draws the complete stored document").toEqual(expected);
+    expect
+      .soft(structural, "the version's authored DOM holds the complete stored document")
+      .toEqual(expected);
+    expect.soft(drawn.blocks, "the authored question's text is drawn").toContainEqual(question);
 
     const card = marginCard(page, ask.id).locator(`[data-ask-card="${ask.id}"]`);
     await expect(card).toBeVisible();

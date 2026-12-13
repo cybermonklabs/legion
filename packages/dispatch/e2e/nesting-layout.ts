@@ -338,10 +338,11 @@ export async function awaitEditor(page: Page, view: View, timeout: number): Prom
  *  second apart, agrees. */
 export async function awaitDrawn(page: Page, view: View, timeout: number): Promise<void> {
   await awaitEditor(page, view, timeout);
-  await settledValue("what the editor draws", () => editorOf(page, view).evaluate(readDrawnShape), {
-    intervals: [250],
-    timeout,
-  });
+  await settledValue(
+    "what the editor draws",
+    () => editorOf(page, view).evaluate(readDOMShape, "drawn"),
+    { intervals: [250], timeout }
+  );
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -417,9 +418,10 @@ export function shapeOf(tree: DocumentJSON): DocumentShape {
  *  or an `ol` is a list, an `li` its item, a `blockquote` a quote, a `section` that names a block
  *  type that typed block, and a `p`, a heading of its level or a `pre` a text block, whose text is
  *  its text but for what the editor draws that is not the document's (`contenteditable="false"`,
- *  a collaborator's caret). Any other element is read through, so a wrapper a node view draws
- *  around a block's content opens no level and parts no siblings. Runs in the page. */
-function readDrawnShape(root: Element): string {
+ *  a collaborator's caret). In drawn mode only visible text and boxes count. Boxless wrappers
+ *  can still draw text, and visibility can be restored below a hidden ancestor, so neither
+ *  discards a subtree. Other wrappers open no level and part no siblings. Runs in the page. */
+function readDOMShape(root: Element, mode: "drawn" | "structural"): string {
   const kinds: Record<string, string> = {
     BLOCKQUOTE: "blockquote",
     LI: "list_item",
@@ -437,52 +439,88 @@ function readDrawnShape(root: Element): string {
     PRE: "code_block",
   };
   const chrome = (element: Element): boolean => {
-    // ProseMirror's chrome markers stay fixed throughout this synchronous DOM snapshot.
     const nonEditable = element.getAttribute("contenteditable") === "false";
     return nonEditable || element.classList.value.includes("collab-cursor");
   };
-  const textOf = (element: Element): string => {
+  const textOf = (element: Element): { drawn: boolean; text: string } => {
+    const visible = mode === "structural" || getComputedStyle(element).visibility === "visible";
+    let drawn = mode === "structural" || (visible && element.getClientRects().length > 0);
     let text = "";
     for (const child of element.childNodes) {
-      if (child.nodeType === Node.TEXT_NODE) text += child.textContent ?? "";
-      else if (child instanceof Element && !chrome(child)) text += textOf(child);
+      if (child.nodeType === Node.TEXT_NODE && visible) {
+        let drawnText = mode === "structural";
+        if (!drawnText) {
+          const range = document.createRange();
+          range.selectNode(child);
+          drawnText = range.getClientRects().length > 0;
+        }
+        if (drawnText) {
+          drawn = true;
+          text += child.textContent ?? "";
+        }
+      } else if (child instanceof Element && !chrome(child)) {
+        const contents = textOf(child);
+        drawn ||= contents.drawn;
+        text += contents.text;
+      }
     }
-    return text;
+    return { drawn, text };
   };
   const blocks: { level: number; path: string; text: string }[] = [];
   const structure: string[] = [];
-  const walk = (element: Element, path: readonly string[], level: number): void => {
+  const walk = (element: Element, path: readonly string[], level: number): boolean => {
+    let drawn =
+      mode === "structural" ||
+      (getComputedStyle(element).visibility === "visible" && element.getClientRects().length > 0);
     for (const child of element.children) {
       if (chrome(child)) continue;
       const text = texts[child.tagName];
       if (text !== undefined) {
+        const contents = textOf(child);
+        if (!contents.drawn) continue;
         structure.push(text);
-        blocks.push({ level, path: [...path, text].join(">"), text: textOf(child) });
+        blocks.push({ level, path: [...path, text].join(">"), text: contents.text });
+        drawn = true;
         continue;
       }
-      // The node type marker stays fixed throughout this synchronous DOM snapshot.
       const kind = kinds[child.tagName] ?? child.getAttribute("data-proof-block-type");
       if (kind === undefined || kind === null) {
-        walk(child, path, level);
+        drawn = walk(child, path, level) || drawn;
       } else {
         const list = kind === "bullet_list" || kind === "ordered_list";
+        const opening = structure.length;
         structure.push(`open ${kind}`);
-        walk(child, [...path, kind], level + (list ? 0 : 1));
-        structure.push(`close ${kind}`);
+        if (walk(child, [...path, kind], level + (list ? 0 : 1))) {
+          structure.push(`close ${kind}`);
+          drawn = true;
+        } else {
+          structure.length = opening;
+        }
       }
     }
+    return drawn;
   };
   walk(root, [], 0);
   return JSON.stringify({ blocks, structure });
 }
 
-/** The shape the editor draws. The row calls it once `awaitDrawn` has read the drawing still. */
-export async function drawnShape(editor: Locator): Promise<DocumentShape> {
-  const { blocks, structure } = JSON.parse(await editor.evaluate(readDrawnShape)) as {
+async function shapeFromDOM(editor: Locator, mode: "drawn" | "structural"): Promise<DocumentShape> {
+  const { blocks, structure } = JSON.parse(await editor.evaluate(readDOMShape, mode)) as {
     blocks: TextBlock[];
     structure: string[];
   };
   return shapeOfBlocks(blocks, structure);
+}
+
+/** Only drawn blocks count here: a hidden required block must part the page from its stored tree. */
+export function drawnShape(editor: Locator): Promise<DocumentShape> {
+  return shapeFromDOM(editor, "drawn");
+}
+
+/** A closed ask renders its options in card rows, not in the authored list. Its full source DOM
+ *  must still agree with the stored tree independently of the editor's own model. */
+export function structuralDOMShape(editor: Locator): Promise<DocumentShape> {
+  return shapeFromDOM(editor, "structural");
 }
 
 /** The editor's own document, as ProseMirror writes it as JSON, read as text through the check's
@@ -1446,7 +1484,7 @@ export async function typeAtDeepestEnd(
 }
 
 interface CaretReading {
-  readonly caret: Box;
+  readonly caret: Box | null;
   readonly column: Box;
   readonly diagnostics: unknown;
   readonly inside: boolean;
@@ -1457,7 +1495,7 @@ interface CaretReading {
  *  the check's handle. The editor must hold the focus, the page's selection must be one collapsed
  *  range inside `target`'s block at the editor's own collapsed selection, and that selection must
  *  stand at the block's end. The editor's model position alone survives a blur and a page
- *  selection moved elsewhere, so it is not read alone. */
+ *  selection moved elsewhere, so only the DOM range's own visible rectangle is measured. */
 export async function caretPlace(editor: Locator, target: TypingTarget): Promise<CaretReading> {
   const text = await editor.evaluate((dom, wanted) => {
     const handle = window.__dispatchEditorHandles?.get(dom);
@@ -1509,14 +1547,38 @@ export async function caretPlace(editor: Locator, target: TypingTarget): Promise
     if (model.head !== end) {
       problems.push("the model selection is not at the end of the last/deepest target block");
     }
-    const at = view.coordsAtPos(model.head);
+    const range =
+      selection?.rangeCount === 1 && selection.isCollapsed ? selection.getRangeAt(0) : null;
+    const element = anchor instanceof Element ? anchor : anchor?.parentElement;
+    const visible =
+      element !== undefined &&
+      element !== null &&
+      getComputedStyle(element).visibility === "visible";
+    const rects = range === null ? [] : [...range.getClientRects()];
+    const valid = (rect: DOMRect): boolean =>
+      [rect.left, rect.right, rect.top, rect.bottom, rect.width, rect.height].every(
+        Number.isFinite
+      ) &&
+      rect.width >= 0 &&
+      rect.height > 0 &&
+      rect.right >= rect.left &&
+      rect.bottom > rect.top;
+    let at = visible ? rects.find(valid) : undefined;
+    if (at === undefined && range !== null && visible) {
+      const bounds = range.getBoundingClientRect();
+      if (valid(bounds)) at = bounds;
+    }
+    if (at === undefined) problems.push("the DOM selection has no visible caret rectangle");
     const column = dom.getBoundingClientRect();
     const top = Math.max(column.top, 0);
     const bottom = Math.min(column.bottom, window.innerHeight);
     const left = Math.max(column.left, 0);
     const right = Math.min(column.right, window.innerWidth);
     return JSON.stringify({
-      caret: { height: at.bottom - at.top, left: at.left, top: at.top, width: at.right - at.left },
+      caret:
+        at === undefined
+          ? null
+          : { height: at.height, left: at.left, top: at.top, width: at.width },
       column: { height: bottom - top, left, top, width: right - left },
       diagnostics: {
         activeElement: {
@@ -1535,6 +1597,13 @@ export async function caretPlace(editor: Locator, target: TypingTarget): Promise
           inTarget,
           mappingErrors,
           ranges: selection?.rangeCount ?? 0,
+          rectangles: rects.map((rect) => ({
+            height: rect.height,
+            left: rect.left,
+            top: rect.top,
+            width: rect.width,
+          })),
+          visible,
         },
         focused,
         model: { anchor: model.anchor, empty: model.empty, head: model.head },
@@ -1546,6 +1615,7 @@ export async function caretPlace(editor: Locator, target: TypingTarget): Promise
   const reading = JSON.parse(text) as Omit<CaretReading, "inside">;
   const { caret, column } = reading;
   const inside =
+    caret !== null &&
     caret.left >= column.left - TOLERANCE_PX &&
     caret.left + caret.width <= column.left + column.width + TOLERANCE_PX &&
     caret.top >= column.top - TOLERANCE_PX &&
