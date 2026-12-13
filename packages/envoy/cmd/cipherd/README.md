@@ -348,6 +348,9 @@ Each attempt and its before/after progress are retained separately before anothe
 The final invocation must itself exit 0, reconcile and report ready within its own original end; the driver's later index and list checks must pass, and their time is recorded, not bounded.
 Durations are never added into a passing duration, and a second failure never permits a third invocation.
 An exhausted cap remains failed or incomplete evidence, not a proposal to retry until success.
+Each scale also records `relations` beside `derived_bytes` for `pending_memberships`, `pending_membership_entries` and `pending_membership_generations`.
+Each relation reports heap, index and total bytes, exact row counts, live/dead tuple statistics, `relpages` and `relallvisible`.
+Both membership relations must have rows and nonzero index/total storage, and active entries cannot outnumber anchors.
 These source bounds grant no larger proof envelope: the complete inventory still requires separate finite admission before a native run.
 The four unfinished-phase cases each spend that full allowance, and each requires its own
 `failing_stage`: `seed`, `cutover`, `backfill` or `reconciliation`.
@@ -365,6 +368,15 @@ least two SQLSTATE `55P03` refusals on the runner's backend, the first no earlie
 150 seconds before the original end.
 An early process exit is `UNKNOWN`; durations end when the process exits, not when
 the driver later reads its result.
+Head recovery from either checkpoint and from each deadline interruption preserves the generation and cannot regress seeded or backfilled counts, or clear a completed seed flag.
+The evidence records this comparison as `recovery_monotone`.
+
+`reconciliation/restarts-from-beginning` checks the interrupted anchor scan and the clean post-repair run.
+The clean run must start `reconcile_anchors` at the empty cursor and execute all three loops: `reconcile_anchors`, `reconcile_sources` and `reconcile_entries`, with each count retained in evidence.
+Three further rows use separate, initialized disposable clones: `reconciliation/refuses-active-missing`, `reconciliation/refuses-active-extra-empty` and `reconciliation/refuses-active-stale-intervals`.
+They respectively remove a live pending record's active entry, add an all-null entry for an empty anchor, and clear a live active entry's pending interval, without changing the anchor.
+Each violation must remain through a native nonzero migrate refusal at `failing_stage=reconciliation`, with readiness false.
+Repairing the entry must then allow native completion and equal authoritative lists.
 
 The size-one row requires one backend, whose PID the observer reads from BackendKeyData
 and `pg_stat_activity` confirms, to run the migration-runner lock, every version record,
@@ -425,6 +437,15 @@ validated target ID and its backend while the operation runs, then the independe
 committed source result.
 Missing or ambiguous provenance remains `UNKNOWN`; an unrelated background writer cannot
 qualify a delayed operation.
+
+`source_write_latency_and_lock_waits_during_backfill` measures both writer images on the one-times clone; its `/tenfold` row repeats the measurement on the tenfold clone.
+The original latency bounds and source-lock attribution apply at both scales.
+Outside the latency windows, each successful create must leave its record's active entry present and its successful cancel must remove that entry while keeping the anchor.
+These committed per-record transitions supply `active_inserts` and `active_deletes`; every counted create/cancel pair must have both, and the operation count alone supplies neither.
+Completion also needs both statistics reads to succeed with readings of both relations, no more active entries than anchors in either reading, and at least one new anchor for each pair.
+The `churn` evidence retains those transitions, both relations' exact before/after row counts and their asynchronous insert/update/delete/live/dead tuple statistics and deltas.
+Those statistics include backfill and are not per-writer counts: a baseline can see committed rows whose counts are not yet published, and a later backend exit can publish work committed before it.
+Forcing the observer connection's next flush does not flush the writers, so `diagnostic_statistics_match` is evidence only and never a completion gate.
 The shared metric fetch/parser preserves existing callers' label-text keys and absent-target
 behavior.
 Legacy absence evidence additionally requires a successful complete text exposition with
@@ -550,6 +571,9 @@ Registration, successful builds and focused regression tests are not native cont
 
 The active-maintenance history uses a small database of its own, booted through this label's retained serving binary.
 It installs the same source-tracking split as the package test: generation 1 is ready, while the current incomplete generation inherits seed-install and tracking flags.
+Before head migrates this database, `compatibility/prior-ready-does-not-activate-incomplete` sends an explicit `GET /v1/pending?approver=ada@example.com&limit=100` through the head serving broker.
+With generation 1 ready and generation 2 incomplete, the response must be HTTP 200 and contain the complete signed legacy population, larger than 100, with no pagination cursor.
+It must log the current generation's unready WARN and increment its unready metric, without changing generation progress.
 Its authenticated restricted writer holds anchor rights but no active-entry rights.
 Actual source INSERT and terminal-event UPDATE execute before the pending files, while the final later-grant transaction is uncommitted, and after that transaction commits.
 Head must leave active maintenance absent until those grants commit, then install it despite tracking already being active.
@@ -579,10 +603,15 @@ For the fast local privilege and evidence-verdict checks and driver smoke, on a 
 ```sh
 BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   go test -tags=hotreadsprocess -vet=off ./cmd/cipherd \
-  -run '^TestMembership(AnchorRightsExact|ActiveDeleteRightsRollback|DriverSmoke|PSQLNativeSQLState|ObserverJudgesTheActualRunner|ObserverLabelsTransactions|ReadbackPreservesReadyOnActiveMaintenanceFailure|HistoryRequiresTheOmissionCause|HistoryRejectsIncompleteReports|HistoryNullablePredicatesRemainAssertions|HistoryNullableIdentitiesRemainAssertions|FreshBootTraceJudgment|FreshBootRequiresItsCause|FreshBootWitnessReadsServingPrefix|LegacyUpgradeRequiresNativeCause|ScaleFiniteResumption|CommandDeadlineAttribution)$' -count=1 -timeout=60s -v
+  -run '^TestMembership(ActiveCorruptionControls|PriorReadyDoesNotActivateIncomplete|DerivedStorageEvidence|ChurnCompletionIgnoresAsynchronousStatistics|AnchorRightsExact|ActiveDeleteRightsRollback|DriverSmoke|PSQLNativeSQLState|ObserverJudgesTheActualRunner|ObserverLabelsTransactions|ReadbackPreservesReadyOnActiveMaintenanceFailure|HistoryRequiresTheOmissionCause|HistoryRejectsIncompleteReports|HistoryNullablePredicatesRemainAssertions|HistoryNullableIdentitiesRemainAssertions|FreshBootTraceJudgment|FreshBootRequiresItsCause|FreshBootWitnessReadsServingPrefix|LegacyUpgradeRequiresNativeCause|ScaleFiniteResumption|CommandDeadlineAttribution)$' -count=1 -timeout=60s -v
 ```
 
 These local tests start no brokers and load no historical corpus.
+`TestMembershipActiveCorruptionControls` runs the three corruption/refusal/repair sequences through the same SQL helper as M4, using the real `store.MigrateAll` runner without building another broker.
+`TestMembershipPriorReadyDoesNotActivateIncomplete` reads the same signed population through `requests.Machine.PendingPageForApprover` with generation 1 ready, generation 2 incomplete and its active population missing.
+It requires the complete legacy answer with a nil continuation, exactly one generation-2 fallback WARN among any other log records, and that generation's fallback counter.
+`TestMembershipDerivedStorageEvidence` checks the three physical relation readings on a small migrated database with four anchors, two active entries and two generations, each count read under its relation's name.
+`TestMembershipChurnCompletionIgnoresAsynchronousStatistics` drives the online-writer churn completion predicate: lagging or early-published tuple counters cannot fail exact committed transitions, while a missing transition, an incomplete pair, a failed or missing relation reading or an impossible anchor or active count fails it.
 `TestMembershipDriverSmoke` uses 209 source rows and checks TCP role identity,
 SQLSTATE `42501` with source rollback after revoking anchor UPDATE, the event-id
 sequence control, every unique mutation anchor, missing/extra membership rows,
