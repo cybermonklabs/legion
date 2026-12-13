@@ -112,10 +112,16 @@ func (m *Machine) GitHubAppNarrowing(raw json.RawMessage) (GitHubAppNarrowing, e
 // same way, since the record a person decides holds the signed object, which names neither the
 // profile nor the target.
 func (m *Machine) CreateNarrowed(ctx context.Context, enrollmentID, compactRequest, sessionID string, narrowing GitHubAppNarrowing) (Request, error) {
+	return m.CreateNarrowedReplacing(ctx, enrollmentID, compactRequest, sessionID, narrowing, "")
+}
+
+// CreateNarrowedReplacing is CreateNarrowed with a grant to replace (CreateReplacing), or an
+// ordinary narrowed request when replaces is empty.
+func (m *Machine) CreateNarrowedReplacing(ctx context.Context, enrollmentID, compactRequest, sessionID string, narrowing GitHubAppNarrowing, replaces string) (Request, error) {
 	if m.GitHubAppFieldOff {
 		return Request{}, ErrGitHubAppFieldRefused
 	}
-	return m.create(ctx, enrollmentID, compactRequest, sessionID, &narrowing)
+	return m.create(ctx, enrollmentID, compactRequest, sessionID, &narrowing, replaces)
 }
 
 // checkNarrowedObject refuses a request object a github_app field cannot narrow: one naming other

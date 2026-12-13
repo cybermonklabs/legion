@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/serverwait"
@@ -112,6 +113,12 @@ func (c *Client) Route(path string) string { return c.base.Raw() + path }
 // reads of that set: enroll --pod waits it out, and renew waits at least it before its next
 // renewal. It is a span this client reads and prints itself, which no credential the address
 // carries can fill, so it is read whatever the address.
+//
+// bound is the lifetime a GRANT_REQUIRES_LIFETIME refusal names (cipherclient.LifetimeBound),
+// which errors.As reads through Unwrap, and nil for every other answer and for that refusal from a
+// broker from before max_lifetime_seconds. It is a number of seconds, which no credential the
+// address carries can fill either, and nothing a refusal prints reads it, so the refusal prints as
+// it did before the broker named it.
 type APIError struct {
 	Status     int
 	Code       string
@@ -122,6 +129,7 @@ type APIError struct {
 	// withheld is whether the answer came from an address that is not clean, so that none of
 	// its text prints: the decision DoStatus made, read by Error and Withheld.
 	withheld bool
+	bound    *cipherclient.LifetimeBoundError
 }
 
 // MaxRetryAfter caps the wait a 503's Retry-After asks for (APIError.RetryAfter), as the broker's
@@ -163,6 +171,15 @@ func (e *APIError) Withheld() bool { return e.withheld }
 // (a redirect) holds no broker text, and says nothing.
 func (e *APIError) Says(phrase string) bool {
 	return e.said != nil && strings.Contains(*e.said, phrase)
+}
+
+// Unwrap is the lifetime bound this refusal names (bound), so a caller reads it with errors.As,
+// and nil where it names none.
+func (e *APIError) Unwrap() error {
+	if e.bound == nil {
+		return nil
+	}
+	return e.bound
 }
 
 // EnrollmentEnded reports whether this refusal is the broker's answer to a proof naming an
@@ -281,6 +298,7 @@ func (c *Client) DoStatus(ctx context.Context, method, url string, body []byte, 
 			RetryAfter: retryAfter,
 			said:       &envelope.Error,
 			withheld:   !c.base.Clean(),
+			bound:      cipherclient.LifetimeBound(data),
 		}
 	}
 	return resp.StatusCode, data, nil
