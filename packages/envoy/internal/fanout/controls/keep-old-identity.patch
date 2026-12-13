@@ -5,8 +5,8 @@ It must fail TestCopiesAfterARestoreNameTheNewIdentity:
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -384,7 +384,8 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
- // succeeds.
+@@ -430,7 +430,8 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
+ // read that fails leaves the writer with no identity, so it writes nothing until a read succeeds.
  func (w *CopyWriter) readAfterHold(ctx context.Context) error {
  	reconnects, violation := w.holdMarks()
 -	if w.identity != "" && reconnects == w.reconnects && violation == w.violation {

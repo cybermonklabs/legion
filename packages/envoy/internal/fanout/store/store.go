@@ -141,12 +141,18 @@ var (
 	// ErrActivationRefused is the stop at a contender's activation: the owner key is no longer at
 	// the revision the contender wrote, or the contender has not installed both fences.
 	ErrActivationRefused = errors.New("store: the activation was refused")
-	// ErrRestored is the stop at a restore the owner's copy writer read after a writer hold: a
+	// ErrRestored is the stop at a restore the owner's copy writer read after a writer hold, a
 	// recovery record of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES or envoy_fanout it had not read at its
-	// owner's activation. The owner stops before any later copy, and the replica that acquires the
-	// partition next recovers from the restore at its activation.
+	// owner's activation, where either fence no longer holds the owner's own version
+	// (CopyWriter.RecoverInPlace): the replica that acquires the partition next recovers from the
+	// restore at its activation.
 	ErrRestored = errors.New("store: a stream was restored since the owner's activation")
 )
+
+// ErrRecoverInPlace is wrapped by the error of each store of a copy writer that read a restore
+// after a writer hold and has not recovered from it in place yet (CopyWriter.Restored,
+// CopyWriter.RecoverInPlace). The owner does not stop: its source stays unsettled.
+var ErrRecoverInPlace = errors.New("store: a stream was restored since the copy writer's last read; its owner recovers in place first")
 
 // ErrSuperseded is wrapped by an error where a higher term holds the partition: the owner key moved
 // past the revision a write named, or a fence holds a version of a higher term.

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -267,7 +268,7 @@ func (w *world) expire(seq uint64) {
 // the head key moved.
 func (w *world) commitRetirement(seq uint64, c string) (uint64, bool) {
 	w.t.Helper()
-	msg, err := w.leader.Get(testnats.Context(w.t), bus.Stream, seq)
+	msg, err := w.leader.MessageAt(testnats.Context(w.t), bus.Stream, seq)
 	if err != nil {
 		w.t.Fatalf("read the retirement request at %d: %v", seq, err)
 	}
@@ -303,6 +304,12 @@ func (w *world) snapshot(stream string) testnats.StreamSnapshot {
 // restore of ENVOY_NOTIFICATIONS makes the arm's durable again as provisioning makes it. It
 // returns the record as a link of the stream's chain (listenerwire.RecoveryLink).
 func (w *world) restore(stream string, snap testnats.StreamSnapshot, recoveryID string) listenerwire.RecoveryLink {
+	return w.restoreWith(stream, snap, recoveryID, func() {})
+}
+
+// restoreWith is restore, with trim run on the restored stream before its recovery record is
+// written.
+func (w *world) restoreWith(stream string, snap testnats.StreamSnapshot, recoveryID string, trim func()) listenerwire.RecoveryLink {
 	w.t.Helper()
 	ctx := testnats.Context(w.t)
 	if err := w.operator.DeleteStream(ctx, stream); err != nil {
@@ -316,10 +323,11 @@ func (w *world) restore(stream string, snap testnats.StreamSnapshot, recoveryID 
 		w.t.Fatalf("open JetStream: %v", err)
 	}
 	testnats.AwaitStreamCopies(w.t, legacy, stream, 3)
+	trim()
 	info := w.streamInfo(stream)
 	link := listenerwire.RecoveryLink{
 		RecoveryID: recoveryID, From: info.Config.Metadata[bus.StreamIDMetadataKey],
-		To: "restored-" + recoveryID, RestoredThrough: info.State.LastSeq,
+		To: id.New(), RestoredThrough: info.State.LastSeq,
 	}
 	record, err := listenerwire.EncodeCatchup(listenerwire.CatchupRecoveryRecord{
 		RecoveryID: link.RecoveryID, PreviousStreamID: link.From, StreamID: link.To, RestoredThrough: link.RestoredThrough,
@@ -408,6 +416,8 @@ type mailboxMessage struct {
 	// source is a copy's source position, or a registration or repository_withheld marker's.
 	sourceStream string
 	sourceSeq    uint64
+	// msgID is its Nats-Msg-Id, from which a repository_withheld marker's source is read.
+	msgID string
 }
 
 // mailbox is every message of model context c's mailbox, oldest first, at the leader.
@@ -415,7 +425,7 @@ func (w *world) mailbox(c string) []mailboxMessage {
 	var out []mailboxMessage
 	for _, msg := range w.messagesOn(native.MailboxStream, mailboxOf(w.t, c)) {
 		header := natsgo.Header(msg.Header)
-		m := mailboxMessage{seq: msg.Sequence, kind: "copy", sourceStream: header.Get(native.HeaderSourceStreamID)}
+		m := mailboxMessage{seq: msg.Sequence, kind: "copy", sourceStream: header.Get(native.HeaderSourceStreamID), msgID: header.Get(native.HeaderNatsMsgID)}
 		switch marker := header.Get(native.HeaderMarker); {
 		case marker == native.MarkerRegistration:
 			m.kind = "register"
@@ -460,7 +470,7 @@ func waitPast(at time.Time, window time.Duration) {
 // storedAt is the stored time of the message of ENVOY_NOTIFICATIONS at seq.
 func (w *world) storedAt(seq uint64) time.Time {
 	w.t.Helper()
-	msg, err := w.leader.Get(testnats.Context(w.t), bus.Stream, seq)
+	msg, err := w.leader.MessageAt(testnats.Context(w.t), bus.Stream, seq)
 	if err != nil {
 		w.t.Fatalf("read the source at %d: %v", seq, err)
 	}
@@ -469,17 +479,3 @@ func (w *world) storedAt(seq uint64) time.Time {
 
 // streamLast is stream's last sequence.
 func (w *world) streamLast(stream string) uint64 { return w.streamInfo(stream).State.LastSeq }
-
-// contextsOf is each model context the catch-up stand-in has made a head of, in COPY_ORDER.
-func (w *world) contextsMade() []string {
-	var out []string
-	for _, c := range modelContexts {
-		if _, ok := w.contexts[c]; ok {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
-var _ = slices.Contains[[]string]
-var _ = fmt.Sprint

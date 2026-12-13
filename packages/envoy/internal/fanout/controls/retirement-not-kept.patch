@@ -1,0 +1,17 @@
+Control retirement-not-kept of the absence retirement: a retirement request the admission refuses
+is dropped instead of kept for the owner's next check. The core owes a request once for each
+revision of the context's head, so the request never reaches the stream once capacity returns.
+It must fail TestARefusedRetirementRequestIsStoredOnceCapacityReturns:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestARefusedRetirementRequestIsStoredOnceCapacityReturns$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/routed.go
++++ b/packages/envoy/internal/fanout/scan/routed.go
+@@ -173,7 +173,7 @@
+ 			}
+ 			p.log.Warn("the owner could not store a retirement request; it requests it again at its next check",
+ 				"session", w.Session, "context", w.Context, "revision", w.Revision, "error", err)
+-			p.retirements = append(p.retirements, w)
++			// Control retirement-not-kept: a refused retirement request is dropped.
+ 		}
+ 	}
+ 	return nil

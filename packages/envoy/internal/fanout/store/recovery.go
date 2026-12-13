@@ -168,6 +168,53 @@ func (w *CopyWriter) Recover(ctx context.Context) (*Recovery, error) {
 	if err != nil {
 		return nil, err
 	}
+	return w.recoverFrom(ctx, streams, nil)
+}
+
+// Restored reports whether the writer read, after a writer hold, a recovery record it did not
+// read at its owner's activation or last in-place recovery: a restore the live owner recovers from
+// in place (RecoverInPlace) before its next write. It stops nothing; until that recovery every
+// store answers ErrRecoverInPlace.
+func (w *CopyWriter) Restored(ctx context.Context) (bool, error) {
+	if err := w.owner.Err(); err != nil {
+		return false, err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.readAfterHold(ctx); err != nil && !errors.Is(err, ErrRecoverInPlace) {
+		return false, err
+	}
+	return w.restored, nil
+}
+
+// RecoverInPlace is the live owner's recovery from a restore it read after a writer hold
+// (Restored), under its own term: it reads both fences at their streams' leaders first and stops
+// the owner (ErrRestored) unless each still holds the owner's own version, since a restore or a
+// takeover may have replaced it; then takes the chains and ENVOY_MAILBOXES' identity as they stand
+// now as the writer's, and answers the recovery as Recover does, except that the rebuild ends at
+// reached, the source the owner had reached, mapped through ENVOY_NOTIFICATIONS' chain and so never
+// above a restore's restored_through on the way.
+func (w *CopyWriter) RecoverInPlace(ctx context.Context, reached protocol.Position) (*Recovery, error) {
+	if err := w.owner.Err(); err != nil {
+		return nil, err
+	}
+	if err := w.owner.checkFences(ctx); err != nil {
+		return nil, err
+	}
+	w.mu.Lock()
+	err := w.acceptRestore(ctx)
+	streams := w.streams
+	w.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return w.recoverFrom(ctx, streams, &reached)
+}
+
+// recoverFrom is the recovery from streams, the chains the writer read: Recover's for a restarted
+// owner, whose rebuild ends at its checkpoint, and RecoverInPlace's for a live one, whose rebuild
+// ends at reached. Past that boundary the owner copies as it does any source.
+func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, reached *protocol.Position) (*Recovery, error) {
 	checkpoint, checkpointSeq, err := readCheckpoint(ctx, w.client, w.owner.cfg.Partition)
 	if err != nil {
 		return nil, err
@@ -197,10 +244,25 @@ func (w *CopyWriter) Recover(ctx context.Context) (*Recovery, error) {
 		rec.After.Seq = floor
 	}
 	rec.Through = rec.After.Seq
-	if restored {
-		rec.Through = max(tail.LastSequence, rec.After.Seq)
+	boundary := reached
+	if boundary == nil && checkpoint != nil {
+		boundary = &protocol.Position{StreamID: checkpoint.SourceStreamID, Seq: checkpoint.SourceSeq}
+	}
+	if restored && boundary != nil {
+		rec.Through = max(mapBoundary(source, *boundary), rec.After.Seq)
 	}
 	return rec, nil
+}
+
+// mapBoundary is boundary, a source position, under chain's identity: unchanged under that
+// identity, and otherwise mapped through chain's restores, at the lower of its sequence and each
+// restored_through on the way; 0 where no chain of records links its identity to chain's.
+func mapBoundary(chain listenerwire.RecoveryChain, boundary protocol.Position) uint64 {
+	if boundary.StreamID == chain.Identity {
+		return boundary.Seq
+	}
+	seq, _ := chain.Map(boundary.StreamID, boundary.Seq)
+	return seq
 }
 
 // recoverCheckpoint sets rec's start, restores and gaps from the partition's checkpoint and the
@@ -275,56 +337,99 @@ type RebuildArm interface {
 	State() protocol.State
 }
 
-// Rebuild rebuilds the partition's copies from rec, the recovery Recover answered, through arm. It
-// stores rec's gap markers in each registered mailbox of the partition, as arm's core holds it, in
-// rec's order; hands arm each message of ENVOY_NOTIFICATIONS after rec.After through rec.Through, in
-// stream order, read at the stream's leader, each as a source of rec.Chain's identity; and, once
-// the rebuild has passed rec.Through, stores a rebuild_complete marker of each recovery id of
-// rec.Restores in each registered mailbox, after the rebuilt copies. Each store is the writer's:
-// a copy of the source the restored mailbox stream's newest copy of the partition names, which that
-// stream holds at or below its restored tail, is taken as stored there, since a restored stream's
-// duplicate window need not hold its id; and any other copy is stored under its copy id. An error
-// leaves the rest unstored, so the activation that recovers next rebuilds again.
+// Rebuild rebuilds the partition's copies from rec, the recovery Recover or RecoverInPlace
+// answered, through arm: StartRebuild, then each Step until the rebuild is done. An error leaves the
+// rest unstored, so the activation that recovers next rebuilds again.
 func (w *CopyWriter) Rebuild(ctx context.Context, rec *Recovery, arm RebuildArm) error {
-	if err := w.storeInRegistered(ctx, arm, rec.Gaps); err != nil {
+	r, err := w.StartRebuild(ctx, rec, arm)
+	if err != nil {
 		return err
 	}
-	w.mu.Lock()
-	w.held = rec.held
-	w.mu.Unlock()
-	defer func() {
-		w.mu.Lock()
-		w.held = nil
-		w.mu.Unlock()
-	}()
-	for next := rec.After.Seq + 1; next <= rec.Through; {
-		msg, err := w.client.NextBySubject(ctx, bus.Stream, ">", next)
-		if errors.Is(err, bus.ErrNoMessage) {
-			break
-		}
+	for {
+		done, err := r.Step(ctx)
 		if err != nil {
-			return fmt.Errorf("store: read the source at %d to rebuild: %w", next, err)
+			w.setHeld(nil)
+			return err
 		}
-		if msg.Sequence > rec.Through {
-			break
+		if done {
+			return nil
 		}
-		src := protocol.Source{
-			StreamID: rec.Chain.Identity, Seq: msg.Sequence, Subject: msg.Subject,
-			StoredAt: msg.Time, Header: msg.Header, Data: msg.Data,
+	}
+}
+
+// Rebuilding is a rebuild under way from a recovery (StartRebuild), which its owner's arm drives
+// one source at a time (Step).
+type Rebuilding struct {
+	w    *CopyWriter
+	rec  *Recovery
+	arm  RebuildArm
+	next uint64
+	done bool
+}
+
+// StartRebuild starts the rebuild of the partition's copies from rec through arm: it stores rec's
+// gap markers in each registered mailbox of the partition, as arm's core holds it, in rec's order,
+// and takes the copies the restored mailbox stream holds (Recovery.held) as stored until the
+// rebuild is done. Each store is the writer's: a copy of the source the restored mailbox stream's
+// newest copy of the partition names, which that stream holds at or below its restored tail, is
+// taken as stored there, since a restored stream's duplicate window need not hold its id; and any
+// other copy is stored under its copy id.
+func (w *CopyWriter) StartRebuild(ctx context.Context, rec *Recovery, arm RebuildArm) (*Rebuilding, error) {
+	if err := w.storeInRegistered(ctx, arm, rec.Gaps); err != nil {
+		return nil, err
+	}
+	w.setHeld(rec.held)
+	return &Rebuilding{w: w, rec: rec, arm: arm, next: rec.After.Seq + 1}, nil
+}
+
+// Step hands the arm the next message of ENVOY_NOTIFICATIONS after the last it handed, through
+// rec.Through, read at the stream's leader, as a source of rec.Chain's identity, and reports false;
+// once the rebuild has passed rec.Through, it stores a rebuild_complete marker of each recovery id
+// of rec.Restores in each registered mailbox, after the rebuilt copies, and reports true from then
+// on. An error leaves the step to be taken again.
+func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
+	if r.done {
+		return true, nil
+	}
+	if r.next <= r.rec.Through {
+		msg, err := r.w.client.NextBySubject(ctx, bus.Stream, ">", r.next)
+		switch {
+		case errors.Is(err, bus.ErrNoMessage):
+		case err != nil:
+			return false, fmt.Errorf("store: read the source at %d to rebuild: %w", r.next, err)
+		case msg.Sequence <= r.rec.Through:
+			src := protocol.Source{
+				StreamID: r.rec.Chain.Identity, Seq: msg.Sequence, Subject: msg.Subject,
+				StoredAt: msg.Time, Header: msg.Header, Data: msg.Data,
+			}
+			if err := r.arm.Process(ctx, src); err != nil {
+				return false, fmt.Errorf("store: rebuild the source at %d: %w", msg.Sequence, err)
+			}
+			r.next = msg.Sequence + 1
+			return false, nil
 		}
-		if err := arm.Process(ctx, src); err != nil {
-			return fmt.Errorf("store: rebuild the source at %d: %w", msg.Sequence, err)
-		}
-		next = msg.Sequence + 1
+		r.next = r.rec.Through + 1
 	}
 	var completes []Marker
-	for _, link := range rec.Restores {
+	for _, link := range r.rec.Restores {
 		m := Marker{Kind: native.MarkerRebuildComplete, RecoveryID: link.RecoveryID}
 		if !slices.Contains(completes, m) {
 			completes = append(completes, m)
 		}
 	}
-	return w.storeInRegistered(ctx, arm, completes)
+	if err := r.w.storeInRegistered(ctx, r.arm, completes); err != nil {
+		return false, err
+	}
+	r.w.setHeld(nil)
+	r.done = true
+	return true, nil
+}
+
+// setHeld sets the copies the rebuild under way takes as stored (Recovery.held); nil outside one.
+func (w *CopyWriter) setHeld(held map[string]uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.held = held
 }
 
 // storeInRegistered stores each of markers in each registered mailbox of the partition, as arm's

@@ -169,6 +169,9 @@ func (o *Owner) Partition() uint32 { return o.partition }
 // Term is the owner's term.
 func (o *Owner) Term() uint64 { return o.p.Term() }
 
+// Err is the owner's StopError once its partition's owner stopped, and nil before.
+func (o *Owner) Err() error { return o.p.Err() }
+
 // Counts are what the owner counted (scan.Partition.Counts).
 func (o *Owner) Counts() scan.Counts { return o.p.Counts() }
 

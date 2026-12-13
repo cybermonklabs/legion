@@ -106,6 +106,9 @@ type CopyWriter struct {
 	streams    recoveryStreams
 	reconnects uint64
 	violation  error
+	// restored is whether the last read after a writer hold found a restore the writer has not
+	// recovered from in place (Restored, RecoverInPlace).
+	restored bool
 	// refusedThrough is the newest source position the writer counted in MsgIDRefused.
 	refusedThrough protocol.Position
 	// held are the copies the rebuild under way takes as stored, each sequence by copy id
@@ -421,10 +424,10 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
 // where the writer holds no identity, or where the storage connection may have been held since the
 // last read: it reconnected, or the server reported a permissions violation on it other than the
 // one it had reported then. It is the one read the writer makes at its owner's activation and after
-// each writer hold, before its next write. A chain that holds a record the writer's first read did
-// not, a restore since its owner's activation, stops the owner (ErrRestored). A read that fails
-// leaves the writer with no identity, so it writes nothing until a read
-// succeeds.
+// each writer hold, before its next write. A chain that holds a record the writer's last accepted
+// read did not, a restore since then, leaves the writer with no identity and answers
+// ErrRecoverInPlace, so it writes nothing until its owner recovers in place (RecoverInPlace). A
+// read that fails leaves the writer with no identity, so it writes nothing until a read succeeds.
 func (w *CopyWriter) readAfterHold(ctx context.Context) error {
 	reconnects, violation := w.holdMarks()
 	if w.identity != "" && reconnects == w.reconnects && violation == w.violation {
@@ -437,7 +440,8 @@ func (w *CopyWriter) readAfterHold(ctx context.Context) error {
 	}
 	if w.streams.read {
 		if stream, link, ok := streams.newSince(w.streams); ok {
-			return w.owner.stop(ErrRestored, fmt.Errorf("%s's recovery record %s, of the restore that gave it the identity %s, was read after a writer hold", stream, link.RecoveryID, link.To))
+			w.restored = true
+			return fmt.Errorf("%w: %s's recovery record %s, of the restore that gave it the identity %s, was read after a writer hold", ErrRecoverInPlace, stream, link.RecoveryID, link.To)
 		}
 	}
 	identity, err := readMailboxIdentity(ctx, w.js)
@@ -445,6 +449,24 @@ func (w *CopyWriter) readAfterHold(ctx context.Context) error {
 		return err
 	}
 	w.identity, w.streams, w.reconnects, w.violation = identity, streams, reconnects, violation
+	return nil
+}
+
+// acceptRestore takes the chains of recovery records and ENVOY_MAILBOXES' identity, read now, as
+// the writer's, the restore Restored reported among them, so its next write names the identity
+// they give.
+func (w *CopyWriter) acceptRestore(ctx context.Context) error {
+	reconnects, violation := w.holdMarks()
+	w.identity = ""
+	streams, err := readRecoveryStreams(ctx, w.records)
+	if err != nil {
+		return err
+	}
+	identity, err := readMailboxIdentity(ctx, w.js)
+	if err != nil {
+		return err
+	}
+	w.identity, w.streams, w.reconnects, w.violation, w.restored = identity, streams, reconnects, violation, false
 	return nil
 }
 

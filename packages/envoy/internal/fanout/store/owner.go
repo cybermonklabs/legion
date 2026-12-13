@@ -329,6 +329,25 @@ func (o *Owner) RefreshFences(ctx context.Context) error {
 	return nil
 }
 
+// checkFences reads both of the owner's fences at their streams' leaders and stops the owner
+// (ErrRestored) unless each still holds the version the owner recorded, of its term and holder, at
+// the sequence its writes name: a restore or a takeover may have replaced either.
+func (o *Owner) checkFences(ctx context.Context) error {
+	for _, f := range []Fence{o.CopyFence(), o.MailboxFence()} {
+		if f.Subject == "" {
+			continue
+		}
+		version, err := currentVersion(ctx, o.h.client, f)
+		if err != nil {
+			return fmt.Errorf("store: read %s after a restore: %w", f.Subject, err)
+		}
+		if version == nil || version.seq != f.Seq || version.fence.Term != o.term || version.fence.Holder != o.cfg.Holder {
+			return o.stop(ErrRestored, fmt.Errorf("%s no longer holds the owner's version at %d after a restore", f.Subject, f.Seq))
+		}
+	}
+	return nil
+}
+
 // writeRecordLocked writes record to the owner key by compare-and-set on the owner's revision,
 // and takes the revision it is stored at.
 func (o *Owner) writeRecordLocked(ctx context.Context, record listenerwire.FanoutOwner) error {

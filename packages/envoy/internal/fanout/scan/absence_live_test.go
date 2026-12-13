@@ -3,6 +3,7 @@
 package scan_test
 
 import (
+	"log/slog"
 	"strconv"
 	"testing"
 	"time"
@@ -13,7 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -79,6 +83,66 @@ func TestAnOwnerRequestsTheRetirementOfAContextAbsentPastTheLimit(t *testing.T) 
 	}
 	if value.Status != listenerwire.CatchupStatusRegistered {
 		t.Fatalf("the head key holds status %q after the request, want the registration catch-up retires", value.Status)
+	}
+	if err := p.Err(); err != nil {
+		t.Fatalf("the owner stopped: %v", err)
+	}
+}
+
+// Past ENVOY_NOTIFICATIONS' soft limit the admission refuses the owner's retirement request, an
+// ordinary write, and the core owes a request once for each revision of the context's head, so only
+// the request the owner kept can reach the stream. Once capacity returns, the owner's next check
+// stores it, once, naming the revision of the head it applied.
+func TestARefusedRetirementRequestIsStoredOnceCapacityReturns(t *testing.T) {
+	fake := clocktest.New(time.Now())
+	logs := &logtest.Buffer{}
+	w, p := startHeld(t, hardLimit, func(_ *world, cfg *scan.Config) {
+		cfg.Clock = fake
+		cfg.CheckpointEvery = 100 * time.Millisecond
+		cfg.Logger = slog.New(slog.NewJSONHandler(logs, nil))
+	})
+	sid := w.sessionIn(t, "ses_absent_held", 0)
+	ctx := contextOf(t, sid, ctxN(1))
+	w.register(t, sid, ctxN(1), alpha)
+	w.awaitMarker(t, sid, ctxN(1))
+
+	w.fill(t, bus.Stream, 96<<10)
+	awaitAlert(t, bus.Stream, notificationsFill(p))
+	fake.Advance(protocol.AbsenceLimit + time.Hour)
+	logtest.AwaitLogged(t, logs, "the owner's refused retirement request", "could not store a retirement request", sid)
+	subject := native.RetirementRequestSubject(0)
+	if msgs := w.messagesOn(t, bus.Stream, subject); len(msgs) != 0 {
+		t.Fatalf("%d retirement requests are stored past the soft limit, want none", len(msgs))
+	}
+
+	w.purgeFiller(t, bus.Stream)
+	testwait.Until(t, "the kept retirement request to be stored once capacity returned", func() (int, bool) {
+		fake.Advance(time.Minute)
+		n := len(w.messagesOn(t, bus.Stream, subject))
+		return n, n > 0
+	})
+	for range 5 {
+		fake.Advance(time.Minute)
+		time.Sleep(200 * time.Millisecond)
+	}
+	msgs := w.messagesOn(t, bus.Stream, subject)
+	if len(msgs) != 1 {
+		t.Fatalf("%d retirement requests are stored, want the kept one once", len(msgs))
+	}
+	got, err := listenerwire.DecodeCatchup[listenerwire.CatchupOwnerRetirementRequest](msgs[0].Data)
+	if err != nil {
+		t.Fatalf("decode the retirement request: %v", err)
+	}
+	headSubject, err := native.ContextHeadKeySubject(sid, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := w.leader.LastBySubject(testnats.Context(t), store.ContextRecordsStream, headSubject)
+	if err != nil {
+		t.Fatalf("read the context's head key at the leader: %v", err)
+	}
+	if want := (listenerwire.CatchupOwnerRetirementRequest{SessionID: sid, ContextID: ctx, Term: p.Term(), Revision: head.Sequence}); got != want {
+		t.Fatalf("the owner requested %+v, want %+v", got, want)
 	}
 	if err := p.Err(); err != nil {
 		t.Fatalf("the owner stopped: %v", err)
