@@ -51,10 +51,6 @@ func requireDelegationGraphAuthor(t *testing.T, rig *delegationAPIRig, comment s
 
 func TestDelegationAttributionConsumers(t *testing.T) {
 	t.Parallel()
-	t.Run("ordinary-session-regression", TestABrokerTokenWritesAsTheSessionItProves)
-	t.Run("ordinary-self-act-and-body-proof-regression", TestAWriteIsProvenOnlyWhereTheCredentialProvedItsSession)
-	t.Run("person-agent-regression", TestABrokerTokensAnswerActsAsTheSessionTheBrokerProved)
-	t.Run("person-agent-proof-regression", TestAnActsSessionIsProvenOnlyWhereTheCredentialProvedIt)
 	t.Run("joined-subject-owner-and-reviewer", func(t *testing.T) {
 		rig := newDelegationAPIRig(t)
 		own := seedProject(t, rig.brokerTokenRig, "ACME", "Delegated attribution readers")
@@ -148,6 +144,12 @@ func TestDelegationAttributionConsumers(t *testing.T) {
 				read := rig.asPerson(t, http.MethodGet, "/api/v1/comments/"+id, nil)
 				requireDelegationStatus(t, "capture delegated read", read, http.StatusOK)
 				captured := decodeBody[commentThreadRead](t, read).Comment.Author
+				if prefix == "/api/v2" {
+					v2Read := rig.asPerson(t, http.MethodGet, "/api/v2/comments/"+id, nil)
+					requireDelegationStatus(t, "capture delegated v2 read", v2Read, http.StatusOK)
+					rig.requireActor(t, "delegated v2 read", decodeBody[model.Comment](t, v2Read).Author)
+					t.Logf("DELEGATION_V2_READ_CAPTURE=%s", v2Read.Body.String())
+				}
 				event := rig.eventActor(t, "comment.created", id)
 				payload := rig.requireOperationEvent(t, operation, id)
 				var eventComment struct {

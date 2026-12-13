@@ -20,6 +20,9 @@ func TestDelegatedCommentOwnerCensusAndSizing(t *testing.T) {
 	}{
 		{"delegated", model.Actor{Kind: "session", ID: "s-delegated", Proven: true, Owner: &owner,
 			Act: &model.ActorAct{Session: "legion-daemon:CENS", SessionProven: true}}, 1},
+		{"proven owned session without act", model.Actor{Kind: "session", ID: "s-no-act", Proven: true, Owner: &owner}, 0},
+		{"proven owned session with unproven foreign act", model.Actor{Kind: "session", ID: "s-unproven-act", Proven: true, Owner: &owner,
+			Act: &model.ActorAct{Session: "legion-daemon:CENS"}}, 0},
 		{"unproven", model.Actor{Kind: "session", ID: "s-unproven", Owner: &owner,
 			Act: &model.ActorAct{Session: "legion-daemon:CENS", SessionProven: true}}, 0},
 		{"service", model.Actor{Kind: "session", ID: "s-service", Proven: true,
@@ -58,21 +61,22 @@ func TestDelegatedCommentOwnerCensusAndSizing(t *testing.T) {
 	if _, err := Backfill(t.Context(), writes.database, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	var subjectAlias, daemonAlias, daemonAuthor bool
+	var subjectAlias, daemonAlias, daemonAuthor, unprovedAlias bool
 	if err := writes.database.Pool.QueryRow(t.Context(), `select
 		exists(select 1 from graph_tuples where from_kind = 'session' and from_id = 's-delegated' and kind = 'alias_of' and to_id = 'carol' and asserted),
 		exists(select 1 from graph_tuples where from_kind = 'session' and from_id = 'legion-daemon:CENS' and kind = 'alias_of' and asserted),
-		exists(select 1 from graph_nodes where kind = 'session' and id = 'legion-daemon:CENS')`).Scan(&subjectAlias, &daemonAlias, &daemonAuthor); err != nil {
+		exists(select 1 from graph_nodes where kind = 'session' and id = 'legion-daemon:CENS'),
+		exists(select 1 from graph_tuples where from_kind = 'session' and from_id in ('s-no-act', 's-unproven-act') and kind = 'alias_of' and asserted)`).Scan(&subjectAlias, &daemonAlias, &daemonAuthor, &unprovedAlias); err != nil {
 		t.Fatal(err)
 	}
-	if !subjectAlias || daemonAlias || daemonAuthor {
-		t.Errorf("backfilled attribution: subject alias=%v daemon alias=%v daemon author=%v", subjectAlias, daemonAlias, daemonAuthor)
+	if !subjectAlias || daemonAlias || daemonAuthor || unprovedAlias {
+		t.Errorf("backfilled attribution: subject alias=%v daemon alias=%v daemon author=%v unproved alias=%v", subjectAlias, daemonAlias, daemonAuthor, unprovedAlias)
 	}
 	report := storeCensusOf(t, writes.database)
 	if report.Differences() != 0 {
 		t.Errorf("census differences after backfill = %d, want none", report.Differences())
 	}
-	if sessions := censusKind(t, report, graphstore.KindSession); sessions.Rows != 4 || sessions.Nodes != 4 {
-		t.Errorf("session census = %+v, want the four session subjects without the daemon", sessions)
+	if sessions := censusKind(t, report, graphstore.KindSession); sessions.Rows != 6 || sessions.Nodes != 6 {
+		t.Errorf("session census = %+v, want the six session subjects without the daemon", sessions)
 	}
 }

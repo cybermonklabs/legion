@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -47,7 +48,9 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 				{"issue document upload", http.MethodPost, prefix + "/issues/" + own.issue + "/artifacts", map[string]any{"name": "forbidden.md", "content": "Not text alone."}},
 				{"project document upload", http.MethodPost, prefix + "/projects/ACME/artifacts", map[string]any{"name": "forbidden.md", "content": "Not text alone."}},
 				{"send to agent", http.MethodPost, prefix + "/agents/" + rig.subject + "/messages", map[string]any{"body": "Not a permitted send.", "delivery": "btw"}},
-				{"status", http.MethodPatch, prefix + "/issues/" + own.issue, map[string]any{"status": "done"}},
+				{"status", http.MethodPost, prefix + "/issues/" + own.issue + "/status-writes", map[string]any{
+					"status": "done", "expected_sequence": 0, "write_id": "d3206e49-f94a-4d45-8bc2-3f10a122c7e7",
+				}},
 				{"ask answer", answerMethod, answerPath, answerBody},
 				{"document approval", http.MethodPost, prefix + "/artifacts/" + own.document + "/reviews", map[string]any{"state": "approved"}},
 				{"credential mint", http.MethodPost, prefix + "/me/agent-tokens", map[string]any{"name": "must-not-exist"}},
@@ -135,6 +138,35 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 							}
 						}
 					}
+					if operation.name == "issue message" {
+						cases = append(cases,
+							bodyCase{"session delivery", `"target":"session:independent-recipient","delivery":"btw"`},
+							bodyCase{"role delivery", `"target":"role:ACME-reviewer","delivery":"btw"`},
+							bodyCase{"target", `"target":"session:independent-recipient"`},
+							bodyCase{"mixed-case target", `"TaRgEt":"session:independent-recipient"`},
+							bodyCase{"duplicate target first", `"target":"session:independent-recipient","target":null`},
+							bodyCase{"duplicate target last", `"target":null,"TARGET":"session:independent-recipient"`},
+							bodyCase{"delivery", `"delivery":"btw"`},
+							bodyCase{"mixed-case delivery", `"DeLiVeRy":"btw"`},
+							bodyCase{"duplicate delivery first", `"delivery":"btw","delivery":null`},
+							bodyCase{"duplicate delivery last", `"delivery":null,"DELIVERY":"btw"`},
+							bodyCase{"urgency", `"urgency":"now"`},
+							bodyCase{"mixed-case urgency", `"UrGeNcY":"now"`},
+							bodyCase{"duplicate urgency first", `"urgency":"now","urgency":null`},
+							bodyCase{"duplicate urgency last", `"urgency":null,"URGENCY":"now"`},
+						)
+					}
+					if operation.kind == "comment" && !strings.Contains(operation.name, "delivery") {
+						cases = append(cases,
+							bodyCase{"session mention", `"mentions":[{"target":"session:independent-recipient"}]`},
+							bodyCase{"role mention", `"mentions":[{"target":"role:ACME-reviewer"}]`},
+							bodyCase{"mixed-case mentions", `"MeNtIoNs":[{"target":"session:independent-recipient"}]`},
+							bodyCase{"duplicate mentions first", `"mentions":[{"target":"session:independent-recipient"}],"MENTIONS":null`},
+							bodyCase{"duplicate mentions last", `"mentions":null,"MENTIONS":[{"target":"session:independent-recipient"}]`},
+							bodyCase{"comment delivery", `"delivery":"btw"`},
+							bodyCase{"mixed-case comment delivery", `"DeLiVeRy":"btw"`},
+						)
+					}
 					for _, test := range cases {
 						t.Run(test.name, func(t *testing.T) {
 							body := maps.Clone(operation.body)
@@ -155,14 +187,134 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 							raw := json.RawMessage(string(base[:len(base)-1]) + separator + test.member + "}")
 							settlePendingDocuments(t, rig.database, rig.served)
 							before := delegationEffectSnapshot(t, rig)
+							sendsBefore := rig.sends.Load()
 							for _, presentedKey := range []string{key, "not a valid idempotency key"} {
 								requireDelegationRefusal(t, test.name, rig.send(t, operation.method, operation.path, raw, presentedKey))
 								delegationUnchanged(t, rig, before, test.name)
+								if sends := rig.sends.Load(); sends != sendsBefore {
+									t.Fatalf("%s sent %d listener messages; want none", test.name, sends-sendsBefore)
+								}
 							}
 							control := rig.send(t, operation.method, operation.path, operation.body, key)
 							requireDelegationReplay(t, "same-project text-only keyed control", positive, control)
 						})
 					}
+				})
+			}
+		}
+	})
+
+	t.Run("comment body names no delivered party", func(t *testing.T) {
+		rig := newDelegationAPIRig(t)
+		own := seedProject(t, rig.brokerTokenRig, "ACME", "Delegated body parties")
+		ordinaryToken, ordinaryCaller := delegationOrdinarySubjectToken(t, rig)
+		mentionRows := func(t *testing.T, id string) int {
+			t.Helper()
+			var rows int
+			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from comment_mentions where comment_id = $1`, id).Scan(&rows); err != nil {
+				t.Fatal(err)
+			}
+			return rows
+		}
+		for _, prefix := range []string{"/api/v1", "/api/v2"} {
+			issueComments := prefix + "/issues/" + own.issue + "/comments"
+			for _, path := range []string{issueComments, prefix + "/artifacts/" + own.document + "/comments"} {
+				for _, body := range []string{
+					"[recipient](dispatch://agent/independent-recipient) please look.",
+					"[reviewers](dispatch://role/ACME-reviewer) please look.",
+					"[x](dispatch://agent/a.b) please look.",
+				} {
+					t.Run(path+" refuses "+body, func(t *testing.T) {
+						before := delegationEffectSnapshot(t, rig)
+						sendsBefore := rig.sends.Load()
+						refused := rig.send(t, http.MethodPost, path, map[string]any{"body": body}, "")
+						requireDelegationRefusal(t, body, refused)
+						if reason := gateRefusalOf(refused).Error; !strings.Contains(reason, "names a session or role outside code") {
+							t.Fatalf("refusal of %q = %q; want the body-party narrowing", body, reason)
+						}
+						delegationUnchanged(t, rig, before, body)
+						if sends := rig.sends.Load(); sends != sendsBefore {
+							t.Fatalf("%q sent %d listener messages; want none", body, sends-sendsBefore)
+						}
+					})
+				}
+			}
+			for _, body := range []string{
+				"The address is `dispatch://agent/independent-recipient`.",
+				"[a](dispatch://person/alice@example.com) should see this.",
+			} {
+				t.Run(issueComments+" serves "+body, func(t *testing.T) {
+					sendsBefore := rig.sends.Load()
+					served := rig.send(t, http.MethodPost, issueComments, map[string]any{"body": body}, "")
+					requireDelegationStatus(t, body, served, http.StatusCreated)
+					id := decodeBody[model.Comment](t, served).ID
+					awaitBackgroundWrites(t, rig.served)
+					if rows := mentionRows(t, id); rows != 0 {
+						t.Fatalf("%q recorded %d mentions; want none", body, rows)
+					}
+					if sends := rig.sends.Load(); sends != sendsBefore {
+						t.Fatalf("%q sent %d listener messages; want none", body, sends-sendsBefore)
+					}
+				})
+			}
+			t.Run(issueComments+" ordinary session mention", func(t *testing.T) {
+				mentioned := map[string]any{"body": "An ordinary mention.", "mentions": []map[string]any{{"target": "session:independent-recipient"}}}
+				ordinary := rig.serve(ordinaryCaller.presenting(t, http.MethodPost, issueComments, ordinaryToken, mentioned))
+				requireDelegationStatus(t, "ordinary session mention", ordinary, http.StatusCreated)
+				attempts := settledCommentDeliveries(t, rig.database, decodeBody[model.Comment](t, ordinary).ID)
+				if len(attempts) != 1 || attempts[0].Target != "session:independent-recipient" || attempts[0].State != "sent" {
+					t.Fatalf("ordinary session mention deliveries = %+v; want one sent to session:independent-recipient", attempts)
+				}
+			})
+		}
+	})
+
+	t.Run("role holder is bound to delegated subject", func(t *testing.T) {
+		listener := newRoleRouteListener(t)
+		rig := newDelegationAPIRigWithRoles(t, listener)
+		own := seedProject(t, rig.brokerTokenRig, "ACME", "Delegated role reply authorization")
+		holder := delegationSecondSubject(t, rig, "acme-other-role-holder", ciphertest.DelegationAccount)
+		if holder.person != rig.person {
+			t.Fatalf("role holder owner = %q; want the subject's owner %q", holder.person, rig.person)
+		}
+		const role = "acme-delegation-reviewer"
+		listener.claim(role, holder.subject, true)
+		for _, prefix := range []string{"/api/v1", "/api/v2"} {
+			for _, projectless := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s projectless=%v", prefix, projectless), func(t *testing.T) {
+					input := map[string]any{"body": "Only the role's session may answer.", "target": "role:" + role, "delivery": "btw"}
+					var message model.Message
+					if projectless {
+						target, delivery := "role:"+role, "btw"
+						var err error
+						message, _, err = rig.served.createStoredMessage(t.Context(), "", nil,
+							createMessageInput{Body: input["body"].(string), Target: &target, Delivery: &delivery},
+							delivery, false, model.BrowserActor("alice"))
+						if err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						message = createIssueMessage(t, rig.handler, own.issue, input, "alice")
+					}
+					if len(message.Deliveries) != 1 || message.Deliveries[0].SessionID != holder.subject || message.Deliveries[0].State != "sent" {
+						t.Fatalf("role message deliveries = %+v; want one sent to %q", message.Deliveries, holder.subject)
+					}
+					suffix := "/reply"
+					if prefix == "/api/v2" {
+						suffix = "/replies"
+					}
+					operation := delegationOperation{name: "authorized role holder reply", method: http.MethodPost,
+						path: prefix + "/messages/" + message.ID + suffix, kind: "message", event: "message.answered",
+						body: map[string]any{"attempt": 1, "body": "The session holding the role answers."}}
+					before := delegationEffectSnapshot(t, rig)
+					refused := rig.send(t, operation.method, operation.path, operation.body, "")
+					if projectless {
+						requireDelegationRefusal(t, "another subject's role conversation", refused)
+					} else {
+						replyRefused(t, "another subject's role delivery", refused)
+					}
+					delegationUnchanged(t, rig, before, "another subject's role delivery")
+					holder.requireRecordedOperation(t, operation, holder.send(t, operation.method, operation.path, operation.body, ""))
 				})
 			}
 		}

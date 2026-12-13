@@ -54,6 +54,17 @@ func TestOnlyASessionTheServerProvedEarnsAnAlias(t *testing.T) {
 			nodes:   []string{"session/s-delegated", "person/carol"},
 		},
 		{
+			name:  "a proven owned session without an act keeps no owner alias",
+			actor: model.Actor{Kind: "session", ID: "s-no-act", Proven: true, Owner: &owner},
+			nodes: []string{"session/s-no-act"},
+		},
+		{
+			name: "a proven owned session with an unproven foreign act earns no owner alias",
+			actor: model.Actor{Kind: "session", ID: "s-unproven-act", Proven: true, Owner: &owner,
+				Act: &model.ActorAct{Session: "legion-daemon:ACME"}},
+			nodes: []string{"session/s-unproven-act"},
+		},
+		{
 			name: "a body-named subject with a foreign act proves no owner",
 			actor: model.Actor{Kind: "session", ID: "s-unproven", Owner: &owner,
 				Act: &model.ActorAct{Session: "legion-daemon:ACME", SessionProven: true}},

@@ -69,13 +69,20 @@ func actorPeople(actor string) string {
 		where ` + provedSessionOwner(actor)
 }
 
-// Ownership follows the proven subject, not a daemon's act. The self-act alternative keeps
-// historical records without proof marks in parity with graphstore.provedOwner. Sizing reads
-// this same predicate so its owner-alias count cannot diverge from the census.
+// provedSessionOwner is true of a stored actor, the SQL expression actor, that is a session the
+// server proved: the actor is the session and its act names that same session, or the actor is a
+// proven session whose proven act names the daemon that acted for it, and the session is within
+// the store's bound. Its `owner`, where it names one, is then the person the session belongs to,
+// whom the write that stored the actor ties to the session by an alias_of tuple and makes a node
+// of (graphstore.AuthorFacts). It is actorPeople's second arm, spelled once here so that
+// commentWriterPeople, commentPeople and the sizing's count of a comment's aliases
+// (sizingWritesWith) read one rule.
 func provedSessionOwner(actor string) string {
 	return actor + `->>'kind' = 'session' and coalesce(` + actor + `->>'id', '') <> ''
-		  and (` + actor + `->'proven' = 'true'::jsonb
-		       or ` + actor + `->'act'->>'session' = ` + actor + `->>'id')
+		  and (` + actor + `->'act'->>'session' = ` + actor + `->>'id'
+		       or (` + actor + `->'proven' = 'true'::jsonb
+		           and ` + actor + `->'act'->'session_proven' = 'true'::jsonb
+		           and ` + actor + `->'act'->>'session' <> ` + actor + `->>'id'))
 		  and octet_length(` + actor + `->>'id') <= ` + addressBound
 }
 

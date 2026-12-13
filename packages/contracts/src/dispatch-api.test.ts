@@ -496,6 +496,21 @@ describe("delegated actor wire readers", () => {
     expect(InboundWriterSchema.safeParse(withoutID).success).toBe(false);
   });
 
+  test("inbound readers take every proof mark and scope word the API's Actor declares", () => {
+    // OpenAPI's Actor and ActorAct declare boolean proof marks and string scope words; keyed
+    // write answers are read through these schemas, so a narrower reading loses the answer.
+    const declared = {
+      kind: "session",
+      id: "acme-agent",
+      proven: false,
+      act: { session: "legion-daemon:ACME", session_proven: false, scopes: ["future-scope"] },
+    };
+    for (const schema of [InboundActorSchema, InboundWriterSchema, InboundBySchema]) {
+      expect(schema.parse(declared)).toEqual(declared);
+    }
+    expect(ActorSchema.safeParse(declared).success).toBe(false);
+  });
+
   test("comment reads and written events preserve the delegated author and resolver", () => {
     expect(CommentSchema.parse(comment).author).toEqual(actor);
     const resolved = {

@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type delegationWrite string
@@ -127,9 +129,9 @@ func projectScopeRefusal(r *http.Request, route apiRoute, covers string) *apiErr
 }
 
 var (
-	delegationCommentMembers      = []string{"body", "actor", "anchor", "reply_to", "reply_to_block", "quote", "occurrence", "ask_id", "mentions", "delivery", "turn"}
+	delegationCommentMembers      = []string{"body", "actor", "anchor", "reply_to", "reply_to_block", "quote", "occurrence", "ask_id", "turn"}
 	delegationCommentReplyMembers = []string{"body", "actor", "target", "attempt", "reply_to_block", "quote", "occurrence"}
-	delegationMessageMembers      = []string{"body", "actor", "in_reply_to", "in_reply_to_block", "quote", "occurrence", "target", "delivery", "urgency"}
+	delegationMessageMembers      = []string{"body", "actor", "in_reply_to", "in_reply_to_block", "quote", "occurrence"}
 	delegationMessageReplyMembers = []string{"body", "actor", "attempt", "in_reply_to_block", "quote", "occurrence"}
 	delegationResolveMembers      = []string{"actor"}
 )
@@ -148,6 +150,14 @@ func delegationMembers(operation delegationWrite) []string {
 		return delegationResolveMembers
 	}
 	return nil
+}
+
+// A comment's handler delivers to each session or role its body names outside code
+// (validateCommentMentions). A delegated write sends to no agent, so its body may name none.
+func bodyNamesDeliveredParty(body []text.Located) bool {
+	var parties commentParties
+	_, unroutable := readBodyParties(&parties, map[string]struct{}{}, body)
+	return unroutable || len(parties.targets) > 0
 }
 
 // Presence, not the last decoded value, decides whether a request attempts another operation.
@@ -254,6 +264,9 @@ func (s *server) delegationTargets(r *http.Request, route apiRoute, data []byte)
 			input = v2Body[commentInput](r)
 		} else if err := json.Unmarshal(data, &input); err != nil {
 			return errorf(apicode.InvalidJSON, "invalid JSON body")
+		}
+		if bodyNamesDeliveredParty(text.ExtractAt(pmdoc.LineFeeds(input.Body), s.deps.Origins)) {
+			return delegationRefusal("its body names a session or role outside code, and a delegated write delivers to no party")
 		}
 		if input.ReplyTo != nil {
 			if err := s.delegationTarget(r, commentProject, strings.TrimSpace(*input.ReplyTo)); err != nil {

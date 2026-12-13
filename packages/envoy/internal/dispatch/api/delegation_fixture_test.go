@@ -58,12 +58,14 @@ type delegationAPIRig struct {
 	sends         *atomic.Int64
 }
 
-func delegationListener(t *testing.T) (string, *atomic.Int64) {
+func delegationListener(t *testing.T, roles *roleRouteListener) (string, *atomic.Int64) {
 	t.Helper()
 	sends := new(atomic.Int64)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case roles != nil && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
+			roles.serve(w, r)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			session := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -92,6 +94,11 @@ func delegationListener(t *testing.T) (string, *atomic.Int64) {
 
 func newDelegationAPIRig(t *testing.T) *delegationAPIRig {
 	t.Helper()
+	return newDelegationAPIRigWithRoles(t, nil)
+}
+
+func newDelegationAPIRigWithRoles(t *testing.T, roles *roleRouteListener) *delegationAPIRig {
+	t.Helper()
 	fixture := ciphertest.NewDelegationRig(t)
 	if fixture.Response.Status != http.StatusOK || fixture.Response.AccessToken == "" {
 		t.Fatalf("real broker delegation issuance = %d %s; want 200 and an access token before Dispatch proof", fixture.Response.Status, fixture.Response.Body)
@@ -117,7 +124,7 @@ func newDelegationAPIRig(t *testing.T) *delegationAPIRig {
 		len(issued.Projects) != 1 || issued.Projects[0] != "ACME" || issued.Person != ciphertest.DelegationPerson {
 		t.Fatalf("real issued delegation introspection = %s; want subject, daemon act and subject's ACME owner", raw)
 	}
-	listenerURL, sends := delegationListener(t)
+	listenerURL, sends := delegationListener(t, roles)
 	serving := testServerOptions{
 		envoyURL: listenerURL, testHooks: true,
 		brokerTokens: func(database *store.Store) *ciphertoken.Verifier {

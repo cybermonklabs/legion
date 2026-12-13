@@ -208,7 +208,8 @@ A verifier that has not opted in refuses it whole.
 
 It may call every semantic session read, including the markdown and file round trips and related-search POSTs, under the route's ordinary scopes and visibility.
 The write restriction does not narrow those reads to the delegated project.
-State-writing GETs, the live socket and document-editing sockets remain closed.
+State-writing GETs remain closed: `going/requests/{id}/stream`, `delivery/timeline`, `delivery/measures` and `delivery/pipeline`, under v1 and v2, each write a row a read may not.
+The live socket and document-editing sockets remain closed too.
 It may make only these text answer writes:
 
 | Operation | API v1 | API v2 |
@@ -216,14 +217,17 @@ It may make only these text answer writes:
 | Issue comment, comment reply or ask-thread discussion | `POST /api/v1/issues/{key}/comments` | `POST /api/v2/issues/{key}/comments` |
 | Document comment or reply | `POST /api/v1/artifacts/{id}/comments` | `POST /api/v2/artifacts/{id}/comments` |
 | Mention-delivery reply | `POST /api/v1/comments/{id}/reply` | `POST /api/v2/comments/{id}/replies` |
-| Issue message or threaded reply | `POST /api/v1/issues/{key}/messages` | `POST /api/v2/issues/{key}/messages` |
+| Issue message or threaded reply, text and threading only, no delivery target | `POST /api/v1/issues/{key}/messages` | `POST /api/v2/issues/{key}/messages` |
 | Message-delivery reply or follow-up | `POST /api/v1/messages/{id}/reply` | `POST /api/v2/messages/{id}/replies` |
 | Resolve a comment thread | `POST /api/v1/comments/{id}/resolve` | `PUT /api/v2/comments/{id}/state` with `state: resolved` |
 
 The v1 declarations state those operations and the resolution's state, and mark the three computation reads with `DelegationRead`.
 `applyDelegationPolicy` compiles those declarations onto their successors and refuses an invalid mapping at start.
 The limited-token gate refuses other routes `403 DELEGATION_ONLY_TOKEN`, before scopes, login checks or keys.
-The body gate admits text and the operation's placement, threading and delivery fields only.
+The body gate admits text and the operation's placement and threading fields only.
+A comment accepts no `mentions` or `delivery`, and its body may name no session or role outside code, because Dispatch would deliver to that party; an address in a code span or block, or a person, stays served.
+An issue message accepts no `target`, `delivery` or `urgency`; its threading and quote placement remain available.
+A reply to the token's own delivery attempt or thread delivers as any reply does.
 Suggestions, delivery errors, command outcomes, other states and upload or form bodies receive the same refusal, including mixed-case and duplicate forbidden members.
 It reads a v1 body within the route's bound and restores it; v2 reuses the decoder's bounded body and members.
 These checks precede key lookup, claim and replay, including the run-header layer's lookup.
