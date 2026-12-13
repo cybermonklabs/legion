@@ -1,8 +1,10 @@
-"""Repository rules of the declared test tools (defs.bzl).
+"""Repository rules of the declared test tools (defs.bzl) and of the image archive actions.
 
 bun_checkout: the existing pinned Bun install as a single runfile, preserving its links.
 go_module_proxy: one recorded Go module proxy or checksum database, as the read-only tree that
   tools/proxyreplay/cmd/proxy-replay serves, each body held to its row's SHA-256.
+image_runtime_inputs: identity.json and builder.json, the inputs of the two oci_archive actions
+  (bazel/oci/defs.bzl) that the job measures before Bazel and passes with --repo_env.
 """
 
 def _bun_checkout_impl(rctx):
@@ -94,4 +96,49 @@ go_module_proxy = repository_rule(
         "lock": attr.label(mandatory = True, allow_single_file = True, doc = "A record that tools/proxyreplay/cmd/proxy-record wrote: each row's path, status, content_type and sha256, and file, the committed body beside the record, or empty for a version-fixed module file fetched again from the record's upstream."),
     },
     doc = "record.json (the lock's rows without file) and bodies/<sha256>, every byte held to its row before a test reads it.",
+)
+
+# The values identity.json holds: the built commit's timestamp and build marker, and the identities
+# tools/runtimeids measured of the job's builder before Bazel ran.
+_IMAGE_IDENTITY = ["SOURCE_DATE_EPOCH", "DISPATCH_BUILD", "LEGION_ID_DOCKER_SERVER", "LEGION_ID_BUILDX", "LEGION_ID_BUILDKIT"]
+
+# The job-local buildx builder that the archive actions build with, and that the job measures.
+_IMAGE_BUILDER = "legion-oci"
+
+def _image_runtime_inputs_impl(rctx):
+    # An unset value is written empty rather than refused, so that a query or a --nobuild analysis
+    # runs without the job's measurements; build-oci-archive refuses each empty value when the
+    # action runs.
+    identity = {name: rctx.getenv(name, "") for name in _IMAGE_IDENTITY}
+
+    # Each getenv makes its variable an input of this repository, so a change to PATH, HOME,
+    # DOCKER_CONFIG or DOCKER_HOST writes builder.json again.
+    rctx.getenv("PATH")
+    docker = rctx.which("docker")
+    config = rctx.getenv("DOCKER_CONFIG", "")
+    home = rctx.getenv("HOME", "")
+    if not config and home:
+        config = home + "/.docker"
+    builder = {
+        "builder": _IMAGE_BUILDER,
+        "docker": str(docker) if docker else "",
+        "docker_config": config,
+    }
+    host = rctx.getenv("DOCKER_HOST", "")
+    if host:
+        builder["docker_host"] = host
+    rctx.file("identity.json", json.encode(identity) + "\n", executable = False)
+    rctx.file("builder.json", json.encode(builder) + "\n", executable = False)
+    rctx.file("BUILD.bazel", """exports_files(
+    ["builder.json", "identity.json"],
+    visibility = ["//visibility:public"],
+)
+""")
+
+image_runtime_inputs = repository_rule(
+    implementation = _image_runtime_inputs_impl,
+    doc = "identity.json, the build values and builder identities that each Bazel command passes " +
+          "as --repo_env, and builder.json, how build-oci-archive reaches the builder: the docker " +
+          "client's absolute path, DOCKER_CONFIG (else $HOME/.docker), DOCKER_HOST where set, and " +
+          "the builder's name.",
 )

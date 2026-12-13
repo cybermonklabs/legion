@@ -24,7 +24,8 @@ import (
 )
 
 // LoaderEnv names the loader, //tools/oci/cmd/load-oci-archive, which a test target's env sets to
-// its path from the workspace root ($(rootpath), with no workspace prefix).
+// its path from the workspace root, with no workspace prefix, or a run outside Bazel to its
+// absolute path.
 const LoaderEnv = "LEGION_OCI_LOADER"
 
 // load is one load of an archive under a repository: the reference, or why it failed.
@@ -45,7 +46,7 @@ var (
 // Load returns <repository>:<the first 12 hex of the config digest> of the archive the environment
 // variable archiveEnv names, once the loader LoaderEnv names has loaded the archive into the Docker
 // daemon under that reference. Each variable holds a path from the workspace root with no
-// workspace prefix, as $(rootpath) writes it, which testcheckout.Runfile resolves. Load fails the
+// workspace prefix, or an absolute path, which testcheckout.Runfile resolves. Load fails the
 // test, naming the variable, when either is unset or names no file, and fails it when the load
 // fails. The loader runs once in a test binary for an archive and a repository: a later call
 // returns the first call's reference, or fails with its failure. Load never takes an image already

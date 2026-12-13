@@ -179,7 +179,7 @@ jobs:
   envoy-smoke:
     runs-on: ubuntu-24.04
     steps:
-      - run: docker run --rm "$ENVOY_SMOKE_IMAGE" ls
+      - run: docker run --rm "$notices_image" ls
       - uses: ./.github/actions/pull-test-images
         with:
           images: |

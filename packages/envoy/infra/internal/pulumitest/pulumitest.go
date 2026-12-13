@@ -18,29 +18,36 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/testimage"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
+// heldPortArchiveEnv names the held-port image's OCI archive, which
+// //packages/envoy/infra/host/heldportwrapper:heldport_image_archive builds.
+const heldPortArchiveEnv = "ENVOY_SMOKE_HELD_PORT_IMAGE_ARCHIVE"
+
 // localRun is how to run the live tests by hand, from the repository root.
-const localRun = "From the repository root, build the listener image, then the held-port image the " +
-	"live tests run on top of it, and fetch the docker provider plugin v" + DockerPluginVersion +
-	", whose address and SHA-256 the `pulumi-docker` row of .github/ci-tools.yaml pins. That fetch " +
-	"reads the row with .github/scripts/ci-tools.sh, which parses the manifest with python3 and " +
-	"PyYAML, so this machine needs both:\n" +
-	"  docker buildx build --load --build-arg DISPATCH_BUILD=\"$(git rev-parse HEAD)\" " +
-	"--build-arg SOURCE_DATE_EPOCH=\"$(git log -1 --format=%ct HEAD)\" " +
-	"-t legion-envoy-smoke:local -f packages/envoy/docker/Dockerfile .\n" +
-	"  docker buildx build --load --build-arg BASE=legion-envoy-smoke:local " +
-	"-t legion-envoy-smoke-heldport:local -f packages/envoy/infra/host/heldportwrapper/Dockerfile .\n" +
+const localRun = "From the repository root, make the docker-container builder the image archives are " +
+	"built with, measure it, and build the held-port image's archive (on the listener image's, " +
+	"//packages/envoy:smoke_image_archive) and the loader; then fetch the docker provider plugin v" +
+	DockerPluginVersion + ", whose address and SHA-256 the `pulumi-docker` row of " +
+	".github/ci-tools.yaml pins. That fetch reads the row with .github/scripts/ci-tools.sh, which " +
+	"parses the manifest with python3 and PyYAML, so this machine needs both:\n" +
+	"  docker buildx create --name legion-oci --driver docker-container --bootstrap\n" +
+	"  export SOURCE_DATE_EPOCH=\"$(git log -1 --format=%ct HEAD)\" DISPATCH_BUILD=\"$(git rev-parse HEAD)\"\n" +
+	"  export $(BUILDX_BUILDER=legion-oci bazel run //tools/runtimeids -- DOCKER_SERVER BUILDX BUILDKIT)\n" +
+	"  bazel build --repo_env=SOURCE_DATE_EPOCH --repo_env=DISPATCH_BUILD --repo_env=LEGION_ID_DOCKER_SERVER " +
+	"--repo_env=LEGION_ID_BUILDX --repo_env=LEGION_ID_BUILDKIT " +
+	"//packages/envoy/infra/host/heldportwrapper:heldport_image_archive //tools/oci/cmd/load-oci-archive\n" +
 	"  bash -c '. .github/scripts/ci-tools.sh && ci_tools_fetch pulumi-docker /tmp/" +
 	dockerPluginTarball + "'\n" +
 	"then, in packages/envoy/infra, with the pulumi CLI on PATH:\n" +
-	"  ENVOY_SMOKE_HELD_PORT_IMAGE=legion-envoy-smoke-heldport:local " +
+	"  " + heldPortArchiveEnv + "=\"$PWD/../../../bazel-bin/packages/envoy/infra/host/heldportwrapper/heldport-image.oci.tar\" " +
+	testimage.LoaderEnv + "=\"$PWD/../../../bazel-bin/tools/oci/cmd/load-oci-archive/load-oci-archive_/load-oci-archive\" " +
 	"ENVOY_INFRA_DOCKER_PLUGIN=/tmp/" + dockerPluginTarball + " " +
 	"go test -count=1 -tags pulumilive -v -timeout 15m ./host/\n" +
-	"-count=1 because go's test cache cannot see the image behind a fixed tag, and would " +
-	"replay a cached PASS against an image that had since changed. In CI each is a step of the " +
-	"envoy-smoke job; see .github/workflows/ci-job-envoy-smoke.yaml."
+	"-count=1 because go's test cache cannot see the Docker and Pulumi state the tests read. In " +
+	"CI each is a step of the envoy-smoke job; see .github/workflows/ci-job-envoy-smoke.yaml."
 
 // DockerPluginVersion is the docker provider plugin the live programs pin, and so the version of
 // the tarball DockerPluginEnv names. The `pulumi-docker` row of .github/ci-tools.yaml carries that
@@ -52,18 +59,18 @@ const DockerPluginVersion = "4.11.0"
 // release names it.
 const dockerPluginTarball = "pulumi-resource-docker-v" + DockerPluginVersion + "-linux-amd64.tar.gz"
 
-// HeldPortImage returns ENVOY_SMOKE_HELD_PORT_IMAGE, the already-built image a live test runs: the
-// smoke image with host/heldportwrapper as its envoy-listener, which serves on the socket HoldPort
-// holds for the container's port. Unset, it fails the test at once and prints the build commands:
-// a build inside go test spends the test's deadline (LEGION-361), so no live test ever builds an
-// image itself.
+// HeldPortImage returns the image a live test runs: the smoke image with host/heldportwrapper as
+// its envoy-listener, which serves on the socket HoldPort holds for the container's port. It loads
+// the archive heldPortArchiveEnv names with testimage.Load, under a tag of the archive's config
+// digest, and never takes an image an earlier build left under a tag. Unset, it fails the test at
+// once and prints the build commands: a build inside go test spends the test's deadline
+// (LEGION-361), so no live test ever builds an image itself.
 func HeldPortImage(t testing.TB) string {
 	t.Helper()
-	image := os.Getenv("ENVOY_SMOKE_HELD_PORT_IMAGE")
-	if image == "" {
-		t.Fatalf("%s", "ENVOY_SMOKE_HELD_PORT_IMAGE is unset, and this test never builds the image itself.\n"+localRun)
+	if os.Getenv(heldPortArchiveEnv) == "" {
+		t.Fatalf("%s", heldPortArchiveEnv+" is unset, and this test never builds the image itself.\n"+localRun)
 	}
-	return image
+	return testimage.Load(t, heldPortArchiveEnv, "legion-envoy-smoke-heldport")
 }
 
 // DockerPluginEnv names the docker provider plugin tarball, DockerPluginVersion for this machine's

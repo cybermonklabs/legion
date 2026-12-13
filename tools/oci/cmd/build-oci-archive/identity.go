@@ -109,10 +109,10 @@ func stringObject(data []byte) (map[string]string, error) {
 // requireMeasured runs runtimeids with the builder selected, as the job measured it before Bazel
 // wrote identity.json, and refuses each of the builder's identities that differs from id's. It
 // names each such identity and prints no value.
-func requireMeasured(ctx context.Context, dir, runtimeids, builder string, id identity) error {
-	output, err := process.Output(ctx, dir, []string{"BUILDX_BUILDER=" + builder}, runtimeids, runtimeNames...)
+func requireMeasured(ctx context.Context, dir, runtimeids string, b builderConfig, id identity) error {
+	output, err := process.Output(ctx, dir, b.env("BUILDX_BUILDER="+b.name), runtimeids, runtimeNames...)
 	if err != nil {
-		return fmt.Errorf("measure the builder %s: %w", builder, err)
+		return fmt.Errorf("measure the builder %s: %w", b.name, err)
 	}
 	measured := map[string]string{}
 	for i, line := range strings.Split(strings.TrimSuffix(string(output), "\n"), "\n") {
@@ -138,7 +138,7 @@ func requireMeasured(ctx context.Context, dir, runtimeids, builder string, id id
 		}
 	}
 	if len(drifted) > 0 {
-		return fmt.Errorf("the builder %s is not the one identity.json was measured from: runtimeids measures another %s now", builder, strings.Join(drifted, " and "))
+		return fmt.Errorf("the builder %s is not the one identity.json was measured from: runtimeids measures another %s now", b.name, strings.Join(drifted, " and "))
 	}
 	return nil
 }

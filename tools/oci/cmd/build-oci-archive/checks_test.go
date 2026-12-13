@@ -29,7 +29,7 @@ func TestACommandLineMissingOrMisgivingAValueIsAUsageError(t *testing.T) {
 		"dockerfile_outside_the_checkout": func(r *rig) []string { return withFlag(r.args(), "dockerfile", "../Dockerfile") },
 		"positional_argument":             func(r *rig) []string { return r.args("packages/app") },
 	}
-	for _, name := range []string{"checkout-marker", "dockerfile", "context", "identity", "runtimeids", "builder", "inputs", "out", "metadata"} {
+	for _, name := range []string{"checkout-marker", "dockerfile", "context", "identity", "runtimeids", "builder-config", "inputs", "out", "metadata"} {
 		cases["no_"+name] = func(r *rig) []string { return withoutFlag(r.args(), name) }
 		cases["empty_"+name] = func(r *rig) []string { return withFlag(r.args(), name, "") }
 	}
@@ -182,6 +182,112 @@ func TestABuilderThatDriftedFromIdentityJSONIsRefusedByName(t *testing.T) {
 			}
 			if r.didBuild() {
 				t.Fatal("a drifted builder built")
+			}
+		})
+	}
+}
+
+// A builder.json the program cannot reach the builder by is refused by its key before any command
+// runs: the empty docker and docker_config the repository rule writes for a Bazel command whose
+// environment had no docker on PATH, or neither DOCKER_CONFIG nor HOME; a relative or unclean
+// docker; a relative docker_config; an empty docker_host; a builder that is no builder name; a
+// missing or unknown key; a builder.json that is no object of strings; and a missing builder.json.
+func TestABuilderConfigThatReachesNoBuilderIsRefusedBeforeAnyCommandRuns(t *testing.T) {
+	for _, test := range []struct {
+		name, refusal string
+		edit          func(r *rig) []string
+	}{
+		{"no_docker_on_the_path", "names no docker client", func(r *rig) []string {
+			r.builderConfig["docker"] = ""
+			return r.args()
+		}},
+		{"relative_docker", "no clean absolute path", func(r *rig) []string {
+			r.builderConfig["docker"] = "stubs/docker"
+			return r.args()
+		}},
+		{"unclean_docker", "no clean absolute path", func(r *rig) []string {
+			r.builderConfig["docker"] = r.path("stubs") + "/../stubs/docker"
+			return r.args()
+		}},
+		{"no_docker_config", "names no docker_config", func(r *rig) []string {
+			r.builderConfig["docker_config"] = ""
+			return r.args()
+		}},
+		{"relative_docker_config", "which is no absolute path", func(r *rig) []string {
+			r.builderConfig["docker_config"] = ".docker"
+			return r.args()
+		}},
+		{"empty_docker_host", "holds an empty docker_host", func(r *rig) []string {
+			r.builderConfig["docker_host"] = ""
+			return r.args()
+		}},
+		{"empty_builder", "names no buildx builder", func(r *rig) []string {
+			r.builderConfig["builder"] = ""
+			return r.args()
+		}},
+		{"builder_with_a_space", "names no buildx builder", func(r *rig) []string {
+			r.builderConfig["builder"] = "legion oci"
+			return r.args()
+		}},
+		{"missing_key", "has no docker_config", func(r *rig) []string {
+			delete(r.builderConfig, "docker_config")
+			return r.args()
+		}},
+		{"unknown_key", `holds the key "HOME"`, func(r *rig) []string {
+			r.builderConfig["HOME"] = r.path("home")
+			return r.args()
+		}},
+		{"no_object", "no JSON object", func(r *rig) []string {
+			r.builderConfigJSON = []byte(`["legion-oci"]`)
+			return r.args()
+		}},
+		{"missing_file", "no such file", func(r *rig) []string {
+			return withFlag(r.args(), "builder-config", r.path("execroot", "gone.json"))
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := newRig(t)
+			args := test.edit(r)
+			r.requireRefused(r.run(args), test.refusal)
+			if calls := r.calls(); calls != nil {
+				t.Fatalf("a refused builder.json ran %q", calls)
+			}
+		})
+	}
+}
+
+// Each of the five commands a build runs (the measurement, the inspect, the two version reads and
+// the build) runs the docker client and runtimeids by the paths builder.json and the command line
+// give, in the environment builder.json makes and no other: the program's own PATH holds neither
+// program, and the stand-ins refuse its HOME and every other variable of its own. DOCKER_HOST
+// reaches them where builder.json names it, and is unset where it names none.
+func TestEachCommandRunsInTheEnvironmentOfBuilderJSONAlone(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		edit func(r *rig)
+	}{
+		{"docker_host", func(r *rig) {}},
+		{"no_docker_host", func(r *rig) { delete(r.builderConfig, "docker_host") }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := newRig(t)
+			test.edit(r)
+			r.requireBuilt(r.run(r.args()))
+			calls := r.calls()
+			want := []string{
+				"runtimeids DOCKER_SERVER BUILDX BUILDKIT",
+				"docker buildx inspect " + builderUnderTest,
+				"docker buildx version",
+				"docker version --format {{.Server.Version}}",
+				"docker buildx build --builder " + builderUnderTest + " ",
+			}
+			if len(calls) != len(want) {
+				t.Fatalf("the calls = %q; want the %d commands %q", calls, len(want), want)
+			}
+			for i := range want {
+				if !strings.HasPrefix(calls[i], want[i]) {
+					t.Fatalf("call %d = %q; want %q", i+1, calls[i], want[i])
+				}
 			}
 		})
 	}

@@ -3,10 +3,11 @@
 // Package smoke contains container-level smoke tests for the Envoy listener.
 // Verifies critical endpoints work end-to-end with a real NATS server via testcontainers.
 //
-// ENVOY_SMOKE_IMAGE names the already-built listener image to run. This test never builds one:
-// a build inside `go test` spends the test's deadline (LEGION-361). Unset,
-// the test fails immediately and prints the build command, so a lane that loses its build step
-// — a rename, a typo, a new workflow — goes red instead of quietly building again.
+// ENVOY_SMOKE_IMAGE_ARCHIVE names the listener image's OCI archive, which
+// //packages/envoy:smoke_image_archive builds, and testimage.Load loads it. This test never builds
+// an image: a build inside `go test` spends the test's deadline (LEGION-361). Unset, the test fails
+// immediately and prints the build commands, so a lane that loses its archive — a rename, a typo,
+// a new workflow — goes red instead of quietly building again.
 package smoke
 
 import (
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/docker/docker/api/types/container"
+	"github.com/sjawhar/envoy/internal/testimage"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
@@ -153,27 +155,40 @@ func TestSmoke(t *testing.T) {
 	})
 }
 
+// archiveEnv names the listener image's OCI archive.
+const archiveEnv = "ENVOY_SMOKE_IMAGE_ARCHIVE"
+
+// smokeImage returns the listener image the tests run, which testimage.Load loads from the archive
+// archiveEnv names under a tag of its config digest. Unset, it fails the test with the build
+// commands: this test never builds the image.
+func smokeImage(t *testing.T) string {
+	t.Helper()
+	if os.Getenv(archiveEnv) == "" {
+		t.Fatalf("%s", archiveEnv+" is unset, and this test never builds the image itself.\n"+
+			"From the repository root, make the docker-container builder the image archives are built "+
+			"with, measure it, and build the listener image's archive and the loader:\n"+
+			"  docker buildx create --name legion-oci --driver docker-container --bootstrap\n"+
+			"  export SOURCE_DATE_EPOCH=\"$(git log -1 --format=%ct HEAD)\" DISPATCH_BUILD=\"$(git rev-parse HEAD)\"\n"+
+			"  export $(BUILDX_BUILDER=legion-oci bazel run //tools/runtimeids -- DOCKER_SERVER BUILDX BUILDKIT)\n"+
+			"  bazel build --repo_env=SOURCE_DATE_EPOCH --repo_env=DISPATCH_BUILD --repo_env=LEGION_ID_DOCKER_SERVER "+
+			"--repo_env=LEGION_ID_BUILDX --repo_env=LEGION_ID_BUILDKIT "+
+			"//packages/envoy:smoke_image_archive //tools/oci/cmd/load-oci-archive\n"+
+			"then, in packages/envoy:\n"+
+			"  "+archiveEnv+"=\"$PWD/../../bazel-bin/packages/envoy/smoke-image.oci.tar\" "+
+			testimage.LoaderEnv+"=\"$PWD/../../bazel-bin/tools/oci/cmd/load-oci-archive/load-oci-archive_/load-oci-archive\" "+
+			"go test -tags smoke -v ./internal/smoke/\n"+
+			"In CI the archive is built by the envoy-smoke job's steps; see "+
+			".github/workflows/ci-job-envoy-smoke.yaml.")
+	}
+	return testimage.Load(t, archiveEnv, "legion-envoy-smoke")
+}
+
 // startSmokeStack starts a NATS container on the server the hub runs and the listener image
-// ENVOY_SMOKE_IMAGE names beside it, on a Docker network of their own, and returns the NATS
-// container and the listener's base URL once its /healthz says healthy. An unset
-// ENVOY_SMOKE_IMAGE fails the test with the build command: this test never builds the image.
+// smokeImage loads beside it, on a Docker network of their own, and returns the NATS container and
+// the listener's base URL once its /healthz says healthy.
 func startSmokeStack(t *testing.T) (*tcnats.NATSContainer, string) {
 	t.Helper()
-	image := os.Getenv("ENVOY_SMOKE_IMAGE")
-	if image == "" {
-		t.Fatalf("%s", "ENVOY_SMOKE_IMAGE is unset, and this test never builds the image itself.\n"+
-			"From the repository root:\n"+
-			"  img=$(docker buildx build --load -q "+
-			"--build-arg DISPATCH_BUILD=\"$(git rev-parse HEAD)\" "+
-			"--build-arg SOURCE_DATE_EPOCH=\"$(git log -1 --format=%ct HEAD)\" "+
-			"-f packages/envoy/docker/Dockerfile .)\n"+
-			"then, in packages/envoy:\n"+
-			"  ENVOY_SMOKE_IMAGE=$img go test -tags smoke -v ./internal/smoke/\n"+
-			"`-q` prints the image id, and go's test cache keys on the value of this variable, "+
-			"so rebuilding re-runs the test. A fixed tag would replay a cached PASS against an "+
-			"image that had since changed. In CI the build is a step of its own; see the "+
-			"envoy-smoke job's steps in .github/workflows/ci-job-envoy-smoke.yaml.")
-	}
+	image := smokeImage(t)
 
 	ctx := context.Background()
 

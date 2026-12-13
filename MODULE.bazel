@@ -115,6 +115,13 @@ go_module_proxy(
     lock = "//scripts/e2e/lib:shfmt/sumdb.lock.json",
 )
 
+# The build values and builder identities of the two image archive actions (bazel/oci/defs.bzl),
+# which a job measures before Bazel and passes as --repo_env, and how those actions reach its
+# builder: their own declared inputs, so no --action_env reaches any other action.
+image_runtime_inputs = use_repo_rule("//bazel/tools:repositories.bzl", "image_runtime_inputs")
+
+image_runtime_inputs(name = "image_runtime_inputs")
+
 # Pinned PostgreSQL 18 clients and matching libpq, without a host apt install.
 deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
 

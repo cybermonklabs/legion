@@ -76,10 +76,12 @@
 #     are refused.
 #     GitHub compares case-insensitively, so this check does too.
 #     That answer reaches the job exactly when a change reaches one of the job's Bazel targets,
-#     so a build under such a gate is covered by its IMAGE TARGET: the test target whose `args`
-#     name the build's Dockerfile after `--file` (bazel/sh/defs.bzl's step_test of a `docker
-#     buildx build`), found with `bazel query` (BAZEL names the command, default bazel), whose
-#     `data` must hold each input of the build as a source file. A BUILD file is Bazel's own and
+#     so a build under such a gate is covered by its IMAGE TARGET, found with `bazel query`
+#     (BAZEL names the command, default bazel): the test target whose `args` name the build's
+#     Dockerfile after `--file` (bazel/sh/defs.bzl's step_test of a `docker buildx build`), whose
+#     `data` must hold each input of the build as a source file, or the oci_archive
+#     (bazel/oci/defs.bzl) whose `dockerfile` is the build's, whose `srcs` and `dockerfile` must
+#     hold them. A BUILD file is Bazel's own and
 #     is passed over; a file COMPUTED INTO the build (below) may be held by the job's own step
 #     target instead, //.github/ci/jobs:<job>_steps, whose change runs the whole job; and the
 #     workflow files are left to the selector's workflow rule, which starts a job on a change to
@@ -278,34 +280,53 @@ def source_paths(labels: list[str]) -> set[str]:
     return {path for label in labels if (path := path_of(label)) is not None}
 
 
-# The image targets of each Dockerfile, with the source files their data hold, or the refusal of
+# The image targets of each Dockerfile, with the source files they declare, or the refusal of
 # the query that could not say: queried once each, however many builds read them.
 IMAGE_TARGETS: dict[str, tuple[list[str], set[str], str]] = {}
 
 
+def label_pattern(path: str) -> str:
+    """A pattern attr() matches against a label attribute that names the file at path from the
+    root, in whichever package holds it: //<package>:<the rest of the path>, for the root and each
+    directory above the file."""
+    parts = path.split("/")
+    forms = ["/".join(parts[:cut]) + ":" + "/".join(parts[cut:]) for cut in range(len(parts))]
+    return "//(" + "|".join(re.escape(form) for form in forms) + ")$"
+
+
 def image_targets(dockerfile: str) -> tuple[list[str], set[str], str]:
-    """(the test targets whose args name `--file <dockerfile>`, the source files of their data but
-    the Bazel pins, the refusal) for a build of dockerfile. Bazel prints a list attribute as
-    `[a, b, c]`, which attr() matches its pattern against; a step_test quotes each word of its
-    command (bazel/sh/defs.bzl), so each word may stand in single quotes."""
+    """(the image targets of a build of dockerfile, the source files they declare but the Bazel
+    pins, the refusal). An image target is a test target whose args name `--file <dockerfile>`,
+    whose data it declares, or an oci_archive (bazel/oci/defs.bzl) whose dockerfile is that file,
+    which declares it and its srcs. Bazel prints a list attribute as `[a, b, c]`, which attr()
+    matches its pattern against; a step_test quotes each word of its command (bazel/sh/defs.bzl),
+    so each word may stand in single quotes."""
     if dockerfile in IMAGE_TARGETS:
         return IMAGE_TARGETS[dockerfile]
     pattern = "'?--file'?, '?" + re.escape(dockerfile) + "'?[],]"
-    targets, error = bazel_query(f'attr(args, "{pattern}", tests(//...))')
-    declared: set[str] = set()
+    tests, error = bazel_query(f'attr(args, "{pattern}", tests(//...))')
     refusal = ""
-    if targets is None:
+    if tests is None:
         refusal = f"`bazel query` of the targets that build {dockerfile} fails: {error}"
-        targets = []
-    for target in targets:
+        tests = []
+    archives, error = bazel_query(f'attr(dockerfile, "{label_pattern(dockerfile)}", kind("oci_archive rule", //...))')
+    if archives is None:
+        refusal = refusal or f"`bazel query` of the oci_archive targets that build {dockerfile} fails: {error}"
+        archives = []
+    declared: set[str] = set()
+    declarations = [(target, f"labels(data, {target})") for target in tests]
+    declarations += [(target, f"labels(srcs, {target}) + labels(dockerfile, {target})") for target in archives]
+    for target, inputs in declarations:
+        if refusal:
+            break
         sources, error = bazel_query(
-            f'kind("source file", deps(labels(data, {target}))) except kind("source file", deps({PINS}))'
+            f'kind("source file", deps({inputs})) except kind("source file", deps({PINS}))'
         )
         if sources is None:
-            refusal = f"`bazel query` of the data of {target} fails: {error}"
+            refusal = f"`bazel query` of the inputs {target} declares fails: {error}"
             break
         declared |= source_paths(sources)
-    IMAGE_TARGETS[dockerfile] = (targets, declared, refusal)
+    IMAGE_TARGETS[dockerfile] = (tests + archives, declared, refusal)
     return IMAGE_TARGETS[dockerfile]
 
 
@@ -2093,10 +2114,11 @@ for workflow, job_name, step, context, dockerfile, _, selected_call in builds:
         elif not targets:
             problems.append(
                 f"::error file={workflow}::{workflow}: jobs.{job_name} builds {dockerfile} under the "
-                f"changes job's Bazel answer, and no test target's args name `--file {dockerfile}`, so "
-                f"nothing declares the build's inputs to Bazel and a change to one starts no build; add "
-                f"an image target (bazel/sh/defs.bzl's step_test of `docker buildx build --file "
-                f"{dockerfile} ...`) whose data hold them"
+                f"changes job's Bazel answer, and no test target's args name `--file {dockerfile}` "
+                f"and no oci_archive's dockerfile is it, so nothing declares the build's inputs to "
+                f"Bazel and a change to one starts no build; add an image target (bazel/oci/defs.bzl's "
+                f"oci_archive of {dockerfile} whose srcs hold them, or bazel/sh/defs.bzl's step_test of "
+                f"`docker buildx build --file {dockerfile} ...` whose data hold them)"
             )
     for label, event, filters, origin, selectors in triggers:
         if event in PULL_REQUEST_EVENTS or (event == "merge_group" and selectors):

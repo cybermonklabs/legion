@@ -1,0 +1,5 @@
+kind: Changed
+body: Build the smoke and held-port listener images as OCI archives that Bazel declares as outputs, from the measured legion-oci builder and the commit's build values, and have the smoke tests, the held-port image's live tests and the release smoke test load the archive they declare rather than an image under a commit tag.
+time: 2026-12-13T14:00:00Z
+custom:
+    Issue: pr8960

@@ -1,10 +1,15 @@
-"""An OCI archive and its measured metadata, built with the runner's named buildx builder.
+"""An OCI archive and its measured metadata, built with the job's named buildx builder.
 
 oci_archive runs tools/oci/cmd/build-oci-archive from the execroot. The program finds the
 real checkout through the declared .bazelrc marker, builds from context there, and checks
 identity.json against the builder it measures. srcs names every other file the build reads;
 the dockerfile, identity, checkout marker, tools with their runfiles, and optional base
 outputs are already declared and hashed inputs.
+
+identity.json and builder.json come from @image_runtime_inputs (bazel/tools/repositories.bzl),
+which the job fills with --repo_env before Bazel looks the action up. The action runs without
+the default shell environment: the program reaches docker by builder.json's absolute path, with an
+environment it makes from builder.json alone, so no --action_env reaches this or any other action.
 
 The action disables disk and remote caching, runs outside the sandbox and allows network
 access. Producers also carry no-cache, no-sandbox and requires-network in their tags.
@@ -75,7 +80,9 @@ def _oci_archive_impl(ctx):
             fail("duplicate input name %r for %s and %s" % (name, named_inputs[name].path, file.path))
         named_inputs[name] = file
     # The manifest is mechanically derived from these dependencies. Hashing the manifest
-    # itself would require a circular self-hash, so only it is excluded from the list.
+    # itself would require a circular self-hash, so it is left out of the list. So is builder.json:
+    # it holds the runner's paths, and the list's hash enters the metadata, which consumers hold,
+    # while builder.json may enter only this action's key.
     inputs = ctx.actions.declare_file(ctx.label.name + ".inputs.json")
     ctx.actions.write(
         output = inputs,
@@ -91,7 +98,7 @@ def _oci_archive_impl(ctx):
     args.add("--context", ctx.attr.context)
     args.add("--identity", ctx.file.identity)
     args.add("--runtimeids", ctx.executable._runtimeids)
-    args.add("--builder", ctx.attr.builder)
+    args.add("--builder-config", ctx.file.builder_config)
     for name in sorted(ctx.attr.build_args):
         args.add("--build-arg", name + "=" + ctx.attr.build_args[name])
     args.add("--inputs", inputs)
@@ -102,22 +109,14 @@ def _oci_archive_impl(ctx):
         args.add("--base-metadata", base.metadata)
         args.add("--base-name", ctx.attr.base_name)
 
-    # actions.run's default shell environment includes OS defaults and --action_env,
-    # including inherited values; configuration.default_shell_env is only the static part.
-    # https://bazel.build/versions/8.9.0/rules/lib/builtins/actions#run
-    # https://bazel.build/versions/8.9.0/rules/lib/builtins/configuration#default_shell_env
-    # The consuming invocation must pass --action_env=HOME, --action_env=DOCKER_CONFIG,
-    # --action_env=DOCKER_HOST and --action_env=PATH to inherit those variables when set.
-    # .bazelrc's --test_env settings do not reach this build action. These variables locate
-    # docker and its builder, not result inputs: identity.json and measurement check the builder.
     ctx.actions.run(
         executable = ctx.attr._archive_builder[DefaultInfo].files_to_run,
         arguments = [args],
-        inputs = depset([inputs], transitive = [action_inputs]),
+        inputs = depset([inputs, ctx.file.builder_config], transitive = [action_inputs]),
         tools = [ctx.attr._runtimeids[DefaultInfo].files_to_run],
         outputs = [ctx.outputs.out, ctx.outputs.metadata],
         mnemonic = "OciArchive",
-        use_default_shell_env = True,
+        use_default_shell_env = False,
         execution_requirements = {
             "no-cache": "1",
             "no-sandbox": "1",
@@ -161,9 +160,11 @@ oci_archive = rule(
             mandatory = True,
             doc = "identity.json with the build arguments and premeasured builder identities.",
         ),
-        "builder": attr.string(
+        "builder_config": attr.label(
+            allow_single_file = True,
             mandatory = True,
-            doc = "The existing named buildx builder that the program measures and uses.",
+            doc = "builder.json: the job's named buildx builder, the docker client's absolute path, " +
+                  "DOCKER_CONFIG and DOCKER_HOST; an input of this action alone, out of the inputs list.",
         ),
         "out": attr.output(
             mandatory = True,
