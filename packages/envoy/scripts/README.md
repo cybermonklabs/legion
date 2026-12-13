@@ -530,16 +530,34 @@ Each of those requests runs under that bound, and a failed request is a recorded
 A monitor that stopped while the statement still ran leaves `old-boot-lock-observations` UNKNOWN.
 While the concurrent statement runs, a sample with the builder's granted key `8330001` or the old boot waiting on it fails, as do a change of `pg_stat_database.deadlocks`, a reported `40P01`, and a `55P03` other than a retried version-table step that later succeeds.
 A gap above 100 ms, a failed sample query or no sample of the concurrent statement makes both race properties UNKNOWN, even beside such a failure, so that run never catches a control.
+The closed-set boot holds a database writer on each of `0061` and `0062`, as the explicit-runner hold does, and observes each build after its `pg_stat_progress_create_index` row appears.
+Its `pg_locks`/`pg_stat_activity` monitor samples every 20 ms through the first sample after health 200; a gap above 100 ms or no active build sample makes `closed-set-boot-lock` UNKNOWN.
+During each build or cleanup the backend must hold granted `8330002` and no granted `8330001`.
+`closed-set-boot-release` checks every boot backend after the last version record's 100 ms grace, and the first post-health sample without that grace, then captures every statement of another boot on the fully recorded database and requires no try of `8330002`.
+The separate `closed-set-recheck` run starts a head boot after explicit migrate's held `0061` build has a progress row.
+The boot's statement record must show a refused try during the hold, no `0061` build, cleanup or version statement while the key is held, and none after explicit migrate records `0061`.
+Explicit migrate's record must precede its unlock.
+`closed-set-builder-exclusion` runs both start orders against the predecessor.
+Each first builder's `0061` build is held database-side; the second starts after its progress row.
+Both builders' complete statement records, not samples or final index state, decide exclusion.
+In the boot-first order, `closed-set-idle-retry` requires a refused explicit try, no sampled ungranted `8330002`, no open statement or transaction between tries, no cleanup of the in-progress INVALID index and no `0061` build after the boot's record.
+It records that `0061` indexes `oauth_access_tokens` and that the old build permits the explicit transactional prefix to reach its mixed-key acquisition; either missing fact makes it UNKNOWN.
+The statement records reuse `ciphertest/pgrelay`, including prepared and short statements and the PostgreSQL result of each try, without recording Bind parameter values.
+`runner-lock-order` samples both Runner B starts of the two-runner scenario and requires no granted or waiting `8330002` while B retries the migration-runner class.
+Runner A's held build is the timestamped fixture, not a closed-set file.
+Separate controls remove each builder's mixed-key hold, bypass recheck, retain the boot's key, block on the mixed key, retain it during the long unrelated build, or take it before the runner class; only the corresponding sampled or statement-recorded cause catches each control.
 It also checks work-pool capacity and authentication, idle context-aware runner retries, exclusion and uncertain-unlock backend disposal.
 Its capacity case starts the broker with its audit export on against the Cloud Storage stand-in and holds every work connection with real work: the bound's grant-log pages, blocked on the audit table's lock, and a lag sample, timed to a tick with no export round, held at its wire Execute through a relay; an authenticated request must still be answered, and every page and the sample finish once let go.
 After a password-authenticated role's token changes, the first token is refused with 28P01 on the work pool's route, and each of two held new work backends mints and signs in with the changed one.
 The disposal target holds the real command's result writer before deferred `Store.Close`.
 Outer cleanup therefore cannot hide a backend incorrectly returned to a pool.
+The disposal property also drops the answer to `8330002`'s unlock after `0061` and requires the reported error, the closed backend, and no `0062` statement or `DISCARD ALL` after it.
 Runner A of the two-command proof is the same kind of target, compiled from the probe source.
 Its writer holds it after it reports every migration applied, which it does only after PostgreSQL acknowledged its unlock, so the proof reads A's builder backend still alive without the runner class before the connection closes.
 Without the pinned previous broker, `old-boot-during-index` and `old-boot-lock-observations` are UNKNOWN.
 
-`locks` drives both releases' actual flows for all nine deployed advisory classes and proves `TryHold` is nonblocking.
+`locks` drives both releases' actual flows for all ten deployed advisory classes and proves `TryHold` is nonblocking.
+The mixed-migration case runs the merge base's serving boot and the head's `envoy-broker migrate` over pending `0061`/`0062`, each retrying the other release's held key while idle.
 The storetest-template case runs each release's real bootstrap on `postgres` under a fresh login.
 The onepassword-budget case runs each release's own `onepassword.NewBudget` spend over that release's real store, in a test executable.
 `schema` checks the merge-base broker's health, enrollment, request and renewal on the head schema.

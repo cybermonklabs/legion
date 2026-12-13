@@ -80,7 +80,7 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 	}
 	in := childInputs(t)
 	e := openAuditEvidence(t, in)
-	selected := runtimeProperties(t, append([]string{"migration-history", "serving-boot-skips-concurrent", "failed-concurrent-unrecorded", "old-boot-during-index", "old-boot-lock-observations", "invalid-index-retry", "work-pool-capacity-auth", "work-pool-token-redial", "migration-runner-exclusion", "migration-runner-idle", "migration-runner-backend-disposal", "closed-set-boot-lock", "closed-set-recheck", "closed-set-builder-exclusion", "old-boot-progress-unrelated-build"}, testPageBoundGuards...)...)
+	selected := runtimeProperties(t, append([]string{"migration-history", "serving-boot-skips-concurrent", "failed-concurrent-unrecorded", "old-boot-during-index", "old-boot-lock-observations", "invalid-index-retry", "work-pool-capacity-auth", "work-pool-token-redial", "migration-runner-exclusion", "migration-runner-idle", "migration-runner-backend-disposal", "closed-set-boot-lock", "closed-set-boot-release", "closed-set-idle-retry", "closed-set-recheck", "closed-set-builder-exclusion", "old-boot-progress-unrelated-build", "runner-lock-order"}, testPageBoundGuards...)...)
 	module := filepath.Join(in.source, "packages/envoy")
 	for _, property := range testPageBoundGuards {
 		if selected[property] {
@@ -89,14 +89,14 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 		}
 	}
 	var prior *mixedPredecessor
-	if selected["closed-set-builder-exclusion"] || selected["old-boot-progress-unrelated-build"] {
+	if selected["closed-set-builder-exclusion"] || selected["closed-set-idle-retry"] || selected["old-boot-progress-unrelated-build"] {
 		t.Run("mixed-runner-predecessor", func(t *testing.T) {
 			built := maintenancePredecessor(t, module)
 			prior = &built
 			e.record("", "mixed-runner-predecessor", auditPass, "BASELINE_SHA's archived source holds the #9293 closed files 0061/0062 byte for byte, and the broker compiled from it carries that commit as its version stamp", built.identity)
 		})
 		if prior == nil {
-			for _, property := range []auditProperty{"closed-set-builder-exclusion", "old-boot-progress-unrelated-build"} {
+			for _, property := range []auditProperty{"closed-set-builder-exclusion", "closed-set-idle-retry", "old-boot-progress-unrelated-build"} {
 				if selected[string(property)] {
 					e.unknown(property, "mixed-runner-predecessor", "the baseline-built #9293 serving broker, bound to its source and version stamp", "the baseline builder could not establish the predecessor's identity")
 				}
@@ -117,25 +117,33 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 			"TestMigrateAllRepairsAFailedConcurrentIndexBeforeRecordingIt": {"failed build recorded"},
 		}, nil, "a concurrent build that fails records no version")
 	}
-	if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] || selected["invalid-index-retry"] || selected["serving-boot-skips-concurrent"] || selected["failed-concurrent-unrecorded"] || selected["closed-set-boot-lock"] || selected["closed-set-recheck"] || selected["closed-set-builder-exclusion"] {
+	if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] || selected["runner-lock-order"] || selected["invalid-index-retry"] || selected["serving-boot-skips-concurrent"] || selected["failed-concurrent-unrecorded"] || selected["closed-set-boot-lock"] || selected["closed-set-boot-release"] || selected["closed-set-recheck"] || selected["closed-set-builder-exclusion"] || selected["closed-set-idle-retry"] {
 		binary := maintenanceBrokerFrom(t, module, false)
 		recordRuntimeTarget(t, e, binary, module)
 		scenarios := []struct {
-			property auditProperty
-			run      func(*testing.T)
+			properties []auditProperty
+			run        func(*testing.T)
 		}{
-			{"closed-set-boot-lock", func(t *testing.T) { runClosedSetBootLock(t, module, binary, e) }},
-			{"closed-set-recheck", func(t *testing.T) { runClosedSetRecheck(t, module, binary, e) }},
-			{"closed-set-builder-exclusion", func(t *testing.T) { runClosedSetBuilderExclusion(t, module, binary, *prior, e) }},
+			{[]auditProperty{"closed-set-boot-lock", "closed-set-boot-release"}, func(t *testing.T) { runClosedSetBootLock(t, module, binary, e, selected) }},
+			{[]auditProperty{"closed-set-recheck"}, func(t *testing.T) { runClosedSetRecheck(t, module, binary, e) }},
+			{[]auditProperty{"closed-set-builder-exclusion", "closed-set-idle-retry"}, func(t *testing.T) { runClosedSetBuilderExclusion(t, module, binary, *prior, e, selected) }},
 		}
 		for _, scenario := range scenarios {
-			if !selected[string(scenario.property)] || scenario.property == "closed-set-builder-exclusion" && prior == nil {
+			var requested []auditProperty
+			for _, property := range scenario.properties {
+				if selected[string(property)] {
+					requested = append(requested, property)
+				}
+			}
+			if len(requested) == 0 || scenario.properties[0] == "closed-set-builder-exclusion" && prior == nil {
 				continue
 			}
 			completed := false
-			t.Run(string(scenario.property), func(t *testing.T) { scenario.run(t); completed = true })
+			t.Run(string(scenario.properties[0]), func(t *testing.T) { scenario.run(t); completed = true })
 			if !completed {
-				e.unknown(scenario.property, "closed-set-process-proof", "a completed actual-process observation", "the scenario ended before its observations completed")
+				for _, property := range requested {
+					e.unknown(property, "closed-set-process-proof", "a completed actual-process observation", "the scenario ended before its observations completed")
+				}
 			}
 		}
 		if selected["serving-boot-skips-concurrent"] {
@@ -148,10 +156,10 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 				e.unknown("serving-boot-skips-concurrent", "actual-serving-boot", "complete actual serving boot", "target scenario ended before its observations completed")
 			}
 		}
-		if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] {
+		if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] || selected["runner-lock-order"] {
 			target := maintenanceTargetFrom(t, module)
 			recordRuntimeTarget(t, e, target, module)
-			t.Run("two-real-commands", func(t *testing.T) { runTwoMigrationCommands(t, binary, target, e) })
+			t.Run("two-real-commands", func(t *testing.T) { runTwoMigrationCommands(t, binary, target, e, selected["runner-lock-order"]) })
 		}
 		if selected["invalid-index-retry"] || selected["failed-concurrent-unrecorded"] {
 			var got interruptedBuild
@@ -211,9 +219,11 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 		}
 	}
 	if selected["migration-runner-backend-disposal"] {
-		got := observeMigrationDisposal(t, module)
+		runner := observeMigrationDisposal(t, module)
+		mixed := observeMixedMigrationDisposal(t, module)
 		recordRuntimeTarget(t, e, migrationDisposalTarget(t, module), module)
-		e.judge("migration-runner-backend-disposal", "actual-migrate-before-outer-close", got.ReachedBeforeOuterClose && got.ReportedUnlockError && got.Dropped > 0 && got.Disposed, "dropped unlock DataRow reports uncertainty and closes its backend BEFORE deferred Store.Close", got)
+		e.judge("migration-runner-backend-disposal", "actual-migrate-before-outer-close", runner.ReachedBeforeOuterClose && runner.ReportedUnlockError && runner.Dropped > 0 && runner.Disposed, "dropped runner-class unlock DataRow reports uncertainty and closes its backend BEFORE deferred Store.Close", runner)
+		e.judge("migration-runner-backend-disposal", "actual-migrate-mixed-key-unlock", mixed.ReachedBeforeOuterClose && mixed.ReportedUnlockError && mixed.Dropped > 0 && mixed.Disposed && mixed.Error == "", "dropped 8330002 unlock DataRow after 0061 reports uncertainty and closes its backend BEFORE deferred Store.Close, with no 0062 or DISCARD ALL after it", mixed)
 	}
 	if selected["work-pool-capacity-auth"] {
 		runtimeWorkPool(t, e, in, module)

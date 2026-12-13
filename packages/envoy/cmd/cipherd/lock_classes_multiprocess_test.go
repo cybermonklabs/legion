@@ -51,6 +51,7 @@ var deployedLocks = []deployedLock{
 	{"project-standing", "request for a project Dispatch answers missing", "internal/cipher/store/project_standing.go", "select pg_advisory_xact_lock(hashtextextended($1, 0))", "hashtextextended($1, 0)"},
 	{"storetest-template", "release's real storetest.URL bootstrap on postgres with no matching template", "internal/cipher/store/storetest/storetest.go", "select pg_advisory_lock(hashtext($1))", "hashtext($1)"},
 	{"onepassword-budget", "release's real onepassword.NewBudget Spend on the request count, per-release test executable", "internal/cipher/secretstore/onepassword/budget.go", "select pg_advisory_xact_lock($1)", "$1::bigint"},
+	{"mixed-migration", "merge-base serving boot over pending 0061/0062 against head envoy-broker migrate of pending 0061", "internal/cipher/store/store.go", "select pg_try_advisory_lock($1)", "$1::bigint"},
 }
 
 func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) {
@@ -101,6 +102,8 @@ func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) 
 					excludeStoretestBootstrap(t, builds, build, site)
 				case "onepassword-budget":
 					excludeBudgetSpend(t, builds, build, site)
+				case "mixed-migration":
+					excludeMixedMigration(t, builds, build, site)
 				default:
 					excludeProductionLock(t, builds, build, site)
 				}
@@ -114,14 +117,14 @@ func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) 
 			t.Errorf("no real cross-release flow for %s", class.Name)
 		}
 	}
-	if len(seen) != 9 {
-		t.Fatalf("cross-release table covers %d classes, want all nine", len(seen))
+	if len(seen) != 10 {
+		t.Fatalf("cross-release table covers %d classes, want all ten", len(seen))
 	}
 	if !complete {
-		e.unknown("cross-release-lock-exclusion", "nine-class-table", "every actual release flow completes", "one flow failed before its lock comparison completed")
+		e.unknown("cross-release-lock-exclusion", "ten-class-table", "every actual release flow completes", "one flow failed before its lock comparison completed")
 		return
 	}
-	e.record("", "scenario-complete", auditPass, "all nine classes exercised in both real releases", "complete")
+	e.record("", "scenario-complete", auditPass, "all ten classes exercised in both real releases", "complete")
 }
 
 // lockReleases is the release pair this test compares, with the evidence each class's
@@ -197,8 +200,10 @@ func legacyLockSQL(t *testing.T, module string, site deployedLock) string {
 }
 
 // withOtherReleaseLock holds the merge-base SQL against head, and the head's
-// named constructor against the base. Both directions must show a real advisory
-// waiter behind this exact holder, in this database, before the lock is freed.
+// named constructor against the base. Both directions must show the real flow
+// waiting behind this exact holder, in this database, before the lock is freed:
+// a real advisory waiter, or, where the deployed statement is a nonblocking try,
+// the flow's backend retrying while idle, with no transaction, snapshot or lock wait.
 // login, when not "", is the only login whose backends count as that waiter: a
 // server-wide key can have waiters of other processes on the server.
 //
@@ -250,6 +255,8 @@ func withOtherReleaseLock(t *testing.T, builds lockReleases, build releaseBuild,
 		}
 	}
 	holderPID := int32(holder.PgConn().PID())
+	retries := strings.Contains(site.statement, "pg_try_advisory_lock")
+	tries := map[int32]time.Time{}
 	type lockObservation struct {
 		waited, completedWhileHeld bool
 		waiters                    []int32
@@ -282,6 +289,29 @@ func withOtherReleaseLock(t *testing.T, builds lockReleases, build releaseBuild,
 				o.completedWhileHeld = true
 				return true
 			default:
+			}
+			if retries {
+				var pid int32
+				var started time.Time
+				err := observer.QueryRow(ctx, `select a.pid, a.query_start from pg_stat_activity a
+					where a.datname=current_database() and a.pid<>pg_backend_pid() and a.pid<>$1 and a.state='idle'
+					and a.query in ('select pg_try_advisory_lock(8330002)', 'select pg_try_advisory_lock($1)')
+					and a.xact_start is null and a.backend_xid is null and a.backend_xmin is null
+					and not exists(select from pg_locks l where l.pid=a.pid and not l.granted)
+					and ($2='' or a.usename=$2)
+					order by a.query_start desc limit 1`, holderPID, login).Scan(&pid, &started)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return false
+				}
+				if err != nil {
+					o.err = err
+					return true
+				}
+				first, seen := tries[pid]
+				if !seen {
+					tries[pid] = started
+				}
+				return seen && started.After(first)
 			}
 			if err := observer.QueryRow(ctx, `select coalesce(array_agg(distinct w.pid), '{}') from pg_locks w join pg_locks h
 				on h.locktype=w.locktype and h.database=w.database and h.classid=w.classid and h.objid=w.objid and h.objsubid=w.objsubid
@@ -507,6 +537,27 @@ func excludeBudgetSpend(t *testing.T, builds lockReleases, build releaseBuild, s
 			t.Fatalf("%s real budget spend: %v\n%s", build.Name, err, out)
 		}
 	})
+}
+
+// Neither release migrated this database, so its own builder must encounter 0061/0062.
+func excludeMixedMigration(t *testing.T, builds lockReleases, build releaseBuild, site deployedLock) {
+	t.Helper()
+	dsn := storetest.DatabaseURL(t)
+	f := newApprovalFixture(t)
+	f.binary = build.Broker
+	withOtherReleaseLock(t, builds, build, site, dsn, "", advisory.MixedMigration(), []any{int64(8330002)}, func() {
+		if build.Name == builds.Head.Name {
+			if out, err := migrationCommand(t, build.Broker, dsn, migrateCommand).CombinedOutput(); err != nil {
+				t.Fatalf("head migrate: %v\n%s", err, out)
+			}
+			return
+		}
+		f.start(t, dsn, "http://127.0.0.1:0", f.signInEnv()...)
+	})
+	var shared int
+	if err := connectToBroker(t, dsn).QueryRow(testwait.Context(t), "select count(*) from broker_schema_migrations where version in (61, 62)").Scan(&shared); err != nil || shared != 2 {
+		t.Fatalf("%s recorded %d of the numbered concurrent indexes 0061 and 0062, %v; want both", build.Name, shared, err)
+	}
 }
 
 func TestTheMergeBaseBrokerServesOnTheHeadSchema(t *testing.T) {

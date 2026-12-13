@@ -350,7 +350,7 @@ func observeExplicitUnlock(t *testing.T, db *pgx.Conn, a *cmdtest.Process, held 
 
 // runTwoMigrationCommands runs runner A from target, held at its result writer after its unlock,
 // and runners B from binary, both compiled from one probe source.
-func runTwoMigrationCommands(t *testing.T, binary, target string, e *auditEvidence) {
+func runTwoMigrationCommands(t *testing.T, binary, target string, e *auditEvidence, lockOrder bool) {
 	t.Helper()
 	dsn, _, db := prepareMaintenance(t, binary)
 	ctx := testwait.Context(t)
@@ -381,6 +381,10 @@ func runTwoMigrationCommands(t *testing.T, binary, target string, e *auditEviden
 	if err := db.QueryRow(ctx, "select 'maintenance_probe_index'::regclass::oid").Scan(&before); err != nil {
 		t.Fatal(err)
 	}
+	var monitor *closedMonitor
+	if lockOrder {
+		monitor = startClosedMonitor(t, dsn, "maintenance-runner-cancelled", "maintenance-runner-b")
+	}
 	b := startExplicitRunner(t, binary, dsn, "maintenance-runner-cancelled")
 	waitingPID := awaitIdleRunnerRetries(t, db, "maintenance-runner-cancelled", e)
 	if waitingPID < 0 {
@@ -410,6 +414,12 @@ func runTwoMigrationCommands(t *testing.T, binary, target string, e *auditEviden
 	}
 	unlocked := observeExplicitUnlock(t, db, a, held, pid)
 	requireRunnerExit(t, b, 0)
+	if monitor != nil {
+		samples := monitor.finish(t)
+		failed, unknown, summary := runnerLockOrderCauses(samples)
+		summary["fixture_version"] = runnerIndexVersion
+		judgeObservation(e, "runner-lock-order", "two-real-commands-timestamped-fixture", "while Runner A holds the class through its held timestamped fixture build (outside 0061/0062), each sample of Runner B retrying the migration-runner class shows B with no granted or waiting 8330002, samples at most 100 ms apart", failed, unknown, summary)
+	}
 	var proofs int
 	if err := db.QueryRow(ctx, "select count(*) from maintenance_probe_lock_at_record where pid=$1", pid).Scan(&proofs); err != nil || proofs != 1 {
 		t.Fatalf("A's class held through version record proofs=%d: %v", proofs, err)
