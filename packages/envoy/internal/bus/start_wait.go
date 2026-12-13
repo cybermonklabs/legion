@@ -260,7 +260,10 @@ func awaitStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 // the last miss with ctx's cause wrapped beside it, in an error that says the member had not
 // applied what ("the bucket", "the stream") when the wait ended, so its caller wraps one error
 // however the wait ended: between two reads, or during a read that ctx cut. Any other error, a
-// refusal included, is returned at once: only a member that has not caught up is waited out.
+// refusal included, is returned at once: only a member that has not caught up is waited out. The
+// first miss logs waiting to logger, the WARN that says a start waited and for what: named, the
+// caller's attribute naming the bucket or the stream, then the miss and the pause before the next
+// read, as awaitStream logs its first read that is short.
 func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting string, named slog.Attr, missing func(error) bool, read func() (T, error)) (T, error) {
 	var lastMiss error
 	for attempt := 1; ; attempt++ {
@@ -492,7 +495,7 @@ func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, e
 // Its callers are the reads a start makes: EnsureKeyValue's lookup, its read of a found bucket's
 // stream and its handle open (wrapKeyValue), the stream ensure's read (ensureStreamWithConfig),
 // SetKeyValueMaxAge's read and updateStream's read after an update that drew no answer; and the
-// keeper's first read of the stream (keepStream) and of each bucket it raises (raiseReplicas).
+// keeper's first read of the stream (keepStream) and of each bucket it raises (readBucketStream).
 func readAgain[T any](ctx context.Context, logger *slog.Logger, request string, limit *readLimit, read func() (T, error)) (T, error) {
 	return sentAgain(ctx, logger, request, func() (T, error) {
 		value, wait, answered, err := limitedRead(ctx, limit, read)

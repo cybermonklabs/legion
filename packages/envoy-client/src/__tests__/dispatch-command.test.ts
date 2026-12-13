@@ -391,6 +391,9 @@ describe("the dispatch command surface", () => {
     expect(commands.sort()).toEqual(
       [
         "artifact",
+        "artifact-delete",
+        "artifact-restore",
+        "artifact-rename",
         "ask",
         "claim",
         "comment",
@@ -399,6 +402,7 @@ describe("the dispatch command surface", () => {
         "doc-edit",
         "doc-read",
         "finding",
+        "followers",
         "handoff-read",
         "handoff-write",
         "issue-update",

@@ -6,7 +6,7 @@ package contracts
 import "encoding/json"
 
 var tool_dispatch_unfollow = dispatchToolEntry{
-	next: &tool_dispatch_comment,
+	next: &tool_dispatch_followers,
 	tool: DispatchTool{
 		Name:        "dispatch_unfollow",
 		Description: "Unfollow an ask, or leave a comment thread. Leaving a comment thread stops its later replies, their edits and deletes, and its resolution and reopening from reaching this session, including what reached it as a writer of the thread's document or of the issue's spec. A reply that mentions this session still reaches it, and this session's next comment in the thread rejoins it. The session that holds the issue's claim keeps getting every reply, and the thread's resolution and reopening, until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it. Unfollowing an ask stops what reached this session as the ask's follower; the issue's claim holder and the session the issue is routed to still get a person's answer and replies on it, and so does a writer of the issue's spec on an issue nobody routes or claims. A comment in an ask's thread is refused with 409 ASK_THREAD: unfollow that ask instead, naming it with ask. Name exactly one of ask and comment: ask for an ask, comment for a comment thread. dispatch follow rejoins either.",

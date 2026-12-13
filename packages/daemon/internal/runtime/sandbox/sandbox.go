@@ -96,12 +96,12 @@ type Runtime struct {
 	tools                          Tools
 	pod                            Pod
 	// issueRoles are the runtime's issue roles: Legion's six (claim.Roles), then each role the
-	// deployment defines, sorted by name (issueRolesOf over Options.DeploymentApps).
-	// deploymentApps is that map, the App each role of the deployment acts as. Both are set once
-	// in configureProber and only read after, and no package variable holds either: two runtimes
-	// of one process keep their own.
+	// deployment defines, sorted by name (issueRolesOf over Options.RoleApps.Deployed). roleApps
+	// is Options.RoleApps, whose Deployed holds the App each role of the deployment acts as. Both
+	// are set once in configureProber and only read after, and no package variable holds either:
+	// two runtimes of one process keep their own.
 	issueRoles      []claim.Role
-	deploymentApps  appauth.DeploymentApps
+	roleApps        appauth.RoleApps
 	roleConfigFiles map[claim.Role][]string
 	// experimentVariants are every arm of every experiment the project declares
 	// (Options.ExperimentVariants), and variantFiles their overlay files as one list, in that
@@ -517,7 +517,7 @@ func configureProber(opts Options) (*Runtime, error) {
 			return refuse("agent secrets: the exchange audience is the Workload Identity pool's, %q, which the metadata endpoint's token holds; the cluster projects one volume per audience", workloadPool)
 		}
 	}
-	issueRoles := issueRolesOf(opts.DeploymentApps)
+	issueRoles := issueRolesOf(opts.RoleApps.Deployed)
 	if err := CheckPod(opts.Pod, issueRoles, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
 		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker)); err != nil {
 		return refuse("%v", err)
@@ -559,7 +559,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
 		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
-		pod: opts.Pod, issueRoles: issueRoles, deploymentApps: opts.DeploymentApps,
+		pod: opts.Pod, issueRoles: issueRoles, roleApps: opts.RoleApps,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
@@ -671,6 +671,9 @@ func (r *Runtime) start(ctx context.Context, c runtimeClients) error {
 // (patientDynamic, patientKube).
 func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	r.dyn, r.kube, r.lifetime = patientDynamic{c.requests.dyn, r}, patientKube{c.requests.kube, r}, ctx
+	// Kill reports outlive a launcher connection, but not the runtime that received them.
+	// No launcher can connect before startup has set this lifetime and wait clock.
+	r.launchers.memoryKills.ctx, r.launchers.memoryKills.clock = ctx, r.clock
 	sandboxes := c.informers.dyn.Resource(sandboxGVR).Namespace(r.namespace)
 	pods := c.informers.kube.CoreV1().Pods(r.namespace)
 	services := c.informers.kube.CoreV1().Services(r.namespace)
