@@ -800,7 +800,10 @@ func (meter *measuredRelationMeter) measure(t *testing.T, label string, statemen
 		}
 		if access.table == "public.claims" {
 			execution.RowsRead += access.returned
-			execution.HeapRowsFetched += access.fetched
+			// The table's counter already includes its indexes' heap fetches.
+			if !access.index {
+				execution.HeapRowsFetched += access.fetched
+			}
 		}
 	}
 	failures, tables := measuredPlanFailures(t, execution)
@@ -947,6 +950,10 @@ func TestTheMeasuredRelationProtocolCountsOneExecution(t *testing.T) {
 		}
 		if execution.relations["public.claims"].blocks == 0 || execution.tables == 0 {
 			t.Errorf("%s recorded no heap access or matched user tables", form)
+		}
+		indexed := meter.measure(t, "small index-fetch fixture", statement, form, true, true)
+		if indexed.HeapRowsFetched != 100 {
+			t.Errorf("%s fetched %d heap rows for 100 index-selected claims, want 100 without counting the index twice", form, indexed.HeapRowsFetched)
 		}
 	}
 }

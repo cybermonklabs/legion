@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,10 +28,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// At about six rows per page this adds roughly 2.7 GB of heap: the build must scan it,
-// while the boot's whole-table reads must still fit its 30 s budget. The measured run
-// checks both bounds rather than crediting time spent waiting for a transaction to a scan.
+// The measured seed has a 3.3 GB heap: the build must scan it, while the boot's
+// whole-table reads must still fit its 30 s budget. The measured run checks both
+// bounds rather than crediting time spent waiting for a transaction to a scan.
 const claimBuildBulk = 2_000_000
+
+// claimBuildMeasured keeps the measured rigs' full lifetimes apart. Each has a
+// 3.3 GB heap on the same 4 GiB PostgreSQL server, so two cannot both stay resident
+// while their boot reads compete with the other's seed writes and index scans.
+// Small-seed CI rigs need no such restriction.
+var claimBuildMeasured sync.Mutex
 
 // Pinned from git show 0aa49c56:packages/daemon/internal/record/launches.go.
 const claimBuildBaseStepAgents = `select token from claims where issue = $1 and state <> 'retired'
@@ -53,6 +60,11 @@ type claimBuildRig struct {
 
 func newClaimBuildRig(t *testing.T) *claimBuildRig {
 	t.Helper()
+	measured := os.Getenv("LEGION_CLAIMS_MEASURE") == "1"
+	if measured {
+		claimBuildMeasured.Lock()
+		t.Cleanup(claimBuildMeasured.Unlock)
+	}
 	_, natsURL := testnats.StartInProcess(t)
 	js, err := jetstream.New(testnats.Connect(t, natsURL))
 	if err != nil {
@@ -65,7 +77,7 @@ func newClaimBuildRig(t *testing.T) *claimBuildRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	r := &claimBuildRig{t: t, ctx: testwait.Context(t), cfg: cfg, measured: os.Getenv("LEGION_CLAIMS_MEASURE") == "1"}
+	r := &claimBuildRig{t: t, ctx: testwait.Context(t), cfg: cfg, measured: measured}
 	if _, err := st.Pool().Exec(r.ctx, `drop index claims_architect;
 		alter index claims_live reset (deduplicate_items);
 		alter index claims_issue reset (deduplicate_items);

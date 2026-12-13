@@ -199,20 +199,15 @@ func TestSSAUnreadUseAuditNamesTheTableAsARelation(t *testing.T) {
 	}
 }
 
-// Each text of main's dump of the inventory's walk is named as a relation by
-// the unread-use audit's rule, and reads the table by the listing's rule but
-// the texts of columnOnly: a text a send of the daemon carries meets neither
-// a refusal of the listing's rule nor a miss of the audit. columnOnly are
-// main's statements whose parse trees name claims only as the column
-// pod_releases.claims, which the listing's rule does not read. The dump
-// shows each span the walk wrote as its label in braces, which Unread
+// Each text in the measurement base's inventory snapshot reads claims as a table under both
+// the listing's rule and the unread-use audit, so neither rule misses a statement the daemon
+// sends. The dump shows each span the walk wrote as its label in braces, which Unread
 // matches, so each match is marked again as a span (markSpan) before the
 // rules read the text: as one whose value can start with '-', the sign under
 // which the rules refuse more.
 func TestEachInventoryTextReadsTheTable(t *testing.T) {
 	t.Parallel()
 	const path = "../../store/testdata/claims-statements-at-main.txt"
-	columnOnly := map[string]bool{"internal/store Store.RecordPodRelease 1": false, "internal/store podReleaseRecords 1": false}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -225,16 +220,12 @@ func TestEachInventoryTextReadsTheTable(t *testing.T) {
 		}
 		read++
 		tab := strings.LastIndexByte(line, '\t')
-		key, text := line[:max(tab, 0)], line[tab+1:]
+		text := line[tab+1:]
 		text = Unread.ReplaceAllStringFunc(text, func(span string) string {
 			return markSpan(span[1:len(span)-1], true)
 		})
-		_, column := columnOnly[key]
-		if column {
-			columnOnly[key] = true
-		}
-		if reads, err := relation.readsTable(text); err != nil || reads == column {
-			t.Errorf("the listing's rule gives %t, %v for the text %q of %s, want %t", reads, err, text, path, !column)
+		if reads, err := relation.readsTable(text); err != nil || !reads {
+			t.Errorf("the listing's rule gives %t, %v for the text %q of %s, want true", reads, err, text, path)
 		}
 		if !relation.namesRelation(text) {
 			t.Errorf("the unread-use audit's rule does not name the table as a relation in the text %q of %s", text, path)
@@ -242,11 +233,6 @@ func TestEachInventoryTextReadsTheTable(t *testing.T) {
 	}
 	if read == 0 {
 		t.Fatalf("%s holds no text", path)
-	}
-	for key, found := range columnOnly {
-		if !found {
-			t.Errorf("%s holds no text of %s", path, key)
-		}
 	}
 }
 
