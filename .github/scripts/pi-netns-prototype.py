@@ -42,8 +42,9 @@ from pi_netns_protocol import (CANARY_COMMAND, CANARY_ENTRYPOINT, CANARY_IDENTIT
                                docker_bridge_interfaces, firewall_configuration_bytes, firewall_rules,
                                firewall_state, hashed, hashed_leaves, changed_hash_leaves,
                                interface_changes, interface_projection, lifecycle_rows, live, loopback,
-                               native_command, object_changes, preparation_binding, process, process_namespaces,
-                               read_bazel_preparation, require, route_changes, tcp, tiny_contract, validate_bazel_preparation)
+                               native_command, object_changes, predefined_bridge_replacement, preparation_binding,
+                               process, process_namespaces, read_bazel_preparation, require, route_changes, tcp,
+                               tiny_contract, validate_bazel_preparation)
 from pi_netns_systemd import (SERVICES, configuration_comparison, file_evidence, file_identity,
                               native_unit, service_projection)
 
@@ -1746,13 +1747,17 @@ class Prototype:
         if category == "objects":
             cache = self.object_snapshots
             old, new = cache.get(hashed(before)), cache.get(hashed(after))
+            bridge = predefined_bridge_replacement(before, after, old, new) if self.mutated and not strict_host else None
             old_leaves, new_leaves = {}, {}
             schema = dict.fromkeys(("containers", "container_config", "networks", "network_config", "volumes", "volume_config"))
             hashed_leaves(before, (), schema, old_leaves)
             hashed_leaves(after, (), schema, new_leaves)
-            self.fact("object-comparison", matched=False, projection_available=old is not None and new is not None,
+            self.fact("object-comparison", matched=bridge is not None,
+                      projection_available=old is not None and new is not None, predefined_bridge=bridge,
                       changed_leaves=object_changes(old, new) if old is not None and new is not None else [],
                       component_changes=changed_hash_leaves(old_leaves, new_leaves))
+            if bridge is not None:
+                return True
         difference = {"category": category, "before_sha256": hashed(before), "after_sha256": hashed(after)}
         if category == "host":
             difference["host_component"] = next(

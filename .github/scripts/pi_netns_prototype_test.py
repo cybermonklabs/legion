@@ -3350,6 +3350,143 @@ class ObjectRestorationControls(unittest.TestCase):
         self.p.docker, self.p.document = docker, document
         self.p.before["objects"] = self.p.objects()
 
+    def predefined_bridge(self):
+        self.networks[0]["Name"] = "bridge"
+        self.networks.append({"Id": "4" * 64, "Name": "private-third", "Driver": "null", "Options": {}})
+        self.networks.sort(key=lambda row: row["Id"])
+        self.p.before["objects"] = self.p.objects()
+
+    def replace_bridge(self, identity="f" * 64):
+        bridge, = [row for row in self.networks if row["Name"] == "bridge"]
+        bridge.update(Id=identity, Created="private-recreated")
+        self.networks.sort(key=lambda row: row["Id"])
+        return self.p.objects()
+
+    def test_predefined_bridge_replacement_allows_only_id_created_and_derived_order(self):
+        for identity in ("0" * 64, "f" * 64):
+            with self.subTest(identity=identity):
+                self.setUp()
+                self.predefined_bridge()
+                original = copy.deepcopy(self.p.before["objects"])
+                after = self.replace_bridge(identity)
+                self.assertTrue(self.p.restoration_matches("objects", original, after))
+                witness = self.p.events[-1]
+                self.assertTrue(witness["matched"])
+                delta = witness["predefined_bridge"]
+                self.assertEqual({row["property"] for row in delta["fields"]}, {"Id", "Created"})
+                self.assertTrue(all(row["before_present"] and row["after_present"] for row in delta["fields"]))
+                self.assertEqual(delta["name_sha256"], protocol.hashed("bridge"))
+                self.assertEqual(original, self.p.before["objects"])
+                self.assertNotIn("restoration_difference", self.p.report)
+                for private in ("private-", "192.0.2.", identity):
+                    self.assertNotIn(private, json.dumps(witness))
+                self.assertEqual(after["networks"], sorted(after["networks"]))
+
+    def test_predefined_bridge_replacement_is_still_strict_before_transition(self):
+        self.predefined_bridge()
+        after = self.replace_bridge()
+        self.p.mutated = False
+        self.assertFalse(self.p.restoration_matches("objects", self.p.before["objects"], after))
+        self.p.mutated = True
+        self.assertFalse(self.p.restoration_matches("objects", self.p.before["objects"], after, strict_host=True))
+
+    def test_predefined_bridge_replacement_rejects_other_fields_and_objects(self):
+        changes = (
+            lambda bridge: bridge.update(Name="private-renamed"),
+            lambda bridge: bridge.update(Driver="host"),
+            lambda bridge: bridge["IPAM"]["Config"][0].update(Gateway="192.0.2.99"),
+            lambda bridge: bridge["Options"].update({"private-option": "private-value"}),
+            lambda bridge: bridge["Labels"].update({"private-label": "private-changed"}),
+            lambda bridge: bridge.update(private_unknown={"private-key": "private-value"}),
+            lambda bridge: self.networks[0].update(Created="private-changed-other"),
+            lambda bridge: self.containers[0]["Config"].update(Env=["private-changed"]),
+            lambda bridge: self.volumes[0].update(Mountpoint="/private/changed"),
+        )
+        for index, change in enumerate(changes):
+            with self.subTest(change=index):
+                self.setUp()
+                self.predefined_bridge()
+                self.replace_bridge()
+                bridge, = [row for row in self.networks if row["Name"] == "bridge"]
+                change(bridge)
+                self.comparison()
+
+    def test_predefined_bridge_replacement_requires_exact_unambiguous_membership(self):
+        for change in ("extra", "removed-other", "duplicate-name", "duplicate-id",
+                       "missing-created", "malformed-created", "same-id"):
+            with self.subTest(change=change):
+                self.setUp()
+                self.predefined_bridge()
+                self.replace_bridge("2" * 64 if change == "same-id" else "f" * 64)
+                bridge, = [row for row in self.networks if row["Name"] == "bridge"]
+                if change in ("extra", "duplicate-name", "duplicate-id"):
+                    added = copy.deepcopy(bridge)
+                    added["Id"] = bridge["Id"] if change == "duplicate-id" else "e" * 64
+                    added["Name"] = "bridge" if change == "duplicate-name" else "private-extra"
+                    self.networks.append(added)
+                    self.networks.sort(key=lambda row: row["Id"])
+                elif change == "removed-other":
+                    self.networks.pop(0)
+                elif change == "missing-created":
+                    bridge.pop("Created")
+                elif change == "malformed-created":
+                    bridge["Created"] = {"private": "not-a-timestamp"}
+                self.comparison()
+
+    def test_predefined_bridge_id_sort_cannot_authorize_unrelated_inspection_reordering(self):
+        for order in ((1, 0, 2), (2, 0, 1)):
+            with self.subTest(order=order):
+                self.setUp()
+                self.predefined_bridge()
+                self.replace_bridge()
+                self.networks[:] = [self.networks[index] for index in order]
+                self.comparison()
+
+    def test_predefined_bridge_missing_or_inconsistent_private_projection_supplies_no_permission(self):
+        for change in ("missing", "stale-public", "unassociated", "missing-row"):
+            with self.subTest(change=change):
+                self.setUp()
+                self.predefined_bridge()
+                after = self.replace_bridge()
+                current = self.p.object_snapshots[protocol.hashed(after)]
+                if change == "missing":
+                    self.p.object_snapshots.clear()
+                elif change == "stale-public":
+                    after["network_config"] = "0" * 64
+                elif change == "unassociated":
+                    current["network_inventory"][0] = "d" * 64
+                else:
+                    current["network"].pop()
+                self.assertFalse(self.p.restoration_matches("objects", self.p.before["objects"], after))
+                self.assertFalse(self.p.events[-1]["matched"])
+
+    def test_bridge_replacement_continues_through_later_restoration_and_keeper_gates(self):
+        for later in (None, "images", "host", "runner"):
+            with self.subTest(later=later):
+                self.setUp()
+                self.predefined_bridge()
+                after = copy.deepcopy(self.p.before)
+                after["objects"] = self.replace_bridge()
+                if later in ("images", "host"):
+                    after[later] = {"private-change": True}
+                elif later == "runner":
+                    self.p.runner = lambda: [{"netns": 2}]
+                self.p.snapshot = lambda: copy.deepcopy(after)
+                if later is None:
+                    LifecycleControls.perform(self)
+                    self.assertEqual(self.p.report["restoration"], "verified")
+                    self.assertEqual(self.p.report["keeper_release"], "released-last")
+                    self.assertLess(self.calls.index("exact-restoration"), self.calls.index("keeper-release"))
+                else:
+                    with self.assertRaisesRegex(protocol.Unsupported, "^restoration-failed$"):
+                        LifecycleControls.perform(self)
+                    self.assertEqual(self.p.report["restoration"], "failed-or-unknown")
+                    self.assertEqual(self.p.report["keeper_release"], "retained-restoration-unproven")
+                    self.assertEqual(self.p.report["restoration_difference"]["category"], later)
+                    self.assertNotIn("keeper-release", self.calls)
+                comparison, = [row for row in self.p.events if row["kind"] == "object-comparison"]
+                self.assertTrue(comparison["matched"])
+
     def comparison(self):
         after = self.p.objects()
         self.assertFalse(self.p.restoration_matches("objects", self.p.before["objects"], after))

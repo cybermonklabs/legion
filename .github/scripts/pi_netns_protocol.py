@@ -23,8 +23,9 @@ shutdown without depending on the launcher's PATH. Launcher identity comparisons
 are observations, not shutdown authority. The receipt stays private and proves
 no native execution. Mechanics uses only a fixed identity/loopback payload.
 Mount-namespace identities stay private; placement evidence contains equality
-booleans only. Original object projections stay private and exact equality is
-unchanged; per-object diagnostics hash values and dynamic field names.
+booleans only. Original object projections stay private. Only the predefined
+bridge's Id, Created and their derived sort effect may differ after a transition;
+every other object field remains exact. Diagnostics hash values and dynamic keys.
 """
 import errno
 import hashlib
@@ -752,6 +753,55 @@ def object_changes(before, after):
             for leaf in changed_hash_leaves(old.get(identity, {}), new.get(identity, {})):
                 changed.append({"object_kind": kind, "id_sha256": identity, **leaf})
     return changed
+
+
+def predefined_bridge_replacement(before, after, previous, current):
+    if not all(isinstance(value, dict) for value in (before, after, previous, current)):
+        return None
+    public_keys = {"containers", "container_config", "networks", "network_config", "volumes", "volume_config"}
+    private_keys = {"container", "network", "volume", "container_inventory", "network_inventory", "volume_inventory"}
+    network_keys = {"networks", "network_config"}
+    if (not public_keys <= before.keys() or before.keys() != after.keys() or
+            not private_keys <= previous.keys() or previous.keys() != current.keys() or
+            any(before[key] != after[key] for key in before if key not in network_keys) or
+            any(previous[key] != current[key] for key in previous if key not in ("network", "network_inventory"))):
+        return None
+    pairs = []
+    for projection, snapshot in ((before, previous), (after, current)):
+        inventory, rows = snapshot["network_inventory"], snapshot["network"]
+        if (not isinstance(inventory, list) or not isinstance(rows, list) or
+                not all(isinstance(identity, str) and re.fullmatch(r"[0-9a-f]{64}", identity) for identity in inventory) or
+                not all(isinstance(row, dict) and isinstance(row.get("Id"), str) and
+                        re.fullmatch(r"[0-9a-f]{64}", row["Id"]) for row in rows)):
+            return None
+        if (inventory != sorted(inventory) or len(set(inventory)) != len(inventory) or
+                [row["Id"] for row in rows] != inventory or projection["networks"] != inventory or
+                projection["network_config"] != hashed(rows)):
+            return None
+        bridge = [row for row in rows if row.get("Name") == "bridge"]
+        if (len(bridge) != 1 or bridge[0].get("Driver") != "bridge" or
+                not isinstance(bridge[0].get("Created"), str) or not bridge[0]["Created"]):
+            return None
+        pairs.append(bridge[0])
+    old, new = pairs
+    old_ids, new_ids = set(previous["network_inventory"]), set(current["network_inventory"])
+    if old_ids - new_ids != {old["Id"]} or new_ids - old_ids != {new["Id"]}:
+        return None
+    if ([row for row in previous["network"] if row["Id"] != old["Id"]] !=
+            [row for row in current["network"] if row["Id"] != new["Id"]] or
+            {key: value for key, value in old.items() if key not in ("Id", "Created")} !=
+            {key: value for key, value in new.items() if key not in ("Id", "Created")}):
+        return None
+    # Daemon startup recreates only the predefined bridge; its new Id also
+    # determines its position in the inventory passed to Docker inspection.
+    # https://github.com/moby/moby/blob/v28.0.4/daemon/daemon_unix.go#L888-L903
+    return {"matched": True, "name_sha256": hashed(old["Name"]),
+            "before_id_sha256": hashed(old["Id"]), "after_id_sha256": hashed(new["Id"]),
+            "derived_order_changed": previous["network_inventory"].index(old["Id"]) !=
+                                     current["network_inventory"].index(new["Id"]),
+            "fields": [{"property": field, "before_present": True, "after_present": True,
+                        "before_sha256": hashed(old[field]), "after_sha256": hashed(new[field]),
+                        "equal": old[field] == new[field]} for field in ("Id", "Created")]}
 
 
 def canary_runtime_changes(before, after):
