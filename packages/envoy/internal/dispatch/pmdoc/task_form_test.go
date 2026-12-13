@@ -951,11 +951,15 @@ func TestTaskBoxQuotesAgree(t *testing.T) {
 						}
 					}
 					for _, block := range node.Children[1:] {
-						if block.Type == "heading" && strings.HasPrefix(TextContent(block), "[") {
-							quote := prefix + TextContent(block)
-							if itemSelectedByQuote(t, finder, quote, paragraph) {
-								t.Errorf("heading box in item %v selected by task quote %q", path, quote)
-							}
+						heading := TextContent(block)
+						if block.Type != "heading" || !(strings.HasPrefix(heading, "[x]") || strings.HasPrefix(heading, "[X]") || strings.HasPrefix(heading, "[ ]")) {
+							continue
+						}
+						// The finder takes the quote's first box as the task selector and matches the
+						// text after it, so the heading's own text, its box included, follows one.
+						quote := prefix + heading[:3] + " " + heading
+						if itemSelectedByQuote(t, finder, quote, paragraph) {
+							t.Errorf("heading box in item %v selected by task quote %q", path, quote)
 						}
 					}
 					return true

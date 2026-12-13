@@ -10,6 +10,11 @@ import (
 	"github.com/yuin/goldmark/ast"
 )
 
+// SearchWindowChars is how many characters of a hit's text, from WindowStart, the search
+// statement selects as the window its headline is cut from (api's searchPageAndTailReading).
+// The origins read the same window back out of the source, so both take this one width.
+const SearchWindowChars = 4000
+
 // SearchSource is the source selected by the search statement alongside its normalized window.
 // WindowStart is PostgreSQL's one-based character position, not a Go byte offset. Pieces are
 // independently authored fields, including joining spaces, whose concatenation is Text. A
@@ -238,7 +243,7 @@ func newSearchOrigins(window string, source SearchSource) (*searchOrigins, error
 	if !ok {
 		return nil, fmt.Errorf("search snippet origin: invalid PostgreSQL character start %d", source.WindowStart)
 	}
-	end, _ := runeByteAt(source.Text[start:], 4000)
+	end, _ := runeByteAt(source.Text[start:], SearchWindowChars)
 	raw := source.Text[start : start+end]
 	origins := &searchOrigins{source: source, windowStart: start}
 	// search_text inserts spaces only. Match the original bytes in order and record runs

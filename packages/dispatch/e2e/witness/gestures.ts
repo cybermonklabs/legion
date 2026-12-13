@@ -195,7 +195,7 @@ const dragText: Gesture = async ({ place, step }) => {
   // selectTextIn just set this DOM selection, so its range's box is present at this read.
   const from = await page.evaluate(() => {
     const selection = window.getSelection();
-    if (!selection || selection.rangeCount !== 1) return null;
+    if (selection?.rangeCount !== 1) return null;
     const box = selection.getRangeAt(0).getBoundingClientRect();
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   });
@@ -518,6 +518,8 @@ const keyboardMove =
  *  header row first, or the view does not hold the body row promoted. */
 const headerRowDelete: Gesture = async ({ observed, place, step }) => {
   const { text } = editOf(step, "header-row-left-to-repair");
+  // One read is settled: view.dispatch applies the transaction and every transaction its plugins
+  // append, table repair's among them, before it returns, all inside this one evaluate.
   const promotion = await pageOf(place).evaluate((cell) => {
     const view = window.__unreadCaretView as unknown as EditorView | undefined;
     if (view === undefined) throw new Error("the writer page holds no document view");

@@ -69,6 +69,7 @@ import {
   referencedByPanel,
 } from "./task-drawing/excerpts";
 import {
+  answerFormFixture,
   formFixtures,
   negativeFixtures,
   originCase,
@@ -354,12 +355,17 @@ const ASK_SEARCH: SearchCases = {
   eligible: ["ask-question", "ask-option-label", "ask-answer-text"],
 };
 
-// SLOW(>=2s): five asks written and answered, and one search on three contexts.
+// SLOW(>=2s): six asks written and answered, and one search on three contexts.
 test("task drawing/search-ask against pinned main: each ask hit draws as pinned main draws its reference cut, and an answer's start as pinned main draws its reference answer", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(240_000);
-  const seeded = await seedOriginAsks([...ASK_SEARCH.eligible, ...ASK_SEARCH.controls]);
+  // `ask-answer-text`'s task holds no block; an answer written with a task form over a heading
+  // holds the start's state and block to that fixture's on the same tree pinned main draws.
+  const seeded = await seedOriginAsks(
+    [...ASK_SEARCH.eligible, ...ASK_SEARCH.controls],
+    [answerFormFixture()]
+  );
   await searchRow(browser, testInfo, "task drawing/search-ask (pinned)", "ask", ASK_SEARCH, seeded);
 });
 
