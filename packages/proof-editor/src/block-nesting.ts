@@ -107,9 +107,18 @@ function parseRecord(context: TokenizeContext): ParseRecord {
   return record;
 }
 
-export function recordBlockNestingRefusal(context: TokenizeContext, at: number): void {
+export function recordBlockNestingRefusal(
+  context: TokenizeContext,
+  at: number,
+  line?: number
+): void {
   const record = parseRecord(context);
   record.refusedAt = Math.min(record.refusedAt ?? Infinity, at);
+  if (line === undefined || record.refusedAt !== at) return;
+  const hooks = context.parser.constructs as {
+    blockNestingRefusal?: { null?: readonly ((at: number, line: number) => void)[] };
+  };
+  for (const stop of hooks.blockNestingRefusal?.null ?? []) stop(at, line);
 }
 
 /** Where the first opener the bound refused in `parser`'s parse starts, if any. */
@@ -218,6 +227,7 @@ function bound(
     const state = containerStateOf(this);
     let depth = 0;
     let at = 0;
+    let line = 0;
     const inner = start.call(
       this,
       effects,
@@ -225,7 +235,7 @@ function bound(
         // Only an opener the construct accepts is refused: `-x`, and a list that cannot
         // interrupt a paragraph, read as text at every depth, as the service reads them.
         if (depth > maxBlockNesting) {
-          recordBlockNestingRefusal(this, at);
+          recordBlockNestingRefusal(this, at, line);
           return nok(code);
         }
         if (depth > 0) {
@@ -239,7 +249,9 @@ function bound(
     );
     return (code: Code) => {
       depth = isFresh(state) ? blocksAround(this) + opens : 0;
-      at = this.now().offset;
+      const point = this.now();
+      at = point.offset;
+      line = point.line;
       return inner(code);
     };
   };

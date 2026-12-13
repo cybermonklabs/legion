@@ -383,11 +383,11 @@ export async function createHeadlessProof(
   let serializer: ((doc: ProseMirrorNode) => string) | undefined;
   const serializeMarkdown = (doc: ProseMirrorNode): string => {
     currentDoc = doc;
-    serializer ??= SerializerState.create(
-      schema as never,
-      serializeProcessor as never
-    ) as unknown as (doc: ProseMirrorNode) => string;
     try {
+      serializer ??= SerializerState.create(
+        schema as never,
+        serializeProcessor as never
+      ) as unknown as (doc: ProseMirrorNode) => string;
       return serializer(doc);
     } catch (error) {
       // A throw leaves this SerializerState's stack holding the document's root and the blocks
@@ -395,6 +395,8 @@ export async function createHeadlessProof(
       // answer those blocks ahead of its own document. Drop it; the next write builds a fresh one.
       serializer = undefined;
       throw error;
+    } finally {
+      currentDoc = null;
     }
   };
 
