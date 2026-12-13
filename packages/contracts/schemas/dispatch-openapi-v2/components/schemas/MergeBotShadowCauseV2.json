@@ -1,0 +1,41 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cancelled": {
+      "type": "boolean"
+    },
+    "known": {
+      "type": "boolean"
+    },
+    "named": {
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "tests": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "verdict": {
+      "enum": [
+        "lands",
+        "leaves",
+        "splits",
+        "runs_again",
+        "unknown"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "known",
+    "verdict",
+    "named",
+    "tests",
+    "cancelled"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,90 @@
+# Base sentences rewritten or deleted by dispatch://INFRA-6654 (plan.md P2, P3, P5, P6, P8, P9).
+# Each row has three tab-separated fields:
+#   source<TAB>base_path:line<TAB>exact_text
+# Every entry MUST match verbatim on the named line of `git show 51af16d8:<base_path>` and is
+# searched verbatim (fixed-string) across every text source of `writer-refusals.sh text`.
+#
+# Spec-writer rule (P2, P8)
+openapi-v1	packages/envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_edits+post.go:13	On an issue Legion runs, an edit of its spec or Verification document by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.
+openapi-v1	packages/envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_versions+post.go:14	On an issue Legion runs, a named version of its spec or Verification document by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.
+openapi-v1	packages/envoy/internal/dispatch/api/route_api_v1_asks_{id}+patch.go:13	On an issue Legion runs, a reword of a block ask in its spec or Verification document by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.
+openapi-v1	packages/envoy/internal/dispatch/api/route_api_v1_asks_{id}_resolve+post.go:13	On an issue Legion runs, a retraction or a resolution of a block ask whose block, or a copy of it, is in its spec or Verification document, by a session that is no person and no architect of the issue or of an issue above it
+openapi-v1	packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_artifacts+post.go:12	On an issue Legion runs, an upload of its spec or Verification document, a file under the name verification.md among them, by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.
+openapi-v1	packages/envoy/internal/dispatch/api/route_api_v1_issues+post.go:15	a create under a parent by a session that is no person and no architect of the parent or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT
+openapi-v1	packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}+patch.go:15	On an issue Legion runs, a close, a reopen and a labels or parent write that takes the issue out of Legion
+openapi-v1	packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}+patch.go:15	A move under a parent, after which Legion runs the issue, is 403 DOCUMENT_WRITER_NOT_ARCHITECT
+openapi-v2	packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}+patch.go:57	role-holder publication has marked the issue's project, and while the project's proven_sessions is on
+openapi-v2	packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}+patch.go:58	it also refuses an architect's or the daemon's session on a credential that does not prove it.
+openapi-v2	packages/contracts/schemas/dispatch-openapi-v2.json:9655	Neither check of a move passes the session of the project's Legion daemon.
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:6517	So another tree's architect cannot move an issue with no label under its own tree to get the right to write a labelled issue under it.
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:8162	On an issue Legion runs, a version of the issue's spec (its primary document) or of its Verification document is written only by a person, by an architect of the issue, or by an architect of an issue above it (`internal/dispatch/api/spec_writer.go`).
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:8186	The check holds the issues of a project only once Dispatch has taken a role-holder publication for an issue of that project, which marks it (`project_role_holder_marks`), so nothing changes for a project until its daemon publishes its first role holders.
+#
+# Role-holder publication marking a project and daemon_proven / R26 (P4, P8)
+openapi-v1	packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_role-holders+put.go:12	Each stored pair records whether a daemon's own token wrote it
+openapi-v1	packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_role-holders+put.go:12	only such a pair names an architect whose write R26 lets through.
+openapi-v1	packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_role-holders+put.go:12	Each write the route takes marks the issue's project, and from then on a write of the spec or the Verification document
+openapi-v2	packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_role-holder-set+put.go:47	project a write has marked, whose every pair already records what this write's credential would record,
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:7222	with `DISPATCH_LEGION_STATUS_SCOPE` on, only a Legion daemon's own broker token; with it off, the actor must be a Legion daemon's session
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:7231	With `DISPATCH_LEGION_STATUS_SCOPE` on, only a credential that holds `legion-status` can publish, and it must prove this session.
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:7239	Each stored pair carries a mark that says whether a daemon's own token wrote it, the issue's project's daemon's or another project's daemon's (`issue_role_holders.daemon_proven`, Database migrations above).
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:7241	Only a marked pair identifies an architect who can write a Legion issue's status under the status guard.
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:7249	Each publication the route takes marks the issue's project (`project_role_holder_marks`) in the transaction that writes the set, an empty set included, and a refused one marks nothing.
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:7250	The mark puts the issues of the project that Legion runs under the check of who writes their spec and Verification document (`403 DOCUMENT_WRITER_NOT_ARCHITECT`, Document errors below).
+#
+# R26 rule and DISPATCH_LEGION_STATUS_SCOPE (P3, P8, P9)
+openapi-v1	packages/envoy/internal/dispatch/api/route_api_v1_whoami+get.go:11	with DISPATCH_LEGION_STATUS_SCOPE on, legion-status or person lets a credential make the three writes of a Legion issue
+openapi-v2	packages/envoy/internal/dispatch/api/route_api_v2_me+get.go:41	DISPATCH_LEGION_STATUS_SCOPE on, legion-status or person lets a credential make the writes of a
+openapi-v1	packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}+patch.go:15	With DISPATCH_LEGION_STATUS_SCOPE on, three writes of a Legion issue need a credential that holds the person scope or legion-status.
+openapi-v1	packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}+patch.go:15	The one exception is the owning architect's status write:
+openapi-v2	packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}+patch.go:68	exception is the owning architect's status write: a broker-issued token whose session the Legion
+openapi-v1	packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_claim+post.go:11	With DISPATCH_LEGION_STATUS_SCOPE on, Dispatch refuses a status write from a credential that holds neither the person scope nor legion-status
+help	packages/contracts/src/dispatch-tools.ts:1633	DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status write, the removal of the legion label,
+help	packages/contracts/src/dispatch-tools.ts:1636	issue above, once its claim is ready: its own broker token writes the status done, backlog,
+help	packages/contracts/src/dispatch-tools.ts:1822	Dispatch runs with DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status write from a
+help	packages/contracts/src/dispatch-tools.ts:1824	(403 LEGION_STATUS_SCOPE_REQUIRED), but an architect of an issue above writes done, backlog,
+claim	packages/envoy-client/src/dispatch-commands/issues.ts:89	where Dispatch runs with DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status written here from a credential without the person or legion-status scope (403 LEGION_STATUS_SCOPE_REQUIRED)
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:463	With `DISPATCH_LEGION_STATUS_SCOPE` on, a job's token, `named` or `public`, holds neither `person` nor `legion-status`, so Dispatch refuses it a Legion issue's status write
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:473	With `DISPATCH_LEGION_STATUS_SCOPE` on, a write of a Legion issue's status, the removal of its `legion` label, and a move after which it is no longer a Legion issue need `legion-status` or `person`
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:475	so with the setting on Dispatch refuses them these writes, whatever session the request body names, but for one.
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:476	An architect of an issue above writes a Legion issue's status `done`, `backlog`, `icebox` or `triage` once its claim is ready:
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:477	and its removal of the `legion` label and its move out from under every labelled issue stay refused.
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:6222	with `DISPATCH_LEGION_STATUS_SCOPE` on, that scope or `person` lets a credential make the three writes of a Legion issue
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:6491	With `DISPATCH_LEGION_STATUS_SCOPE` on, three writes of a Legion issue need a credential that holds the `person` scope or `legion-status`:
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:6606	with `DISPATCH_LEGION_STATUS_SCOPE` on, a step writes the status of a Legion issue or moves one out from under every labelled issue, and the request's credential holds neither the `person` scope nor `legion-status`.
+infra-readme	packages/envoy/infra/README.md:1714	`legionStatusScope`, `false` by default, turns on Dispatch's refusal of three writes of a Legion
+infra-readme	packages/envoy/infra/README.md:1715	`true` renders `DISPATCH_LEGION_STATUS_SCOPE=on` on the `envoy-dispatch` container alone
+broker-concepts	docs/site/src/content/docs/broker/concepts.md:65	Dispatch reads that scope (`DISPATCH_LEGION_STATUS_SCOPE`): where that setting
+broker-concepts	docs/site/src/content/docs/broker/concepts.md:66	is on, a write of a Legion issue's status needs it or the `person` scope, but for a status write of
+broker-concepts	docs/site/src/content/docs/broker/concepts.md:95	`legion-status`, so a Legion daemon's read token writes no status either.
+#
+# Proven-sessions sentence on an architect's spec or Verification document write (P8, P9)
+openapi-v1	packages/envoy/internal/dispatch/api/route_api_v1_projects_{key}_proven-sessions+put.go:13	an architect's write of an issue's spec or Verification document
+help	packages/contracts/src/dispatch-tools.ts:3404	Turned on before that, it stops every architect write and every role-holder
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:6069	and the Legion daemon's close, reopen or write that takes an issue out of Legion, pass only on a credential that proves the writer's session
+#
+# Browser-only close with children (P3, P8, P9)
+openapi-v2	packages/contracts/schemas/dispatch-openapi-v2.json:9655	Closing with include_children requires a browser sign-in.
+openapi-v1	packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_status-change+post.go:11	403 BROWSER_SIGN_IN_REQUIRED: include_children with done from a request that presents a token.
+help	packages/contracts/src/dispatch-tools.ts:1655	with done: only a person signed in at a browser closes the open issues under an issue
+help	packages/contracts/src/dispatch-tools.ts:1687	Not with status done, which this tool refuses before anything is sent: only a person who is signed in at a browser can close the open issues under an issue together with it
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:6612	Only a person who is signed in at a browser closes the open issues under an issue together with it.
+#
+# Person-scope rules removed for rename, suggestion accept/reject, reopen, people, known sessions, subscribers (P5, P6, P8, P9)
+openapi-v2	packages/envoy/internal/dispatch/api/route_api_v2_artifacts_{id}+patch.go:12	Correct a document's title name (the person scope).
+openapi-v2	packages/envoy/internal/dispatch/api/route_api_v2_comments_{id}_state+put.go:14	{state: open} reopens a resolved thread root, which needs the person scope
+openapi-v2	packages/contracts/schemas/dispatch-openapi-v2.json:6746	{state: accepted} accepts a suggestion, which needs the person scope:
+openapi-v2	packages/envoy/internal/dispatch/api/route_api_v2_comments_{id}_state+put.go:19	rejected} rejects a suggestion, which needs the person scope, and removes its mark.
+help	packages/contracts/src/dispatch-tools.ts:2041	To reopen a resolved comment, the credential must hold
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:6831	`/api/v1/comments/{id}/reopen` (POST; cookie, trusted header, or bearer; needs the `person` scope)
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:6835	`/api/v1/comments/{id}/accept` (POST; cookie, trusted header, or bearer; needs the `person` scope)
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:6842	`/api/v1/comments/{id}/reject` (POST; cookie, trusted header, or bearer; needs the `person` scope)
+openapi-v2	packages/contracts/schemas/dispatch-openapi-v2.json:22076	Everyone who has signed in, by lowercase email, each login: the assignee picker's options. Needs the person scope.
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:6204	`/api/v1/users` (GET; cookie, trusted header, or bearer; needs the `person` scope)
+openapi-v1	packages/envoy/internal/dispatch/api/route_api_v1_agents_known+get.go:15	It needs the person scope and admits exactly the callers GET /api/v1/agents/{session_id}/messages admits
+openapi-v2	packages/envoy/internal/dispatch/api/route_api_v2_known-sessions+get.go:14	Dispatch holds any record of, which needs the person scope
+dispatch-readme	packages/envoy/cmd/dispatch/README.md:6024	`/api/v1/agents/known?id=&id=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
+openapi-v2	packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_subscribers+get.go:10	The sessions subscribed to an issue's topics (the person scope)
+openapi-v2	packages/envoy/internal/dispatch/api/route_api_v2_artifacts_{id}_subscribers+get.go:10	The sessions subscribed to a project document's topics (the person scope)
+openapi-v2	packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_subscribers_{session_id}+delete.go:10	Unsubscribe a session from an issue's topics (the person scope):
+openapi-v2	packages/envoy/internal/dispatch/api/route_api_v2_artifacts_{id}_subscribers_{session_id}+delete.go:10	Unsubscribe a session from a project document's topics (the person scope):
