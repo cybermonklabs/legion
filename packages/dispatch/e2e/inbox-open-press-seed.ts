@@ -5,15 +5,14 @@
  * Each list a press reads grows, through the API, until it is at least as large as production's
  * largest in each unit `SHAPES` names (`ListSize`): its bytes on the wire as the browser reads it,
  * the same body decoded, the body read with neither display trees nor gzip, and the comments or
- * messages and threads it holds. The issue's comment list, the issue's message list, alice's read
- * of her conversations with the session, and the thread of one answered ask grow so; the project
- * document's comment list grows to the most a document's margin holds; one comment thread and one
- * conversation of alice's are as long as production's longest. Every comment and message carries
- * made-up words (`prose`), so that a list compresses on the wire about as people's text does, and
- * its size on the wire follows its size decoded. The issue's spec, the project document and a
- * decision document are long documents of generated sections, since an anchored thread and a
- * decision block open inside their document; the second thread of each document is anchored near
- * its end.
+ * messages and threads it holds. The issue's comment list and the project document's, the issue's
+ * message list, alice's read of her conversations with the session, and the thread of one
+ * answered ask grow so; one comment thread and one conversation of alice's are as long as
+ * production's longest. Every comment and message carries made-up words (`prose`), so that a list
+ * compresses on the wire about as people's text does, and its size on the wire follows its size
+ * decoded. The issue's spec, the project document and a decision document are long documents of
+ * generated sections, since an anchored thread and a decision block open inside their document;
+ * the second thread of each document is anchored near its end.
  *
  * The kinds, each with two rows so that a context can press a second row of the same owner:
  * - `issue-comment`: a comment thread on the issue's Conversation;
@@ -101,10 +100,8 @@ interface Shape {
   readonly sections: number;
   /** The issue's comment list. */
   readonly issueComments: ListTarget;
-  /** Whether the project document's comment list grows to the most comment text the server lets
-   *  a document's margin hold (`CAP_EXCEEDED`), less `MARGIN_ROOM`: no document, in production
-   *  either, holds more. */
-  readonly fillDocument: boolean;
+  /** The project document's comment list, to production's largest document list. */
+  readonly documentComments: ListTarget;
   readonly messages: ListTarget;
   /** Alice's read of her conversations with the session. */
   readonly agents: ListTarget;
@@ -125,7 +122,7 @@ const SHAPES: Readonly<Record<SeedSize, Shape>> = {
   production: {
     agents: { items: 385, plain: 329_033, roots: 47, wire: 291_381 },
     ask: { decoded: 1_626_528, items: 335, wire: 284_686 },
-    fillDocument: true,
+    documentComments: { decoded: 1_118_449, items: 231, roots: 77, wire: 183_297 },
     earlierConversations: 55,
     issueComments: { decoded: 46_619_145, items: 2_593, roots: 902, wire: 9_233_450 },
     longConversation: 91,
@@ -136,7 +133,7 @@ const SHAPES: Readonly<Record<SeedSize, Shape>> = {
   small: {
     agents: {},
     ask: {},
-    fillDocument: false,
+    documentComments: {},
     earlierConversations: 2,
     issueComments: {},
     longConversation: 2,
@@ -148,13 +145,6 @@ const SHAPES: Readonly<Record<SeedSize, Shape>> = {
 
 /** No list takes more rounds of filler than this to reach its target. */
 const ROUNDS = 60;
-/** The made-up words of one long document comment, about 37,000 bytes: under the 48,000
- *  characters the server takes in one comment, so a margin fills in a few dozen writes. */
-const MARGIN_WORDS = 5_500;
-/** No document takes more long comments than this before its margin is full. */
-const MARGIN_WRITES = 60;
-/** The margin bytes the seed leaves free for the run's own writes on the document. */
-const MARGIN_ROOM = 32_768;
 
 export const PRESS_KINDS = [
   "issue-comment",
@@ -204,12 +194,7 @@ export interface PressSeed {
   readonly lists: Readonly<
     Record<
       "issueComments" | "documentComments" | "messages" | "agents" | "ask",
-      {
-        readonly size: ListSize;
-        readonly target: ListTarget;
-        /** For the document's list: the margin text it held once full, and the most it may. */
-        readonly margin?: { readonly held: number; readonly cap: number };
-      }
+      { readonly size: ListSize; readonly target: ListTarget }
     >
   >;
 }
@@ -574,15 +559,23 @@ export async function seedInboxOpenPress(
     })
   );
 
-  // Two of every five filler roots take a reply. A filler comment is longer than a thread's, so
-  // that a list reaches production's largest in bytes near its count.
+  // Two of every five filler roots take a reply. An issue's filler comment is longer than a
+  // thread's, so that its list reaches production's largest in bytes near its count; a
+  // document's is a thread's length, since a document's margin holds at most 1 MiB of comment
+  // text, and its rounds are smaller, so that its list stops near its own targets.
   const commentRound =
-    (write: (input: CommentInput) => Promise<{ id: string }>, base: number) => (round: number) =>
-      tenAtATime(200, async (index) => {
-        const number = base + round * 200 + index;
-        const root = await write({ body: commentBody(number, 6) });
+    (
+      write: (input: CommentInput) => Promise<{ id: string }>,
+      base: number,
+      roots: number,
+      paragraphs: number
+    ) =>
+    (round: number) =>
+      tenAtATime(roots, async (index) => {
+        const number = base + round * roots + index;
+        const root = await write({ body: commentBody(number, paragraphs) });
         if (number % 5 < 2) {
-          await write({ body: commentBody(number + 500_000, 6), reply_to: root.id });
+          await write({ body: commentBody(number + 500_000, paragraphs), reply_to: root.id });
         }
       });
   const issueComments = await grow(
@@ -591,7 +584,7 @@ export async function seedInboxOpenPress(
     baseURL,
     commentCount,
     shape.issueComments,
-    commentRound((input) => createComment(key, input, asSession()), 100_000)
+    commentRound((input) => createComment(key, input, asSession()), 100_000, 200, 6)
   );
 
   // A project document with anchored threads and threads on no anchor.
@@ -616,41 +609,32 @@ export async function seedInboxOpenPress(
       aliceThread(onDocument, commentBody(9_500 + index), [`Runbook note reply ${index + 1}.`])
     )
   );
-  // The document's filler, anchored across its sections: long comments until the next one would
-  // pass the most text the server lets a document's margin hold, which its refusal states, less
-  // room for the run's own writes.
+  // The document's filler, its roots anchored across its sections.
   let anchored = 0;
-  const writeOnDocument = (body: string) => {
-    anchored += 1;
-    return createArtifactComment(
-      documentId,
-      { anchor: { artifact: slug, quote: anchorText("runbook", anchored % shape.sections) }, body },
-      asSession()
-    );
-  };
-  let margin: { held: number; cap: number } | undefined;
-  for (let number = 0; shape.fillDocument && margin === undefined; number += 1) {
-    if (number >= MARGIN_WRITES) {
-      throw new Error(`${number} long comments left the document's margin unfilled`);
-    }
-    try {
-      await writeOnDocument(prose(800_000 + number, MARGIN_WORDS));
-    } catch (error) {
-      const refused = /\((\d+) bytes\).* it held (\d+)\)/.exec(String(error));
-      if (!String(error).includes("CAP_EXCEEDED") || refused === null) throw error;
-      margin = { cap: Number(refused[1]), held: Number(refused[2]) };
-    }
-  }
-  if (margin !== undefined && margin.cap - margin.held > MARGIN_ROOM) {
-    const topUp = prose(900_000, Math.floor((margin.cap - margin.held - MARGIN_ROOM) / 8));
-    await writeOnDocument(topUp);
-    margin = { ...margin, held: margin.held + Buffer.byteLength(topUp) };
-  }
-  const documentComments = await measure(
+  const documentComments = await grow(
     `/api/v1/artifacts/${documentId}/comments`,
     cookie,
     baseURL,
-    commentCount
+    commentCount,
+    shape.documentComments,
+    commentRound(
+      (input) => {
+        anchored += 1;
+        return createArtifactComment(
+          documentId,
+          input.reply_to === undefined
+            ? {
+                ...input,
+                anchor: { artifact: slug, quote: anchorText("runbook", anchored % shape.sections) },
+              }
+            : input,
+          asSession()
+        );
+      },
+      300_000,
+      25,
+      2
+    )
   );
 
   // Alice's older conversation with the session, then the session's earlier conversations, each
@@ -802,11 +786,7 @@ export async function seedInboxOpenPress(
     lists: {
       agents: { size: agents.size, target: shape.agents },
       ask: { size: ask.size, target: shape.ask },
-      documentComments: {
-        size: documentComments.size,
-        target: {},
-        ...(margin === undefined ? {} : { margin }),
-      },
+      documentComments: { size: documentComments.size, target: shape.documentComments },
       issueComments: { size: issueComments.size, target: shape.issueComments },
       messages: { size: messages.size, target: shape.messages },
     },

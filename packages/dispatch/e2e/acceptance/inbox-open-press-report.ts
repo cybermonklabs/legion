@@ -1072,15 +1072,13 @@ function headLines({ head, run, seed }: StoredRun): string[] {
     `- Chromium ${run.chromium}; Element Timing ${run.elementTiming ? "supported" : "not supported"}; viewports ${viewports}.`,
     `- Seed ${seed.size}; each list as grown, against its target (wire: gzip with display trees; decoded; plain: neither):`,
     ...Object.entries(seed.lists).map(
-      ([name, { size, target, margin }]) =>
+      ([name, { size, target }]) =>
         `  - ${name}: ${(Object.keys(size) as (keyof ListSize)[])
           .map(
             (unit) =>
               `${unit} ${size[unit]}${target[unit] === undefined ? "" : ` (at least ${target[unit]})`}`
           )
-          .join(
-            ", "
-          )}${margin === undefined ? "" : `; its margin holds ${margin.held} bytes of text of the ${margin.cap} a document may hold`}`
+          .join(", ")}`
     ),
     `- Mode ${run.mode}; samples ${run.samples}; server processes ${run.processes}; Playwright workers ${run.workers}; from ${run.startedAt} to ${run.endedAt}.`,
   ];
