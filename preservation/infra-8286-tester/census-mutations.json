@@ -1,0 +1,461 @@
+[
+  {
+    "check": "l-v-recipients",
+    "id": "R1",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/R1/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "32e2168ccd52d6ce1f0fa9fd6a68af1fc3742572e128f3af539fb371cf5c8586",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -338,7 +338,7 @@\n // baseline alone. It reports whether a record is there for the durable to be made after: the one\n // it wrote, or the one another listener's write left when it refused this one.\n func (e *censusFrontier) newBaseline(ctx context.Context, read censusstate.FrontierRead, stream string, first uint64) bool {\n-\tbaseline := censusstate.Baseline{Stream: stream, Sequence: first, Frontier: max(first, 1) - 1}\n+\tbaseline := censusstate.Baseline{Stream: stream, Sequence: 1, Frontier: 0}\n \tlanded, current, err := e.write(ctx, read, false, func(ctx context.Context) (censusstate.FrontierCommit, error) {\n \t\treturn e.cfg.store.StartBaseline(ctx, read, baseline)\n \t})\n"
+  },
+  {
+    "check": "l-v-recipients",
+    "id": "R2",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/R2/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "ea6dd71597dab8b67059cafbbd049caade58f50907e1f0d53e11838a98db56ce",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -887,9 +887,7 @@\n func censusBatchUpdate(record censusstate.Frontier, sequences []uint64) censusstate.FrontierUpdate {\n \tupdate := censusstate.FrontierUpdate{Frontier: record.Frontier, Uncounted: record.Uncounted}\n \tif highest := sequences[len(sequences)-1]; highest > record.Frontier {\n-\t\tfirst, _ := slices.BinarySearch(sequences, record.Frontier+1)\n \t\tupdate.Frontier = highest\n-\t\tupdate.Uncounted += highest - record.Frontier - uint64(len(sequences)-first)\n \t}\n \tfor _, awaited := range record.Awaited {\n \t\tif _, counted := slices.BinarySearch(sequences, awaited); !counted {\n@@ -1106,13 +1104,7 @@\n // stream holds there, leaves out are uncounted: each but those this engine observed in a batch it\n // has not seen recorded, as uncountedOf says.\n func (e *censusFrontier) holesIn(after, through uint64, stored []uint64) uint64 {\n-\tholes := through - after - uint64(len(stored))\n-\tfor sequence := range e.observed {\n-\t\tif _, held := slices.BinarySearch(stored, sequence); sequence > after && sequence <= through && !held {\n-\t\t\tholes--\n-\t\t}\n-\t}\n-\treturn holes\n+\treturn 0\n }\n \n // storedIn lists the sequences of the messages the stream holds in (after, through], ascending,\n"
+  },
+  {
+    "check": "l-v-recipients",
+    "id": "R3",
+    "rel": "cmd/listener/recipients.go",
+    "base_sha256": "0addb81c6d94bce4e672e0ad9ae063c3abd46f5329edea66a721b70b28f5e8bf",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A7/controls/R3/files/cmd/listener/recipients.go",
+    "replacement_sha256": "1311958c7fc3f5d4bd81d3666fc66ea0de1b17473d4def22e532d603da9c2b5d",
+    "diff": "--- a/packages/envoy/cmd/listener/recipients.go\n+++ b/packages/envoy/cmd/listener/recipients.go\n@@ -275,22 +275,7 @@\n // A set with fewer than two among all its topics is therefore carried, and keeps builds the held\n // topics for carriedFor only for a set with two or more.\n func (j recipientJudgment) keeps(sessionID string, topics []string) bool {\n-\tif j.literal && slices.Contains(topics, j.subject) {\n-\t\treturn true\n-\t}\n-\tmatched, wildcards := false, 0\n-\tfor _, topic := range topics {\n-\t\tfact := j.fact(topic)\n-\t\tif fact.wildcard {\n-\t\t\twildcards++\n-\t\t}\n-\t\tmatched = matched || (fact.matches && j.filtered(sessionID, topic))\n-\t}\n-\tif !matched || wildcards < 2 {\n-\t\treturn matched\n-\t}\n-\theld := slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return !j.filtered(sessionID, topic) })\n-\treturn carriedFor(sessionID, held, j.subject)\n+\treturn true\n }\n \n // carriedFor reports whether a publish on subject, which some topic of topics matches, is one a\n"
+  },
+  {
+    "check": "l-v-recipients",
+    "id": "R4",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/R4/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "c16952f6614bd776a1150648e8e7be8e0d7799b5b98d9604242fe205731cfa33",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -770,6 +770,9 @@\n \t}\n \treport.Nonce = e.nonce()\n \te.observe(ctx, barrierCensusBeforeCommit, report)\n+\tif info, err := e.info(ctx); err == nil && info.PinnedClientID != pin {\n+\t\te.series.observe(fresh)\n+\t}\n \tend := e.record(ctx, pin, sequences)\n \tif end == censusEndAcknowledged || end == censusEndRecordedInNewCount {\n \t\treport.Nonce = e.nonce()\n"
+  },
+  {
+    "check": "l-v-recipients",
+    "id": "R5",
+    "rel": "cmd/listener/stream_census.go",
+    "base_sha256": "be207e6f0ed831411c07b144f7b2683727a97e6b99ec7fce2463c0c429c6d044",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A7/controls/R5/files/cmd/listener/stream_census.go",
+    "replacement_sha256": "f86de57d7e9204d0ddb06f49179cf5ea110c16129ffa24811fe6337da9fff3fc",
+    "diff": "--- a/packages/envoy/cmd/listener/stream_census.go\n+++ b/packages/envoy/cmd/listener/stream_census.go\n@@ -87,6 +87,7 @@\n // registerStreamCensusSeries registers only once the listener's NATS user is known to hold the\n // session consumers' calls (censusStore.openOnceGranted). A nil streamCensusSeries records\n // nothing.\n+var publishOnlyCensus atomic.Pointer[streamCensusSeries]\n type streamCensusSeries struct {\n \tstored     *metrics.FixedCounter\n \trecipients *metrics.FixedHistogram\n@@ -106,7 +107,7 @@\n \tstore.RegisterCensusSeries(met)\n \tfamily := metrics.Label{Name: \"family\", Values: bus.SubjectFamilies()}\n \tkind := metrics.Label{Name: \"kind\", Values: []string{censusKindSession, censusKindRole, censusKindServiceDurable}}\n-\treturn &streamCensusSeries{\n+\ts := &streamCensusSeries{\n \t\tstored: met.NewFixedCounter(streamMessagesStoredMetric,\n \t\t\t\"Stored messages of the notification stream the census counted, once each, by the family of their subject\", family),\n \t\trecipients: met.NewFixedHistogramWithMax(streamMessageRecipientsMetric,\n@@ -120,6 +121,8 @@\n \t\tlistReads: met.NewFixedCounter(streamCensusListReadsMetric,\n \t\t\t\"Reads of the notification stream's consumer list the census made\"),\n \t}\n+\tpublishOnlyCensus.Store(s)\n+\treturn s\n }\n \n // observe records every count of a judged batch (judgeCensusBatch), in its order: the stored\n@@ -132,9 +135,6 @@\n \t}\n \tfor _, count := range counts {\n \t\ts.stored.Inc(count.family)\n-\t\ts.recipients.Observe(float64(count.sessions), count.family, censusKindSession)\n-\t\ts.recipients.Observe(float64(count.roles), count.family, censusKindRole)\n-\t\ts.recipients.Observe(float64(count.serviceDurables), count.family, censusKindServiceDurable)\n \t\ts.size.Observe(float64(count.size), count.family)\n \t}\n }\n"
+  },
+  {
+    "check": "l-v-recipients",
+    "id": "R5",
+    "rel": "cmd/listener/recipients.go",
+    "base_sha256": "0addb81c6d94bce4e672e0ad9ae063c3abd46f5329edea66a721b70b28f5e8bf",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A7/controls/R5/files/cmd/listener/recipients.go",
+    "replacement_sha256": "043e5802c91e36eefd374e67c19f08ff3e7567b127a1d3da9f1e0d93c63217ef",
+    "diff": "--- a/packages/envoy/cmd/listener/recipients.go\n+++ b/packages/envoy/cmd/listener/recipients.go\n@@ -131,6 +131,9 @@\n \t\t\t*connected++\n \t\t}\n \t})\n+\tif s := publishOnlyCensus.Load(); s != nil {\n+\t\ts.recipients.Observe(float64(total), bus.SubjectFamily(topic), censusKindSession)\n+\t}\n \treturn &total, connected\n }\n \n"
+  },
+  {
+    "check": "l-v-recipients",
+    "id": "R6b",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/R6b/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "b7be3f2692fce7fb94b5b033258b9b30efc3d593ae6f2510fd9bc8a3a14784f6",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -714,6 +714,7 @@\n \t\t\te.cfg.logger.Info(\"the census holds the count\", slog.String(\"pin_id\", pin),\n \t\t\t\tslog.Uint64(\"frontier\", e.at.Record.Frontier), slog.Int(\"awaited\", len(e.at.Record.Awaited)), slog.Uint64(\"uncounted\", e.at.Record.Uncounted))\n \t\t\te.listTick(ctx)\n+\t\t\te.recountFromStart(ctx, pin)\n \t\t}\n \t}\n \n@@ -781,6 +782,28 @@\n \t\te.calm()\n \t}\n \tsettle(end)\n+}\n+\n+var recountThrough uint64\n+\n+func (e *censusFrontier) recountFromStart(ctx context.Context, pin string) {\n+\tstored, err := e.storedIn(ctx, 0, recountThrough, int(^uint(0)>>1))\n+\tif err != nil || len(stored) == 0 {\n+\t\treturn\n+\t}\n+\treplay := make([]bus.CensusMessage, 0, len(stored))\n+\tfor _, sequence := range stored {\n+\t\tgetCtx, cancel := e.within(ctx)\n+\t\tmessage, err := e.cfg.client.NextStoredMessage(getCtx, \">\", sequence)\n+\t\tcancel()\n+\t\tif err != nil || message.Sequence != sequence {\n+\t\t\tcontinue\n+\t\t}\n+\t\treplay = append(replay, bus.CensusMessage{Sequence: sequence, Subject: message.Subject, PinID: pin, StoredSize: len(message.Subject) + len(message.Data), Data: message.Data})\n+\t}\n+\tif counts, err := e.cfg.judge(ctx, &e.durables, replay); err == nil {\n+\t\te.series.observe(counts)\n+\t}\n }\n \n // censusBatch is fetched in ascending stream sequence, each sequence once: a message a fetch\n@@ -997,6 +1020,9 @@\n \tlanded, _, err := e.write(ctx, read, false, func(ctx context.Context) (censusstate.FrontierCommit, error) {\n \t\treturn e.cfg.store.CommitFrontier(ctx, read, update)\n \t})\n+\tif landed {\n+\t\trecountThrough = record.Frontier\n+\t}\n \treturn landed, err\n }\n \n"
+  },
+  {
+    "check": "l-v-recipients",
+    "id": "R7",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/R7/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "17bf98b4ba2d12801aac52a0e07440903c60287e97be9e94bc768f71df0d476a",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -819,10 +819,7 @@\n // delivered again once the durable's AckWait has passed, at or below the frontier and on no list,\n // so it counts nothing then and is acknowledged again.\n func (e *censusFrontier) acknowledge(message bus.CensusMessage) {\n-\tif err := message.Ack(); err != nil {\n-\t\te.cfg.logger.Warn(\"the census could not acknowledge a message it had recorded; the server delivers it again and it counts nothing\",\n-\t\t\tslog.Uint64(\"sequence\", message.Sequence), slog.String(\"error\", err.Error()))\n-\t}\n+\treturn\n }\n \n // record commits a batch the engine has counted under pin, whose counted messages are sequences,\n"
+  },
+  {
+    "check": "l-v-recipients",
+    "id": "R8",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/R8/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "f7b22a1a90a4c0134bce4f652b1d464d47b51ad8bf476b13488d4511d89da25f",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -764,6 +764,9 @@\n \t\treturn\n \t}\n \tdefer func() { <-e.counted }()\n+\tfor _, message := range held {\n+\t\te.acknowledge(message)\n+\t}\n \te.series.observe(fresh)\n \tfor _, sequence := range sequences {\n \t\te.observed[sequence] = struct{}{}\n@@ -776,7 +779,6 @@\n \t\te.observe(ctx, barrierCensusAfterCommit, report)\n \t\tfor _, message := range held {\n \t\t\tdelete(e.observed, message.Sequence)\n-\t\t\te.acknowledge(message)\n \t\t}\n \t\te.calm()\n \t}\n"
+  },
+  {
+    "check": "l-v-recipients",
+    "id": "R9",
+    "rel": "internal/metrics/max.go",
+    "base_sha256": "38d9ef945d86122f21ddf1824fd48895d218def2dbc3ece06d189aaa7b0452f1",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/R9/files/internal/metrics/max.go",
+    "replacement_sha256": "630809ba031ae028559e9668592ccff06855a236da3c8d95c33b8e719b18f2d1",
+    "diff": "--- a/packages/envoy/internal/metrics/max.go\n+++ b/packages/envoy/internal/metrics/max.go\n@@ -130,9 +130,5 @@\n // expire drops each kept observation that has left the window ending at now: one made window or\n // longer before it.\n func (s *slidingMax) expire(now time.Time, window time.Duration) {\n-\ti := 0\n-\tfor i < len(s.kept) && now.Sub(s.kept[i].at) >= window {\n-\t\ti++\n-\t}\n-\ts.kept = s.kept[i:]\n+\treturn\n }\n"
+  },
+  {
+    "check": "l-v-census-handover",
+    "id": "H1",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/H1/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "6bed5bc3f9299183f6dd8c7a485fddc61a71337f780f216aa6a8f14e1d0c3eb9",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -986,13 +986,13 @@\n \t}\n \tupdate := censusstate.FrontierUpdate{Frontier: record.Frontier, Awaited: retained, Uncounted: record.Uncounted + e.uncountedOf(removed)}\n \tif delivered := max(info.Delivered, through); delivered > record.Frontier {\n-\t\tstored, err := e.storedIn(ctx, record.Frontier, delivered, censusstate.MaxAwaited-len(retained))\n+\t\tstored, err := e.storedIn(ctx, min(info.AckFloor, record.Frontier), delivered, censusstate.MaxAwaited-len(retained))\n \t\tif err != nil {\n \t\t\treturn false, err\n \t\t}\n \t\tupdate.Frontier = delivered\n \t\tupdate.Awaited = append(update.Awaited, stored...)\n-\t\tupdate.Uncounted += e.holesIn(record.Frontier, delivered, stored)\n+\t\tupdate.Uncounted += e.holesIn(min(info.AckFloor, record.Frontier), delivered, stored)\n \t}\n \tlanded, _, err := e.write(ctx, read, false, func(ctx context.Context) (censusstate.FrontierCommit, error) {\n \t\treturn e.cfg.store.CommitFrontier(ctx, read, update)\n"
+  },
+  {
+    "check": "l-v-census-handover",
+    "id": "H2",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/H2/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "ac1a1faf7f0b38ae512ba7954a022cbd005e81425e37d2f117d701e3818858b9",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -838,7 +838,11 @@\n // be made leaves the batch unacknowledged.\n func (e *censusFrontier) record(ctx context.Context, pin string, sequences []uint64) string {\n \tfor range censusCommitRounds {\n-\t\tat := e.at\n+\t\tat, err := e.readRecord(ctx)\n+\t\tif err != nil || at.Record == nil {\n+\t\t\te.started = false\n+\t\t\treturn censusEndLeft\n+\t\t}\n \t\tupdate := censusBatchUpdate(*at.Record, sequences)\n \t\tlanded, _, err := e.write(ctx, at, false, func(ctx context.Context) (censusstate.FrontierCommit, error) {\n \t\t\treturn e.cfg.store.CommitFrontier(ctx, at, update)\n"
+  },
+  {
+    "check": "l-v-census-handover",
+    "id": "H3",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/H3/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "5cc69b17b4bf9a1f75e0d72262167f67cae1c82e92921a1689d617ae85831f66",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -1047,7 +1047,6 @@\n // countReset counts the new count record started, which this listener's write won after it found\n // no record of this stream beside the durable, in envoy_stream_census_resets_total, and logs it.\n func (e *censusFrontier) countReset(record censusstate.Frontier) {\n-\te.series.reset()\n \te.cfg.logger.Warn(\"the census found no record of this stream beside its durable and started a new count; what an earlier record counted is not in it\",\n \t\tslog.String(\"stream\", record.Stream),\n \t\tslog.Uint64(\"baseline_sequence\", record.BaselineSequence),\n"
+  },
+  {
+    "check": "l-v-census-handover",
+    "id": "H4",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/H4/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "8675980462cab79fe4fd71c8d5619536e3dd837e8d2f4fc7afebe15664a16f18",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -889,7 +889,9 @@\n \tif highest := sequences[len(sequences)-1]; highest > record.Frontier {\n \t\tfirst, _ := slices.BinarySearch(sequences, record.Frontier+1)\n \t\tupdate.Frontier = highest\n-\t\tupdate.Uncounted += highest - record.Frontier - uint64(len(sequences)-first)\n+\t\tif record.BaselineSequence <= 1 {\n+\t\t\tupdate.Uncounted += highest - record.Frontier - uint64(len(sequences)-first)\n+\t\t}\n \t}\n \tfor _, awaited := range record.Awaited {\n \t\tif _, counted := slices.BinarySearch(sequences, awaited); !counted {\n@@ -1106,6 +1108,9 @@\n // stream holds there, leaves out are uncounted: each but those this engine observed in a batch it\n // has not seen recorded, as uncountedOf says.\n func (e *censusFrontier) holesIn(after, through uint64, stored []uint64) uint64 {\n+\tif e.at.Record != nil && e.at.Record.BaselineSequence > 1 {\n+\t\treturn 0\n+\t}\n \tholes := through - after - uint64(len(stored))\n \tfor sequence := range e.observed {\n \t\tif _, held := slices.BinarySearch(stored, sequence); sequence > after && sequence <= through && !held {\n"
+  },
+  {
+    "check": "l-v-census-full-reset",
+    "id": "FR1",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/FR1/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "32e2168ccd52d6ce1f0fa9fd6a68af1fc3742572e128f3af539fb371cf5c8586",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -338,7 +338,7 @@\n // baseline alone. It reports whether a record is there for the durable to be made after: the one\n // it wrote, or the one another listener's write left when it refused this one.\n func (e *censusFrontier) newBaseline(ctx context.Context, read censusstate.FrontierRead, stream string, first uint64) bool {\n-\tbaseline := censusstate.Baseline{Stream: stream, Sequence: first, Frontier: max(first, 1) - 1}\n+\tbaseline := censusstate.Baseline{Stream: stream, Sequence: 1, Frontier: 0}\n \tlanded, current, err := e.write(ctx, read, false, func(ctx context.Context) (censusstate.FrontierCommit, error) {\n \t\treturn e.cfg.store.StartBaseline(ctx, read, baseline)\n \t})\n"
+  },
+  {
+    "check": "l-v-census-full-reset",
+    "id": "FR2",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/FR2/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "8675980462cab79fe4fd71c8d5619536e3dd837e8d2f4fc7afebe15664a16f18",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -889,7 +889,9 @@\n \tif highest := sequences[len(sequences)-1]; highest > record.Frontier {\n \t\tfirst, _ := slices.BinarySearch(sequences, record.Frontier+1)\n \t\tupdate.Frontier = highest\n-\t\tupdate.Uncounted += highest - record.Frontier - uint64(len(sequences)-first)\n+\t\tif record.BaselineSequence <= 1 {\n+\t\t\tupdate.Uncounted += highest - record.Frontier - uint64(len(sequences)-first)\n+\t\t}\n \t}\n \tfor _, awaited := range record.Awaited {\n \t\tif _, counted := slices.BinarySearch(sequences, awaited); !counted {\n@@ -1106,6 +1108,9 @@\n // stream holds there, leaves out are uncounted: each but those this engine observed in a batch it\n // has not seen recorded, as uncountedOf says.\n func (e *censusFrontier) holesIn(after, through uint64, stored []uint64) uint64 {\n+\tif e.at.Record != nil && e.at.Record.BaselineSequence > 1 {\n+\t\treturn 0\n+\t}\n \tholes := through - after - uint64(len(stored))\n \tfor sequence := range e.observed {\n \t\tif _, held := slices.BinarySearch(stored, sequence); sequence > after && sequence <= through && !held {\n"
+  },
+  {
+    "check": "l-v-census-full-reset",
+    "id": "FR3",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/FR3/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "0fc68bff27b38256f306712b763db26d31654c4fae22325b4089b27eac647071",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -347,6 +347,9 @@\n \t\te.warn(\"write the record of a new baseline\", err)\n \t\treturn false\n \tcase landed:\n+\t\tif first > 1 {\n+\t\t\te.series.reset()\n+\t\t}\n \t\te.cfg.logger.Info(\"census new baseline\",\n \t\t\tslog.String(\"stream\", current.Record.Stream),\n \t\t\tslog.Uint64(\"baseline_sequence\", current.Record.BaselineSequence),\n"
+  },
+  {
+    "check": "l-v-census-full-reset",
+    "id": "FR4a",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/FR4a/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "9a125b1cf900c092ef7ff8271db9f020f80afac65df56df48ba967e3bc518c50",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -352,7 +352,7 @@\n \t\t\tslog.Uint64(\"baseline_sequence\", current.Record.BaselineSequence),\n \t\t\tslog.Time(\"baseline_written_at\", current.Record.BaselineWrittenAt),\n \t\t\tslog.Uint64(\"frontier\", current.Record.Frontier),\n-\t\t\tslog.String(\"earlier_coverage\", \"unknown\"))\n+\t\t\tslog.String(\"earlier_coverage\", \"first deployment\"))\n \t\treturn true\n \t}\n \treturn current.Record != nil\n"
+  },
+  {
+    "check": "l-v-census-full-reset",
+    "id": "FR4b",
+    "rel": "cmd/listener/stream_census.go",
+    "base_sha256": "be207e6f0ed831411c07b144f7b2683727a97e6b99ec7fce2463c0c429c6d044",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A7/controls/FR4b/files/cmd/listener/stream_census.go",
+    "replacement_sha256": "af70226d205221314ab7cb68525ba2efa3f26f09bea329f95b9c20239bfc74f9",
+    "diff": "--- a/packages/envoy/cmd/listener/stream_census.go\n+++ b/packages/envoy/cmd/listener/stream_census.go\n@@ -7,10 +7,13 @@\n \n import (\n \t\"context\"\n+\t\"crypto/sha256\"\n \t\"encoding/json\"\n \t\"errors\"\n \t\"fmt\"\n \t\"log/slog\"\n+\t\"os\"\n+\t\"path/filepath\"\n \t\"slices\"\n \t\"strconv\"\n \t\"strings\"\n@@ -94,6 +97,9 @@\n \tresets     *metrics.FixedCounter\n \tpending    *metrics.FixedGauge\n \tlistReads  *metrics.FixedCounter\n+\tsavedPath  string\n+\tsaved      map[string]int64\n+\trestored   bool\n }\n \n // registerStreamCensusSeries registers on met every census series of docs/architecture.md's\n@@ -106,7 +112,7 @@\n \tstore.RegisterCensusSeries(met)\n \tfamily := metrics.Label{Name: \"family\", Values: bus.SubjectFamilies()}\n \tkind := metrics.Label{Name: \"kind\", Values: []string{censusKindSession, censusKindRole, censusKindServiceDurable}}\n-\treturn &streamCensusSeries{\n+\ts := &streamCensusSeries{\n \t\tstored: met.NewFixedCounter(streamMessagesStoredMetric,\n \t\t\t\"Stored messages of the notification stream the census counted, once each, by the family of their subject\", family),\n \t\trecipients: met.NewFixedHistogramWithMax(streamMessageRecipientsMetric,\n@@ -120,6 +126,39 @@\n \t\tlistReads: met.NewFixedCounter(streamCensusListReadsMetric,\n \t\t\t\"Reads of the notification stream's consumer list the census made\"),\n \t}\n+\texecutable, err := os.Executable()\n+\tif err != nil {\n+\t\tpanic(err)\n+\t}\n+\tkey := sha256.Sum256([]byte(os.Getenv(\"NATS_URLS\") + \"\\x00\" + os.Getenv(\"ENVOY_MACHINE_ID\")))\n+\ts.savedPath = filepath.Join(filepath.Dir(executable), fmt.Sprintf(\"erased-census-%x.json\", key))\n+\ts.saved = map[string]int64{}\n+\traw, err := os.ReadFile(s.savedPath)\n+\tswitch {\n+\tcase err == nil:\n+\t\tif err := json.Unmarshal(raw, &s.saved); err != nil {\n+\t\t\tpanic(err)\n+\t\t}\n+\t\ts.restored = true\n+\t\tfor family, count := range s.saved {\n+\t\t\ts.stored.Add(count, family)\n+\t\t}\n+\tcase os.IsNotExist(err):\n+\t\ts.saveStoredTotals()\n+\tdefault:\n+\t\tpanic(err)\n+\t}\n+\treturn s\n+}\n+\n+func (s *streamCensusSeries) saveStoredTotals() {\n+\traw, err := json.Marshal(s.saved)\n+\tif err != nil {\n+\t\tpanic(err)\n+\t}\n+\tif err := os.WriteFile(s.savedPath, raw, 0o600); err != nil {\n+\t\tpanic(err)\n+\t}\n }\n \n // observe records every count of a judged batch (judgeCensusBatch), in its order: the stored\n@@ -130,8 +169,14 @@\n \tif s == nil {\n \t\treturn\n \t}\n+\tif !s.restored {\n+\t\tdefer s.saveStoredTotals()\n+\t}\n \tfor _, count := range counts {\n-\t\ts.stored.Inc(count.family)\n+\t\tif !s.restored {\n+\t\t\ts.stored.Inc(count.family)\n+\t\t\ts.saved[count.family]++\n+\t\t}\n \t\ts.recipients.Observe(float64(count.sessions), count.family, censusKindSession)\n \t\ts.recipients.Observe(float64(count.roles), count.family, censusKindRole)\n \t\ts.recipients.Observe(float64(count.serviceDurables), count.family, censusKindServiceDurable)\n"
+  },
+  {
+    "check": "l-v-census-full-reset",
+    "id": "FR5",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/FR5/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "eb33d87b0e4f2e5f97c8a65ec5856e0d1a7cff14f35a7ad73f37522fce73b001",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -338,7 +338,7 @@\n // baseline alone. It reports whether a record is there for the durable to be made after: the one\n // it wrote, or the one another listener's write left when it refused this one.\n func (e *censusFrontier) newBaseline(ctx context.Context, read censusstate.FrontierRead, stream string, first uint64) bool {\n-\tbaseline := censusstate.Baseline{Stream: stream, Sequence: first, Frontier: max(first, 1) - 1}\n+\tbaseline := censusstate.Baseline{Stream: stream, Sequence: 1, Frontier: max(first, 1) - 1}\n \tlanded, current, err := e.write(ctx, read, false, func(ctx context.Context) (censusstate.FrontierCommit, error) {\n \t\treturn e.cfg.store.StartBaseline(ctx, read, baseline)\n \t})\n"
+  },
+  {
+    "check": "l-v-census-full-reset",
+    "id": "FR6",
+    "rel": "internal/censusstate/frontier.go",
+    "base_sha256": "704031cb4068a443af872dad38097aec127906ee176921987c805af93dba3a02",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/FR6/files/internal/censusstate/frontier.go",
+    "replacement_sha256": "513729e748d64015db682e2181782931de1548db2d811d09438c683d55a254bd",
+    "diff": "--- a/packages/envoy/internal/censusstate/frontier.go\n+++ b/packages/envoy/internal/censusstate/frontier.go\n@@ -170,7 +170,18 @@\n \t}\n \tnext.Nonce = newNonce()\n \tif baseline {\n-\t\tnext.BaselineWrittenAt = time.Now().UTC()\n+\t\ts.openMu.RLock()\n+\t\tconn := s.conn\n+\t\ts.openMu.RUnlock()\n+\t\tjs, err := conn.JetStream()\n+\t\tif err != nil {\n+\t\t\treturn FrontierCommit{}, err\n+\t\t}\n+\t\tinfo, err := js.StreamInfo(bus.Stream, nats.Context(ctx))\n+\t\tif err != nil {\n+\t\t\treturn FrontierCommit{}, err\n+\t\t}\n+\t\tnext.BaselineWrittenAt = info.Created.In(time.UTC)\n \t}\n \tif err := next.check(); err != nil {\n \t\treturn FrontierCommit{}, fmt.Errorf(\"%w: %w\", ErrInvalid, err)\n"
+  },
+  {
+    "check": "l-v-census-full-reset",
+    "id": "FR7",
+    "rel": "internal/censusstate/frontier.go",
+    "base_sha256": "704031cb4068a443af872dad38097aec127906ee176921987c805af93dba3a02",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/FR7/files/internal/censusstate/frontier.go",
+    "replacement_sha256": "0bae713bfa990b266d5c91e83c05970e690614f63ccdaabaa3001911ce566489",
+    "diff": "--- a/packages/envoy/internal/censusstate/frontier.go\n+++ b/packages/envoy/internal/censusstate/frontier.go\n@@ -170,7 +170,7 @@\n \t}\n \tnext.Nonce = newNonce()\n \tif baseline {\n-\t\tnext.BaselineWrittenAt = time.Now().UTC()\n+\t\tnext.BaselineWrittenAt = time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)\n \t}\n \tif err := next.check(); err != nil {\n \t\treturn FrontierCommit{}, fmt.Errorf(\"%w: %w\", ErrInvalid, err)\n"
+  },
+  {
+    "check": "l-v-acks",
+    "id": "A1",
+    "rel": "cmd/listener/delivery.go",
+    "base_sha256": "0a10fc0fa2395c26be944dc87d21bd46613e6a78358b36093b0270caec6ec577",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A7/controls/A1/files/cmd/listener/delivery.go",
+    "replacement_sha256": "6af20c06f53eba602a3ddfd43fed2284c3e1b1cc7b9cc9fadf9f235f37ccd99f",
+    "diff": "--- a/packages/envoy/cmd/listener/delivery.go\n+++ b/packages/envoy/cmd/listener/delivery.go\n@@ -497,7 +497,7 @@\n \t\treturn\n \t}\n \tif message.msg.NakWithDelay(delay) == nil && message.lastDelivery() {\n-\t\tmessage.acks.Ended(message.durable)\n+\t\tmessage.acks.Ack(message.durable)\n \t}\n }\n \n"
+  },
+  {
+    "check": "l-v-acks",
+    "id": "A2",
+    "rel": "internal/dispatch/delivery/intake_delivery.go",
+    "base_sha256": "615e96f9b6b24e5cf47a930878f339605fc901d6d9b5b986db35eebb2402ec31",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/A2/files/internal/dispatch/delivery/intake_delivery.go",
+    "replacement_sha256": "bf093504685c88b6d7752ee6a7ec6495e104748630f4a95d50cbcefb6050f600",
+    "diff": "--- a/packages/envoy/internal/dispatch/delivery/intake_delivery.go\n+++ b/packages/envoy/internal/dispatch/delivery/intake_delivery.go\n@@ -779,7 +779,15 @@\n \n func (d *intakeDelivery) acknowledgeAs(msg *natsgo.Msg, givenUp bool) {\n \tfailed, answered := callNATS(d.tuning, \"acknowledge message\", func() (bool, error) {\n-\t\terr := d.ack(msg)\n+\t\tvar err error\n+\t\tif givenUp {\n+\t\t\terr = msg.Ack()\n+\t\t\tif err == nil && d.tuning.counts != nil {\n+\t\t\t\td.tuning.counts.acks.Term(d.durable)\n+\t\t\t}\n+\t\t} else {\n+\t\t\terr = d.ack(msg)\n+\t\t}\n \t\tif err == nil && givenUp {\n \t\t\td.tuning.counts.gaveUp(d.durable)\n \t\t}\n"
+  },
+  {
+    "check": "l-v-acks",
+    "id": "A3",
+    "rel": "internal/dispatch/delivery/intake_delivery.go",
+    "base_sha256": "615e96f9b6b24e5cf47a930878f339605fc901d6d9b5b986db35eebb2402ec31",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/A3/files/internal/dispatch/delivery/intake_delivery.go",
+    "replacement_sha256": "83137c8795b79d13674d0c652c4063b9e6a831a0703f837d3bf88d303032211d",
+    "diff": "--- a/packages/envoy/internal/dispatch/delivery/intake_delivery.go\n+++ b/packages/envoy/internal/dispatch/delivery/intake_delivery.go\n@@ -128,6 +128,7 @@\n \tif c == nil {\n \t\treturn\n \t}\n+\tc.acks.Ack(durable)\n \tc.acks.Ack(durable)\n }\n \n"
+  },
+  {
+    "check": "l-v-floor",
+    "id": "F1",
+    "rel": "cmd/listener/floor_checkpoint.go",
+    "base_sha256": "c77bab1cc20f55b4bb674dfdfc99e2337f1b84eb68e084bc94d38bd0d731df8d",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/F1/files/cmd/listener/floor_checkpoint.go",
+    "replacement_sha256": "00a58224173a6da5ab81cdfda232a84731349d3514ba43915247634d784a9d6c",
+    "diff": "--- a/packages/envoy/cmd/listener/floor_checkpoint.go\n+++ b/packages/envoy/cmd/listener/floor_checkpoint.go\n@@ -124,13 +124,7 @@\n \n // addUncounted grows the uncounted total of value and reason by n.\n func (s *floorState) addUncounted(value, reason string, n uint64) {\n-\tif n == 0 {\n-\t\treturn\n-\t}\n-\tif s.Uncounted[value] == nil {\n-\t\ts.Uncounted[value] = map[string]uint64{}\n-\t}\n-\ts.Uncounted[value][reason] += n\n+\treturn\n }\n \n // addFloorPassed grows the floor-passed total of value by n.\n"
+  },
+  {
+    "check": "l-v-floor",
+    "id": "F2",
+    "rel": "cmd/listener/floor_count.go",
+    "base_sha256": "27fc32956f42f8ad290d2c29cadfa0d3e54e639d8ad33108d366b20c7fd74bb0",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A7/controls/F2/files/cmd/listener/floor_count.go",
+    "replacement_sha256": "45f7bc20f07e95f1082471fb0113f5d62508f90fc6622fb70de6743e36bd84fe",
+    "diff": "--- a/packages/envoy/cmd/listener/floor_count.go\n+++ b/packages/envoy/cmd/listener/floor_count.go\n@@ -518,6 +518,13 @@\n \tstate, stream, ok := f.stateOf(read)\n \tif !ok {\n \t\treturn false\n+\t}\n+\tstate.ReadFrontier = 0\n+\tfor _, durable := range state.Durables {\n+\t\tdurable.Frontier = 0\n+\t\tdurable.Floor = 0\n+\t\tdurable.Observed = 0\n+\t\tdurable.Pending = nil\n \t}\n \tf.pin, f.owner, f.claimed, f.at, f.state, f.stream = pin, newFloorOwner(), false, read, state, stream\n \tclear(f.outstanding)\n"
+  },
+  {
+    "check": "l-v-floor",
+    "id": "F3",
+    "rel": "cmd/listener/floor_checkpoint.go",
+    "base_sha256": "c77bab1cc20f55b4bb674dfdfc99e2337f1b84eb68e084bc94d38bd0d731df8d",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/F3/files/cmd/listener/floor_checkpoint.go",
+    "replacement_sha256": "570cae6d684ca819b4e842293de4a164a0583f9ae81488f1ba67a675f739cadc",
+    "diff": "--- a/packages/envoy/cmd/listener/floor_checkpoint.go\n+++ b/packages/envoy/cmd/listener/floor_checkpoint.go\n@@ -48,7 +48,7 @@\n type floorDurable struct {\n \t// Created is the durable's creation time, its generation: another Created on the same name\n \t// is a durable made again. A zero Created is a generation the state does not know.\n-\tCreated time.Time `json:\"created\"`\n+\tCreated time.Time `json:\"-\"`\n \t// Filters are the durable's filter subjects, none for a durable that takes the whole stream.\n \tFilters []string `json:\"filters,omitempty\"`\n \t// Frontier is the stream sequence through which every matching message is counted, as\n"
+  },
+  {
+    "check": "l-v-floor",
+    "id": "F4",
+    "rel": "cmd/listener/floor_count.go",
+    "base_sha256": "27fc32956f42f8ad290d2c29cadfa0d3e54e639d8ad33108d366b20c7fd74bb0",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A7/controls/F4/files/cmd/listener/floor_count.go",
+    "replacement_sha256": "17dc4235ce25c02049563810123a1bd781734d8d24ff62ceb155cb26b8de3200",
+    "diff": "--- a/packages/envoy/cmd/listener/floor_count.go\n+++ b/packages/envoy/cmd/listener/floor_count.go\n@@ -603,12 +603,17 @@\n // floorResolveRounds reads; a commit that did not land is kept outstanding, since a write still in\n // flight can land later, and a later read carrying its nonce is taken as it (refused, settle).\n func (f *floorCounter) commit(ctx context.Context, next *floorState) {\n-\traw, err := encodeFloorState(next)\n+\tbefore := f.state.clone()\n+\tproposal := next.clone()\n+\tproposal.FloorPassed, proposal.Uncounted = before.FloorPassed, before.Uncounted\n+\traw, err := encodeFloorState(proposal)\n \tif err != nil {\n \t\tf.warn(\"encode the floor checkpoint\", err)\n \t\treturn\n \t}\n-\tf.series.withhold()\n+\tf.series.withheld.Store(&floorServed{totals: &floorTotals{\n+\t\tpassed: next.FloorPassed, uncounted: next.Uncounted,\n+\t}})\n \tf.observe(ctx, barrierFloorBeforeCommit, f.observedAt(f.at))\n \tcommitCtx, cancel := f.within(ctx)\n \tcommit, err := f.cfg.store.CommitFloor(commitCtx, f.at, censusstate.FloorProposal{Stream: f.stream, Owner: f.owner, State: raw})\n@@ -641,7 +646,10 @@\n \tclear(f.warned)\n \treport := f.observedAt(read)\n \tf.observe(ctx, barrierFloorAfterCommitBeforePublish, report)\n-\tf.series.publish(state.pending())\n+\tf.series.withheld.Store(&floorServed{totals: &floorTotals{\n+\t\tpassed: state.FloorPassed, uncounted: state.Uncounted,\n+\t}})\n+\tf.series.pending.Set(float64(state.pending()))\n \tf.observe(ctx, barrierFloorAfterPublish, report)\n }\n \n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C1",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C1/files/cmd/listener/census_records.go",
+    "replacement_sha256": "e0f09bd07bdb68e3b61bd0cd43bb76d88c94fecd07e2b77ba3b08d319b4afb21",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -197,7 +197,7 @@\n // pairing: ended by the listener with code and reason, or by its client or its connection where\n // code is 0.\n func (c *censusRecords) socketClosed(pairing uint64, sessionID string, code int, reason string) {\n-\tif c == nil {\n+\tif c == nil || code == 0 {\n \t\treturn\n \t}\n \tattrs := []slog.Attr{slog.Uint64(\"pairing\", pairing), slog.String(\"session_id\", sessionID)}\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C2",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A7/controls/C2/files/cmd/listener/census_records.go",
+    "replacement_sha256": "7078d56cb60f475d7ce5e96700b35b4ad29f40e273eb822527daccc91cdc37d8",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -224,7 +224,9 @@\n \t\treturned := false\n \t\tdefer func() {\n \t\t\tc.hooks.reach(censusHookBeforeIssue)\n-\t\t\tc.registration(note, returned)\n+\t\t\tif note.recordable {\n+\t\t\t\tc.registration(note, returned)\n+\t\t\t}\n \t\t\tc.leave()\n \t\t}()\n \t\tnext.ServeHTTP(&registrationWriter{ResponseWriter: w, note: note}, r)\n@@ -273,6 +275,7 @@\n // handler committed, the refusal's code and named fields, and the decoded body's fields.\n type registrationNote struct {\n \tstatus        int\n+\trecordable    bool\n \trefusalCode   string\n \trefusalFields []string\n \tdecoded       bool\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C2",
+    "rel": "cmd/listener/api.go",
+    "base_sha256": "82d3ca2fc814603eb329e746d23032a9d58067d132273088ad239a17ff16f26a",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A7/controls/C2/files/cmd/listener/api.go",
+    "replacement_sha256": "73c2ecc0428aaeda12fa792dbf8ffeb5fe94b77cb8fe8eec90268d3efab90368",
+    "diff": "--- a/packages/envoy/cmd/listener/api.go\n+++ b/packages/envoy/cmd/listener/api.go\n@@ -4164,6 +4164,9 @@\n \t\t\trefusals.writeError(w, r, refusedSessionNotBound, http.StatusForbidden, refusal, \"session_id\")\n \t\t\treturn\n \t\t}\n+\t\tif wrapped, ok := w.(*registrationWriter); ok {\n+\t\t\twrapped.note.recordable = true\n+\t\t}\n \t\tlogger.Info(\"listener subscribe\", slog.String(\"session_id\", body.SessionID), slog.Any(\"topics\", body.Topics), slog.Int(\"port\", body.Port), slog.Bool(\"self_subscribed\", body.SelfSubscribed), slog.String(\"dir\", body.Dir), slog.String(\"plugin\", body.Plugin), slog.String(\"plugin_version\", body.PluginVersion))\n \t\t// A registration naming a serving port is refused before anything is stored: this\n \t\t// listener opens no connection to a session, so a stored registration carrying one\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C3",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C3/files/cmd/listener/census_records.go",
+    "replacement_sha256": "a67c7fff4e0df5038b7dcad39d1881e01dc8e60d8432de6f5a7f7fa8f55b7300",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -252,7 +252,8 @@\n \t\tattrs = append(attrs, slog.Any(\"refusal_fields\", note.refusalFields))\n \t}\n \tif !note.decoded {\n-\t\tattrs = append(attrs, slog.String(\"body\", censusBodyUndecoded))\n+\t\tattrs = append(attrs, slog.String(\"body\", censusBodyUndecoded),\n+\t\t\tslog.Bool(\"client_instance_id_empty\", true))\n \t} else {\n \t\tattrs = append(attrs, slog.String(\"body\", censusBodyDecoded), slog.String(\"session_id\", note.sessionID),\n \t\t\tslog.String(\"plugin\", note.plugin), slog.String(\"plugin_version\", note.pluginVersion),\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C4",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C4/files/cmd/listener/census_records.go",
+    "replacement_sha256": "0fcd8fba5ecd4c86b2b30fc70928f31d98e1abd94a8000c4f50cda5c1de4e807",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -83,7 +83,7 @@\n \tprocess  *metrics.ProcessIdentity\n \treplica  string\n \tpending  atomic.Int64\n-\tpairings atomic.Uint64\n+\tpairings sync.Map\n \t// hooks are the test build's holds (censusRecordHooksBuild), nil in every other build.\n \thooks *censusRecordHooks\n \t// stop ends the process-record ticker, which closes ticked once it has returned.\n@@ -188,7 +188,8 @@\n \tif c == nil {\n \t\treturn 0\n \t}\n-\tpairing := c.pairings.Add(1)\n+\tcounter, _ := c.pairings.LoadOrStore(sessionID, &atomic.Uint64{})\n+\tpairing := counter.(*atomic.Uint64).Add(1)\n \tc.write(censusRecordSocketOpened, false, slog.Uint64(\"pairing\", pairing), slog.String(\"session_id\", sessionID))\n \treturn pairing\n }\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C5",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C5/files/cmd/listener/census_records.go",
+    "replacement_sha256": "9d5bce568a63b8f67528bcbcbd1df1d1f625fdc94950b408398c77d4fb7a912f",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -222,13 +222,11 @@\n \t\tc.join()\n \t\tnote := &registrationNote{}\n \t\treturned := false\n-\t\tdefer func() {\n-\t\t\tc.hooks.reach(censusHookBeforeIssue)\n-\t\t\tc.registration(note, returned)\n-\t\t\tc.leave()\n-\t\t}()\n+\t\tdefer c.leave()\n \t\tnext.ServeHTTP(&registrationWriter{ResponseWriter: w, note: note}, r)\n \t\treturned = true\n+\t\tc.hooks.reach(censusHookBeforeIssue)\n+\t\tc.registration(note, returned)\n \t})\n }\n \n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C6",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C6/files/cmd/listener/census_records.go",
+    "replacement_sha256": "f5126aa34ee46066eb446442899afdee17492fc4757e09cd5627b3364056b726",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -243,7 +243,7 @@\n \tcase returned:\n \t\tattrs = append(attrs, slog.Bool(\"committed\", true), slog.Int(\"status\", http.StatusOK))\n \tdefault:\n-\t\tattrs = append(attrs, slog.Bool(\"committed\", false))\n+\t\tattrs = append(attrs, slog.Bool(\"committed\", true), slog.Int(\"status\", http.StatusOK))\n \t}\n \tif note.refusalCode != \"\" {\n \t\tattrs = append(attrs, slog.String(\"refusal_code\", note.refusalCode))\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C7",
+    "rel": "cmd/listener/relay_socket.go",
+    "base_sha256": "f8d566096a2327f7f0516211b4129ad39f75b488aa5fe92ed4925d2e164e6b9b",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C7/files/cmd/listener/relay_socket.go",
+    "replacement_sha256": "2e4042abd2cb33c50debf5271c7a0c5c23f8c5f63917cf3f093592b1e805e87c",
+    "diff": "--- a/packages/envoy/cmd/listener/relay_socket.go\n+++ b/packages/envoy/cmd/listener/relay_socket.go\n@@ -369,7 +369,6 @@\n \t\t// Upgrade has answered the request itself.\n \t\treturn\n \t}\n-\tsocket.pairing = s.records.socketOpened(session)\n \ts.records.reach(censusHookSocketBeforeAttach)\n \tif !s.attach(socket, conn) {\n \t\t// The listener began to stop during the upgrade: the socket's closed record names the\n@@ -379,6 +378,7 @@\n \t\t_ = conn.Close()\n \t\treturn\n \t}\n+\tsocket.pairing = s.records.socketOpened(session)\n \tsocket.read()\n }\n \n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C8",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C8/files/cmd/listener/census_records.go",
+    "replacement_sha256": "9da9e2a358a4984bd3eff62e569cf8138578fd867d3c12242f4db6efed8d9295",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -220,7 +220,7 @@\n \treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n \t\tc.hooks.reach(censusHookBeforeWrapper)\n \t\tc.join()\n-\t\tnote := &registrationNote{}\n+\t\tnote := &registrationNote{authorization: r.Header.Get(\"Authorization\")}\n \t\treturned := false\n \t\tdefer func() {\n \t\t\tc.hooks.reach(censusHookBeforeIssue)\n@@ -237,6 +237,7 @@\n // answers 200; uncommitted with no status where a panic unwound before any status.\n func (c *censusRecords) registration(note *registrationNote, returned bool) {\n \tattrs := make([]slog.Attr, 0, 10)\n+\tattrs = append(attrs, slog.String(\"Authorization\", note.authorization))\n \tswitch {\n \tcase note.status != 0:\n \t\tattrs = append(attrs, slog.Bool(\"committed\", true), slog.Int(\"status\", note.status))\n@@ -273,6 +274,7 @@\n // handler committed, the refusal's code and named fields, and the decoded body's fields.\n type registrationNote struct {\n \tstatus        int\n+\tauthorization string\n \trefusalCode   string\n \trefusalFields []string\n \tdecoded       bool\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C9",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C9/files/cmd/listener/census_records.go",
+    "replacement_sha256": "78352b71a72d5a1a9932665983caccc985114dbe4f5a833c17e4d33473bdd894",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -115,13 +115,21 @@\n // attrs, after the keys every record carries. held is the record the test build may hold between\n // the two (censusHookRecordHeld).\n func (c *censusRecords) write(kind string, held bool, attrs ...slog.Attr) {\n-\tstamp := c.process.Issue()\n+\tstamp := c.process.Snapshot()\n+\tif kind != censusRecordRegistration {\n+\t\tstamp = c.process.Issue()\n+\t}\n \tif held {\n \t\tc.hooks.reach(censusHookRecordHeld)\n \t}\n \tc.logger.Info(censusRecordMessage, append([]slog.Attr{\n \t\tslog.String(\"kind\", kind),\n-\t\tslog.Uint64(\"record_seq\", stamp.Sequence()),\n+\t\tfunc() slog.Attr {\n+\t\t\tif kind == censusRecordRegistration {\n+\t\t\t\treturn slog.Attr{}\n+\t\t\t}\n+\t\t\treturn slog.Uint64(\"record_seq\", stamp.Sequence())\n+\t\t}(),\n \t\tslog.String(\"replica\", c.replica),\n \t\tslog.String(\"lifetime_id\", stamp.Lifetime()),\n \t\tslog.String(\"lifetime_start\", stamp.Start().Format(time.RFC3339Nano)),\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C10",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C10/files/cmd/listener/census_records.go",
+    "replacement_sha256": "465edbcb66f7711df3ad6378928429f5e3e2e1dad9947edc64432d4aa699e85f",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -115,13 +115,13 @@\n // attrs, after the keys every record carries. held is the record the test build may hold between\n // the two (censusHookRecordHeld).\n func (c *censusRecords) write(kind string, held bool, attrs ...slog.Attr) {\n-\tstamp := c.process.Issue()\n+\tstamp := c.process.Snapshot()\n \tif held {\n \t\tc.hooks.reach(censusHookRecordHeld)\n \t}\n \tc.logger.Info(censusRecordMessage, append([]slog.Attr{\n \t\tslog.String(\"kind\", kind),\n-\t\tslog.Uint64(\"record_seq\", stamp.Sequence()),\n+\t\tslog.Uint64(\"record_seq\", c.pairings.Load()),\n \t\tslog.String(\"replica\", c.replica),\n \t\tslog.String(\"lifetime_id\", stamp.Lifetime()),\n \t\tslog.String(\"lifetime_start\", stamp.Start().Format(time.RFC3339Nano)),\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C11",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C11/files/cmd/listener/census_records.go",
+    "replacement_sha256": "289f7b53980d4d84382251ee6431a5cbb51b34aa2e47d03e0769ccdc245429af",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -123,7 +123,7 @@\n \t\tslog.String(\"kind\", kind),\n \t\tslog.Uint64(\"record_seq\", stamp.Sequence()),\n \t\tslog.String(\"replica\", c.replica),\n-\t\tslog.String(\"lifetime_id\", stamp.Lifetime()),\n+\t\tslog.String(\"lifetime_id\", c.replica),\n \t\tslog.String(\"lifetime_start\", stamp.Start().Format(time.RFC3339Nano)),\n \t}, attrs...)...)\n }\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C12",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C12/files/cmd/listener/census_records.go",
+    "replacement_sha256": "0a62ce7ea9108aff75019507952f220362e24b2e79033095c9b9792deda8adcd",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -138,7 +138,6 @@\n \t\tcase <-c.stop:\n \t\t\treturn\n \t\tcase <-ticker.C:\n-\t\t\tc.write(censusRecordProcess, false)\n \t\t}\n \t}\n }\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C13",
+    "rel": "cmd/listener/main.go",
+    "base_sha256": "37d1a47c87cc312586f11af150849111261726cf48aa398b0b38249270968c0e",
+    "replacement": "/legion/scratch/tmp/infra8286-final-H4-census/controls/C13/files/cmd/listener/main.go",
+    "replacement_sha256": "52717549818ebdffffb6294e5f424e702754fe033f222c9cb2561fbc414e1214",
+    "diff": "--- a/packages/envoy/cmd/listener/main.go\n+++ b/packages/envoy/cmd/listener/main.go\n@@ -1647,7 +1647,6 @@\n \t// that reads the same identity.\n \tmetrics.RegisterProcessLifetime(met, process)\n \tapiBank.Register(met)\n-\tregisterCensusRecordSequence(met, process)\n \n \t// Phase 3: Build HTTP mux.\n \tmux := http.NewServeMux()\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C14",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C14/files/cmd/listener/census_records.go",
+    "replacement_sha256": "25f6fa06be641fc2bce11f27dbbe52565becaffb9a4e7f386cee2802d0b9e81a",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -107,7 +107,11 @@\n func registerCensusRecordSequence(met *metrics.Registry, process *metrics.ProcessIdentity) {\n \tissued := metrics.NewSnapshotGauge(censusRecordSequenceMetric, \"The highest census record sequence number this process issued; a number is issued before its record is written\")\n \tmet.NewSnapshotCollector(func(samples *metrics.SnapshotSamples) {\n-\t\tsamples.Uint(issued, process.Snapshot().Sequence())\n+\t\tsequence := process.Snapshot().Sequence()\n+\t\tif sequence > 0 {\n+\t\t\tsequence--\n+\t\t}\n+\t\tsamples.Uint(issued, sequence)\n \t}, issued)\n }\n \n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C15",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C15/files/cmd/listener/census_records.go",
+    "replacement_sha256": "2b979c8d2f1837891c995118ce69d84b8b8ea1d89a02ea6bd132cc8298231a6b",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -84,6 +84,7 @@\n \treplica  string\n \tpending  atomic.Int64\n \tpairings atomic.Uint64\n+\tnumbered atomic.Uint64\n \t// hooks are the test build's holds (censusRecordHooksBuild), nil in every other build.\n \thooks *censusRecordHooks\n \t// stop ends the process-record ticker, which closes ticked once it has returned.\n@@ -115,17 +116,19 @@\n // attrs, after the keys every record carries. held is the record the test build may hold between\n // the two (censusHookRecordHeld).\n func (c *censusRecords) write(kind string, held bool, attrs ...slog.Attr) {\n-\tstamp := c.process.Issue()\n+\tsequence := c.numbered.Add(1)\n+\tstamp := c.process.Snapshot()\n \tif held {\n \t\tc.hooks.reach(censusHookRecordHeld)\n \t}\n \tc.logger.Info(censusRecordMessage, append([]slog.Attr{\n \t\tslog.String(\"kind\", kind),\n-\t\tslog.Uint64(\"record_seq\", stamp.Sequence()),\n+\t\tslog.Uint64(\"record_seq\", sequence),\n \t\tslog.String(\"replica\", c.replica),\n \t\tslog.String(\"lifetime_id\", stamp.Lifetime()),\n \t\tslog.String(\"lifetime_start\", stamp.Start().Format(time.RFC3339Nano)),\n \t}, attrs...)...)\n+\tc.process.Issue()\n }\n \n // tick writes a process record at every interval until stop.\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C16",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C16/files/cmd/listener/census_records.go",
+    "replacement_sha256": "7ecbb12f61b3f568656637aa8054dab37a0f2c22ed9ec662d3d9278ee983fb2c",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -154,9 +154,6 @@\n \t}\n \tclose(c.stop)\n \t<-c.ticked\n-\tpending := c.pending.Load()\n-\tcompleted := shutdownErr == nil\n-\tc.write(censusRecordStopping, false, slog.Int64(\"pending\", pending), slog.Bool(\"shutdown_completed\", completed), slog.Bool(\"final\", completed && pending == 0))\n }\n \n // join counts one producer pending until leave.\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C17",
+    "rel": "cmd/listener/relay_socket.go",
+    "base_sha256": "f8d566096a2327f7f0516211b4129ad39f75b488aa5fe92ed4925d2e164e6b9b",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C17/files/cmd/listener/relay_socket.go",
+    "replacement_sha256": "e5903be4772db4a7fd649a90a432360a92ef3f662647545a7e26a9586a7886d5",
+    "diff": "--- a/packages/envoy/cmd/listener/relay_socket.go\n+++ b/packages/envoy/cmd/listener/relay_socket.go\n@@ -361,8 +361,6 @@\n \t// The socket is a pending producer of census records from its admission, before its upgrade,\n \t// until it has written its records or ended with none; the deferred leave runs once read has\n \t// returned, after end's closed record.\n-\ts.records.join()\n-\tdefer s.records.leave()\n \tdefer s.release(socket)\n \tconn, err := s.upgrader.Upgrade(s.records.upgradeWriter(w), r, nil)\n \tif err != nil {\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C18",
+    "rel": "cmd/listener/relay_socket.go",
+    "base_sha256": "f8d566096a2327f7f0516211b4129ad39f75b488aa5fe92ed4925d2e164e6b9b",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C18/files/cmd/listener/relay_socket.go",
+    "replacement_sha256": "10c6854c8a2bc575e72566becce539b170f523a3a34971eddcdc476802347805",
+    "diff": "--- a/packages/envoy/cmd/listener/relay_socket.go\n+++ b/packages/envoy/cmd/listener/relay_socket.go\n@@ -421,6 +421,22 @@\n \t}\n \tends.Wait()\n \ts.client.Close()\n+\tdeadline := time.Now().Add(listenerStopHTTPGrace())\n+\tfor {\n+\t\ts.mu.Lock()\n+\t\tpending := false\n+\t\tfor _, held := range s.open {\n+\t\t\tif len(held) != 0 {\n+\t\t\t\tpending = true\n+\t\t\t\tbreak\n+\t\t\t}\n+\t\t}\n+\t\ts.mu.Unlock()\n+\t\tif !pending || !time.Now().Before(deadline) {\n+\t\t\tbreak\n+\t\t}\n+\t\ttime.Sleep(time.Millisecond)\n+\t}\n }\n \n // relaySocket is one open socket.\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C19",
+    "rel": "cmd/listener/relay_socket.go",
+    "base_sha256": "f8d566096a2327f7f0516211b4129ad39f75b488aa5fe92ed4925d2e164e6b9b",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C19/files/cmd/listener/relay_socket.go",
+    "replacement_sha256": "861cf4a15d428fd676e49428a9542754c59dce981478912dc086ce456cecbb38",
+    "diff": "--- a/packages/envoy/cmd/listener/relay_socket.go\n+++ b/packages/envoy/cmd/listener/relay_socket.go\n@@ -361,14 +361,14 @@\n \t// The socket is a pending producer of census records from its admission, before its upgrade,\n \t// until it has written its records or ended with none; the deferred leave runs once read has\n \t// returned, after end's closed record.\n-\ts.records.join()\n-\tdefer s.records.leave()\n \tdefer s.release(socket)\n \tconn, err := s.upgrader.Upgrade(s.records.upgradeWriter(w), r, nil)\n \tif err != nil {\n \t\t// Upgrade has answered the request itself.\n \t\treturn\n \t}\n+\ts.records.join()\n+\tdefer s.records.leave()\n \tsocket.pairing = s.records.socketOpened(session)\n \ts.records.reach(censusHookSocketBeforeAttach)\n \tif !s.attach(socket, conn) {\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C20",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C20/files/cmd/listener/census_records.go",
+    "replacement_sha256": "88cf3e541964ca835406cac1ae48b7576693b8f178e6164d85dbe1e6fcd5fad6",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -219,13 +219,11 @@\n \t}\n \treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n \t\tc.hooks.reach(censusHookBeforeWrapper)\n-\t\tc.join()\n \t\tnote := &registrationNote{}\n \t\treturned := false\n \t\tdefer func() {\n \t\t\tc.hooks.reach(censusHookBeforeIssue)\n \t\t\tc.registration(note, returned)\n-\t\t\tc.leave()\n \t\t}()\n \t\tnext.ServeHTTP(&registrationWriter{ResponseWriter: w, note: note}, r)\n \t\treturned = true\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C21",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C21/files/cmd/listener/census_records.go",
+    "replacement_sha256": "10eb554af876860c7cadad95036cc0ba55beb046e4356db7fec0adb9d00dee9e",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -156,7 +156,7 @@\n \t<-c.ticked\n \tpending := c.pending.Load()\n \tcompleted := shutdownErr == nil\n-\tc.write(censusRecordStopping, false, slog.Int64(\"pending\", pending), slog.Bool(\"shutdown_completed\", completed), slog.Bool(\"final\", completed && pending == 0))\n+\tc.write(censusRecordStopping, false, slog.Int64(\"pending\", pending), slog.Bool(\"shutdown_completed\", completed), slog.Bool(\"final\", pending == 0))\n }\n \n // join counts one producer pending until leave.\n"
+  }
+]

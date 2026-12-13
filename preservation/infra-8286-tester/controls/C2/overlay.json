@@ -1,0 +1,6 @@
+{
+  "Replace": {
+    "/legion/scratch/tmp/tester8286/src/packages/envoy/cmd/listener/census_records.go": "/legion/scratch/tmp/infra8286-final-A7/controls/C2/files/cmd/listener/census_records.go",
+    "/legion/scratch/tmp/tester8286/src/packages/envoy/cmd/listener/api.go": "/legion/scratch/tmp/infra8286-final-A7/controls/C2/files/cmd/listener/api.go"
+  }
+}

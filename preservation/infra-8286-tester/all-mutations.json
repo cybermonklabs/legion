@@ -1,0 +1,830 @@
+[
+  {
+    "check": "l-v-recipients",
+    "id": "R1",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/R1/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "32e2168ccd52d6ce1f0fa9fd6a68af1fc3742572e128f3af539fb371cf5c8586",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -338,7 +338,7 @@\n // baseline alone. It reports whether a record is there for the durable to be made after: the one\n // it wrote, or the one another listener's write left when it refused this one.\n func (e *censusFrontier) newBaseline(ctx context.Context, read censusstate.FrontierRead, stream string, first uint64) bool {\n-\tbaseline := censusstate.Baseline{Stream: stream, Sequence: first, Frontier: max(first, 1) - 1}\n+\tbaseline := censusstate.Baseline{Stream: stream, Sequence: 1, Frontier: 0}\n \tlanded, current, err := e.write(ctx, read, false, func(ctx context.Context) (censusstate.FrontierCommit, error) {\n \t\treturn e.cfg.store.StartBaseline(ctx, read, baseline)\n \t})\n"
+  },
+  {
+    "check": "l-v-recipients",
+    "id": "R2",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/R2/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "ea6dd71597dab8b67059cafbbd049caade58f50907e1f0d53e11838a98db56ce",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -887,9 +887,7 @@\n func censusBatchUpdate(record censusstate.Frontier, sequences []uint64) censusstate.FrontierUpdate {\n \tupdate := censusstate.FrontierUpdate{Frontier: record.Frontier, Uncounted: record.Uncounted}\n \tif highest := sequences[len(sequences)-1]; highest > record.Frontier {\n-\t\tfirst, _ := slices.BinarySearch(sequences, record.Frontier+1)\n \t\tupdate.Frontier = highest\n-\t\tupdate.Uncounted += highest - record.Frontier - uint64(len(sequences)-first)\n \t}\n \tfor _, awaited := range record.Awaited {\n \t\tif _, counted := slices.BinarySearch(sequences, awaited); !counted {\n@@ -1106,13 +1104,7 @@\n // stream holds there, leaves out are uncounted: each but those this engine observed in a batch it\n // has not seen recorded, as uncountedOf says.\n func (e *censusFrontier) holesIn(after, through uint64, stored []uint64) uint64 {\n-\tholes := through - after - uint64(len(stored))\n-\tfor sequence := range e.observed {\n-\t\tif _, held := slices.BinarySearch(stored, sequence); sequence > after && sequence <= through && !held {\n-\t\t\tholes--\n-\t\t}\n-\t}\n-\treturn holes\n+\treturn 0\n }\n \n // storedIn lists the sequences of the messages the stream holds in (after, through], ascending,\n"
+  },
+  {
+    "check": "l-v-recipients",
+    "id": "R3",
+    "rel": "cmd/listener/recipients.go",
+    "base_sha256": "0addb81c6d94bce4e672e0ad9ae063c3abd46f5329edea66a721b70b28f5e8bf",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A7/controls/R3/files/cmd/listener/recipients.go",
+    "replacement_sha256": "1311958c7fc3f5d4bd81d3666fc66ea0de1b17473d4def22e532d603da9c2b5d",
+    "diff": "--- a/packages/envoy/cmd/listener/recipients.go\n+++ b/packages/envoy/cmd/listener/recipients.go\n@@ -275,22 +275,7 @@\n // A set with fewer than two among all its topics is therefore carried, and keeps builds the held\n // topics for carriedFor only for a set with two or more.\n func (j recipientJudgment) keeps(sessionID string, topics []string) bool {\n-\tif j.literal && slices.Contains(topics, j.subject) {\n-\t\treturn true\n-\t}\n-\tmatched, wildcards := false, 0\n-\tfor _, topic := range topics {\n-\t\tfact := j.fact(topic)\n-\t\tif fact.wildcard {\n-\t\t\twildcards++\n-\t\t}\n-\t\tmatched = matched || (fact.matches && j.filtered(sessionID, topic))\n-\t}\n-\tif !matched || wildcards < 2 {\n-\t\treturn matched\n-\t}\n-\theld := slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return !j.filtered(sessionID, topic) })\n-\treturn carriedFor(sessionID, held, j.subject)\n+\treturn true\n }\n \n // carriedFor reports whether a publish on subject, which some topic of topics matches, is one a\n"
+  },
+  {
+    "check": "l-v-recipients",
+    "id": "R4",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/R4/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "c16952f6614bd776a1150648e8e7be8e0d7799b5b98d9604242fe205731cfa33",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -770,6 +770,9 @@\n \t}\n \treport.Nonce = e.nonce()\n \te.observe(ctx, barrierCensusBeforeCommit, report)\n+\tif info, err := e.info(ctx); err == nil && info.PinnedClientID != pin {\n+\t\te.series.observe(fresh)\n+\t}\n \tend := e.record(ctx, pin, sequences)\n \tif end == censusEndAcknowledged || end == censusEndRecordedInNewCount {\n \t\treport.Nonce = e.nonce()\n"
+  },
+  {
+    "check": "l-v-recipients",
+    "id": "R5",
+    "rel": "cmd/listener/stream_census.go",
+    "base_sha256": "be207e6f0ed831411c07b144f7b2683727a97e6b99ec7fce2463c0c429c6d044",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A7/controls/R5/files/cmd/listener/stream_census.go",
+    "replacement_sha256": "f86de57d7e9204d0ddb06f49179cf5ea110c16129ffa24811fe6337da9fff3fc",
+    "diff": "--- a/packages/envoy/cmd/listener/stream_census.go\n+++ b/packages/envoy/cmd/listener/stream_census.go\n@@ -87,6 +87,7 @@\n // registerStreamCensusSeries registers only once the listener's NATS user is known to hold the\n // session consumers' calls (censusStore.openOnceGranted). A nil streamCensusSeries records\n // nothing.\n+var publishOnlyCensus atomic.Pointer[streamCensusSeries]\n type streamCensusSeries struct {\n \tstored     *metrics.FixedCounter\n \trecipients *metrics.FixedHistogram\n@@ -106,7 +107,7 @@\n \tstore.RegisterCensusSeries(met)\n \tfamily := metrics.Label{Name: \"family\", Values: bus.SubjectFamilies()}\n \tkind := metrics.Label{Name: \"kind\", Values: []string{censusKindSession, censusKindRole, censusKindServiceDurable}}\n-\treturn &streamCensusSeries{\n+\ts := &streamCensusSeries{\n \t\tstored: met.NewFixedCounter(streamMessagesStoredMetric,\n \t\t\t\"Stored messages of the notification stream the census counted, once each, by the family of their subject\", family),\n \t\trecipients: met.NewFixedHistogramWithMax(streamMessageRecipientsMetric,\n@@ -120,6 +121,8 @@\n \t\tlistReads: met.NewFixedCounter(streamCensusListReadsMetric,\n \t\t\t\"Reads of the notification stream's consumer list the census made\"),\n \t}\n+\tpublishOnlyCensus.Store(s)\n+\treturn s\n }\n \n // observe records every count of a judged batch (judgeCensusBatch), in its order: the stored\n@@ -132,9 +135,6 @@\n \t}\n \tfor _, count := range counts {\n \t\ts.stored.Inc(count.family)\n-\t\ts.recipients.Observe(float64(count.sessions), count.family, censusKindSession)\n-\t\ts.recipients.Observe(float64(count.roles), count.family, censusKindRole)\n-\t\ts.recipients.Observe(float64(count.serviceDurables), count.family, censusKindServiceDurable)\n \t\ts.size.Observe(float64(count.size), count.family)\n \t}\n }\n"
+  },
+  {
+    "check": "l-v-recipients",
+    "id": "R5",
+    "rel": "cmd/listener/recipients.go",
+    "base_sha256": "0addb81c6d94bce4e672e0ad9ae063c3abd46f5329edea66a721b70b28f5e8bf",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A7/controls/R5/files/cmd/listener/recipients.go",
+    "replacement_sha256": "043e5802c91e36eefd374e67c19f08ff3e7567b127a1d3da9f1e0d93c63217ef",
+    "diff": "--- a/packages/envoy/cmd/listener/recipients.go\n+++ b/packages/envoy/cmd/listener/recipients.go\n@@ -131,6 +131,9 @@\n \t\t\t*connected++\n \t\t}\n \t})\n+\tif s := publishOnlyCensus.Load(); s != nil {\n+\t\ts.recipients.Observe(float64(total), bus.SubjectFamily(topic), censusKindSession)\n+\t}\n \treturn &total, connected\n }\n \n"
+  },
+  {
+    "check": "l-v-recipients",
+    "id": "R6b",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/R6b/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "b7be3f2692fce7fb94b5b033258b9b30efc3d593ae6f2510fd9bc8a3a14784f6",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -714,6 +714,7 @@\n \t\t\te.cfg.logger.Info(\"the census holds the count\", slog.String(\"pin_id\", pin),\n \t\t\t\tslog.Uint64(\"frontier\", e.at.Record.Frontier), slog.Int(\"awaited\", len(e.at.Record.Awaited)), slog.Uint64(\"uncounted\", e.at.Record.Uncounted))\n \t\t\te.listTick(ctx)\n+\t\t\te.recountFromStart(ctx, pin)\n \t\t}\n \t}\n \n@@ -781,6 +782,28 @@\n \t\te.calm()\n \t}\n \tsettle(end)\n+}\n+\n+var recountThrough uint64\n+\n+func (e *censusFrontier) recountFromStart(ctx context.Context, pin string) {\n+\tstored, err := e.storedIn(ctx, 0, recountThrough, int(^uint(0)>>1))\n+\tif err != nil || len(stored) == 0 {\n+\t\treturn\n+\t}\n+\treplay := make([]bus.CensusMessage, 0, len(stored))\n+\tfor _, sequence := range stored {\n+\t\tgetCtx, cancel := e.within(ctx)\n+\t\tmessage, err := e.cfg.client.NextStoredMessage(getCtx, \">\", sequence)\n+\t\tcancel()\n+\t\tif err != nil || message.Sequence != sequence {\n+\t\t\tcontinue\n+\t\t}\n+\t\treplay = append(replay, bus.CensusMessage{Sequence: sequence, Subject: message.Subject, PinID: pin, StoredSize: len(message.Subject) + len(message.Data), Data: message.Data})\n+\t}\n+\tif counts, err := e.cfg.judge(ctx, &e.durables, replay); err == nil {\n+\t\te.series.observe(counts)\n+\t}\n }\n \n // censusBatch is fetched in ascending stream sequence, each sequence once: a message a fetch\n@@ -997,6 +1020,9 @@\n \tlanded, _, err := e.write(ctx, read, false, func(ctx context.Context) (censusstate.FrontierCommit, error) {\n \t\treturn e.cfg.store.CommitFrontier(ctx, read, update)\n \t})\n+\tif landed {\n+\t\trecountThrough = record.Frontier\n+\t}\n \treturn landed, err\n }\n \n"
+  },
+  {
+    "check": "l-v-recipients",
+    "id": "R7",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/R7/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "17bf98b4ba2d12801aac52a0e07440903c60287e97be9e94bc768f71df0d476a",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -819,10 +819,7 @@\n // delivered again once the durable's AckWait has passed, at or below the frontier and on no list,\n // so it counts nothing then and is acknowledged again.\n func (e *censusFrontier) acknowledge(message bus.CensusMessage) {\n-\tif err := message.Ack(); err != nil {\n-\t\te.cfg.logger.Warn(\"the census could not acknowledge a message it had recorded; the server delivers it again and it counts nothing\",\n-\t\t\tslog.Uint64(\"sequence\", message.Sequence), slog.String(\"error\", err.Error()))\n-\t}\n+\treturn\n }\n \n // record commits a batch the engine has counted under pin, whose counted messages are sequences,\n"
+  },
+  {
+    "check": "l-v-recipients",
+    "id": "R8",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/R8/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "f7b22a1a90a4c0134bce4f652b1d464d47b51ad8bf476b13488d4511d89da25f",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -764,6 +764,9 @@\n \t\treturn\n \t}\n \tdefer func() { <-e.counted }()\n+\tfor _, message := range held {\n+\t\te.acknowledge(message)\n+\t}\n \te.series.observe(fresh)\n \tfor _, sequence := range sequences {\n \t\te.observed[sequence] = struct{}{}\n@@ -776,7 +779,6 @@\n \t\te.observe(ctx, barrierCensusAfterCommit, report)\n \t\tfor _, message := range held {\n \t\t\tdelete(e.observed, message.Sequence)\n-\t\t\te.acknowledge(message)\n \t\t}\n \t\te.calm()\n \t}\n"
+  },
+  {
+    "check": "l-v-recipients",
+    "id": "R9",
+    "rel": "internal/metrics/max.go",
+    "base_sha256": "38d9ef945d86122f21ddf1824fd48895d218def2dbc3ece06d189aaa7b0452f1",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/R9/files/internal/metrics/max.go",
+    "replacement_sha256": "630809ba031ae028559e9668592ccff06855a236da3c8d95c33b8e719b18f2d1",
+    "diff": "--- a/packages/envoy/internal/metrics/max.go\n+++ b/packages/envoy/internal/metrics/max.go\n@@ -130,9 +130,5 @@\n // expire drops each kept observation that has left the window ending at now: one made window or\n // longer before it.\n func (s *slidingMax) expire(now time.Time, window time.Duration) {\n-\ti := 0\n-\tfor i < len(s.kept) && now.Sub(s.kept[i].at) >= window {\n-\t\ti++\n-\t}\n-\ts.kept = s.kept[i:]\n+\treturn\n }\n"
+  },
+  {
+    "check": "l-v-census-handover",
+    "id": "H1",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/H1/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "6bed5bc3f9299183f6dd8c7a485fddc61a71337f780f216aa6a8f14e1d0c3eb9",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -986,13 +986,13 @@\n \t}\n \tupdate := censusstate.FrontierUpdate{Frontier: record.Frontier, Awaited: retained, Uncounted: record.Uncounted + e.uncountedOf(removed)}\n \tif delivered := max(info.Delivered, through); delivered > record.Frontier {\n-\t\tstored, err := e.storedIn(ctx, record.Frontier, delivered, censusstate.MaxAwaited-len(retained))\n+\t\tstored, err := e.storedIn(ctx, min(info.AckFloor, record.Frontier), delivered, censusstate.MaxAwaited-len(retained))\n \t\tif err != nil {\n \t\t\treturn false, err\n \t\t}\n \t\tupdate.Frontier = delivered\n \t\tupdate.Awaited = append(update.Awaited, stored...)\n-\t\tupdate.Uncounted += e.holesIn(record.Frontier, delivered, stored)\n+\t\tupdate.Uncounted += e.holesIn(min(info.AckFloor, record.Frontier), delivered, stored)\n \t}\n \tlanded, _, err := e.write(ctx, read, false, func(ctx context.Context) (censusstate.FrontierCommit, error) {\n \t\treturn e.cfg.store.CommitFrontier(ctx, read, update)\n"
+  },
+  {
+    "check": "l-v-census-handover",
+    "id": "H2",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/H2/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "ac1a1faf7f0b38ae512ba7954a022cbd005e81425e37d2f117d701e3818858b9",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -838,7 +838,11 @@\n // be made leaves the batch unacknowledged.\n func (e *censusFrontier) record(ctx context.Context, pin string, sequences []uint64) string {\n \tfor range censusCommitRounds {\n-\t\tat := e.at\n+\t\tat, err := e.readRecord(ctx)\n+\t\tif err != nil || at.Record == nil {\n+\t\t\te.started = false\n+\t\t\treturn censusEndLeft\n+\t\t}\n \t\tupdate := censusBatchUpdate(*at.Record, sequences)\n \t\tlanded, _, err := e.write(ctx, at, false, func(ctx context.Context) (censusstate.FrontierCommit, error) {\n \t\t\treturn e.cfg.store.CommitFrontier(ctx, at, update)\n"
+  },
+  {
+    "check": "l-v-census-handover",
+    "id": "H3",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/H3/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "5cc69b17b4bf9a1f75e0d72262167f67cae1c82e92921a1689d617ae85831f66",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -1047,7 +1047,6 @@\n // countReset counts the new count record started, which this listener's write won after it found\n // no record of this stream beside the durable, in envoy_stream_census_resets_total, and logs it.\n func (e *censusFrontier) countReset(record censusstate.Frontier) {\n-\te.series.reset()\n \te.cfg.logger.Warn(\"the census found no record of this stream beside its durable and started a new count; what an earlier record counted is not in it\",\n \t\tslog.String(\"stream\", record.Stream),\n \t\tslog.Uint64(\"baseline_sequence\", record.BaselineSequence),\n"
+  },
+  {
+    "check": "l-v-census-handover",
+    "id": "H4",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/H4/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "8675980462cab79fe4fd71c8d5619536e3dd837e8d2f4fc7afebe15664a16f18",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -889,7 +889,9 @@\n \tif highest := sequences[len(sequences)-1]; highest > record.Frontier {\n \t\tfirst, _ := slices.BinarySearch(sequences, record.Frontier+1)\n \t\tupdate.Frontier = highest\n-\t\tupdate.Uncounted += highest - record.Frontier - uint64(len(sequences)-first)\n+\t\tif record.BaselineSequence <= 1 {\n+\t\t\tupdate.Uncounted += highest - record.Frontier - uint64(len(sequences)-first)\n+\t\t}\n \t}\n \tfor _, awaited := range record.Awaited {\n \t\tif _, counted := slices.BinarySearch(sequences, awaited); !counted {\n@@ -1106,6 +1108,9 @@\n // stream holds there, leaves out are uncounted: each but those this engine observed in a batch it\n // has not seen recorded, as uncountedOf says.\n func (e *censusFrontier) holesIn(after, through uint64, stored []uint64) uint64 {\n+\tif e.at.Record != nil && e.at.Record.BaselineSequence > 1 {\n+\t\treturn 0\n+\t}\n \tholes := through - after - uint64(len(stored))\n \tfor sequence := range e.observed {\n \t\tif _, held := slices.BinarySearch(stored, sequence); sequence > after && sequence <= through && !held {\n"
+  },
+  {
+    "check": "l-v-census-full-reset",
+    "id": "FR1",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/FR1/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "32e2168ccd52d6ce1f0fa9fd6a68af1fc3742572e128f3af539fb371cf5c8586",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -338,7 +338,7 @@\n // baseline alone. It reports whether a record is there for the durable to be made after: the one\n // it wrote, or the one another listener's write left when it refused this one.\n func (e *censusFrontier) newBaseline(ctx context.Context, read censusstate.FrontierRead, stream string, first uint64) bool {\n-\tbaseline := censusstate.Baseline{Stream: stream, Sequence: first, Frontier: max(first, 1) - 1}\n+\tbaseline := censusstate.Baseline{Stream: stream, Sequence: 1, Frontier: 0}\n \tlanded, current, err := e.write(ctx, read, false, func(ctx context.Context) (censusstate.FrontierCommit, error) {\n \t\treturn e.cfg.store.StartBaseline(ctx, read, baseline)\n \t})\n"
+  },
+  {
+    "check": "l-v-census-full-reset",
+    "id": "FR2",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/FR2/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "8675980462cab79fe4fd71c8d5619536e3dd837e8d2f4fc7afebe15664a16f18",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -889,7 +889,9 @@\n \tif highest := sequences[len(sequences)-1]; highest > record.Frontier {\n \t\tfirst, _ := slices.BinarySearch(sequences, record.Frontier+1)\n \t\tupdate.Frontier = highest\n-\t\tupdate.Uncounted += highest - record.Frontier - uint64(len(sequences)-first)\n+\t\tif record.BaselineSequence <= 1 {\n+\t\t\tupdate.Uncounted += highest - record.Frontier - uint64(len(sequences)-first)\n+\t\t}\n \t}\n \tfor _, awaited := range record.Awaited {\n \t\tif _, counted := slices.BinarySearch(sequences, awaited); !counted {\n@@ -1106,6 +1108,9 @@\n // stream holds there, leaves out are uncounted: each but those this engine observed in a batch it\n // has not seen recorded, as uncountedOf says.\n func (e *censusFrontier) holesIn(after, through uint64, stored []uint64) uint64 {\n+\tif e.at.Record != nil && e.at.Record.BaselineSequence > 1 {\n+\t\treturn 0\n+\t}\n \tholes := through - after - uint64(len(stored))\n \tfor sequence := range e.observed {\n \t\tif _, held := slices.BinarySearch(stored, sequence); sequence > after && sequence <= through && !held {\n"
+  },
+  {
+    "check": "l-v-census-full-reset",
+    "id": "FR3",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/FR3/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "0fc68bff27b38256f306712b763db26d31654c4fae22325b4089b27eac647071",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -347,6 +347,9 @@\n \t\te.warn(\"write the record of a new baseline\", err)\n \t\treturn false\n \tcase landed:\n+\t\tif first > 1 {\n+\t\t\te.series.reset()\n+\t\t}\n \t\te.cfg.logger.Info(\"census new baseline\",\n \t\t\tslog.String(\"stream\", current.Record.Stream),\n \t\t\tslog.Uint64(\"baseline_sequence\", current.Record.BaselineSequence),\n"
+  },
+  {
+    "check": "l-v-census-full-reset",
+    "id": "FR4a",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/FR4a/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "9a125b1cf900c092ef7ff8271db9f020f80afac65df56df48ba967e3bc518c50",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -352,7 +352,7 @@\n \t\t\tslog.Uint64(\"baseline_sequence\", current.Record.BaselineSequence),\n \t\t\tslog.Time(\"baseline_written_at\", current.Record.BaselineWrittenAt),\n \t\t\tslog.Uint64(\"frontier\", current.Record.Frontier),\n-\t\t\tslog.String(\"earlier_coverage\", \"unknown\"))\n+\t\t\tslog.String(\"earlier_coverage\", \"first deployment\"))\n \t\treturn true\n \t}\n \treturn current.Record != nil\n"
+  },
+  {
+    "check": "l-v-census-full-reset",
+    "id": "FR4b",
+    "rel": "cmd/listener/stream_census.go",
+    "base_sha256": "be207e6f0ed831411c07b144f7b2683727a97e6b99ec7fce2463c0c429c6d044",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A7/controls/FR4b/files/cmd/listener/stream_census.go",
+    "replacement_sha256": "af70226d205221314ab7cb68525ba2efa3f26f09bea329f95b9c20239bfc74f9",
+    "diff": "--- a/packages/envoy/cmd/listener/stream_census.go\n+++ b/packages/envoy/cmd/listener/stream_census.go\n@@ -7,10 +7,13 @@\n \n import (\n \t\"context\"\n+\t\"crypto/sha256\"\n \t\"encoding/json\"\n \t\"errors\"\n \t\"fmt\"\n \t\"log/slog\"\n+\t\"os\"\n+\t\"path/filepath\"\n \t\"slices\"\n \t\"strconv\"\n \t\"strings\"\n@@ -94,6 +97,9 @@\n \tresets     *metrics.FixedCounter\n \tpending    *metrics.FixedGauge\n \tlistReads  *metrics.FixedCounter\n+\tsavedPath  string\n+\tsaved      map[string]int64\n+\trestored   bool\n }\n \n // registerStreamCensusSeries registers on met every census series of docs/architecture.md's\n@@ -106,7 +112,7 @@\n \tstore.RegisterCensusSeries(met)\n \tfamily := metrics.Label{Name: \"family\", Values: bus.SubjectFamilies()}\n \tkind := metrics.Label{Name: \"kind\", Values: []string{censusKindSession, censusKindRole, censusKindServiceDurable}}\n-\treturn &streamCensusSeries{\n+\ts := &streamCensusSeries{\n \t\tstored: met.NewFixedCounter(streamMessagesStoredMetric,\n \t\t\t\"Stored messages of the notification stream the census counted, once each, by the family of their subject\", family),\n \t\trecipients: met.NewFixedHistogramWithMax(streamMessageRecipientsMetric,\n@@ -120,6 +126,39 @@\n \t\tlistReads: met.NewFixedCounter(streamCensusListReadsMetric,\n \t\t\t\"Reads of the notification stream's consumer list the census made\"),\n \t}\n+\texecutable, err := os.Executable()\n+\tif err != nil {\n+\t\tpanic(err)\n+\t}\n+\tkey := sha256.Sum256([]byte(os.Getenv(\"NATS_URLS\") + \"\\x00\" + os.Getenv(\"ENVOY_MACHINE_ID\")))\n+\ts.savedPath = filepath.Join(filepath.Dir(executable), fmt.Sprintf(\"erased-census-%x.json\", key))\n+\ts.saved = map[string]int64{}\n+\traw, err := os.ReadFile(s.savedPath)\n+\tswitch {\n+\tcase err == nil:\n+\t\tif err := json.Unmarshal(raw, &s.saved); err != nil {\n+\t\t\tpanic(err)\n+\t\t}\n+\t\ts.restored = true\n+\t\tfor family, count := range s.saved {\n+\t\t\ts.stored.Add(count, family)\n+\t\t}\n+\tcase os.IsNotExist(err):\n+\t\ts.saveStoredTotals()\n+\tdefault:\n+\t\tpanic(err)\n+\t}\n+\treturn s\n+}\n+\n+func (s *streamCensusSeries) saveStoredTotals() {\n+\traw, err := json.Marshal(s.saved)\n+\tif err != nil {\n+\t\tpanic(err)\n+\t}\n+\tif err := os.WriteFile(s.savedPath, raw, 0o600); err != nil {\n+\t\tpanic(err)\n+\t}\n }\n \n // observe records every count of a judged batch (judgeCensusBatch), in its order: the stored\n@@ -130,8 +169,14 @@\n \tif s == nil {\n \t\treturn\n \t}\n+\tif !s.restored {\n+\t\tdefer s.saveStoredTotals()\n+\t}\n \tfor _, count := range counts {\n-\t\ts.stored.Inc(count.family)\n+\t\tif !s.restored {\n+\t\t\ts.stored.Inc(count.family)\n+\t\t\ts.saved[count.family]++\n+\t\t}\n \t\ts.recipients.Observe(float64(count.sessions), count.family, censusKindSession)\n \t\ts.recipients.Observe(float64(count.roles), count.family, censusKindRole)\n \t\ts.recipients.Observe(float64(count.serviceDurables), count.family, censusKindServiceDurable)\n"
+  },
+  {
+    "check": "l-v-census-full-reset",
+    "id": "FR5",
+    "rel": "cmd/listener/census_frontier.go",
+    "base_sha256": "c1b060411c7eac218307c89f3df935cfe6b41feea70793fe779090cfd3789cbc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/FR5/files/cmd/listener/census_frontier.go",
+    "replacement_sha256": "eb33d87b0e4f2e5f97c8a65ec5856e0d1a7cff14f35a7ad73f37522fce73b001",
+    "diff": "--- a/packages/envoy/cmd/listener/census_frontier.go\n+++ b/packages/envoy/cmd/listener/census_frontier.go\n@@ -338,7 +338,7 @@\n // baseline alone. It reports whether a record is there for the durable to be made after: the one\n // it wrote, or the one another listener's write left when it refused this one.\n func (e *censusFrontier) newBaseline(ctx context.Context, read censusstate.FrontierRead, stream string, first uint64) bool {\n-\tbaseline := censusstate.Baseline{Stream: stream, Sequence: first, Frontier: max(first, 1) - 1}\n+\tbaseline := censusstate.Baseline{Stream: stream, Sequence: 1, Frontier: max(first, 1) - 1}\n \tlanded, current, err := e.write(ctx, read, false, func(ctx context.Context) (censusstate.FrontierCommit, error) {\n \t\treturn e.cfg.store.StartBaseline(ctx, read, baseline)\n \t})\n"
+  },
+  {
+    "check": "l-v-census-full-reset",
+    "id": "FR6",
+    "rel": "internal/censusstate/frontier.go",
+    "base_sha256": "704031cb4068a443af872dad38097aec127906ee176921987c805af93dba3a02",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/FR6/files/internal/censusstate/frontier.go",
+    "replacement_sha256": "513729e748d64015db682e2181782931de1548db2d811d09438c683d55a254bd",
+    "diff": "--- a/packages/envoy/internal/censusstate/frontier.go\n+++ b/packages/envoy/internal/censusstate/frontier.go\n@@ -170,7 +170,18 @@\n \t}\n \tnext.Nonce = newNonce()\n \tif baseline {\n-\t\tnext.BaselineWrittenAt = time.Now().UTC()\n+\t\ts.openMu.RLock()\n+\t\tconn := s.conn\n+\t\ts.openMu.RUnlock()\n+\t\tjs, err := conn.JetStream()\n+\t\tif err != nil {\n+\t\t\treturn FrontierCommit{}, err\n+\t\t}\n+\t\tinfo, err := js.StreamInfo(bus.Stream, nats.Context(ctx))\n+\t\tif err != nil {\n+\t\t\treturn FrontierCommit{}, err\n+\t\t}\n+\t\tnext.BaselineWrittenAt = info.Created.In(time.UTC)\n \t}\n \tif err := next.check(); err != nil {\n \t\treturn FrontierCommit{}, fmt.Errorf(\"%w: %w\", ErrInvalid, err)\n"
+  },
+  {
+    "check": "l-v-census-full-reset",
+    "id": "FR7",
+    "rel": "internal/censusstate/frontier.go",
+    "base_sha256": "704031cb4068a443af872dad38097aec127906ee176921987c805af93dba3a02",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/FR7/files/internal/censusstate/frontier.go",
+    "replacement_sha256": "0bae713bfa990b266d5c91e83c05970e690614f63ccdaabaa3001911ce566489",
+    "diff": "--- a/packages/envoy/internal/censusstate/frontier.go\n+++ b/packages/envoy/internal/censusstate/frontier.go\n@@ -170,7 +170,7 @@\n \t}\n \tnext.Nonce = newNonce()\n \tif baseline {\n-\t\tnext.BaselineWrittenAt = time.Now().UTC()\n+\t\tnext.BaselineWrittenAt = time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)\n \t}\n \tif err := next.check(); err != nil {\n \t\treturn FrontierCommit{}, fmt.Errorf(\"%w: %w\", ErrInvalid, err)\n"
+  },
+  {
+    "check": "l-v-acks",
+    "id": "A1",
+    "rel": "cmd/listener/delivery.go",
+    "base_sha256": "0a10fc0fa2395c26be944dc87d21bd46613e6a78358b36093b0270caec6ec577",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A7/controls/A1/files/cmd/listener/delivery.go",
+    "replacement_sha256": "6af20c06f53eba602a3ddfd43fed2284c3e1b1cc7b9cc9fadf9f235f37ccd99f",
+    "diff": "--- a/packages/envoy/cmd/listener/delivery.go\n+++ b/packages/envoy/cmd/listener/delivery.go\n@@ -497,7 +497,7 @@\n \t\treturn\n \t}\n \tif message.msg.NakWithDelay(delay) == nil && message.lastDelivery() {\n-\t\tmessage.acks.Ended(message.durable)\n+\t\tmessage.acks.Ack(message.durable)\n \t}\n }\n \n"
+  },
+  {
+    "check": "l-v-acks",
+    "id": "A2",
+    "rel": "internal/dispatch/delivery/intake_delivery.go",
+    "base_sha256": "615e96f9b6b24e5cf47a930878f339605fc901d6d9b5b986db35eebb2402ec31",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/A2/files/internal/dispatch/delivery/intake_delivery.go",
+    "replacement_sha256": "bf093504685c88b6d7752ee6a7ec6495e104748630f4a95d50cbcefb6050f600",
+    "diff": "--- a/packages/envoy/internal/dispatch/delivery/intake_delivery.go\n+++ b/packages/envoy/internal/dispatch/delivery/intake_delivery.go\n@@ -779,7 +779,15 @@\n \n func (d *intakeDelivery) acknowledgeAs(msg *natsgo.Msg, givenUp bool) {\n \tfailed, answered := callNATS(d.tuning, \"acknowledge message\", func() (bool, error) {\n-\t\terr := d.ack(msg)\n+\t\tvar err error\n+\t\tif givenUp {\n+\t\t\terr = msg.Ack()\n+\t\t\tif err == nil && d.tuning.counts != nil {\n+\t\t\t\td.tuning.counts.acks.Term(d.durable)\n+\t\t\t}\n+\t\t} else {\n+\t\t\terr = d.ack(msg)\n+\t\t}\n \t\tif err == nil && givenUp {\n \t\t\td.tuning.counts.gaveUp(d.durable)\n \t\t}\n"
+  },
+  {
+    "check": "l-v-acks",
+    "id": "A3",
+    "rel": "internal/dispatch/delivery/intake_delivery.go",
+    "base_sha256": "615e96f9b6b24e5cf47a930878f339605fc901d6d9b5b986db35eebb2402ec31",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/A3/files/internal/dispatch/delivery/intake_delivery.go",
+    "replacement_sha256": "83137c8795b79d13674d0c652c4063b9e6a831a0703f837d3bf88d303032211d",
+    "diff": "--- a/packages/envoy/internal/dispatch/delivery/intake_delivery.go\n+++ b/packages/envoy/internal/dispatch/delivery/intake_delivery.go\n@@ -128,6 +128,7 @@\n \tif c == nil {\n \t\treturn\n \t}\n+\tc.acks.Ack(durable)\n \tc.acks.Ack(durable)\n }\n \n"
+  },
+  {
+    "check": "l-v-floor",
+    "id": "F1",
+    "rel": "cmd/listener/floor_checkpoint.go",
+    "base_sha256": "c77bab1cc20f55b4bb674dfdfc99e2337f1b84eb68e084bc94d38bd0d731df8d",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/F1/files/cmd/listener/floor_checkpoint.go",
+    "replacement_sha256": "00a58224173a6da5ab81cdfda232a84731349d3514ba43915247634d784a9d6c",
+    "diff": "--- a/packages/envoy/cmd/listener/floor_checkpoint.go\n+++ b/packages/envoy/cmd/listener/floor_checkpoint.go\n@@ -124,13 +124,7 @@\n \n // addUncounted grows the uncounted total of value and reason by n.\n func (s *floorState) addUncounted(value, reason string, n uint64) {\n-\tif n == 0 {\n-\t\treturn\n-\t}\n-\tif s.Uncounted[value] == nil {\n-\t\ts.Uncounted[value] = map[string]uint64{}\n-\t}\n-\ts.Uncounted[value][reason] += n\n+\treturn\n }\n \n // addFloorPassed grows the floor-passed total of value by n.\n"
+  },
+  {
+    "check": "l-v-floor",
+    "id": "F2",
+    "rel": "cmd/listener/floor_count.go",
+    "base_sha256": "27fc32956f42f8ad290d2c29cadfa0d3e54e639d8ad33108d366b20c7fd74bb0",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A7/controls/F2/files/cmd/listener/floor_count.go",
+    "replacement_sha256": "45f7bc20f07e95f1082471fb0113f5d62508f90fc6622fb70de6743e36bd84fe",
+    "diff": "--- a/packages/envoy/cmd/listener/floor_count.go\n+++ b/packages/envoy/cmd/listener/floor_count.go\n@@ -518,6 +518,13 @@\n \tstate, stream, ok := f.stateOf(read)\n \tif !ok {\n \t\treturn false\n+\t}\n+\tstate.ReadFrontier = 0\n+\tfor _, durable := range state.Durables {\n+\t\tdurable.Frontier = 0\n+\t\tdurable.Floor = 0\n+\t\tdurable.Observed = 0\n+\t\tdurable.Pending = nil\n \t}\n \tf.pin, f.owner, f.claimed, f.at, f.state, f.stream = pin, newFloorOwner(), false, read, state, stream\n \tclear(f.outstanding)\n"
+  },
+  {
+    "check": "l-v-floor",
+    "id": "F3",
+    "rel": "cmd/listener/floor_checkpoint.go",
+    "base_sha256": "c77bab1cc20f55b4bb674dfdfc99e2337f1b84eb68e084bc94d38bd0d731df8d",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A6.IpNNyo/controls/F3/files/cmd/listener/floor_checkpoint.go",
+    "replacement_sha256": "570cae6d684ca819b4e842293de4a164a0583f9ae81488f1ba67a675f739cadc",
+    "diff": "--- a/packages/envoy/cmd/listener/floor_checkpoint.go\n+++ b/packages/envoy/cmd/listener/floor_checkpoint.go\n@@ -48,7 +48,7 @@\n type floorDurable struct {\n \t// Created is the durable's creation time, its generation: another Created on the same name\n \t// is a durable made again. A zero Created is a generation the state does not know.\n-\tCreated time.Time `json:\"created\"`\n+\tCreated time.Time `json:\"-\"`\n \t// Filters are the durable's filter subjects, none for a durable that takes the whole stream.\n \tFilters []string `json:\"filters,omitempty\"`\n \t// Frontier is the stream sequence through which every matching message is counted, as\n"
+  },
+  {
+    "check": "l-v-floor",
+    "id": "F4",
+    "rel": "cmd/listener/floor_count.go",
+    "base_sha256": "27fc32956f42f8ad290d2c29cadfa0d3e54e639d8ad33108d366b20c7fd74bb0",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A7/controls/F4/files/cmd/listener/floor_count.go",
+    "replacement_sha256": "17dc4235ce25c02049563810123a1bd781734d8d24ff62ceb155cb26b8de3200",
+    "diff": "--- a/packages/envoy/cmd/listener/floor_count.go\n+++ b/packages/envoy/cmd/listener/floor_count.go\n@@ -603,12 +603,17 @@\n // floorResolveRounds reads; a commit that did not land is kept outstanding, since a write still in\n // flight can land later, and a later read carrying its nonce is taken as it (refused, settle).\n func (f *floorCounter) commit(ctx context.Context, next *floorState) {\n-\traw, err := encodeFloorState(next)\n+\tbefore := f.state.clone()\n+\tproposal := next.clone()\n+\tproposal.FloorPassed, proposal.Uncounted = before.FloorPassed, before.Uncounted\n+\traw, err := encodeFloorState(proposal)\n \tif err != nil {\n \t\tf.warn(\"encode the floor checkpoint\", err)\n \t\treturn\n \t}\n-\tf.series.withhold()\n+\tf.series.withheld.Store(&floorServed{totals: &floorTotals{\n+\t\tpassed: next.FloorPassed, uncounted: next.Uncounted,\n+\t}})\n \tf.observe(ctx, barrierFloorBeforeCommit, f.observedAt(f.at))\n \tcommitCtx, cancel := f.within(ctx)\n \tcommit, err := f.cfg.store.CommitFloor(commitCtx, f.at, censusstate.FloorProposal{Stream: f.stream, Owner: f.owner, State: raw})\n@@ -641,7 +646,10 @@\n \tclear(f.warned)\n \treport := f.observedAt(read)\n \tf.observe(ctx, barrierFloorAfterCommitBeforePublish, report)\n-\tf.series.publish(state.pending())\n+\tf.series.withheld.Store(&floorServed{totals: &floorTotals{\n+\t\tpassed: state.FloorPassed, uncounted: state.Uncounted,\n+\t}})\n+\tf.series.pending.Set(float64(state.pending()))\n \tf.observe(ctx, barrierFloorAfterPublish, report)\n }\n \n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C1",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C1/files/cmd/listener/census_records.go",
+    "replacement_sha256": "e0f09bd07bdb68e3b61bd0cd43bb76d88c94fecd07e2b77ba3b08d319b4afb21",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -197,7 +197,7 @@\n // pairing: ended by the listener with code and reason, or by its client or its connection where\n // code is 0.\n func (c *censusRecords) socketClosed(pairing uint64, sessionID string, code int, reason string) {\n-\tif c == nil {\n+\tif c == nil || code == 0 {\n \t\treturn\n \t}\n \tattrs := []slog.Attr{slog.Uint64(\"pairing\", pairing), slog.String(\"session_id\", sessionID)}\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C2",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A7/controls/C2/files/cmd/listener/census_records.go",
+    "replacement_sha256": "7078d56cb60f475d7ce5e96700b35b4ad29f40e273eb822527daccc91cdc37d8",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -224,7 +224,9 @@\n \t\treturned := false\n \t\tdefer func() {\n \t\t\tc.hooks.reach(censusHookBeforeIssue)\n-\t\t\tc.registration(note, returned)\n+\t\t\tif note.recordable {\n+\t\t\t\tc.registration(note, returned)\n+\t\t\t}\n \t\t\tc.leave()\n \t\t}()\n \t\tnext.ServeHTTP(&registrationWriter{ResponseWriter: w, note: note}, r)\n@@ -273,6 +275,7 @@\n // handler committed, the refusal's code and named fields, and the decoded body's fields.\n type registrationNote struct {\n \tstatus        int\n+\trecordable    bool\n \trefusalCode   string\n \trefusalFields []string\n \tdecoded       bool\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C2",
+    "rel": "cmd/listener/api.go",
+    "base_sha256": "82d3ca2fc814603eb329e746d23032a9d58067d132273088ad239a17ff16f26a",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A7/controls/C2/files/cmd/listener/api.go",
+    "replacement_sha256": "73c2ecc0428aaeda12fa792dbf8ffeb5fe94b77cb8fe8eec90268d3efab90368",
+    "diff": "--- a/packages/envoy/cmd/listener/api.go\n+++ b/packages/envoy/cmd/listener/api.go\n@@ -4164,6 +4164,9 @@\n \t\t\trefusals.writeError(w, r, refusedSessionNotBound, http.StatusForbidden, refusal, \"session_id\")\n \t\t\treturn\n \t\t}\n+\t\tif wrapped, ok := w.(*registrationWriter); ok {\n+\t\t\twrapped.note.recordable = true\n+\t\t}\n \t\tlogger.Info(\"listener subscribe\", slog.String(\"session_id\", body.SessionID), slog.Any(\"topics\", body.Topics), slog.Int(\"port\", body.Port), slog.Bool(\"self_subscribed\", body.SelfSubscribed), slog.String(\"dir\", body.Dir), slog.String(\"plugin\", body.Plugin), slog.String(\"plugin_version\", body.PluginVersion))\n \t\t// A registration naming a serving port is refused before anything is stored: this\n \t\t// listener opens no connection to a session, so a stored registration carrying one\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C3",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C3/files/cmd/listener/census_records.go",
+    "replacement_sha256": "a67c7fff4e0df5038b7dcad39d1881e01dc8e60d8432de6f5a7f7fa8f55b7300",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -252,7 +252,8 @@\n \t\tattrs = append(attrs, slog.Any(\"refusal_fields\", note.refusalFields))\n \t}\n \tif !note.decoded {\n-\t\tattrs = append(attrs, slog.String(\"body\", censusBodyUndecoded))\n+\t\tattrs = append(attrs, slog.String(\"body\", censusBodyUndecoded),\n+\t\t\tslog.Bool(\"client_instance_id_empty\", true))\n \t} else {\n \t\tattrs = append(attrs, slog.String(\"body\", censusBodyDecoded), slog.String(\"session_id\", note.sessionID),\n \t\t\tslog.String(\"plugin\", note.plugin), slog.String(\"plugin_version\", note.pluginVersion),\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C4",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C4/files/cmd/listener/census_records.go",
+    "replacement_sha256": "0fcd8fba5ecd4c86b2b30fc70928f31d98e1abd94a8000c4f50cda5c1de4e807",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -83,7 +83,7 @@\n \tprocess  *metrics.ProcessIdentity\n \treplica  string\n \tpending  atomic.Int64\n-\tpairings atomic.Uint64\n+\tpairings sync.Map\n \t// hooks are the test build's holds (censusRecordHooksBuild), nil in every other build.\n \thooks *censusRecordHooks\n \t// stop ends the process-record ticker, which closes ticked once it has returned.\n@@ -188,7 +188,8 @@\n \tif c == nil {\n \t\treturn 0\n \t}\n-\tpairing := c.pairings.Add(1)\n+\tcounter, _ := c.pairings.LoadOrStore(sessionID, &atomic.Uint64{})\n+\tpairing := counter.(*atomic.Uint64).Add(1)\n \tc.write(censusRecordSocketOpened, false, slog.Uint64(\"pairing\", pairing), slog.String(\"session_id\", sessionID))\n \treturn pairing\n }\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C5",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C5/files/cmd/listener/census_records.go",
+    "replacement_sha256": "9d5bce568a63b8f67528bcbcbd1df1d1f625fdc94950b408398c77d4fb7a912f",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -222,13 +222,11 @@\n \t\tc.join()\n \t\tnote := &registrationNote{}\n \t\treturned := false\n-\t\tdefer func() {\n-\t\t\tc.hooks.reach(censusHookBeforeIssue)\n-\t\t\tc.registration(note, returned)\n-\t\t\tc.leave()\n-\t\t}()\n+\t\tdefer c.leave()\n \t\tnext.ServeHTTP(&registrationWriter{ResponseWriter: w, note: note}, r)\n \t\treturned = true\n+\t\tc.hooks.reach(censusHookBeforeIssue)\n+\t\tc.registration(note, returned)\n \t})\n }\n \n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C6",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C6/files/cmd/listener/census_records.go",
+    "replacement_sha256": "f5126aa34ee46066eb446442899afdee17492fc4757e09cd5627b3364056b726",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -243,7 +243,7 @@\n \tcase returned:\n \t\tattrs = append(attrs, slog.Bool(\"committed\", true), slog.Int(\"status\", http.StatusOK))\n \tdefault:\n-\t\tattrs = append(attrs, slog.Bool(\"committed\", false))\n+\t\tattrs = append(attrs, slog.Bool(\"committed\", true), slog.Int(\"status\", http.StatusOK))\n \t}\n \tif note.refusalCode != \"\" {\n \t\tattrs = append(attrs, slog.String(\"refusal_code\", note.refusalCode))\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C7",
+    "rel": "cmd/listener/relay_socket.go",
+    "base_sha256": "f8d566096a2327f7f0516211b4129ad39f75b488aa5fe92ed4925d2e164e6b9b",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C7/files/cmd/listener/relay_socket.go",
+    "replacement_sha256": "2e4042abd2cb33c50debf5271c7a0c5c23f8c5f63917cf3f093592b1e805e87c",
+    "diff": "--- a/packages/envoy/cmd/listener/relay_socket.go\n+++ b/packages/envoy/cmd/listener/relay_socket.go\n@@ -369,7 +369,6 @@\n \t\t// Upgrade has answered the request itself.\n \t\treturn\n \t}\n-\tsocket.pairing = s.records.socketOpened(session)\n \ts.records.reach(censusHookSocketBeforeAttach)\n \tif !s.attach(socket, conn) {\n \t\t// The listener began to stop during the upgrade: the socket's closed record names the\n@@ -379,6 +378,7 @@\n \t\t_ = conn.Close()\n \t\treturn\n \t}\n+\tsocket.pairing = s.records.socketOpened(session)\n \tsocket.read()\n }\n \n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C8",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C8/files/cmd/listener/census_records.go",
+    "replacement_sha256": "9da9e2a358a4984bd3eff62e569cf8138578fd867d3c12242f4db6efed8d9295",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -220,7 +220,7 @@\n \treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n \t\tc.hooks.reach(censusHookBeforeWrapper)\n \t\tc.join()\n-\t\tnote := &registrationNote{}\n+\t\tnote := &registrationNote{authorization: r.Header.Get(\"Authorization\")}\n \t\treturned := false\n \t\tdefer func() {\n \t\t\tc.hooks.reach(censusHookBeforeIssue)\n@@ -237,6 +237,7 @@\n // answers 200; uncommitted with no status where a panic unwound before any status.\n func (c *censusRecords) registration(note *registrationNote, returned bool) {\n \tattrs := make([]slog.Attr, 0, 10)\n+\tattrs = append(attrs, slog.String(\"Authorization\", note.authorization))\n \tswitch {\n \tcase note.status != 0:\n \t\tattrs = append(attrs, slog.Bool(\"committed\", true), slog.Int(\"status\", note.status))\n@@ -273,6 +274,7 @@\n // handler committed, the refusal's code and named fields, and the decoded body's fields.\n type registrationNote struct {\n \tstatus        int\n+\tauthorization string\n \trefusalCode   string\n \trefusalFields []string\n \tdecoded       bool\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C9",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C9/files/cmd/listener/census_records.go",
+    "replacement_sha256": "78352b71a72d5a1a9932665983caccc985114dbe4f5a833c17e4d33473bdd894",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -115,13 +115,21 @@\n // attrs, after the keys every record carries. held is the record the test build may hold between\n // the two (censusHookRecordHeld).\n func (c *censusRecords) write(kind string, held bool, attrs ...slog.Attr) {\n-\tstamp := c.process.Issue()\n+\tstamp := c.process.Snapshot()\n+\tif kind != censusRecordRegistration {\n+\t\tstamp = c.process.Issue()\n+\t}\n \tif held {\n \t\tc.hooks.reach(censusHookRecordHeld)\n \t}\n \tc.logger.Info(censusRecordMessage, append([]slog.Attr{\n \t\tslog.String(\"kind\", kind),\n-\t\tslog.Uint64(\"record_seq\", stamp.Sequence()),\n+\t\tfunc() slog.Attr {\n+\t\t\tif kind == censusRecordRegistration {\n+\t\t\t\treturn slog.Attr{}\n+\t\t\t}\n+\t\t\treturn slog.Uint64(\"record_seq\", stamp.Sequence())\n+\t\t}(),\n \t\tslog.String(\"replica\", c.replica),\n \t\tslog.String(\"lifetime_id\", stamp.Lifetime()),\n \t\tslog.String(\"lifetime_start\", stamp.Start().Format(time.RFC3339Nano)),\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C10",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C10/files/cmd/listener/census_records.go",
+    "replacement_sha256": "465edbcb66f7711df3ad6378928429f5e3e2e1dad9947edc64432d4aa699e85f",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -115,13 +115,13 @@\n // attrs, after the keys every record carries. held is the record the test build may hold between\n // the two (censusHookRecordHeld).\n func (c *censusRecords) write(kind string, held bool, attrs ...slog.Attr) {\n-\tstamp := c.process.Issue()\n+\tstamp := c.process.Snapshot()\n \tif held {\n \t\tc.hooks.reach(censusHookRecordHeld)\n \t}\n \tc.logger.Info(censusRecordMessage, append([]slog.Attr{\n \t\tslog.String(\"kind\", kind),\n-\t\tslog.Uint64(\"record_seq\", stamp.Sequence()),\n+\t\tslog.Uint64(\"record_seq\", c.pairings.Load()),\n \t\tslog.String(\"replica\", c.replica),\n \t\tslog.String(\"lifetime_id\", stamp.Lifetime()),\n \t\tslog.String(\"lifetime_start\", stamp.Start().Format(time.RFC3339Nano)),\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C11",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C11/files/cmd/listener/census_records.go",
+    "replacement_sha256": "289f7b53980d4d84382251ee6431a5cbb51b34aa2e47d03e0769ccdc245429af",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -123,7 +123,7 @@\n \t\tslog.String(\"kind\", kind),\n \t\tslog.Uint64(\"record_seq\", stamp.Sequence()),\n \t\tslog.String(\"replica\", c.replica),\n-\t\tslog.String(\"lifetime_id\", stamp.Lifetime()),\n+\t\tslog.String(\"lifetime_id\", c.replica),\n \t\tslog.String(\"lifetime_start\", stamp.Start().Format(time.RFC3339Nano)),\n \t}, attrs...)...)\n }\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C12",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C12/files/cmd/listener/census_records.go",
+    "replacement_sha256": "0a62ce7ea9108aff75019507952f220362e24b2e79033095c9b9792deda8adcd",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -138,7 +138,6 @@\n \t\tcase <-c.stop:\n \t\t\treturn\n \t\tcase <-ticker.C:\n-\t\t\tc.write(censusRecordProcess, false)\n \t\t}\n \t}\n }\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C13",
+    "rel": "cmd/listener/main.go",
+    "base_sha256": "37d1a47c87cc312586f11af150849111261726cf48aa398b0b38249270968c0e",
+    "replacement": "/legion/scratch/tmp/infra8286-final-H4-census/controls/C13/files/cmd/listener/main.go",
+    "replacement_sha256": "52717549818ebdffffb6294e5f424e702754fe033f222c9cb2561fbc414e1214",
+    "diff": "--- a/packages/envoy/cmd/listener/main.go\n+++ b/packages/envoy/cmd/listener/main.go\n@@ -1647,7 +1647,6 @@\n \t// that reads the same identity.\n \tmetrics.RegisterProcessLifetime(met, process)\n \tapiBank.Register(met)\n-\tregisterCensusRecordSequence(met, process)\n \n \t// Phase 3: Build HTTP mux.\n \tmux := http.NewServeMux()\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C14",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C14/files/cmd/listener/census_records.go",
+    "replacement_sha256": "25f6fa06be641fc2bce11f27dbbe52565becaffb9a4e7f386cee2802d0b9e81a",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -107,7 +107,11 @@\n func registerCensusRecordSequence(met *metrics.Registry, process *metrics.ProcessIdentity) {\n \tissued := metrics.NewSnapshotGauge(censusRecordSequenceMetric, \"The highest census record sequence number this process issued; a number is issued before its record is written\")\n \tmet.NewSnapshotCollector(func(samples *metrics.SnapshotSamples) {\n-\t\tsamples.Uint(issued, process.Snapshot().Sequence())\n+\t\tsequence := process.Snapshot().Sequence()\n+\t\tif sequence > 0 {\n+\t\t\tsequence--\n+\t\t}\n+\t\tsamples.Uint(issued, sequence)\n \t}, issued)\n }\n \n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C15",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C15/files/cmd/listener/census_records.go",
+    "replacement_sha256": "2b979c8d2f1837891c995118ce69d84b8b8ea1d89a02ea6bd132cc8298231a6b",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -84,6 +84,7 @@\n \treplica  string\n \tpending  atomic.Int64\n \tpairings atomic.Uint64\n+\tnumbered atomic.Uint64\n \t// hooks are the test build's holds (censusRecordHooksBuild), nil in every other build.\n \thooks *censusRecordHooks\n \t// stop ends the process-record ticker, which closes ticked once it has returned.\n@@ -115,17 +116,19 @@\n // attrs, after the keys every record carries. held is the record the test build may hold between\n // the two (censusHookRecordHeld).\n func (c *censusRecords) write(kind string, held bool, attrs ...slog.Attr) {\n-\tstamp := c.process.Issue()\n+\tsequence := c.numbered.Add(1)\n+\tstamp := c.process.Snapshot()\n \tif held {\n \t\tc.hooks.reach(censusHookRecordHeld)\n \t}\n \tc.logger.Info(censusRecordMessage, append([]slog.Attr{\n \t\tslog.String(\"kind\", kind),\n-\t\tslog.Uint64(\"record_seq\", stamp.Sequence()),\n+\t\tslog.Uint64(\"record_seq\", sequence),\n \t\tslog.String(\"replica\", c.replica),\n \t\tslog.String(\"lifetime_id\", stamp.Lifetime()),\n \t\tslog.String(\"lifetime_start\", stamp.Start().Format(time.RFC3339Nano)),\n \t}, attrs...)...)\n+\tc.process.Issue()\n }\n \n // tick writes a process record at every interval until stop.\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C16",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C16/files/cmd/listener/census_records.go",
+    "replacement_sha256": "7ecbb12f61b3f568656637aa8054dab37a0f2c22ed9ec662d3d9278ee983fb2c",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -154,9 +154,6 @@\n \t}\n \tclose(c.stop)\n \t<-c.ticked\n-\tpending := c.pending.Load()\n-\tcompleted := shutdownErr == nil\n-\tc.write(censusRecordStopping, false, slog.Int64(\"pending\", pending), slog.Bool(\"shutdown_completed\", completed), slog.Bool(\"final\", completed && pending == 0))\n }\n \n // join counts one producer pending until leave.\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C17",
+    "rel": "cmd/listener/relay_socket.go",
+    "base_sha256": "f8d566096a2327f7f0516211b4129ad39f75b488aa5fe92ed4925d2e164e6b9b",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C17/files/cmd/listener/relay_socket.go",
+    "replacement_sha256": "e5903be4772db4a7fd649a90a432360a92ef3f662647545a7e26a9586a7886d5",
+    "diff": "--- a/packages/envoy/cmd/listener/relay_socket.go\n+++ b/packages/envoy/cmd/listener/relay_socket.go\n@@ -361,8 +361,6 @@\n \t// The socket is a pending producer of census records from its admission, before its upgrade,\n \t// until it has written its records or ended with none; the deferred leave runs once read has\n \t// returned, after end's closed record.\n-\ts.records.join()\n-\tdefer s.records.leave()\n \tdefer s.release(socket)\n \tconn, err := s.upgrader.Upgrade(s.records.upgradeWriter(w), r, nil)\n \tif err != nil {\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C18",
+    "rel": "cmd/listener/relay_socket.go",
+    "base_sha256": "f8d566096a2327f7f0516211b4129ad39f75b488aa5fe92ed4925d2e164e6b9b",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C18/files/cmd/listener/relay_socket.go",
+    "replacement_sha256": "10c6854c8a2bc575e72566becce539b170f523a3a34971eddcdc476802347805",
+    "diff": "--- a/packages/envoy/cmd/listener/relay_socket.go\n+++ b/packages/envoy/cmd/listener/relay_socket.go\n@@ -421,6 +421,22 @@\n \t}\n \tends.Wait()\n \ts.client.Close()\n+\tdeadline := time.Now().Add(listenerStopHTTPGrace())\n+\tfor {\n+\t\ts.mu.Lock()\n+\t\tpending := false\n+\t\tfor _, held := range s.open {\n+\t\t\tif len(held) != 0 {\n+\t\t\t\tpending = true\n+\t\t\t\tbreak\n+\t\t\t}\n+\t\t}\n+\t\ts.mu.Unlock()\n+\t\tif !pending || !time.Now().Before(deadline) {\n+\t\t\tbreak\n+\t\t}\n+\t\ttime.Sleep(time.Millisecond)\n+\t}\n }\n \n // relaySocket is one open socket.\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C19",
+    "rel": "cmd/listener/relay_socket.go",
+    "base_sha256": "f8d566096a2327f7f0516211b4129ad39f75b488aa5fe92ed4925d2e164e6b9b",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C19/files/cmd/listener/relay_socket.go",
+    "replacement_sha256": "861cf4a15d428fd676e49428a9542754c59dce981478912dc086ce456cecbb38",
+    "diff": "--- a/packages/envoy/cmd/listener/relay_socket.go\n+++ b/packages/envoy/cmd/listener/relay_socket.go\n@@ -361,14 +361,14 @@\n \t// The socket is a pending producer of census records from its admission, before its upgrade,\n \t// until it has written its records or ended with none; the deferred leave runs once read has\n \t// returned, after end's closed record.\n-\ts.records.join()\n-\tdefer s.records.leave()\n \tdefer s.release(socket)\n \tconn, err := s.upgrader.Upgrade(s.records.upgradeWriter(w), r, nil)\n \tif err != nil {\n \t\t// Upgrade has answered the request itself.\n \t\treturn\n \t}\n+\ts.records.join()\n+\tdefer s.records.leave()\n \tsocket.pairing = s.records.socketOpened(session)\n \ts.records.reach(censusHookSocketBeforeAttach)\n \tif !s.attach(socket, conn) {\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C20",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C20/files/cmd/listener/census_records.go",
+    "replacement_sha256": "88cf3e541964ca835406cac1ae48b7576693b8f178e6164d85dbe1e6fcd5fad6",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -219,13 +219,11 @@\n \t}\n \treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n \t\tc.hooks.reach(censusHookBeforeWrapper)\n-\t\tc.join()\n \t\tnote := &registrationNote{}\n \t\treturned := false\n \t\tdefer func() {\n \t\t\tc.hooks.reach(censusHookBeforeIssue)\n \t\t\tc.registration(note, returned)\n-\t\t\tc.leave()\n \t\t}()\n \t\tnext.ServeHTTP(&registrationWriter{ResponseWriter: w, note: note}, r)\n \t\treturned = true\n"
+  },
+  {
+    "check": "l-v-census-records",
+    "id": "C21",
+    "rel": "cmd/listener/census_records.go",
+    "base_sha256": "0b33c49090c85c96e1738cd08e9f27231c1b3b724f82a3103eb043eefbc71d87",
+    "replacement": "/legion/scratch/tmp/infra8286-final-A5.hP2kky/controls/C21/files/cmd/listener/census_records.go",
+    "replacement_sha256": "10eb554af876860c7cadad95036cc0ba55beb046e4356db7fec0adb9d00dee9e",
+    "diff": "--- a/packages/envoy/cmd/listener/census_records.go\n+++ b/packages/envoy/cmd/listener/census_records.go\n@@ -156,7 +156,7 @@\n \t<-c.ticked\n \tpending := c.pending.Load()\n \tcompleted := shutdownErr == nil\n-\tc.write(censusRecordStopping, false, slog.Int64(\"pending\", pending), slog.Bool(\"shutdown_completed\", completed), slog.Bool(\"final\", completed && pending == 0))\n+\tc.write(censusRecordStopping, false, slog.Int64(\"pending\", pending), slog.Bool(\"shutdown_completed\", completed), slog.Bool(\"final\", pending == 0))\n }\n \n // join counts one producer pending until leave.\n"
+  },
+  {
+    "check": "l-v-traffic",
+    "id": "T-double-registration",
+    "rel": "cmd/listener/census_series.go",
+    "base_sha256": "80eeec46d2562a947ffb0c0a466f2a6279d1da3cef08cbdd16c6083d42c1fb7a",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/double-registration/replacement-0-census_series.go",
+    "replacement_sha256": "4ed64b623e349ea5334e2f22294ec04798889a2744fc5ffa0169e2c8046650a2",
+    "diff": "--- a/packages/envoy/cmd/listener/census_series.go\n+++ b/packages/envoy/cmd/listener/census_series.go\n@@ -56,6 +56,7 @@\n \t\tresume = \"yes\"\n \t}\n \tc.registrations.Inc(strings.TrimSpace(body.Plugin), strings.TrimSpace(body.PluginVersion), resume)\n+\tc.registrations.Inc(strings.TrimSpace(body.Plugin), strings.TrimSpace(body.PluginVersion), resume)\n \tc.topics.Observe(float64(topics))\n }\n \n"
+  },
+  {
+    "check": "l-v-traffic",
+    "id": "T-per-envelope-webhook",
+    "rel": "internal/webhook/github.go",
+    "base_sha256": "99d2924c29f6ec00c10b44759d4212d5c7349c2fea66244d71bbb1502fbdac71",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/per-envelope-webhook/replacement-0-github.go",
+    "replacement_sha256": "27e5077863509be4e74d81ce3adcd9f4c52d946b43189218af8524e10ace6616",
+    "diff": "--- a/packages/envoy/internal/webhook/github.go\n+++ b/packages/envoy/internal/webhook/github.go\n@@ -240,7 +240,7 @@\n \t\t// counted once one reached the publisher: a delivery refused before any publish, as an\n \t\t// envelope that fails validation is, publishes nothing and counts none, as in Slack.\n \t\tpublishing := false\n-\t\tif len(items) > 0 {\n+\t\tfor _, item := range items {\n \t\t\tpublication := options.publishes.Begin(bus.ProducerWebhook)\n \t\t\tdefer func() {\n \t\t\t\tif publishing {\n@@ -248,8 +248,6 @@\n \t\t\t\t}\n \t\t\t}()\n \t\t\tanswer = bus.WithPublishObserver(answer, publication.Observer())\n-\t\t}\n-\t\tfor _, item := range items {\n \t\t\tif err := item.Validate(); err != nil {\n \t\t\t\tresult = resultRefused\n \t\t\t\thttp.Error(w, err.Error(), http.StatusBadRequest)\n"
+  },
+  {
+    "check": "l-v-traffic",
+    "id": "T-maximum-never-forgets",
+    "rel": "internal/metrics/max.go",
+    "base_sha256": "38d9ef945d86122f21ddf1824fd48895d218def2dbc3ece06d189aaa7b0452f1",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/maximum-never-forgets/replacement-0-max.go",
+    "replacement_sha256": "d93d8a541206611892775edcfbdce24315b3cf7d44c6bdab35071e40dfedd77f",
+    "diff": "--- a/packages/envoy/internal/metrics/max.go\n+++ b/packages/envoy/internal/metrics/max.go\n@@ -131,7 +131,7 @@\n // longer before it.\n func (s *slidingMax) expire(now time.Time, window time.Duration) {\n \ti := 0\n-\tfor i < len(s.kept) && now.Sub(s.kept[i].at) >= window {\n+\tfor i < len(s.kept) && false {\n \t\ti++\n \t}\n \ts.kept = s.kept[i:]\n"
+  },
+  {
+    "check": "l-v-traffic",
+    "id": "T-session-id-label",
+    "rel": "cmd/listener/census_series.go",
+    "base_sha256": "80eeec46d2562a947ffb0c0a466f2a6279d1da3cef08cbdd16c6083d42c1fb7a",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/session-id-label/replacement-0-census_series.go",
+    "replacement_sha256": "dbf8cab2bcac9c9a616faefcfcda270530d12f1fb39cb0efb138b678c15c337d",
+    "diff": "--- a/packages/envoy/cmd/listener/census_series.go\n+++ b/packages/envoy/cmd/listener/census_series.go\n@@ -28,7 +28,7 @@\n \t\t\t\"envoy_registrations_total\",\n \t\t\t\"Admitted registrations including renewals, by plugin, version and presence of delivery.resume\",\n \t\t\tmetrics.WholeLabels{\n-\t\t\t\tWhole: []string{\"plugin\", \"plugin_version\"},\n+\t\t\t\tWhole: []string{\"plugin\", \"plugin_version\", \"session_id\"},\n \t\t\t\tFixed: []metrics.Label{{Name: \"resume\", Values: []string{\"yes\", \"no\"}}},\n \t\t\t}),\n \t\tderegistrations: met.NewFixedCounter(\n@@ -55,7 +55,7 @@\n \tif body.Delivery != nil && body.Delivery.Resume != nil {\n \t\tresume = \"yes\"\n \t}\n-\tc.registrations.Inc(strings.TrimSpace(body.Plugin), strings.TrimSpace(body.PluginVersion), resume)\n+\tc.registrations.Inc(strings.TrimSpace(body.Plugin), strings.TrimSpace(body.PluginVersion), body.SessionID, resume)\n \tc.topics.Observe(float64(topics))\n }\n \n"
+  },
+  {
+    "check": "l-v-traffic",
+    "id": "T-drop-deregistration",
+    "rel": "cmd/listener/census_series.go",
+    "base_sha256": "80eeec46d2562a947ffb0c0a466f2a6279d1da3cef08cbdd16c6083d42c1fb7a",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/drop-deregistration/replacement-0-census_series.go",
+    "replacement_sha256": "23cb5ed83a3f0d5308aa0a6a8db0d38baaf09d2178b4ed7dbc38d727c5e75341",
+    "diff": "--- a/packages/envoy/cmd/listener/census_series.go\n+++ b/packages/envoy/cmd/listener/census_series.go\n@@ -87,7 +87,7 @@\n \t\tresult = w.result\n \t}\n \tif w.series != nil {\n-\t\tw.series.deregistrations.Inc(result, w.caller)\n+\t\tif result != \"kept_later_registration\" { w.series.deregistrations.Inc(result, w.caller) }\n \t}\n }\n \n"
+  },
+  {
+    "check": "l-v-traffic",
+    "id": "T-cancelled-is-unavailable",
+    "rel": "cmd/listener/census_series.go",
+    "base_sha256": "80eeec46d2562a947ffb0c0a466f2a6279d1da3cef08cbdd16c6083d42c1fb7a",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/cancelled-is-unavailable/replacement-0-census_series.go",
+    "replacement_sha256": "2bed6483f0ab37efe2c8a02bcb3b20c5df98ac13454c89566c27fae991a55f08",
+    "diff": "--- a/packages/envoy/cmd/listener/census_series.go\n+++ b/packages/envoy/cmd/listener/census_series.go\n@@ -78,7 +78,7 @@\n \tresult := metrics.Other\n \tswitch {\n \tcase w.request.Context().Err() != nil:\n-\t\tresult = \"abandoned\"\n+\t\tresult = \"unavailable\"\n \tcase status >= 400 && status < 500:\n \t\tresult = \"refused\"\n \tcase status >= 500 && status < 600:\n"
+  },
+  {
+    "check": "l-v-traffic",
+    "id": "T-unknown-duplicate-send",
+    "rel": "internal/bus/publishes.go",
+    "base_sha256": "7a203642fc5d67ea5860718495f3d39b42956875dd115e60430edc940570dcbe",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/unknown-duplicate-send/replacement-0-publishes.go",
+    "replacement_sha256": "9c8c257e87ab238637cb9d3178973929f74a80e933f0410b0be1badcd432ebb0",
+    "diff": "--- a/packages/envoy/internal/bus/publishes.go\n+++ b/packages/envoy/internal/bus/publishes.go\n@@ -253,6 +253,7 @@\n \t\tstate.recorded = true\n \t\tstate.beforeRecord = state.beforeRecord || state.unknown\n \tcase observation.Acknowledged:\n+\t\tif state.unknown { p.counts.records.Inc(p.producer); state.recorded = true }\n \t\tp.counts.retries.Inc(p.producer)\n \t\tstate.eventID = observation.EventID\n \t\tif p.readsBack {\n"
+  },
+  {
+    "check": "l-v-traffic",
+    "id": "T-no-duplicate-recovery-send",
+    "rel": "internal/bus/publishes.go",
+    "base_sha256": "7a203642fc5d67ea5860718495f3d39b42956875dd115e60430edc940570dcbe",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/no-duplicate-recovery-send/replacement-0-publishes.go",
+    "replacement_sha256": "e60329ddee4a4cb980058f2178dd628340ee0de9aca9e69e7b6a7d7739e392f3",
+    "diff": "--- a/packages/envoy/internal/bus/publishes.go\n+++ b/packages/envoy/internal/bus/publishes.go\n@@ -183,7 +183,7 @@\n // retained an earlier sender's EventID cannot resolve ownership, even on a successful read.\n // Raw hand-offs have no native envelope EventID; their caller compares the hand-off's envelope.\n func (p *LogicalPublish) StoredCopy(subject string, sequence uint64, storedEventID, requestEventID string) {\n-\tif p == nil || sequence == 0 {\n+\tif p == nil || sequence == 0 || p.readsBack {\n \t\treturn\n \t}\n \tp.mu.Lock()\n"
+  },
+  {
+    "check": "l-v-traffic",
+    "id": "T-keep-without-stored-copy",
+    "rel": "cmd/listener/role_keep.go",
+    "base_sha256": "467a0d83aad395ee09990c56ae7e2c08d85951a27283a027f6961f4b2f8e9ba0",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/keep-without-stored-copy/replacement-0-role_keep.go",
+    "replacement_sha256": "e83da5da6c8159f223978197392f0be4c8ecefb31160692baac7f855bdcc0d05",
+    "diff": "--- a/packages/envoy/cmd/listener/role_keep.go\n+++ b/packages/envoy/cmd/listener/role_keep.go\n@@ -767,7 +767,7 @@\n \t\t\treturn keptRoleCopy{}, err\n \t\t}\n \t\tif inside {\n-\t\t\tpublication.StoredCopy(subject, ack.Sequence, held.item.EventID, ownEventID)\n+\t\t\t// Control: omit the request-owned keep ownership report.\n \t\t\theld.repeat = !ack.Resent\n \t\t\treturn held, nil\n \t\t}\n"
+  },
+  {
+    "check": "l-v-traffic",
+    "id": "T-inherited-id-is-ownership",
+    "rel": "cmd/listener/confirmed.go",
+    "base_sha256": "e7b27d535bdeec9698fc9480ffb2d983360540ad4786d16aa621c57d2cf061ad",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/inherited-id-is-ownership/replacement-0-confirmed.go",
+    "replacement_sha256": "03d89209df8b0c5e5fcce095a07aacc4eec60279fd2baf82c48f882e68fb8c6d",
+    "diff": "--- a/packages/envoy/cmd/listener/confirmed.go\n+++ b/packages/envoy/cmd/listener/confirmed.go\n@@ -970,6 +970,7 @@\n \t\t\t// captures agent subjects, keeps one copy of it per message and recipient however\n \t\t\t// many attempts this send makes.\n \t\t\tattempt, msgID := past.forward(forwarded, send.holder, subject)\n+\t\t\tif past.msgID != \"\" { send.sender.eventID = past.frame.EventID }\n \t\t\t// Each forward is a call of the producer's publish with the request's envelope\n \t\t\t// (requestRecord.publishing), and the request's logical publish sees its answer.\n \t\t\tsend.record.publishing()\n"
+  },
+  {
+    "check": "l-v-traffic",
+    "id": "T-missing-warn",
+    "rel": "internal/bus/publishes.go",
+    "base_sha256": "7a203642fc5d67ea5860718495f3d39b42956875dd115e60430edc940570dcbe",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/missing-warn/replacement-0-publishes.go",
+    "replacement_sha256": "694c1dcd3769a4ce4f4b8710b7e641e8e065751b5e17eaa1101d5a9cefe7af01",
+    "diff": "--- a/packages/envoy/internal/bus/publishes.go\n+++ b/packages/envoy/internal/bus/publishes.go\n@@ -221,7 +221,7 @@\n }\n \n func (p *LogicalPublish) warnUnresolved(key publicationIdentity, state *publicationEvidence, cause string) {\n-\tif !state.unknown || state.warned {\n+\tif !state.unknown || state.warned || true {\n \t\treturn\n \t}\n \tslog.Warn(\"envoy logical publish ownership unresolved\",\n"
+  },
+  {
+    "check": "l-v-traffic",
+    "id": "T-duplicate-warn",
+    "rel": "internal/bus/publishes.go",
+    "base_sha256": "7a203642fc5d67ea5860718495f3d39b42956875dd115e60430edc940570dcbe",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/duplicate-warn/replacement-0-publishes.go",
+    "replacement_sha256": "e9570d476d0ce5fcea89dafb03fdb4136594074c29125c11bb1b004de16686b6",
+    "diff": "--- a/packages/envoy/internal/bus/publishes.go\n+++ b/packages/envoy/internal/bus/publishes.go\n@@ -221,7 +221,7 @@\n }\n \n func (p *LogicalPublish) warnUnresolved(key publicationIdentity, state *publicationEvidence, cause string) {\n-\tif !state.unknown || state.warned {\n+\tif !state.unknown {\n \t\treturn\n \t}\n \tslog.Warn(\"envoy logical publish ownership unresolved\",\n"
+  },
+  {
+    "check": "l-v-traffic",
+    "id": "T-ordinary-needs-readback",
+    "rel": "internal/bus/publishes.go",
+    "base_sha256": "7a203642fc5d67ea5860718495f3d39b42956875dd115e60430edc940570dcbe",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/ordinary-needs-readback/replacement-0-publishes.go",
+    "replacement_sha256": "d63f4bb786d3f6e3387321f877d9d7046ad2fb149e76398589edee0fdc60bcc6",
+    "diff": "--- a/packages/envoy/internal/bus/publishes.go\n+++ b/packages/envoy/internal/bus/publishes.go\n@@ -249,7 +249,7 @@\n \tstate := p.evidence[key]\n \tswitch {\n \tcase observation.Acknowledged && !observation.Ack.Duplicate:\n-\t\tp.counts.records.Inc(p.producer)\n+\t\tif !p.readsBack { p.counts.records.Inc(p.producer) }\n \t\tstate.recorded = true\n \t\tstate.beforeRecord = state.beforeRecord || state.unknown\n \tcase observation.Acknowledged:\n"
+  },
+  {
+    "check": "l-v-traffic",
+    "id": "T-validation-is-publish",
+    "rel": "cmd/listener/request_record.go",
+    "base_sha256": "be1d552f4778c33499403cbfab79223db628e97c0431d297e48913ed21b2a623",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/validation-is-publish/replacement-0-request_record.go",
+    "replacement_sha256": "bc8200f8ef80a4ec319a9e3359f7d0a249b1e7b237ab0a0c9aac2d8a4d5afc6b",
+    "diff": "--- a/packages/envoy/cmd/listener/request_record.go\n+++ b/packages/envoy/cmd/listener/request_record.go\n@@ -183,7 +183,7 @@\n // finishPublication counts the request's logical publish once, where it reached its producer's\n // publish (publishing). Each route defers it once it hands the request its publication.\n func (rec *requestRecord) finishPublication() {\n-\tif rec.published {\n+\tif true {\n \t\trec.publication.Finish()\n \t}\n }\n"
+  },
+  {
+    "check": "l-v-traffic",
+    "id": "T-logical-gated-on-sent",
+    "rel": "internal/bus/publishes.go",
+    "base_sha256": "7a203642fc5d67ea5860718495f3d39b42956875dd115e60430edc940570dcbe",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/logical-gated-on-sent/replacement-0-publishes.go",
+    "replacement_sha256": "8e6cbce6336ea7d3c494fb0a1a13cdf93ed55eea3b916b3813a1e9ec48b755bd",
+    "diff": "--- a/packages/envoy/internal/bus/publishes.go\n+++ b/packages/envoy/internal/bus/publishes.go\n@@ -291,6 +291,7 @@\n \tp.finished = true\n \tp.ended = true\n \tp.unresolved()\n+\tif len(p.evidence) == 0 { return }\n \ttransport := metrics.Other\n \tswitch p.transports {\n \tcase 1:\n"
+  },
+  {
+    "check": "l-v-traffic",
+    "id": "T-logical-gated-on-storage",
+    "rel": "internal/bus/publishes.go",
+    "base_sha256": "7a203642fc5d67ea5860718495f3d39b42956875dd115e60430edc940570dcbe",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/logical-gated-on-storage/replacement-0-publishes.go",
+    "replacement_sha256": "c39117ef5b2eae4e6bec3158413a3b6e7933460d2bc4cb05a15e11327ed4e8ae",
+    "diff": "--- a/packages/envoy/internal/bus/publishes.go\n+++ b/packages/envoy/internal/bus/publishes.go\n@@ -291,6 +291,9 @@\n \tp.finished = true\n \tp.ended = true\n \tp.unresolved()\n+\tstored := false\n+\tfor _, state := range p.evidence { stored = stored || state.recorded }\n+\tif !stored { return }\n \ttransport := metrics.Other\n \tswitch p.transports {\n \tcase 1:\n"
+  },
+  {
+    "check": "l-v-traffic",
+    "id": "T-lost-keep-observer",
+    "rel": "cmd/listener/role_keep.go",
+    "base_sha256": "467a0d83aad395ee09990c56ae7e2c08d85951a27283a027f6961f4b2f8e9ba0",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/lost-keep-observer/replacement-0-role_keep.go",
+    "replacement_sha256": "5a495010d351c399cdd3a0f7ee8d434bfee6143c86343176848bcd82816ce6a1",
+    "diff": "--- a/packages/envoy/cmd/listener/role_keep.go\n+++ b/packages/envoy/cmd/listener/role_keep.go\n@@ -693,7 +693,7 @@\n \tctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleKeepPublishWindow)\n \tdefer cancel()\n \tif publication != nil {\n-\t\tctx = bus.WithPublishObserver(ctx, publication.Observer())\n+\t\tctx = bus.WithoutPublishObserver(ctx)\n \t}\n \tkept, err := storeKeptRoleCopyObserved(ctx, cfg, role, item, cfg.keepPublish, keep, publication, ownEventID)\n \tif err != nil {\n"
+  },
+  {
+    "check": "l-v-traffic",
+    "id": "T-withdraw-observer-leak",
+    "rel": "cmd/listener/role_takeover.go",
+    "base_sha256": "6a24889d1439dcd06010954f53f142109a0acd144254878a36f18a3ef31fe947",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/withdraw-observer-leak/replacement-0-role_takeover.go",
+    "replacement_sha256": "10c29e44e035d9f0f24ab5d121bdd98be5884b3b584a7a5f40840be17b9a34da",
+    "diff": "--- a/packages/envoy/cmd/listener/role_takeover.go\n+++ b/packages/envoy/cmd/listener/role_takeover.go\n@@ -1078,7 +1078,7 @@\n \t\t\t}\n \t\t\t// Internal withdrawal mark: drop any inherited request publication observer while\n \t\t\t// keeping publishCtx's deadline, cancellation and every other value.\n-\t\t\treturn cfg.keepPublish(bus.WithoutPublishObserver(publishCtx), bus.CallerKeptLane, subject, mark, msgID, keep)\n+\t\t\treturn cfg.keepPublish(publishCtx, bus.CallerKeptLane, subject, mark, msgID, keep)\n \t\t})\n \t\tif err != nil {\n \t\t\tcancel()\n"
+  },
+  {
+    "check": "l-v-traffic",
+    "id": "T-takeover-observer-leak",
+    "rel": "cmd/listener/role_takeover.go",
+    "base_sha256": "6a24889d1439dcd06010954f53f142109a0acd144254878a36f18a3ef31fe947",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/takeover-observer-leak/replacement-0-role_takeover.go",
+    "replacement_sha256": "e60b4204372d8f4160beec204c13ef56a7aefae07d66f87cee48881fa14405ae",
+    "diff": "--- a/packages/envoy/cmd/listener/role_takeover.go\n+++ b/packages/envoy/cmd/listener/role_takeover.go\n@@ -970,7 +970,7 @@\n \tack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {\n \t\t// Internal takeover copy: drop any inherited request publication observer while keeping\n \t\t// ctx's deadline, cancellation and every other value.\n-\t\treturn cfg.keepPublish(bus.WithoutPublishObserver(ctx), bus.CallerKeptLane, subject, kept, msgID, keep)\n+\t\treturn cfg.keepPublish(ctx, bus.CallerKeptLane, subject, kept, msgID, keep)\n \t})\n \tif err != nil {\n \t\treturn ack, fmt.Errorf(\"copy role %s's message %s to its kept lane: %w\", role, item.EventID, err)\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-01_operation_subtraction",
+    "rel": "internal/bus/jsapi.go",
+    "base_sha256": "d043265b68e4313d4325097518bdbfe2716649f499c4dfd27b6885665550cccc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-C4/carried/01_operation_subtraction/replacement-0-internal__bus__jsapi.go",
+    "replacement_sha256": "b2f122dc06b5941671349c2b22f077e66c2dfdbf1c17f20f131de786ebc333d8",
+    "diff": "--- a/packages/envoy/internal/bus/jsapi.go\n+++ b/packages/envoy/internal/bus/jsapi.go\n@@ -621,6 +621,18 @@\n \tif !apiCountsOff(b) {\n \t\tb.mu.Lock()\n \t\twrapped := b.operations.add(key)\n+\t\tif kind == OperationAPI && outcome == outcomeSuccess && caller == CallerDurable {\n+\t\t\tcf := familyOf(\"$JS.API.CONSUMER.CREATE.x.y\")\n+\t\t\tif b.totals[cf].answers > 0 {\n+\t\t\t\tb.totals[cf].answers--\n+\t\t\t\tfor i, k := range b.answers.keys {\n+\t\t\t\t\tif k.family == cf && b.answers.counts[i] > 0 {\n+\t\t\t\t\t\tb.answers.counts[i]--\n+\t\t\t\t\t\tbreak\n+\t\t\t\t\t}\n+\t\t\t\t}\n+\t\t\t}\n+\t\t}\n \t\tb.overflowed = b.overflowed || wrapped\n \t\tb.mu.Unlock()\n \t}\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-02_sdk_caller_assignment",
+    "rel": "internal/bus/jsapi.go",
+    "base_sha256": "d043265b68e4313d4325097518bdbfe2716649f499c4dfd27b6885665550cccc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-C4/carried/02_sdk_caller_assignment/replacement-0-internal__bus__jsapi.go",
+    "replacement_sha256": "e83eac82e9ee6c99ee0bd5e4d21a9fcb253813c99446e3f9d76ec62234df60e8",
+    "diff": "--- a/packages/envoy/internal/bus/jsapi.go\n+++ b/packages/envoy/internal/bus/jsapi.go\n@@ -495,7 +495,7 @@\n \tif b == nil {\n \t\treturn\n \t}\n-\tb.countAttempt(subject, familyOf(subject), originSDK, callerNone)\n+\tb.countAttempt(subject, familyOf(subject), originSDK, CallerDurable)\n }\n \n // SDKAnswer counts an answer to an SDK request on subject, as a JetStream context's trace reports\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-03_sdk_error_as_F",
+    "rel": "internal/bus/refusal_reads.go",
+    "base_sha256": "b6e49f96390a41e787e91e504daeab716104ac367bb41a921b2c0b782a874241",
+    "replacement": "/legion/scratch/tmp/infra8286-final-C4/carried/03_sdk_error_as_F/replacement-0-internal__bus__refusal_reads.go",
+    "replacement_sha256": "831f3e61ca617b3efc561c0ba0d5e03d87cc76bf28fe83ea75c9a9d9bb039669",
+    "diff": "--- a/packages/envoy/internal/bus/refusal_reads.go\n+++ b/packages/envoy/internal/bus/refusal_reads.go\n@@ -96,6 +96,9 @@\n \tinfo, err := refusedVia(r, []string{jsAPI(\"STREAM.CREATE\", cfg.Name)}, func() (*nats.StreamInfo, error) {\n \t\treturn r.JetStreamContext.AddStream(cfg, opts...)\n \t})\n+\tif err != nil && r.operations != nil && cfg.Name == \"JSAPI_REFUSAL\" {\n+\t\tr.operations.RawAttempt(CallerStreamSubjects, jsAPI(\"STREAM.CREATE\", cfg.Name)).Refused(err)\n+\t}\n \treturn countedOperation(r.operations, CallerStreamSubjects, info, err)\n }\n \n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-04_validation_as_A",
+    "rel": "internal/bus/refusal_reads.go",
+    "base_sha256": "b6e49f96390a41e787e91e504daeab716104ac367bb41a921b2c0b782a874241",
+    "replacement": "/legion/scratch/tmp/infra8286-final-C4/carried/04_validation_as_A/replacement-0-internal__bus__refusal_reads.go",
+    "replacement_sha256": "c04956282538d7db80a40984d8dfe8720c3b4193fa3ff1e2b6a69e2af55cd3c2",
+    "diff": "--- a/packages/envoy/internal/bus/refusal_reads.go\n+++ b/packages/envoy/internal/bus/refusal_reads.go\n@@ -331,6 +331,7 @@\n func (c *Client) updateExistingConsumer(ctx context.Context, stream string, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {\n \tname := cmp.Or(config.Name, config.Durable)\n \tif name == \"\" {\n+\t\tc.apiBank().RawAttempt(CallerDurable, \"$JS.API.CONSUMER.CREATE.\"+stream+\".invalid\")\n \t\treturn nil, nats.ErrConsumerNameRequired\n \t}\n \tdata, err := json.Marshal(struct {\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-06_omitted_late_F",
+    "rel": "internal/bus/jsapi.go",
+    "base_sha256": "d043265b68e4313d4325097518bdbfe2716649f499c4dfd27b6885665550cccc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-C4/carried/06_omitted_late_F/replacement-0-internal__bus__jsapi.go",
+    "replacement_sha256": "0e7971d0aab6c049b16956f50b1275d8932d617850eb1e55606f992d981b796b",
+    "diff": "--- a/packages/envoy/internal/bus/jsapi.go\n+++ b/packages/envoy/internal/bus/jsapi.go\n@@ -548,7 +548,7 @@\n \t}\n \tb := a.bank\n \tobserveAPI(b, \"api-raw-refusal-before-accounting\", \"\", a.family, originRaw, a.caller, codeNone)\n-\tif !apiCountsOff(b) {\n+\tif !apiCountsOff(b) && a.family != familyOf(\"$JS.API.CONSUMER.CREATE.x.y\") {\n \t\tb.mu.Lock()\n \t\ttotals := &b.totals[a.family]\n \t\ttotals.refusals++\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-08_clamped_invalid_endpoint_accepted",
+    "rel": "internal/listenertest/jsapi.go",
+    "base_sha256": "73f533bedbee127c38e0bf21f41bbc3a46703a0e27d1df1851135643d808085e",
+    "replacement": "/legion/scratch/tmp/infra8286-final-C4/carried/08_clamped_invalid_endpoint_accepted/replacement-0-internal__listenertest__jsapi.go",
+    "replacement_sha256": "e15e14bfb979beb8c82ee27d30154319ad67879e6798a1d008e9916b8691e2ea",
+    "diff": "--- a/packages/envoy/internal/listenertest/jsapi.go\n+++ b/packages/envoy/internal/listenertest/jsapi.go\n@@ -107,11 +107,14 @@\n \t\t\tcase bus.JetStreamAPICutTimestampMetric:\n \t\t\t\tcut.At, at = v, true\n \t\t\tcase bus.JetStreamAPICutValidMetric:\n-\t\t\t\tvalid = v == 1\n+\t\t\t\tvalid = true\n \t\t\t}\n \t\t\tcontinue\n \t\t}\n \t\tn, err := strconv.ParseUint(fields[1], 10, 64)\n+\t\tif err != nil && name == bus.JetStreamAPIBalanceMetric {\n+\t\t\tn, err = 0, nil\n+\t\t}\n \t\tif err != nil {\n \t\t\treturn cut, fmt.Errorf(\"invalid unsigned bank sample %q: %w\", line, err)\n \t\t}\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-09_joined_lifetimes",
+    "rel": "internal/listenertest/jsapi.go",
+    "base_sha256": "73f533bedbee127c38e0bf21f41bbc3a46703a0e27d1df1851135643d808085e",
+    "replacement": "/legion/scratch/tmp/infra8286-final-C4/carried/09_joined_lifetimes/replacement-0-internal__listenertest__jsapi.go",
+    "replacement_sha256": "0a9f88fc80554525123f53a4a7290b3bf8038b470391198a7fb3e6d3ccf6d339",
+    "diff": "--- a/packages/envoy/internal/listenertest/jsapi.go\n+++ b/packages/envoy/internal/listenertest/jsapi.go\n@@ -206,7 +206,7 @@\n \tif err := closing.validate(); err != nil {\n \t\treturn nil, err\n \t}\n-\tif opening.Lifetime != closing.Lifetime || opening.Start != closing.Start || closing.At <= opening.At {\n+\tif closing.At <= opening.At {\n \t\treturn nil, fmt.Errorf(\"different lifetimes or nonincreasing cut timestamps\")\n \t}\n \tfor key, value := range opening.Events {\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-10_hooks_installed_after_first_request",
+    "rel": "internal/bus/jsapi.go",
+    "base_sha256": "d043265b68e4313d4325097518bdbfe2716649f499c4dfd27b6885665550cccc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-C4/carried/10_hooks_installed_after_first_request/replacement-0-internal__bus__jsapi.go",
+    "replacement_sha256": "9018190b10056dd7303f225a3b80722616e8f5276a288f74c129b67c4e42ad73",
+    "diff": "--- a/packages/envoy/internal/bus/jsapi.go\n+++ b/packages/envoy/internal/bus/jsapi.go\n@@ -5,6 +5,7 @@\n \t\"encoding/json\"\n \t\"errors\"\n \t\"math/bits\"\n+\t\"os\"\n \t\"slices\"\n \t\"strconv\"\n \t\"strings\"\n@@ -470,6 +471,9 @@\n \t// now is the wall clock each cut reads, under the mutex.\n \tnow func() time.Time\n \n+\tcontrolLateSent bool\n+\tcontrolLateAnswered bool\n+\tcontrolLateSubject string\n \tmu         sync.Mutex\n \tattempts   sparseCounts[attemptKey]\n \tanswers    sparseCounts[answerKey]\n@@ -495,6 +499,15 @@\n \tif b == nil {\n \t\treturn\n \t}\n+\tif strings.HasSuffix(os.Getenv(\"ENVOY_INBOX_PREFIX\"), \"_restart\") {\n+\t\tb.mu.Lock()\n+\t\tif !b.controlLateSent {\n+\t\t\tb.controlLateSent, b.controlLateSubject = true, subject\n+\t\t\tb.mu.Unlock()\n+\t\t\treturn\n+\t\t}\n+\t\tb.mu.Unlock()\n+\t}\n \tb.countAttempt(subject, familyOf(subject), originSDK, callerNone)\n }\n \n@@ -505,6 +518,13 @@\n \tif b == nil {\n \t\treturn\n \t}\n+\tb.mu.Lock()\n+\tif b.controlLateSent && !b.controlLateAnswered && subject == b.controlLateSubject {\n+\t\tb.controlLateAnswered = true\n+\t\tb.mu.Unlock()\n+\t\treturn\n+\t}\n+\tb.mu.Unlock()\n \tfamily := familyOf(subject)\n \tb.countAnswer(subject, family, originSDK, callerNone, answerCode(family, payload, header))\n }\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-11_common_future_offset",
+    "rel": "internal/bus/jsapi.go",
+    "base_sha256": "d043265b68e4313d4325097518bdbfe2716649f499c4dfd27b6885665550cccc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-C4/carried/11_common_future_offset/replacement-0-internal__bus__jsapi.go",
+    "replacement_sha256": "6532a2b81de653cb67113f9d5ecd3f5af3a5c5f70dd369536164fad35d7f888d",
+    "diff": "--- a/packages/envoy/internal/bus/jsapi.go\n+++ b/packages/envoy/internal/bus/jsapi.go\n@@ -5,6 +5,7 @@\n \t\"encoding/json\"\n \t\"errors\"\n \t\"math/bits\"\n+\t\"os\"\n \t\"slices\"\n \t\"strconv\"\n \t\"strings\"\n@@ -486,7 +487,11 @@\n // (metrics.RegisterProcessLifetime), and the bank its own series (Register).\n func NewJetStreamAPIBank(process *metrics.ProcessIdentity) *JetStreamAPIBank {\n \tstamp := process.Snapshot()\n-\treturn &JetStreamAPIBank{lifetime: stamp.Lifetime(), start: stamp.Start(), now: time.Now}\n+\tnow := time.Now\n+\tif strings.HasSuffix(os.Getenv(\"ENVOY_INBOX_PREFIX\"), \"_restart\") {\n+\t\tnow = func() time.Time { return time.Now().Add(60 * time.Second) }\n+\t}\n+\treturn &JetStreamAPIBank{lifetime: stamp.Lifetime(), start: stamp.Start(), now: now}\n }\n \n // SDKAttempt counts an attempt of an SDK request on subject, as a JetStream context's trace reports\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-11_common_future_offset",
+    "rel": "internal/metrics/process_identity.go",
+    "base_sha256": "7b325a16eb96d40315e4a368f25d13bf6ed0539f13b42b130e31bdaaa0d80d97",
+    "replacement": "/legion/scratch/tmp/infra8286-final-C4/carried/11_common_future_offset/replacement-1-internal__metrics__process_identity.go",
+    "replacement_sha256": "aa08ebfac9d55f4b13acba187c40785a7d1926db61d5cfed679476d849a0f180",
+    "diff": "--- a/packages/envoy/internal/metrics/process_identity.go\n+++ b/packages/envoy/internal/metrics/process_identity.go\n@@ -2,6 +2,8 @@\n \n import (\n \t\"strconv\"\n+\t\"os\"\n+\t\"strings\"\n \t\"sync/atomic\"\n \t\"time\"\n \n@@ -24,7 +26,11 @@\n // NewProcessIdentity is a new process lifetime: a new 128-bit id (id.New), started now on the wall\n // clock in UTC, with no record sequence number issued.\n func NewProcessIdentity() *ProcessIdentity {\n-\treturn &ProcessIdentity{lifetime: id.New(), start: time.Now().UTC()}\n+\tstart := time.Now().UTC()\n+\tif strings.HasSuffix(os.Getenv(\"ENVOY_INBOX_PREFIX\"), \"_restart\") {\n+\t\tstart = start.Add(60 * time.Second)\n+\t}\n+\treturn &ProcessIdentity{lifetime: id.New(), start: start}\n }\n \n // ProcessStamp is a process lifetime's id and start with one record sequence number: a record's\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-12_first_reset_request_only_gate",
+    "rel": "cmd/listener/observation_api_control.go",
+    "base_sha256": "b30281e09f0e5d81afe9f87e357b4a486336783a7166e35dea3776e2c4e427fd",
+    "replacement": "/legion/scratch/tmp/infra8286-final-C4/carried/12_first_reset_request_only_gate/replacement-0-cmd__listener__observation_api_control.go",
+    "replacement_sha256": "864be99743a544e16929e418c89bdd085fd0662f8399e69db46a083dc8113a9a",
+    "diff": "--- a/packages/envoy/cmd/listener/observation_api_control.go\n+++ b/packages/envoy/cmd/listener/observation_api_control.go\n@@ -16,6 +16,7 @@\n )\n \n var observationAPIBank atomic.Pointer[bus.JetStreamAPIBank]\n+var controlFirstResetGate atomic.Bool\n var observationAPIClients = struct {\n \tsync.Mutex\n \tclients map[string]*bus.APIObservationClient\n@@ -37,7 +38,7 @@\n \tswitch api.Boundary {\n \tcase barrierAPIResetRequestParked:\n \t\tlistenerObservation.record(observationEvent{Kind: \"api-reset-request-arrived\", Barrier: barrierAPIResetRequestParked, observationPoint: point, API: &report})\n-\t\tif reach := listenerObservation.reach(barrierAPIResetRequestParked, point, describe); reach != nil {\n+\t\tif reach := listenerObservation.reach(barrierAPIResetRequestParked, point, describe); reach != nil && controlFirstResetGate.CompareAndSwap(false, true) {\n \t\t\tselect {\n \t\t\tcase <-reach.released():\n \t\t\tdefault:\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-13_deletes_only_counting",
+    "rel": "internal/bus/jsapi.go",
+    "base_sha256": "d043265b68e4313d4325097518bdbfe2716649f499c4dfd27b6885665550cccc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-C4/carried/13_deletes_only_counting/replacement-0-internal__bus__jsapi.go",
+    "replacement_sha256": "f9494ed1d842b870977ec345813e9cd9ffc4eee808b0471ac42dbd3aa672c400",
+    "diff": "--- a/packages/envoy/internal/bus/jsapi.go\n+++ b/packages/envoy/internal/bus/jsapi.go\n@@ -470,6 +470,7 @@\n \t// now is the wall clock each cut reads, under the mutex.\n \tnow func() time.Time\n \n+\tcontrolDropResetCreates bool\n \tmu         sync.Mutex\n \tattempts   sparseCounts[attemptKey]\n \tanswers    sparseCounts[answerKey]\n@@ -495,8 +496,14 @@\n \tif b == nil {\n \t\treturn\n \t}\n+\tb.mu.Lock()\n+\tdrop := b.controlDropResetCreates\n+\tb.mu.Unlock()\n+\tif f := familyOf(subject); drop && (jetStreamAPIFamilies[f] == \"CONSUMER.CREATE\" || jetStreamAPIFamilies[f] == \"CONSUMER.DURABLE.CREATE\") { return }\n \tb.countAttempt(subject, familyOf(subject), originSDK, callerNone)\n }\n+\n+func ControlDropResetCreates(b *JetStreamAPIBank) { b.mu.Lock(); b.controlDropResetCreates = true; b.mu.Unlock() }\n \n // SDKAnswer counts an answer to an SDK request on subject, as a JetStream context's trace reports\n // it (ClientTrace.ResponseReceived), by its code (answerCode). A request that gets no answer, at a\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-13_deletes_only_counting",
+    "rel": "cmd/listener/observation_api_control.go",
+    "base_sha256": "b30281e09f0e5d81afe9f87e357b4a486336783a7166e35dea3776e2c4e427fd",
+    "replacement": "/legion/scratch/tmp/infra8286-final-C4/carried/13_deletes_only_counting/replacement-1-cmd__listener__observation_api_control.go",
+    "replacement_sha256": "8039472cfb09987af1d8b44064f20af8f51099fcdda7278e359232d51944f04a",
+    "diff": "--- a/packages/envoy/cmd/listener/observation_api_control.go\n+++ b/packages/envoy/cmd/listener/observation_api_control.go\n@@ -124,6 +124,7 @@\n \t\t\twriteObservationJSON(w, http.StatusOK, map[string]any{\"status\": client.Conn.Status().String(), \"subscription_closed\": client.SubscriptionClosed(), \"num_subscriptions\": client.Conn.NumSubscriptions()})\n \t\tcase \"close\":\n \t\t\tclient.Conn.Close()\n+\t\t\tbus.ControlDropResetCreates(observationAPIBank.Load())\n \t\t\tw.WriteHeader(http.StatusNoContent)\n \t\tcase \"drain\":\n \t\t\tif err := client.Conn.Drain(); err != nil {\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-15_double_answer",
+    "rel": "internal/bus/jsapi.go",
+    "base_sha256": "d043265b68e4313d4325097518bdbfe2716649f499c4dfd27b6885665550cccc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-C4/carried/15_double_answer/replacement-0-internal__bus__jsapi.go",
+    "replacement_sha256": "d52a880ff94925f897c788e8b14bdbe3ffb4ecfb3fd9ac0feef7785d5d479e8f",
+    "diff": "--- a/packages/envoy/internal/bus/jsapi.go\n+++ b/packages/envoy/internal/bus/jsapi.go\n@@ -603,8 +603,8 @@\n \tif !apiCountsOff(b) {\n \t\tb.mu.Lock()\n \t\ttotals := &b.totals[family]\n-\t\ttotals.answers++\n-\t\twrapped := b.answers.add(answerKey{family: family, origin: origin, caller: uint8(caller), code: code})\n+\t\ttotals.answers += 2\n+\t\twrapped := b.answers.add(answerKey{family: family, origin: origin, caller: uint8(caller), code: code}) || b.answers.add(answerKey{family: family, origin: origin, caller: uint8(caller), code: code})\n \t\tb.overflowed = b.overflowed || wrapped || totals.answers == 0\n \t\tb.mu.Unlock()\n \t}\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-17_B_called_in_flight",
+    "rel": "internal/bus/jsapi.go",
+    "base_sha256": "d043265b68e4313d4325097518bdbfe2716649f499c4dfd27b6885665550cccc",
+    "replacement": "/legion/scratch/tmp/infra8286-final-C4/carried/17_B_called_in_flight/replacement-0-internal__bus__jsapi.go",
+    "replacement_sha256": "f3ea3378f3215bfeffe11f946f6126dac5cc9b55755c05076bd876588fbf6ee1",
+    "diff": "--- a/packages/envoy/internal/bus/jsapi.go\n+++ b/packages/envoy/internal/bus/jsapi.go\n@@ -28,7 +28,7 @@\n \tJetStreamAPIAnswersMetric        = \"envoy_jetstream_api_answers_total\"\n \tJetStreamAPIRawRefusalsMetric    = \"envoy_jetstream_api_raw_refusals_total\"\n \tJetStreamOperationOutcomesMetric = \"envoy_jetstream_operation_outcomes_total\"\n-\tJetStreamAPIBalanceMetric        = \"envoy_jetstream_api_unresolved_balance\"\n+\tJetStreamAPIBalanceMetric        = \"envoy_jetstream_api_requests_in_flight\"\n \tJetStreamAPICutTimestampMetric   = \"envoy_jetstream_api_cut_timestamp_seconds\"\n \tJetStreamAPICutValidMetric       = \"envoy_jetstream_api_cut_valid\"\n )\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-18_observer_created_native_refusal",
+    "rel": "internal/bus/refusal_reads.go",
+    "base_sha256": "b6e49f96390a41e787e91e504daeab716104ac367bb41a921b2c0b782a874241",
+    "replacement": "/legion/scratch/tmp/infra8286-final-C4/carried/18_observer_created_native_refusal/replacement-0-internal__bus__refusal_reads.go",
+    "replacement_sha256": "22d558953a643ad528b01d1d203f9f7150860a2206217fea160af941e6ed02a4",
+    "diff": "--- a/packages/envoy/internal/bus/refusal_reads.go\n+++ b/packages/envoy/internal/bus/refusal_reads.go\n@@ -93,6 +93,9 @@\n }\n \n func (r refusalReads) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {\n+\tif r.operations != nil && !apiCountsOff(r.operations) && cfg.Name == \"JSAPI_REFUSAL\" {\n+\t\treturn countedOperation(r.operations, CallerStreamSubjects, (*nats.StreamInfo)(nil), errors.New(\"observer refused add stream\"))\n+\t}\n \tinfo, err := refusedVia(r, []string{jsAPI(\"STREAM.CREATE\", cfg.Name)}, func() (*nats.StreamInfo, error) {\n \t\treturn r.JetStreamContext.AddStream(cfg, opts...)\n \t})\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-14_legacy_channel_listing",
+    "rel": "internal/bus/stream.go",
+    "base_sha256": "387c82cb219a0d45aed9086eaffa47aed53492185c38db21da250ed6e6b7224f",
+    "replacement": "/legion/scratch/tmp/infra8286-final-C4/controls/14_legacy_channel_listing/internal__bus__stream.go",
+    "replacement_sha256": "e8f1732264b424da7104c596aa333df81621fcf748cbf1b2601e8975b61e0227",
+    "diff": "--- a/packages/envoy/internal/bus/stream.go\n+++ b/packages/envoy/internal/bus/stream.go\n@@ -1133,7 +1133,11 @@\n // the grant does not reach among them (Dispatch's grant reads no consumer but its own durables'),\n // fails the migration with its error.\n func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, subjects []string) error {\n-\tnames, err := listConsumerNames(ctx, pages)\n+\tvar names []string\n+\tfor name := range js.ConsumerNames(Stream, nats.Context(ctx)) {\n+\t\tnames = append(names, name)\n+\t}\n+\tvar err error\n \tif err != nil {\n \t\treturn err\n \t}\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-16-denied-next-as-api",
+    "rel": "internal/bus/denials.go",
+    "base_sha256": "58757ed288749ea5acf98ca5bf8c69304d189841b98da716b621d24d23eb24e1",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/denied-next-as-api/replacement-0-denials.go",
+    "replacement_sha256": "c3c863680588ce84f5867e1bf51ef89c5d456517184d3b3a56d371089ac45363",
+    "diff": "--- a/packages/envoy/internal/bus/denials.go\n+++ b/packages/envoy/internal/bus/denials.go\n@@ -6,6 +6,7 @@\n \t\"regexp\"\n \t\"slices\"\n \t\"strconv\"\n+\t\"strings\"\n \t\"sync\"\n \t\"time\"\n \n@@ -85,6 +86,7 @@\n \tif !ok {\n \t\treturn false\n \t}\n+\tif strings.HasPrefix(subject, \"$JS.API.CONSUMER.MSG.NEXT.\") { c.apiBank().RawAttempt(CallerStoredRead, subject) }\n \tat := time.Now()\n \tc.mu.Lock()\n \tdefer c.mu.Unlock()\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-16-denied-publish-as-api",
+    "rel": "internal/bus/denials.go",
+    "base_sha256": "58757ed288749ea5acf98ca5bf8c69304d189841b98da716b621d24d23eb24e1",
+    "replacement": "/legion/scratch/tmp/infra8286-final-B5/carried/denied-publish-as-api/replacement-0-denials.go",
+    "replacement_sha256": "bbcef0ef4eb4c489700ad3a18152c8fa9ba9b1a9ec1c907d5c1c4504127dfc12",
+    "diff": "--- a/packages/envoy/internal/bus/denials.go\n+++ b/packages/envoy/internal/bus/denials.go\n@@ -6,6 +6,7 @@\n \t\"regexp\"\n \t\"slices\"\n \t\"strconv\"\n+\t\"strings\"\n \t\"sync\"\n \t\"time\"\n \n@@ -85,6 +86,7 @@\n \tif !ok {\n \t\treturn false\n \t}\n+\tif strings.HasPrefix(subject, \"notifications.\") { c.apiBank().RawAttempt(CallerStoredPublish, subject) }\n \tat := time.Now()\n \tc.mu.Lock()\n \tdefer c.mu.Unlock()\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-07a_impossible_mixed_cut_B0",
+    "rel": "cmd/dispatch/jsapi_live_test.go",
+    "base_sha256": "aa1625d0b66455312c211589f9737efb055d581d638ab9ed1155eda8a899c862",
+    "replacement": "/legion/scratch/tmp/tester8286/controls/J-07a_impossible_mixed_cut_B0/jsapi_live_test.go",
+    "replacement_sha256": "398f156667a923ac2db0d01df9e5e8f61d38fa5bae8ee6342c4abad6bd7a9b62",
+    "diff": "--- a/packages/envoy/cmd/dispatch/jsapi_live_test.go\n+++ b/packages/envoy/cmd/dispatch/jsapi_live_test.go\n@@ -2741,6 +2741,7 @@\n \tafter[3] = wallSeconds(time.Now())\n \tfinal := string(registry.Text(listenertest.APIMetricNames...))\n \tnormalBody := testwait.Receive(t, \"the racing normal bank cut\", normal)\n+\tnormalBody = strings.Replace(final, `envoy_jetstream_api_attempts_total{family=\"STREAM.INFO\",origin=\"sdk\",caller=\"none\"} 2`, `envoy_jetstream_api_attempts_total{family=\"STREAM.INFO\",origin=\"sdk\",caller=\"none\"} 1`, 1)\n \tcut := listenertest.MustAPICut(t, normalBody)\n \tend := wallSeconds(time.Now())\n \ttuple := cut.Families[\"STREAM.INFO\"]\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-07b_impossible_mixed_cut_Bneg1",
+    "rel": "cmd/dispatch/jsapi_live_test.go",
+    "base_sha256": "aa1625d0b66455312c211589f9737efb055d581d638ab9ed1155eda8a899c862",
+    "replacement": "/legion/scratch/tmp/tester8286/controls/J-07b_impossible_mixed_cut_Bneg1/jsapi_live_test.go",
+    "replacement_sha256": "524acf58d43500c4aeedbe3d404f925dcc8fe2defcfa5af9f5df201e07edb86b",
+    "diff": "--- a/packages/envoy/cmd/dispatch/jsapi_live_test.go\n+++ b/packages/envoy/cmd/dispatch/jsapi_live_test.go\n@@ -2741,6 +2741,8 @@\n \tafter[3] = wallSeconds(time.Now())\n \tfinal := string(registry.Text(listenertest.APIMetricNames...))\n \tnormalBody := testwait.Receive(t, \"the racing normal bank cut\", normal)\n+\tnormalBody = strings.Replace(final, `envoy_jetstream_api_attempts_total{family=\"STREAM.INFO\",origin=\"sdk\",caller=\"none\"} 2`, `envoy_jetstream_api_attempts_total{family=\"STREAM.INFO\",origin=\"sdk\",caller=\"none\"} 1`, 1)\n+\tnormalBody = strings.Replace(normalBody, `envoy_jetstream_api_unresolved_balance{family=\"STREAM.INFO\"} 0`, `envoy_jetstream_api_unresolved_balance{family=\"STREAM.INFO\"} -1`, 1)\n \tcut := listenertest.MustAPICut(t, normalBody)\n \tend := wallSeconds(time.Now())\n \ttuple := cut.Families[\"STREAM.INFO\"]\n"
+  },
+  {
+    "check": "l-v-jsapi",
+    "id": "J-05-tester-deadline-lookback",
+    "rel": "internal/listenertest/jsapi.go",
+    "base_sha256": "73f533bedbee127c38e0bf21f41bbc3a46703a0e27d1df1851135643d808085e",
+    "replacement": "/legion/scratch/tmp/tester8286/controls/J-05-tester-deadline-lookback/jsapi.go",
+    "replacement_sha256": "47dc5217dca7c3a9005367e84ed3df4ce696327db7deb2108ec19046dd4a1a23",
+    "diff": "--- a/packages/envoy/internal/listenertest/jsapi.go\n+++ b/packages/envoy/internal/listenertest/jsapi.go\n@@ -222,13 +222,16 @@\n \t\t}\n \t\tb := APIBounds{B0: uint64(o.B), B1: uint64(c.B), DA: c.A - o.A, DR: c.R - o.R, DF: c.F - o.F}\n \t\tupper, carry := bits.Add64(b.DR, b.B1, 0)\n-\t\tother, overflow := bits.Add64(b.B0, b.DA, 0)\n+\t\t// Control: B0 is replaced by B0', the attempts made within the request deadline before the opening\n+\t\t// edge. In J7 the opening cut is taken after the late request's deadline, so B0' is 0.\n+\t\tb0 := uint64(0)\n+\t\tother, overflow := bits.Add64(b0, b.DA, 0)\n \t\tif carry != 0 || overflow != 0 || other < b.DF || upper != other-b.DF {\n \t\t\treturn nil, fmt.Errorf(\"%s overflowed or incoherent interval\", family)\n \t\t}\n \t\tb.Upper = upper\n-\t\tif b.DR > b.B0 {\n-\t\t\tb.Lower = b.DR - b.B0\n+\t\tif b.DR > b0 {\n+\t\t\tb.Lower = b.DR - b0\n \t\t}\n \t\tbounds[family] = b\n \t}\n"
+  }
+]

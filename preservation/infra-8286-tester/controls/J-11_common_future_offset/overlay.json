@@ -1,0 +1,6 @@
+{
+  "Replace": {
+    "/legion/scratch/tmp/tester8286/src/packages/envoy/internal/bus/jsapi.go": "/legion/scratch/tmp/infra8286-final-C4/carried/11_common_future_offset/replacement-0-internal__bus__jsapi.go",
+    "/legion/scratch/tmp/tester8286/src/packages/envoy/internal/metrics/process_identity.go": "/legion/scratch/tmp/infra8286-final-C4/carried/11_common_future_offset/replacement-1-internal__metrics__process_identity.go"
+  }
+}

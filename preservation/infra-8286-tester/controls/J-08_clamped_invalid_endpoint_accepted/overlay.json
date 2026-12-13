@@ -1,0 +1,5 @@
+{
+  "Replace": {
+    "/legion/scratch/tmp/tester8286/src/packages/envoy/internal/listenertest/jsapi.go": "/legion/scratch/tmp/infra8286-final-C4/carried/08_clamped_invalid_endpoint_accepted/replacement-0-internal__listenertest__jsapi.go"
+  }
+}

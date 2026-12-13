@@ -1,0 +1,29 @@
+[
+  {
+    "id": "P-jsapi-programs",
+    "check": "l-v-jsapi",
+    "pkg": "./cmd/dispatch/",
+    "tags": "multiprocess",
+    "run": "^(TestEveryCommandThatLinksTheBusIsCountedOrExempt|TestTheRedeliverySweepCountsEveryJetStreamAPIRequestTheServerSaw)$"
+  },
+  {
+    "id": "P-jsapi-bridge",
+    "check": "l-v-jsapi",
+    "pkg": "./cmd/mcp/",
+    "run": "^TestTheBridgeCountsEveryJetStreamAPIRequestTheServerSaw$"
+  },
+  {
+    "id": "N-actions-drop-requested-action",
+    "check": "a-v-actions",
+    "pkg": "./internal/webhook/",
+    "run": "^TestTheActionListHoldsEveryActionTheSchemaNamesForEachAppEvent$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/actions-drop-requested-action/overlay.json"
+  },
+  {
+    "id": "N-actions-drop-waiting",
+    "check": "a-v-actions",
+    "pkg": "./internal/webhook/",
+    "run": "^TestTheActionListHoldsEveryActionTheSchemaNamesForEachAppEvent$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/actions-drop-waiting/overlay.json"
+  }
+]

@@ -1,0 +1,1 @@
+[{"id": "R-record-ticker-delay", "check": "repro R10 held record scheduling", "pkg": "./cmd/listener/", "run": "^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$/^the_graceful_run_and_its_restart$", "overlay": "/legion/scratch/tmp/tester8286/repro/record-delay-overlay.json"}]

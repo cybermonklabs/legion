@@ -1,0 +1,11 @@
+[
+ {"id":"P-actions","check":"a-v-actions","pkg":"./internal/webhook/","run":"^TestTheActionListHoldsEveryActionTheSchemaNamesForEachAppEvent$"},
+ {"id":"P-fullreset","check":"l-v-census-full-reset","pkg":"./cmd/listener/","run":"^TestLosingBothCensusObjectsStartsANewVisibleBaseline$"},
+ {"id":"P-records","check":"l-v-census-records","pkg":"./cmd/listener/","run":"^TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime$"},
+ {"id":"P-handover","check":"l-v-census-handover","pkg":"./cmd/listener/","run":"^TestTheCensusCountsOnceAcrossALeaderMoveAndALostRecord$"},
+ {"id":"P-floor","check":"l-v-floor","pkg":"./cmd/listener/","run":"^TestTheMessagesAFloorPassedAreCountedOnceAcrossAChangeOfCounter$"},
+ {"id":"P-recipients","check":"l-v-recipients","pkg":"./cmd/dispatch/","run":"^TestEveryStoredMessageIsCountedOnceWithItsRecipientsAcrossATakeOver$"},
+ {"id":"P-acks","check":"l-v-acks","pkg":"./cmd/dispatch/","run":"^TestEachAcknowledgementIsCountedWhereItIsSent$"},
+ {"id":"P-jsapi","check":"l-v-jsapi","pkg":"./cmd/dispatch/","run":"^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$"},
+ {"id":"P-traffic","check":"l-v-traffic","pkg":"./cmd/dispatch/","run":"^TestEachTrafficSeriesChangesByItsScriptedEvents$"}
+]

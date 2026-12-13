@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/listenertest/jsapi.go
++++ b/packages/envoy/internal/listenertest/jsapi.go
+@@ -222,13 +222,16 @@
+ 		}
+ 		b := APIBounds{B0: uint64(o.B), B1: uint64(c.B), DA: c.A - o.A, DR: c.R - o.R, DF: c.F - o.F}
+ 		upper, carry := bits.Add64(b.DR, b.B1, 0)
+-		other, overflow := bits.Add64(b.B0, b.DA, 0)
++		// Control: B0 is replaced by B0', the attempts made within the request deadline before the opening
++		// edge. In J7 the opening cut is taken after the late request's deadline, so B0' is 0.
++		b0 := uint64(0)
++		other, overflow := bits.Add64(b0, b.DA, 0)
+ 		if carry != 0 || overflow != 0 || other < b.DF || upper != other-b.DF {
+ 			return nil, fmt.Errorf("%s overflowed or incoherent interval", family)
+ 		}
+ 		b.Upper = upper
+-		if b.DR > b.B0 {
+-			b.Lower = b.DR - b.B0
++		if b.DR > b0 {
++			b.Lower = b.DR - b0
+ 		}
+ 		bounds[family] = b
+ 	}

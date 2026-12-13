@@ -1,0 +1,154 @@
+[
+  {
+    "id": "N-T-double-registration",
+    "check": "l-v-traffic",
+    "pkg": "./cmd/dispatch/",
+    "run": "^TestEachTrafficSeriesChangesByItsScriptedEvents$/^series$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/T-double-registration/overlay.json",
+    "timeout": "20m"
+  },
+  {
+    "id": "N-T-per-envelope-webhook",
+    "check": "l-v-traffic",
+    "pkg": "./cmd/dispatch/",
+    "run": "^TestEachTrafficSeriesChangesByItsScriptedEvents$/^W1$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/T-per-envelope-webhook/overlay.json",
+    "timeout": "20m"
+  },
+  {
+    "id": "N-T-maximum-never-forgets",
+    "check": "l-v-traffic",
+    "pkg": "./cmd/dispatch/",
+    "run": "^TestEachTrafficSeriesChangesByItsScriptedEvents$/^windows$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/T-maximum-never-forgets/overlay.json",
+    "timeout": "20m"
+  },
+  {
+    "id": "N-T-session-id-label",
+    "check": "l-v-traffic",
+    "pkg": "./cmd/dispatch/",
+    "run": "^TestEachTrafficSeriesChangesByItsScriptedEvents$/^labels$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/T-session-id-label/overlay.json",
+    "timeout": "20m"
+  },
+  {
+    "id": "N-T-drop-deregistration",
+    "check": "l-v-traffic",
+    "pkg": "./cmd/dispatch/",
+    "run": "^TestEachTrafficSeriesChangesByItsScriptedEvents$/^deregistrations$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/T-drop-deregistration/overlay.json",
+    "timeout": "20m"
+  },
+  {
+    "id": "N-T-cancelled-is-unavailable",
+    "check": "l-v-traffic",
+    "pkg": "./cmd/dispatch/",
+    "run": "^TestEachTrafficSeriesChangesByItsScriptedEvents$/^deregistrations$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/T-cancelled-is-unavailable/overlay.json",
+    "timeout": "20m"
+  },
+  {
+    "id": "N-T-unknown-duplicate-send",
+    "check": "l-v-traffic",
+    "pkg": "./cmd/dispatch/",
+    "run": "^TestEachTrafficSeriesChangesByItsScriptedEvents$/^(publications|webhook_publications|outbox)$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/T-unknown-duplicate-send/overlay.json",
+    "timeout": "20m"
+  },
+  {
+    "id": "N-T-no-duplicate-recovery-send",
+    "check": "l-v-traffic",
+    "pkg": "./cmd/dispatch/",
+    "run": "^TestEachTrafficSeriesChangesByItsScriptedEvents$/^publications$/^send$/^match$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/T-no-duplicate-recovery-send/overlay.json",
+    "timeout": "20m"
+  },
+  {
+    "id": "N-T-keep-without-stored-copy",
+    "check": "l-v-traffic",
+    "pkg": "./cmd/dispatch/",
+    "run": "^TestEachTrafficSeriesChangesByItsScriptedEvents$/^publications$/^keep$/^match$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/T-keep-without-stored-copy/overlay.json",
+    "timeout": "20m"
+  },
+  {
+    "id": "N-T-inherited-id-is-ownership",
+    "check": "l-v-traffic",
+    "pkg": "./cmd/dispatch/",
+    "run": "^TestEachTrafficSeriesChangesByItsScriptedEvents$/^past_withdrawn$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/T-inherited-id-is-ownership/overlay.json",
+    "timeout": "20m"
+  },
+  {
+    "id": "N-T-missing-warn",
+    "check": "l-v-traffic",
+    "pkg": "./cmd/dispatch/",
+    "run": "^TestEachTrafficSeriesChangesByItsScriptedEvents$/^publications$/^send$/^readback_failed$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/T-missing-warn/overlay.json",
+    "timeout": "20m"
+  },
+  {
+    "id": "N-T-duplicate-warn",
+    "check": "l-v-traffic",
+    "pkg": "./cmd/dispatch/",
+    "run": "^TestEachTrafficSeriesChangesByItsScriptedEvents$/^webhook_publications$/^github_fresh$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/T-duplicate-warn/overlay.json",
+    "timeout": "20m"
+  },
+  {
+    "id": "N-T-ordinary-needs-readback",
+    "check": "l-v-traffic",
+    "pkg": "./cmd/dispatch/",
+    "run": "^TestEachTrafficSeriesChangesByItsScriptedEvents$/^publications$/^send$/^ordinary$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/T-ordinary-needs-readback/overlay.json",
+    "timeout": "20m"
+  },
+  {
+    "id": "N-T-validation-is-publish",
+    "check": "l-v-traffic",
+    "pkg": "./cmd/dispatch/",
+    "run": "^TestEachTrafficSeriesChangesByItsScriptedEvents$/^local_no_send$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/T-validation-is-publish/overlay.json",
+    "timeout": "20m"
+  },
+  {
+    "id": "N-T-logical-gated-on-sent",
+    "check": "l-v-traffic",
+    "pkg": "./cmd/dispatch/",
+    "run": "^TestEachTrafficSeriesChangesByItsScriptedEvents$/^local_no_send$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/T-logical-gated-on-sent/overlay.json",
+    "timeout": "20m"
+  },
+  {
+    "id": "N-T-logical-gated-on-storage",
+    "check": "l-v-traffic",
+    "pkg": "./cmd/dispatch/",
+    "run": "^TestEachTrafficSeriesChangesByItsScriptedEvents$/^outbox$/^full_stream$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/T-logical-gated-on-storage/overlay.json",
+    "timeout": "20m"
+  },
+  {
+    "id": "N-T-lost-keep-observer",
+    "check": "l-v-traffic",
+    "pkg": "./cmd/dispatch/",
+    "run": "^TestEachTrafficSeriesChangesByItsScriptedEvents$/^publications$/^keep$/^ordinary$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/T-lost-keep-observer/overlay.json",
+    "timeout": "20m"
+  },
+  {
+    "id": "N-T-withdraw-observer-leak",
+    "check": "l-v-traffic",
+    "pkg": "./cmd/dispatch/",
+    "run": "^TestEachTrafficSeriesChangesByItsScriptedEvents$/^internal_contexts$/^stored_duplicates$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/T-withdraw-observer-leak/overlay.json",
+    "timeout": "20m"
+  },
+  {
+    "id": "N-T-takeover-observer-leak",
+    "check": "l-v-traffic",
+    "pkg": "./cmd/dispatch/",
+    "run": "^TestEachTrafficSeriesChangesByItsScriptedEvents$/^internal_contexts$/^stored_duplicates$",
+    "overlay": "/legion/scratch/tmp/tester8286/controls/T-takeover-observer-leak/overlay.json",
+    "timeout": "20m"
+  }
+]
