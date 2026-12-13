@@ -948,6 +948,20 @@ The repository cache is restore-only outside the fill: merge groups, pull reques
 `bazel-superseded` needs `bazel-units` and `bazel-repository`, and runs `.github/scripts/cache-superseded.sh commit` once for each platform's base (`bazel-repository-<os>-<arch>`), keeping that base followed by `-<sha>`.
 The `-` after a base separates architectures, so one platform's run deletes none of the other's entries.
 
+### The downloader config
+
+`.github/actions/setup-bazel` writes `$RUNNER_TEMP/bazel-downloader.cfg` and names it in `~/.bazelrc` by its absolute path, `common --downloader_config=<path>`, beside the repository cache.
+Its two `rewrite` rules match one URL alone, the `rules_jvm_external` 6.3 archive's `github.com/bazelbuild/rules_jvm_external/releases/download/6.3/rules_jvm_external-6.3.tar.gz`: the first sends the download to `https://mirror.bazel.build/` followed by that URL, and the second to the URL itself.
+Bazel's downloader tries the two in that order, the order of Bazel's own [`bazel_downloader.cfg`](https://github.com/bazelbuild/bazel/blob/8.9.0/bazel_downloader.cfg), and every other URL stays as it is.
+The module is in the dependency graph, its [registry entry](https://bcr.bazel.build/modules/rules_jvm_external/6.3/source.json) names the GitHub release asset alone, and GitHub's release-asset host can refuse that download (`GET returned 618 jwt:jwt-not-provided`).
+The mirror serves the same bytes, whose SHA-256 is the registry's integrity for 6.3 (`c18a69d784bcd851be95897ca0eca0b57dc86bb02e62402f15736df44160eb02`).
+Bazel holds the bytes of either URL to that integrity: a URL that fails, or that serves other bytes, logs `Download from <url> failed` and the downloader tries the next one, and a download that no URL serves fails the fetch.
+A repository cache entry is keyed by that SHA-256, so an entry the mirror filled is the entry GitHub would have filled.
+
+The path is absolute because Bazel resolves a relative `--downloader_config` against each command's workspace.
+`bazel-shards plan` hashes the base commit with bazel-diff in a detached worktree of its own (`tools/bazelci/cmd/bazel-shards/git.go#impactedTargets`), and bazel-diff, which it runs without `--noBazelrc`, starts Bazel there in the job's environment, so Bazel reads `~/.bazelrc` there as it does in the checkout.
+`common` reaches `mod`, `query` and every other command in both, with or without `--config=ci`, and no module or lock file of either commit changes.
+
 ### Test-result inputs and execution evidence
 
 The ci configuration reuses a test result whose action inputs match.
