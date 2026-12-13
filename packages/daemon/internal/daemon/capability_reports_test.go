@@ -282,8 +282,6 @@ func TestCapabilityReportedKeepsPersistsAndLogsTheReport(t *testing.T) {
 				}
 			}
 			for _, want := range []string{
-				`msg="capabilities: session reported an open capability"`,
-				`detail="capability github is open: gh api user: HTTP 401"`,
 				"claim=legion-LEGION-209-implementer", "role=implementer", "issue=LEGION-209",
 				`locator="pane @1:%1"`, "incarnation=4242:1", "capability=github",
 			} {

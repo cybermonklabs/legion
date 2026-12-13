@@ -804,8 +804,9 @@ func (d *launchers) memoryKilled(s *launcherSession, report shimwire.LauncherMem
 		if controller {
 			setter = "opts.ControllerMemoryGuardKilled"
 		}
-		d.log.Warn("launcher memory guard: the pod's launcher reported a kill and this runtime has no receiver for it, which is dropped; the daemon sets one in internal/daemon/kubernetes.go's sandboxRuntime",
-			"setter", setter, "issue", s.issue, "launcher", s.token, "pod", s.podUID, "guard", report.Guard, "sequence", report.Sequence, "pid", report.PID)
+		d.log.Warn("launcher memory guard: the pod's launcher reported a kill and this runtime has no receiver for it, which is dropped; "+
+			"the daemon sets one in internal/daemon/kubernetes.go's sandboxRuntime ("+setter+")",
+			"issue", s.issue, "launcher", s.token, "pod", s.podUID, "guard", report.Guard, "sequence", report.Sequence, "pid", report.PID)
 		return
 	}
 	d.memoryKills.enqueue(s.issue, s.token, s.podUID, report)

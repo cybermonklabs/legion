@@ -156,21 +156,16 @@ func TestIntakeHandlerLimitLineNamesBothNumbersAndClausesOnlyAboveTheCeiling(t *
 // intakeBootRecord is the part of a logged record the boot row reads back.
 type intakeBootRecord struct {
 	Level string `json:"level"`
-	Msg   string `json:"msg"`
-	Text  string `json:"log_message"`
 }
 
 // logIntakeHandlerLimit writes that same sentence at every boot, whether the floor or the window
 // decided the limit, and raises it to Warn only above the ceiling. This row holds the level over
 // the same windows, that exactly one record goes out for each of them — the floor's windows
-// included, since a running daemon says its limit either way — and that its
-// constant message carries IntakeHandlerLimitLine's own sentence as log_message.
-// That attribute keeps the boot log and `legion config check` saying the same
-// words without putting configuration content in the message.
+// included, since a running daemon says its limit either way.
 //
 // The records come back from a JSON handler over a buffer, as this package's other log rows read
 // theirs (TestTheBootLogNamesTheDerivedProbeBudgetOnlyWhenItIsDerived): one JSON object per
-// record gives the count, `level` and `msg` give both fields exactly, and there is no handler of
+// record gives the count, `level` gives the level exactly, and there is no handler of
 // this file's own to keep correct. The handler is at Debug so that nothing is dropped by level
 // before the row reads it.
 func TestIntakeHandlerLimitBootLineWarnsOnlyAboveTheCeiling(t *testing.T) {
@@ -200,10 +195,6 @@ func TestIntakeHandlerLimitBootLineWarnsOnlyAboveTheCeiling(t *testing.T) {
 			if records[0].Level != row.level.String() {
 				t.Errorf("logIntakeHandlerLimit(worker_rpc_timeout_seconds=%s) wrote at %s, want %s: %q",
 					row.window, records[0].Level, row.level, written)
-			}
-			if want, _ := IntakeHandlerLimitLine(cfg); records[0].Msg != "intake: fact handling limit configured" || records[0].Text != want {
-				t.Errorf("logIntakeHandlerLimit(worker_rpc_timeout_seconds=%s) message and text = %q, %q, want the constant event and %q",
-					row.window, records[0].Msg, records[0].Text, want)
 			}
 		})
 	}

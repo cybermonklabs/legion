@@ -248,7 +248,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		if err := r.endUndelivered(ctx, row, m.end); err != nil {
 			return err
 		}
-		r.log.Info("outbox: held message claim ended", append(m.attributes, "log_message", m.claimEnded, "state", held.State)...)
+		r.log.Info(m.claimEnded, append(m.attributes, "state", held.State)...)
 		return nil
 	}
 	if held.Released() {
@@ -287,7 +287,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		if err := r.endUndelivered(ctx, row, m.end); err != nil {
 			return err
 		}
-		r.log.Info("outbox: held message was told already", append(m.attributes, "log_message", m.toldAlready, "launch", launch.Generation, "sentLaunch", m.sentLaunch)...)
+		r.log.Info(m.toldAlready, append(m.attributes, "launch", launch.Generation, "sentLaunch", m.sentLaunch)...)
 		return nil
 	}
 	if m.role == claim.RoleReviewer {
@@ -301,7 +301,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",
 			m.what, holder, launch.Session, m.role, launch.Generation)
 	case published == nil:
-		r.log.Info("outbox: held message delivered", append([]any{"log_message", m.delivered}, m.attributes...)...)
+		r.log.Info(m.delivered, m.attributes...)
 		if m.end != nil {
 			var told uint64
 			if (holder == "" && m.creditUnnamedHolder) || (holder != "" && launch.HoldsSession(holder)) {

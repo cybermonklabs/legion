@@ -804,7 +804,7 @@ func (r *pauseDaemonRig) lines(msg string) []map[string]any {
 			r.t.Fatalf("decode log line %q: %v", line, err)
 		}
 		message, _ := entry["msg"].(string)
-		if daemonLogMessageIs(message, entry, msg) {
+		if message == msg {
 			found = append(found, entry)
 		}
 	}
@@ -838,7 +838,7 @@ func (r *pauseDaemonRig) linesAfter(mark int, msg string) []map[string]any {
 			r.t.Fatalf("decode log line %q: %v", line, err)
 		}
 		message, _ := entry["msg"].(string)
-		if daemonLogMessageIs(message, entry, msg) {
+		if message == msg {
 			found = append(found, entry)
 		}
 	}

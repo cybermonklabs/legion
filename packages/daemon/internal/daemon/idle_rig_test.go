@@ -1234,7 +1234,7 @@ func (r *idleWakeRig) loggedEntries(msg string) []map[string]any {
 			continue
 		}
 		message, _ := entry["msg"].(string)
-		if daemonLogMessageIs(message, entry, msg) {
+		if message == msg {
 			entries = append(entries, entry)
 		}
 	}

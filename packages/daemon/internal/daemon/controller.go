@@ -270,7 +270,7 @@ func (k *controllerKeeper) held(level slog.Level, msg string, token claim.Token,
 		return
 	}
 	k.heldLogged = msg
-	k.log.Log(k.ctx, level, "controller: retry held", append([]any{"log_message", msg, "claim", token, "reason", err}, args...)...)
+	k.log.Log(k.ctx, level, msg, append([]any{"claim", token, "reason", err}, args...)...)
 }
 
 // leaveHeld ends a held episode (keep, held): the one reset of what a refused retry recorded,

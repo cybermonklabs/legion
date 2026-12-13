@@ -152,7 +152,7 @@ func linesOf(t *testing.T, logs *syncBuffer, msg string) []map[string]any {
 			t.Fatalf("decode the log line %s: %v", line, err)
 		}
 		message, _ := record["msg"].(string)
-		if daemonLogMessageIs(message, record, msg) {
+		if message == msg {
 			lines = append(lines, record)
 		}
 	}

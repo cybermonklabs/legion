@@ -389,7 +389,7 @@ func (l *Listener) serve(nc net.Conn) {
 	conn, launcher, reason := l.hello(nc, src)
 	if conn == nil && launcher == nil {
 		if reason != "" {
-			l.log.Warn("worker-stream: rejected hello", "reason", reason)
+			l.log.Warn("worker-stream: rejected hello (" + reason + ")")
 		}
 		return
 	}

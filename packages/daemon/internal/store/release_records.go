@@ -515,8 +515,8 @@ func retellStarts(ctx context.Context, tx pgx.Tx, issue string, retell func(kind
 func logStartWithoutDetail(ctx context.Context, issue string, id int64, role, kind, task, what string) {
 	log := scopeLog(ctx)
 	OnCommit(ctx, func() {
-		log.Warn("store: the start of a wake that an earlier daemon queued carries no detail, so its task cannot be told again",
-			"detail", what, "issue", issue, "row", id, "role", role, "kind", kind, "task", task)
+		log.Warn("store: the start of a wake that an earlier daemon queued carries no detail, so its task cannot be told again; "+what,
+			"issue", issue, "row", id, "role", role, "kind", kind, "task", task)
 	})
 }
 

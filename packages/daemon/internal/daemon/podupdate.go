@@ -1930,14 +1930,14 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 	)
 	if err := rc.call(limited, s.recordedDue(recorded, &asked, rc.due(issue, round, read, &ended))); err != nil {
 		if errors.Is(err, errReplacementNotDue) {
-			s.log.Info("supervise: pod replacement is not due", "detail", rc.notDue, "issue", issue, "round", round, "pod", pod, "reason", err)
+			s.log.Info(rc.notDue, "issue", issue, "round", round, "pod", pod, "reason", err)
 			return
 		}
 		if ctx.Err() == nil {
 			// The suspension may have landed before the call failed: the record written before the
 			// call stands, and the next sweep finishes the replacement from it where the runtime
 			// shows the pod taken, or forgets it (finishReplacements).
-			s.log.Error("supervise: pod replacement failed", "detail", rc.failed, "issue", issue, "round", round, "pod", pod, "error", err)
+			s.log.Error(rc.failed, "issue", issue, "round", round, "pod", pod, "error", err)
 			s.tellLateRound(ctx, issue, live, round, pod, reasons, failedReplacementReason(err), clock)
 		}
 		return
@@ -3880,7 +3880,7 @@ func (s *supervision) endRoundWhosePodWent(ctx context.Context, issue string, gr
 	if unanswered := unansweredMembers(group, round); len(unanswered) > 0 {
 		s.log.Info(podWentNoWorkerLine, "issue", issue, "round", round, "pod", pod, "ranNoWorkerInPod", namesOf(unanswered))
 	} else {
-		s.log.Info("supervise: the pod left its update round", "detail", over, "issue", issue, "round", round, "pod", pod)
+		s.log.Info(over, "issue", issue, "round", round, "pod", pod)
 	}
 	s.endPodUpdates(issue, group, round)
 }

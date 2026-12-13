@@ -243,7 +243,7 @@ func (r *pauseRig) lines(msg string) []map[string]any {
 			r.t.Fatalf("decode the log line %q: %v", line, err)
 		}
 		message, _ := entry["msg"].(string)
-		if daemonLogMessageIs(message, entry, msg) {
+		if message == msg {
 			lines = append(lines, entry)
 		}
 	}

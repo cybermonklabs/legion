@@ -4191,7 +4191,7 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 			}
 		}
 		if _, err := intake.ApplyFact(ctx, w.pool, "supervise", id, fact, w.handlers...); err != nil {
-			w.log.Warn("workflow: apply a session fact", "detail", what, "claim", c.Token, "error", err)
+			w.log.Warn(what, "claim", c.Token, "error", err)
 		}
 	}()
 }

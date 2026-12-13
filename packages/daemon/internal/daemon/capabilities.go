@@ -165,7 +165,7 @@ func (s *supervision) capabilityReported(ctx context.Context, c supervise.Claim,
 	log.Info("capabilities: session reported", "elapsedMs", report.ElapsedMs, "rows", string(encoded))
 	for _, row := range report.Rows {
 		if !row.OK {
-			log.Warn("capabilities: session reported an open capability", "detail", capabilities.State{Name: row.Name, Detail: row.Detail}.OpenLine(), "capability", string(row.Name))
+			log.Warn(capabilities.State{Name: row.Name, Detail: row.Detail}.OpenLine(), "capability", string(row.Name))
 		}
 	}
 }

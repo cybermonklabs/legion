@@ -2025,7 +2025,7 @@ func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 		if m.unansweredAsks >= unansweredAsksWarn {
 			level = slog.LevelWarn
 		}
-		m.log.Log(ctx, level, "supervise: the agent did not say whether its turn is over", "detail", unanswered, "unanswered", m.unansweredAsks)
+		m.log.Log(ctx, level, unanswered, "unanswered", m.unansweredAsks)
 		return nil
 	}
 	m.unansweredAsks = 0
@@ -2037,9 +2037,9 @@ func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 		return nil
 	}
 	if m.awaitsResult() {
-		m.log.Info("supervise: the observed turn is over", "detail", over, "outstanding", m.outstanding)
+		m.log.Info(over, "outstanding", m.outstanding)
 	} else {
-		m.log.Info("supervise: the observed turn is over", "detail", over)
+		m.log.Info(over)
 	}
 	m.forgetOutstanding()
 	return turnEnded(m, ctx, ev)
@@ -2576,7 +2576,7 @@ func (m *Machine) recordAgentTurn(ctx context.Context, line string) error {
 	}
 	m.claim.State = StateWorking
 	m.busyTurn = true
-	m.log.Info("supervise: recorded the agent's turn", "log_message", line, "delivery", pendingID(m.claim.Pending), "outstanding", m.outstanding)
+	m.log.Info(line, "delivery", pendingID(m.claim.Pending), "outstanding", m.outstanding)
 	m.startTurn("")
 	if err := m.durableWrite(ctx, StateWorking, m.persist); err != nil {
 		return err
@@ -3557,7 +3557,7 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 		if Charges(o) {
 			args = append(args, "launchFailure", m.claim.Budgets.LaunchFailures+1, "limit", m.deps.Limits.LaunchFailures)
 		}
-		m.log.Warn("supervise: retired the agent's process before it became ready", append(args, "log_message", "supervise: the agent "+never+"; retired its process")...)
+		m.log.Warn("supervise: the agent "+never+"; retired its process", args...)
 		// A launch retired at its deadline that the policy charges a launch failure is an end of
 		// the session's launch (SessionRun, dispatch://INFRA-2045 R1); an end it charges nothing
 		// (endOutcome) is not, as a death the policy charges nothing is not (died).

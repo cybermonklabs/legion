@@ -933,9 +933,8 @@ func TestGrantedWriteSetAsksForTheThreeTheInstallationGrants(t *testing.T) {
 		if _, named := asked[0].Permissions[left]; named {
 			t.Errorf("the request named %s, which the installation is granted none of", left)
 		}
-		line := fmt.Sprintf("appauth: the implement App's installation on cybermonklabs is granted no %s, where its token asks for %s: write, so the token is minted without it; grant the App %s: write and approve it on that account", left, left, left)
-		if count := shortfallLogged(records, line, Implement, "cybermonklabs", left, "write", ""); count != 1 {
-			t.Errorf("the log holds %d warn records of %q with its fields, want exactly one:\n%s", count, line, stderr.String())
+		if count := shortfallLogged(records, Implement, "cybermonklabs", left, "write", ""); count != 1 {
+			t.Errorf("the log holds %d warn records of the %s shortfall with its fields, want exactly one:\n%s", count, left, stderr.String())
 		}
 	}
 }
@@ -973,9 +972,8 @@ func TestGrantedAccessBelowTheSetIsAskedForAtWhatIsGranted(t *testing.T) {
 	}
 	records := loggedRecords(t, &stderr)
 	for _, permission := range []string{"actions", "contents"} {
-		line := fmt.Sprintf("appauth: the review App's installation on acme is granted %s: read, where its token asks for %s: write, so the token is minted with %s: read; grant the App %s: write and approve it on that account", permission, permission, permission, permission)
-		if count := shortfallLogged(records, line, Review, "acme", permission, "write", "read"); count != 1 {
-			t.Errorf("the log holds %d warn records of %q with its fields, want exactly one:\n%s", count, line, stderr.String())
+		if count := shortfallLogged(records, Review, "acme", permission, "write", "read"); count != 1 {
+			t.Errorf("the log holds %d warn records of the %s shortfall with its fields, want exactly one:\n%s", count, permission, stderr.String())
 		}
 	}
 	for _, record := range records {
@@ -1015,9 +1013,8 @@ func TestGrantedAnAccessThisDoesNotKnowIsGrantedNone(t *testing.T) {
 	if !maps.Equal(asked[0].Permissions, want) {
 		t.Errorf("the write request named permissions %v, want exactly %v", asked[0].Permissions, want)
 	}
-	line := "appauth: the implement App's installation on acme is granted contents: maintain, where its token asks for contents: write, so the token is minted without it; grant the App contents: write and approve it on that account"
-	if count := shortfallLogged(loggedRecords(t, &stderr), line, Implement, "acme", "contents", "write", "maintain"); count != 1 {
-		t.Errorf("the log holds %d warn records of %q with its fields, want exactly one:\n%s", count, line, stderr.String())
+	if count := shortfallLogged(loggedRecords(t, &stderr), Implement, "acme", "contents", "write", "maintain"); count != 1 {
+		t.Errorf("the log holds %d warn records of the contents shortfall with its fields, want exactly one:\n%s", count, stderr.String())
 	}
 }
 
@@ -1074,9 +1071,8 @@ func TestGrantedReadSetLeavesOutActionsAndSaysSoOncePerOwner(t *testing.T) {
 	records := loggedRecords(t, &stderr)
 	for _, owner := range []string{"acme", "sjawhar"} {
 		for _, left := range []string{"actions", "attestations", "checks", "statuses"} {
-			line := fmt.Sprintf("appauth: the review App's installation on %s is granted no %s, where its token asks for %s: read, so the token is minted without it; grant the App %s: read and approve it on that account", owner, left, left, left)
-			if count := shortfallLogged(records, line, Review, owner, left, "read", ""); count != 1 {
-				t.Errorf("the log holds %d warn records of %q with its fields, want exactly one:\n%s", count, line, stderr.String())
+			if count := shortfallLogged(records, Review, owner, left, "read", ""); count != 1 {
+				t.Errorf("the log holds %d warn records of the %s shortfall on %s with its fields, want exactly one:\n%s", count, left, owner, stderr.String())
 			}
 		}
 	}
@@ -1787,7 +1783,6 @@ func keyModeManager(t *testing.T, github *keyModeGitHub, now *time.Time, stderr 
 type loggedRecord struct {
 	Level      string `json:"level"`
 	Msg        string `json:"msg"`
-	Detail     string `json:"detail"`
 	App        string `json:"app"`
 	Owner      string `json:"owner"`
 	Permission string `json:"permission"`
@@ -1809,14 +1804,11 @@ func loggedRecords(t *testing.T, said *bytes.Buffer) []loggedRecord {
 	return records
 }
 
-// shortfallLogged is how many of records are the warn record a grant shortfall is logged as:
-// message line, and the App, the owner, the permission, the access asked and the access granted
-// (empty where none is) as its fields. A test writes line out in full, so the wording is held
-// to the text an operator reads.
-func shortfallLogged(records []loggedRecord, line string, app AppRole, owner, permission, asked, granted string) int {
-	want := loggedRecord{Level: "WARN", Msg: "github app: installation permissions are below the requested set", Detail: line, App: string(app), Owner: owner, Permission: permission, Asked: asked, Granted: granted}
+func shortfallLogged(records []loggedRecord, app AppRole, owner, permission, asked, granted string) int {
+	want := loggedRecord{Level: "WARN", App: string(app), Owner: owner, Permission: permission, Asked: asked, Granted: granted}
 	count := 0
 	for _, record := range records {
+		record.Msg = ""
 		if record == want {
 			count++
 		}

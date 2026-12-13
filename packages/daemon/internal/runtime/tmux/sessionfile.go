@@ -399,7 +399,7 @@ func (r *Runtime) resumeByRecordedFile(ctx context.Context, spec runtime.SpawnSp
 	harness := runtime.Backends[backend].Name
 	recorded := spec.ResumeSessionFile
 	resumed := func(found string) (string, error) {
-		r.log.Info("tmux runtime: resuming a recorded session", append([]any{"log_message", "tmux runtime: resuming a recorded " + harness + " session", "claim", spec.Claim, "backend", backend}, paneuser.CutAttrs("session", found)...)...)
+		r.log.Info("tmux runtime: resuming a recorded "+harness+" session", append([]any{"claim", spec.Claim, "backend", backend}, paneuser.CutAttrs("session", found)...)...)
 		return found, nil
 	}
 	if r.pane == nil {
@@ -473,8 +473,8 @@ func (r *Runtime) resumeByID(ctx context.Context, spec runtime.SpawnSpec, dirs r
 			spec.Claim, runtime.ErrSessionFileMissing, searchedIn(searched), harness, id)
 	}
 	r.warnOlder(spec, dirs, found)
-	r.log.Info("tmux runtime: resuming a session the claim recorded no file of, from the file found by its id",
-		append([]any{"log_message", "tmux runtime: resuming a " + harness + " session the claim recorded no file of, from the file found by its id", "claim", spec.Claim, "backend", backend}, paneuser.CutAttrs("session", id, "sessionFile", found)...)...)
+	r.log.Info("tmux runtime: resuming a "+harness+" session the claim recorded no file of, from the file found by its id",
+		append([]any{"claim", spec.Claim, "backend", backend}, paneuser.CutAttrs("session", id, "sessionFile", found)...)...)
 	return found, nil
 }
 

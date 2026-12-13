@@ -4712,7 +4712,7 @@ func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, again
 // names the start's work, so an operator reads the read's failure rather than a lifecycle check's,
 // and tries the launch again at the probe interval, under kind (retryLaunchAtProbe).
 func (m *Machine) startReadFailed(ctx context.Context, kind WakeKind, again func(context.Context) error, line string, start StartWork, err error) error {
-	m.log.Warn("supervise: the launch's start read failed", "log_message", line, "phase", string(start.Phase), "generation", start.Generation, "error", err)
+	m.log.Warn(line, "phase", string(start.Phase), "generation", start.Generation, "error", err)
 	return m.retryLaunchAtProbe(ctx, kind, again, err)
 }
 
@@ -5073,8 +5073,8 @@ func (m *Machine) heldTryWake(l launchTry, token string) *wake {
 // what the launch waits for, and no error is answered, for the reason askPod gives.
 func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 	if stopped := m.stopPrevious(ctx); stopped != nil {
-		m.log.Warn("supervise: the runtime did not confirm the stop of the process this launch let go; the launch waits all the same",
-			"waitsFor", waitsFor, "generation", m.claim.Generation, "error", stopped)
+		m.log.Warn("supervise: the runtime did not confirm the stop of the process this launch let go; the launch waits for "+waitsFor+" all the same",
+			"generation", m.claim.Generation, "error", stopped)
 	}
 }
 
@@ -5794,7 +5794,7 @@ func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLos
 	if answer != nil {
 		kept = m.logFarSideError(ctx, slog.LevelWarn, line, answer, fields...)
 	} else {
-		m.log.Warn("supervise: starting a fresh session", append(fields, "log_message", line)...)
+		m.log.Warn(line, fields...)
 	}
 	why, detail := forgetWords(cause, m.claim.Session, kept)
 	m.forgetSession(why)
@@ -6568,7 +6568,7 @@ func (m *Machine) logFarSideError(ctx context.Context, level slog.Level, msg str
 	text := err.Error()
 	kept := storetext.FarSideError(text)
 	args = slices.Clip(args)
-	m.log.Log(ctx, level, "supervise: a far-side operation failed", append(args, "log_message", msg, "error", kept)...)
+	m.log.Log(ctx, level, msg, append(args, "error", kept)...)
 	storetext.LogWhole(m.log, farSideErrorInFull, text, append([]any{"of", msg}, args...)...)
 	return kept
 }

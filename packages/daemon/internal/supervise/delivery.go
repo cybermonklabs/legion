@@ -950,7 +950,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 				case pending.SupersededByPlanTask(request):
 					why = "supervise: the untaken task of a plan task whose step the claim runs no more gives way to the newer entry's start of another plan task, which takes its place"
 				}
-				m.log.Info("supervise: a newer task superseded the pending task", "detail", why,
+				m.log.Info(why,
 					"superseded", pending.ID, "supersededGeneration", pending.Generation, "supersededEntry", pending.Entry,
 					"supersededTask", pending.PlanTask, "delivery", id, "generation", request.Generation, "entry", request.Entry,
 					"task", request.PlanTask)
@@ -3335,7 +3335,7 @@ func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemo
 	if p == nil || p.ConfirmedAt.IsZero() {
 		return "", nil
 	}
-	m.log.Warn("supervise: the interrupted task waits for the relaunch", "reason", why, "delivery", p.ID)
+	m.log.Warn("supervise: "+why+"; the task waits for the relaunch", "delivery", p.ID)
 	next := *p
 	next.ID, next.ConfirmedAt, next.Interrupted, next.OutOfMemory = rotateTaskID(p.ID), time.Time{}, true, outOfMemory
 	// The confirmation goes, and with it the credit its copy held: the write ends it with the

@@ -806,13 +806,13 @@ func (r *outbox) armOwnerBackstop(ctx context.Context, issue record.Issue) error
 func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role claim.Role, token claim.Token, resumedLine, armedLine string) error {
 	if _, _, open, err := r.trees.OpenPodResume(ctx, r.project, issue, token); err != nil || open {
 		if open {
-			r.log.Info("wake: a released pod is already coming back", "log_message", resumedLine, "issue", issue, "role", role)
+			r.log.Info(resumedLine, "issue", issue, "role", role)
 		}
 		return err
 	}
 	armed := r.now().UTC()
 	due := armed.Add(r.backstop)
-	r.log.Info("wake: released pod backstop armed", "log_message", armedLine, "issue", issue, "role", role, "due", due.Format(time.RFC3339))
+	r.log.Info(armedLine, "issue", issue, "role", role, "due", due.Format(time.RFC3339))
 	return r.trees.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: r.project, Issue: issue, Role: role, ArmedAt: armed, DueAt: due})
 }
 

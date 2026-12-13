@@ -3067,13 +3067,7 @@ func sameIssues(left, right []string) bool {
 // logSlot logs a slot released or taken once the fact commits: the issue, the slots the project
 // holds after the change, and the cap.
 func (a *Admission) logSlot(ctx context.Context, change, issue string, inUse int) {
-	store.OnCommit(ctx, func() {
-		if change == "taken" {
-			a.log.Info("admission: slot taken", "issue", issue, "slots", inUse, "cap", a.cap)
-		} else {
-			a.log.Info("admission: slot released", "issue", issue, "slots", inUse, "cap", a.cap)
-		}
-	})
+	store.OnCommit(ctx, func() { a.log.Info("admission: slot "+change, "issue", issue, "slots", inUse, "cap", a.cap) })
 }
 
 // grantSlot gives an issue a slot using the next index, and clears its place in the waiting

@@ -82,5 +82,5 @@ func logIntakeHandlerLimit(ctx context.Context, log *slog.Logger, cfg config.Con
 	if aboveCeiling {
 		level = slog.LevelWarn
 	}
-	log.Log(ctx, level, "intake: fact handling limit configured", "log_message", line)
+	log.Log(ctx, level, line)
 }

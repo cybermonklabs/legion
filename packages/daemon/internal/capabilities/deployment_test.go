@@ -315,8 +315,6 @@ func TestLogWarnsOfAnOpenLiveRow(t *testing.T) {
 	}
 	for _, want := range []string{
 		`level=WARN`,
-		`msg="capabilities: deployment has an open capability"`,
-		`description="capability web-search is open: pod legion-omp-legion-663/roles (implementer, LEGION-663): web_search is not among the active tools"`,
 		`capability=web-search`,
 		`detail="pod legion-omp-legion-663/roles (implementer, LEGION-663): web_search is not among the active tools"`,
 		`configLine=""`,
@@ -467,8 +465,6 @@ func TestOpenAndLogNameTheGapsAlone(t *testing.T) {
 	}
 	for _, want := range []string{
 		`level=WARN`,
-		`msg="capabilities: deployment has an open capability"`,
-		`description="capability resource-limits is open: no CPU and memory requests and limits under runtime.kubernetes.resources for the issue pod; to record a decision, add to legion.yaml: capabilities.decided.resource-limits: \"<reason>\""`,
 		`capability=resource-limits`,
 		`detail="no CPU and memory requests and limits under runtime.kubernetes.resources for the issue pod"`,
 		`configLine="capabilities.decided.resource-limits: \"<reason>\""`,

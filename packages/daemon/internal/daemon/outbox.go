@@ -811,12 +811,12 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		// permanentRefusal ended the run only on a coded *dispatch.Error, so refusal is set.
 		var refusal *dispatch.Error
 		errors.As(cause, &refusal)
-		level := slog.LevelWarn
+		log := r.log.Warn
 		if refusal.Status == http.StatusBadRequest {
-			level = slog.LevelError
+			log = r.log.Error
 		}
 		told = func() {
-			r.log.Log(ctx, level, "outbox role-holders publish refused by Dispatch and its run ended; the set Dispatch holds for the issue is the last one it took; a change of a claim on the issue queued during the run runs the row again, and the next ready or end of one queues it again",
+			log("outbox role-holders publish refused by Dispatch and its run ended; the set Dispatch holds for the issue is the last one it took; a change of a claim on the issue queued during the run runs the row again, and the next ready or end of one queues it again",
 				"row", row.ID, "issue", row.Issue, "status", refusal.Status, "code", refusal.Code, "error", kept)
 		}
 	case record.StateChange, record.StateAdmission, record.StateBoot:
@@ -965,7 +965,7 @@ func (r *outbox) refusalDropped(message string, row record.OutboxRow, idKey, id 
 	var refusal *dispatch.Error
 	errors.As(cause, &refusal)
 	return func() {
-		r.log.Warn("outbox record refused by Dispatch and dropped", "log_message", message, "row", row.ID, "issue", row.Issue,
+		r.log.Warn(message, "row", row.ID, "issue", row.Issue,
 			idKey, id, "status", refusal.Status, "code", refusal.Code, "error", cause)
 	}
 }
@@ -4773,8 +4773,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// lane one row at a time, so none is in flight while this row runs. A left pod's close's
 		// suspend is also held by the turn fence below.
 		if last := held.LastStartRow; !workflow.StopActs(row.ID, payload, last, nil) {
-			r.log.Info("outbox operation superseded by a newer start; finished without acting",
-				"log_message", "outbox "+string(payload.Op)+" superseded by a newer start; finished without acting", "row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
+			r.log.Info("outbox "+string(payload.Op)+" superseded by a newer start; finished without acting",
+				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
 			return nil
 		}
 		// The suspend of a left pod's close is fenced on the turn start its workspace check read

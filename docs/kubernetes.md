@@ -4508,8 +4508,7 @@ After its `Config OK: project=…` line it prints one line per deployment capabi
 — in boot's words (`capability <name> is open: <detail>; to record a decision,
 add to legion.yaml: capabilities.decided.<name>: "<reason>"`), and still exits 0:
 a report, not a refusal ([The deployment's capability report](#the-deployments-capability-report)).
-The daemon logs that sentence in `description`, with `msg="capabilities: deployment has an open capability"`.
-The check prints each loader warning after that line too, and exits 0:
+It prints each loader warning after that line too, and exits 0:
 `projects.<KEY>.deploys` is one, since the key is still accepted and read for nothing — no deploy run wakes a production check any more — and `legion start` logs the same warning as it boots.
 What it does not do is what boot writes or runs: the state directory, secretsd's provider keys, the plugin gate and the image probe.
 
@@ -5668,13 +5667,13 @@ For a process of a role, the watch also gives a report to that role's part of th
 A process of no role has its `ended` line and no report, whether the classifier protects it or not.
 The daemon chooses the note by the report's cause (`memoryGuardKill`, `packages/daemon/internal/workflow/engine.go`) and queues it to the role's topic with the sizes in binary units.
 
-For `cause: kernel` the note is `kernelKillNote`'s, and the daemon logs `msg="workflow: transaction committed"` with `log_message="workflow: the role whose process the pod's kernel stopped is told why"` and the report's `cause`:
+For `cause: kernel` the note is `kernelKillNote`'s, and the daemon logs `workflow: the role whose process the pod's kernel stopped is told why` with the report's `cause`:
 
 ```text
 The pod's kernel stopped one of your processes because the pod ran out of memory: `<name>` (pid <pid>) held <size> when the pod's memory read <counter> of its <limit> limit. The pod's other processes and your session go on. Run heavy work where your deployment instructions say, not in this pod.
 ```
 
-For `cause: kernel-protected` the note is `kernelProtectedKillNote`'s, and the daemon logs `msg="workflow: transaction committed"` with `log_message="workflow: the role whose session's own process the pod's kernel stopped is told why"` and the report's `cause`:
+For `cause: kernel-protected` the note is `kernelProtectedKillNote`'s, and the daemon logs `workflow: the role whose session's own process the pod's kernel stopped is told why` with the report's `cause`:
 
 ```text
 The pod's kernel stopped one of your processes because the pod ran out of memory: `<name>` (pid <pid>) held <size> when the pod's memory read <counter> of its <limit> limit. It was one of the processes that run your session, not a command you ran. If it was your agent, your turn ended with it, and so did every other process of your role. The daemon then starts the same session again and sends again any task that the turn was running. It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. Run heavy work where your deployment instructions say, not in this pod.
@@ -5907,8 +5906,6 @@ and one warning per open row at boot and again at the first controller tick afte
 — one registered, no tick pending — and the broker login reaching `issued` and a live session's report of a row its check failed are the changes a running daemon sees), as `capability <name> is open: <detail>; to record a decision, add to legion.yaml:
 capabilities.decided.<name>: "<reason>"` on a deployment row and `capability <name> is open: pod
 <sandbox>/<container> (<role>, <issue>): <fact>` — the row's rendered detail — on a live one.
-For each failed session row, `msg` is `capabilities: session reported an open capability`, and `detail` holds the quoted `capability <name> is open: <fact>` sentence.
-For boot and controller-tick warnings, `msg` is `capabilities: deployment has an open capability`, and `description` holds the quoted sentence.
 `legion state --json`: under `capabilities` every row as `{name, status, detail, decision?,
 configLine?, source?}`, `status` one of `present`, `unchecked`, `withheld`, `decided` or `open` (daemon API contract 16 added the list, contract 21 dropped `live` from it and contract 25 dropped `installed`, which nothing has emitted since LEGION-629;
 the image rows are `present` once the probe passed and `unchecked` before it or under tmux), `source` (`configuration` or `boot`, contract
@@ -8349,7 +8346,7 @@ The message names the process as the lines do, by its executable's base name or 
 The launcher's memory guard stopped one of your processes with SIGKILL because the pod was near its memory limit: `<name>` (pid <pid>) held <size> of anonymous memory while the pod's anonymous memory read <reading> of its <limit> limit. The pod's other processes and your session go on. Run heavy work where your deployment instructions say, not in this pod.
 ```
 
-For a report of the cause `guard-agent` the note is `guardAgentKillNote`'s, and the daemon logs `msg="workflow: transaction committed"` with `log_message="workflow: the role whose agent the memory guard stopped is told why"`:
+For a report of the cause `guard-agent` the note is `guardAgentKillNote`'s, and the daemon logs `workflow: the role whose agent the memory guard stopped is told why`:
 
 ```text
 The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: `<name>` (pid <pid>) held <size> of anonymous memory while the pod's anonymous memory read <reading> of its <limit> limit. Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. Your turn ended with your agent, and so did every other process of your role. The daemon then starts the same session again and sends again any task that the turn was running. It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. Run heavy work where your deployment instructions say, not in this pod.

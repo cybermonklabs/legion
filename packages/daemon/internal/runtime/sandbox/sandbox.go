@@ -1647,13 +1647,13 @@ func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 		keeps = "the pod keeps it until its idle release, unless the floor rises above the pod's contract"
 	}
 	if other, drifted := imageDrift(pod, r.image); drifted {
-		r.log.Warn("sandbox runtime: the pod runs a different image", "detail", fmt.Sprintf("sandbox runtime: %s runs image %s, the configured image is %s; its agents call this daemon as the older release, and %s", u.GetName(), other, r.image, keeps),
+		r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs image %s, the configured image is %s; its agents call this daemon as the older release, and %s", u.GetName(), other, r.image, keeps),
 			"sandbox", u.GetName(), "pod", pod.UID)
 	}
 	if kind, err := podKindOf(u.GetLabels()); err == nil {
 		configured := kind.serviceAccount(r)
 		if account, drifted := accountDrift(pod, configured); drifted {
-			r.log.Warn("sandbox runtime: the pod runs as a different ServiceAccount", "detail", fmt.Sprintf("sandbox runtime: %s runs as ServiceAccount %s, the configured ServiceAccount is %s; its agents hold that identity until the pod is replaced — by its update round where a round covers the pod, by the next launch of one of its roles where none does",
+			r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs as ServiceAccount %s, the configured ServiceAccount is %s; its agents hold that identity until the pod is replaced — by its update round where a round covers the pod, by the next launch of one of its roles where none does",
 				u.GetName(), account, serviceAccountOr(configured)),
 				"sandbox", u.GetName(), "pod", pod.UID)
 		}
@@ -1664,7 +1664,7 @@ func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 		if current == "" {
 			current = "none"
 		}
-		r.log.Warn("sandbox runtime: the pod runs a different leak check manifest", "detail", fmt.Sprintf("sandbox runtime: %s runs leak check manifest %s, the configured manifest is %s; its agents keep the held check, and %s",
+		r.log.Warn(fmt.Sprintf("sandbox runtime: %s runs leak check manifest %s, the configured manifest is %s; its agents keep the held check, and %s",
 			u.GetName(), held, current, keeps), "sandbox", u.GetName(), "pod", pod.UID)
 	}
 }
@@ -1794,7 +1794,7 @@ func (r *Runtime) deleteFenced(ctx context.Context, s *sandbox, msg string, attr
 	case err == nil:
 		r.forgetLauncherCredentials(s)
 		r.noteTaken(name, sandboxTaken{uid: uid})
-		r.log.Info("sandbox runtime: deleted a Sandbox", append([]any{"log_message", msg, "sandbox", name, "uid", uid}, attrs...)...)
+		r.log.Info(msg, append([]any{"sandbox", name, "uid", uid}, attrs...)...)
 	case apierrors.IsNotFound(err):
 		r.forgetLauncherCredentials(s)
 		r.noteTaken(name, sandboxTaken{uid: uid})

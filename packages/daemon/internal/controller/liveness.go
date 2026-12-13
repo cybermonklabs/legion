@@ -201,7 +201,7 @@ func (p *Prober) Probe(ctx context.Context, session string) Liveness {
 		if token == "" && p.client.Transport == nil {
 			reason += " with no bearer token sent"
 		}
-		p.log.Warn("controller liveness: the controller role lookup failed", "reason", reason, "url", p.shown, "status", response.StatusCode)
+		p.log.Warn("controller liveness: "+reason, "url", p.shown, "status", response.StatusCode)
 		return Unknown
 	}
 	var answer listenerwire.RoleHolder

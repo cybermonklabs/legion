@@ -185,8 +185,8 @@ func TestTheStatusRepairLogsEachRepairAndEveryRun(t *testing.T) {
 	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
 
 	for _, want := range []string{
-		`msg="workflow: transaction committed" log_message="workflow: the status repair queues the status of the issue's phase" issue=LEGION-208 phase=implementing recorded=todo wrote=in_progress`,
-		`msg="workflow: transaction committed" log_message="workflow: the status repair ran" trigger=tick queued=1 passedOver=[LEGION-300] pending=[LEGION-400] accepting=[] seeding=[]`,
+		`msg="workflow: the status repair queues the status of the issue's phase" issue=LEGION-208 phase=implementing recorded=todo wrote=in_progress`,
+		`msg="workflow: the status repair ran" trigger=tick queued=1 passedOver=[LEGION-300] pending=[LEGION-400] accepting=[] seeding=[]`,
 	} {
 		if !strings.Contains(logged.String(), want) {
 			t.Fatalf("the first run logged %q, want a line with %q", logged.String(), want)
@@ -198,7 +198,7 @@ func TestTheStatusRepairLogsEachRepairAndEveryRun(t *testing.T) {
 	logged.Reset()
 	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
 
-	want := `msg="workflow: transaction committed" log_message="workflow: the status repair ran" trigger=tick queued=0 passedOver=[LEGION-300] pending="[LEGION-208 LEGION-400]" accepting=[] seeding=[]`
+	want := `msg="workflow: the status repair ran" trigger=tick queued=0 passedOver=[LEGION-300] pending="[LEGION-208 LEGION-400]" accepting=[] seeding=[]`
 	if !strings.Contains(logged.String(), want) {
 		t.Fatalf("the second run logged %q, want a line with %q", logged.String(), want)
 	}
@@ -224,7 +224,7 @@ func TestTheStatusRepairLeavesAnIssueWhoseAcceptanceIsUnderWay(t *testing.T) {
 	accepted := engine.cfg.IssueLocks.Accept("LEGION-208")
 	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
 	assertQueuedStatusWrites(t, pool)
-	if want := `msg="workflow: transaction committed" log_message="workflow: the status repair ran" trigger=tick queued=0 passedOver=[] pending=[] accepting=[LEGION-208] seeding=[]`; !strings.Contains(logged.String(), want) {
+	if want := `msg="workflow: the status repair ran" trigger=tick queued=0 passedOver=[] pending=[] accepting=[LEGION-208] seeding=[]`; !strings.Contains(logged.String(), want) {
 		t.Fatalf("the run under the acceptance logged %q, want a line with %q", logged.String(), want)
 	}
 

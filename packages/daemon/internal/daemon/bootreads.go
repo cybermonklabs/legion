@@ -113,7 +113,7 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 		return bootReads{}, err
 	}
 	for _, warning := range r.warnings {
-		log.Warn("daemon: operator configuration warning", "detail", warning)
+		log.Warn(warning)
 	}
 	// The service token beside a daemon seed setting is refused before the launch secrets are
 	// read, so a pane seed file the daemon cannot read does not hide which two settings collide.

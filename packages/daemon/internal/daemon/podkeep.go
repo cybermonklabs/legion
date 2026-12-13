@@ -90,8 +90,8 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 				line, why = "supervise: kept an unused pod after its project's pause; its complete disk read found unpushed work or failed, and the round ended without starting a role",
 					[]any{"cause", "post_pause_round_keep"}
 			}
-			attrs := append([]any{"log_message", line, "issue", issue, "round", round, "pod", pod, "reasons", reasons}, why...)
-			s.log.Info("supervise: the update round kept its pod", append(attrs, read.attrs()...)...)
+			attrs := append([]any{"issue", issue, "round", round, "pod", pod, "reasons", reasons}, why...)
+			s.log.Info(line, append(attrs, read.attrs()...)...)
 			s.endPodUpdates(issue, group, round)
 			return
 		}
