@@ -45,7 +45,7 @@ while IFS= read -r banner_line; do
   banner_name="${banner_line#  export }"
   banner_name="${banner_name%%=*}"
   if _rig_banner_decode "$1" "$banner_name" "${banner_line#*=}"; then
-    printf '%s\0%s\0' "$banner_name" "$banner_value"
+    printf '%s\0%s\0' "$banner_name" "$_rig_banner_banner_value"
   fi
 done <<<"$exports"`
 	cmd := exec.CommandContext(ctx, "bash", "--noprofile", "--norc", "-c", read, "rig-banner", scripts, banner, log.Name())
