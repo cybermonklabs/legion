@@ -297,13 +297,11 @@ func TestEveryLeftSettingHasOneKindAndItsReason(t *testing.T) {
 		kinds[Exempt], Exempt, configured, setByConfig)
 }
 
-// The statements every opening holds: the application_name mark right after BEGIN, the statement
-// that stops a transaction_timeout timer another client's value started at BEGIN, the start of the
-// set_config statement, which sets each entry of the set_config form to its reset value, and the
-// savepoint last, after every value the opening sets, so that an error in the work sets none of them
-// back. Where the stop stands is held by what it does: TestTheOpeningStopsALeftTransactionTimeout's
-// delayed openings; what the savepoint keeps is held by TestTheClientHoldsUnderEveryLeftSetting,
-// which holds back the ROLLBACK after an error.
+// The statements every opening holds, as open.go describes them: the application_name mark right
+// after BEGIN, the stop of a left transaction_timeout's timer, the start of the set_config
+// statement and the savepoint. openingFaults holds where each stands. What the stop does is held by
+// TestTheOpeningStopsALeftTransactionTimeout's delayed openings, and what the savepoint keeps by
+// TestTheClientHoldsUnderEveryLeftSetting, which holds back the ROLLBACK after an error.
 const (
 	applicationNameLine  = "SET LOCAL application_name = 'legion-session-client';"
 	stopTransactionTimer = "SELECT pg_catalog.set_config(s.name, '0', true) FROM pg_catalog.pg_settings s WHERE s.name = 'transaction_timeout'"
@@ -330,9 +328,8 @@ var doBlock = regexp.MustCompile(`(?i)\bDO\b`)
 // plainSQLFaults is what keeps text, an opening as open.go writes it, from being plain SQL that a
 // reader copies and sends with psql -c as it stands, nil for nothing: a bind parameter, a % that a Go
 // format would read, a backslash, which psql reads as a meta-command, or a DO block; a line that is
-// not one statement, or that does not end in its one semicolon where it is not the last; a first line
-// other than begin, or a second other than the application_name mark; a last statement other than
-// the savepoint; and a statement before it other than the set_config one.
+// not one statement, or that does not end in its one semicolon where it is not the last; and a first
+// line other than begin, or a second other than the application_name mark.
 func plainSQLFaults(text, begin string) []string {
 	var faults []string
 	if placeholder.MatchString(text) {
@@ -362,18 +359,11 @@ func plainSQLFaults(text, begin string) []string {
 	if lines[0] != begin {
 		faults = append(faults, fmt.Sprintf("its first line is %q, want %q", lines[0], begin))
 	}
-	if len(lines) < 4 {
-		return append(faults, fmt.Sprintf("it holds %d lines, want BEGIN, the application_name mark, and at least the set_config statement "+
-			"and the savepoint", len(lines)))
+	if len(lines) < 2 {
+		return append(faults, fmt.Sprintf("it holds %d line, want BEGIN and the application_name mark at least", len(lines)))
 	}
 	if lines[1] != applicationNameLine {
 		faults = append(faults, fmt.Sprintf("its second line is %q, want %q", lines[1], applicationNameLine))
-	}
-	if last := lines[len(lines)-1]; last != savepointLine {
-		faults = append(faults, fmt.Sprintf("its last statement is %q, want %q", last, savepointLine))
-	}
-	if reset := lines[len(lines)-2]; !strings.HasPrefix(reset, resetPrefix) || !strings.HasSuffix(reset, ");") {
-		faults = append(faults, fmt.Sprintf("its statement before the savepoint is %q, want %s…);", reset, resetPrefix))
 	}
 	return faults
 }
@@ -382,9 +372,9 @@ func plainSQLFaults(text, begin string) []string {
 // from the file and sends it with psql -c as it stands, as the check that sends each under Cloud
 // SQL's locked read-only session does: plain SQL with no bind parameter, no % and no backslash, and
 // no DO block; one statement on each line, each line but the last ending in a semicolon; BEGIN
-// ISOLATION LEVEL READ COMMITTED with READ ONLY or READ WRITE first, the application_name mark second,
-// the set_config statement next to last and the savepoint last. The test reads open.go with
-// go/parser, and the literal it reads must be the constant the package compiles.
+// ISOLATION LEVEL READ COMMITTED with READ ONLY or READ WRITE first and the application_name mark
+// second. The test reads open.go with go/parser, and the literal it reads must be the constant the
+// package compiles.
 func TestTheOpeningsArePlainSQLThatPsqlSendsAsTheyStand(t *testing.T) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "open.go", nil, parser.ParseComments)

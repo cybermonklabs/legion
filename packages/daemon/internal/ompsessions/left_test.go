@@ -36,11 +36,10 @@ const noDockerForLeftSettings = "no docker on PATH, so the test cannot start the
 // client, whose own statements end before one would. The admin holds the row of the case's session
 // FOR UPDATE while the client's Append waits for it, for leftRowHold from the moment the watcher
 // sees the Append wait (heldAppend), which a left statement_timeout or lock_timeout of 50 ms
-// cancels; the tracer waits leftPause, sending nothing, before the second statement of the case's
-// first Read transaction, in which a left idle_in_transaction_session_timeout of 50 ms ends the
-// connection; and it waits leftPause again before the ROLLBACK of the case's first Written, whose
-// work the missing tables refused, in which a left idle_in_transaction_session_timeout of 50 ms
-// ends the connection where the refusal set the opening's value back.
+// cancels. The tracer waits leftPause, sending nothing, at two places where a left
+// idle_in_transaction_session_timeout of 50 ms ends the connection, each named by the operation it
+// comes before (rollbackPause, readPause): before the ROLLBACK that follows the refused work of the
+// case's first Written, and before the second statement of the case's first Read transaction.
 const (
 	leftRowHold = 150 * time.Millisecond
 	leftPause   = 150 * time.Millisecond
@@ -273,11 +272,14 @@ var poolerResets = []string{"DateStyle", "client_encoding", "TimeZone", "standar
 // the left statement, where it signs in as the client's login otherwise; unrepairable is a left
 // statement under which the client cannot repair the connection, which the case wants closed
 // (closed) where an entry's case wants it kept (pid). mode is the query mode of the client's Conn,
-// 0 for the one ConnectURL gives it (tracedConn).
+// 0 for the one ConnectURL gives it (tracedConn). pause, where set, is the one of the test's two
+// pauses the case's operations take (operate), as a control that proves that pause runs them;
+// where "" they take both.
 type leftCase struct {
 	name, entry, left, probe string
 	superuser, unrepairable  bool
 	mode                     pgx.QueryExecMode
+	pause                    string
 }
 
 // leftCases are a run's cases of LeftSettings: one for each parameter the server has (has, its
@@ -693,6 +695,17 @@ func pauseInNextTransaction(trace *tracer) {
 	})
 }
 
+// The test's two pauses of a left idle_in_transaction_session_timeout's window, each named by the
+// operation it comes before, the key of that operation's outcome in leftOutcome.errs, so that a
+// control that proves one pause reads the operation that pause comes before (leftIdleControl).
+const (
+	// rollbackPause comes before the ROLLBACK that follows the refused work of the case's first
+	// Written (pauseBeforeRollback).
+	rollbackPause = "the ROLLBACK after Written with the tables missing"
+	// readPause comes before the second statement of the case's first Read (pauseInNextTransaction).
+	readPause = "Read"
+)
+
 // pauseBeforeRollback has trace wait leftPause, sending nothing, before the next ROLLBACK its
 // connection sends, which follows an error, so that a left idle_in_transaction_session_timeout acts
 // while the transaction the error aborted waits for it: under the client, after the opening's
@@ -706,6 +719,24 @@ func pauseBeforeRollback(trace *tracer) {
 			time.Sleep(leftPause)
 		}
 	})
+}
+
+// rollbackEnd has trace note how the next ROLLBACK its connection sends ends, and answers a function
+// that stops the noting and reports it: whether a ROLLBACK was sent, and its error, nil where the
+// server took it. pgx's BeginTxFunc and the client's helper both drop a failed ROLLBACK's error, so
+// the operation that sent it cannot report it.
+func rollbackEnd(trace *tracer) func() (sent bool, err error) {
+	var sent bool
+	var err error
+	trace.hookEnd(func(sql string, ended error) {
+		if !sent && strings.EqualFold(sql, "rollback") {
+			sent, err = true, ended
+		}
+	})
+	return func() (bool, error) {
+		trace.hookEnd(nil)
+		return sent, err
+	}
 }
 
 // backendReads is the backend a statement on conn reaches and probe, an expression of one text
@@ -914,9 +945,10 @@ func (r *leftRun) onBackend(t *testing.T, client leftClient, address string, rea
 // operate runs a case's operations on client, at a session of the case's own,
 // and records in o what each answered (operations), what the tables hold after each write (data),
 // and the client's application_name and isolation level (app, isolation). backend is the backend
-// the entry was left on, which the client's transactions must run on. It answers the backend the
-// client's own read inside its transaction ran on.
-func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backend uint32, o *leftOutcome) uint32 {
+// the entry was left on, which the client's transactions must run on. pause is the one of the two
+// pauses it takes, both where "" (leftCase.pause). It answers the backend the client's own read
+// inside its transaction ran on.
+func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backend uint32, pause string, o *leftOutcome) uint32 {
 	t.Helper()
 	ctx := context.Background()
 	path, id := r.session()
@@ -924,11 +956,17 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 	if _, err := r.admin.Exec(ctx, "DROP TABLE IF EXISTS public.omp_session_files, public.omp_session_files_parts"); err != nil {
 		t.Fatalf("drop the tables: %v", err)
 	}
-	pauseBeforeRollback(trace)
+	if pause == "" || pause == rollbackPause {
+		pauseBeforeRollback(trace)
+	}
+	rolledBack := rollbackEnd(trace)
 	at, found, err := client.written(ctx, path)
 	trace.hook(nil)
 	if o.ran("Written with the tables missing", err) != nil || found {
 		o.fail(condOperations, "Written with the tables missing = %v, %t, %v; want no session", at, found, err)
+	}
+	if sent, err := rolledBack(); sent && o.ran(rollbackPause, err) != nil {
+		o.fail(condOperations, "%s = %v; want the server to take it", rollbackPause, err)
 	}
 	if err := o.ran("CreateTables", client.createTables(ctx)); err != nil {
 		o.fail(condOperations, "CreateTables = %v", err)
@@ -945,7 +983,9 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 	if got, found, err := client.findByID(ctx, id); o.ran("FindByID", err) != nil || !found || got != path {
 		o.fail(condOperations, "FindByID(%q) = %q, %t, %v; want %q", id, got, found, err, path)
 	}
-	pauseInNextTransaction(trace)
+	if pause == "" || pause == readPause {
+		pauseInNextTransaction(trace)
+	}
 	content, found, err := client.read(ctx, path)
 	trace.hook(nil)
 	if o.ran("Read", err) != nil || !found || !bytes.Equal(content, leftFirst) {
@@ -1102,7 +1142,7 @@ func (r *leftRun) entryCase(t *testing.T, c leftCase, control bool) *leftOutcome
 	}
 	client := clientOf(conn, control && c.mode == 0)
 	trace.take()
-	inside := r.operate(t, client, trace, left, o)
+	inside := r.operate(t, client, trace, left, c.pause, o)
 
 	var after uint32
 	r.onBackend(t, client, r.server.pooled, func(backend *pgx.Conn) {
@@ -1394,34 +1434,32 @@ func (r *leftRun) fixedCases() []leftFixed {
 // before the openings breaks, or a fixed case it breaks, or, where mode is set, the case of entry
 // with the package's own client sending in that query mode, which the control's name says; the
 // condition the control wants to fail, and caught, which reports whether the operations failed as
-// the control names. directOnly is a control the pooled run leaves out, and pooledOnly one the
-// direct run leaves out.
+// the control names. pause, where set, is the one pause the control's case takes (leftCase.pause).
+// directOnly is a control the pooled run leaves out, and pooledOnly one the direct run leaves out.
 type leftControl struct {
-	entry, fixed, name, named string
-	caught                    func(o *leftOutcome) bool
-	directOnly, pooledOnly    bool
-	mode                      pgx.QueryExecMode
+	entry, fixed, name, named, pause string
+	caught                           func(o *leftOutcome) bool
+	directOnly, pooledOnly           bool
+	mode                             pgx.QueryExecMode
 }
 
-// leftControls are the controls, ten on each run, each wanting its named condition to fail, and
-// failing as the fault would. The first ten run in beforeOpenings: the case of each entry the helper
-// as it stood before the openings breaks, and the two fixed cases it breaks; the pooled run leaves
-// out client_encoding's, since PgBouncer sets it for each client (poolerResets). The last runs
-// through PgBouncer alone: array_nulls' case with the package's own client in pgx's default query
-// mode, a statement cache that names each statement after its text. PgBouncer 1.25.2 with
-// max_prepared_statements keeps the name of a statement the server refused at Parse, so the
-// client's Written with the tables missing (42P01) leaves its name there, the next Written of that
-// text is refused FATAL (08P01, "prepared statement name is already in use"), and the client closes
-// the server connection the entry was left on and runs on another (execMode in ompsessions.go). A
-// server alone keeps no refused name, so the direct run has no such control.
+// leftControls are the controls, eleven on each run, each wanting its named condition to fail, and
+// failing as the fault would. The first eleven run in beforeOpenings: the case of each entry the
+// helper as it stood before the openings breaks, idle_in_transaction_session_timeout's twice, once
+// for each pause, and the two fixed cases it breaks; the pooled run leaves out client_encoding's,
+// since PgBouncer sets it for each client (poolerResets). The last runs through PgBouncer alone:
+// array_nulls' case with the package's own client in pgx's default query mode, a statement cache
+// that names each statement after its text. PgBouncer 1.25.2 with max_prepared_statements keeps the
+// name of a statement the server refused at Parse, so the client's Written with the tables missing
+// (42P01) leaves its name there, the next Written of that text is refused FATAL (08P01, "prepared
+// statement name is already in use"), and the client closes the server connection the entry was
+// left on and runs on another (execMode in ompsessions.go). A server alone keeps no refused name,
+// so the direct run has no such control.
 var leftControls = []leftControl{
 	{entry: "statement_timeout", named: condOperations, caught: func(o *leftOutcome) bool { return o.carries("57014") }},
 	{entry: "lock_timeout", named: condOperations, caught: func(o *leftOutcome) bool { return o.carries("55P03") }},
-	{entry: "idle_in_transaction_session_timeout", named: condOperations, caught: func(o *leftOutcome) bool {
-		err := o.errs["Read"]
-		code := sqlstate(err)
-		return err != nil && (code == "" || code == "25P03")
-	}},
+	leftIdleControl(rollbackPause, "Written with the tables missing"),
+	leftIdleControl(readPause, "FindByID"),
 	{entry: "exit_on_error", named: condPID, caught: func(*leftOutcome) bool { return true }},
 	{entry: "client_encoding", named: condData, caught: func(*leftOutcome) bool { return true }, directOnly: true},
 	{entry: "default_tablespace", named: condOperations, caught: func(o *leftOutcome) bool { return o.errs["CreateTables"] != nil }},
@@ -1438,6 +1476,22 @@ var leftControls = []leftControl{
 	}},
 	{entry: "array_nulls", name: "pgx's default query mode", mode: pgx.QueryExecModeCacheStatement, named: condPID,
 		caught: func(*leftOutcome) bool { return true }, pooledOnly: true},
+}
+
+// leftIdleControl is the control of idle_in_transaction_session_timeout that proves one of the
+// test's two pauses: its case takes that pause alone, on a connection of its own, and is caught only
+// where the operation the pause comes before failed as a connection the server ended does (no
+// SQLSTATE, or 25P03), on a connection that was still open for before, the operation just ahead of
+// it. A pause that stops working, or a reorder that ends the connection at another place, fails the
+// control rather than passing it on a closed connection.
+func leftIdleControl(pause, before string) leftControl {
+	return leftControl{entry: "idle_in_transaction_session_timeout", name: "idle_in_transaction_session_timeout, the pause before " + pause,
+		pause: pause, named: condOperations, caught: func(o *leftOutcome) bool {
+			err, ran := o.errs[pause]
+			ahead, aheadRan := o.errs[before]
+			code := sqlstate(err)
+			return ran && err != nil && (code == "" || code == "25P03") && aheadRan && ahead == nil
+		}}
 }
 
 // subtest runs a case as a subtest of t, which fails naming each condition that failed, and counts
@@ -1559,7 +1613,7 @@ func (r *leftRun) run(t *testing.T, cases []leftCase, fixed []leftFixed, control
 				continue
 			}
 			c := cases[index]
-			c.mode = control.mode
+			c.mode, c.pause = control.mode, control.pause
 			r.control(t, control, cmp.Or(control.name, control.entry), func(t *testing.T) *leftOutcome { return r.entryCase(t, c, true) })
 			after(true)
 		}

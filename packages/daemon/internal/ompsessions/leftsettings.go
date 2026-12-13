@@ -5,7 +5,7 @@ type Kind string
 
 const (
 	// SetInOpening is an entry OpenRead and OpenWrite set, by SET LOCAL or by their set_config
-	// statement, SET LOCAL's function form, which comes next to last, before their SAVEPOINT work.
+	// statement, which is SET LOCAL's function form.
 	SetInOpening Kind = "set in the opening message"
 	// SetByBegin is an entry the openings' BEGIN clause sets.
 	SetByBegin Kind = "set by the BEGIN clause"
@@ -22,10 +22,10 @@ type Form string
 const (
 	// SetLocal is a statement SET LOCAL <name> <value> of its own.
 	SetLocal Form = "SET LOCAL"
-	// SetConfig is a name in the IN list of the openings' set_config statement, the last before
-	// their SAVEPOINT, SELECT pg_catalog.set_config(s.name, s.reset_val, true) FROM
-	// pg_catalog.pg_settings s WHERE s.name IN (…), which sets each parameter the server has as SET
-	// LOCAL … TO DEFAULT does, and sets nothing for one it lacks.
+	// SetConfig is a name in the IN list of the openings' set_config statement, SELECT
+	// pg_catalog.set_config(s.name, s.reset_val, true) FROM pg_catalog.pg_settings s WHERE s.name
+	// IN (…), which sets each parameter the server has as SET LOCAL … TO DEFAULT does, and sets
+	// nothing for one it lacks.
 	SetConfig Form = "set_config"
 )
 
