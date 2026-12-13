@@ -2,13 +2,20 @@ kind: Changed
 body: |-
   `GET /api/v1/issues/{key}/comments` and `GET /api/v1/artifacts/{id}/comments` no longer build a
   list whole after each change to it. The server keeps each list it built, and the next build
-  reads only the comments written since, which migration `20261213074229_comment_list_marks`
-  marks: one row per comment per list, written by the triggers that raise the list's watermark.
-  It also compresses the answer in pieces and compresses again only the pieces that changed. Every
-  answer is the same, byte for byte, once inflated; the compressed bytes are one gzip stream of
-  several deflate pieces. The display trees, the kept list answers and the kept lists are each
-  bounded by a sixteenth of the process's memory limit (its Go memory limit, else its cgroup's
-  `memory.max`), between 64 MiB and 1 GiB; they were each held to 64 MiB. `GET /api/v1/asks/{id}`
+  reads the comments written since, which migration `20261213074229_comment_list_marks` marks
+  (one row per comment per list, written by the triggers that raise the list's watermark), and
+  reads again the block each kept reply to a block shows. A kept list is built from only while
+  the marks at or below its watermark stand as it holds them, so a database taken back under a
+  running server gets each list built whole again. The ETags of these two lists and of
+  `GET /api/v2/issues/{key}/comments` and `GET /api/v2/artifacts/{id}/comments` now also name the
+  transaction that last raised the list's watermark and the start of the database server: each
+  client's first read of a list after the deploy, and after each restart of the database server,
+  is answered in full rather than 304. The server also compresses the answer in pieces and
+  compresses again only the pieces that changed. Every answer is the same, byte for byte, once
+  inflated; the compressed bytes are one gzip stream of several deflate pieces. The display trees,
+  the kept list answers and the kept lists are each bounded by a sixteenth of the process's memory
+  limit (its Go memory limit, else its cgroup's `memory.max`), between 64 MiB and 1 GiB; the
+  display trees and the kept list answers were each held to 64 MiB. `GET /api/v1/asks/{id}`
   reads the ask's inbound count and its parts' ids in one round trip, and takes the count's generic
   plan from a connection's first read instead of planning it afresh for each of the first five.
   A process that starts builds the browser's comment list of each issue with an event in the last

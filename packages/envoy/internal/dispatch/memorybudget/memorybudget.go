@@ -12,6 +12,9 @@ import (
 	"strings"
 )
 
+// Ceiling caps each Dispatch cache's share so larger processes still leave room for other work.
+const Ceiling = 1 << 30
+
 // cgroupMemoryMax is the memory limit of the process's own cgroup under cgroup v2, which a
 // container sees at its cgroup's root.
 const cgroupMemoryMax = "/sys/fs/cgroup/memory.max"

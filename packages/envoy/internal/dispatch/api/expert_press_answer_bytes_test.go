@@ -127,7 +127,7 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 		)
 	})
 	// Read once the writes above changed it, the comment list builds from the list its cold read
-	// kept, and answers what the whole build answered before lists were kept.
+	// kept, and answers the baseline's bytes, which the whole build answers.
 	t.Run(expertPressKeptComments, func(t *testing.T) {
 		got := rig.readKeptComments(t, issueKey).Body.Bytes()
 		baseline.require(t, expertPressKeptComments, got, expertPressListFields(t, database, issueKey)...)

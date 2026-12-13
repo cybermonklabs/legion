@@ -31,16 +31,16 @@ func TestLimitTakesTheGoLimitThenTheCgroupsAndElseNone(t *testing.T) {
 
 func TestShareIsASixteenthBetweenItsFloorAndCeiling(t *testing.T) {
 	t.Parallel()
-	const floor, ceiling = 64 << 20, 1 << 30
+	const floor = 64 << 20
 	for _, tc := range []struct {
 		limit, want int64
 	}{
 		{0, floor},
 		{512 << 20, floor},
 		{4 << 30, 256 << 20},
-		{24 << 30, ceiling},
+		{24 << 30, 1 << 30},
 	} {
-		if got := Share(tc.limit, floor, ceiling); got != tc.want {
+		if got := Share(tc.limit, floor, Ceiling); got != tc.want {
 			t.Errorf("Share(%d) = %d, want %d", tc.limit, got, tc.want)
 		}
 	}

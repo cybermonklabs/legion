@@ -453,7 +453,7 @@ func askPartIDsOf(asks []*model.Ask, stored map[string]storedAskParts, ids []Ask
 	}
 }
 
-// storedAskParts is one ask's indexed parts as askPartRows reads them: the revision its parts
+// storedAskParts is one ask's indexed parts as scanAskPartRows reads them: the revision its parts
 // have reached, and the id, the type and the identity hash of the text of each current part, in
 // position order (AskParts' order: the question, then the options, then the answer the ask holds
 // now).

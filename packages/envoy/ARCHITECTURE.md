@@ -68,8 +68,9 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - Two processes serve one database, and while a release rolls they are of two builds (`cmd/dispatch/README.md`, "Running more than one process" and "Two builds at once").
   So state that a later request needs lives in Postgres or in a signed cookie, never in one process's memory.
 
-- A process keeps in memory only what it can build again from Postgres: the display trees, the list answers and the comment lists it built, each held to a share of the process's memory limit (`internal/dispatch/memorybudget`).
-  The next build of a kept comment list reads only the comments marked since (`comment_list_marks`, `internal/dispatch/api/comment_list_rows.go`).
+- The display trees, the list answers and the comment lists a process builds are each held to a share of the process's memory limit (`internal/dispatch/memorybudget`), and the process can build each of them again from Postgres.
+  The next build of a kept comment list reads the comments marked since (`comment_list_marks`, `internal/dispatch/api/comment_list_rows.go`) and reads again the block each kept reply to a block shows.
+  A kept list and a list's validator name the list's watermark, the transaction that last raised it and the start of the database server, and a kept list is built from only while the marks at or below its watermark stand as it holds them, so a database taken back under a running process, or a restarted one, gets each list built again.
   A process that starts builds, one at a time and paced, the comment lists of the issues with a recent event and the most comments, so their first reads build from a kept list (`internal/dispatch/api/comment_list_warm.go`).
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.

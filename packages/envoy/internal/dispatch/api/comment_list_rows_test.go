@@ -9,16 +9,21 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // commentListVariants are the four answers one comment list gives: with and without its display
 // trees, each compressed and plain.
 var commentListVariants = []listReadOptions{{trees: true, gzip: true}, {trees: true}, {gzip: true}, {}}
+
+// browserListRead is the read of a list a browser makes: with its display trees, taking gzip.
+var browserListRead = listReadOptions{trees: true, gzip: true}
 
 // commentListBody is the answer's JSON, inflated where it came compressed.
 func commentListBody(t *testing.T, response *httptest.ResponseRecorder, what string) []byte {
@@ -40,35 +45,118 @@ func commentListBody(t *testing.T, response *httptest.ResponseRecorder, what str
 	return inflated
 }
 
-// requireKeptListAsBuilt fails unless each variant of the list at target, read while the server
-// keeps a list for it, answers byte for byte what the whole build of the list answers now. Each
-// variant's first read after a write is built from the kept list, or, where fromKept is false,
-// whole, which the cache's counts say; the whole build follows once the kept lists and kept
-// answers are dropped, and leaves the list it built kept for the next write.
-func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, target, write string, fromKept bool) {
+// wholeCommentList is owner's list at the present, scoped to filter, as main answers it whole:
+// every comment read with its side tables as everyReader (loadOwnerComments), shaped with one read
+// of their display trees, and encoded by the list's encoder (encodeListAnswer), as the whole read
+// in answerCommentList still builds a list at a cut. A kept list answers these bytes.
+func wholeCommentList(t *testing.T, served *server, owner owner, filter string, trees bool) []byte {
 	t.Helper()
-	kept := make([][]byte, len(commentListVariants))
-	for index, variant := range commentListVariants {
-		updated, built := served.commentLists.updated.Load(), served.commentLists.built.Load()
-		what := fmt.Sprintf("GET %s (trees %t, gzip %t) after %s", target, variant.trees, variant.gzip, write)
-		kept[index] = commentListBody(t, listRead(t, handler, target, variant), what)
-		switch {
-		case !variant.gzip:
-		case fromKept && served.commentLists.updated.Load() == updated:
-			t.Fatalf("%s was not built from the list the server kept", what)
-		case !fromKept && served.commentLists.built.Load() == built:
-			t.Fatalf("%s was not built whole", what)
+	ctx := context.Background()
+	comments, err := served.loadOwnerComments(ctx, served.deps.Store.Pool, everyReader, owner, filter)
+	if err != nil {
+		t.Fatalf("read the list whole: %v", err)
+	}
+	reader := served.readDisplayTrees(ctx, trees)
+	reads := shapedComments(comments, reader)
+	reader.resolve()
+	encoded, err := encodeListAnswer(reads)
+	if err != nil {
+		t.Fatalf("encode the list whole: %v", err)
+	}
+	return encoded
+}
+
+// sharesRows says whether after holds a row of before. A build from a kept list keeps every row
+// of it that no mark names, and a whole build makes every row afresh, so a list that shares a row
+// with the one kept before its build was built from it.
+func sharesRows(before, after *commentList) bool {
+	if before == nil || after == nil {
+		return false
+	}
+	held := make(map[*commentListRow]bool, len(before.rows))
+	for _, row := range before.rows {
+		held[row] = true
+	}
+	for _, row := range after.rows {
+		if held[row] {
+			return true
 		}
 	}
-	served.commentLists.forget()
-	served.listAnswers = newListAnswerCache(listAnswerCacheBytes)
-	for index, variant := range commentListVariants {
+	return false
+}
+
+// commentListCacheHolds is what cache is charged, how many lists it keeps and how many it has
+// dropped since its map was last made, read under its lock.
+func commentListCacheHolds(cache *commentListCache) (held int64, lists, evicted int) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	return cache.held, len(cache.items), cache.evicted
+}
+
+// requireKeptListAsBuilt fails unless each variant of issue's list, read while the server keeps a
+// list for it, answers byte for byte what main answers for the list now (wholeCommentList). Each
+// compressed variant's first read after a write is built from the kept list or, where fromKept is
+// false, whole, which the test tells by whether the list kept after the read shares a row with
+// the one kept before it (sharesRows).
+func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, issue, write string, fromKept bool) {
+	t.Helper()
+	target := commentListOf(issue)
+	for _, variant := range commentListVariants {
 		what := fmt.Sprintf("GET %s (trees %t, gzip %t) after %s", target, variant.trees, variant.gzip, write)
-		whole := commentListBody(t, listRead(t, handler, target, variant), what+", built whole")
-		if !bytes.Equal(kept[index], whole) {
-			t.Fatalf("%s answers, from the kept list, other bytes than the whole build:\n\tkept:  %s\n\twhole: %s",
-				what, abbreviate(kept[index]), abbreviate(whole))
+		key := commentListKey{owner: issue, trees: variant.trees}
+		before := served.commentLists.get(key)
+		kept := commentListBody(t, listRead(t, handler, target, variant), what)
+		if variant.gzip {
+			switch shared := sharesRows(before, served.commentLists.get(key)); {
+			case fromKept && !shared:
+				t.Fatalf("%s was not built from the list the server kept", what)
+			case !fromKept && shared:
+				t.Fatalf("%s was not built whole", what)
+			}
 		}
+		if whole := wholeCommentList(t, served, issueOwner(issue), "", variant.trees); !bytes.Equal(kept, whole) {
+			t.Fatalf("%s answers other bytes than the list read whole:\n\tkept:  %s\n\twhole: %s",
+				what, abbreviate(kept), abbreviate(whole))
+		}
+	}
+}
+
+// requireBrowserListBuilt fails unless the browser's read of issue's list answers what main
+// answers for it now, built from the list kept before the read where fromKept is true and whole
+// where it is false.
+func requireBrowserListBuilt(t *testing.T, world *asOfThreadWorld, what string, fromKept bool) {
+	t.Helper()
+	target := commentListOf(world.issue)
+	key := commentListKey{owner: world.issue, trees: true}
+	before := world.served.commentLists.get(key)
+	read := commentListBody(t, listRead(t, world.handler, target, browserListRead), "GET "+target+" "+what)
+	switch shared := sharesRows(before, world.served.commentLists.get(key)); {
+	case fromKept && !shared:
+		t.Fatalf("GET %s %s was not built from the list the server kept", target, what)
+	case !fromKept && shared:
+		t.Fatalf("GET %s %s was not built whole", target, what)
+	}
+	if whole := wholeCommentList(t, world.served, issueOwner(world.issue), "", true); !bytes.Equal(read, whole) {
+		t.Fatalf("GET %s %s answers other bytes than the list read whole:\n\tread:  %s\n\twhole: %s",
+			target, what, abbreviate(read), abbreviate(whole))
+	}
+}
+
+// claimCommentDelivery opens a delivery attempt of comment on issue, as the mention sender does
+// for a comment just posted: a write of the comment's side table, which moves its mark.
+func claimCommentDelivery(t *testing.T, served *server, issue, comment string) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := served.begin(ctx)
+	if err != nil {
+		t.Fatalf("open the claim's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := openCommentDeliveryAttempt(ctx, tx, model.Comment{ID: comment, IssueKey: &issue}, ResolvedMention{Target: "session:s1", Delivery: "steer"}); err != nil {
+		t.Fatalf("claim the delivery attempt: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the claim: %v", err)
 	}
 }
 
@@ -84,17 +172,21 @@ func abbreviate(answer []byte) string {
 // write raises the mark of the comment it writes (migration 20261213074229), and a write that
 // raised none would leave the kept row stale, so that build would answer other bytes than the
 // whole one. The reply to a block shows the block's text, which a write of the post holding the
-// block changes with no write of the reply, so every build reads that block again. A list's
-// watermark that went back, as a database restored under a running server takes it back, has
-// the next read build the list whole, since what was written since may carry marks below the kept
-// watermark.
+// block changes with no write of the reply, so every build reads that block again. The texts hold
+// characters the list's encoder escapes, which an encoder of the kept rows that wrote them as they
+// are would not. A write of the comment whose mark stood at the kept watermark - the reopen, the
+// mention and the delivery attempts of the second comment - moves that mark past it, and the next
+// read builds from the kept list all the same, having found every other mark at or below the kept
+// watermark where the list holds it (commentList.continuedBy). A list's watermark that went back,
+// as a database restored under a running server takes it back, has the next read build the list
+// whole, since what was written since may carry marks below the kept watermark.
 func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 	t.Parallel()
 	world, _ := newAsOfThreadWorld(t, "KEPTL")
 	handler, served := world.handler, world.served
 	database := served.deps.Store
 	target := commentListOf(world.issue)
-	parent := world.comment(t, map[string]any{"body": "Alpha.\n\nBeta."})
+	parent := world.comment(t, map[string]any{"body": "Alpha & <omega>.\n\nBeta."})
 	ask := decodeBody[model.Ask](t, asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+world.issue+"/asks", map[string]any{
 		"question": "Which day do we ship?\n\nThe second paragraph of the question.",
 		"options":  []map[string]string{{"label": "Monday"}, {"label": "Tuesday"}},
@@ -124,7 +216,7 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 			onParent = world.comment(t, map[string]any{"body": "On beta.", "reply_to": parent, "reply_to_block": "b2"})
 		}},
 		{write: "the first comment was edited, which rewrites the block its reply shows and writes no row of the reply", do: func() {
-			asOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+parent, map[string]any{"body": "Alpha.\n\nBeta, rewritten."}, "alice")
+			asOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+parent, map[string]any{"body": "Alpha & <omega>.\n\nBeta, rewritten."}, "alice")
 		}},
 		{write: "a reply named a part of the ask", do: func() {
 			world.comment(t, map[string]any{"body": "Monday works.", "ask_id": ask, "reply_to_block": "b2"})
@@ -137,27 +229,14 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 		{write: "the second comment was resolved", do: func() {
 			asOfWrite(t, handler, http.MethodPost, "/api/v1/comments/"+written+"/resolve", map[string]any{}, "alice")
 		}},
-		{write: "the second comment was reopened", do: func() {
+		{write: "the second comment was reopened, which moves the mark at the kept watermark", do: func() {
 			asOfWrite(t, handler, http.MethodPost, "/api/v1/comments/"+written+"/reopen", map[string]any{}, "alice")
 		}},
 		{write: "a mention row was written", do: func() {
 			exec(`insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
 				values ($1, 'session:s1', 'steer', 's1')`, written)
 		}},
-		{write: "a delivery attempt was claimed", do: func() {
-			comment := model.Comment{ID: written, IssueKey: &world.issue}
-			tx, err := served.begin(ctx)
-			if err != nil {
-				t.Fatalf("open the claim's transaction: %v", err)
-			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			if _, err := openCommentDeliveryAttempt(ctx, tx, comment, ResolvedMention{Target: "session:s1", Delivery: "steer"}); err != nil {
-				t.Fatalf("claim the delivery attempt: %v", err)
-			}
-			if err := tx.Commit(ctx); err != nil {
-				t.Fatalf("commit the claim: %v", err)
-			}
-		}},
+		{write: "a delivery attempt was claimed", do: func() { claimCommentDelivery(t, served, world.issue, written) }},
 		{write: "the delivery attempt failed", do: func() {
 			exec(`update comment_deliveries set state = 'failed', error = 'refused', claimed_at = null where comment_id = $1`, written)
 		}},
@@ -178,8 +257,468 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 	for _, step := range steps {
 		step.do()
 		world.settle(t)
-		requireKeptListAsBuilt(t, served, handler, target, step.write, !step.whole)
+		requireKeptListAsBuilt(t, served, handler, world.issue, step.write, !step.whole)
 	}
+}
+
+// requireKeptMarksAsStored fails unless the browser's kept list of world's issue holds every mark
+// of the issue at or below its watermark, each with its value and the transaction that wrote it.
+func requireKeptMarksAsStored(t *testing.T, world *asOfThreadWorld) {
+	t.Helper()
+	kept := world.served.commentLists.get(commentListKey{owner: world.issue, trees: true})
+	if kept == nil || kept.marks == nil {
+		t.Fatalf("the list of %s holds no marks", world.issue)
+	}
+	var stored []string
+	if err := world.served.deps.Store.Pool.QueryRow(context.Background(), `
+		select coalesce(array_agg(comment_id::text || ' ' || seq || ' ' || xmin order by comment_id), '{}')
+		from comment_list_marks where issue_key = $1 and seq <= $2
+	`, world.issue, kept.watermark).Scan(&stored); err != nil {
+		t.Fatalf("read the marks of %s: %v", world.issue, err)
+	}
+	held := make([]string, len(kept.marks))
+	for index, mark := range kept.marks {
+		held[index] = fmt.Sprintf("%x-%x-%x-%x-%x %d %d", mark.comment[0:4], mark.comment[4:6], mark.comment[6:8], mark.comment[8:10], mark.comment[10:], mark.seq, mark.xmin)
+	}
+	if !slices.Equal(held, stored) {
+		t.Fatalf("the list of %s holds the marks %q, want the %q the table holds at or below its watermark %d", world.issue, held, stored, kept.watermark)
+	}
+}
+
+// A list built whole holds no marks of its owner. Its first update reads them, and keeps them
+// where the mark at the kept watermark still stands; where a write of that comment moved it
+// first, as a delivery attempt of the comment just posted does, that read builds the list whole
+// again. Once the list holds its marks, a write of the comment at the kept watermark - a delivery
+// attempt, an edit - leaves every other mark at or below the kept watermark where the list holds
+// it, and the next read builds from the kept list.
+func TestAWholeBuiltCommentListTakesItsMarksAtItsFirstUpdate(t *testing.T) {
+	t.Parallel()
+	world, _ := newAsOfThreadWorld(t, "MARKS")
+	first := world.comment(t, map[string]any{"body": "The first comment, <read> & kept."})
+	world.settle(t)
+	requireBrowserListBuilt(t, world, "at the first read", false)
+	if kept := world.served.commentLists.get(commentListKey{owner: world.issue, trees: true}); kept == nil || kept.marks != nil {
+		t.Fatalf("after the first read the server keeps the list %t and holds its marks %t, want a list kept with no marks", kept != nil, kept != nil && kept.marks != nil)
+	}
+	claimCommentDelivery(t, world.served, world.issue, first)
+	world.settle(t)
+	requireBrowserListBuilt(t, world, "after a delivery attempt of the comment at the kept watermark, before the list held marks", false)
+
+	second := world.comment(t, map[string]any{"body": "The second comment."})
+	world.settle(t)
+	requireBrowserListBuilt(t, world, "after another comment was written", true)
+	requireKeptMarksAsStored(t, world)
+	claimCommentDelivery(t, world.served, world.issue, second)
+	world.settle(t)
+	requireBrowserListBuilt(t, world, "after a delivery attempt of the comment at the kept watermark", true)
+	asOfWrite(t, world.handler, http.MethodPatch, "/api/v1/comments/"+second, map[string]any{"body": "The second comment, edited."}, "alice")
+	world.settle(t)
+	requireBrowserListBuilt(t, world, "after the comment at the kept watermark was edited", true)
+	requireKeptMarksAsStored(t, world)
+}
+
+// freezeCommentListRows freezes every row of comment_list_marks and comment_watermarks in served's
+// database: VACUUM FREEZE, again until each row's xmin precedes its table's relfrozenxid, which a
+// row an older snapshot still saw would not.
+func freezeCommentListRows(t *testing.T, served *server) {
+	t.Helper()
+	ctx := context.Background()
+	testwait.Until(t, "every row of comment_list_marks and comment_watermarks frozen", func() (int64, bool) {
+		if _, err := served.deps.Store.Pool.Exec(ctx, `vacuum (freeze) comment_list_marks, comment_watermarks`); err != nil {
+			t.Fatalf("freeze the comment lists' rows: %v", err)
+		}
+		var unfrozen int64
+		if err := served.deps.Store.Pool.QueryRow(ctx, `
+			select (select count(*) from comment_list_marks m, pg_class c
+			        where c.oid = 'comment_list_marks'::regclass and age(m.xmin) <= age(c.relfrozenxid))
+			     + (select count(*) from comment_watermarks w, pg_class c
+			        where c.oid = 'comment_watermarks'::regclass and age(w.xmin) <= age(c.relfrozenxid))
+		`).Scan(&unfrozen); err != nil {
+			t.Fatalf("count the comment lists' rows not frozen: %v", err)
+		}
+		return unfrozen, unfrozen == 0
+	})
+}
+
+// VACUUM FREEZE leaves the xmin a read of a row answers as it was: since PostgreSQL 9.4 a frozen
+// row keeps the id of the transaction that wrote it, and a bit of its header says it is frozen. So
+// a list whose marks and watermark were frozen between a read and the next write builds from the
+// kept list, at the fast path (the mark at the kept watermark stands) and at the slow path (that
+// comment was written again, and every other mark is the one the list holds).
+func TestAKeptCommentListBuildsFromItsMarksOnceTheirRowsAreFrozen(t *testing.T) {
+	t.Parallel()
+	world, _ := newAsOfThreadWorld(t, "FROZE")
+	world.comment(t, map[string]any{"body": "The first comment."})
+	world.settle(t)
+	requireBrowserListBuilt(t, world, "at the first read", false)
+	world.comment(t, map[string]any{"body": "The second comment, <read> & kept."})
+	world.settle(t)
+	requireBrowserListBuilt(t, world, "at the read that takes the list's marks", true)
+
+	freezeCommentListRows(t, world.served)
+	third := world.comment(t, map[string]any{"body": "The third comment."})
+	world.settle(t)
+	requireBrowserListBuilt(t, world, "after the rows were frozen and a comment was written", true)
+	freezeCommentListRows(t, world.served)
+	claimCommentDelivery(t, world.served, world.issue, third)
+	world.settle(t)
+	requireBrowserListBuilt(t, world, "after the rows were frozen and the comment at the kept watermark was written again", true)
+}
+
+// restoredCommentList is one list a restore test takes back: where it is read, its owner, the
+// column of the rows that name that owner with its type and the value it holds there, the table of
+// the owner with the column of its key, and a write of a comment on it, which answers the
+// comment's id.
+type restoredCommentList struct {
+	target     string
+	owner      owner
+	column     string
+	columnType string
+	value      string
+	owners     string
+	ownerKey   string
+	comment    func(body string) string
+}
+
+// newRestoredCommentList starts a server with project on it and answers the server and one of its
+// comment lists: an issue's, or, where document is true, a project document's.
+func newRestoredCommentList(t *testing.T, project string, document bool) (*asOfThreadWorld, restoredCommentList) {
+	t.Helper()
+	world, _ := newAsOfThreadWorld(t, project)
+	if !document {
+		return world, restoredCommentList{
+			target: commentListOf(world.issue), owner: issueOwner(world.issue), column: "issue_key", columnType: "text", value: world.issue,
+			owners: "issues", ownerKey: "key",
+			comment: func(body string) string { return world.comment(t, map[string]any{"body": body}) },
+		}
+	}
+	id := decodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, asOfWrite(t, world.handler, http.MethodPost, "/api/v1/projects/"+project+"/artifacts",
+		map[string]string{"name": "notes.md", "content": "# Notes\n\nThe notes.\n"}, "alice")).Artifact.ID
+	return world, restoredCommentList{
+		target: "/api/v1/artifacts/" + id + "/comments", owner: owner{ArtifactID: &id}, column: "artifact_id", columnType: "uuid", value: id,
+		owners: "artifacts", ownerKey: "id",
+		comment: func(body string) string {
+			return decodeBody[model.Comment](t, asOfWrite(t, world.handler, http.MethodPost, "/api/v1/artifacts/"+id+"/comments",
+				map[string]any{"body": body}, "alice")).ID
+		},
+	}
+}
+
+// commentListHistory is what a restore puts back of one list beside its rows and events: its
+// watermark, every mark, and its owner's event sequence.
+type commentListHistory struct {
+	watermark int64
+	marked    []string
+	seqs      []int64
+	lastSeq   int64
+}
+
+// readCommentListHistory is list's history as the database holds it now.
+func readCommentListHistory(t *testing.T, served *server, list restoredCommentList) commentListHistory {
+	t.Helper()
+	var history commentListHistory
+	if err := served.deps.Store.Pool.QueryRow(context.Background(), `
+		select coalesce((select seq from comment_watermarks where `+list.column+` = $1), 0),
+		       coalesce((select array_agg(comment_id::text order by seq) from comment_list_marks where `+list.column+` = $1), '{}'),
+		       coalesce((select array_agg(seq order by seq) from comment_list_marks where `+list.column+` = $1), '{}'),
+		       (select last_seq from `+list.owners+` where `+list.ownerKey+` = $1)
+	`, list.value).Scan(&history.watermark, &history.marked, &history.seqs, &history.lastSeq); err != nil {
+		t.Fatalf("read the history of %s: %v", list.target, err)
+	}
+	return history
+}
+
+// markAt is the comment whose mark stands at seq on list, or "" where none does.
+func markAt(t *testing.T, served *server, list restoredCommentList, seq int64) string {
+	t.Helper()
+	var holder string
+	if err := served.deps.Store.Pool.QueryRow(context.Background(), `
+		select coalesce(string_agg(comment_id::text, ','), '') from comment_list_marks where `+list.column+` = $1 and seq = $2
+	`, list.value, seq).Scan(&holder); err != nil {
+		t.Fatalf("read the mark at %d of %s: %v", seq, list.target, err)
+	}
+	return holder
+}
+
+// restoreCommentList takes list back to history under the running server, as a database restore,
+// or a rewind in SQL, leaves it: the comments written since (gone) are deleted, every mark past
+// history's watermark is deleted and each mark history held that a later write moved is put back
+// at its value, the watermark stands at history's again, and each of also writes, through exec,
+// what else the case takes back. It writes in one transaction with the triggers off
+// (session_replication_role), as a restore writes, so it raises no watermark and marks nothing;
+// the watermark's row and the marks it puts back are written by that transaction, and every other
+// mark keeps the transaction that wrote it.
+func restoreCommentList(t *testing.T, served *server, list restoredCommentList, history commentListHistory, gone []string,
+	also ...func(exec func(statement string, args ...any))) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := served.deps.Store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("open the restore of %s: %v", list.target, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	exec := func(statement string, args ...any) {
+		if _, err := tx.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("restore %s: %s: %v", list.target, statement, err)
+		}
+	}
+	exec(`set local session_replication_role = replica`)
+	exec(`delete from comments where id = any($1::uuid[])`, gone)
+	exec(`delete from comment_list_marks where `+list.column+` = $1 and seq > $2`, list.value, history.watermark)
+	exec(`insert into comment_list_marks (`+list.column+`, comment_id, seq)
+		select $1::`+list.columnType+`, h.comment_id, h.seq from unnest($2::uuid[], $3::bigint[]) as h(comment_id, seq)
+		where not exists (select 1 from comment_list_marks m where m.`+list.column+` = $1::`+list.columnType+` and m.comment_id = h.comment_id)`,
+		list.value, history.marked, history.seqs)
+	exec(`update comment_watermarks set seq = $2 where `+list.column+` = $1`, list.value, history.watermark)
+	for _, write := range also {
+		write(exec)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the restore of %s: %v", list.target, err)
+	}
+}
+
+// restoreEvents takes list's owner's events back to history's event sequence, as a restore does:
+// the events past it are deleted and the owner's last_seq stands at it again.
+func restoreEvents(list restoredCommentList, history commentListHistory) func(exec func(statement string, args ...any)) {
+	return func(exec func(statement string, args ...any)) {
+		exec(`delete from events where `+list.column+` = $1 and seq > $2`, list.value, history.lastSeq)
+		exec(`update `+list.owners+` set last_seq = $2 where `+list.ownerKey+` = $1`, list.value, history.lastSeq)
+	}
+}
+
+// requireListAsMainAnswers fails unless the browser's read of list answers what main answers for
+// it now (wholeCommentList).
+func requireListAsMainAnswers(t *testing.T, world *asOfThreadWorld, list restoredCommentList, when string) {
+	t.Helper()
+	read := commentListBody(t, listRead(t, world.handler, list.target, browserListRead), "GET "+list.target+" "+when)
+	if whole := wholeCommentList(t, world.served, list.owner, "", true); !bytes.Equal(read, whole) {
+		t.Fatalf("GET %s %s answers other bytes than the list read whole:\n\tread:  %s\n\twhole: %s",
+			list.target, when, abbreviate(read), abbreviate(whole))
+	}
+}
+
+// requireListHoldsMarks fails unless the browser's kept list of list holds its owner's marks.
+func requireListHoldsMarks(t *testing.T, served *server, list restoredCommentList) {
+	t.Helper()
+	key := commentListKey{owner: list.value, document: list.owner.ArtifactID != nil, trees: true}
+	if kept := served.commentLists.get(key); kept == nil || kept.marks == nil {
+		t.Fatalf("the list at %s holds no marks, which this case is about", list.target)
+	}
+}
+
+// A database restored under a running server takes a list's history back, and the writes since
+// raise its watermark again, up to the kept one or past it: their marks then sit at or below the
+// kept watermark, where a build from the kept list does not look. At the kept watermark the raise
+// is another transaction's (commentListStamp); past it, the mark at the kept watermark is another
+// write's, and the marks at or below it are not the ones the list holds (commentList.continuedBy).
+// So the next read builds the list whole and answers what the database holds, on an issue's list
+// and on a project document's.
+func TestAKeptCommentListAnswersTheRestoredDatabaseOnceWritesCatchUp(t *testing.T) {
+	t.Parallel()
+	for _, document := range []bool{false, true} {
+		for _, writesAfter := range []int{3, 5} {
+			kind := "an issue's list"
+			if document {
+				kind = "a document's list"
+			}
+			t.Run(fmt.Sprintf("%s, %d writes after the restore", kind, writesAfter), func(t *testing.T) {
+				t.Parallel()
+				world, list := newRestoredCommentList(t, "RESTO", document)
+				served := world.served
+				list.comment("Written before the list was kept.")
+				world.settle(t)
+				commentListBody(t, listRead(t, world.handler, list.target, browserListRead), "GET "+list.target+" before the restore")
+				history := readCommentListHistory(t, served, list)
+				var gone []string
+				for n := range 3 {
+					gone = append(gone, list.comment(fmt.Sprintf("Written before the restore, %d.", n)))
+				}
+				world.settle(t)
+				commentListBody(t, listRead(t, world.handler, list.target, browserListRead), "GET "+list.target+" after the writes the restore takes back")
+				requireListHoldsMarks(t, served, list)
+				kept := readCommentListHistory(t, served, list).watermark
+
+				restoreCommentList(t, served, list, history, gone)
+				for n := range writesAfter {
+					list.comment(fmt.Sprintf("Written after the restore, %d.", n))
+				}
+				world.settle(t)
+				switch now := readCommentListHistory(t, served, list).watermark; {
+				case writesAfter == 3 && now != kept:
+					t.Fatalf("three writes after the restore raised the watermark to %d, want the %d the list was kept at, which this case is about", now, kept)
+				case writesAfter == 5 && now <= kept:
+					t.Fatalf("five writes after the restore raised the watermark to %d, want past the %d the list was kept at, which this case is about", now, kept)
+				}
+				requireListAsMainAnswers(t, world, list, "after the restore")
+			})
+		}
+	}
+}
+
+// The writes after a restore can bring both counters an issue's list validator stands on, its
+// watermark and the issue's last_seq, to the values a kept answer was read at, with other
+// comments. The transaction that raised the watermark is hashed beside them (commentListETag), so
+// the validator given before the restore is not answered 304, and the answer kept under it is not
+// written: the read answers what the database holds.
+func TestARestoreThatBringsACommentListsCountersBackAnswersNoValidatorOrAnswerGivenBeforeIt(t *testing.T) {
+	t.Parallel()
+	world, list := newRestoredCommentList(t, "RESTE", false)
+	served := world.served
+	list.comment("Written before the list was kept.")
+	world.settle(t)
+	commentListBody(t, listRead(t, world.handler, list.target, browserListRead), "GET "+list.target+" before the restore")
+	history := readCommentListHistory(t, served, list)
+	var gone []string
+	for n := range 3 {
+		gone = append(gone, list.comment(fmt.Sprintf("Written before the restore, %d.", n)))
+	}
+	world.settle(t)
+	etag := listETagOf(t, listRead(t, world.handler, list.target, browserListRead), "GET "+list.target+" before the restore")
+	before := readCommentListHistory(t, served, list)
+
+	restoreCommentList(t, served, list, history, gone, restoreEvents(list, history))
+	for n := range 3 {
+		list.comment(fmt.Sprintf("Written after the restore, %d.", n))
+	}
+	world.settle(t)
+	if after := readCommentListHistory(t, served, list); after.watermark != before.watermark || after.lastSeq != before.lastSeq {
+		t.Fatalf("the writes after the restore brought the watermark to %d and last_seq to %d, want the %d and %d the kept answer was read at, which this case is about",
+			after.watermark, after.lastSeq, before.watermark, before.lastSeq)
+	}
+
+	revalidated := listRead(t, world.handler, list.target, listReadOptions{trees: true, gzip: true, etag: etag})
+	if revalidated.Code == http.StatusNotModified {
+		t.Fatalf("GET %s with the validator given before the restore was answered 304 after it", list.target)
+	}
+	read := commentListBody(t, revalidated, "GET "+list.target+" with the validator given before the restore")
+	if whole := wholeCommentList(t, served, list.owner, "", true); !bytes.Equal(read, whole) {
+		t.Fatalf("GET %s with the validator given before the restore answers other bytes than the list read whole:\n\tread:  %s\n\twhole: %s",
+			list.target, abbreviate(read), abbreviate(whole))
+	}
+	requireListAsMainAnswers(t, world, list, "after the restore")
+}
+
+// The /api/v2 reads of a comment list, a page of an issue's and of a document's, hash the
+// watermark's stamp beside the two counters too (issueCommentsV2ETag, artifactCommentsV2ETag). So
+// a restore whose writes bring both counters back to the values a page was read at is answered
+// the page the database holds, not a 304 and not the page kept under the validator given before it.
+func TestARestoreThatBringsACommentListsCountersBackChangesItsV2Validator(t *testing.T) {
+	t.Parallel()
+	for _, document := range []bool{false, true} {
+		kind := "an issue's page"
+		if document {
+			kind = "a document's page"
+		}
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			world, list := newRestoredCommentList(t, "RESTV", document)
+			served := world.served
+			target := "/api/v2" + strings.TrimPrefix(list.target, "/api/v1")
+			list.comment("Written before the page was read.")
+			world.settle(t)
+			history := readCommentListHistory(t, served, list)
+			var gone []string
+			for n := range 3 {
+				gone = append(gone, list.comment(fmt.Sprintf("Written before the restore, %d.", n)))
+			}
+			world.settle(t)
+			etag := listETagOf(t, listRead(t, world.handler, target, listReadOptions{}), "GET "+target+" before the restore")
+			before := readCommentListHistory(t, served, list)
+
+			restoreCommentList(t, served, list, history, gone, restoreEvents(list, history))
+			for n := range 3 {
+				list.comment(fmt.Sprintf("Written after the restore, %d.", n))
+			}
+			world.settle(t)
+			if after := readCommentListHistory(t, served, list); after.watermark != before.watermark || after.lastSeq != before.lastSeq {
+				t.Fatalf("the writes after the restore brought the watermark to %d and last_seq to %d, want the %d and %d the page was read at, which this case is about",
+					after.watermark, after.lastSeq, before.watermark, before.lastSeq)
+			}
+
+			revalidated := listRead(t, world.handler, target, listReadOptions{etag: etag})
+			if revalidated.Code != http.StatusOK {
+				t.Fatalf("GET %s with the validator given before the restore: status=%d body=%s, want 200", target, revalidated.Code, revalidated.Body.String())
+			}
+			var listed page[struct {
+				ID string `json:"id"`
+			}]
+			if err := json.Unmarshal(revalidated.Body.Bytes(), &listed); err != nil {
+				t.Fatalf("decode GET %s: %v", target, err)
+			}
+			read := make([]string, len(listed.Items))
+			for index, comment := range listed.Items {
+				read[index] = comment.ID
+			}
+			var stored []string
+			if err := served.deps.Store.Pool.QueryRow(context.Background(), `
+				select coalesce(array_agg(id::text order by created_at, id), '{}') from comments where `+list.column+` = $1
+			`, list.value).Scan(&stored); err != nil {
+				t.Fatalf("read the comments of %s: %v", list.target, err)
+			}
+			if !slices.Equal(read, stored) {
+				t.Fatalf("GET %s after the restore lists the comments %v, want the %v the database holds", target, read, stored)
+			}
+		})
+	}
+}
+
+// A restore can take back the write of a comment written before it, the comment whose mark stood
+// at the kept watermark. The writes after the restore raise the watermark past the kept one, the
+// comment that comes to hold the kept watermark is written again, and so is the one that held it
+// before the restore: no mark stands at the kept watermark, and the former one's mark stands past
+// it again, as a build from the kept list would find it had no restore happened. The marks at or
+// below the kept watermark are not the ones the list holds, so the read builds the list whole and
+// answers what the database holds.
+func TestAKeptCommentListAnswersTheRestoredDatabaseWhenTheCommentAtItsWatermarkIsWrittenAgain(t *testing.T) {
+	t.Parallel()
+	world, list := newRestoredCommentList(t, "RESTA", false)
+	served, handler := world.served, world.handler
+	exec := func(statement string, args ...any) {
+		if _, err := served.deps.Store.Pool.Exec(context.Background(), statement, args...); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	former := list.comment("Written before the list was kept, and written again on both sides of the restore.")
+	world.settle(t)
+	commentListBody(t, listRead(t, handler, list.target, browserListRead), "GET "+list.target+" at the first read")
+	list.comment("Written before the list took its marks.")
+	world.settle(t)
+	commentListBody(t, listRead(t, handler, list.target, browserListRead), "GET "+list.target+" at the read that takes the list's marks")
+	history := readCommentListHistory(t, served, list)
+	var gone []string
+	for n := range 2 {
+		gone = append(gone, list.comment(fmt.Sprintf("Written before the restore, %d.", n)))
+	}
+	exec(`insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:s1', 'steer', 's1')`, former)
+	world.settle(t)
+	commentListBody(t, listRead(t, handler, list.target, browserListRead), "GET "+list.target+" after the writes the restore takes back")
+	requireListHoldsMarks(t, served, list)
+	kept := readCommentListHistory(t, served, list).watermark
+	if holder := markAt(t, served, list, kept); holder != former {
+		t.Fatalf("the mark at the kept watermark %d is %q's, want the comment written before the list was kept, which this case is about", kept, holder)
+	}
+
+	restoreCommentList(t, served, list, history, gone, func(exec func(statement string, args ...any)) {
+		exec(`delete from comment_mentions where comment_id = $1`, former)
+	})
+	for written := 0; readCommentListHistory(t, served, list).watermark < kept; written++ {
+		if written == 10 {
+			t.Fatalf("ten writes after the restore did not raise the watermark back to %d", kept)
+		}
+		list.comment(fmt.Sprintf("Written after the restore, %d.", written))
+	}
+	if holder := markAt(t, served, list, kept); holder != "" {
+		asOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+holder, map[string]any{"body": "Written after the restore, and edited."}, "alice")
+	}
+	asOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+former, map[string]any{"body": "Edited after the restore."}, "alice")
+	world.settle(t)
+	if holder := markAt(t, served, list, kept); holder != "" {
+		t.Fatalf("after the writes, %q's mark stands at the kept watermark %d, want none, which this case is about", holder, kept)
+	}
+	requireListAsMainAnswers(t, world, list, "after the restore")
 }
 
 // A comment list's compressed answer is its pieces in one deflate stream, and it inflates to the
@@ -228,7 +767,7 @@ func TestACommentListsCompressedAnswerInflatesToItsPlainAnswer(t *testing.T) {
 		}
 	}
 
-	first := newCommentList(1, start, rows, nil)
+	first := newCommentList(commentListStamp{watermark: 1}, start, rows, nil, nil)
 	if len(first.pieces) < 3 {
 		t.Fatalf("%d rows of %d bytes were compressed in %d pieces; this case needs several", len(rows), first.size, len(first.pieces))
 	}
@@ -239,14 +778,61 @@ func TestACommentListsCompressedAnswerInflatesToItsPlainAnswer(t *testing.T) {
 	for index := len(rows); index < len(rows)+5; index++ {
 		changed = append(changed, row(index, words))
 	}
-	next := newCommentList(2, start, changed, first.pieces)
+	next := newCommentList(commentListStamp{watermark: 2}, start, changed, first.pieces, nil)
 	requireInflates(next, "a build after a row was rewritten and rows were added")
 	if &next.pieces[0].deflated[0] != &first.pieces[0].deflated[0] {
 		t.Error("the first piece, which the change left alone, was compressed again")
 	}
 
-	empty := newCommentList(3, start, nil, nil)
+	empty := newCommentList(commentListStamp{watermark: 3}, start, nil, nil, nil)
 	if got := string(empty.plain()); got != "[]\n" || empty.size != len(got) {
 		t.Fatalf("the empty list answers %q (size %d), want %q", got, empty.size, "[]\n")
+	}
+}
+
+// A kept comment list is charged what keeping it costs: a cost for its entry, the bytes of its
+// key's strings and the whole arrays its rows, pieces and marks hold, not the part of them its JSON
+// fills. The ?artifact= scope in the key is text a caller chooses, and a scope no comment is
+// anchored in answers the empty list, so a caller asking for one made-up scope after another keeps
+// an empty list under each: each is charged its entry and its key, the oldest leave, and the lists
+// kept stay a bounded number. Charged only the JSON its rows and pieces fill, each empty list would
+// cost nothing and none would leave, until the map of keys filled the process.
+func TestAKeptCommentListIsChargedItsEntryItsKeyAndTheArraysItHolds(t *testing.T) {
+	t.Parallel()
+	const limit = 1 << 20
+	cache := newCommentListCache(limit)
+
+	encoded := append(make([]byte, 0, 64<<10), `{"id":"00000000-0000-0000-0000-000000000001"}`...)
+	row := &commentListRow{id: "00000000-0000-0000-0000-000000000001", encoded: encoded}
+	marks := make([]commentListMark, 1, 1024)
+	kept := newCommentList(commentListStamp{watermark: 1}, time.Time{}, []*commentListRow{row}, nil, marks)
+	key := commentListKey{owner: "KEPT-1", filter: strings.Repeat("f", 8<<10)}
+	cache.put(key, kept)
+	// A mark is a comment's 16 bytes, its value's 8 and its transaction's 4.
+	least := int64(cap(row.encoded) + cap(kept.pieces[0].deflated) + 28*cap(marks) + len(key.owner) + len(key.filter))
+	if held, _, _ := commentListCacheHolds(cache); held < least {
+		t.Fatalf("a list of one row, its %d bytes of JSON in an array of %d, with an array of %d marks under a key of %d bytes is charged %d bytes, less than the %d its arrays and its key hold",
+			len(row.encoded), cap(row.encoded), cap(marks), len(key.owner)+len(key.filter), held, least)
+	}
+
+	// An entry costs the map's slot, the order's element, the entry and the list, which come to
+	// more than 256 bytes on a 64-bit build, so a bound of 1 MiB holds fewer than 4,096 of them.
+	const most = limit / 256
+	empty := newCommentList(commentListStamp{}, time.Time{}, nil, nil, nil)
+	for index := range 10_000 {
+		cache.put(commentListKey{owner: key.owner, filter: fmt.Sprintf("made-up-%d", index)}, empty)
+		held, lists, evicted := commentListCacheHolds(cache)
+		switch {
+		case held > limit:
+			t.Fatalf("after %d empty lists the cache is charged %d, over its %d bound", index+1, held, limit)
+		case lists > most:
+			t.Fatalf("after %d empty lists the cache keeps %d of them, more than the %d its bound holds", index+1, lists, most)
+		case evicted > 0 && 2*evicted >= lists:
+			t.Fatalf("after %d empty lists the cache's map holds the slots of %d dropped lists beside %d kept ones, want it made afresh once the dropped are half the kept",
+				index+1, evicted, lists)
+		}
+	}
+	if cache.get(key) != nil {
+		t.Error("the first list was kept though the empty lists that followed it passed the cache's whole bound")
 	}
 }

@@ -49,9 +49,14 @@ func coldFeedUnstoredTrees(b *testing.B, database *store.Store) {
 }
 
 // coldFeedFiller is the value coldFeedDisplayCache empties the display cache with: the longest
-// tree the cache keeps at all, which with its key and its entry is charged exactly the cache's
-// bound. Its array is made exactly that long, so its capacity is that length.
-func coldFeedFiller() json.RawMessage { return make(json.RawMessage, pmdoc.DisplayTreeLongestKept) }
+// tree the cache in force keeps (pmdoc.DisplayCacheBound), which with its key and its entry is
+// charged exactly that bound. What the cache charges a tree beyond its array is what the smallest
+// bound leaves past the longest tree it keeps (pmdoc.DisplayTreeLongestKept). Its array is made
+// exactly that long, so its capacity is that length.
+func coldFeedFiller() json.RawMessage {
+	entry := int64(pmdoc.DisplayCacheBytes - pmdoc.DisplayTreeLongestKept)
+	return make(json.RawMessage, pmdoc.DisplayCacheBound()-entry)
+}
 
 // BenchmarkTheActivityFeedsColdRead measures GET /api/v1/issues/{key}/events as a server answers
 // it when nothing it kept is there to answer from. Every arm goes through the mux Register

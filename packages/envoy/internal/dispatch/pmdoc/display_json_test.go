@@ -3,6 +3,9 @@ package pmdoc
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"os/exec"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -64,6 +67,36 @@ func TestTheDisplayCacheHoldsItsBound(t *testing.T) {
 	cache.Put(displayCacheKey{sum: [32]byte{4}}, make(json.RawMessage, 65))
 	if _, held := cache.Get(displayCacheKey{sum: [32]byte{4}}); held {
 		t.Errorf("a tree larger than the whole cache was kept")
+	}
+}
+
+func TestTheDisplayCacheReadsTheMemoryLimitOnFirstUse(t *testing.T) {
+	// Not parallel: the child changes the process's Go memory limit.
+	const child = "PMDOC_DISPLAY_CACHE_LIMIT_CHILD"
+	if os.Getenv(child) != "1" {
+		command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTheDisplayCacheReadsTheMemoryLimitOnFirstUse$")
+		command.Env = append(os.Environ(), child+"=1", "GOMEMLIMIT=4GiB")
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("first-use memory limit: %v\n%s", err, output)
+		}
+		return
+	}
+
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(2 << 30))
+	const markdown = "Only this child reads this display tree."
+	tree := DisplayJSON(markdown, DisplayLatest)
+	if len(tree) == 0 {
+		t.Fatal("the first display read returned no tree")
+	}
+	if got := DisplayCacheBound(); got != 128<<20 {
+		t.Fatalf("display cache bound = %d, want %d after setting the Go limit before first use", got, 128<<20)
+	}
+	debug.SetMemoryLimit(8 << 30)
+	if got := DisplayCacheBound(); got != 128<<20 {
+		t.Errorf("display cache bound changed after first use: %d, want %d", got, 128<<20)
+	}
+	if held, ok := HeldDisplayTree(TextSum(markdown), DisplayLatest); !ok || !bytes.Equal(held, tree) {
+		t.Error("the first display tree was not kept")
 	}
 }
 

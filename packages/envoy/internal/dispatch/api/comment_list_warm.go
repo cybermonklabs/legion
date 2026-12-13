@@ -35,16 +35,21 @@ var commentListWarm = commentListWarmPlan{active: 7 * 24 * time.Hour, minComment
 // plan.minComments comments, the largest first, up to plan.lists of them, while the kept lists
 // hold less than three quarters of their bound. After each build it waits as long as the build
 // took, so it holds at most half of one connection. It builds what a read would build
-// (commentListAnswer), so the next read of the list builds from the kept one. It stops when ctx
-// ends; a list it could not build is logged and left to its first read.
+// (commentListAnswer), so the next read of the list builds from the kept one. It waits and reads
+// the time on the server's clock. It stops when ctx ends; a list it could not build is logged and
+// left to its first read.
+//
+// The candidates are read once a start, over the issues heap, which a scan reads whole in less than
+// any index of events reads a week of events.
 func (s *server) warmCommentLists(ctx context.Context, plan commentListWarmPlan) {
 	if s.commentLists == nil || s.deps.Store == nil {
 		return
 	}
-	if plan.spread > 0 && !waitOrDone(ctx, rand.N(plan.spread)) {
+	clock := s.clock()
+	if plan.spread > 0 && clock.Sleep(ctx, rand.N(plan.spread)) != nil {
 		return
 	}
-	started := time.Now()
+	started := clock.Now()
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select i.key from issues i
 		cross join lateral (select count(*) as comments from comments c where c.issue_key = i.key) counted
@@ -66,7 +71,7 @@ func (s *server) warmCommentLists(ctx context.Context, plan commentListWarmPlan)
 		if s.commentLists.nearlyFull() {
 			break
 		}
-		built := time.Now()
+		built := clock.Now()
 		owner := issueOwner(key)
 		basis, err := s.readCommentListBasis(ctx, owner)
 		if err == nil {
@@ -80,21 +85,9 @@ func (s *server) warmCommentLists(ctx context.Context, plan commentListWarmPlan)
 			continue
 		}
 		warmed++
-		if !waitOrDone(ctx, time.Since(built)) {
+		if clock.Sleep(ctx, clock.Now().Sub(built)) != nil {
 			return
 		}
 	}
-	slog.Info("dispatch: warmed comment lists", "lists", warmed, "counted", len(keys), "elapsed_ms", time.Since(started).Milliseconds())
-}
-
-// waitOrDone waits for d and answers true, or answers false as soon as ctx ends.
-func waitOrDone(ctx context.Context, d time.Duration) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
+	slog.Info("dispatch: warmed comment lists", "lists", warmed, "counted", len(keys), "elapsed_ms", clock.Now().Sub(started).Milliseconds())
 }

@@ -9,9 +9,9 @@ import (
 )
 
 // A starting server builds and keeps the browser's list of each issue with a recent event and
-// enough comments, so the first read of that list builds from the kept one and answers what the
-// whole build answers. An issue with too few comments, and one with no recent event, are left to
-// their first read.
+// enough comments, so the first read of that list builds from the kept one and answers what main
+// answers for it. An issue with too few comments, and one with no recent event, are left to their
+// first read.
 func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 	t.Parallel()
 	world, _ := newAsOfThreadWorld(t, "WARMC")
@@ -22,7 +22,7 @@ func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 	large := world.issue
 	small := asOfIssue(t, handler, map[string]any{"project": "WARMC", "title": "One comment"}).Key
 	quiet := asOfIssue(t, handler, map[string]any{"project": "WARMC", "title": "No recent event"}).Key
-	for _, body := range []string{"First.", "Second.", "Third."} {
+	for _, body := range []string{"First.", "Second.", "Third, with <markup> & an ampersand."} {
 		comment(large, body)
 		comment(quiet, body)
 	}
@@ -42,16 +42,13 @@ func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 	}
 
 	target := commentListOf(large)
-	browser := listReadOptions{trees: true, gzip: true}
-	updated, built := served.commentLists.updated.Load(), served.commentLists.built.Load()
-	warm := commentListBody(t, listRead(t, handler, target, browser), "GET "+target+" after the warm-up")
-	if served.commentLists.updated.Load() == updated || served.commentLists.built.Load() != built {
+	key := commentListKey{owner: large, trees: true}
+	warmed := served.commentLists.get(key)
+	warm := commentListBody(t, listRead(t, handler, target, browserListRead), "GET "+target+" after the warm-up")
+	if !sharesRows(warmed, served.commentLists.get(key)) {
 		t.Fatalf("the first read of %s after the warm-up was built whole, not from the list the warm-up kept", target)
 	}
-	served.commentLists.forget()
-	served.listAnswers = newListAnswerCache(listAnswerCacheBytes)
-	whole := commentListBody(t, listRead(t, handler, target, browser), "GET "+target+", built whole")
-	if !bytes.Equal(warm, whole) {
-		t.Fatalf("the read after the warm-up answers other bytes than the whole build:\n\twarm:  %s\n\twhole: %s", abbreviate(warm), abbreviate(whole))
+	if whole := wholeCommentList(t, served, issueOwner(large), "", true); !bytes.Equal(warm, whole) {
+		t.Fatalf("the read after the warm-up answers other bytes than the list read whole:\n\twarm:  %s\n\twhole: %s", abbreviate(warm), abbreviate(whole))
 	}
 }

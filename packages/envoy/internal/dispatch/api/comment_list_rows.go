@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"compress/flate"
+	"compress/gzip"
 	"container/list"
 	"context"
 	"encoding/binary"
@@ -12,12 +13,12 @@ import (
 	"io"
 	"net/http"
 	"sync"
-	"sync/atomic"
 	"time"
+	"unsafe"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -36,7 +37,7 @@ import (
 // another item (refs.ReplyBlocks); every build reads the block of each such row again.
 
 // commentListCacheBytes is the least the kept lists may hold, and their bound where the process's
-// memory is not known; a server holds a share of its memory between this and 1 GiB
+// memory is not known; a server holds a share of its memory between this and memorybudget.Ceiling
 // (memorybudget.Share, register).
 const commentListCacheBytes = 64 << 20
 
@@ -46,9 +47,16 @@ const commentListCacheBytes = 64 << 20
 // mebibyte of comment JSON compresses in about two milliseconds.
 const commentListPieceBytes = 256 << 10
 
-// commentListRowBytes is what a kept row costs beyond its JSON: the row itself, its pointer in the
-// list and the slice headers of the pieces that hold it, rounded up.
+// commentListRowBytes is what a kept row costs beyond the arrays it points at: the row itself,
+// 88 bytes on a 64-bit build that the allocator rounds to 96, rounded up again.
 const commentListRowBytes = 128
+
+// commentListEntryBytes is what one kept list costs beyond what its rows, pieces and marks hold
+// (commentList.charge) and the bytes of its key's strings: the cache's entry, its slot in the map
+// and its element in the order, and the list itself. It is a round number above what those come to
+// on a 64-bit build, because the figure it keeps honest is the memory a flood of empty lists under
+// ?artifact= scopes a caller chooses takes, and that flood is all entry and no list.
+const commentListEntryBytes = 512
 
 // commentListKey names one kept list: its owner as the request spelled it, whether that owner is a
 // document rather than an issue, the ?artifact= scope and the trees variant, each of which gives
@@ -61,13 +69,15 @@ type commentListKey struct {
 }
 
 // commentListRow is one comment of a kept list: what orders it, its JSON exactly as the answer
-// writes it, and, for a comment that answers a block, the comment itself, whose block every build
-// reads again. A row is never changed once made, so two lists share the rows they both hold.
+// writes it, and, for a comment that answers a block, the node of that block and where in the JSON
+// its block starts, which is what every build needs to read the block again and write it in place.
+// A row is never changed once made, so two lists share the rows they both hold.
 type commentListRow struct {
-	id        string
-	createdAt time.Time
-	encoded   []byte
-	replying  *model.Comment
+	id             string
+	createdAt      time.Time
+	encoded        []byte
+	repliesToBlock string
+	blockAt        int
 }
 
 // commentListPiece is a run of a kept list's rows compressed on its own as raw deflate, flushed to
@@ -80,23 +90,59 @@ type commentListPiece struct {
 	deflated []byte
 }
 
-// commentList is a kept list: the watermark and the issue's created_at it was read at, its rows in
-// list order, and its pieces, which cover the rows in order.
-type commentList struct {
+// commentListStamp names one state of a comment list's history: the watermark; raisedBy, the
+// transaction that last raised it (Postgres's xmin of its comment_watermarks row, 0 where no row
+// stands); and epoch, the moment the database server started, as docs.DocumentStamp names a
+// document's state by the transaction that wrote its head. The watermark alone names no state: a
+// database taken back under a running server sets it back, and the writes after raise it again
+// through values it held before, with other comments. Each raise is a transaction of its own, and
+// a restore writes the row under one of its own. A restore that sets the transaction counter back
+// (a point-in-time recovery, a failover to a replica that lost the newest commits, a load into
+// another cluster) runs on another start of a server, which the epoch tells apart, so two readings
+// of one stamp read one history. That costs one whole build of each kept list, and a new validator
+// of each list, after each restart of the database server. xmin is 32 bits and wraps: a false
+// match needs the watermark raised to the same value by a transaction exactly 2^32 after the raise
+// it replaced, on one run of the server, while a list read at the old one is still kept.
+type commentListStamp struct {
 	watermark int64
+	raisedBy  uint32
+	epoch     int64
+}
+
+// commentListStampSQL is the select list of a list's stamp, read from w, the list's
+// comment_watermarks row as a table of its seq and its xmin, empty where the list has no row.
+const commentListStampSQL = `coalesce(w.seq, 0), coalesce(w.xmin, '0'::xid),
+	floor(extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint`
+
+// commentListMark is one row of comment_list_marks as a kept list holds it: the comment, the value
+// its mark holds, and the transaction that wrote the mark.
+type commentListMark struct {
+	comment [16]byte
+	seq     int64
+	xmin    uint32
+}
+
+// commentList is a kept list: the stamp and the issue's created_at it was read at, its rows in list
+// order, and its pieces, which cover the rows in order.
+type commentList struct {
+	commentListStamp
 	createdAt time.Time
 	rows      []*commentListRow
 	pieces    []commentListPiece
+	// marks is every mark of the list's owner at or below its watermark, by comment, as they stood
+	// there (updateCommentList), or nil where the list holds none: a whole build reads none.
+	marks []commentListMark
 	// size is the length of the plain answer, and deflated the length of its pieces compressed.
 	size     int
 	deflated int
-	charge   int64
+	// charge is what the rows, the pieces and the marks hold (newCommentList); the cache charges it
+	// beside the list's entry and key (commentListEntrySize).
+	charge int64
 }
 
 // commentListCache is the lists one server keeps, least recently used first out, under a bound
 // on what they hold. Unlike the answers it keeps by content (listAnswerCache), a key here is a
-// list and its value is replaced by each build. built and updated count the whole builds and the
-// builds from a kept list, which a test reads to tell the two apart; nothing else reads them.
+// list and its value is replaced by each build.
 type commentListCache struct {
 	limit int64
 
@@ -104,17 +150,30 @@ type commentListCache struct {
 	held  int64
 	items map[commentListKey]*list.Element
 	order *list.List // of *commentListEntry, the most recently used at the front
-
-	built, updated atomic.Uint64
+	// evicted is how many entries the cache has dropped since items was last made (renewItems).
+	evicted int
 }
 
+// commentListEntry is one kept list with the key that finds it, so a drop removes the map's entry
+// from the list's own element, and what the cache charged for it (commentListEntrySize), so a drop
+// gives back exactly what the entry added.
 type commentListEntry struct {
 	key  commentListKey
 	list *commentList
+	size int64
 }
 
 func newCommentListCache(limit int64) *commentListCache {
 	return &commentListCache{limit: limit, items: map[commentListKey]*list.Element{}, order: list.New()}
+}
+
+// commentListEntrySize is what keeping kept under key costs this process: what its rows and pieces
+// hold, the bytes of the key's own strings, and the entry itself. The ?artifact= scope in the key
+// is text a caller chooses, and a scope no comment is anchored in answers the empty list, which
+// holds nothing else; charged only its rows and pieces, each such list would cost the cache
+// nothing and none would ever leave it.
+func commentListEntrySize(key commentListKey, kept *commentList) int64 {
+	return kept.charge + int64(len(key.owner)+len(key.filter)) + commentListEntryBytes
 }
 
 // get is the list kept under key, or nil. A nil cache, a server a test built directly, keeps
@@ -141,33 +200,53 @@ func (c *commentListCache) put(key commentListKey, kept *commentList) {
 	if c == nil {
 		return
 	}
+	size := commentListEntrySize(key, kept)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if element, held := c.items[key]; held {
-		c.held -= element.Value.(*commentListEntry).list.charge
-		c.order.Remove(element)
-		delete(c.items, key)
+	element, held := c.items[key]
+	switch {
+	case size > c.limit && held:
+		c.drop(element)
+	case size > c.limit:
+	case held:
+		entry := element.Value.(*commentListEntry)
+		c.held += size - entry.size
+		entry.list, entry.size = kept, size
+		c.order.MoveToFront(element)
+	default:
+		c.items[key] = c.order.PushFront(&commentListEntry{key: key, list: kept, size: size})
+		c.held += size
 	}
-	if kept.charge > c.limit {
-		return
-	}
-	c.items[key] = c.order.PushFront(&commentListEntry{key: key, list: kept})
-	c.held += kept.charge
+	// Each list kept is charged within the bound, so while the bound is passed the cache holds two
+	// lists or more, and the back of the order is not the one just put at its front.
 	for c.held > c.limit {
-		evicted := c.order.Remove(c.order.Back()).(*commentListEntry)
-		delete(c.items, evicted.key)
-		c.held -= evicted.list.charge
+		c.drop(c.order.Back())
+	}
+	if c.evicted > 0 && 2*c.evicted >= len(c.items) {
+		c.renewItems()
 	}
 }
 
-// forget drops every kept list, so the next read of each builds it whole. Only a test calls it,
-// to read the whole build's answer beside the one built from a kept list.
-func (c *commentListCache) forget() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.items = map[commentListKey]*list.Element{}
-	c.order.Init()
-	c.held = 0
+// drop takes element's list out of the cache.
+func (c *commentListCache) drop(element *list.Element) {
+	entry := c.order.Remove(element).(*commentListEntry)
+	delete(c.items, entry.key)
+	c.held -= entry.size
+	c.evicted++
+}
+
+// renewItems makes items afresh, so the slots of the keys dropped since it was last made go with
+// the old map, as bytelru.Cache renews its own and for the same reason: a Go map keeps the slot of
+// a deleted key, so the map of a cache that drops lists for days would grow past what an entry's
+// fixed charge covers. put calls it each time the cache has dropped half as many entries as it
+// holds, and makes the new map for a quarter more keys than it holds, as bytelru does.
+func (c *commentListCache) renewItems() {
+	items := make(map[commentListKey]*list.Element, len(c.items)+len(c.items)/4)
+	for key, element := range c.items {
+		items[key] = element
+	}
+	c.items = items
+	c.evicted = 0
 }
 
 // nearlyFull says whether the kept lists hold three quarters of their bound, past which a list a
@@ -181,7 +260,7 @@ func (c *commentListCache) nearlyFull() bool {
 // commentListAnswer is the list owner answers at the present, scoped to filter and read with or
 // without its display trees, built from the list kept for it where there is one and whole
 // otherwise; basis is what the request's validator was read from. The list is kept for the next
-// read unless no row holds its owner (writeListAnswer says why).
+// read unless no row holds its owner (writeKeptListAnswer says why).
 func (s *server) commentListAnswer(ctx context.Context, owner owner, filter, name string, trees bool, basis commentListBasis) (*commentList, error) {
 	key := commentListKey{owner: name, document: owner.ArtifactID != nil, filter: filter, trees: trees}
 	var answer *commentList
@@ -202,22 +281,23 @@ func (s *server) commentListAnswer(ctx context.Context, owner owner, filter, nam
 	return answer, nil
 }
 
-// buildCommentList reads owner's list whole, as every read did before lists were kept. The list is
-// kept at the watermark the request's validator read, which is no later than the rows it reads, so
-// a write between the two is read again by the next build rather than missed.
+// buildCommentList reads owner's list whole (loadOwnerComments). The list is kept at the stamp the
+// request's validator read, which is no later than the rows it reads, so a write between the two
+// is read again by the next build rather than missed. It holds no marks: reading them would add a
+// statement to every whole build, so its first update reads them (updateCommentList).
 func (s *server) buildCommentList(ctx context.Context, owner owner, filter string, trees bool, basis commentListBasis) (*commentList, error) {
 	comments, err := s.loadOwnerComments(ctx, s.deps.Store.Pool, everyReader, owner, filter)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.encodeCommentListRows(ctx, comments, trees)
+	reader := s.readDisplayTrees(ctx, trees)
+	reads := shapedComments(comments, reader)
+	reader.resolve()
+	rows, err := newCommentListRows(comments, reads)
 	if err != nil {
 		return nil, err
 	}
-	if s.commentLists != nil {
-		s.commentLists.built.Add(1)
-	}
-	return newCommentList(basis.watermark, basis.createdAt, rows, nil), nil
+	return newCommentList(basis.commentListStamp, basis.createdAt, rows, nil, nil), nil
 }
 
 // updateCommentList builds owner's list from kept: it reads, in one snapshot, the comments marked
@@ -225,57 +305,89 @@ func (s *server) buildCommentList(ctx context.Context, owner owner, filter strin
 // answers one names, and keeps every other row as kept holds it. The snapshot is what makes the
 // answer one the whole build could have given: a row that no mark past the watermark names had no
 // write after it, so kept holds it as the snapshot does, and a write of two rows is read whole or
-// not at all.
+// not at all. That holds only where the history the snapshot reads continues the one kept was read
+// at (commentList.continuedBy); where it does not, the list is built whole and kept at the stamp
+// the snapshot read. The new list holds kept's marks with each marked comment's mark as it stands
+// now.
+//
+// A list built whole holds no marks, so its first update reads every mark of the owner at or below
+// the new watermark in its first statement, and builds from kept only where the mark at kept's
+// watermark still stands; elsewhere it builds the list whole again, holding none. That costs a
+// whole build of each read whose kept watermark's comment was written again before the list held
+// marks: a read or two after a process starts, or after a list was built whole, of a list whose
+// newest comment is being delivered.
 func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner owner, filter string, trees bool) (*commentList, error) {
+	column, value, err := commentOwnerColumn(owner)
+	if err != nil {
+		return nil, err
+	}
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	ownerColumn, ownerValue, err := commentOwnerColumn(owner)
+	var now commentListStamp
+	var marked, seeded commentListMarkColumns
+	var fence []uint32
+	seed := `'{}'::uuid[], '{}'::bigint[], '{}'::xid[]`
+	if kept.marks == nil {
+		seed = commentListMarksSQL(column, "m.seq <= coalesce(w.seq, 0)")
+	}
+	if err := tx.QueryRow(ctx, `
+		select `+commentListStampSQL+`,
+		       `+commentListMarksSQL(column, "m.seq > $2")+`,
+		       array(select m.xmin from comment_list_marks m where m.`+column+` = $1 and m.seq = $2),
+		       `+seed+`
+		from (values (1)) as one(x) left join (select seq, xmin from comment_watermarks where `+column+` = $1) w on true
+	`, value, kept.watermark).Scan(&now.watermark, &now.raisedBy, &now.epoch,
+		&marked.comments, &marked.seqs, &marked.xmins, &fence, &seeded.comments, &seeded.seqs, &seeded.xmins); err != nil {
+		return nil, fmt.Errorf("read the comments marked past the kept list: %w", err)
+	}
+	markedMarks := marked.marks()
+	continues, err := kept.continuedBy(ctx, tx, column, value, now, markedMarks, fence)
 	if err != nil {
 		return nil, err
 	}
-	var watermark int64
-	var marked []string
-	if err := tx.QueryRow(ctx, `
-		select coalesce((select seq from comment_watermarks where `+ownerColumn+` = $1), 0),
-		       array(select comment_id::text from comment_list_marks where `+ownerColumn+` = $1 and seq > $2)
-	`, ownerValue, kept.watermark).Scan(&watermark, &marked); err != nil {
-		return nil, fmt.Errorf("read the comments marked past the kept list: %w", err)
-	}
-	// A watermark below the kept one has started again - a database restored under a running
-	// server - and the marks of what was written since may not pass the kept watermark at all.
-	if watermark < kept.watermark {
+	if !continues {
 		_ = tx.Rollback(ctx)
-		return s.buildCommentList(ctx, owner, filter, trees, commentListBasis{watermark: watermark, createdAt: kept.createdAt})
+		return s.buildCommentList(ctx, owner, filter, trees, commentListBasis{commentListStamp: now, createdAt: kept.createdAt})
+	}
+	marks := mergeCommentListMarks(kept.marks, markedMarks)
+	if kept.marks == nil {
+		marks = seeded.marks()
+	}
+	ids := make([]string, len(markedMarks))
+	changed := make(map[string]bool, len(markedMarks))
+	for index, mark := range markedMarks {
+		ids[index] = uuid.UUID(mark.comment).String()
+		changed[ids[index]] = true
 	}
 	var fresh []model.Comment
-	if len(marked) > 0 {
-		if fresh, err = readMarkedComments(ctx, tx, ownerColumn, ownerValue, filter, marked); err != nil {
-			return nil, err
+	if len(ids) > 0 {
+		if fresh, err = readOwnerCommentsAmong(ctx, tx, owner, filter, ids); err != nil {
+			return nil, fmt.Errorf("read the marked comments: %w", err)
 		}
 		if err := hydrateCommentSides(ctx, tx, fresh); err != nil {
 			return nil, err
 		}
 	}
-	changed := make(map[string]bool, len(marked))
-	for _, id := range marked {
-		changed[id] = true
-	}
-	// Every comment whose block is read again: the fresh ones and each kept row that answers a
-	// block, which its own mark does not cover.
-	reread := fresh
+	// Every comment whose block is read again: the fresh ones, and each kept row that answers a
+	// block, which its own mark does not cover. A kept row is read again as its id and the node it
+	// answers, which is all the read of a block takes of a reply.
+	var again []*commentListRow
 	for _, row := range kept.rows {
-		if row.replying != nil && !changed[row.id] {
-			again := *row.replying
-			again.ReplyBlock = nil
-			reread = append(reread, again)
+		if row.repliesToBlock != "" && !changed[row.id] {
+			again = append(again, row)
 		}
 	}
-	replies := make([]*model.Comment, len(reread))
-	for index := range reread {
-		replies[index] = &reread[index]
+	asked := make([]model.Comment, len(again))
+	replies := make([]*model.Comment, 0, len(fresh)+len(again))
+	for index := range fresh {
+		replies = append(replies, &fresh[index])
+	}
+	for index, row := range again {
+		asked[index] = model.Comment{ID: row.id, RepliesToBlock: &row.repliesToBlock}
+		replies = append(replies, &asked[index])
 	}
 	if err := hydrateCommentReplyBlocks(ctx, tx, everyReader, replies...); err != nil {
 		return nil, err
@@ -283,14 +395,28 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	encoded, err := s.encodeCommentListRows(ctx, reread, trees)
+	// One read of display trees for the fresh rows and the blocks read again, as one whole build
+	// reads them.
+	reader := s.readDisplayTrees(ctx, trees)
+	reads := shapedComments(fresh, reader)
+	blocks := make([]*replyBlockRead, len(asked))
+	for index := range asked {
+		blocks[index] = newReplyBlockRead(asked[index].ReplyBlock, reader)
+	}
+	reader.resolve()
+	freshRows, err := newCommentListRows(fresh, reads)
 	if err != nil {
 		return nil, err
 	}
-	freshRows := encoded[:len(fresh)]
-	rebuilt := make(map[string]*commentListRow, len(encoded)-len(fresh))
-	for _, row := range encoded[len(fresh):] {
-		rebuilt[row.id] = row
+	rebuilt := make(map[*commentListRow]*commentListRow, len(again))
+	for index, row := range again {
+		block, err := json.Marshal(blocks[index])
+		if err != nil {
+			return nil, fmt.Errorf("encode the list answer: %w", err)
+		}
+		if !bytes.Equal(row.encoded[row.blockAt:len(row.encoded)-1], block) {
+			rebuilt[row] = row.withBlock(block)
+		}
 	}
 	rows := make([]*commentListRow, 0, len(kept.rows)+len(freshRows))
 	next := 0
@@ -298,8 +424,8 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 		if changed[row.id] {
 			continue
 		}
-		if again, read := rebuilt[row.id]; read && !bytes.Equal(again.encoded, row.encoded) {
-			row = again
+		if rewritten, read := rebuilt[row]; read {
+			row = rewritten
 		}
 		for next < len(freshRows) && commentListOrder(freshRows[next], row) < 0 {
 			rows = append(rows, freshRows[next])
@@ -308,51 +434,122 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 		rows = append(rows, row)
 	}
 	rows = append(rows, freshRows[next:]...)
-	if s.commentLists != nil {
-		s.commentLists.updated.Add(1)
-	}
-	return newCommentList(watermark, kept.createdAt, rows, kept.pieces), nil
+	return newCommentList(now, kept.createdAt, rows, kept.pieces, marks), nil
 }
 
-// commentOwnerColumn is the column of a comments row that names owner, with the value it holds.
-func commentOwnerColumn(owner owner) (column, value string, err error) {
+// continuedBy says whether now, a stamp read in tx's snapshot, continues the history l was read at,
+// so that the comments marked past l's watermark (marked, by comment) are every change since. The
+// database server must not have restarted (the epoch), and:
+//   - the watermark stands at l's, raised by the same transaction; or
+//   - it stands past l's, and the one mark at l's watermark (fence, the transaction of each mark
+//     there) is the one l's raise wrote, which no later write of its comment has moved; or
+//   - it stands past l's, l holds its marks, and every mark at or below l's watermark, read in tx's
+//     snapshot by a statement of its own, is the one l holds, but for the comments marked past it.
+//
+// Each mark holds the newest value its comment raised the list to, so in a continuous history the
+// marks at or below a watermark change only by moving past it: a write of the comment whose mark
+// stood at l's watermark, as its own delivery attempts make within seconds of its post, only moves
+// it past. A restore writes the marks it loads under its own transaction, a rewind deletes or
+// rewrites the marks past its point, and the writes after either land at or below l's watermark
+// under new transactions, so each leaves a mark there that l does not hold.
+func (l *commentList) continuedBy(ctx context.Context, tx pgx.Tx, column, value string, now commentListStamp, marked []commentListMark, fence []uint32) (bool, error) {
 	switch {
-	case owner.IssueKey != nil:
-		return "issue_key", *owner.IssueKey, nil
-	case owner.ArtifactID != nil:
-		return "artifact_id", *owner.ArtifactID, nil
+	case now.epoch != l.epoch || now.watermark < l.watermark:
+		return false, nil
+	case now.watermark == l.watermark:
+		return now.raisedBy == l.raisedBy, nil
+	case len(fence) == 1 && fence[0] == l.raisedBy:
+		return true, nil
+	case l.marks == nil:
+		return false, nil
 	}
-	return "", "", errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+	var stood commentListMarkColumns
+	if err := tx.QueryRow(ctx, `select `+commentListMarksSQL(column, "m.seq <= $2"), value, l.watermark).
+		Scan(&stood.comments, &stood.seqs, &stood.xmins); err != nil {
+		return false, fmt.Errorf("read the marks at or below the kept list's watermark: %w", err)
+	}
+	return marksStand(l.marks, marked, stood.marks()), nil
 }
 
-// readMarkedComments is the comments among marked that are on the owner's list now, in list order:
-// a marked comment that is gone, or that a write moved off the list or out of its ?artifact= scope,
-// is not among them, and so leaves the list.
-func readMarkedComments(ctx context.Context, q queryer, ownerColumn, ownerValue, filter string, marked []string) ([]model.Comment, error) {
-	rows, err := q.Query(ctx, `
-		select `+commentColumns+`
-		from comments
-		where id = any($1::uuid[]) and `+ownerColumn+` = $2 and ($3 = '' or anchor->>'artifact_id' = $3)
-		order by created_at, id
-	`, marked, ownerValue, filter)
-	if err != nil {
-		return nil, fmt.Errorf("read the marked comments: %w", err)
-	}
-	comments, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return scanComment(row) })
-	if err != nil {
-		return nil, fmt.Errorf("read the marked comments: %w", err)
-	}
-	return comments, nil
+// commentListMarksSQL is three array subqueries over the marks of the owner whose column is $1 that
+// where admits, each by comment: their comments, their values and their transactions.
+func commentListMarksSQL(column, where string) string {
+	from := ` from comment_list_marks m where m.` + column + ` = $1 and ` + where + ` order by m.comment_id)`
+	return `array(select m.comment_id` + from + `, array(select m.seq` + from + `, array(select m.xmin` + from
 }
 
-// encodeCommentListRows shapes comments as the list shows them, reads their display trees in one
-// read where trees asks for them, and encodes each row exactly as the list's encoder writes it in
-// the answer (encodeListAnswer): json.Marshal and the encoder share one encoding, HTML escaping
-// included, and an element of a slice is addressable, which a pointer to it keeps.
-func (s *server) encodeCommentListRows(ctx context.Context, comments []model.Comment, trees bool) ([]*commentListRow, error) {
-	reader := s.readDisplayTrees(ctx, trees)
-	reads := shapedComments(comments, reader)
-	reader.resolve()
+// commentListMarkColumns is marks as commentListMarksSQL reads them, one array a column.
+type commentListMarkColumns struct {
+	comments [][16]byte
+	seqs     []int64
+	xmins    []uint32
+}
+
+// marks is the columns as one mark a comment, by comment, and never nil.
+func (c commentListMarkColumns) marks() []commentListMark {
+	marks := make([]commentListMark, len(c.comments))
+	for index := range marks {
+		marks[index] = commentListMark{comment: c.comments[index], seq: c.seqs[index], xmin: c.xmins[index]}
+	}
+	return marks
+}
+
+// marksStand says whether stood, every mark at or below a kept list's watermark as a snapshot reads
+// them, is kept, the marks the list holds, less the comments marked past that watermark (marked),
+// each with the same value and transaction. All three are by comment.
+func marksStand(kept, marked, stood []commentListMark) bool {
+	next, at := 0, 0
+	for _, mark := range kept {
+		for next < len(marked) && bytes.Compare(marked[next].comment[:], mark.comment[:]) < 0 {
+			next++
+		}
+		if next < len(marked) && marked[next].comment == mark.comment {
+			continue
+		}
+		if at == len(stood) || stood[at] != mark {
+			return false
+		}
+		at++
+	}
+	return at == len(stood)
+}
+
+// mergeCommentListMarks is kept with each comment of marked in place of its mark there, or beside
+// the others where kept has none; both are by comment, and so is what it answers.
+func mergeCommentListMarks(kept, marked []commentListMark) []commentListMark {
+	if len(marked) == 0 {
+		return kept
+	}
+	merged := make([]commentListMark, 0, len(kept)+len(marked))
+	at, next := 0, 0
+	for at < len(kept) || next < len(marked) {
+		switch {
+		case next == len(marked) || at < len(kept) && bytes.Compare(kept[at].comment[:], marked[next].comment[:]) < 0:
+			merged = append(merged, kept[at])
+			at++
+		case at < len(kept) && kept[at].comment == marked[next].comment:
+			merged = append(merged, marked[next])
+			at++
+			next++
+		default:
+			merged = append(merged, marked[next])
+			next++
+		}
+	}
+	return merged
+}
+
+// replyBlockMember is the key of the member that holds the block a reply answers. It is the last
+// member of a row's JSON - shapedComment's own field, after the embedded comment's and the body
+// tree's - and no key inside the block it holds is named so, so its last occurrence is the member.
+var replyBlockMember = []byte(`"reply_block":`)
+
+// newCommentListRows is the rows of comments, shaped as reads holds them, each encoded exactly as
+// the list's encoder writes it in the answer (encodeListAnswer): json.Marshal and the encoder share
+// one encoding, HTML escaping included, and an element of a slice is addressable, which a pointer
+// to it keeps. A row that answers a block keeps where in its JSON that block starts, so a later
+// build that reads the block again writes it in place (commentListRow.withBlock).
+func newCommentListRows(comments []model.Comment, reads []shapedComment) ([]*commentListRow, error) {
 	rows := make([]*commentListRow, len(reads))
 	for index := range reads {
 		encoded, err := json.Marshal(&reads[index])
@@ -360,13 +557,27 @@ func (s *server) encodeCommentListRows(ctx context.Context, comments []model.Com
 			return nil, fmt.Errorf("encode the list answer: %w", err)
 		}
 		row := &commentListRow{id: comments[index].ID, createdAt: comments[index].CreatedAt, encoded: encoded}
-		if comments[index].RepliesToBlock != nil {
-			replying := comments[index]
-			row.replying = &replying
+		if node := comments[index].RepliesToBlock; node != nil {
+			at := bytes.LastIndex(encoded, replyBlockMember)
+			if at < 0 {
+				return nil, fmt.Errorf("encode the list answer: the row of comment %s holds no %s member", row.id, replyBlockMember)
+			}
+			row.repliesToBlock, row.blockAt = *node, at+len(replyBlockMember)
 		}
 		rows[index] = row
 	}
 	return rows, nil
+}
+
+// withBlock is r with block, the JSON of the block it answers, in place of the block it holds.
+func (r *commentListRow) withBlock(block []byte) *commentListRow {
+	encoded := make([]byte, 0, r.blockAt+len(block)+1)
+	encoded = append(encoded, r.encoded[:r.blockAt]...)
+	encoded = append(encoded, block...)
+	encoded = append(encoded, '}')
+	rewritten := *r
+	rewritten.encoded = encoded
+	return &rewritten
 }
 
 // commentListOrder orders two rows as the list does: by created_at, then by id, whose canonical
@@ -384,11 +595,11 @@ func commentListOrder(a, b *commentListRow) int {
 	return 0
 }
 
-// newCommentList is the list of rows, compressed in pieces. A full piece of kept that holds the
-// same rows at the same place in the new list is taken as it is; every other run of rows is
-// compressed again, a run that has not filled a piece among them, so a list that grows at its end
-// compresses its last piece again rather than gathering pieces of one row each.
-func newCommentList(watermark int64, createdAt time.Time, rows []*commentListRow, kept []commentListPiece) *commentList {
+// newCommentList is the list of rows at stamp, holding marks, compressed in pieces. A full piece of
+// kept that holds the same rows at the same place in the new list is taken as it is; every other
+// run of rows is compressed again, a run that has not filled a piece among them, so a list that
+// grows at its end compresses its last piece again rather than gathering pieces of one row each.
+func newCommentList(stamp commentListStamp, createdAt time.Time, rows []*commentListRow, kept []commentListPiece, marks []commentListMark) *commentList {
 	reusable := make(map[*commentListRow]*commentListPiece, len(kept))
 	for index := range kept {
 		if kept[index].textLen >= commentListPieceBytes {
@@ -408,11 +619,16 @@ func newCommentList(watermark int64, createdAt time.Time, rows []*commentListRow
 		}
 		return piece
 	}
-	built := &commentList{watermark: watermark, createdAt: createdAt, rows: rows, size: len("[]\n")}
+	built := &commentList{commentListStamp: stamp, createdAt: createdAt, rows: rows, size: len("[]\n")}
 	for start := 0; start < len(rows); {
 		if piece := startsReusable(start); piece != nil {
-			built.pieces = append(built.pieces, *piece)
-			start += len(piece.rows)
+			// The piece takes its rows from this list's array, so it keeps no array of the list it
+			// was compressed for.
+			end := start + len(piece.rows)
+			taken := *piece
+			taken.rows = rows[start:end:end]
+			built.pieces = append(built.pieces, taken)
+			start = end
 			continue
 		}
 		end, text := start+1, 1+len(rows[start].encoded)
@@ -423,16 +639,17 @@ func newCommentList(watermark int64, createdAt time.Time, rows []*commentListRow
 		built.pieces = append(built.pieces, compressCommentListPiece(rows[start:end], start == 0, text))
 		start = end
 	}
+	built.marks = marks
+	built.charge = int64(cap(rows))*int64(unsafe.Sizeof((*commentListRow)(nil))) +
+		int64(cap(built.pieces))*int64(unsafe.Sizeof(commentListPiece{})) +
+		int64(cap(marks))*int64(unsafe.Sizeof(commentListMark{}))
 	for _, piece := range built.pieces {
 		built.size += piece.textLen
 		built.deflated += len(piece.deflated)
-		built.charge += int64(len(piece.deflated)) + int64(len(piece.rows))*commentListRowBytes
-		for _, row := range piece.rows {
-			built.charge += int64(len(row.encoded))
-			if row.replying != nil {
-				built.charge += int64(len(row.replying.Body)) + commentListRowBytes
-			}
-		}
+		built.charge += int64(cap(piece.deflated))
+	}
+	for _, row := range rows {
+		built.charge += commentListRowBytes + int64(cap(row.encoded)+len(row.id)+len(row.repliesToBlock))
 	}
 	if len(rows) > 0 {
 		// The pieces' text opens the list, so only its close is left of the empty list's "[]\n".
@@ -441,10 +658,10 @@ func newCommentList(watermark int64, createdAt time.Time, rows []*commentListRow
 	return built
 }
 
-// deflaters are the raw deflate compressors at the level every answer is compressed at
-// (gzipWriters).
+// deflaters are the raw deflate compressors of the pieces, at the level every answer is
+// compressed at (answerCompressionLevel).
 var deflaters = sync.Pool{New: func() any {
-	writer, _ := flate.NewWriter(io.Discard, flate.BestSpeed)
+	writer, _ := flate.NewWriter(io.Discard, answerCompressionLevel)
 	return writer
 }}
 
@@ -482,15 +699,21 @@ func writeCommentListText(w io.Writer, rows []*commentListRow, first bool) {
 // commentListClose is the list's close, "]\n", as the final block of a raw deflate stream.
 var commentListClose = func() []byte {
 	var closed bytes.Buffer
-	writer, _ := flate.NewWriter(&closed, flate.BestSpeed)
+	writer, _ := flate.NewWriter(&closed, answerCompressionLevel)
 	_, _ = writer.Write([]byte("]\n"))
 	_ = writer.Close()
 	return closed.Bytes()
 }()
 
-// gzipHeader is the header gzip.Writer writes for an answer at gzip.BestSpeed with no name, time
-// or comment: the magic, deflate, no flags, no time, XFL 4 for the fastest level and OS 255.
-var gzipHeader = []byte{0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 4, 255}
+// gzipHeader is the header gzip.Writer writes for an answer at answerCompressionLevel with no
+// name, time or comment, taken from an empty member it writes, so the header's level byte is the
+// level the pieces are compressed at.
+var gzipHeader = func() []byte {
+	var member bytes.Buffer
+	writer, _ := gzip.NewWriterLevel(&member, answerCompressionLevel)
+	_ = writer.Close()
+	return member.Bytes()[:10]
+}()
 
 // plain is the answer as the list's encoder writes it.
 func (l *commentList) plain() []byte {
@@ -524,18 +747,13 @@ func (l *commentList) gzipped() []byte {
 	return answer.Bytes()
 }
 
-// writeCommentListAnswer writes answer under key and keeps what it wrote, as writeListAnswer does
-// for an answer encoded whole: compressed for a caller that takes gzip once it is
+// writeCommentListAnswer writes answer under key and keeps what it wrote by the rule every list
+// answer is kept by (writeKeptListAnswer): compressed for a caller that takes gzip once it is
 // compressibleMinimum bytes long, and plain otherwise.
 func (s *server) writeCommentListAnswer(w http.ResponseWriter, key listAnswerKey, answer *commentList, ownerHeld bool) {
-	body, gzipped := listAnswerBytes(nil), false
 	if key.gzip && answer.size >= compressibleMinimum {
-		body, gzipped = answer.gzipped(), true
-	} else {
-		body = answer.plain()
+		s.writeKeptListAnswer(w, key, answer.gzipped(), true, ownerHeld)
+		return
 	}
-	if ownerHeld && gzipped == key.gzip {
-		s.listAnswers.keep(key, body)
-	}
-	writeListAnswerBytes(w, gzipped, body)
+	s.writeKeptListAnswer(w, key, answer.plain(), false, ownerHeld)
 }

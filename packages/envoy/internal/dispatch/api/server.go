@@ -801,10 +801,11 @@ type RouteMux interface {
 // context, cancelled when the server is shutting down (server.lifetime says what else it ends).
 // With Deps.TestHooksEnabled and a Store, the server also holds the test hooks' listening
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
-// Wait blocks until every keyed write's handler and every delivery a handler detached from its
-// request (a broadcast's recipients) has settled, and until the hub, every live socket (and every
-// subscription it ran), the relay and the test hooks' listener have ended. Call it only after
-// lifetime has been cancelled and before the database pool closes.
+// Wait blocks until every keyed write's handler, every delivery a handler detached from its
+// request (a broadcast's recipients) and the comment lists' warm-up (WarmCommentLists) have
+// settled, and until the hub, every live socket (and every subscription it ran), the relay and the
+// test hooks' listener have ended. Call it only after lifetime has been cancelled, and the
+// warm-up's context with it, and before the database pool closes.
 // ArmExit sets the deadline for agent subscriptions and queued publishes before the server
 // drains HTTP. Wait still joins the database work that prepares and settles delivery.
 //
@@ -822,7 +823,9 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 		EventHorizon:      s.horizon,
 		PostSystemMessage: s.postSystemMessage,
 		PrepareOpenAPI:    s.openAPI.load,
-		WarmCommentLists:  func(ctx context.Context) { s.warmCommentLists(ctx, commentListWarm) },
+		WarmCommentLists: func(ctx context.Context) {
+			s.detached.Go(func() { s.warmCommentLists(ctx, commentListWarm) })
+		},
 	}
 }
 
@@ -858,19 +861,21 @@ type Background struct {
 	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
-	// WarmCommentLists builds the comment lists a starting process keeps for the readers to come
-	// (warmCommentLists), paced, until ctx ends or the lists are built. The process runs it once,
-	// as it starts serving.
+	// WarmCommentLists starts the build of the comment lists a starting process keeps for the
+	// readers to come (warmCommentLists), paced, until ctx ends or the lists are built, and returns.
+	// The process calls it once, as it starts serving, with a context its shutdown ends before
+	// Wait, which waits for the warm-up as for the server's other detached work.
 	WarmCommentLists func(context.Context)
 }
 
 // waitBackground waits for every keyed handler and every delivery a request left running past
-// its client, then for every live socket and the subscriptions it ran, serving none that opens from
-// then on (liveSocketSet.wait), then for the hub's goroutines, the relay's and the test hooks'
-// listener. The detached work comes first because it is the only work lifetime does not stop: a
-// keyed handler is bounded by IdempotencyRunLimit, and each delivery's listener calls have a
-// receipt timeout. Queued publishes also have the NATS exit deadline, if supplied; no such
-// deadline changes the database work this wait holds the pool open for.
+// its client, and for the comment lists' warm-up, then for every live socket and the
+// subscriptions it ran, serving none that opens from then on (liveSocketSet.wait), then for the
+// hub's goroutines, the relay's and the test hooks' listener. The detached work comes first
+// because it is the only work lifetime does not stop: a keyed handler is bounded by
+// IdempotencyRunLimit, each delivery's listener calls have a receipt timeout, and the warm-up ends
+// with the context the process handed it. Queued publishes also have the NATS exit deadline, if
+// supplied; no such deadline changes the database work this wait holds the pool open for.
 func (s *server) waitBackground() {
 	s.detached.Wait()
 	s.liveSockets.wait()
@@ -1072,8 +1077,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	memory := memorybudget.Limit()
 	s := &server{
 		deps: deps, lifetime: lifetime,
-		listAnswers:  newListAnswerCache(memorybudget.Share(memory, listAnswerCacheBytes, 1<<30)),
-		commentLists: newCommentListCache(memorybudget.Share(memory, commentListCacheBytes, 1<<30)),
+		listAnswers:  newListAnswerCache(memorybudget.Share(memory, listAnswerCacheBytes, memorybudget.Ceiling)),
+		commentLists: newCommentListCache(memorybudget.Share(memory, commentListCacheBytes, memorybudget.Ceiling)),
 		rosters: rosterCache{
 			ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 		}}

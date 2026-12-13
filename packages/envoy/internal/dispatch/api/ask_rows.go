@@ -343,10 +343,7 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return func() error { return applyOpenedEventIDs(asks, openedEventIDs) }
 	}
-	counts := map[string]int{}
-	partIDs := make([]refs.AskIDs, len(asks))
-	countsErr := refs.QueueBacklinkCounts(ctx, b, who, "ask", askIDs, refs.AskBacklinkExclusions, counts)
-	refs.QueueAskPartIDs(b, asks, partIDs)
+	applyCountsAndParts, countsErr := queueAskCountsAndParts(ctx, b, who, asks, askIDs)
 	return func() error {
 		if countsErr != nil {
 			return countsErr
@@ -354,10 +351,25 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 		if err := applyOpenedEventIDs(asks, openedEventIDs); err != nil {
 			return err
 		}
-		applyAskBacklinkCounts(asks, counts)
-		applyAskPartIDs(asks, partIDs)
+		applyCountsAndParts()
 		return nil
 	}
+}
+
+// queueAskCountsAndParts queues in b each ask's inbound graph-edge count and then the part ids of
+// its options and of its answer with its part revision, and returns the apply that stamps both
+// once the batch is closed, with the count's refusal: the read of one ask (attachAskReadFields)
+// and a list's batch (queueAskDetails) both queue them here. A refused count queues nothing of its
+// own, and the part ids are queued all the same.
+func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, askIDs []string) (func(), error) {
+	counts := map[string]int{}
+	partIDs := make([]refs.AskIDs, len(asks))
+	err := refs.QueueBacklinkCounts(ctx, b, who, "ask", askIDs, refs.AskBacklinkExclusions, counts)
+	refs.QueueAskPartIDs(b, asks, partIDs)
+	return func() {
+		applyAskBacklinkCounts(asks, counts)
+		applyAskPartIDs(asks, partIDs)
+	}, err
 }
 
 // queueAskReadDetails is queueAskDetails for a read of asks a person is shown - the Inbox's rows,
@@ -438,26 +450,24 @@ func applyAskPartIDs(asks []*model.Ask, partIDs []refs.AskIDs) {
 //
 // The count unions every arm that can point at an ask, so planning it costs several times running
 // it, and PostgreSQL plans a prepared statement afresh for each of a connection's first five runs.
-// The count's generic plan runs as fast as its custom one for every ask, the busiest included, and
-// refs holds both plans to the same keys (backlink_count_statement_test.go), so the batch takes
-// the generic plan from the first run, for the batch's own implicit transaction alone.
+// refs holds the count's generic plan and its custom one to the same bound of buffers read, for
+// six asks cited at most three times each under statistics taken before the store held any block
+// (backlink_count_statement_test.go), so the batch takes the generic plan from the first run, for
+// the batch's own implicit transaction alone.
 func attachAskReadFields(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
 	if _, atCut := asof.CutFrom(ctx); atCut || len(asks) == 0 {
 		return nil
 	}
 	batch := &pgx.Batch{}
 	batch.Queue(`set local plan_cache_mode = force_generic_plan`)
-	counts := map[string]int{}
-	if err := refs.QueueBacklinkCounts(ctx, batch, who, "ask", distinctAskIDs(asks), refs.AskBacklinkExclusions, counts); err != nil {
+	apply, err := queueAskCountsAndParts(ctx, batch, who, asks, distinctAskIDs(asks))
+	if err != nil {
 		return err
 	}
-	partIDs := make([]refs.AskIDs, len(asks))
-	refs.QueueAskPartIDs(batch, asks, partIDs)
 	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}
-	applyAskBacklinkCounts(asks, counts)
-	applyAskPartIDs(asks, partIDs)
+	apply()
 	return nil
 }
 

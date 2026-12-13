@@ -2,6 +2,7 @@
 import { writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import {
   answerAsk,
@@ -168,6 +169,9 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
       )
       .toBe(2);
     await expect.poll(() => starts).toEqual([true, false]);
+    // The gap's whole-cache refresh is batched; it is queued while the page is still hidden, so
+    // the show alone decides which card threads it reads.
+    await page.clock.runFor(BATCH_WINDOW_MS + 1);
 
     collecting = true;
     const shownAt = Date.now();
