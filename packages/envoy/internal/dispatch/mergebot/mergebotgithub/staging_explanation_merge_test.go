@@ -22,7 +22,7 @@ func ciOKOwnTimeoutEvidence(t *testing.T) mergebotgithub.Reads {
 		switch r.URL.Path {
 		case "/repos/" + repo + "/actions/runs/102/attempts/1/jobs":
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "jobs": []any{
-				map[string]any{"name": mergebot.CIOKCheck, "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "cancelled", "started_at": started, "completed_at": started.Add(45 * time.Minute), "steps": []any{map[string]any{"name": "Check every job", "status": "completed", "conclusion": "failure"}}},
+				map[string]any{"name": mergebot.StagingCIOKCheck, "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "cancelled", "started_at": started, "completed_at": started.Add(45 * time.Minute), "steps": []any{map[string]any{"name": "Check every job", "status": "completed", "conclusion": "failure"}}},
 				map[string]any{"name": "go", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/502", "status": "completed", "conclusion": "failure", "steps": []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure"}}},
 			}})
 		case "/repos/" + repo + "/actions/runs/102/artifacts":
@@ -46,7 +46,7 @@ func TestStagingCIOKOwnTimeoutKeepsAttributionUnknown(t *testing.T) {
 	t.Parallel()
 	reads := ciOKOwnTimeoutEvidence(t).ForStaging(nil)
 	failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 102, Attempt: 1, Completed: true, Conclusion: "failure"})
-	if err != nil || len(failures.Jobs) != 2 || failures.Jobs[0].Name != mergebot.CIOKCheck || failures.Jobs[0].TargetsFile != nil || failures.Jobs[0].SetupOnly || len(failures.Jobs[1].TargetsFile) == 0 || failures.Cancelled {
+	if err != nil || len(failures.Jobs) != 2 || failures.Jobs[0].Name != mergebot.StagingCIOKCheck || failures.Jobs[0].TargetsFile != nil || failures.Jobs[0].SetupOnly || len(failures.Jobs[1].TargetsFile) == 0 || failures.Cancelled {
 		t.Fatalf("own-timeout ci-ok disappeared or became explained: %+v, %v", failures, err)
 	}
 	cause := mergebot.FindCause(failures.Jobs, []mergebot.MemberChange{{Number: 2, Files: []string{"a/a.go"}}})
