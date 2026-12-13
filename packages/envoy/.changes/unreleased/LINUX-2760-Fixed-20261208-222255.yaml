@@ -176,6 +176,9 @@ body: |-
   A writing box's newline key leaves the text and caret unchanged where the item it would leave
   empty after indented code would instead read as a literal marker. It still splits after fenced
   code and where the empty item reads as an item.
+  The same rules apply where a quote begins on the item's marker line: a preceding paragraph gets
+  the blank line needed to keep the empty item, and preceding indented code cannot turn its marker
+  into a word.
 time: 2026-12-08T22:22:55Z
 custom:
   Issue: LINUX-2760

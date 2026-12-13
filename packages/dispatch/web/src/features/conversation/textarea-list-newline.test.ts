@@ -122,6 +122,10 @@ for (const [id, before, caret] of [
   ["code-quote-blank", "> - a\n>\n>       code\n>\n>   - b", 29],
   ["K-code-deeper", "- x\n  - a\n\n        code\n    - b", 30],
   ["code-deeper-ordered-blank", "- a\n  - c\n\n        code\n\n    1) b", 32],
+  // A quote that opens on the item's own line, in another item or not, leaves the code open there.
+  ["Q-code-same-line", "    code\n- > - b", 15],
+  ["Q-code-same-line-nested", "    code\n- > > - b", 17],
+  ["Q-code-top-same-line", "    code\n> - b", 13],
 ] as const) {
   test(`${id}: the newline key refuses an empty item that indented code keeps as words`, () => {
     expect(pressNewline(before, caret)).toEqual({ caret, text: before });
@@ -152,6 +156,31 @@ for (const [id, before, caret, after, placed] of [
 ] as const) {
   test(`${id}: the newline key acts where earlier code does not hide the empty item`, () => {
     expect(pressNewline(before, caret)).toEqual({ caret: placed, text: after });
+  });
+}
+
+// A quote that opened on an earlier line ended the code before the item's line, so the empty item
+// the key leaves and `b` read as two items of the quote's list, and the code stays as it was.
+for (const [id, before, caret, after, placed, items] of [
+  [
+    "Q-code-earlier-line",
+    "    code\n- >\n  > - b",
+    19,
+    "    code\n- >\n  > - \n  > - b",
+    26,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["b", "", 2, null],
+    ],
+  ],
+] as const) {
+  test(`${id}: the newline key keeps the code and leaves an empty item that reads as one`, () => {
+    const made = pressNewline(before, caret);
+    expect(made).toEqual({ caret: placed, text: after });
+    if (made === undefined) throw new Error("The newline key was not taken");
+    expect(gfmItems(made.text)).toEqual(items);
+    expect(codeValues(made.text)).toEqual(["code"]);
   });
 }
 
@@ -2389,6 +2418,121 @@ for (const [before, at, after, caret, items, typed] of [
       ["", null, 1, null],
       ["", "", 2, null],
       ["ZedBravo", "", 2, null],
+    ],
+  ],
+  // A quote that opens on the line, at the top level or in another item, leaves the paragraph
+  // before the line open across it, so the blank line goes before the line there too, inside only
+  // the quotes that the line goes on with. A quote that opened on an earlier line needs none.
+  [
+    "para\n- > - b",
+    11,
+    "para\n\n- > - \n  > - b",
+    19,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["b", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Zedb", "", 2, null],
+    ],
+  ],
+  [
+    "para\n- > > - b",
+    13,
+    "para\n\n- > > - \n  > > - b",
+    23,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["b", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Zedb", "", 2, null],
+    ],
+  ],
+  [
+    "para\n> - b",
+    9,
+    "para\n\n> - \n> - b",
+    15,
+    [
+      ["", null, 1, null],
+      ["b", null, 1, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["Zedb", null, 1, null],
+    ],
+  ],
+  [
+    "- x\n\n  para\n  - > - b",
+    20,
+    "- x\n\n  para\n\n  - > - \n    > - b",
+    30,
+    [
+      ["x", null, 1, null],
+      ["", "x", 2, null],
+      ["", "", 3, null],
+      ["b", "", 3, null],
+    ],
+    [
+      ["x", null, 1, null],
+      ["", "x", 2, null],
+      ["", "", 3, null],
+      ["Zedb", "", 3, null],
+    ],
+  ],
+  [
+    "> para\n> - > - b",
+    15,
+    "> para\n>\n> - > - \n>   > - b",
+    26,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["b", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Zedb", "", 2, null],
+    ],
+  ],
+  [
+    "> para\nlazy\n> - > - b",
+    20,
+    "> para\nlazy\n>\n> - > - \n>   > - b",
+    31,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["b", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Zedb", "", 2, null],
+    ],
+  ],
+  [
+    "para\n- >\n  > - b",
+    15,
+    "para\n- >\n  > - \n  > - b",
+    22,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["b", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Zedb", "", 2, null],
     ],
   ],
 ] as const) {

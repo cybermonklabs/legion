@@ -924,9 +924,10 @@ function newlineEdit(text: string, caret: number): NewlineEdit | undefined {
   // The line left is then a plain empty item with no box, as the editor stores the item it leaves,
   // where GFM would read a box alone as the item's words. Such a line cannot interrupt a paragraph
   // it opens right after (`lineParagraph`), nor can a line of markers it ends, so a blank line goes
-  // before it there (`followsParagraph`); where it ends with three or more markers of one bullet,
-  // which CommonMark reads as a thematic break, the list takes the other bullet on that line, on
-  // the new marker and on each later item (`otherBullet`).
+  // before it there, inside only the quotes that the line goes on with (`followsParagraph`,
+  // `lineQuotes`); where it ends with three or more markers of one bullet, which CommonMark reads
+  // as a thematic break, the list takes the other bullet on that line, on the new marker and on
+  // each later item (`otherBullet`).
   const emptied = box === undefined ? !atEnd && place <= boxEnd : movesBox;
   const bullet = emptied ? otherBullet(text, start, head) : undefined;
   if (bullet !== undefined) token = bullet;
@@ -934,14 +935,10 @@ function newlineEdit(text: string, caret: number): NewlineEdit | undefined {
   const padding = " ".repeat(atEnd ? 1 : Math.max(1, head.width - token.length));
   const blank =
     emptied && followsParagraph(text, head, lineParagraph(found))
-      ? quotedBlankLine(text, start, head)
+      ? quotedBlankLine(text, start, lineView(sourceLine(text, start), found.lineQuotes))
       : "";
-  const lineFirst = found.lineFirst ?? found;
   const afterCode =
-    emptied &&
-    lineFirst.previous === undefined &&
-    lineFirst.before !== undefined &&
-    isIndentedCode(text, lineFirst.before);
+    emptied && found.lineOpensAfter !== undefined && isIndentedCode(text, found.lineOpensAfter);
   const finish = (edit: NewlineEdit | undefined): NewlineEdit | undefined => {
     if (edit === undefined) return edit;
     // Indented code can keep the first empty marker as words although it read the nonempty item.

@@ -140,33 +140,49 @@ export interface Located {
   readonly after: readonly Block[];
   readonly quotes: number;
   readonly depth: number;
-  /** The item whose marker opens `item`'s line, where `item`'s marker follows others on it
-   *  (`caretItem`). */
-  readonly lineFirst?: Located;
+  /** The block right before the first quote or list that `item`'s line opens, in the blocks that
+   *  hold it, as `before` is `list`'s; undefined where the line first opens an item of a list that
+   *  an earlier line opened. Dispatch's readers hold a paragraph or indented code there open across
+   *  every container the line opens, so they read an empty item anywhere on the line as words
+   *  (`lineParagraph`, `isIndentedCode`). */
+  readonly lineOpensAfter: Block | undefined;
+  /** How many of the quotes around `item` its line goes on with from earlier lines rather than
+   *  opens: those that a blank line before the line keeps (`quotedBlankLine`). */
+  readonly lineQuotes: number;
 }
 
-/** Uses CommonMark's containers, so code, thematic breaks and separate lists are not siblings. */
+/** Uses CommonMark's containers, so code, thematic breaks and separate lists are not siblings.
+ *  Where a quote around `nodes` opens on `line`, `quoteOpensAfter` is the block right before the
+ *  outermost such quote, where a block stands there, and `lineQuotes` the quotes around it. */
 function locate(
   nodes: readonly Block[],
   line: number,
   parent?: Item,
   quotes = 0,
-  depth = 0
+  depth = 0,
+  quoteOpensAfter?: Block,
+  lineQuotes?: number
 ): Located | undefined {
   for (const node of nodes) {
     if (node.type === "blockquote") {
-      const nested = locate(node.children, line, undefined, quotes + 1, depth + 1);
+      const opensHere = node.position?.start.line === line;
+      const opens = quoteOpensAfter ?? (opensHere ? nodes[nodes.indexOf(node) - 1] : undefined);
+      const outside = lineQuotes ?? (opensHere ? quotes : undefined);
+      const nested = locate(node.children, line, undefined, quotes + 1, depth + 1, opens, outside);
       if (nested !== undefined) return nested;
     }
     if (node.type !== "list") continue;
     for (let index = 0; index < node.children.length; index++) {
       const item = node.children[index];
       if (item.position?.start.line === line) {
+        const before = nodes[nodes.indexOf(node) - 1];
         return {
           after: nodes.slice(nodes.indexOf(node) + 1),
-          before: nodes[nodes.indexOf(node) - 1],
+          before,
           depth: depth + 2,
           item,
+          lineOpensAfter: quoteOpensAfter ?? (index === 0 ? before : undefined),
+          lineQuotes: lineQuotes ?? quotes,
           list: node,
           parent,
           previous: node.children[index - 1],
@@ -844,26 +860,11 @@ export function endingParagraph(item: Item): number | undefined {
   return start < end ? end : undefined;
 }
 
-/** Where the paragraph ends that the list of an item opens right after: where the item is its
- *  list's first, with no item `previous` to it, and `before`, the block before its list, is a
- *  paragraph; undefined anywhere else. */
-function paragraphBeforeList(
-  previous: Item | undefined,
-  before: Block | undefined
-): number | undefined {
-  return previous === undefined && before?.type === "paragraph"
-    ? before.position?.end.offset
-    : undefined;
-}
-
-/** Where the paragraph ends that the line of the item `found` opens right after: the one the list
- *  of the line's first item opens right after (`paragraphBeforeList`). That item is `found` itself
- *  or, where `found`'s marker follows others on the line (`caretItem`), the item whose marker opens
- *  the line: each item whose marker follows on the line is its list's first, and that list its
- *  parent's first block, so no paragraph comes between them. */
+/** Where the paragraph ends that the line of the item `found` opens right after: the block right
+ *  before the line's first quote or list (`lineOpensAfter`), where that is a paragraph. */
 export function lineParagraph(found: Located): number | undefined {
-  const first = found.lineFirst ?? found;
-  return paragraphBeforeList(first.previous, first.before);
+  const before = found.lineOpensAfter;
+  return before?.type === "paragraph" ? before.position?.end.offset : undefined;
 }
 
 /** Whether the line of the marker `head` opens right after a paragraph that ends at
@@ -1228,8 +1229,6 @@ export function holdsWords(text: string, at: number, quotes: number): boolean {
 function caretItem(text: string, start: number, caret: number, found: Located, head: ListMarker) {
   let item = found;
   let itemHead = head;
-  // The item whose marker the line's markers after it follow, past any quote that opens on it.
-  let lineFirst = found;
   for (;;) {
     const words = itemHead.at + itemHead.token.length + itemHead.padding.length;
     const first = item.item.children[0];
@@ -1255,13 +1254,14 @@ function caretItem(text: string, start: number, caret: number, found: Located, h
         before: undefined,
         depth: item.depth + quotes - item.quotes + 2,
         item: inner,
+        lineOpensAfter: item.lineOpensAfter,
+        lineQuotes: item.lineQuotes,
         list,
         parent: undefined,
         previous: undefined,
         quotes,
       };
       itemHead = innerHead;
-      lineFirst = item;
       continue;
     }
     if (itemHead.empty || caret <= words || first?.type !== "list") break;
@@ -1274,7 +1274,8 @@ function caretItem(text: string, start: number, caret: number, found: Located, h
       before: undefined,
       depth: item.depth + 2,
       item: inner,
-      lineFirst,
+      lineOpensAfter: item.lineOpensAfter,
+      lineQuotes: item.lineQuotes,
       list: first,
       parent: item.item,
       previous: undefined,
@@ -1328,11 +1329,16 @@ export function innerLead(text: string, start: number, head: ListMarker): string
   return `${quotes}${" ".repeat(head.indent + quoteSpace)}`;
 }
 
-/** A blank line inside the quotes of the line that starts at `start`, whose marker `head` reads:
- *  the line's quotes, with no blank after the last, and a line break. */
-export function quotedBlankLine(text: string, start: number, head: ListMarker): string {
+/** A blank line inside the quotes of the line that starts at `start` that end by `prefixEnd`, as a
+ *  marker (`ListMarker`) or `lineView` reads them: those quotes, with no blank after the last, and
+ *  a line break. */
+export function quotedBlankLine(
+  text: string,
+  start: number,
+  { prefixEnd }: Pick<ListMarker, "prefixEnd">
+): string {
   const line = sourceLine(text, start);
-  const limit = start + head.prefixEnd;
+  const limit = start + prefixEnd;
   for (let index = line.pieces.length - 1; index >= 0; index--) {
     const piece = line.pieces[index];
     if (piece.kind === "quote" && piece.end <= limit) {
