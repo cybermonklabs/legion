@@ -659,15 +659,15 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 	// A whole-row inner shadow is safe only because this outer query lists base columns.
 	cut := asof.CutAt(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	for _, table := range asof.ShadowedTables() {
-		var columns []string
+		var projection []string
 		for _, column := range slices.Sorted(maps.Keys(i.base.columns[table])) {
-			columns = append(columns, pgx.Identifier{column}.Sanitize())
+			projection = append(projection, pgx.Identifier{column}.Sanitize())
 		}
-		if len(columns) == 0 {
+		if len(projection) == 0 {
 			t.Errorf("shadow %s has no catalog columns to project", table)
 			continue
 		}
-		query := "select " + strings.Join(columns, ", ") + " from " + pgx.Identifier{table}.Sanitize()
+		query := "select " + strings.Join(projection, ", ") + " from " + pgx.Identifier{table}.Sanitize()
 		bound, err := asof.Bind(query, cut)
 		if err != nil || bound == query {
 			t.Errorf("shadow %s was not bound: %v", table, err)
