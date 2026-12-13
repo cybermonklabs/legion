@@ -27,7 +27,7 @@ import {
 } from "./api";
 import { connectedDot, documentEditor, indexedBlockAsk, openSpec, setSheet } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { askCard, inboxPane, selectRow } from "./inbox-pane";
+import { answerEntries, askCard, inboxPane, openAnswered, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { blockNode, focusRow, nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
@@ -377,8 +377,8 @@ export async function visitTablePlaces(
       "answers-answer": inbox(async () => {
         const asked = await ask();
         await answer(asked.id, markdown);
-        await page.goto("/answers");
-        return page.locator(`[data-answer-row="${asked.id}"]`);
+        await openAnswered(page, asked.id);
+        return answerEntries(page, asked.id, "answer");
       }),
       "approval-ask-question": inbox(async () => {
         const { artifact } = await createIssueArtifact(

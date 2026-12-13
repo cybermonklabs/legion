@@ -290,7 +290,7 @@ var (
 	// Every route that writes a document refuses it - an issue's create, an upload of a document or a version, `POST /edits` and its attribute operations (never wrapped into `INVALID_OP`), and a rebuild from supplied markdown - for each check block the write adds and each one whose `ci_check`, `ci_repo`, `run`, `when` or `negative_control` it changes, compared by block id with the document before the write;
 	// an edit elsewhere in a document never meets another writer's block.
 	// A blank `ci_check` names no run, and a blank `ci_repo` names no repository.
-	// This build keeps `ci_repo` creation staged until block schema version 17 and retains valid ordinary scope already stored in a document; `docs`' `ciRepoRule` names what must hold before a release enables that creation.
+	// This build keeps `ci_repo` creation staged until block schema version 18 and retains valid ordinary scope already stored in a document; `docs`' `ciRepoRule` names what must hold before a release enables that creation.
 	// A browser's edit is never refused: settlement removes a broken `ci_check` without erasing valid scope, removes an invalid `ci_repo`, and posts one `block.invalid` per repaired block naming the rule as `reason` and `block_type: "check"`.
 	InvalidCICheck       = both("INVALID_CI_CHECK", http.StatusBadRequest)
 	InvalidClosedBefore  = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest)
@@ -955,4 +955,15 @@ var (
 	RiskInput            = v1Only("RISK_INPUT", http.StatusBadRequest)
 	SettleNotPermitted   = v1Only("SETTLE_NOT_PERMITTED", http.StatusForbidden)
 	StateNotPermitted    = v1Only("STATE_NOT_PERMITTED", http.StatusForbidden)
+
+	// The refusals of PUT /api/v1/asks/{id}/agreement, a person's agree mark on one answer
+	// (answer_agreements.go): a route a merge on main added after /api/v2's freeze, which awaits
+	// its /api/v2 route (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until
+	// that route lands.
+	//
+	// AnswerNotFound refuses an answer_event_id that names none of the ask's answers.
+	AnswerNotFound = v1Only("ANSWER_NOT_FOUND", http.StatusConflict)
+	// AnswerNotCurrent refuses a mark on an answer the ask no longer holds: a person agrees with
+	// the answer that stands, and a changed answer is the mark of their disagreement.
+	AnswerNotCurrent = v1Only("ANSWER_NOT_CURRENT", http.StatusConflict)
 )

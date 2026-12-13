@@ -49,9 +49,11 @@ export const ROUTES = [
   {
     id: "answers",
     paths: ["/answers"],
-    module: "features/answers/AnswersPage.tsx",
-    component: "AnswersPage",
-    load: "lazy",
+    module: "route-redirect.tsx",
+    component: "RouteRedirect",
+    load: "eager",
+    redirectTo: "/?show=done",
+    screen: "inbox",
   },
   {
     id: "replies",

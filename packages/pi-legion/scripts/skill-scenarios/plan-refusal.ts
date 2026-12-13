@@ -192,8 +192,8 @@ export function planRefusal(
 /** The cause for which FromBlocks refuses `plan`, a document's stored state (StoredText), read
  * from its task blocks (`planTasks`) against its `reference` (planRefusal); undefined for a plan it
  * takes. The record holds a document's `plan_task` blocks alone: no Dispatch build a case was served
- * by creates a `plan_role` block (pmdoc/schema/blocks.json creates it from block schema version 15,
- * above every such build's), so the case's parser stores no text that holds one. */
+ * by creates a `plan_role` block (pmdoc/schema/blocks.json creates it only from its `creatable_since`,
+ * above every such build's version), so the case's parser stores no text that holds one. */
 export function storedPlanRefusal(
   plan: StoredText,
   joinedSteps: boolean
