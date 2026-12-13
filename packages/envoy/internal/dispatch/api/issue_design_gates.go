@@ -2,11 +2,13 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -60,8 +62,10 @@ type issueDesignGate struct {
 // issueDesignGates is the stored set the route answers: the issue and its gates in the order
 // model.GatedStepsKnown names the steps, which is the order a gate runs them.
 type issueDesignGates struct {
-	Issue string            `json:"issue"`
-	Gates []issueDesignGate `json:"gates"`
+	Issue       string            `json:"issue"`
+	Gates       []issueDesignGate `json:"gates"`
+	Open        *bool             `json:"open"`
+	PublishedAt *time.Time        `json:"published_at"`
 }
 
 // issueDesignGateInput is one entry of the body PUT /api/v1/issues/{key}/design-gates takes: an
@@ -84,6 +88,7 @@ type issueDesignGateInput struct {
 // clears it.
 type issueDesignGatesInput struct {
 	Gates *[]issueDesignGateInput `json:"gates" required:"true"`
+	Open  *bool                   `json:"open"`
 	Actor *model.Actor            `json:"actor"`
 }
 
@@ -99,10 +104,17 @@ type issueDesignGatesInput struct {
 // row of the step away.
 func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 	var input issueDesignGatesInput
-	if err := decodeJSON(r, &input); err != nil {
+	body, err := decodeJSONBody(r, &input)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	_, openPresent := fields["open"]
 	// The actor is resolved as every write's is, so a caller that names none is turned away
 	// here; no row and no event records it, since what the record holds is the deployment's
 	// gate and not who published it.
@@ -154,7 +166,12 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := writeDesignGates(r.Context(), tx, issue, gates); err != nil {
+	if err := writeDesignGates(r.Context(), tx, issue, gates, input.Open, openPresent); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var publishedAt time.Time
+	if err := tx.QueryRow(r.Context(), `select published_at from design_gate_publications where issue=$1`, issue).Scan(&publishedAt); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -162,7 +179,7 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, issueDesignGates{Issue: issue, Gates: gates})
+	WriteJSON(w, http.StatusOK, issueDesignGates{Issue: issue, Gates: gates, Open: input.Open, PublishedAt: &publishedAt})
 }
 
 // validDesignGates is a published set of design gates held to what design_gates keeps - each
@@ -209,7 +226,7 @@ func validDesignGates(r *http.Request, published []issueDesignGateInput) ([]issu
 // rows the set does not name are deleted and the ones it does upserted, so the stored set is
 // what was published and nothing older survives beside it. Both versions' writes of the set
 // call it, PUT /api/v1/issues/{key}/design-gates and PATCH /api/v2/issues/{key}.
-func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issueDesignGate) error {
+func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issueDesignGate, open *bool, openPresent bool) error {
 	steps := make([]string, len(gates))
 	documents := make([]string, len(gates))
 	holds := make([]*bool, len(gates))
@@ -239,6 +256,10 @@ func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issu
 		`, issue, steps, documents, holds); err != nil {
 			return err
 		}
+	}
+	if _, err := tx.Exec(ctx, `insert into design_gate_publications(issue,published_at,open,open_present) values($1,clock_timestamp(),$2,$3)
+		on conflict(issue) do update set published_at=excluded.published_at,open=excluded.open,open_present=excluded.open_present`, issue, open, openPresent); err != nil {
+		return err
 	}
 	return nil
 }
