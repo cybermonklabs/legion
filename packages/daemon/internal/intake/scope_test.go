@@ -39,13 +39,20 @@ func wantScopes() map[string][]scopeCase {
 	ifRecorded := treelock.ForPullRequestIfRecorded(treelock.PullRequestRef{Repo: scopeRepo, Number: 7})
 	issue := treelock.ForIssues(scopeIssue)
 	// A labelled update reads before its take whether its issue is recorded (an admission grant where
-	// it is not), and a labelled todo whether it moves its issue out of an ended tree.
-	admits := treelock.ForIssues(scopeIssue)
-	admits.Admits = scopeIssue
-	moves := admits
-	moves.Moves = scopeIssue
-	restingOnIssue := treelock.Scope{Kind: treelock.KindTrees, Issues: []string{scopeIssue}, Admits: scopeIssue,
-		Resting: &treelock.RestingRef{Issues: []string{scopeIssue}}}
+	// it is not), and every update whether it moves its issue between trees (a parent set, changed or
+	// removed, a child first recorded under a tree, a re-read, a labelled todo out of an ended tree).
+	moveOf := func(status string, labelled bool, parent string) *treelock.MoveRef {
+		return &treelock.MoveRef{Issue: scopeIssue, Parent: parent, Todo: status == "todo", LabelledTodo: labelled && status == "todo"}
+	}
+	labelled := func(status string) treelock.Scope {
+		scope := treelock.ForIssues(scopeIssue)
+		scope.Admits, scope.Moves = scopeIssue, moveOf(status, true, "")
+		return scope
+	}
+	restingOnIssue := func(status string) treelock.Scope {
+		return treelock.Scope{Kind: treelock.KindTrees, Issues: []string{scopeIssue}, Admits: scopeIssue,
+			Resting: &treelock.RestingRef{Issues: []string{scopeIssue}}, Moves: moveOf(status, true, "")}
+	}
 	exclusive := treelock.Exclusive()
 	claims := treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{scopeIssue}, ClaimsOfIssues: []string{scopeIssue}, IssueKeys: []string{scopeIssue}}
 	one := func(fact Fact, want treelock.Scope) []scopeCase { return []scopeCase{{fact: fact, want: want}} }
@@ -105,13 +112,18 @@ func wantScopes() map[string][]scopeCase {
 		// update that shows its issue leaving is a cue that writes onto the steps of other trees
 		// resting on it, so it holds their trees too (treelock.Scope.Resting).
 		"DispatchIssue": {
-			{name: "a labelled issue at work", fact: DispatchIssue{Key: scopeIssue, Status: "in_progress", HandedOver: true}, want: admits},
-			{name: "a labelled issue in todo", fact: DispatchIssue{Key: scopeIssue, Status: "todo", HandedOver: true}, want: moves},
+			{name: "a labelled issue at work", fact: DispatchIssue{Key: scopeIssue, Status: "in_progress", HandedOver: true}, want: labelled("in_progress")},
+			{name: "a labelled issue in todo", fact: DispatchIssue{Key: scopeIssue, Status: "todo", HandedOver: true}, want: labelled("todo")},
 			{name: "an issue without the label", fact: DispatchIssue{Key: scopeIssue, Status: "in_progress"},
 				want: treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{scopeIssue}, IssueKeys: []string{scopeIssue},
-					Resting: &treelock.RestingRef{Issues: []string{scopeIssue}}}},
-			{name: "a labelled issue Dispatch shows done", fact: DispatchIssue{Key: scopeIssue, Status: "done", HandedOver: true}, want: restingOnIssue},
-			{name: "a labelled issue Dispatch shows in retro", fact: DispatchIssue{Key: scopeIssue, Status: "retro", HandedOver: true}, want: restingOnIssue},
+					Resting: &treelock.RestingRef{Issues: []string{scopeIssue}}, Moves: moveOf("in_progress", false, "")}},
+			{name: "an issue under a parent, with a re-read", fact: DispatchIssue{Key: scopeIssue, Parent: "ACME-2", Status: "todo",
+				Reread: map[string][]string{"ACME-3": {"ACME-2"}}},
+				want: treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{scopeIssue}, IssueKeys: []string{scopeIssue},
+					Resting: &treelock.RestingRef{Issues: []string{scopeIssue}},
+					Moves:   &treelock.MoveRef{Issue: scopeIssue, Parent: "ACME-2", Todo: true, Reread: true}}},
+			{name: "a labelled issue Dispatch shows done", fact: DispatchIssue{Key: scopeIssue, Status: "done", HandedOver: true}, want: restingOnIssue("done")},
+			{name: "a labelled issue Dispatch shows in retro", fact: DispatchIssue{Key: scopeIssue, Status: "retro", HandedOver: true}, want: restingOnIssue("retro")},
 		},
 		// An artifact event reads the steps of other roots resting on the document, which the
 		// ancestor guard allows under the document's issue's key, and writes onto them.
