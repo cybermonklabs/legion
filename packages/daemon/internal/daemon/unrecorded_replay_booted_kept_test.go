@@ -325,7 +325,7 @@ func TestKeptFactsOfAPullRequestNoPathRecordsAreDeletedAndCounted(t *testing.T) 
 			if got := other.kept(); !slices.Equal(got, []string{"closed"}) {
 				t.Fatalf("kept facts of #%d, kept %s later = %v, want its close", other.number, tc.later, got)
 			}
-			t.Logf("the %s boot: %s; run %s", tc.name, b.bootTook.Round(time.Millisecond), replayRowTimes(b.rows))
+			t.Logf("the %s boot: %s", tc.name, b.bootTook.Round(time.Millisecond))
 		})
 	}
 }

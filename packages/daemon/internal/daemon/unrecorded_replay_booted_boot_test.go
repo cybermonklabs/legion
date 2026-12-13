@@ -95,5 +95,5 @@ func TestABootLeavesOutAPullRequestWhoseKeptReviewCannotBeRead(t *testing.T) {
 	if reviews != 1 {
 		t.Fatalf("the kept review applied %d times, want once: the facts applied %q", reviews, failing.applies())
 	}
-	t.Logf("the boot rule: boots %s, then %s; run %s", b.bootTook.Round(time.Millisecond), b.secondBoot.Round(time.Millisecond), replayRowTimes(b.rows))
+	t.Logf("the boot rule: boots %s, then %s", b.bootTook.Round(time.Millisecond), b.secondBoot.Round(time.Millisecond))
 }

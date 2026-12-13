@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -38,10 +39,12 @@ func replayNamedSubtests(t *testing.T) {
 
 	// order: three kept facts of one pull request, a synchronize, a check settlement of its new
 	// head and a person's review of it, stored after the link read's point while the read is held,
-	// and a newer live synchronize stored after them, held at the start of its apply until the
-	// recorder has applied its kept facts and before it commits; it then waits on the pull request's
-	// identity lock (the row's facts take no fact lock, so pg_locks shows that wait). The kept facts
-	// apply before the live synchronize, and the final record holds its head.
+	// and a newer live synchronize stored after them, held at the start of its apply. The apply hook
+	// releases it once the recorder's handlers have recorded the pull request, inside the recorder's
+	// transaction, before it applies its kept facts and commits, and waits until the live
+	// synchronize waits on the pull request's identity lock (the row's facts take no fact lock, so
+	// pg_locks shows that wait). The kept facts apply before the live synchronize, and the final
+	// record holds its head.
 	//
 	// Control: apply the kept facts in a transaction of their own after the recorder commits, or the
 	// kept review after the live synchronize, and the live synchronize applies first.
@@ -63,7 +66,7 @@ func replayNamedSubtests(t *testing.T) {
 		live.awaitReached(t, "the live synchronize")
 		var released, waited atomic.Bool
 		r.whenApplied(func(name string) {
-			if name != "review" || !released.CompareAndSwap(false, true) {
+			if name != "link read" || !released.CompareAndSwap(false, true) {
 				return
 			}
 			live.free()
@@ -73,9 +76,6 @@ func replayNamedSubtests(t *testing.T) {
 		end()
 		r.awaitMark("github", liveID)
 		r.settle()
-		if !waited.Load() {
-			t.Fatal("the live synchronize, released while the recorder held the kept facts it applied, did not wait on the pull request's identity lock")
-		}
 		// The same synchronize can be named twice in a row: the apply hook runs before the commit,
 		// so an attempt that does not commit is named too, and the daemon's own read of the pull
 		// request after the live synchronize can apply the same head again (followHead). The order is
@@ -83,6 +83,9 @@ func replayNamedSubtests(t *testing.T) {
 		want := []string{"link read", "synchronize to " + r.moved[:7], "settlement of " + r.moved[:7], "review", "synchronize to " + r.live[:7]}
 		if got := slices.Compact(r.applies()); !slices.Equal(got, want) {
 			t.Fatalf("the facts applied in order %q, want %q: the kept facts apply before any later fact", got, want)
+		}
+		if !waited.Load() {
+			t.Fatal("the live synchronize, released while the recorder held the pull request's identity lock, did not wait on it")
 		}
 		if got := r.record(); got.Head != "live" || len(got.Kept) != 0 {
 			t.Fatalf("#%d = %+v, want it at the live synchronize's head and nothing kept", r.number, got)
@@ -115,9 +118,9 @@ func replayNamedSubtests(t *testing.T) {
 			return body > 0
 		})
 		r.awaitMark("github", r.publishKind("synchronize", ""))
-		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "a second failed read of the kept review's body", func() bool {
+		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "a second failed read of the kept review's body, or a recording", func() bool {
 			body, _ := r.pull.reads()
-			return body > 1
+			return body > 1 || r.recorded()
 		})
 		if r.recorded() {
 			t.Fatalf("#%d is recorded while its kept review's read fails, want no row", r.number)
@@ -204,10 +207,15 @@ func replayNamedSubtests(t *testing.T) {
 	})
 
 	// reopened: the recorder is the opened of the reopened pull request from the stream, and the
-	// close stored before it is older than the recording, so the pull request ends open.
+	// close stored before it is older than the recording: it does nothing, so the pull request ends
+	// open, only the opened applies, and no read of the issue's branches is queued, which a close of
+	// the issue's last open pull request queues (workflow's queueBranchRead).
 	//
-	// Control: let a synchronize, a close or a merge older than its recording apply, and the pull
-	// request ends closed.
+	// Control: let a synchronize, a close or a merge older than its recording apply. The close then
+	// applies after the opened and queues the read of the issue's branches. In a booted daemon that
+	// read finds the pull request open on GitHub, as the reopened, last in stream order, left it, and
+	// records it open again, so the final state alone does not show the fault; the facts applied and
+	// the read queued do.
 	t.Run("reopened", func(t *testing.T) {
 		r := rows["reopened"]
 		r.runs(t)
@@ -219,6 +227,12 @@ func replayNamedSubtests(t *testing.T) {
 		r.settle()
 		if got := r.record(); got.State != "open" || len(got.Kept) != 0 {
 			t.Fatalf("#%d = %+v, want it open with nothing kept: the close stored before the reopened is older than the recording", r.number, got)
+		}
+		if got := r.applies(); !slices.Equal(got, []string{"opened"}) {
+			t.Fatalf("the facts applied %q, want the opened alone: the close stored before the reopened is older than the recording", got)
+		}
+		if got := outboxWrites(t, r.b.pool, r.key, record.OutboxKindPullRequestBranchRead); got != 0 {
+			t.Fatalf("reads of %s's branches written = %d, want none: the older close closed nothing", r.key, got)
 		}
 	})
 

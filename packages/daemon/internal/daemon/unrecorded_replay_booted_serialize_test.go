@@ -204,7 +204,7 @@ func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 			held.free()
 			r.awaitMark("github", dequeue)
 			r.serializeEnds(recorder)
-			t.Logf("the %s boot: %s; run %s", recorder, b.bootTook.Round(time.Millisecond), replayRowTimes(b.rows))
+			t.Logf("the %s boot: %s", recorder, b.bootTook.Round(time.Millisecond))
 		})
 	}
 }
