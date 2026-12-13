@@ -375,15 +375,18 @@ func TestAQueueRefreshKeepsTheWindowsGraphQLPace(t *testing.T) {
 		}
 		waits = append(waits, spans...)
 	}
+	if armed := pace.clock.Armed(); len(armed) != 0 {
+		t.Fatalf("armed on the reconcile's clock after both refreshes = %v, want nothing", armed)
+	}
 	var waiting int
 	if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_window_facts where queue_request is not null`).Scan(&waiting); err != nil || waiting != 0 {
 		t.Fatalf("%d rows still wait for a queue read (%v), want none", waiting, err)
 	}
 	fake.mu.Lock()
-	reads := fake.queueReads
+	reads, direct, reviews := fake.queueReads, fake.directReads, fake.reviewPages
 	fake.mu.Unlock()
-	if reads != 1 || !slices.Equal(waits, []time.Duration{2 * took}) {
-		t.Fatalf("two refreshes after three moves read the queue %d times with waits %v, want one read and a wait of %s", reads, waits, 2*took)
+	if reads != 1 || direct != 0 || reviews != 0 || !slices.Equal(waits, []time.Duration{2 * took}) {
+		t.Fatalf("two refreshes after three moves read the queue %d times, %d direct pages and %d review pages, with waits %v; want one read of the queue, no other pages and a wait of %s", reads, direct, reviews, waits, 2*took)
 	}
 }
 

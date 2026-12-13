@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -42,12 +43,16 @@ const (
 	// within one standbyRetry.
 	standbyRetry = 10 * time.Second
 	// failRetryMax bounds the wait after a pass that failed: 1 s after the first failure, doubling
-	// to a minute, so a failure that stays, an event whose payload the rules cannot read, logs its
-	// error each minute, and one that passes costs the fill a second.
+	// to a minute (failRetryBackoff), so a failure that stays, an event whose payload the rules
+	// cannot read, logs its error each minute, and one that passes costs the fill a second.
 	failRetryMax = time.Minute
 	// caughtUpEvery bounds the line a pass logs of where the fill stands to one a minute.
 	caughtUpEvery = time.Minute
 )
+
+// failRetryBackoff is the schedule of a serving fill's passes after a pass that failed
+// (runner.fillUnder), read by the wait it last used (Next): rereadFirst doubling to failRetryMax.
+var failRetryBackoff = retry.Backoff{Base: rereadFirst, Cap: failRetryMax}
 
 // StandbyRetryBound is standbyRetry, the interval a deployment's standby tries for the hold at,
 // for a caller that bounds Config.StandbyRetry by it: a test shortens the retry, never lengthens it.
@@ -119,15 +124,17 @@ type Config struct {
 	Clock clock.Clock
 	// waiting, when set, is called in await before it waits for the next pass, with the wait due
 	// then, zero for none, on the fill's own goroutine. awaitingServing, when set, is called in run
-	// before it waits for Serving. sweepRows and staleMarks, when set, bound a batch of the spec
-	// vector pass to that many rows, and its delete of the marks of a table a reset emptied to that
-	// many marks, in place of sweepRows and sweepStaleMarks, and sweepWritten is called in each
-	// batch of the pass once it has written, before it commits (filler.sweepWritten). Nil and zero,
-	// as every serving process leaves them, call nothing and keep the production bounds; a test of
-	// this package reads the fill's state and the pass's batches through them.
+	// before it waits for Serving. sweepRows, sweepBytes and staleMarks, when set, bound a batch of
+	// the spec vector pass to that many rows and that many bytes of the vectors it reads, and its
+	// delete of the marks of a table a reset emptied to that many marks, in place of sweepRows,
+	// sweepBytes and sweepStaleMarks, and sweepWritten is called in each batch of the pass once it
+	// has written, before it commits (filler.sweepWritten). Nil and zero, as every serving process
+	// leaves them, call nothing and keep the production bounds; a test of this package reads the
+	// fill's state and the pass's batches through them.
 	waiting         func(due time.Duration)
 	awaitingServing func()
 	sweepRows       int
+	sweepBytes      int64
 	staleMarks      int
 	sweepWritten    func(ctx context.Context, tx pgx.Tx, result sweepResult)
 }
@@ -210,6 +217,7 @@ func newRunner(cfg Config) (*runner, error) {
 	// The fill runs the spec vector pass, so it keeps the keys of the issues it writes for it.
 	fill.kept = map[string]struct{}{}
 	fill.maxSweepRows = cmp.Or(cfg.sweepRows, sweepRows)
+	fill.maxSweepBytes = cmp.Or(cfg.sweepBytes, sweepBytes)
 	fill.maxStaleMarks = cmp.Or(cfg.staleMarks, sweepStaleMarks)
 	fill.sweepWritten = cfg.sweepWritten
 	return &runner{cfg: cfg, fill: fill}, nil
@@ -304,9 +312,11 @@ func (r *runner) tryHold(ctx context.Context) (*duty.Hold, error) {
 
 // fillUnder runs the fill's passes under hold until ctx ends or the hold is lost: a pass at once,
 // then one each time cfg.Events is signalled, and while the horizon stands below an id a read of
-// it saw (filler.heldBelow) one 1 s later, doubling to 8 s, as FillToHorizon reads it. A pass that
-// fails is followed by another 1 s later, doubling to failRetryMax, and the events do not hurry
-// it. After each pass that caught up the spec vector pass runs (specVectors), on a state of this
+// it saw (filler.heldBelow) one 1 s later, doubling to 8 s, as FillToHorizon reads it
+// (rereadBackoff). A pass that fails is followed by another 1 s later, doubling to failRetryMax
+// (failRetryBackoff), and the events do not hurry it. A pass that succeeds starts the failure's
+// doubling again from its base, and one that leaves the horizon held below nothing the re-read's.
+// After each pass that caught up the spec vector pass runs (specVectors), on a state of this
 // hold's own, whose first sweep's first batch forgets the keys the fill kept before it, an earlier
 // hold's among them (runner.specVectors): it yields to a fill pass once cfg.Events is signalled
 // or the read of the horizon again is due, and a batch of it that fails is tried again after the
@@ -328,7 +338,9 @@ func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 	default:
 	}
 	pass := &specVectorPass{}
-	reread, failWait := rereadFirst, rereadFirst
+	// reread and failWait are the waits last used after a held horizon and after a failed pass;
+	// zero starts each from its base (Next).
+	var reread, failWait time.Duration
 	for {
 		safe, err := r.fill.pass(held)
 		if ctx.Err() != nil || r.lost(held, hold, err) {
@@ -337,17 +349,17 @@ func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 		var due time.Duration
 		woken := true
 		if err != nil {
+			failWait = failRetryBackoff.Next(failWait)
 			r.fill.logger.Error("dispatch: the keyword fill's pass failed; it tries again", "retry_in", failWait, "error", err)
 			due, woken = failWait, false
-			failWait = min(2*failWait, failRetryMax)
 		} else {
-			failWait = rereadFirst
+			failWait = 0
 			r.caughtUp(held)
 			if r.fill.heldBelow(safe) {
+				reread = rereadBackoff.Next(reread)
 				due = reread
-				reread = min(2*reread, rereadMax)
 			} else {
-				reread = rereadFirst
+				reread = 0
 			}
 			var until time.Time
 			if due > 0 {

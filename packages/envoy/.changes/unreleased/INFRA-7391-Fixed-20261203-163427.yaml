@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `envoy-dispatch rebuild-refs` with no server URL names `DISPATCH_SERVER_URL` and
+  `dispatch.serverUrl` in `envoy.json`, where it named `dispatch.server_url`, a key no parser
+  reads.
+time: 2026-12-03T16:34:27Z
+custom:
+    Issue: INFRA-7391

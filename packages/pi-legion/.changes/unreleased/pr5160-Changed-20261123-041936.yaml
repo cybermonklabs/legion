@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The `legion` tool's description of `register_plan` says that a task's steps can name a role a
+  `plan_role` block of the plan defines, and that a version which changes such a role of a running
+  task is refused. Its description of `handoff_complete` says that a step of a role of the issue's
+  plan reports a `verdict` of pass or fail on a phase completion, as the tester and a role of the
+  deployment do, and that its fail may name `return_to`. A session whose `LEGION_ROLE` is a role
+  of the issue's plan is a phase worker, as a role of the deployment is, and `read_state`'s
+  summary lists the worker of each such role after Legion's six.
+time: 2026-11-23T04:19:36Z
+custom:
+    Issue: pr5160

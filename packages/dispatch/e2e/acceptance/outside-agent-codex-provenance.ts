@@ -9,10 +9,9 @@
  *  Commands:
  *    attestation <package> <version> <tarball file>
  *                     the registry's record of <package>@<version> (npm's own,
- *                     https://registry.npmjs.org; `OUTSIDE_NPM_REGISTRY` names another for this
- *                     file's tests, an https:// origin or one on 127.0.0.1, and the leg never sets
- *                     it): `integrity`, the tarball's; the tarball itself, written to <tarball
- *                     file>, and `tarball_matches`, whether its sha512 is that integrity; and its
+ *                     https://registry.npmjs.org): `integrity`, the tarball's; the tarball itself,
+ *                     written to <tarball file>, and `tarball_matches`, whether its sha512 is that
+ *                     integrity; and its
  *                     SLSA provenance attestation, which `npm publish --provenance` writes:
  *                     `provenance` true or false (a hand-published version has none),
  *                     `repository` and `workflow`, the repository and the workflow file that
@@ -87,8 +86,8 @@ function derChildren(der: Uint8Array, parent: Der): Der[] {
 const fulcio = { repository: 12, commit: 13, ref: 14, buildConfig: 18 } as const;
 
 /** The UTF-8 value of each Fulcio extension of a DER X.509 certificate, by the last arc of its
- *  OID. Throws on a certificate it cannot walk. Exported for the leg's tests. */
-export function fulcioExtensions(der: Uint8Array): Map<number, string> {
+ *  OID. Throws on a certificate it cannot walk. */
+function fulcioExtensions(der: Uint8Array): Map<number, string> {
   const prefix = Buffer.from([0x2b, 0x06, 0x01, 0x04, 0x01, 0x83, 0xbf, 0x30, 0x01]);
   const certificate = derAt(der, 0, der.length);
   const tbs = derChildren(der, certificate)[0];
@@ -117,9 +116,8 @@ export function fulcioExtensions(der: Uint8Array): Map<number, string> {
 }
 
 /** How the certificate's Fulcio extensions differ from the payload's repository, workflow, ref
- *  and commit, in words: an extension missing or different, each named; "" where all match.
- *  Exported for the leg's tests. */
-export function certificateProblem(
+ *  and commit, in words: an extension missing or different, each named; "" where all match. */
+function certificateProblem(
   extensions: ReadonlyMap<number, string>,
   payload: { repository: string; workflow: string; ref: string; commit: string }
 ): string {
@@ -148,12 +146,8 @@ export function certificateProblem(
 
 /** What an attestations answer says of provenance: the workflow and source commit of its SLSA
  *  predicate, whether its subject is the tarball whose integrity is `integrity`
- *  (`sha512-<base64>`), and whether its signing certificate names the same. Exported for the
- *  leg's tests. */
-export function provenanceOf(
-  attestations: unknown,
-  integrity: string
-): Record<string, string | boolean> {
+ *  (`sha512-<base64>`), and whether its signing certificate names the same. */
+function provenanceOf(attestations: unknown, integrity: string): Record<string, string | boolean> {
   const list = field(attestations, "attestations");
   const entry = Array.isArray(list)
     ? list.find((each) => field(each, "predicateType") === slsa)
@@ -233,8 +227,8 @@ function files(dir: string): Map<string, string> {
 
 /** How a release's tarball tree and the tree Codex installed compare, entry by entry (files by
  *  their bytes, links by their targets, and a type that differs as a difference): the count of
- *  paths that match, and the paths of the rest. Exported for the leg's tests. */
-export function compareTrees(tarball: string, installed: string): Record<string, string | number> {
+ *  paths that match, and the paths of the rest. */
+function compareTrees(tarball: string, installed: string): Record<string, string | number> {
   const a = files(tarball);
   const b = files(installed);
   const names = (list: string[]) => list.sort().join(" ");
@@ -265,17 +259,10 @@ async function main(): Promise<Record<string, unknown>> {
   if (command !== "attestation") return { unknown: `unknown command ${word(command)}` };
   if (first === "" || second === "" || third === "")
     return { unknown: "attestation needs a package, a version and a tarball file" };
-  const registry = (process.env.OUTSIDE_NPM_REGISTRY ?? "https://registry.npmjs.org").replace(
-    /\/+$/,
-    ""
-  );
-  // Every URL this reads is https, but on 127.0.0.1 for this file's tests: the registry's, and the
-  // tarball's and attestations' that its record names.
-  const reachable = (url: string): boolean =>
-    /^https:\/\/[^/]|^http:\/\/127\.0\.0\.1[:/]/.test(url);
-  if (!reachable(`${registry}/`)) {
-    return { unknown: `OUTSIDE_NPM_REGISTRY is no https:// origin: ${word(registry)}` };
-  }
+  const registry = "https://registry.npmjs.org";
+  // Every URL this reads is https: the registry's, and the tarball's and attestations' that its
+  // record names.
+  const reachable = (url: string): boolean => /^https:\/\/[^/]/.test(url);
   const name = encodeURIComponent(first).replace(/^%40/, "@");
   const record = await get(`${registry}/${name}/${encodeURIComponent(second)}`);
   if (record.status !== 200) {

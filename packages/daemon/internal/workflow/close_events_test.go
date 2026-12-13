@@ -118,7 +118,7 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 		for _, kind := range []intake.DispatchArtifactKind{intake.DispatchArtifactVersion, intake.DispatchArtifactApproved} {
 			rig.ranOut(waitRoot, "close_read")
-			rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: waitDocument, Kind: kind, Version: 2, Mark: record.EventMark{Seq: int64(len(kind))}})
+			rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: waitDocument, Kind: kind, Version: 2, Actor: askPerson, Mark: record.EventMark{Seq: int64(len(kind))}})
 			readsQueued(t, rig, 1)
 		}
 		rig.ranOut(waitRoot, "close_read")

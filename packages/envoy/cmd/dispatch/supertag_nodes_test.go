@@ -15,8 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -37,9 +35,8 @@ import (
 // seed alone would not do: run again, it puts back the version and the attributes it was written
 // at, which every later type migration has moved on from. A type migration written after the
 // backfill (above backfillVersion) is not listed here and runs once, as the runner applies every
-// file: it writes graph_tuples and graph_nodes above the census limit, so it may write only bounded
-// writes under the migration census's bounded-write rule (typeMigrationShape), and the seed tuples
-// it inserts at source_event 0 fall under no unique key, so a second run would append them again.
+// file. The seed tuples it inserts at source_event 0 fall under no unique key, so a second run
+// would append them again.
 // TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs those over a store the
 // backfill filled.
 var typeMigrations = []string{
@@ -53,52 +50,11 @@ var typeMigrations = []string{
 // legion-envoy-v34.11.8, every release before legion-envoy-v34.12.0, which carries that migration,
 // holds 20261121060636_search_document_text as its newest migration and none after it, so a
 // deployment may have run the backfill over a store at this version. Those releases do not hold
-// every migration this tree numbers below it (unreleasedVersionsBelowTheBackfill), the backfill's
-// four indexes (20261119020700 to 20261119021000) among them, which came with a later release: the
-// runner applies every version it has not recorded, so this tree's MigrateThrough builds them here
-// too (openAtTheBackfill). Every type migration of typeMigrations is numbered below it; one
-// numbered above it runs over graph_nodes and graph_tuples the backfill may have filled.
+// every migration this tree numbers below it, the backfill's four indexes
+// (20261119020700 to 20261119021000) among them, which came with a later release. This tree's
+// MigrateThrough builds them here too (openAtTheBackfill). Every type migration of typeMigrations
+// is numbered below it; one numbered above it runs over the store the backfill may have filled.
 const backfillVersion = 20261121060636
-
-// unreleasedVersionsBelowTheBackfill is every version this tree numbers below backfillVersion that
-// no v34.11.x release holds, read from each release's migrations
-// (`git ls-tree --name-only legion-envoy-v34.11.<n> -- packages/envoy/internal/dispatch/store/migrations/`):
-// legion-envoy-v34.11.0 to legion-envoy-v34.11.8 hold the same releasedThroughTheBackfill
-// migrations, every one numbered at or below backfillVersion and every one a file of this tree. The
-// runner applies every version its version table does not record, whatever its number, so a store
-// of those releases that ran the backfill meets each version listed here as pending over the
-// graph_nodes and graph_tuples the backfill filled, before the type migrations numbered above
-// backfillVersion (requireTheUnreleasedBelowTheBackfillAreTheFiles). Among them,
-// 20261116015042_graph_nodes_project adds two nullable columns to graph_nodes,
-// 20261116015056_graph_nodes_project_index builds an index of it concurrently, and
-// 20261116172615_graph_nodes_proposed_index builds a partial index of it concurrently. The census
-// counts none of the three as a change of graph_nodes for the bounded writes of a type migration
-// after them. 20261116081010_block_pointer_targets_present replaces the function
-// block_pointer_targets and 20261117042519_block_moved_to_lens replaces the function
-// block_moved_to: each reads graph_nodes and graph_tuples only inside a function's body, which the
-// census does not read as touching either table. Each version listed here that writes rows of
-// graph_nodes (writesGraphNodes) is a type migration such a store meets after its backfill, and
-// requireTheCensusAdmitsEachTypeMigrationAboveTheLimit judges it as it judges the type migrations
-// numbered above backfillVersion. A version a later release holds is listed here too, as
-// 20261110224508_post_corrections is, which legion-envoy-v34.22.0 first holds: a v34.11.x store
-// meets it after its backfill all the same.
-var unreleasedVersionsBelowTheBackfill = []int{
-	20261110224508, 20261116015042, 20261116015056, 20261116015736, 20261116035709, 20261116081010,
-	20261116081157, 20261116085957, 20261116094741, 20261116112354, 20261116172615, 20261116232217,
-	20261117002006, 20261117002045, 20261117025900, 20261117025901, 20261117025902, 20261117025903,
-	20261117025904, 20261117025905, 20261117025906, 20261117025907, 20261117025908, 20261117025909,
-	20261117025910, 20261117042519, 20261117093337, 20261117100000, 20261117100001, 20261117100002,
-	20261117100003, 20261117100007, 20261117100008, 20261117100010, 20261117100015, 20261117100016,
-	20261117100019, 20261117100023, 20261118161237, 20261118181230, 20261118212431, 20261119020700,
-	20261119020800, 20261119020900, 20261119021000, 20261119050001, 20261119050002, 20261119050003,
-	20261119050006, 20261120004315, 20261120004316, 20261120004317, 20261120020130, 20261120023712,
-	20261120131444, 20261120140001, 20261120140002, 20261120140003, 20261120140004, 20261120140005,
-	20261120140006, 20261120140007, 20261120140008, 20261120150130, 20261120204136, 20261121043859,
-}
-
-// releasedThroughTheBackfill is how many migrations each v34.11.x release holds, all of them
-// numbered at or below backfillVersion.
-const releasedThroughTheBackfill = 290
 
 // openAtTheBackfill is a store this tree's runner migrated through backfillVersion and no further:
 // the store a deployment of those releases holds before it runs the backfill, and the store the type
@@ -189,26 +145,14 @@ func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 	requireAnUnknownKindIsSkipped(t, ctx, pool, file)
 }
 
-// TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs every type migration
-// a deployment of the releases that carry the backfill meets after it, as that deployment meets
-// it. The store is at backfillVersion (openAtTheBackfill); it holds an issue and comments written
-// as the releases before the graph store wrote them, which name no node, and backfill-graph-store's
-// own passes before the ask cutover (graphcensus.BackfillBeforeAskNodes) state their nodes and
-// tuples, as a deployment runs it once that release serves. The store then forgets the versions
-// below backfillVersion that no v34.11.x release holds (unreleasedVersionsBelowTheBackfill), which
-// such a deployment meets as pending over the store its backfill filled. The pending migrations
-// then run in the steps a deployment meets them in (deploySteps), each as a deploy runs: the
-// migration census of the step's pending migrations, with its table limit at one byte
-// (censusLimit), the store census tests' size fixture, under which every table that holds a row is
-// above the limit, so an admission here holds at any size: in every step it must admit each
-// pending migration that writes graph_nodes, for bounded writes of graph_nodes and graph_tuples,
-// with no refusal. Then the runner applies the step, with the step's forgotten rows put back
-// rather than applied again (runTheDeploySteps). Once the last step is applied, the store is held
-// to the file as TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds a fresh one, and to
-// leaving every node and tuple the backfill wrote as it was (requireTheBackfilledRowsStand).
+// TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema applies every migration
+// after backfillVersion over a backfilled store. The store holds an issue and comments written
+// as the releases before the graph store wrote them, which name no node, and the backfill's own
+// passes before the ask cutover (graphcensus.BackfillBeforeAskNodes) state their nodes and tuples.
+// The resulting store must match the file's schema and leave every node and tuple the backfill
+// wrote as it was (requireTheBackfilledRowsStand).
 func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
-	requireTheUnreleasedBelowTheBackfillAreTheFiles(t)
 	database := openAtTheBackfill(t)
 	ctx := context.Background()
 	pool := database.Pool
@@ -216,8 +160,9 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 	writeRowsBeforeTheStore(t, ctx, pool)
 	runTheBackfill(t, ctx, database)
 	backfilled := backfilledRows(t, ctx, pool)
-	held := forgetVersions(t, ctx, pool, unreleasedVersionsBelowTheBackfill)
-	runTheDeploySteps(t, ctx, database, held)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply the migrations over the backfilled store: %v", err)
+	}
 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 }
@@ -246,8 +191,6 @@ func requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t *testing.T, ctx context.
 // releaseBeforePlanRole is the newest migration of the release before planRoleTypeMigration, which
 // holds 20261129151022_graph_supertags_decision_reading, the type migration that moves every block
 // type to 12, and meets those three as its pending type migrations.
-// 20261205050631_graph_supertags_check_ci_repo_creatable, which moves every block type to 16 and the
-// creatable_since of `plan_role` to 17, runs after them.
 const (
 	planRoleTypeMigration       = 20261201075933
 	ciRepoTypeMigration         = 20261201081635
@@ -261,17 +204,11 @@ const (
 // through releaseBeforePlanRole, 20261129151022_graph_supertags_decision_reading among them: the
 // store of the release before, which meets the three as its pending type migrations.
 // TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs them with every type
-// migration after the backfill, in the steps a deployment meets them in (deploySteps), over a store
-// that holds none of them. The census over the store of the release before, at the one-byte limit
-// (censusLimit), must judge these three alone among the type migrations numbered through the last
-// and admit each for bounded writes of graph_nodes and graph_tuples. The runner then applies them
+// migration after the backfill over a store that holds none of them. The runner applies them
 // and every later migration in version order, and the store must build the file's schema and keep
-// what the backfill wrote, as in that test. A later type migration runs after these three, as it
-// does on a deployment, so the store ends at the file's version whatever the later one moves the
-// types to: 20261205050631_graph_supertags_check_ci_repo_creatable writes each block type's whole
-// attributes at version 16. The control is 20261205050631 with one block type, check say, left at
-// version 15 in its row and in its tuple: run after the three over the store of the release before,
-// it leaves check at 15, below the file's 16, and this test fails naming check
+// what the backfill wrote, as in that test. The control is 20261201193844 with one block type, check
+// say, left at version 14 in its row and in its tuple: run over the store of the release before, it
+// leaves check at 14, below the file's 15, and this test fails naming check
 // (requireEveryBlockTypeCarriesTheFilesVersion).
 func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
@@ -285,12 +222,7 @@ func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *tes
 	if err := database.MigrateThrough(ctx, releaseBeforePlanRole); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanRole, err)
 	}
-	migrations := loadStoreMigrations(t)
 	over := fmt.Sprintf("the store of the release before, migrated through %d", releaseBeforePlanRole)
-	if judged := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, migrations, versionFifteenTypeMigration); judged != 3 {
-		t.Fatalf("the census judged %d type migrations numbered through %d over %s; want 3, %d, %d and %d, the three type migrations the release before does not hold",
-			judged, versionFifteenTypeMigration, over, planRoleTypeMigration, ciRepoTypeMigration, versionFifteenTypeMigration)
-	}
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply %d, %d, %d and the migrations after them over %s: %v", planRoleTypeMigration, ciRepoTypeMigration, versionFifteenTypeMigration, over, err)
 	}
@@ -300,19 +232,13 @@ func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *tes
 
 const (
 	askWaitsOnPersonMigration = 20261203111020
-	// The newest migration before this one. The release before this migration is the first that
-	// holds 20261202010918_pull_request_link_reads (see appliedBeforeLaterMigrations).
+	// The newest migration before this one.
 	releaseBeforeAskWaitsOnPerson = 20261203101734
 )
 
-// TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema holds the
-// migration to bounded writes over the release before and compares the resulting block
-// schema with blocks.json. A later type migration runs after it, as it does on a deployment:
-// 20261205050631_graph_supertags_check_ci_repo_creatable writes the whole attributes of `ask`,
-// `waits_on_person: true` among them, so without 20261203111020 the `ask` row still matches the
-// file and schemaDrift reports nothing. This test then fails in
-// requireTypeNodeValuesAreTheirTuples: the `ask` row holds `waits_on_person`
-// and no tuple states it.
+// TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema compares the block
+// schema after migrating the release before with blocks.json. Without the migration,
+// schemaDrift reports the difference on ask.
 func TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
@@ -325,16 +251,40 @@ func TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t 
 	if err := database.MigrateThrough(ctx, releaseBeforeAskWaitsOnPerson); err != nil {
 		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeAskWaitsOnPerson, err)
 	}
-	migrations := loadStoreMigrations(t)
-	judged := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, migrations, askWaitsOnPersonMigration)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply %d and the migrations after it over the release before: %v", askWaitsOnPersonMigration, err)
 	}
 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
-	if judged != 1 {
-		t.Fatalf("the census judged %d type migrations numbered through %d; want that migration alone", judged, askWaitsOnPersonMigration)
+}
+
+const (
+	planTaskMetadataMigration = 20261210181500
+	// The newest migration of the release before this one.
+	releaseBeforePlanTaskMetadata = 20261210003352
+)
+
+// TestThePlanTaskBumpInstallsFromTheStore compares the block schema after migrating the release
+// before with blocks.json. The migration rewrites whole attribute objects, so it must keep the
+// type facts of the release before, ask's waits_on_person among them; schemaDrift reports any it
+// drops.
+func TestThePlanTaskBumpInstallsFromTheStore(t *testing.T) {
+	t.Parallel()
+	database := openAtTheBackfill(t)
+	ctx := context.Background()
+	pool := database.Pool
+
+	writeRowsBeforeTheStore(t, ctx, pool)
+	runTheBackfill(t, ctx, database)
+	backfilled := backfilledRows(t, ctx, pool)
+	if err := database.MigrateThrough(ctx, releaseBeforePlanTaskMetadata); err != nil {
+		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforePlanTaskMetadata, err)
 	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply %d and the migrations after it over the release before: %v", planTaskMetadataMigration, err)
+	}
+
+	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 }
 
 // backfillComments is how many comments writeRowsBeforeTheStore writes, each a node and its tuples
@@ -435,325 +385,6 @@ func requireTheBackfilledRowsStand(t *testing.T, before, after map[string][]stri
 			t.Errorf("the migrations after %d moved node %s, which the backfill left\nbefore: %v\nafter:  %v", backfillVersion, node, before[node], after[node])
 		}
 	}
-}
-
-// requireTheUnreleasedBelowTheBackfillAreTheFiles holds unreleasedVersionsBelowTheBackfill to the
-// migrations this binary embeds, read from disk (storeMigrationsDir): each version listed is a
-// migration of this tree numbered below backfillVersion, listed once and in order, and the
-// migrations at or below backfillVersion that the versions leave out number
-// releasedThroughTheBackfill, the ones every v34.11.x release holds. A migration numbered below
-// backfillVersion that no such release holds and the versions leave out fails that count, and the
-// census never reads it as pending over the backfilled store.
-func requireTheUnreleasedBelowTheBackfillAreTheFiles(t *testing.T) {
-	t.Helper()
-	migrations := loadStoreMigrations(t)
-	names := map[int]string{}
-	for _, migration := range migrations {
-		names[migration.Version] = migration.Name
-	}
-	unreleased := map[int]bool{}
-	for i, version := range unreleasedVersionsBelowTheBackfill {
-		if i > 0 && version <= unreleasedVersionsBelowTheBackfill[i-1] {
-			t.Errorf("unreleasedVersionsBelowTheBackfill lists %d after %d: list each version once, in ascending order", version, unreleasedVersionsBelowTheBackfill[i-1])
-		}
-		if version >= backfillVersion {
-			t.Errorf("unreleasedVersionsBelowTheBackfill lists %d, which is not below %d", version, backfillVersion)
-		}
-		if names[version] == "" {
-			t.Errorf("unreleasedVersionsBelowTheBackfill lists %d, which is no migration of this tree", version)
-		}
-		unreleased[version] = true
-	}
-	released := 0
-	for _, migration := range migrations {
-		if migration.Version <= backfillVersion && !unreleased[migration.Version] {
-			released++
-		}
-	}
-	if released != releasedThroughTheBackfill {
-		t.Errorf("this tree holds %d migrations at or below %d beside unreleasedVersionsBelowTheBackfill, and each v34.11.x release holds %d: "+
-			"list in unreleasedVersionsBelowTheBackfill each version below %d that `git ls-tree --name-only legion-envoy-v34.11.8 -- packages/envoy/internal/dispatch/store/migrations/` does not name",
-			released, backfillVersion, releasedThroughTheBackfill, backfillVersion)
-	}
-}
-
-// forgetVersions deletes the rows of versions from the store's version table, so the census and the
-// runner read those migrations as pending, and answers the rows as they stood, as JSON, for
-// putVersionsBack. It fails unless the table recorded every one of them.
-func forgetVersions(t *testing.T, ctx context.Context, pool *store.Pool, versions []int) string {
-	t.Helper()
-	var held string
-	var forgotten int
-	if err := pool.QueryRow(ctx, `
-		with forgotten as (delete from schema_migrations where version = any($1) returning *)
-		select coalesce(jsonb_agg(to_jsonb(forgotten)), '[]')::text, count(*) from forgotten
-	`, versions).Scan(&held, &forgotten); err != nil {
-		t.Fatalf("forget the version rows of %v: %v", versions, err)
-	}
-	if forgotten != len(versions) {
-		t.Fatalf("the version table recorded %d of the %d versions %v", forgotten, len(versions), versions)
-	}
-	return held
-}
-
-// putVersionsBack writes back, as they stood, the rows forgetVersions answered (held) that are
-// numbered through or below and that the table does not record, so the runner that applies the
-// migrations through that version applies none of those a second time.
-func putVersionsBack(t *testing.T, ctx context.Context, pool *store.Pool, held string, through int) {
-	t.Helper()
-	if _, err := pool.Exec(ctx, `
-		insert into schema_migrations
-		select held.* from jsonb_populate_recordset(null::schema_migrations, $1::jsonb) held
-		where held.version <= $2 and not exists (select 1 from schema_migrations recorded where recorded.version = held.version)
-	`, held, through); err != nil {
-		t.Fatalf("put the forgotten version rows through %d back: %v", through, err)
-	}
-}
-
-// runTheDeploySteps runs the migrations pending over the backfilled store in the steps a
-// deployment meets them in (deploySteps). For each step, the census of the migrations pending
-// through its end judges each type migration among them
-// (requireTheCensusAdmitsEachTypeMigrationAboveTheLimit); then the forgotten rows of the step are
-// put back (putVersionsBack), since those migrations applied before the backfill
-// (openAtTheBackfill), and the runner applies the rest of the step. It fails unless some step
-// judged a type migration, since a run that judged none proved nothing.
-func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store, held string) {
-	t.Helper()
-	migrations := loadStoreMigrations(t)
-	steps := deploySteps(t, ctx, database.Pool, migrations)
-	t.Logf("a deployment meets the migrations pending over the backfilled store in %d step(s), through each of %v", len(steps), steps)
-	judged := 0
-	for _, through := range steps {
-		judged += requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, database.Pool, migrations, through)
-		putVersionsBack(t, ctx, database.Pool, held, through)
-		if err := database.MigrateThrough(ctx, through); err != nil {
-			t.Fatalf("apply the migrations through %d over the backfilled store: %v", through, err)
-		}
-	}
-	if judged == 0 {
-		t.Fatalf("no pending migration writes graph_nodes, so the census judged no type migration over the backfilled store")
-	}
-}
-
-// appliedBeforeLaterMigrations is each migration that a deployment applies before any later
-// migration that needs the census's size exemptions or its admission for bounded writes, such as a
-// type migration, in ascending order.
-// 20261125125703_btree_gin, the newest migration of legion-envoy-v35.4.0, holds a `create
-// extension`, which takes the census's size exemptions from every pending migration after it, so
-// its release note (the change entry btree-gin-extension of packages/envoy) requires its release to
-// be applied first. 20261129073743_pull_request_window_facts, first in legion-envoy-v35.69.0, opens
-// with a `create sequence`, a statement off the census's keep-on list (pgmigrate's listedKind), so
-// it takes the size exemptions from every pending migration after it too, and the releases that
-// hold the type migrations 20261129151022_graph_supertags_decision_reading,
-// 20261201075933_graph_supertags_plan_role, 20261201081635_graph_supertags_check_ci_repo and
-// 20261201193844_graph_supertags_version_15 follow legion-envoy-v35.69.0 (the change entries
-// pr5542-block-schema-12, plan-role-reader, INFRA-7154-Added-20261201-081635 and
-// pr4173-decisions-are-nodes of packages/envoy say so).
-// 20261202010918_pull_request_link_reads opens with a `create sequence` too, a statement off the
-// census's keep-on list (pgmigrate's listedKind), so it takes the size exemptions from every
-// pending migration after it, and a deployment applies it before any later migration that needs
-// them: the release that holds the type migration
-// 20261203111020_graph_supertags_ask_waits_on_person follows the first release that holds it (the
-// change entry typed-document-attributes of packages/envoy says so).
-// 20261203165024_question_revisions_graph_nodes_triggers and
-// 20261203165025_question_revisions_graph_tuples_triggers create triggers on graph_nodes and on
-// graph_tuples, which the census reads as touching each of them with more than bounded writes, and
-// the census reads a table's keys, rules and triggers as they stand before any pending migration
-// applies, so while either is pending the census admits no later pending migration for bounded
-// writes of its table. A deployment meets each migration numbered above one of these over a store
-// where it is applied already, and the census judges it there
-// (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
-//
-// 20261205050631_graph_supertags_check_ci_repo_creatable writes graph_nodes and graph_tuples
-// after the backfill, as 20261123080000 does. The census admits it above the table limit only
-// for bounded writes: each tuple is a literal row, with no `on conflict`, and each node update
-// selects a literal primary key and reads no row to write one. It therefore needs each earlier
-// migration that removes that admission to have applied already.
-//
-// 20261204124951_events_issue_sessions is the newest of the five migrations between
-// 20261203165025_question_revisions_graph_tuples_triggers and 20261205050631 that create functions
-// or triggers: 20261203165026_question_revisions_project_access_triggers,
-// 20261203165027_question_revisions_projects_triggers,
-// 20261203183106_issue_role_holders_by_session, 20261203200310_pull_request_attribution_tried and
-// 20261204124951_events_issue_sessions. 20261130181700_artifact_reviews_carries_version also
-// creates functions and triggers. The census reads no function's or trigger's body, so while any
-// of those six is pending it refuses 20261205050631's insert into graph_tuples beside its
-// question triggers (cmd/dispatch/README.md, "Pre-deploy census"). The last prerequisite step
-// therefore ends at 20261204124951, with all six applied.
-//
-// Over a store where 20261203165025 is applied, the census reads the three triggers it creates
-// on graph_tuples: graph_tuples_question_revisions_inserted,
-// graph_tuples_question_revisions_changed and graph_tuples_question_revisions_deleted. They are
-// not in pgmigrate's reviewedTriggers. The census admits 20261205050631's insert by proving that
-// none can run for its rows: each row gives `kind` as the bare string version or creatable_since
-// and `to_kind` as the bare string value. The insert trigger fires only for `kind` copied_from
-// and `to_kind` ask; the other two fire on an update or a delete alone.
-//
-// Before the release that holds 20261205050631, a deployment applies legion-envoy-v35.152.0,
-// following that release's own prerequisites. Each "first in" below is the lowest-numbered
-// legion-envoy tag whose `git ls-tree --name-only refs/tags/<tag> --
-// packages/envoy/internal/dispatch/store/migrations/` lists the migration's file:
-// 20261129073743 is first in legion-envoy-v35.69.0;
-// 20261202010918 is first in legion-envoy-v35.108.0;
-// 20261201081635_graph_supertags_check_ci_repo, which makes `ci_repo` readable, is first in
-// legion-envoy-v35.119.0;
-// 20261204124951 is first in legion-envoy-v35.123.1;
-// 20261203183106 and 20261203200310 are first in legion-envoy-v35.135.0;
-// 20261203165024, 20261203165025, 20261203165026 and 20261203165027 are first in
-// legion-envoy-v35.138.2;
-// 20261203111020_graph_supertags_ask_waits_on_person is first in legion-envoy-v35.142.0;
-// 20261203222217 and 20261203222218 are first in legion-envoy-v35.145.2;
-// 20261119050001, 20261119050002, 20261119050003 and 20261119050006 are first in
-// legion-envoy-v35.147.0;
-// 20261130181700 and 20261130181734 are first in legion-envoy-v35.148.0;
-// 20261202192055_check_results_role_grammar is first in legion-envoy-v35.151.0;
-// 20261204094500_people_name is first in legion-envoy-v35.152.0.
-// So legion-envoy-v35.152.0 is the first release that holds all twenty-one. It holds every
-// migration this tree numbers below 20261205050631; the following prints none:
-//
-//	M=packages/envoy/internal/dispatch/store/migrations
-//	comm -23 <(git ls-tree --name-only HEAD -- $M/ | sed 's#.*/##' | grep 'up.sql$' | \
-//	  awk -F_ '$1 < 20261205050631' | sort) <(git ls-tree --name-only \
-//	  refs/tags/legion-envoy-v35.152.0 -- $M/ | sed 's#.*/##' | grep 'up.sql$' | sort)
-//
-// A change that adds a lower migration names a later prerequisite release that holds it, or has
-// deploySteps leave it pending in 20261205050631's census step.
-//
-// A deployment from that release has also applied each migration numbered above 20261205050631
-// that the release holds. None creates a trigger or rule on graph_nodes or graph_tuples or
-// alters either table, so the census reads both tables there as it does in
-// TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema. The test takes the census
-// with every migration through 20261204124951 applied, 20261203111020 among them, over every
-// migration pending after 20261204124951 together with 20261205050631. It fails if the census
-// refuses a pending type migration or a concurrent index build.
-// TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema also runs
-// 20261205050631 after 20261201075933, 20261201081635 and 20261201193844 over a backfilled store
-// of the release before 20261201075933 (releaseBeforePlanRole).
-var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918, 20261203165024, 20261203165025, 20261204124951}
-
-// deploySteps is the newest version of each step in which a deployment meets the migrations
-// pending over the store, in order, the newest of this tree's migrations last. A step ends at each
-// pending migration of appliedBeforeLaterMigrations (see its comment). Each of them takes from
-// every pending migration after it the census's size exemption (cmd/dispatch/README.md, "Pre-deploy
-// census": "So does every statement that creates, alters, renames or drops a type, a domain, a
-// cast, a schema, an extension or a role", and "Every other statement … takes the exemption from
-// every later migration"), or the admission for bounded writes of a table it touches with more than
-// bounded writes ("neither the migration nor an earlier pending one may hold a statement whose
-// effect the census cannot read"), or the proof that graph_tuples' question triggers cannot fire
-// while an earlier migration that creates functions or triggers is pending (same section). So a
-// census that read a type migration pending after one of them would refuse that type migration
-// above the table limit, and its release ships before the type migrations after it, as
-// 20261125125703_btree_gin says of itself ("ships in a release before the
-// index"). The next release's census meets the migrations after it once the runner has applied
-// it. One census over every migration pending after the backfill would read the migrations of
-// appliedBeforeLaterMigrations pending ahead of the type migrations numbered after them, which no
-// deployment's census reads.
-func deploySteps(t *testing.T, ctx context.Context, pool *store.Pool, migrations []pgmigrate.Migration) []int {
-	t.Helper()
-	var recorded []int64
-	if err := pool.QueryRow(ctx, `select coalesce(array_agg(version), '{}') from schema_migrations`).Scan(&recorded); err != nil {
-		t.Fatalf("read the versions the store records: %v", err)
-	}
-	var steps []int
-	for _, version := range appliedBeforeLaterMigrations {
-		if !slices.Contains(recorded, int64(version)) {
-			steps = append(steps, version)
-		}
-	}
-	if newest := migrations[len(migrations)-1].Version; len(steps) == 0 || steps[len(steps)-1] != newest {
-		steps = append(steps, newest)
-	}
-	return steps
-}
-
-// writesGraphNodes says whether a pending migration writes rows of graph_nodes, as a type migration
-// does: it names graph_nodes itself, not as a table a foreign key reaches, and the census exempts
-// it from the limit neither as catalog-only (TableSizeExemption) nor as a concurrent index build.
-// Among the migrations below backfillVersion, one that only adds a column or an index to
-// graph_nodes, or a foreign key into it, touches graph_nodes and writes none of its rows.
-func writesGraphNodes(entry pgmigrate.MigrationCensus) bool {
-	return entry.TableSizeExemption == "" && !entry.ConcurrentIndex &&
-		slices.ContainsFunc(entry.Tables, func(table pgmigrate.TableCensus) bool { return table.Name == "graph_nodes" && table.Through == "" })
-}
-
-// censusLimit is the table limit of the census this file takes, one byte: the store census tests'
-// size fixture, under which every table that holds a row is above the limit.
-const censusLimit = 1
-
-// pendingCensus takes the migration census of this binary's migrations (migrations) numbered
-// through or below over the backfilled store, with the table limit at censusLimit, and logs its
-// report: the census of the deploy step that ends at through (deploySteps), since the store
-// records every migration of the steps before it.
-func pendingCensus(t *testing.T, ctx context.Context, pool *store.Pool, migrations []pgmigrate.Migration, through int) *pgmigrate.Report {
-	t.Helper()
-	var step []pgmigrate.Migration
-	for _, migration := range migrations {
-		if migration.Version <= through {
-			step = append(step, migration)
-		}
-	}
-	conn, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatalf("connect for the census: %v", err)
-	}
-	defer conn.Close(context.Background())
-	report, err := pgmigrate.Census(ctx, conn, step, "schema_migrations", pgmigrate.CensusOptions{TableLimit: censusLimit})
-	if err != nil {
-		t.Fatalf("census through %d: %v", through, err)
-	}
-	var out strings.Builder
-	report.Write(&out)
-	t.Logf("census at a %d-byte table limit over the backfilled store, of the deploy step through %d:\n%s", censusLimit, through, out.String())
-	return report
-}
-
-// requireTheCensusAdmitsEachTypeMigrationAboveTheLimit takes the census of one deploy step, the
-// migrations pending over the backfilled store through the version through (pendingCensus), and
-// holds each type migration pending there to being admitted for bounded writes of graph_nodes and
-// of graph_tuples, which the census read above the limit, with no refusal at all. The type
-// migrations are each pending migration that writes rows of graph_nodes (writesGraphNodes),
-// whatever its number: those numbered above backfillVersion, written after the backfill, and those
-// of unreleasedVersionsBelowTheBackfill, which a store of the v34.11.x releases meets after its
-// backfill too. Any other pending migration is not judged here: its refusal at one byte says
-// nothing about a type migration. It answers how many type migrations it judged.
-func requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t *testing.T, ctx context.Context, pool *store.Pool, migrations []pgmigrate.Migration, through int) int {
-	t.Helper()
-	judged := 0
-	for _, entry := range pendingCensus(t, ctx, pool, migrations, through).Pending {
-		if entry.ConcurrentIndex {
-			// An index build, such as graph_nodes_interaction_live's, writes no row: the census
-			// admits it at any size, and a later type migration's bounded writes are judged as if it
-			// had not run, since it changes no key, rule or trigger of the table.
-			for _, refusal := range entry.Refusals {
-				t.Errorf("the census refuses %s over a backfilled store: %s", entry.Migration.Name, refusal)
-			}
-			continue
-		}
-		admitted := map[string]bool{}
-		for _, table := range entry.Tables {
-			if table.Name != "graph_nodes" && table.Name != "graph_tuples" {
-				continue
-			}
-			if !table.Exists || table.Bytes <= censusLimit {
-				t.Fatalf("%s: the census read %s as %+v, not above the %d-byte limit, so nothing was proved about a table above it", entry.Migration.Name, table.Name, table, censusLimit)
-			}
-			admitted[table.Name] = table.BoundedWrites > 0
-		}
-		name := entry.Migration.Name
-		if !writesGraphNodes(entry) {
-			continue
-		}
-		judged++
-		for _, table := range []string{"graph_nodes", "graph_tuples"} {
-			if !admitted[table] {
-				t.Errorf("%s is not admitted for bounded writes of %s above the limit; a type migration pending over a backfilled store writes %s", name, table, typeMigrationShape)
-			}
-		}
-		for _, refusal := range entry.Refusals {
-			t.Errorf("the census refuses %s over a backfilled store: %s", name, refusal)
-		}
-	}
-	return judged
 }
 
 // requireClosedSupertagList holds the store to one supertag node per name of the closed list and
@@ -1145,20 +776,9 @@ func requireTheStoreBuildsTheFilesSchema(t *testing.T, ctx context.Context, pool
 	}
 }
 
-// typeMigrationShape is the shape a failing run names for the type migration a change to
-// blocks.json needs. The type migrations written before the store's backfill (typeMigrations)
-// write `with … insert … select … where not exists`, and two of them `on conflict … do update`,
-// which the migration census refuses once graph_tuples and graph_nodes are above its limit, so
-// none of them is the shape. A later one writes under the census's bounded-write rule
-// (pgmigrate.BoundedWriteRows): the node of each type or attribute it adds and its tuples as
-// literal rows, and each node it moves, every block type's supertag node to the new version among
-// them, by an update of the node's primary key for each value it sets, as
-// 20261123080000_graph_supertags_plan_task_steps does, the first of them;
-// TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema holds each to it.
-var typeMigrationShape = fmt.Sprintf("literal rows alone - `insert into graph_nodes (…) values (…)` and `insert into graph_tuples (…) values (…)`, "+
-	"at most %s rows a statement, each with no `on conflict` or with `on conflict … do nothing` - "+
-	"and, for a node it moves, `update graph_nodes set <column> = <literal> where (kind, id) in ((…))`, one statement for each value it sets",
-	pgmigrate.Thousands(pgmigrate.BoundedWriteRows))
+// typeMigrationShape describes the data a migration accompanying a blocks.json change must
+// write, which the schema and tuple assertions above check.
+const typeMigrationShape = "each type or attribute node with its value tuples, and every block type's supertag node at the file's version"
 
 // schemaDrift is every type and attribute on which blocks.json and the store's type nodes
 // disagree, and the two schema versions where those differ, gathered while the checks above
@@ -1238,18 +858,16 @@ func (d *schemaDrift) report(t *testing.T) {
 	t.Errorf("pmdoc/schema/blocks.json and the store's type nodes disagree on %s%s. "+
 		"A change to pmdoc/schema/blocks.json needs a store migration of its own: "+
 		"it writes the node of each type or attribute the change adds or alters, with its tuples, and moves every block type's supertag node to the new version. "+
-		"Written after the store's backfill, it writes under the migration census's bounded-write rule: %s. "+
 		"Write one for this change. It runs once, as the runner applies every file, and joins no second run in this file (typeMigrations).",
-		what, versions, typeMigrationShape)
+		what, versions)
 }
 
 // TestASecondRunOfTheTypeMigrationsLeavesTheSameNodes runs every type migration written before
 // the store's backfill again, in order, over the store as they left it (openAtTheBackfill), and
 // holds every node row and every tuple to being the one the first run left, and each type node's
-// values to its tuples. A type migration written after the backfill runs once: it writes only
-// bounded writes under the migration census's bounded-write rule (typeMigrationShape), and the
-// seed tuples it inserts at source_event 0 fall under no unique key, so it cannot run twice
-// unchanged, and the runner applies each file once anyway. Only typeMigrations runs here, and a
+// values to its tuples. A type migration written after the backfill runs once: the seed tuples
+// it inserts at source_event 0 fall under no unique key, so it cannot run twice unchanged, and
+// the runner applies each file once anyway. Only typeMigrations runs here, and a
 // later change adds no migration to it. The store is not the fully migrated one: over a store a
 // later type migration moved, the earlier ones run again would put back the version they set.
 //

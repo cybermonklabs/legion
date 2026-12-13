@@ -27,22 +27,26 @@ import (
 // the build, the runner's first parse of a marked migration among it, takes as long as it takes.
 func waitForInvalidIndex(t *testing.T, store *Store, name string) uint32 {
 	t.Helper()
-	ctx := context.Background()
 	return testwait.Until(t, fmt.Sprintf("an INVALID %s while the concurrent build waits", name), func() (uint32, bool) {
-		var oid uint32
-		var valid bool
-		err := store.Pool.QueryRow(ctx, `select i.indexrelid, i.indisvalid from pg_index i
-			join pg_class c on c.oid = i.indexrelid where c.relname = $1`, name).Scan(&oid, &valid)
-		switch {
-		case err == nil && !valid:
-			return oid, true
-		case err == nil || errors.Is(err, pgx.ErrNoRows):
-			// Not built yet, or already valid on a database this test cannot have reached.
-		default:
-			t.Fatalf("read %s from pg_index: %v", name, err)
-		}
-		return oid, false
+		// Not built yet, or already valid on a database this test cannot have reached, is no answer.
+		oid, valid, found := indexValidity(t, store, name)
+		return oid, found && !valid
 	})
+}
+
+// indexValidity reads the index of the given name from pg_index: its oid, whether it is valid,
+// and whether there is one.
+func indexValidity(t *testing.T, store *Store, name string) (oid uint32, valid, found bool) {
+	t.Helper()
+	err := store.Pool.QueryRow(context.Background(), `select i.indexrelid, i.indisvalid from pg_index i
+		join pg_class c on c.oid = i.indexrelid where c.relname = $1`, name).Scan(&oid, &valid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, false
+	}
+	if err != nil {
+		t.Fatalf("read %s from pg_index: %v", name, err)
+	}
+	return oid, valid, true
 }
 
 // migrationKeyRows selects the rows of pg_locks that are advisory locks on migrationLockKey in
@@ -181,7 +185,7 @@ func TestMigrateTransactionalFailureStillRollsBackTheWholeMigration(t *testing.T
 		t.Fatal("failed transactional migration recorded its version")
 	}
 	// Both sites of this run held the key on a pooled connection - the version table's and the
-	// failing migration's - and nothing hijacked and closed one afterwards, so this is where a
+	// failing migration's - and nothing closed one out of the pool afterwards, so this is where a
 	// connection handed back to the pool while it still holds the key shows up.
 	if held := migrationKeyLocks(t, store); held != 0 {
 		t.Errorf("migration lock leaked: %d advisory locks on the key after a failed migration", held)
@@ -203,16 +207,16 @@ func TestMigrateTransactionalFailureStillRollsBackTheWholeMigration(t *testing.T
 // TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild with a writer that stays, so each
 // attempt's connection ends on an error path. It also reads pg_locks each time the runner has armed
 // its pause between two attempts, which the runner arms once the attempt's step has returned, and it
-// runs on a fake clock, which the test moves past each pause, under shortLockTimeout, since no
-// verdict reads how long an attempt waited. Its builds wait under shortLockTimeout too
-// (IndexBuildTimeout), so each attempt times out behind the writer within this test, where
-// pgmigrate.IndexBuildLockTimeout's five minutes would wait the writer out.
+// runs on a fake clock, which the test moves past each pause, under shortLockTimeout and
+// threeAttempts' budget, since no verdict reads how long an attempt waited. Its builds wait under
+// shortLockTimeout too (IndexBuildTimeout), so each attempt times out behind the writer within this
+// test, where pgmigrate.IndexBuildLockTimeout's five minutes would wait the writer out.
 func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 	t.Parallel()
 	const build = "-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);"
 	for _, row := range []struct {
 		name string
-		// last is the set's 0002, after censusBase's 0001, which the database already records.
+		// last is the set's 0002, after thingsBase's 0001, which the database already records.
 		last string
 		// failBuild fails the concurrent build once its statement has returned
 		// (afterNonTransactionalStatement), before its version is recorded.
@@ -225,7 +229,7 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 	}{
 		{name: "a set ending in a transactional migration", last: "alter table things add column note text"},
 		{name: "a set ending in a concurrent build", last: build},
-		{name: "a concurrent build that gives up at its lock timeout", last: build, giveUp: true, wantErr: fmt.Sprintf("after %d attempts", pgmigrate.LockTimeoutAttempts)},
+		{name: "a concurrent build that gives up at its lock timeout", last: build, giveUp: true, wantErr: fmt.Sprintf("after %d attempts", threeAttemptCount)},
 		{name: "a transactional migration that fails", last: "alter table things add column note text; select 1 / 0", wantErr: "division by zero"},
 		{name: "a concurrent build that fails", last: build, failBuild: true, wantErr: "the build failed after its statement"},
 	} {
@@ -234,7 +238,7 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 			ctx := context.Background()
 			store, _ := migratedToOne(t)
 			set := fstest.MapFS{
-				"migrations/0001_things.up.sql": censusBase["migrations/0001_things.up.sql"],
+				"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"],
 				"migrations/0002_last.up.sql":   {Data: []byte(row.last)},
 			}
 			var buildsMu sync.Mutex
@@ -270,6 +274,7 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 			}
 			var fake *clocktest.Fake
 			if row.giveUp {
+				store.locking = threeAttempts
 				store.locking.IndexBuildTimeout = shortLockTimeout
 				fake = underLocking(store, shortLockTimeout)
 				holdWrite(t, store)
@@ -280,7 +285,7 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 			migrated := make(chan error, 1)
 			go func() { migrated <- store.migrate(running, set) }()
 			if row.giveUp {
-				for attempt := 1; attempt < pgmigrate.LockTimeoutAttempts; attempt++ {
+				for attempt := 1; attempt < threeAttemptCount; attempt++ {
 					awaitThePause(t, fake, attempt)
 					keyFree(fmt.Sprintf("once attempt %d had given up and the runner had armed its pause", attempt))
 					fake.Advance(retryPause(attempt))
@@ -520,7 +525,7 @@ func TestABootCancelledWaitingForTheKeyClosesItsConnectionOutOfThePool(t *testin
 	}
 	booting, cancel := context.WithCancel(ctx)
 	defer cancel()
-	set := fstest.MapFS{"migrations/0001_things.up.sql": censusBase["migrations/0001_things.up.sql"]}
+	set := fstest.MapFS{"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"]}
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(booting, set) }()
 	pid := waitForPollingBackend(t, store)
@@ -637,7 +642,7 @@ func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
 	fake := underLocking(store, 0)
 	logs := captureLogs(t)
 	set := fstest.MapFS{
-		"migrations/0001_things.up.sql": censusBase["migrations/0001_things.up.sql"],
+		"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"],
 		"migrations/0002_things_kind.up.sql": {Data: []byte(
 			"-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);")},
 	}
@@ -691,7 +696,7 @@ func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
 		}
 	}
 	if strings.Contains(out, "attempt=3") {
-		t.Errorf("the build timed out on every attempt:\n%s", out)
+		t.Errorf("the build timed out on three attempts:\n%s", out)
 	}
 }
 
@@ -883,7 +888,7 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 // have armed their first pause when the key comes free, one move fires both, and the loser's next
 // pause is moved past only once the winner has returned, so the build runs while the loser waits
 // in the poll. That order holds whatever lockMigrations' pauses are: no length of
-// migrationLockMaxPause lets the key come free on fewer than two runners in the poll, and no
+// KeyPollMaxPause lets the key come free on fewer than two runners in the poll, and no
 // runner waits a pause out on the wall clock.
 func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), whose records are the only sign that each runner waits for the key.
@@ -895,7 +900,7 @@ func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testin
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	set := fstest.MapFS{
-		"migrations/0001_things.up.sql": censusBase["migrations/0001_things.up.sql"],
+		"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"],
 		"migrations/0002_things_kind.up.sql": {Data: []byte(
 			"-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);")},
 	}
@@ -953,7 +958,7 @@ func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testin
 	// Each runner arms its first pause once it has said so, and the fake has not moved, so the two
 	// pauses fall due at one moment: both runners are in the poll, between two tries, when the key
 	// comes free.
-	firstTries := fake.Now().Add(migrationLockFirstPause)
+	firstTries := fake.Now().Add(KeyPollFirstPause)
 	fake.AwaitArmedCountAt(t, "both runners' first pause between two tries for the key, on the store's clock", firstTries, 2)
 	if _, err := holder.Exec(ctx, "select pg_advisory_unlock($1)", migrationLockKey); err != nil {
 		t.Fatalf("release the key the test's own session holds: %v", err)
@@ -972,7 +977,7 @@ func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testin
 		t.Errorf("a runner queued for the key before the build began: %v", err)
 	}
 	// The winner's lock watch ended with its build, so a timer armed on the fake now is the loser's
-	// pause between two tries for the key, no further off than migrationLockMaxPause. The test moves
+	// pause between two tries for the key, no further off than KeyPollMaxPause. The test moves
 	// the fake to each such pause until the loser, granted the key, finds the migration recorded and
 	// returns.
 	testwait.Until(t, "the runner refused the key to finish its migration, the test moving the store's clock past each pause it arms", func() ([]time.Time, bool) {
@@ -988,7 +993,7 @@ func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testin
 			if len(pending) == 0 {
 				return now, false
 			}
-			return pending[0], pending[0].Sub(now) <= migrationLockMaxPause
+			return pending[0], pending[0].Sub(now) <= KeyPollMaxPause
 		})
 		return armed, false
 	})

@@ -18,6 +18,7 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled, span, until as waitUntil } from "@legion/test-fixtures/wait";
 import { connect, ErrorCode, headers, type NatsConnection, NatsError, StringCodec } from "nats";
@@ -1264,7 +1265,7 @@ test.skipIf(skip)(
   async () => {
     const session = await startSession({
       prepare: async ({ home }) => {
-        const profile = `printf 'a banner\\n'\ncd ${home}\n`;
+        const profile = `printf 'a banner\\n'\ncd ${shellQuote(home)}\n`;
         for (const name of [".profile", ".bash_profile", ".zprofile"]) {
           await Bun.write(path.join(home, name), profile);
         }

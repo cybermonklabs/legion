@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -13,16 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// issueCountBuffers is, for each plan, the most shared buffers the issue's count may read on
-// TestIssueBacklinkCountReadsInProportionToItsSources's seed: 3,000 block mentions and 2,500
-// document mentions the blocks hold. Measured on that seed in two Jobs of the builds namespace
-// (Postgres 18.7), under the custom plan and the generic one: this statement read 12,468 buffers
-// in both runs and 28,789 and 31,283; the same with the mentions' visibility test run before the
-// rows a block holds are left out, 24,958 to 24,962 and 41,285; with the block-tuples arm of
-// main's statement at 16d6d3e2, 1,188,316 to 1,188,336 and 1,207,566 to 1,207,578; main's
-// statement at 16d6d3e2, about 1,200,820 and 1,220,000. Each bound stands between this
-// statement's read and the nearest of the others.
-var issueCountBuffers = map[string]float64{"custom": 18_000, "generic": 35_000}
+var issueCountBuffers = map[string]float64{"custom": 8_000, "generic": 22_000}
 
 // The issue's count reads buffers in proportion to the sources it counts, not to their square nor
 // to every tuple's history. The seed is one issue cited by 3,000 blocks of 2,500 documents, each
@@ -115,10 +107,40 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 		t.Fatalf("acquire a connection for the plans: %v", err)
 	}
 	defer connection.Release()
+	target := backlinkTarget{kind: "issue", one: true}
+	oldHeld := target.readOnce(func(toIDIs string) string {
+		return `select r.to_id, r.from_kind, r.from_id from refs r
+			where r.to_kind = 'issue' and r.to_id` + toIDIs + ` and r.from_kind = any($2)
+			and not ` + heldByABlock("r") + `
+			offset 0`
+	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen))
+	newHeld := heldIssueMentionsArm(target, "")
+	if strings.Count(statement, newHeld) != 1 {
+		t.Fatal("the count does not contain exactly one issue held-mention arm")
+	}
+	oldStatement := strings.Replace(statement, newHeld, oldHeld, 1)
 	for _, mode := range []string{"custom", "generic"} {
 		read, plan := planBuffers(t, ctx, connection, database.Pool, mode, "issue_count", statement, types, literals, args...)
 		atMain, atMainPlan := planBuffers(t, ctx, connection, database.Pool, mode, "issue_count_main", mainStatement, types, literals, args...)
 		t.Logf("the issue's count under its %s plan reads %.0f buffers; main's statement at 16d6d3e2 reads %.0f", mode, read, atMain)
+		if mode == "generic" {
+			_, control := planBuffers(t, ctx, connection, database.Pool, mode, "issue_count_old_held", oldStatement, types, literals, args...)
+			loops := func(p json.RawMessage) float64 {
+				var most float64
+				for _, node := range explaintest.Nodes(t, p) {
+					if node.Relation == "block_refs" && strings.HasPrefix(node.Subplan, "SubPlan") {
+						most = max(most, node.Loops)
+					}
+				}
+				return most
+			}
+			if got := loops(control); got < 2500 {
+				t.Errorf("the old held-reference control probed block_refs %.0f times, want at least 2500", got)
+			}
+			if got := loops(plan); got > 1 {
+				t.Errorf("the held-reference set read block_refs %.0f times, want at most once", got)
+			}
+		}
 		if read > issueCountBuffers[mode] {
 			t.Errorf("the issue's count under its %s plan reads %.0f buffers, more than %.0f, for 3,000 counted sources:\n%s",
 				mode, read, issueCountBuffers[mode], explaintest.Outline(t, plan))

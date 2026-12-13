@@ -30,6 +30,7 @@ func TestQueueCapSetting(t *testing.T) {
 		e := &mergewindow.Evaluator{QueueCaps: caps, Load: func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
 			s := window(append(queuedPulls(1), pull(10, issueRank(1, "ACME", "M")), pull(11, issueRank(2, "ACME", "M")), pull(12, issueRank(3, "ACME", "M")))...)
 			s.Repo, s.Queue = repo, inQueue(1)
+			s.RequiredChecks = append(s.RequiredChecks, mergewindow.CheckRunName)
 			return s, nil
 		}}
 		s, err := e.PassSnapshot(t.Context(), repo, time.Now())
@@ -99,4 +100,73 @@ func TestParseQueueCaps(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The configured cap applies only while the required checks name the window's own check.
+// Each pass reuses the previous snapshot, so dropping that requirement must also clear its cap.
+func TestQueueCapRequiresTheWindowCheck(t *testing.T) {
+	t.Parallel()
+	s := window()
+	s.QueueCap = 3
+	e := &mergewindow.Evaluator{QueueCaps: mergewindow.QueueCaps{s.Repo: 3}, Load: func(context.Context, string, time.Time) (mergewindow.Snapshot, error) {
+		return s, nil
+	}}
+	for _, row := range []struct {
+		name     string
+		required []string
+		queued   []int
+		cap      int
+		kind     mergewindow.VerdictKind
+	}{
+		{name: "no required checks at the boundary", queued: []int{1, 2, 3}, kind: mergewindow.Free},
+		{name: "an unrelated required check", required: []string{"ci-ok"}, queued: []int{1, 2, 3}, kind: mergewindow.Free},
+		{name: "similar names are not the window check", required: []string{"Merge-window", "merge-window-extra"}, queued: []int{1, 2, 3}, kind: mergewindow.Free},
+		{name: "the exact check among other requirements holds the fourth PR", required: []string{"ci-ok", mergewindow.CheckRunName, "pr-title"}, queued: []int{1, 2, 3}, cap: 3, kind: mergewindow.WaitsForCap},
+		{name: "removing the requirement clears the previous cap", required: []string{"ci-ok"}, queued: []int{1, 2, 3}, kind: mergewindow.Free},
+		{name: "requiring it again restores the cap", required: []string{"ci-ok", mergewindow.CheckRunName}, queued: []int{1, 2, 3}, cap: 3, kind: mergewindow.WaitsForCap},
+		{name: "without the check an over-cap queue frees every ready PR", queued: []int{1, 2, 3, 6}, kind: mergewindow.Free},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s.RequiredChecks, s.Queue = row.required, inQueue(row.queued...)
+			s.PullRequests = queuedPulls(row.queued...)
+			for _, n := range []int{4, 5} {
+				s.PullRequests = append(s.PullRequests, pull(n, issueRank(1, "ACME", "M"), func(p *mergewindow.PullRequest) {
+					p.PassedChecks = []string{"ci-ok", "pr-title", "Merge-window", "merge-window-extra"}
+				}))
+			}
+			var err error
+			s, err = e.PassSnapshot(t.Context(), s.Repo, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			verdicts := evaluate(s).Heads
+			for _, n := range []int{4, 5} {
+				requireKind(t, verdicts, n, row.kind, "")
+			}
+			if s.QueueCap != row.cap {
+				t.Fatalf("the pass has cap %d, want %d", s.QueueCap, row.cap)
+			}
+		})
+	}
+}
+
+// Disabling the cap changes no other rule: a higher-ranked ready head still holds a conflicting
+// head, and a pull request whose checks are unread gets no success.
+func TestQueueCapWithoutRequiredCheckKeepsOtherHolds(t *testing.T) {
+	t.Parallel()
+	s := window(append(queuedPulls(1, 2, 3, 4),
+		pull(50, issueRank(1, "ACME", "M")), pull(51, issueRank(0, "ACME", "M")),
+		pull(52, noIssue, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadChecks} }))...)
+	s.Queue = inQueue(1, 2, 3, 4)
+	e := &mergewindow.Evaluator{QueueCaps: mergewindow.QueueCaps{s.Repo: 3}, Load: func(context.Context, string, time.Time) (mergewindow.Snapshot, error) {
+		return s, nil
+	}}
+	s, err := e.PassSnapshot(t.Context(), s.Repo, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	verdicts := evaluate(s, edge{headOf(50), headOf(51)}).Heads
+	requireKind(t, verdicts, 50, mergewindow.Held, "Held by #51", 51)
+	requireKind(t, verdicts, 51, mergewindow.Free, freeTitle(51))
+	requireKind(t, verdicts, 52, mergewindow.NotJudged, "Not judged: the checks of #52 at h52")
 }

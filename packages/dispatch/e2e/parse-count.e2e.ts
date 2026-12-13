@@ -42,6 +42,7 @@ import {
   rewrittenParseCallSites,
 } from "./parse-counting";
 import { sql } from "./psql";
+import { searchable } from "./search";
 import { resetDatabase } from "./seed";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { asUser } from "./users";
@@ -267,6 +268,10 @@ async function seedStoredTexts(): Promise<Seeded> {
     selected: ["North"],
     text: "The **northern** one, which holds them all winter.",
   });
+  // The palette's hits for the term are the document and the ask that chose it, so each is
+  // searchable before the palette's row types the term.
+  await searchable(searchTerm, "document", document.artifact.id);
+  await searchable(searchTerm, "ask", instrument.id);
 
   return {
     commentID: beside.id,

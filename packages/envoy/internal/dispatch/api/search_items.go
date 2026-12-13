@@ -81,9 +81,10 @@ const searchItemsFillRetry = 5 * time.Minute
 // duty.Exclusive makes one attempt, so the process that skipped tries again every
 // searchItemsFillRetry, jittered; duty's loops tick for ever and gate on a period, and a pass made
 // once in the life of a release has no period. A failure is logged and the process serves on,
-// since nothing in this release reads the table; ctx ending is no failure. The one failure it
-// stops on for good is the fill's record not being there to read (store.ErrSearchItemsFillGone,
-// progressRowGone): waiting brings neither the row nor its table back.
+// refusing a search of the present until a later try finishes the fill (searchItemsReady); ctx
+// ending is no failure. The one failure it stops on for good is the fill's record not being there
+// to read (store.ErrSearchItemsFillGone, progressRowGone): waiting brings neither the row nor its
+// table back.
 func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
 	runSearchItemsFillOn(ctx, clock.Real(), database, leases)
 }

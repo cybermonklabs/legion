@@ -50,6 +50,9 @@ type roomFrame struct {
 	syncKind uint64
 	// applied is a SyncStatus's flag: true for 1, false for 0.
 	applied bool
+	// scope is the scope the room's grant of a page's token names (an auth message of kind
+	// roomAuthAuthenticated), "read-write" or "readonly", and empty for every other message.
+	scope string
 }
 
 // answeredWithStatus is whether the room answers frame, sent by a page, with one SyncStatus: a
@@ -109,8 +112,12 @@ func readRoomFrame(message []byte) (roomFrame, error) {
 		default:
 			return roomFrame{}, fmt.Errorf("an auth message of kind %d, which is no token, refusal or grant", authKind)
 		}
-		if _, err := decoder.ReadVarString(); err != nil {
+		text, err := decoder.ReadVarString()
+		if err != nil {
 			return roomFrame{}, fmt.Errorf("read the text of an auth message of kind %d: %w", authKind, err)
+		}
+		if authKind == roomAuthAuthenticated {
+			frame.scope = text
 		}
 	case roomMessageQueryAwareness:
 	case roomMessageSyncStatus:

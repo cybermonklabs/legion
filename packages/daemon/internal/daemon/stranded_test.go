@@ -376,7 +376,9 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 
 	runCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- run(runCtx, cfg, quietLogger(), fakeRuntime(fake.NewRuntime(), &built{})) }()
+	go func() {
+		done <- run(runCtx, cfg, quietLogger(), bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{})))
+	}()
 	t.Cleanup(func() {
 		if locked {
 			_ = lock.Rollback(context.Background())
@@ -447,18 +449,11 @@ func TestStateSnapshotKeepsStrandedClaimsConsistentWithWorkerStates(t *testing.T
 		t.Fatalf("establish the state snapshot: %v", err)
 	}
 
-	stored, err := st.Claims(ctx)
+	current, found, err := st.ReadClaim(ctx, held.Token)
 	if err != nil {
 		t.Fatalf("read the stored claim: %v", err)
 	}
-	var current supervise.Claim
-	for _, candidate := range stored {
-		if candidate.Token == held.Token {
-			current = candidate
-			break
-		}
-	}
-	if current.Token == "" {
+	if !found {
 		t.Fatalf("the stored claims omit %s", held.Token)
 	}
 	current.State = supervise.StateSuspended
