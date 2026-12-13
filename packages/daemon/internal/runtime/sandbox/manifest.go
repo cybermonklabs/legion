@@ -303,10 +303,8 @@ type launch struct {
 	// secrets are the claim's launch credentials, each reaching the agent as a `<NAME>_FILE`
 	// pointer into its generation's private directory: the boot token, the spec's but the providers
 	// Secret's own (Options.ProvidersSecrets, which the runtime points at the providers mount
-	// whatever the spec carries), and the Dispatch bearer when Dispatch is configured with one
-	// (DispatchCredential.Bearer) — or, under dispatch_token_broker, the transition token for a
-	// launch that keeps a pod with no exchange identity (relaunch's dispatchCredential), and no
-	// Dispatch token at all for every other launch.
+	// whatever the spec carries), and any Dispatch token the launch carries, which prepare and
+	// relaunch's dispatchCredential decide.
 	secrets map[string]string
 	// prompt is the launch's composed system prompt (runtime.ComposePrompt), which reaches the agent
 	// as a file and never as an argv string: launcherCommand carries it in the start command's Files
