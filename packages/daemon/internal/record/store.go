@@ -6102,10 +6102,10 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 			where earlier.kind = any($7::text[]) and earlier.issue = outbox.issue and earlier.state_seq < outbox.state_seq))`)
 
 // supervisedClaimSQL is the claim token the supervise row named alias is for: the claim it names,
-// or its role's own token where it names none (SuperviseRequest.ClaimOf), spelled with its key's
-// project lowercased as the project's token, as the store's other reads of a row's claim spell it.
+// or its role's own token where it names none (SuperviseRequest.ClaimOf), spelled with the row's
+// stored project lowercased as the project's token, as HolderClaims spells a row's claim.
 func supervisedClaimSQL(alias string) string {
-	return `coalesce(nullif(` + alias + `.payload->>'claim', ''), 'legion-' || lower(split_part(` + alias + `.issue, '-', 1)) || '-' || lower(` +
+	return `coalesce(nullif(` + alias + `.payload->>'claim', ''), 'legion-' || lower(` + alias + `.project) || '-' || lower(` +
 		alias + `.issue) || '-' || coalesce(` + alias + `.payload->>'role', ''))`
 }
 
