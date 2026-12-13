@@ -413,14 +413,16 @@ func (r *famReplayRig) store(name, template, wantCode string, ex famReplayExchan
 	r.record(c)
 }
 
-// keyed stores one template refusal under a key. A request whose own value the head refuses
-// (opts.early) is stored a second time under a going run that then ends, so its repeat reaches the
-// stored answer through withinGoingRun's refused-run path, which runs before the head's pre-claim
-// rule, rather than meeting the rule.
+// keyed stores one template refusal under a key, in a subtest named along the family's own path
+// (keyed/legacy-refusal-replay/<template>/<variant>/w-seed), so a selector that runs a replay case
+// also seeds it, and one failed seed fails only its own case. A request whose own value the head
+// refuses (opts.early) is stored a second time under a going run that then ends, so its repeat
+// reaches the stored answer through withinGoingRun's refused-run path, which runs before the
+// head's pre-claim rule, rather than meeting the rule.
 func (r *famReplayRig) keyed(template, variant, wantCode string, build func() (famReplayExchange, famReplayOpts)) {
 	name := template + "/" + variant
 	parent := r.t
-	parent.Run(name, func(t *testing.T) {
+	parent.Run("keyed/legacy-refusal-replay/"+name+"/w-seed", func(t *testing.T) {
 		r.t = t
 		defer func() { r.t = parent }()
 		ex, opts := build()
@@ -460,35 +462,33 @@ func famReplaySeedWarning(t *testing.T, w *identifierRoleStack) {
 	}
 	famReplayMu.Unlock()
 
-	t.Run("keyed-replay-w-seed", func(t *testing.T) {
-		r := &famReplayRig{t: t, stack: w, inv: byID, prefix: "FR", record: famReplayRecord}
-		minted := famReplayDecode[struct {
-			Token string `json:"token"`
-		}](t, r.seed(http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "fam replay", "scopes": []string{"person", "approve"}}, http.StatusCreated))
-		if minted.Token == "" {
-			t.Fatal("W minted no personal token")
-		}
-		r.token = minted.Token
+	r := &famReplayRig{t: t, stack: w, inv: byID, prefix: "FR", record: famReplayRecord}
+	minted := famReplayDecode[struct {
+		Token string `json:"token"`
+	}](t, r.seed(http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "fam replay", "scopes": []string{"person", "approve"}}, http.StatusCreated))
+	if minted.Token == "" {
+		t.Fatal("W minted no personal token")
+	}
+	r.token = minted.Token
 
-		famReplaySeedT1(r)
-		famReplaySeedT2(r)
-		famReplaySeedT4(r)
-		famReplaySeedUploads(r)
-		famReplaySeedRenames(r)
-		famReplaySeedT15(r)
-		famReplaySeedGroups(r)
-		famReplaySeedRemovals(r)
-		famReplaySeedReviews(r)
-		famReplaySeedT27(r)
-		famReplaySeedT29(r)
-		famReplaySeedT31(r)
-		famReplaySeedSlugReferences(r)
-		famReplaySeedT35(r)
-		famReplaySeedMarks(r)
-		famReplaySeedDaemonWrites(r)
-		famReplaySeedT49(r)
-		famReplaySeedSpecForm(r)
-	})
+	famReplaySeedT1(r)
+	famReplaySeedT2(r)
+	famReplaySeedT4(r)
+	famReplaySeedUploads(r)
+	famReplaySeedRenames(r)
+	famReplaySeedT15(r)
+	famReplaySeedGroups(r)
+	famReplaySeedRemovals(r)
+	famReplaySeedReviews(r)
+	famReplaySeedT27(r)
+	famReplaySeedT29(r)
+	famReplaySeedT31(r)
+	famReplaySeedSlugReferences(r)
+	famReplaySeedT35(r)
+	famReplaySeedMarks(r)
+	famReplaySeedDaemonWrites(r)
+	famReplaySeedT49(r)
+	famReplaySeedSpecForm(r)
 }
 
 func famReplaySeedT1(r *famReplayRig) {
@@ -1045,33 +1045,48 @@ func famReplaySeedDaemonWrites(r *famReplayRig) {
 // earlier listener could have kept it, so the native admission rule cannot drop the lone-CR topic
 // before the keyed removal stores NOT_REMOVABLE.
 func famReplaySeedT49(r *famReplayRig) {
-	js := r.stack.Probes.NATSJetStream
-	key := r.newIssue(nil)
-	created := famReplayDecode[struct {
-		PrimaryArtifactID string `json:"primary_artifact_id"`
-	}](r.t, r.seed(http.MethodGet, "/api/v1/issues/"+key, nil, http.StatusOK))
-	const session = "fam-replay-notrem-legacy"
-	kv, err := js.KeyValue("envoy_interests")
-	if err != nil {
-		r.t.Fatalf("open envoy_interests bucket: %v", err)
+	var (
+		ready  bool
+		key    string
+		docID  string
+		sessID = "fam-replay-notrem-legacy"
+	)
+	ensure := func() {
+		if ready {
+			return
+		}
+		js := r.stack.Probes.NATSJetStream
+		key = r.newIssue(nil)
+		// An issue's own primary artifact answers ARTIFACT_LINKED before the subscriber removal is
+		// judged, so the artifact route targets a project document, as the native capture did.
+		docID = r.document("/api/v1/projects/"+r.newProject(), "fam-replay-notrem-doc.md", "# Doc\n\nBody text.\n").Artifact.ID
+		kv, err := js.KeyValue("envoy_interests")
+		if err != nil {
+			r.t.Fatalf("open envoy_interests bucket: %v", err)
+		}
+		raw := famReplayMust(r.t, map[string]any{
+			"session_id": sessID,
+			"machine_id": "fam-replay-legacy-machine",
+			"dir":        "/work/fam-replay-legacy",
+			"topics":     []string{"notifications.dispatch.>.FRTFNINEA\rFRTFNINEB"},
+			"updated_at": time.Now().UnixMilli(),
+		})
+		if _, err := kv.Put(sessID, raw); err != nil {
+			r.t.Fatalf("put legacy interest: %v", err)
+		}
+		ready = true
 	}
-	raw := famReplayMust(r.t, map[string]any{
-		"session_id": session,
-		"machine_id": "fam-replay-legacy-machine",
-		"dir":        "/work/fam-replay-legacy",
-		"topics":     []string{"notifications.dispatch.>.FRTFNINEA\rFRTFNINEB"},
-		"updated_at": time.Now().UnixMilli(),
-	})
-	if _, err := kv.Put(session, raw); err != nil {
-		r.t.Fatalf("put legacy interest: %v", err)
-	}
-	for _, route := range []struct{ name, path string }{
-		{"v2-issue", "/api/v2/issues/" + key + "/subscribers/" + session},
-		{"v2-artifact", "/api/v2/artifacts/" + created.PrimaryArtifactID + "/subscribers/" + session},
+	for _, route := range []struct {
+		name string
+		path func() string
+	}{
+		{"v2-issue", func() string { return "/api/v2/issues/" + key + "/subscribers/" + sessID }},
+		{"v2-artifact", func() string { return "/api/v2/artifacts/" + docID + "/subscribers/" + sessID }},
 	} {
 		for _, prefer := range []struct{ name, value string }{{"nopref", ""}, {"pref", famReplayPreferRecipient}} {
 			r.keyed("T49", route.name+"-"+prefer.name, "NOT_REMOVABLE", func() (famReplayExchange, famReplayOpts) {
-				return famReplayExchange{method: http.MethodDelete, path: route.path, credential: "cookie", prefer: prefer.value},
+				ensure()
+				return famReplayExchange{method: http.MethodDelete, path: route.path(), credential: "cookie", prefer: prefer.value},
 					famReplayOpts{slotLoneCR: true, tokens: famReplayTok("topic", "FRTFNINEA", "FRTFNINEB")}
 			})
 		}
@@ -1079,13 +1094,21 @@ func famReplaySeedT49(r *famReplayRig) {
 }
 
 func famReplaySeedSpecForm(r *famReplayRig) {
-	r.stack.ensureSeedProject(r.t, famReplaySpecProject)
-	root := famReplayDecode[famReplayCreated](r.t, r.seed(http.MethodPost, "/api/v1/issues", map[string]any{"project": "FRSPEC", "title": "The root of the written account", "spec": "# The Spec\n\nThe design of the written account.\n", "force": true}, http.StatusCreated))
-	if root.Key != "FRSPEC-1" {
-		r.t.Fatalf("first FRSPEC issue is %s, want FRSPEC-1, the root DISPATCH_SPEC_ROOTS names", root.Key)
+	var rootReady bool
+	ensureRoot := func() {
+		if rootReady {
+			return
+		}
+		r.stack.ensureSeedProject(r.t, famReplaySpecProject)
+		root := famReplayDecode[famReplayCreated](r.t, r.seed(http.MethodPost, "/api/v1/issues", map[string]any{"project": famReplaySpecProject, "title": "The root of the written account", "spec": "# The Spec\n\nThe design of the written account.\n", "force": true}, http.StatusCreated))
+		if root.Key != famReplaySpecRoot {
+			r.t.Fatalf("first %s issue is %s, want %s, the root DISPATCH_SPEC_ROOTS names", famReplaySpecProject, root.Key, famReplaySpecRoot)
+		}
+		rootReady = true
 	}
 	child := func(title, spec string) famReplayCreated {
-		return famReplayDecode[famReplayCreated](r.t, r.seed(http.MethodPost, "/api/v1/issues", map[string]any{"project": "FRSPEC", "parent": "FRSPEC-1", "title": title + " " + uuid.NewString()[:6], "spec": spec, "force": true}, http.StatusCreated))
+		ensureRoot()
+		return famReplayDecode[famReplayCreated](r.t, r.seed(http.MethodPost, "/api/v1/issues", map[string]any{"project": famReplaySpecProject, "parent": famReplaySpecRoot, "title": title + " " + uuid.NewString()[:6], "spec": spec, "force": true}, http.StatusCreated))
 	}
 	brokenCheck := func(id string) string {
 		return fmt.Sprintf(":::check{#%s run=%q}\nDispatch keeps each record.\n:::\n", id, "Run the merge test against a fixture server that holds two approved specs of the same issue and three open requests.")

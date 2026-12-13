@@ -640,9 +640,26 @@ func famReplayRunNativeCaptured(t *testing.T, h *identifierRefusalsHarness, upgr
 
 	const proj = "FRNC"
 	famKeyedCreateProject(t, upgraded, proj)
-	issueKey, docID := famKeyedCreateIssue(t, upgraded, proj, "Native captured replay target", "")
+	issueKey, _ := famKeyedCreateIssue(t, upgraded, proj, "Native captured replay target", "")
+	docAns, _, _ := upgraded.sendBuilt(t, identifierBuiltRequest{
+		Method: http.MethodPost,
+		Path:   "/api/v1/projects/" + proj + "/artifacts",
+		Body: famKeyedJSON(t, map[string]any{
+			"name":    "native-t49-target.md",
+			"content": "# Native T49\n\nProject document target.\n",
+		}),
+		Credential: credPersonCookie,
+		UserAgent:  h.nextUserAgent("native-t49-doc"),
+	})
+	if docAns.status != http.StatusCreated {
+		t.Fatalf("seed native T49 project doc: status=%d code=%s", docAns.status, docAns.code())
+	}
+	var docUp famReplayUploaded
+	if err := json.Unmarshal(docAns.body, &docUp); err != nil || docUp.Artifact.ID == "" {
+		t.Fatalf("decode native T49 project doc: err=%v", err)
+	}
+	docID := docUp.Artifact.ID
 	storedHeaders := famKeyedJSON(t, http.Header{"Content-Type": {"application/json"}})
-
 	for _, tc := range []struct {
 		name      string
 		file      string
@@ -667,6 +684,32 @@ func famReplayRunNativeCaptured(t *testing.T, h *identifierRefusalsHarness, upgr
 			wantCode: "ISSUE_CLAIMED",
 			cred:     credPersonalPerson,
 			login:    strings.ToLower(idRefPersonEmail),
+		},
+		{
+			name:      "T29-w-live-title-cr",
+			file:      "stored-refusal-T29-w-live-title-cr.body",
+			method:    http.MethodPost,
+			pattern:   "/api/v1/issues/{key}/claim",
+			path:      "/api/v1/issues/" + issueKey + "/claim",
+			pathVals:  []string{issueKey},
+			body:      famKeyedJSON(t, map[string]any{"actor": famReplayActor("fam-replay-t29-claimant")}),
+			wantCode:  "ISSUE_CLAIMED",
+			cred:      credPersonalPerson,
+			login:     strings.ToLower(idRefPersonEmail),
+			keepTitle: true,
+		},
+		{
+			name:      "T29-b-live-title-cr",
+			file:      "stored-refusal-T29-b-live-title-cr.body",
+			method:    http.MethodPost,
+			pattern:   "/api/v1/issues/{key}/claim",
+			path:      "/api/v1/issues/" + issueKey + "/claim",
+			pathVals:  []string{issueKey},
+			body:      famKeyedJSON(t, map[string]any{"actor": famReplayActor("fam-replay-t29-claimant")}),
+			wantCode:  "ISSUE_CLAIMED",
+			cred:      credPersonalPerson,
+			login:     strings.ToLower(idRefPersonEmail),
+			keepTitle: true,
 		},
 		{
 			name:      "T30-w-nopref",
@@ -745,7 +788,10 @@ func famReplayRunNativeCaptured(t *testing.T, h *identifierRefusalsHarness, upgr
 				t.Fatalf("seed native request_keys for %s: %v", tc.name, err)
 			}
 			beforeRow := famKeyedKeyRowDigest(t, upgraded.Pool, tc.login, key, true)
-			wantErr := strings.ReplaceAll(storedClaim.Error, storedClaim.Claim.Actor.ID, famKeyedValuePlaceholder)
+			wantErr := storedClaim.Error
+			if famReplayHoldsRawLoneCR(storedClaim.Claim.Actor.ID) {
+				wantErr = strings.ReplaceAll(storedClaim.Error, storedClaim.Claim.Actor.ID, famKeyedValuePlaceholder)
+			}
 
 			for _, pref := range []struct{ name, val string }{{"no-prefer", ""}, {"prefer", famReplayPreferRecipient}} {
 				t.Run(pref.name, func(t *testing.T) {

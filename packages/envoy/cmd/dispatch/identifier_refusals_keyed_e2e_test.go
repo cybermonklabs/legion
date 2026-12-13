@@ -12,6 +12,8 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,6 +51,10 @@ type famKeyedWarningSeed struct {
 	ExtraTables []string
 	RowDigest   string
 	SeedErr     string
+	// StoredStatus and StoredCode are W's refusal stored under the key for an entry whose control
+	// form the warning build refuses (control.warningCode): a held refusal, never an accepted control.
+	StoredStatus int
+	StoredCode   string
 }
 
 type famKeyedOldPathSeed struct {
@@ -86,6 +92,8 @@ var (
 	famKeyedEntrySeeds   = map[string]famKeyedWarningSeed{}
 	famKeyedOldPath      *famKeyedOldPathSeed
 	famKeyedRecoveryList []famKeyedRecoverySeed
+
+	famKeyedRecoveryNames = []string{"committed-broadcast", "committed-upload", "committed-status-change", "abandoned-status-change"}
 )
 
 func init() {
@@ -97,6 +105,33 @@ func init() {
 		NeedsUpgradedDB: true,
 		Run:             famKeyedRun,
 	})
+}
+
+func famKeyedWarningCodes(t *testing.T) map[string]string {
+	t.Helper()
+	path := filepath.Join("..", "..", "internal", "dispatch", "api", "testdata", "identifier-inventory.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var inv struct {
+		Entries []struct {
+			ID      string `json:"id"`
+			Control *struct {
+				WarningCode string `json:"warningCode"`
+			} `json:"control"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(raw, &inv); err != nil {
+		t.Fatalf("decode warningCode from %s: %v", path, err)
+	}
+	codes := map[string]string{}
+	for _, e := range inv.Entries {
+		if e.Control != nil && e.Control.WarningCode != "" {
+			codes[e.ID] = e.Control.WarningCode
+		}
+	}
+	return codes
 }
 
 func famKeyedControlForm(entry identifierInventoryEntry) string {
@@ -381,6 +416,7 @@ func famKeyedCreateIssue(t *testing.T, stack *identifierRoleStack, project, titl
 func famKeyedSeedWarning(t *testing.T, w *identifierRoleStack) {
 	t.Helper()
 	inv := loadIdentifierInventory(t)
+	warningCodes := famKeyedWarningCodes(t)
 
 	idRefRegistryMu.Lock()
 	builders := make(map[string]registeredEntryBuilder, len(idRefEntryBuilders))
@@ -393,6 +429,11 @@ func famKeyedSeedWarning(t *testing.T, w *identifierRoleStack) {
 	famKeyedRecoveryList = nil
 	famKeyedSeedsMu.Unlock()
 
+	// The near-copy gate refuses an issue create whose title nearly repeats an open issue's in the
+	// same project, and builders' titles differ only by their sequence number, so the seeds keep a
+	// project no other phase writes to.
+	const seedProject = "FKWS"
+	famKeyedCreateProject(t, w, seedProject)
 	var seq int64 = 90000
 	for _, entry := range inv.Entries {
 		if entry.Class != "refuses" || !entry.Keyed || entry.warningBuildMode() != "reads" {
@@ -406,45 +447,63 @@ func famKeyedSeedWarning(t *testing.T, w *identifierRoleStack) {
 		if form == "" || !slices.Contains(reg.Forms, form) {
 			continue
 		}
-		seq++
-		env := &identifierCaseEnv{Stack: w, Project: idRefProjectKey, Form: form, Seq: seq}
-		req := reg.Builder(t, env, entry, form)
-		key := fmt.Sprintf("fam-wfin-%s-%d", entry.ID, seq)
-		req.IdempotencyKey = key
-		req.UserAgent = fmt.Sprintf("fam-wfin-%s-%d", entry.ID, seq)
+		entry := entry
+		t.Run("keyed/"+entry.ID+"/warning-key-finished/w-seed", func(t *testing.T) {
+			seq++
+			env := &identifierCaseEnv{Stack: w, Project: seedProject, Form: form, Seq: seq}
+			req := reg.Builder(t, env, entry, form)
+			key := fmt.Sprintf("fam-wfin-%s-%d", entry.ID, seq)
+			req.IdempotencyKey = key
+			req.UserAgent = fmt.Sprintf("fam-wfin-%s-%d", entry.ID, seq)
 
-		fullHeaders := w.credentialHeaders(t, req.Credential, req.Method, req.Path)
-		for k, vals := range req.Headers {
-			fullHeaders[k] = slices.Clone(vals)
-		}
-		fullHeaders.Set(contracts.IdempotencyKeyHeader, key)
+			fullHeaders := w.credentialHeaders(t, req.Credential, req.Method, req.Path)
+			for k, vals := range req.Headers {
+				fullHeaders[k] = slices.Clone(vals)
+			}
+			fullHeaders.Set(contracts.IdempotencyKeyHeader, key)
 
-		ans, _, _ := w.sendBuilt(t, req)
-		seed := famKeyedWarningSeed{
-			EntryID:     entry.ID,
-			Method:      req.Method,
-			Path:        req.Path,
-			Body:        req.Body,
-			Headers:     fullHeaders,
-			Credential:  req.Credential,
-			Key:         key,
-			SideTokens:  req.SideTokens,
-			ExtraTables: req.ExtraTables,
-		}
-		if entry.Control != nil && ans.status != entry.Control.WarningStatus {
-			seed.SeedErr = fmt.Sprintf("W answered %d for %s (%s), want %d", ans.status, entry.ID, form, entry.Control.WarningStatus)
-		} else if keys, _, _ := famKeyedKeyCount(t, w.Pool, key); keys != 1 {
-			seed.SeedErr = fmt.Sprintf("W did not store request_keys row for %s (count=%d)", entry.ID, keys)
-		} else {
-			seed.Login = famKeyedKeyLogin(t, w.Pool, key)
-			seed.RowDigest = famKeyedKeyRowDigest(t, w.Pool, seed.Login, key, true)
-		}
-		famKeyedSeedsMu.Lock()
-		famKeyedEntrySeeds[entry.ID] = seed
-		famKeyedSeedsMu.Unlock()
+			ans, _, _ := w.sendBuilt(t, req)
+			seed := famKeyedWarningSeed{
+				EntryID:     entry.ID,
+				Method:      req.Method,
+				Path:        req.Path,
+				Body:        req.Body,
+				Headers:     fullHeaders,
+				Credential:  req.Credential,
+				Key:         key,
+				SideTokens:  req.SideTokens,
+				ExtraTables: req.ExtraTables,
+			}
+			wantCode := warningCodes[entry.ID]
+			switch {
+			case entry.Control != nil && ans.status != entry.Control.WarningStatus:
+				seed.SeedErr = fmt.Sprintf("W answered %d for %s (%s), want %d", ans.status, entry.ID, form, entry.Control.WarningStatus)
+			case wantCode != "" && ans.code() != wantCode:
+				seed.SeedErr = fmt.Sprintf("W answered code %q for %s (%s), want stored refusal %s", ans.code(), entry.ID, form, wantCode)
+			default:
+				if keys, _, _ := famKeyedKeyCount(t, w.Pool, key); keys != 1 {
+					seed.SeedErr = fmt.Sprintf("W did not store request_keys row for %s (count=%d)", entry.ID, keys)
+					break
+				}
+				seed.Login = famKeyedKeyLogin(t, w.Pool, key)
+				seed.RowDigest = famKeyedKeyRowDigest(t, w.Pool, seed.Login, key, true)
+				if wantCode != "" {
+					seed.StoredStatus, seed.StoredCode = ans.status, wantCode
+					var stored *int
+					if err := w.Pool.QueryRow(context.Background(), `SELECT status FROM request_keys WHERE login = $1 AND idempotency_key = $2`, seed.Login, key).Scan(&stored); err != nil || stored == nil || *stored != ans.status {
+						seed.SeedErr = fmt.Sprintf("W did not store its %d %s refusal under the key for %s (err=%v)", ans.status, wantCode, entry.ID, err)
+					}
+				}
+			}
+			famKeyedSeedsMu.Lock()
+			famKeyedEntrySeeds[entry.ID] = seed
+			famKeyedSeedsMu.Unlock()
+		})
 	}
 
-	famKeyedSeedOldPathConflict(t, w)
+	t.Run("keyed/r03-put-api-v2-asks-id-followers-session-id-path-session-id/old-path-conflict/w-seed", func(t *testing.T) {
+		famKeyedSeedOldPathConflict(t, w)
+	})
 	famKeyedSeedRecoveryKeys(t, w)
 }
 
@@ -511,255 +570,267 @@ func famKeyedSeedOldPathConflict(t *testing.T, w *identifierRoleStack) {
 }
 
 func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
-	t.Helper()
 	const proj = "FKRC"
-	famKeyedCreateProject(t, w, proj)
-
-	const liveSess = "fam-keyed-bc-live"
-	regBody := famKeyedJSON(t, map[string]any{
-		"session_id":   liveSess,
-		"dir":          "/work/fam-keyed-bc",
-		"title":        "Broadcast live session",
-		"topics":       []string{"notifications.team.famkeyed"},
-		"capabilities": []string{"btw", "aside"},
-		"delivery":     map[string]any{"consumer": true, "epoch": "ep-fam-keyed-bc"},
-	})
-	regReq, err := http.NewRequest(http.MethodPost, w.Listener.url("/v1/interests/subscribe"), strings.NewReader(regBody))
-	if err != nil {
-		t.Fatal(err)
-	}
-	regReq.Header.Set("Content-Type", "application/json")
-	regReq.Header.Set("Authorization", "Bearer "+idRefListenerAPIToken)
-	regResp, err := http.DefaultClient.Do(regReq)
-	if err != nil {
-		t.Fatalf("W register live broadcast session: %v", err)
-	}
-	regRespBody, _ := io.ReadAll(regResp.Body)
-	_ = regResp.Body.Close()
-	if regResp.StatusCode != http.StatusOK {
-		t.Fatalf("W register live broadcast session: status=%d body=%s", regResp.StatusCode, string(regRespBody))
+	seed := func(name string, fn func(t *testing.T)) {
+		t.Run("keyed/recovery-bearing/"+name+"/w-seed", func(t *testing.T) {
+			famKeyedCreateProject(t, w, proj)
+			fn(t)
+		})
 	}
 
-	bcLeft, bcRight := "FKBCLEFTA", "FKBCRIGHTB"
-	bcBody := famKeyedJSON(t, map[string]any{
-		"body":        "Keyed recovery broadcast seed.",
-		"delivery":    "btw",
-		"session_ids": []string{liveSess, bcLeft + "\r" + bcRight},
-		"actor":       map[string]string{"kind": "session", "id": idRefSharedAgentSess},
-	})
-	bcKey := "fam-keyed-rec-broadcast"
-	bcHeaders := w.credentialHeaders(t, credPersonalPerson, http.MethodPost, "/api/v1/broadcasts")
-	bcHeaders.Set(contracts.IdempotencyKeyHeader, bcKey)
-	bcAns, _ := famKeyedSendRaw(t, w, http.MethodPost, "/api/v1/broadcasts", bcHeaders, bcBody, "fam-keyed-seed-bc")
-	if bcAns.status != http.StatusCreated {
-		t.Fatalf("W seed recovery broadcast: status=%d body=%s", bcAns.status, string(bcAns.body))
-	}
-	bcLogin := famKeyedKeyLogin(t, w.Pool, bcKey)
-	famKeyedRequireRecoveryNotNull(t, w.Pool, "committed-broadcast", bcLogin, bcKey)
-	famKeyedAppendRecoverySeed(famKeyedRecoverySeed{
-		Name:        "committed-broadcast",
-		Method:      http.MethodPost,
-		Path:        "/api/v1/broadcasts",
-		Body:        bcBody,
-		Headers:     bcHeaders,
-		Credential:  credPersonalPerson,
-		Key:         bcKey,
-		Login:       bcLogin,
-		WantStatus:  http.StatusBadRequest,
-		WantCode:    "BROADCAST_INPUT",
-		WantField:   "session_ids",
-		SideTokens:  []identifierSideTokenPair{{FieldID: "session_ids[]", Left: bcLeft, Right: bcRight}},
-		ExtraTables: []string{"broadcasts", "messages", "message_deliveries"},
-		RowDigest:   famKeyedKeyRowDigest(t, w.Pool, bcLogin, bcKey, true),
+	seed("committed-broadcast", func(t *testing.T) {
+		const liveSess = "fam-keyed-bc-live"
+		regBody := famKeyedJSON(t, map[string]any{
+			"session_id":   liveSess,
+			"dir":          "/work/fam-keyed-bc",
+			"title":        "Broadcast live session",
+			"topics":       []string{"notifications.team.famkeyed"},
+			"capabilities": []string{"btw", "aside"},
+			"delivery":     map[string]any{"consumer": true, "epoch": "ep-fam-keyed-bc"},
+		})
+		regReq, err := http.NewRequest(http.MethodPost, w.Listener.url("/v1/interests/subscribe"), strings.NewReader(regBody))
+		if err != nil {
+			t.Fatal(err)
+		}
+		regReq.Header.Set("Content-Type", "application/json")
+		regReq.Header.Set("Authorization", "Bearer "+idRefListenerAPIToken)
+		regResp, err := http.DefaultClient.Do(regReq)
+		if err != nil {
+			t.Fatalf("W register live broadcast session: %v", err)
+		}
+		regRespBody, _ := io.ReadAll(regResp.Body)
+		_ = regResp.Body.Close()
+		if regResp.StatusCode != http.StatusOK {
+			t.Fatalf("W register live broadcast session: status=%d body=%s", regResp.StatusCode, string(regRespBody))
+		}
+
+		bcLeft, bcRight := "FKBCLEFTA", "FKBCRIGHTB"
+		bcBody := famKeyedJSON(t, map[string]any{
+			"body":        "Keyed recovery broadcast seed.",
+			"delivery":    "btw",
+			"session_ids": []string{liveSess, bcLeft + "\r" + bcRight},
+			"actor":       map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+		})
+		bcKey := "fam-keyed-rec-broadcast"
+		bcHeaders := w.credentialHeaders(t, credPersonalPerson, http.MethodPost, "/api/v1/broadcasts")
+		bcHeaders.Set(contracts.IdempotencyKeyHeader, bcKey)
+		bcAns, _ := famKeyedSendRaw(t, w, http.MethodPost, "/api/v1/broadcasts", bcHeaders, bcBody, "fam-keyed-seed-bc")
+		if bcAns.status != http.StatusCreated {
+			t.Fatalf("W seed recovery broadcast: status=%d body=%s", bcAns.status, string(bcAns.body))
+		}
+		bcLogin := famKeyedKeyLogin(t, w.Pool, bcKey)
+		famKeyedRequireRecoveryNotNull(t, w.Pool, "committed-broadcast", bcLogin, bcKey)
+		famKeyedAppendRecoverySeed(famKeyedRecoverySeed{
+			Name:        "committed-broadcast",
+			Method:      http.MethodPost,
+			Path:        "/api/v1/broadcasts",
+			Body:        bcBody,
+			Headers:     bcHeaders,
+			Credential:  credPersonalPerson,
+			Key:         bcKey,
+			Login:       bcLogin,
+			WantStatus:  http.StatusBadRequest,
+			WantCode:    "BROADCAST_INPUT",
+			WantField:   "session_ids",
+			SideTokens:  []identifierSideTokenPair{{FieldID: "session_ids[]", Left: bcLeft, Right: bcRight}},
+			ExtraTables: []string{"broadcasts", "messages", "message_deliveries"},
+			RowDigest:   famKeyedKeyRowDigest(t, w.Pool, bcLogin, bcKey, true),
+		})
 	})
 
-	upIssue, _ := famKeyedCreateIssue(t, w, proj, "Upload recovery seed", "")
-	upLeft, upRight := "FKUPLEFTA", "FKUPRIGHTB"
-	upPath := "/api/v1/issues/" + upIssue + "/artifacts"
-	upBody := famKeyedJSON(t, map[string]any{
-		"name":    upLeft + "\r" + upRight + ".md",
-		"content": "# Recovery upload\n\nCommitted on W.\n",
-		"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
-	})
-	upKey := "fam-keyed-rec-upload"
-	upHeaders := w.credentialHeaders(t, credPersonalPerson, http.MethodPost, upPath)
-	upHeaders.Set(contracts.IdempotencyKeyHeader, upKey)
-	upAns, _ := famKeyedSendRaw(t, w, http.MethodPost, upPath, upHeaders, upBody, "fam-keyed-seed-up")
-	if upAns.status != http.StatusCreated {
-		t.Fatalf("W seed recovery upload: status=%d body=%s", upAns.status, string(upAns.body))
-	}
-	upLogin := famKeyedKeyLogin(t, w.Pool, upKey)
-	famKeyedRequireRecoveryNotNull(t, w.Pool, "committed-upload", upLogin, upKey)
-	famKeyedAppendRecoverySeed(famKeyedRecoverySeed{
-		Name:        "committed-upload",
-		Method:      http.MethodPost,
-		Path:        upPath,
-		Body:        upBody,
-		Headers:     upHeaders,
-		Credential:  credPersonalPerson,
-		Key:         upKey,
-		Login:       upLogin,
-		WantStatus:  http.StatusBadRequest,
-		WantCode:    "INVALID_ARTIFACT",
-		WantField:   "name",
-		SideTokens:  []identifierSideTokenPair{{FieldID: "name", Left: upLeft, Right: upRight}},
-		ExtraTables: []string{"artifacts", "artifact_versions"},
-		RowDigest:   famKeyedKeyRowDigest(t, w.Pool, upLogin, upKey, true),
+	seed("committed-upload", func(t *testing.T) {
+		upIssue, _ := famKeyedCreateIssue(t, w, proj, "Upload recovery seed", "")
+		upLeft, upRight := "FKUPLEFTA", "FKUPRIGHTB"
+		upPath := "/api/v1/issues/" + upIssue + "/artifacts"
+		upBody := famKeyedJSON(t, map[string]any{
+			"name":    upLeft + "\r" + upRight + ".md",
+			"content": "# Recovery upload\n\nCommitted on W.\n",
+			"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+		})
+		upKey := "fam-keyed-rec-upload"
+		upHeaders := w.credentialHeaders(t, credPersonalPerson, http.MethodPost, upPath)
+		upHeaders.Set(contracts.IdempotencyKeyHeader, upKey)
+		upAns, _ := famKeyedSendRaw(t, w, http.MethodPost, upPath, upHeaders, upBody, "fam-keyed-seed-up")
+		if upAns.status != http.StatusCreated {
+			t.Fatalf("W seed recovery upload: status=%d body=%s", upAns.status, string(upAns.body))
+		}
+		upLogin := famKeyedKeyLogin(t, w.Pool, upKey)
+		famKeyedRequireRecoveryNotNull(t, w.Pool, "committed-upload", upLogin, upKey)
+		famKeyedAppendRecoverySeed(famKeyedRecoverySeed{
+			Name:        "committed-upload",
+			Method:      http.MethodPost,
+			Path:        upPath,
+			Body:        upBody,
+			Headers:     upHeaders,
+			Credential:  credPersonalPerson,
+			Key:         upKey,
+			Login:       upLogin,
+			WantStatus:  http.StatusBadRequest,
+			WantCode:    "INVALID_ARTIFACT",
+			WantField:   "name",
+			SideTokens:  []identifierSideTokenPair{{FieldID: "name", Left: upLeft, Right: upRight}},
+			ExtraTables: []string{"artifacts", "artifact_versions"},
+			RowDigest:   famKeyedKeyRowDigest(t, w.Pool, upLogin, upKey, true),
+		})
 	})
 
-	scParent, _ := famKeyedCreateIssue(t, w, proj, "Committed status-change parent", "")
-	scChild, _ := famKeyedCreateIssue(t, w, proj, "Committed status-change child", scParent)
-	scLeft, scRight := "FKSCLEFTA", "FKSCRIGHTB"
-	scPath := "/api/v1/issues/" + scParent + "/status-change"
-	scBody := famKeyedJSON(t, map[string]any{
-		"status":           "in_progress",
-		"include_children": true,
-		"actor":            map[string]string{"kind": "session", "id": scLeft + "\r" + scRight},
-	})
-	scKey := "fam-keyed-rec-status-change"
-	scHeaders := w.credentialHeaders(t, credSharedAgent, http.MethodPost, scPath)
-	scHeaders.Set(contracts.IdempotencyKeyHeader, scKey)
-	scAns, _ := famKeyedSendRaw(t, w, http.MethodPost, scPath, scHeaders, scBody, "fam-keyed-seed-sc")
-	if scAns.status != http.StatusOK {
-		t.Fatalf("W seed committed status-change (%s -> %s): status=%d body=%s", scParent, scChild, scAns.status, string(scAns.body))
-	}
-	scLogin := famKeyedKeyLogin(t, w.Pool, scKey)
-	famKeyedRequireRecoveryNotNull(t, w.Pool, "committed-status-change", scLogin, scKey)
-	famKeyedAppendRecoverySeed(famKeyedRecoverySeed{
-		Name:        "committed-status-change",
-		Method:      http.MethodPost,
-		Path:        scPath,
-		Body:        scBody,
-		Headers:     scHeaders,
-		Credential:  credSharedAgent,
-		Key:         scKey,
-		Login:       scLogin,
-		WantStatus:  http.StatusBadRequest,
-		WantCode:    "ACTOR_KIND",
-		WantField:   "actor.id",
-		SideTokens:  []identifierSideTokenPair{{FieldID: "actor.id", Left: scLeft, Right: scRight}},
-		ExtraTables: []string{"issues", "comments"},
-		RowDigest:   famKeyedKeyRowDigest(t, w.Pool, scLogin, scKey, true),
-		ParentKey:   scParent,
-		ChildKey:    scChild,
+	seed("committed-status-change", func(t *testing.T) {
+		scParent, _ := famKeyedCreateIssue(t, w, proj, "Committed status-change parent", "")
+		scChild, _ := famKeyedCreateIssue(t, w, proj, "Committed status-change child", scParent)
+		scLeft, scRight := "FKSCLEFTA", "FKSCRIGHTB"
+		scPath := "/api/v1/issues/" + scParent + "/status-change"
+		scBody := famKeyedJSON(t, map[string]any{
+			"status":           "in_progress",
+			"include_children": true,
+			"actor":            map[string]string{"kind": "session", "id": scLeft + "\r" + scRight},
+		})
+		scKey := "fam-keyed-rec-status-change"
+		scHeaders := w.credentialHeaders(t, credSharedAgent, http.MethodPost, scPath)
+		scHeaders.Set(contracts.IdempotencyKeyHeader, scKey)
+		scAns, _ := famKeyedSendRaw(t, w, http.MethodPost, scPath, scHeaders, scBody, "fam-keyed-seed-sc")
+		if scAns.status != http.StatusOK {
+			t.Fatalf("W seed committed status-change (%s -> %s): status=%d body=%s", scParent, scChild, scAns.status, string(scAns.body))
+		}
+		scLogin := famKeyedKeyLogin(t, w.Pool, scKey)
+		famKeyedRequireRecoveryNotNull(t, w.Pool, "committed-status-change", scLogin, scKey)
+		famKeyedAppendRecoverySeed(famKeyedRecoverySeed{
+			Name:        "committed-status-change",
+			Method:      http.MethodPost,
+			Path:        scPath,
+			Body:        scBody,
+			Headers:     scHeaders,
+			Credential:  credSharedAgent,
+			Key:         scKey,
+			Login:       scLogin,
+			WantStatus:  http.StatusBadRequest,
+			WantCode:    "ACTOR_KIND",
+			WantField:   "actor.id",
+			SideTokens:  []identifierSideTokenPair{{FieldID: "actor.id", Left: scLeft, Right: scRight}},
+			ExtraTables: []string{"issues", "comments"},
+			RowDigest:   famKeyedKeyRowDigest(t, w.Pool, scLogin, scKey, true),
+			ParentKey:   scParent,
+			ChildKey:    scChild,
+		})
 	})
 
 	// A separate W process holds the abandoned status change, so killing it mid-run leaves the
 	// shared W stack running while its key lapses with only the first step committed.
-	abParent, _ := famKeyedCreateIssue(t, w, proj, "Abandoned status-change parent", "")
-	abChild, _ := famKeyedCreateIssue(t, w, proj, "Abandoned status-change child", abParent)
-	var initChildStatus string
-	if err := w.Pool.QueryRow(context.Background(), `SELECT status FROM issues WHERE key = $1`, abChild).Scan(&initChildStatus); err != nil {
-		t.Fatalf("read initial child status: %v", err)
-	}
-	abLeft, abRight := "FKABLEFTA", "FKABRIGHTB"
-	abPath := "/api/v1/issues/" + abParent + "/status-change"
-	abBody := famKeyedJSON(t, map[string]any{
-		"status":           "in_progress",
-		"include_children": true,
-		"actor":            map[string]string{"kind": "session", "id": abLeft + "\r" + abRight},
-	})
-	abKey := "fam-keyed-rec-abandoned-status-change"
-
-	auxW := startDispatchProcessWith(t, w.DatabaseURL, dispatchOptions{
-		Binary:     w.Input.DispatchBin,
-		SigningKey: w.Rig.signingKey,
-	})
-	auxW.waitHealthy(t)
-
-	ctx := context.Background()
-	holder, err := w.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin child row lock tx: %v", err)
-	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, `SELECT 1 FROM issues WHERE key = $1 FOR UPDATE`, abChild); err != nil {
-		t.Fatalf("lock child issue %s row: %v", abChild, err)
-	}
-
-	abHeaders := http.Header{
-		"Authorization":                {"Bearer " + dispatchTestAgentToken},
-		contracts.IdempotencyKeyHeader: {abKey},
-		"Content-Type":                 {"application/json"},
-	}
-	answered := make(chan httpAnswer, 1)
-	go func() {
-		ans, err := auxW.trySend(http.MethodPost, abPath, abBody, abHeaders)
-		if err == nil {
-			answered <- ans
+	seed("abandoned-status-change", func(t *testing.T) {
+		abParent, _ := famKeyedCreateIssue(t, w, proj, "Abandoned status-change parent", "")
+		abChild, _ := famKeyedCreateIssue(t, w, proj, "Abandoned status-change child", abParent)
+		var initChildStatus string
+		if err := w.Pool.QueryRow(context.Background(), `SELECT status FROM issues WHERE key = $1`, abChild).Scan(&initChildStatus); err != nil {
+			t.Fatalf("read initial child status: %v", err)
 		}
-	}()
+		abLeft, abRight := "FKABLEFTA", "FKABRIGHTB"
+		abPath := "/api/v1/issues/" + abParent + "/status-change"
+		abBody := famKeyedJSON(t, map[string]any{
+			"status":           "in_progress",
+			"include_children": true,
+			"actor":            map[string]string{"kind": "session", "id": abLeft + "\r" + abRight},
+		})
+		abKey := "fam-keyed-rec-abandoned-status-change"
 
-	blockedPID := famKeyedWaitPatchQueuedBehind(t, w.Pool, holder, answered)
+		auxW := startDispatchProcessWith(t, w.DatabaseURL, dispatchOptions{
+			Binary:     w.Input.DispatchBin,
+			SigningKey: w.Rig.signingKey,
+		})
+		auxW.waitHealthy(t)
 
-	var stepCount int
-	var parentStatus string
-	if err := w.Pool.QueryRow(ctx, `SELECT count(*) FROM request_key_steps WHERE idempotency_key = $1`, abKey).Scan(&stepCount); err != nil {
-		t.Fatalf("count abandoned request_key_steps: %v", err)
-	}
-	if err := w.Pool.QueryRow(ctx, `SELECT status FROM issues WHERE key = $1`, abParent).Scan(&parentStatus); err != nil {
-		t.Fatalf("read parent status: %v", err)
-	}
-	if stepCount < 1 || parentStatus != "in_progress" {
-		t.Fatalf("expected step 1 committed before kill (steps=%d parentStatus=%q)", stepCount, parentStatus)
-	}
-
-	if err := auxW.Cmd.Process.Signal(syscall.SIGKILL); err != nil {
-		t.Fatalf("SIGKILL aux W: %v", err)
-	}
-	<-auxW.Exited
-	// A dead client's backend still queued on the row lock would run step 2's update once the lock
-	// is released, so it is ended first.
-	_, _ = w.Pool.Exec(ctx, `SELECT pg_terminate_backend($1)`, blockedPID)
-	testwait.Until(t, "killed aux W backend to exit", func() (int, bool) {
-		var n int
-		if err := w.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE pid = $1`, blockedPID).Scan(&n); err != nil {
-			return 1, false
+		ctx := context.Background()
+		holder, err := w.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin child row lock tx: %v", err)
 		}
-		return n, n == 0
-	})
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("rollback child row lock: %v", err)
-	}
+		defer func() { _ = holder.Rollback(ctx) }()
+		if _, err := holder.Exec(ctx, `SELECT 1 FROM issues WHERE key = $1 FOR UPDATE`, abChild); err != nil {
+			t.Fatalf("lock child issue %s row: %v", abChild, err)
+		}
 
-	abLogin := famKeyedKeyLogin(t, w.Pool, abKey)
-	if _, err := w.Pool.Exec(ctx, `
+		abHeaders := http.Header{
+			"Authorization":                {"Bearer " + dispatchTestAgentToken},
+			contracts.IdempotencyKeyHeader: {abKey},
+			"Content-Type":                 {"application/json"},
+		}
+		answered := make(chan httpAnswer, 1)
+		go func() {
+			ans, err := auxW.trySend(http.MethodPost, abPath, abBody, abHeaders)
+			if err == nil {
+				answered <- ans
+			}
+		}()
+
+		blockedPID := famKeyedWaitPatchQueuedBehind(t, w.Pool, holder, answered)
+
+		var stepCount int
+		var parentStatus string
+		if err := w.Pool.QueryRow(ctx, `SELECT count(*) FROM request_key_steps WHERE idempotency_key = $1`, abKey).Scan(&stepCount); err != nil {
+			t.Fatalf("count abandoned request_key_steps: %v", err)
+		}
+		if err := w.Pool.QueryRow(ctx, `SELECT status FROM issues WHERE key = $1`, abParent).Scan(&parentStatus); err != nil {
+			t.Fatalf("read parent status: %v", err)
+		}
+		if stepCount < 1 || parentStatus != "in_progress" {
+			t.Fatalf("expected step 1 committed before kill (steps=%d parentStatus=%q)", stepCount, parentStatus)
+		}
+
+		if err := auxW.Cmd.Process.Signal(syscall.SIGKILL); err != nil {
+			t.Fatalf("SIGKILL aux W: %v", err)
+		}
+		<-auxW.Exited
+		// A dead client's backend still queued on the row lock would run step 2's update once the lock
+		// is released, so it is ended first.
+		_, _ = w.Pool.Exec(ctx, `SELECT pg_terminate_backend($1)`, blockedPID)
+		testwait.Until(t, "killed aux W backend to exit", func() (int, bool) {
+			var n int
+			if err := w.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE pid = $1`, blockedPID).Scan(&n); err != nil {
+				return 1, false
+			}
+			return n, n == 0
+		})
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatalf("rollback child row lock: %v", err)
+		}
+
+		abLogin := famKeyedKeyLogin(t, w.Pool, abKey)
+		if _, err := w.Pool.Exec(ctx, `
 		UPDATE request_keys SET leased_at = now() - interval '5 minutes'
 		WHERE login = $1 AND idempotency_key = $2 AND status IS NULL
 	`, abLogin, abKey); err != nil {
-		t.Fatalf("age abandoned key lease: %v", err)
-	}
+			t.Fatalf("age abandoned key lease: %v", err)
+		}
 
-	var childStatus string
-	var abStatus *int
-	if err := w.Pool.QueryRow(ctx, `SELECT status FROM issues WHERE key = $1`, abChild).Scan(&childStatus); err != nil {
-		t.Fatalf("read child status: %v", err)
-	}
-	if err := w.Pool.QueryRow(ctx, `SELECT status FROM request_keys WHERE login = $1 AND idempotency_key = $2`, abLogin, abKey).Scan(&abStatus); err != nil {
-		t.Fatalf("read abandoned key status: %v", err)
-	}
-	if childStatus != initChildStatus || abStatus != nil {
-		t.Fatalf("abandoned status-change seed invalid: childStatus=%q want %q keyStatus=%v", childStatus, initChildStatus, abStatus)
-	}
+		var childStatus string
+		var abStatus *int
+		if err := w.Pool.QueryRow(ctx, `SELECT status FROM issues WHERE key = $1`, abChild).Scan(&childStatus); err != nil {
+			t.Fatalf("read child status: %v", err)
+		}
+		if err := w.Pool.QueryRow(ctx, `SELECT status FROM request_keys WHERE login = $1 AND idempotency_key = $2`, abLogin, abKey).Scan(&abStatus); err != nil {
+			t.Fatalf("read abandoned key status: %v", err)
+		}
+		if childStatus != initChildStatus || abStatus != nil {
+			t.Fatalf("abandoned status-change seed invalid: childStatus=%q want %q keyStatus=%v", childStatus, initChildStatus, abStatus)
+		}
 
-	famKeyedAppendRecoverySeed(famKeyedRecoverySeed{
-		Name:        "abandoned-status-change",
-		Method:      http.MethodPost,
-		Path:        abPath,
-		Body:        abBody,
-		Headers:     abHeaders,
-		Credential:  credSharedAgent,
-		Key:         abKey,
-		Login:       abLogin,
-		WantStatus:  http.StatusBadRequest,
-		WantCode:    "ACTOR_KIND",
-		WantField:   "actor.id",
-		SideTokens:  []identifierSideTokenPair{{FieldID: "actor.id", Left: abLeft, Right: abRight}},
-		ExtraTables: []string{"issues", "comments"},
-		RowDigest:   famKeyedKeyRowDigest(t, w.Pool, abLogin, abKey, true),
-		ParentKey:   abParent,
-		ChildKey:    abChild,
-		ChildStatus: initChildStatus,
+		famKeyedAppendRecoverySeed(famKeyedRecoverySeed{
+			Name:        "abandoned-status-change",
+			Method:      http.MethodPost,
+			Path:        abPath,
+			Body:        abBody,
+			Headers:     abHeaders,
+			Credential:  credSharedAgent,
+			Key:         abKey,
+			Login:       abLogin,
+			WantStatus:  http.StatusBadRequest,
+			WantCode:    "ACTOR_KIND",
+			WantField:   "actor.id",
+			SideTokens:  []identifierSideTokenPair{{FieldID: "actor.id", Left: abLeft, Right: abRight}},
+			ExtraTables: []string{"issues", "comments"},
+			RowDigest:   famKeyedKeyRowDigest(t, w.Pool, abLogin, abKey, true),
+			ParentKey:   abParent,
+			ChildKey:    abChild,
+			ChildStatus: initChildStatus,
+		})
 	})
 }
 
@@ -782,7 +853,12 @@ func famKeyedAppendRecoverySeed(seed famKeyedRecoverySeed) {
 
 func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 	head := h.ensureHeadStack(t)
-
+	const (
+		freshProject    = "FKFR"
+		baseSeedProject = "FKBF"
+	)
+	famKeyedCreateProject(t, head, freshProject)
+	famKeyedCreateProject(t, head, baseSeedProject)
 	idRefRegistryMu.Lock()
 	builders := make(map[string]registeredEntryBuilder, len(idRefEntryBuilders))
 	maps.Copy(builders, idRefEntryBuilders)
@@ -800,8 +876,14 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 	recoverySeeds := slices.Clone(famKeyedRecoveryList)
 	famKeyedSeedsMu.Unlock()
 
+	warningCodes := famKeyedWarningCodes(t)
+	var noControl []string
 	for _, entry := range h.Inventory.Entries {
 		if entry.Class != "refuses" || !entry.Keyed {
+			continue
+		}
+		if entry.Control == nil {
+			noControl = append(noControl, entry.ID+" ("+entry.NoControl+")")
 			continue
 		}
 		entry := entry
@@ -817,7 +899,7 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 					t.Fatalf("builder for %s does not register control form %q (registered=%v)", entry.ID, controlForm, reg.Forms)
 				}
 				seq := h.caseCounter.Add(1)
-				env := &identifierCaseEnv{Stack: head, Project: idRefProjectKey, Form: controlForm, Seq: seq}
+				env := &identifierCaseEnv{Stack: head, Project: freshProject, Form: controlForm, Seq: seq}
 				req := reg.Builder(t, env, entry, controlForm)
 				key := fmt.Sprintf("fam-fresh-%s-%d", entry.ID, seq)
 				req.IdempotencyKey = key
@@ -834,7 +916,7 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 				}
 				assertEffectSnapshotEqual(t, "keyed/"+entry.ID+"/fresh-key", before, after)
 
-				cleanEnv := &identifierCaseEnv{Stack: head, Project: idRefProjectKey, Form: "ordinary", Seq: h.caseCounter.Add(1)}
+				cleanEnv := &identifierCaseEnv{Stack: head, Project: freshProject, Form: "ordinary", Seq: h.caseCounter.Add(1)}
 				cleanReq := reg.Builder(t, cleanEnv, entry, "ordinary")
 				cleanReq.IdempotencyKey = key
 				cleanReq.UserAgent = h.nextUserAgent("keyed-fresh-clean-" + entry.ID)
@@ -872,6 +954,9 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 						afterRow := famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.Key, true)
 
 						famKeyedAssertPreClaimRefusal(t, "keyed/"+entry.ID+"/warning-key-finished", entry.Status, entry.Code, entry.Field, seed.SideTokens, ans, logLines)
+						if seed.StoredCode != "" {
+							t.Logf("keyed/%s/warning-key-finished held W's stored %d %s refusal, not an accepted control", entry.ID, seed.StoredStatus, seed.StoredCode)
+						}
 						if afterRow != beforeRow {
 							t.Errorf("keyed/%s/warning-key-finished: held W request_keys row changed", entry.ID)
 						}
@@ -889,7 +974,7 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 					}
 					baseOnH := h.ensureBaseOn(t, head.DatabaseURL)
 					seq := h.caseCounter.Add(1)
-					env := &identifierCaseEnv{Stack: baseOnH, Project: idRefProjectKey, Form: controlForm, Seq: seq}
+					env := &identifierCaseEnv{Stack: baseOnH, Project: baseSeedProject, Form: controlForm, Seq: seq}
 					req := reg.Builder(t, env, entry, controlForm)
 					key := fmt.Sprintf("fam-bfin-%s-%d", entry.ID, seq)
 					req.IdempotencyKey = key
@@ -902,6 +987,9 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 					bAns, _, _ := baseOnH.sendBuilt(t, req)
 					if entry.Control != nil && bAns.status != entry.Control.WarningStatus {
 						t.Fatalf("B seed for %s (%s): status=%d, want %d", entry.ID, controlForm, bAns.status, entry.Control.WarningStatus)
+					}
+					if code := warningCodes[entry.ID]; code != "" && bAns.code() != code {
+						t.Fatalf("B seed for %s (%s): code=%q, want stored refusal %s", entry.ID, controlForm, bAns.code(), code)
 					}
 					login := famKeyedKeyLogin(t, head.Pool, key)
 					beforeRow := famKeyedKeyRowDigest(t, head.Pool, login, key, true)
@@ -919,6 +1007,10 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 				})
 			}
 		})
+	}
+	if len(noControl) > 0 {
+		t.Logf("keyed: %d keyed refuses entries have no accepted warning-build form, so no fresh-key or warning-key-finished control is claimed for them: %s",
+			len(noControl), strings.Join(noControl, "; "))
 	}
 
 	if h.Inputs.Mode == idRefModeComplete {
@@ -1073,8 +1165,10 @@ func famKeyedRunOldPathConflict(t *testing.T, h *identifierRefusalsHarness, upgr
 }
 
 func famKeyedRunRecoverySeeds(t *testing.T, h *identifierRefusalsHarness, upgraded *identifierRoleStack, seeds []famKeyedRecoverySeed) {
-	if len(seeds) == 0 {
-		t.Fatal("recovery-bearing W seeds did not run")
+	for _, name := range famKeyedRecoveryNames {
+		if !slices.ContainsFunc(seeds, func(s famKeyedRecoverySeed) bool { return s.Name == name }) {
+			t.Errorf("recovery-bearing W seed %s did not run", name)
+		}
 	}
 	for _, seed := range seeds {
 		seed := seed

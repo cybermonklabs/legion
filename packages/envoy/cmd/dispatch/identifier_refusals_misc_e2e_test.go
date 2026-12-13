@@ -102,96 +102,111 @@ func famMiscSeedWarning(t *testing.T, w *identifierRoleStack) {
 	}
 
 	const proj = "FMSC"
-	famKeyedCreateProject(t, w, proj)
-
-	s.ClaimIssueKey, _ = famKeyedCreateIssue(t, w, proj, "Structured member claim seed", "")
-	claimAns, _, _ := w.sendBuilt(t, identifierBuiltRequest{
-		Method:     http.MethodPost,
-		Path:       "/api/v1/issues/" + s.ClaimIssueKey + "/claim",
-		Body:       famKeyedJSON(t, map[string]any{"actor": map[string]string{"kind": "session", "id": s.ClaimLeft + "\r" + s.ClaimRight}}),
-		Credential: credSharedAgent,
-		UserAgent:  "fam-misc-seed-claim",
-	})
-	if claimAns.status != http.StatusOK {
-		t.Fatalf("W seed legacy claim: status=%d code=%s", claimAns.status, claimAns.code())
+	run := func(name string, seed func(t *testing.T)) {
+		t.Run(name, func(t *testing.T) {
+			famKeyedCreateProject(t, w, proj)
+			seed(t)
+		})
 	}
 
-	s.StateIssueKey, _ = famKeyedCreateIssue(t, w, proj, "Structured member state seed", "")
-	stateAns, _, _ := w.sendBuilt(t, identifierBuiltRequest{
-		Method:     http.MethodPut,
-		Path:       "/api/v1/me/issues/" + s.StateIssueKey + "/state",
-		Body:       famKeyedJSON(t, map[string]any{"dismissed": []string{s.StateLeft + "\r" + s.StateRight}, "seq": 1}),
-		Credential: credPersonCookie,
-		UserAgent:  "fam-misc-seed-state",
+	run("structured-member/claim-and-state/w-seed-claim", func(t *testing.T) {
+		s.ClaimIssueKey, _ = famKeyedCreateIssue(t, w, proj, "Structured member claim seed", "")
+		claimAns, _, _ := w.sendBuilt(t, identifierBuiltRequest{
+			Method:     http.MethodPost,
+			Path:       "/api/v1/issues/" + s.ClaimIssueKey + "/claim",
+			Body:       famKeyedJSON(t, map[string]any{"actor": map[string]string{"kind": "session", "id": s.ClaimLeft + "\r" + s.ClaimRight}}),
+			Credential: credSharedAgent,
+			UserAgent:  "fam-misc-seed-claim",
+		})
+		if claimAns.status != http.StatusOK {
+			t.Fatalf("W seed legacy claim: status=%d code=%s", claimAns.status, claimAns.code())
+		}
 	})
-	if stateAns.status != http.StatusOK {
-		t.Fatalf("W seed legacy dismissed state: status=%d code=%s", stateAns.status, stateAns.code())
-	}
 
-	s.RenameIssueKey, _ = famKeyedCreateIssue(t, w, proj, "Stored identifier rename seed", "")
-	renAns, _, _ := w.sendBuilt(t, identifierBuiltRequest{
-		Method: http.MethodPost,
-		Path:   "/api/v1/issues/" + s.RenameIssueKey + "/artifacts",
-		Body: famKeyedJSON(t, map[string]any{
-			"name":    s.RenameLeft + "\r" + s.RenameRight + ".md",
-			"content": "# Legacy\n\nSeeded on warning build.\n",
-			"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
-		}),
-		Credential: credPersonalPerson,
-		UserAgent:  "fam-misc-seed-rename-doc",
+	run("structured-member/claim-and-state/w-seed-state", func(t *testing.T) {
+		s.StateIssueKey, _ = famKeyedCreateIssue(t, w, proj, "Structured member state seed", "")
+		stateAns, _, _ := w.sendBuilt(t, identifierBuiltRequest{
+			Method:     http.MethodPut,
+			Path:       "/api/v1/me/issues/" + s.StateIssueKey + "/state",
+			Body:       famKeyedJSON(t, map[string]any{"dismissed": []string{s.StateLeft + "\r" + s.StateRight}, "seq": 1}),
+			Credential: credPersonCookie,
+			UserAgent:  "fam-misc-seed-state",
+		})
+		if stateAns.status != http.StatusOK {
+			t.Fatalf("W seed legacy dismissed state: status=%d code=%s", stateAns.status, stateAns.code())
+		}
 	})
-	if renAns.status != http.StatusCreated {
-		t.Fatalf("W seed legacy rename document: status=%d code=%s", renAns.status, renAns.code())
-	}
-	var renUp famReplayUploaded
-	if err := json.Unmarshal(renAns.body, &renUp); err != nil || renUp.Artifact.Slug == "" {
-		t.Fatalf("W decode legacy rename document: err=%v", err)
-	}
-	s.RenameLegacySlug = renUp.Artifact.Slug
-	s.RenameLegacyID = renUp.Artifact.ID
 
-	s.LogDocIssueKey, _ = famKeyedCreateIssue(t, w, proj, "Access log legacy path seed", "")
-	s.LogDocLegacyName = s.LogDocLeft + "\r" + s.LogDocRight + ".md"
-	logDocAns, _, _ := w.sendBuilt(t, identifierBuiltRequest{
-		Method: http.MethodPost,
-		Path:   "/api/v1/issues/" + s.LogDocIssueKey + "/artifacts",
-		Body: famKeyedJSON(t, map[string]any{
-			"name":    s.LogDocLegacyName,
-			"content": "# Log Path\n\nLegacy filename.\n",
-			"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
-		}),
-		Credential: credPersonalPerson,
-		UserAgent:  "fam-misc-seed-log-doc",
+	run("stored-identifier/rename-to-a-legacy-slug/w-seed", func(t *testing.T) {
+		s.RenameIssueKey, _ = famKeyedCreateIssue(t, w, proj, "Stored identifier rename seed", "")
+		renAns, _, _ := w.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodPost,
+			Path:   "/api/v1/issues/" + s.RenameIssueKey + "/artifacts",
+			Body: famKeyedJSON(t, map[string]any{
+				"name":    s.RenameLeft + "\r" + s.RenameRight + ".md",
+				"content": "# Legacy\n\nSeeded on warning build.\n",
+				"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+			}),
+			Credential: credPersonalPerson,
+			UserAgent:  "fam-misc-seed-rename-doc",
+		})
+		if renAns.status != http.StatusCreated {
+			t.Fatalf("W seed legacy rename document: status=%d code=%s", renAns.status, renAns.code())
+		}
+		var renUp famReplayUploaded
+		if err := json.Unmarshal(renAns.body, &renUp); err != nil || renUp.Artifact.Slug == "" {
+			t.Fatalf("W decode legacy rename document: err=%v", err)
+		}
+		s.RenameLegacySlug = renUp.Artifact.Slug
+		s.RenameLegacyID = renUp.Artifact.ID
 	})
-	if logDocAns.status != http.StatusCreated {
-		t.Fatalf("W seed legacy log-path document: status=%d code=%s", logDocAns.status, logDocAns.code())
-	}
+
+	run("logs/refusal-build/w-seed", func(t *testing.T) {
+		s.LogDocIssueKey, _ = famKeyedCreateIssue(t, w, proj, "Access log legacy path seed", "")
+		s.LogDocLegacyName = s.LogDocLeft + "\r" + s.LogDocRight + ".md"
+		logDocAns, _, _ := w.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodPost,
+			Path:   "/api/v1/issues/" + s.LogDocIssueKey + "/artifacts",
+			Body: famKeyedJSON(t, map[string]any{
+				"name":    s.LogDocLegacyName,
+				"content": "# Log Path\n\nLegacy filename.\n",
+				"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+			}),
+			Credential: credPersonalPerson,
+			UserAgent:  "fam-misc-seed-log-doc",
+		})
+		if logDocAns.status != http.StatusCreated {
+			t.Fatalf("W seed legacy log-path document: status=%d code=%s", logDocAns.status, logDocAns.code())
+		}
+	})
 
 	// Raw-CR text written straight into storage stands for a version an earlier build stored, which
 	// readers must still serve.
-	histIssue, _ := famKeyedCreateIssue(t, w, proj, "Historical raw-CR doc seed", "")
-	histAns, _, _ := w.sendBuilt(t, identifierBuiltRequest{
-		Method: http.MethodPost,
-		Path:   "/api/v1/issues/" + histIssue + "/artifacts",
-		Body: famKeyedJSON(t, map[string]any{
-			"name":    "historical-raw-cr.md",
-			"content": "Placeholder.\n",
-			"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
-		}),
-		Credential: credPersonalPerson,
-		UserAgent:  "fam-misc-seed-hist-doc",
+	run("free-text/document-text-and-blocks/historical-raw-cr-read/w-seed", func(t *testing.T) {
+		histIssue, _ := famKeyedCreateIssue(t, w, proj, "Historical raw-CR doc seed", "")
+		histAns, _, _ := w.sendBuilt(t, identifierBuiltRequest{
+			Method: http.MethodPost,
+			Path:   "/api/v1/issues/" + histIssue + "/artifacts",
+			Body: famKeyedJSON(t, map[string]any{
+				"name":    "historical-raw-cr.md",
+				"content": "Placeholder.\n",
+				"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+			}),
+			Credential: credPersonalPerson,
+			UserAgent:  "fam-misc-seed-hist-doc",
+		})
+		if histAns.status != http.StatusCreated {
+			t.Fatalf("W seed historical doc: status=%d code=%s", histAns.status, histAns.code())
+		}
+		var histUp famReplayUploaded
+		if err := json.Unmarshal(histAns.body, &histUp); err != nil || histUp.Artifact.ID == "" {
+			t.Fatalf("W decode historical doc: err=%v", err)
+		}
+		if _, err := w.Pool.Exec(context.Background(), `UPDATE artifact_versions SET markdown = $2 WHERE artifact_id = $1::uuid AND number = 1`, histUp.Artifact.ID, s.HistoricalDocText); err != nil {
+			t.Fatalf("seed historical raw-CR markdown: %v", err)
+		}
+		s.HistoricalDocID = histUp.Artifact.ID
 	})
-	if histAns.status != http.StatusCreated {
-		t.Fatalf("W seed historical doc: status=%d code=%s", histAns.status, histAns.code())
-	}
-	var histUp famReplayUploaded
-	if err := json.Unmarshal(histAns.body, &histUp); err != nil || histUp.Artifact.ID == "" {
-		t.Fatalf("W decode historical doc: err=%v", err)
-	}
-	if _, err := w.Pool.Exec(context.Background(), `UPDATE artifact_versions SET markdown = $2 WHERE artifact_id = $1::uuid AND number = 1`, histUp.Artifact.ID, s.HistoricalDocText); err != nil {
-		t.Fatalf("seed historical raw-CR markdown: %v", err)
-	}
-	s.HistoricalDocID = histUp.Artifact.ID
 
 	famMiscMu.Lock()
 	famMiscSeed = s
@@ -247,7 +262,7 @@ func famMiscRunStructuredMember(t *testing.T, h *identifierRefusalsHarness) {
 	famMiscMu.Lock()
 	seed := famMiscSeed
 	famMiscMu.Unlock()
-	if seed == nil {
+	if seed == nil || seed.ClaimIssueKey == "" || seed.StateIssueKey == "" {
 		t.Fatal("structured-member W seed did not run")
 	}
 
@@ -442,7 +457,7 @@ func famMiscRunStoredIdentifier(t *testing.T, h *identifierRefusalsHarness) {
 	famMiscMu.Lock()
 	seed := famMiscSeed
 	famMiscMu.Unlock()
-	if seed == nil {
+	if seed == nil || seed.RenameIssueKey == "" || seed.RenameLegacySlug == "" {
 		t.Fatal("stored-identifier W seed did not run")
 	}
 	t.Run("rename-to-a-legacy-slug", func(t *testing.T) {
@@ -548,14 +563,25 @@ func famMiscAssertRenameToLegacySlug(t *testing.T, h *identifierRefusalsHarness,
 func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 	upgraded := h.ensureUpgradedFromWarning(t)
 	baseOnUpgraded := h.ensureBaseOn(t, upgraded.DatabaseURL)
-
+	const (
+		headProject = "FMXH"
+		baseProject = "FMXB"
+	)
+	famKeyedCreateProject(t, upgraded, headProject)
+	famKeyedCreateProject(t, baseOnUpgraded, baseProject)
 	idRefRegistryMu.Lock()
 	builders := make(map[string]registeredEntryBuilder, len(idRefEntryBuilders))
 	maps.Copy(builders, idRefEntryBuilders)
 	idRefRegistryMu.Unlock()
 
+	warningCodes := famKeyedWarningCodes(t)
+	var noControl []string
 	for _, entry := range h.Inventory.Entries {
 		if entry.Class != "refuses" {
+			continue
+		}
+		if entry.Control == nil {
+			noControl = append(noControl, entry.ID+" ("+entry.NoControl+")")
 			continue
 		}
 		entry := entry
@@ -571,7 +597,7 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 			}
 
 			// Snapshot H before B writes, so B's intentional write stays outside H's no-effect boundary.
-			hEnv := &identifierCaseEnv{Stack: upgraded, Project: idRefProjectKey, Form: controlForm, Seq: h.caseCounter.Add(1)}
+			hEnv := &identifierCaseEnv{Stack: upgraded, Project: headProject, Form: controlForm, Seq: h.caseCounter.Add(1)}
 			hReq := reg.Builder(t, hEnv, entry, controlForm)
 			hReq.UserAgent = h.nextUserAgent("mixed-h-" + entry.ID)
 			if entry.Keyed {
@@ -584,12 +610,18 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 			famKeyedAssertPreClaimRefusal(t, "mixed-build/"+entry.ID+"/head", entry.Status, entry.Code, entry.Field, hReq.SideTokens, hAns, hLogs)
 			assertEffectSnapshotEqual(t, "mixed-build/"+entry.ID+"/head", before, after)
 
-			bEnv := &identifierCaseEnv{Stack: baseOnUpgraded, Project: idRefProjectKey, Form: controlForm, Seq: h.caseCounter.Add(1)}
+			bEnv := &identifierCaseEnv{Stack: baseOnUpgraded, Project: baseProject, Form: controlForm, Seq: h.caseCounter.Add(1)}
 			bReq := reg.Builder(t, bEnv, entry, controlForm)
 			bReq.UserAgent = h.nextUserAgent("mixed-b-" + entry.ID)
 			bAns, _, bRawLogs := baseOnUpgraded.sendBuilt(t, bReq)
 			if entry.Control != nil && bAns.status != entry.Control.WarningStatus {
 				t.Errorf("mixed-build/%s/base: status=%d, want warning status %d", entry.ID, bAns.status, entry.Control.WarningStatus)
+			}
+			if code := warningCodes[entry.ID]; code != "" {
+				if bAns.code() != code {
+					t.Errorf("mixed-build/%s/base: code=%q, want the warning build's refusal %s", entry.ID, bAns.code(), code)
+				}
+				t.Logf("mixed-build/%s/base: B refuses the control form %d %s, which is no acceptance", entry.ID, bAns.status, code)
 			}
 			bLogs, err := parseDispatchLogOutput([]byte(strings.Join(bRawLogs, "\n")))
 			if err != nil {
@@ -598,6 +630,10 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 				assertWarningLogCount(t, "B-mixed", entry.ID, controlForm, bLogs, bReq)
 			}
 		})
+	}
+	if len(noControl) > 0 {
+		t.Logf("mixed-build: %d refuses entries have no accepted warning-build form, so no mixed-build control is claimed for them: %s",
+			len(noControl), strings.Join(noControl, "; "))
 	}
 }
 
@@ -809,7 +845,7 @@ func famMiscRunFreeText(t *testing.T, h *identifierRefusalsHarness) {
 				famMiscMu.Lock()
 				seed := famMiscSeed
 				famMiscMu.Unlock()
-				if seed == nil {
+				if seed == nil || seed.HistoricalDocID == "" {
 					t.Fatal("historical raw-CR W seed did not run")
 				}
 				docID, wantRaw = seed.HistoricalDocID, seed.HistoricalDocText
@@ -946,7 +982,7 @@ func famMiscRunLogs(t *testing.T, h *identifierRefusalsHarness) {
 				if al.UserAgent == unmatchedUA {
 					found = true
 					if al.Path != "-" {
-						t.Errorf("unmatched lone-CR path access log path=%q, want '-'", al.Path)
+						t.Errorf("unmatched lone-CR path access log path sha256=%s, want '-'", sha256HexString(al.Path))
 					}
 				}
 			}
@@ -960,7 +996,7 @@ func famMiscRunLogs(t *testing.T, h *identifierRefusalsHarness) {
 			famMiscMu.Lock()
 			seed := famMiscSeed
 			famMiscMu.Unlock()
-			if seed == nil {
+			if seed == nil || seed.LogDocIssueKey == "" {
 				t.Fatal("logs legacy-path W seed did not run")
 			}
 			legacyUA := h.nextUserAgent("logs-legacy-path-read")
@@ -980,7 +1016,7 @@ func famMiscRunLogs(t *testing.T, h *identifierRefusalsHarness) {
 					if al.UserAgent == legacyUA {
 						found = true
 						if al.Path != "/api/v1/issues/{key}/artifacts/{slug}" {
-							t.Errorf("matched lone-CR path access log path=%q, want route pattern", al.Path)
+							t.Errorf("matched lone-CR path access log path sha256=%s, want route pattern", sha256HexString(al.Path))
 						}
 					}
 				}
