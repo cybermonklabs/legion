@@ -77,7 +77,9 @@ func wantScopes() map[string][]scopeCase {
 			{name: "a role message", fact: ListenerWake{Kind: ListenerWakeRole, Role: "role-token"}, want: treelock.ForClaims("role-token")},
 			{name: "an agent message", fact: ListenerWake{Kind: ListenerWakeAgent, Session: "ses_1"}, want: treelock.ForSessions("ses_1")},
 			{name: "a followed topic", fact: ListenerWake{Kind: ListenerWakeFollowed, Session: "ses_1"}, want: treelock.ForSessions("ses_1")},
-			{name: "the listener's ready", fact: ListenerWake{Kind: ListenerWakeReady}, want: exclusive},
+			// It writes only the project's listener_reports row, which takes no barrier to read
+			// and keeps itself by its greatest() upsert (record's open class).
+			{name: "the listener's ready", fact: ListenerWake{Kind: ListenerWakeReady}, want: treelock.None()},
 		},
 		// The facts that name their issue.
 		"DefectReport":     one(DefectReport{Issue: scopeIssue}, issue),
