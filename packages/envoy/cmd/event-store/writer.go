@@ -159,6 +159,16 @@ func (w *writer) insertRows(ctx context.Context, rows []busRow) error {
 	return w.clickhouse.insert(ctx, "bus", body)
 }
 
+// insertAndCheckpoint inserts rows and then writes the checkpoint again. A backup taken after the
+// newest checkpoint write and before this insert holds a checkpoint as new as the writer's; the
+// write after the insert makes a restore of that backup show as older.
+func (w *writer) insertAndCheckpoint(ctx context.Context, rows []busRow) error {
+	if err := w.insertRows(ctx, rows); err != nil {
+		return err
+	}
+	return w.storeCheckpoint(ctx, w.covered, w.lastSeen, w.lastSeenAt)
+}
+
 func (w *writer) insertAndAck(ctx context.Context, messages []*nats.Msg) error {
 	if len(messages) == 0 {
 		return nil
@@ -206,12 +216,7 @@ func (w *writer) insertAndAck(ctx context.Context, messages []*nats.Msg) error {
 			return err
 		}
 	}
-	if err := w.insertRows(ctx, rows); err != nil {
-		return err
-	}
-	// A backup taken after the newest checkpoint write and before this insert holds a checkpoint as
-	// new as the writer's. The write after the insert makes a restore of that backup show as older.
-	if err := w.storeCheckpoint(ctx, w.covered, w.lastSeen, w.lastSeenAt); err != nil {
+	if err := w.insertAndCheckpoint(ctx, rows); err != nil {
 		return err
 	}
 	for _, msg := range messages {

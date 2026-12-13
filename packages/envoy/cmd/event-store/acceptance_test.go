@@ -304,12 +304,18 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 		t.Cleanup(fronts[i].Close)
 	}
 	t.Cleanup(func() { p.set("") })
-	// run-live.sh makes a directory for each run; each case keeps one log file there, with the writer
-	// processes' output while it runs and its outcome.
+	// Each case keeps one log file in the run's directory, with the writer processes' output while it
+	// runs and its outcome. run-live.sh makes the directory; a run without it makes one here, kept
+	// after the test ends.
 	logDir := os.Getenv("EVENTSTORE_LOG_DIR")
 	if logDir == "" {
-		t.Fatal("EVENTSTORE_LOG_DIR is required")
+		made, err := os.MkdirTemp("", "event-store-acceptance-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		logDir = made
 	}
+	t.Logf("event-store acceptance logs: %s", logDir)
 	output := &caseOutput{}
 	t.Cleanup(output.close)
 	cases := 0

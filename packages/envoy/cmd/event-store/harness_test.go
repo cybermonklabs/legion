@@ -231,12 +231,21 @@ type fakeReplica struct {
 	down      bool
 	refuseBus bool
 	reads     int
+	// beforeBusInsert, when set, runs before the replica applies its nth bus insert, from 1.
+	beforeBusInsert func(n int)
+	busInserts      int
 }
 
 func (r *fakeReplica) set(down, refuseBus bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.down, r.refuseBus = down, refuseBus
+}
+
+func (r *fakeReplica) onBusInsert(hook func(n int)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.beforeBusInsert = hook
 }
 
 func (r *fakeReplica) checkpointReads() int {
@@ -286,6 +295,13 @@ func (r *fakeReplica) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if refuseBus {
 			http.Error(w, "insert refused", http.StatusServiceUnavailable)
 			return
+		}
+		r.mu.Lock()
+		r.busInserts++
+		n, hook := r.busInserts, r.beforeBusInsert
+		r.mu.Unlock()
+		if hook != nil {
+			hook(n)
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()

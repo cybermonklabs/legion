@@ -237,7 +237,7 @@ func (w *writer) readBack(ctx context.Context, through uint64) error {
 			}
 			rows = append(rows, busRow{seq: msg.Sequence, subject: msg.Subject, at: msg.Time, raw: msg.Data})
 			if len(rows) == fetchBatch {
-				if err := w.insertRows(ctx, rows); err != nil {
+				if err := w.insertAndCheckpoint(ctx, rows); err != nil {
 					return err
 				}
 				rows = rows[:0]
@@ -247,7 +247,7 @@ func (w *writer) readBack(ctx context.Context, through uint64) error {
 	}
 	w.rows = rows
 	if len(rows) > 0 {
-		if err := w.insertRows(ctx, rows); err != nil {
+		if err := w.insertAndCheckpoint(ctx, rows); err != nil {
 			return err
 		}
 	}

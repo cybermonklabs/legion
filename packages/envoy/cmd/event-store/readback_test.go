@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -295,6 +296,67 @@ func TestRedeliveredBatchAfterARestoreThatKeepsBlockHistoryIsStored(t *testing.T
 	}
 	if got := tables.raws()["x-2"]; got != 1 {
 		t.Fatalf("x-2 stored %d times after its redelivery; gaps %v, coverage %d", got, tables.gapList(), tables.checkpoint().Covered)
+	}
+}
+
+// A store restored in the middle of a long read-back, from a backup taken before its first insert,
+// loses that insert's rows. Only a checkpoint written after each insert shows the restore, as it
+// does after each delivered batch.
+func TestStoreRestoredDuringAReadBackIsReadBackAgain(t *testing.T) {
+	url := testnats.URL(t)
+	nc := testnats.Connect(t, url)
+	defer nc.Close()
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	notificationStream(t, js, "mid-read-back")
+	const count = fetchBatch + 44
+	for i := range count {
+		publishAll(t, js, "notifications.legion.p.state", fmt.Sprintf("read-back-%d", i+1))
+	}
+	// The durable acknowledges every message before the writer first starts, so its setup reads all
+	// of them back, in two inserts.
+	if _, err := js.AddConsumer(streamName, &nats.ConsumerConfig{Durable: "event-store", DeliverPolicy: nats.DeliverAllPolicy, AckPolicy: nats.AckExplicitPolicy, FilterSubjects: captureFilters, AckWait: 10 * time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := js.PullSubscribe("", "", nats.Bind(streamName, "event-store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for acknowledged := 0; acknowledged < count; {
+		msgs, err := sub.Fetch(count-acknowledged, nats.MaxWait(5*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, msg := range msgs {
+			if err := msg.AckSync(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		acknowledged += len(msgs)
+	}
+	if err := sub.Unsubscribe(); err != nil {
+		t.Fatal(err)
+	}
+	tables := newFakeTables()
+	replica, server := serveReplica(t, tables)
+	var backup *fakeTables
+	replica.onBusInsert(func(n int) {
+		switch n {
+		case 1:
+			backup = tables.copy()
+		case 2:
+			tables.restore(backup)
+		}
+	})
+	startWriter(t, url, server)
+	waitUntil(t, "coverage through every message", 30*time.Second, func() bool { return tables.checkpoint().Covered >= count })
+	if got := len(tables.raws()); got != count {
+		t.Fatalf("stored %d of %d messages; gaps %v", got, count, tables.gapList())
+	}
+	if gaps := tables.gapList(); len(gaps) != 0 {
+		t.Fatalf("gaps = %v, want none: the stream holds every message", gaps)
 	}
 }
 
