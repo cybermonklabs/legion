@@ -2420,8 +2420,10 @@ export class DispatchClient {
   /** The issue and its newest `options.events` events (every one for `"all"`), oldest first, up
    *  to the issue's `last_seq` as read. An issue's events are numbered 1 to `last_seq`, so the
    *  newest N are the N after `last_seq - N`, read a page of at most `ISSUE_EVENTS_PAGE_MAX` at a
-   *  time, and an event written after the issue was read is left to the next read. With `read`'s
-   *  cut, the issue and every page are read at that cut. */
+   *  time. An event past `last_seq` was written after the issue was read: it is left out and ends
+   *  the read, so a reader the server answers fewer events (its read-time masks leave some out)
+   *  gets fewer, never newer ones. With `read`'s cut, the issue and every page are read at that
+   *  cut. */
   async read(
     issueReference: string,
     options: IssueReadOptions = {},
@@ -2441,11 +2443,19 @@ export class DispatchClient {
     while (events.length < count) {
       const limit = Math.min(ISSUE_EVENTS_PAGE_MAX, count - events.length);
       const page = await this.getIssueEvents(issueKey, after, limit, read);
-      events.push(...page);
+      events.push(...page.filter((event) => event.seq <= issue.last_seq));
       const last = page.at(-1);
-      // A short page is the end of the issue's events; a full one ends the read once it holds
-      // `count`. Only a page the read goes past must have moved past `after`.
-      if (page.length < limit || last === undefined || events.length >= count) break;
+      // A short page is the end of the issue's events, and one that reaches `last_seq` the end of
+      // what the issue as read holds; a full one ends the read once it holds `count`. Only a page
+      // the read goes past must have moved past `after`.
+      if (
+        page.length < limit ||
+        last === undefined ||
+        last.seq >= issue.last_seq ||
+        events.length >= count
+      ) {
+        break;
+      }
       if (last.seq <= after) {
         throw new Error(
           `GET /api/v1/issues/${issueKey}/events?after=${after} answered no event after seq ${after}`

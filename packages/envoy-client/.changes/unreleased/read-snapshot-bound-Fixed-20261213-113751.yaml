@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `DispatchClient.read()` leaves out any event past the `last_seq` of the issue it read, and ends
+  its read there, so a reader whose events Dispatch masks is never returned an event written after
+  the issue was read.
+time: 2026-12-13T11:37:51Z
+custom:
+    Issue: INFRA-6168

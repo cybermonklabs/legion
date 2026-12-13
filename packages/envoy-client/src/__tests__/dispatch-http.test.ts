@@ -1783,6 +1783,25 @@ describe("DispatchClient", () => {
       "?after=40&limit=10",
     ]);
   });
+
+  // A reader the server leaves events out for can be answered an event written after the issue
+  // was read; the read stops at the issue's last_seq rather than return it or read on past it.
+  test("read leaves out and stops at an event past the issue's last_seq", async () => {
+    const { fetchImpl, requests } = fakeFetch([
+      jsonResponse({ key: "DSP-1", last_seq: 4 }),
+      jsonResponse([{ seq: 1 }, { seq: 2 }, { seq: 4 }, { seq: 5 }]),
+    ]);
+    const read = await new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    ).read("DSP-1", { events: "all" });
+    expect(read.events.map((event) => event.seq)).toEqual([1, 2, 4]);
+    expect(requests.map((request) => new URL(request.url).search)).toEqual([
+      "?referenced_by_count=none",
+      "?after=0&limit=4",
+    ]);
+  });
   test("maps comment reply-chain reads to the API", async () => {
     const { fetchImpl, requests } = fakeFetch([
       jsonResponse({
