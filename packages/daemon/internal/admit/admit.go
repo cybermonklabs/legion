@@ -1184,7 +1184,7 @@ func (a *Admission) slotsReading(ctx context.Context, tx pgx.Tx, in blockers.Slo
 	if err != nil {
 		return record.SlotsReading{}, err
 	}
-	if in.Claims, err = a.store.HolderClaims(ctx, tx, project); err != nil {
+	if in.Claims, err = a.store.HolderClaims(ctx, tx, project, a.project); err != nil {
 		return record.SlotsReading{}, err
 	}
 	if in.Stranded, err = a.strandedClaims(ctx, tx, project, in.Claims); err != nil {
@@ -1523,16 +1523,17 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 // Reconcile applies the Dispatch boot listing and retires the previous boot's rank decision
 // before the first pass. It performs no Dispatch I/O itself.
 //
-// The read is a snapshot with no actor on it: in it, a session's own status write during a restart
-// looks exactly like a human's move. Dispatch says how far each issue's event log has run, so a
-// key the listing shows behind that log (record.Issue.Behind) — recorded or not, whatever its
-// listed status — is held back rather than decided on now: the stream still holds those events
-// (or the outbox that would still publish one), and a stale one can still redeliver after this
-// read, unless the Dispatch consumer's position had already Reached target when the caller
-// measured it. Then nothing more is coming for any of it, ever, so every summary applies now
-// instead of holding a key nothing will later release. target and position are the caller's own
-// single measurement of the stream and the Dispatch consumer, taken once for the whole call, not
-// per issue.
+// The read is a snapshot with no actor on it: in the snapshot alone, a session's own status write
+// during a restart looks exactly like a human's move, though the caller can recover who made the
+// status change a summary shows from its issue's event history (internal/daemon's listedWrite).
+// Dispatch says how far each issue's event log has run, so a key the listing shows behind that
+// log (record.Issue.Behind) — recorded or not, whatever its listed status — is held back rather
+// than decided on now: the stream still holds those events (or the outbox that would still
+// publish one), and a stale one can still redeliver after this read, unless the Dispatch
+// consumer's position had already Reached target when the caller measured it. Then nothing more
+// is coming for any of it, ever, so every summary applies now instead of holding a key nothing
+// will later release. target and position are the caller's own single measurement of the stream
+// and the Dispatch consumer, taken once for the whole call, not per issue.
 //
 // The listing reaches admission outside intake.ApplyFact, so each summary takes the store's own
 // rule here as a fact takes it there (storetext.Strings), before anything compares it with a
@@ -1903,7 +1904,9 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved,
 		Status: status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: seq,
 	}
-	if summary.Status == "todo" && handed && stored.Readmittable() {
+	// An equal-sequence listing can refresh observations, but cannot authorize re-admission.
+	// The event fence still permits an unsequenced listing.
+	if summary.Status == "todo" && handed && stored.Readmittable() && !stored.Outdates(record.EventSeq, summary.Seq) {
 		return a.readmit(ctx, tx, *stored, o, false)
 	}
 	// A todo echo of an issue the record shows running is the boot listing catching a status the
@@ -4486,7 +4489,8 @@ func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 // phase never runs again.
 //
 // The claims are enumerated as every other sweep of them does, over record.Store.IssueClaims (the
-// engine's one read of an issue's claims).
+// engine's one read of an issue's claims), so the claim of a role the deployment defines that has
+// run on the member comes back as a claim of Legion's roles does.
 //
 // A member at admitted is passed over: its first phase is the waiting line's to start. R9
 // (dispatch://INFRA-3320) holds a mid-phase member's start at the root's promotion or at the pass
@@ -5362,13 +5366,14 @@ func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 
 // finishFencedStarts is the repair of a held start row that has outlived the fences the outbox
 // would have run it under: its issue has left the workflow, its tree lingers or has left, or the
-// issue has moved past the phase or the generation the row names. The outbox applies those
-// fences when it runs a row, but a row waiting for a slot may never be run at all, and one that
-// could never act would keep its issue in the waiting line for ever and take a slot from work
-// that could use it. Finishing the row deletes it, exactly as the outbox's own fence would. The
-// daemon's store reads the same phase and generation fence where a waiting start silences a
-// backstop (store.PodRecords.WaitsForItsSlot), since a row this repair will finish brings no
-// worker back: a change to this fence changes that one too.
+// issue has moved past the generation the row names, or past its phase or, at the phase step, its
+// step (record.Issue.HoldsQueued, the outbox's own rule). The outbox applies those fences when it
+// runs a row, but a row waiting for a slot may never be run at all, and one that could never act
+// would keep its issue in the waiting line for ever and take a slot from work that could use it.
+// Finishing the row deletes it, exactly as the outbox's own fence would. The workflow asks the same
+// question of the same rows where a waiting start silences a backstop (workflow's podBackstopDue,
+// over the starts store.PodRecords.SlotWaitingStarts reads), since a row this repair will finish
+// brings no worker back; HoldsQueued is the one statement of it both read.
 //
 // A tree that lingers is read by the absence of its root rather than by its root's deadline: a
 // lingering root is in phase done at a status that is not todo, which is exactly what the
@@ -5412,7 +5417,7 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		issue, recorded := byKey[owed.Issue]
 		root, rooted := byKey[issue.Tree]
 		if recorded && rooted && !record.OutOfWorkflow(issue.Status) && !root.Lingers() &&
-			owed.Generation == issue.Generation && owed.Phase == issue.Phase {
+			owed.Generation == issue.Generation && issue.HoldsQueued(owed.Role, owed.Phase) {
 			// The fences keep this row, so it stands for the stop rule below.
 			kept = append(kept, owedRow{owed: owed})
 			continue

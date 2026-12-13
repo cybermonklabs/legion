@@ -1,6 +1,11 @@
 package pmdoc
 
-import "math"
+import (
+	"math"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
 
 // Layout is what one whole render (RenderWithLayout) records of the top level of the markdown it
 // writes, valid only with that markdown. The render writes the document's top-level blocks
@@ -342,7 +347,14 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 //   - G8 each rendered block reads, is a block, validates as Validate validates it under the
 //     document (depth 1; Validate checks nothing across blocks), and renders without error or
 //     panic, leaving the renderer carrying nothing past it (carriesNothingPastABlock);
-//   - G9 the old render reached no bound of the code line budget (finish), and the rendered blocks
+//   - G9 no kept block whose old bytes start with a U+FEFF of its text moves into the first place
+//     or out of it - an old block other than the first that the change leaves first and whose
+//     bytes start with the character itself, or the old first block, behind a block now, while
+//     markdown starts with the reference `&#xFEFF;` (leadingMarkReference): the renderer writes
+//     that character as the reference where it would be the rendering's first character and as
+//     itself elsewhere (writeInlineText), so such a block's kept bytes are not what a whole render
+//     writes in its new place;
+//   - G10 the old render reached no bound of the code line budget (finish), and the rendered blocks
 //     reach none either, from a budget that starts at the old totals less the old work of the
 //     changed and deleted blocks: under G4, G5 and carriesNothingPastABlock each block spends the
 //     work it spends in a whole render (codeBlockWork), so that start plus what the rendered blocks
@@ -352,11 +364,12 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 //     and the new totals, so a later splice starts from exact totals too.
 //
 // Why the rest of what a renderer carries across blocks is exact:
-//   - The bytes of a block do not depend on the bytes of the blocks before it: every read back of
-//     the markdown written stops at the line feed that ends the separator before the block reading
-//     (each inline run's lines start no earlier than its block, and a line's start is found by
-//     scanning back to a line feed), so it reads the separator's line feed whatever block stands
-//     before it, changed, inserted, or the one a deletion left there.
+//   - The bytes of a block do not depend on the bytes of the blocks before it, and depend on
+//     whether any block stands before it only where they start with a U+FEFF of its text (G9):
+//     every read back of the markdown written stops at the line feed that ends the separator
+//     before the block reading (each inline run's lines start no earlier than its block, and a
+//     line's start is found by scanning back to a line feed), so it reads the separator's line
+//     feed whatever block stands before it, changed, inserted, or the one a deletion left there.
 //   - footnoteLineAt and footnoteLabel: a block compares footnoteLineAt with the start of a line it
 //     writes, at or after its own start; a definition before the block began before its separator,
 //     so the comparison fails whatever offset it carries, and no rendered block holds a definition
@@ -378,7 +391,7 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 //   - codeBreaks starts again at each inline run, which decides its code's line endings from its
 //     own bytes, its prefix and its containers alone (codeLinesWritten); tree, codeRuns and
 //     codeJoins do not shape the markdown, and Splice answers no tree. The code line budget does
-//     shape it once a bound is reached, which G9 rules out.
+//     shape it once a bound is reached, which G10 rules out.
 func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool) {
 	if l != nil && keepsEvery(runs, len(l.ends)) {
 		return markdown, offsets, l, true
@@ -439,7 +452,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		return nil, nil
 	}
 	blocks, ok := newBlocks(runs, len(l.ends))
-	if !ok || blocks < 2 {
+	if !ok || blocks < 2 || l.movesALeadingMark(markdown, runs) {
 		return nil, nil
 	}
 	labels, ok := l.labelsAfter(runs, read)
@@ -497,6 +510,38 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	return &splicedRendering{markdown: s.r.b.String(), offsets: answered, layout: s.next}, nil
 }
 
+// movesALeadingMark reports whether runs, a change to the document l records, move a kept block
+// whose old bytes start with a U+FEFF of its text into the first place or out of it (G9): an old
+// block other than the first that the change leaves first and whose bytes in markdown start with
+// the character itself, or the old first block, which the change leaves behind a block, where
+// markdown starts with leadingMarkReference. Only the first block of a kept run can move so, since
+// the first place and the old first block each start a run. It reads markdown and l alone, so a
+// change that declines reads and renders no block.
+func (l *Layout) movesALeadingMark(markdown string, runs []BlockRun) bool {
+	old, index := 0, 0
+	for _, run := range runs {
+		if run.Edit == BlockKept && (index == 0) != (old == 0) {
+			mark := text.ByteOrderMark
+			if old == 0 {
+				mark = leadingMarkReference
+			}
+			if strings.HasPrefix(markdown[l.start(old):], mark) {
+				return true
+			}
+		}
+		switch run.Edit {
+		case BlockKept, BlockChanged:
+			old += run.Blocks
+			index += run.Blocks
+		case BlockDeleted:
+			old += run.Blocks
+		case BlockInserted:
+			index += run.Blocks
+		}
+	}
+	return false
+}
+
 // labelsAfter is the label set of the document after runs, read through read from the kept blocks
 // l flags as holding a footnote definition, as render reads it from the document as written
 // (definedFootnoteLabels over asWritten), at each one's index in the new document. It checks first
@@ -546,7 +591,7 @@ func (l *Layout) labelsAfter(runs []BlockRun, read func(index int) (*Node, error
 
 // codeWorkAfter is the code line work the splice starts its renderer with: the old render's totals
 // less the old work of each changed and deleted block, so that the kept blocks' work stands in it
-// from the start and each rendered block adds its own (G9).
+// from the start and each rendered block adds its own (G10).
 func (l *Layout) codeWorkAfter(runs []BlockRun) codeLineWork {
 	work := codeLineWork{readUnits: l.codeReadUnits, writingUnits: l.codeWritingUnits}
 	old := 0
@@ -634,7 +679,7 @@ func (s *splicer) keep(from, to int) bool {
 }
 
 // render reads and renders the new document's next block, which changes old block old, or stands
-// for no old block where old is -1 (G3, G4, G5, G6, G7, G8, G9). The renderer records the offsets
+// for no old block where old is -1 (G3, G4, G5, G6, G7, G8, G10). The renderer records the offsets
 // of the blocks it identifies as it writes them.
 func (s *splicer) render(old int) bool {
 	index := len(s.next.ends)

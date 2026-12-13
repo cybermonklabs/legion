@@ -20,6 +20,7 @@ bun_script_test(
         "//packages/dispatch:e2e_files",
         "//packages/envoy-client:srcs",
     ],
+    tags = ["x86_64"],
 )
 
 # Job docs (unit docs/docs): the text Starlight's own restorer writes back for a text directive no
@@ -86,6 +87,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 

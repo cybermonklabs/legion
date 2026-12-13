@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // checkerPlan is the plan `implementer checker` of issue at generation, its one task a in state at
@@ -156,6 +157,84 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 	})
 }
 
+// checkerRunning is the running steps of an issue whose one task a stands at the checker's step,
+// step 2 of `implementer checker`, which runs as step (RunningStep, as a read of its plan rows
+// answers it), on the checker's own claim (RunsAsAgent, as PlaceAgents names it).
+var checkerRunning = []RunningStep{{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 2}, Role: "checker", Phase: phase.Step, Agent: "checker", RunsAsAgent: "checker"}}
+
+// DeliveryHolds is the one choice of the judge of what the supervisor asks about: at step, with the
+// checker's step running, a task of the implementer's step, which the task has left, holds no
+// longer, and a start that brings the implementer back and hands it nothing holds, since it is
+// judged by its phase and run alone (BroughtBackHolds). Such a start of an earlier run, or of a
+// phase the issue has left, holds no longer; the checker's own task holds; and a claim of no
+// recorded issue holds every delivery.
+func TestDeliveryHoldsJudgesAStartThatBringsARoleBackByItsPhaseAndRunAlone(t *testing.T) {
+	t.Parallel()
+	atChecker := &Issue{Key: "LEGION-208", Phase: phase.Step, Generation: 3, Running: checkerRunning}
+	for _, tc := range []struct {
+		name  string
+		issue *Issue
+		role  claim.Role
+		d     supervise.Delivery
+		want  bool
+	}{
+		{name: "a task of a step the task has left", issue: atChecker, role: claim.RoleImplementer,
+			d: supervise.Delivery{Phase: phase.Step, Generation: 3}, want: false},
+		{name: "a start that brings back the role of a step the task has left", issue: atChecker, role: claim.RoleImplementer,
+			d: supervise.Delivery{Phase: phase.Step, Generation: 3, BringsBack: true}, want: true},
+		{name: "a start that brings a role back on an earlier run", issue: atChecker, role: claim.RoleImplementer,
+			d: supervise.Delivery{Phase: phase.Step, Generation: 2, BringsBack: true}, want: false},
+		{name: "a start that brings a role back to a phase the issue has left", issue: atChecker, role: claim.RoleImplementer,
+			d: supervise.Delivery{Phase: phase.Implementing, Generation: 3, BringsBack: true}, want: false},
+		{name: "a task of the running step", issue: atChecker, role: "checker",
+			d: supervise.Delivery{Phase: phase.Step, Generation: 3}, want: true},
+		{name: "a claim of no recorded issue", issue: nil, role: claim.RoleImplementer,
+			d: supervise.Delivery{Phase: phase.Step, Generation: 3}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := DeliveryHolds(tc.issue, tc.role, tc.d); got != tc.want {
+				t.Fatalf("DeliveryHolds(%+v, %s, %+v) = %t, want %t", tc.issue, tc.role, tc.d, got, tc.want)
+			}
+		})
+	}
+}
+
+// StepIsOf answers, at phase.Step, for the role of the running step alone: an issue at step whose
+// task stands at checker's step, a role of the deployment, answers true for checker and false for
+// another role of the deployment and for a role of Legion's. At any other phase it answers true for
+// each of them, and the caller's own comparison of the phase decides there. An issue held from step
+// answers true for each of them too, since StepIsOf reads the issue's phase, not where it stands
+// (StandsAt).
+func TestStepIsOfAnswersForTheRunningStepsRoleAlone(t *testing.T) {
+	atStep := Issue{Phase: phase.Step, Running: checkerRunning}
+	atTesting := Issue{Phase: phase.Testing, Running: checkerRunning}
+	heldFromStep := Issue{Phase: phase.Held, Hold: &Hold{From: phase.Step}, Running: checkerRunning}
+	for _, tc := range []struct {
+		issue Issue
+		role  claim.Role
+		want  bool
+	}{
+		{atStep, "checker", true},
+		{atStep, "auditor", false},
+		{atStep, claim.RoleImplementer, false},
+		{atTesting, "checker", true},
+		{atTesting, "auditor", true},
+		{atTesting, claim.RoleImplementer, true},
+		{heldFromStep, "checker", true},
+		{heldFromStep, "auditor", true},
+		{heldFromStep, claim.RoleImplementer, true},
+	} {
+		if got := tc.issue.StepIsOf(tc.role); got != tc.want {
+			where := "at " + string(tc.issue.Phase)
+			if tc.issue.Hold != nil {
+				where = "held from " + string(tc.issue.Hold.From)
+			}
+			t.Errorf("an issue %s whose running step is %s answers StepIsOf(%s) %t, want %t", where, roleAtStep(tc.issue), tc.role, got, tc.want)
+		}
+	}
+}
+
 // roleAtStep is the role of issue's first running step at step, "" where none runs there.
 func roleAtStep(issue Issue) claim.Role {
 	if at := issue.RunningAt(phase.Step); len(at) > 0 {
@@ -167,9 +246,9 @@ func roleAtStep(issue Issue) claim.Role {
 // A step that waits for its agent is no running step (Issue.Running, pods.RunningColumn), so the
 // role each write of an issue records in issues.observed_step_role (pods.StepRoleSQL) is never the
 // role of a step that waits: tasks a and b of LEGION-213, at step, stand at their second steps, a
-// at its checker's, which waits for its agent, and b at its reviewer's, which runs. Written while
-// a waits, the issue records reviewer, b's role, though a comes first in task id order; written
-// again once a's wait has ended, it records checker, a's.
+// at its checker's, which waits for its agent, and b at its critic's, a role of the deployment
+// too, which runs. Written while a waits, the issue records critic, b's role, though a comes first
+// in task id order; written again once a's wait has ended, it records checker, a's.
 //
 // The fault it catches is the recorded role read from a step that waits, a role the issue's
 // running steps never hold (its control: pods.StepRoleSQL without the filter of the wait, under
@@ -184,7 +263,7 @@ func TestAStepThatWaitsForItsAgentIsNoStepRoleTheIssueRecords(t *testing.T) {
 	v := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
 	var tasks []PlanTask
 	var steps []PlanStep
-	for id, second := range map[string]string{"a": "checker", "b": "reviewer"} {
+	for id, second := range map[string]string{"a": "checker", "b": "critic"} {
 		tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: id, PlanVersion: 1, BlockText: "Check " + id + ".", State: TaskRunning, Place: at})
 		steps = append(steps,
 			PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 1, Role: "implementer", Type: "implementation"},
@@ -205,13 +284,75 @@ func TestAStepThatWaitsForItsAgentIsNoStepRoleTheIssueRecords(t *testing.T) {
 		putPlan(t, tx, v, tasks, steps)
 		must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, "a", StepWaitAgent, &since))
 	})
-	if got := recorded(); got != "reviewer" {
-		t.Fatalf("%s with a's checker step waiting records the step role %q, want %q, b's running step", issue.Key, got, "reviewer")
+	if got := recorded(); got != "critic" {
+		t.Fatalf("%s with a's checker step waiting records the step role %q, want %q, b's running step", issue.Key, got, "critic")
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, "a", StepWaitNone, nil))
 	})
 	if got := recorded(); got != "checker" {
 		t.Fatalf("%s with a's wait ended records the step role %q, want %q, a's step first in task id order", issue.Key, got, "checker")
+	}
+}
+
+// An issue at step records the role of the step of its own scope (pods.StepRoleSQL), the first
+// running step at step that its running steps name (Issue.WorkerAt), whatever the count of its
+// tasks at a step. Each issue below stands at step with its tasks a and b at their second steps,
+// and is written (PutIssue) after its plan rows and read again:
+//
+//   - LEGION-214 has two tasks at the phase step, a at its checker's step and b at its linter's,
+//     and records checker, a's, the first in task id order;
+//   - LEGION-215 has one task there while another runs another step: a at its tester's step, which
+//     runs as testing, and b at its checker's, which puts the issue at step, since the workflow
+//     ranks step before testing (its issuePhaseOfTasks). It records checker, b's, though a comes
+//     first in task id order.
+//
+// The fault it catches is a step role read from every task of the issue at a step, not from the
+// step of its own scope: the first task at any step in task id order records tester for
+// LEGION-215. Its control is observed_step_role written by one subquery over every task at a step,
+// with no order and no limit, under which the write of LEGION-214 is refused: more than one row
+// returned by a subquery used as an expression.
+func TestAnIssueAtStepRecordsTheStepRoleOfItsOwnScope(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := NewStore()
+	at := TaskPlace{Kind: PlaceStep, Position: 2}
+	for _, tc := range []struct {
+		key string
+		// a and b are the roles of the second steps of tasks a and b, each after the implementer's.
+		a, b string
+		want claim.Role
+	}{
+		{key: "LEGION-214", a: "checker", b: "linter", want: "checker"},
+		{key: "LEGION-215", a: "tester", b: "checker", want: "checker"},
+	} {
+		issue := issueFixture(tc.key)
+		issue.Phase = phase.Step
+		v := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
+		var tasks []PlanTask
+		var steps []PlanStep
+		for _, task := range []struct{ id, second string }{{"a", tc.a}, {"b", tc.b}} {
+			tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: task.id, PlanVersion: 1, BlockText: "Check " + task.id + ".",
+				State: TaskRunning, Place: at})
+			steps = append(steps,
+				PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: task.id, Position: 1, Role: "implementer", Type: "implementation"},
+				PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: task.id, Position: 2, Role: task.second, Type: "testing"})
+		}
+		inTx(t, st, func(tx pgx.Tx) {
+			must(t, records.PutIssue(ctx, tx, issue))
+			putPlan(t, tx, v, tasks, steps)
+			must(t, records.PutIssue(ctx, tx, issue))
+		})
+		inTx(t, st, func(tx pgx.Tx) {
+			read, err := records.Issue(ctx, tx, issue.Key)
+			must(t, err)
+			if read == nil {
+				t.Fatalf("%s is not recorded after its write", issue.Key)
+			}
+			if read.ObservedStepRole != tc.want || read.WorkerAt(phase.Step) != tc.want {
+				t.Errorf("%s at step records the step role %q with %q working its step, want %q, the step of its own scope",
+					issue.Key, read.ObservedStepRole, read.WorkerAt(phase.Step), tc.want)
+			}
+		})
 	}
 }

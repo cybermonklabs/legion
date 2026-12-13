@@ -11,4 +11,5 @@ go_test(
     name = "promptrefs_test",
     srcs = ["promptrefs_test.go"],
     embed = [":promptrefs"],
+    tags = ["x86_64"],
 )

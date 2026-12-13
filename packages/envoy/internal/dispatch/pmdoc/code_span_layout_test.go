@@ -6,7 +6,7 @@ import (
 )
 
 // A splice renders the blocks it changes or inserts with the code line budget the rest of the
-// document spent (Splice, G9), so a block whose code span holds a line ending is spliced as the
+// document spent (Splice, G10), so a block whose code span holds a line ending is spliced as the
 // whole render writes it, its work is recorded block by block, a deleted block's work leaves the
 // totals, and a splice that the whole render's bound could change refuses.
 
