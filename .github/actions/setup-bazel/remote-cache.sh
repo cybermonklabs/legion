@@ -29,9 +29,10 @@ require() {
   done
 }
 
-# Every run of this repository that builds or tests uses the cache, with the one role: its trust
-# admits every event and ref of this repository (deploy/aws/ci-cache/Pulumi.yaml), so no list of
-# refs is kept here. A fork's run gets no secret, and runs uncached.
+# Every run of this repository that builds or tests uses the cache, with the role its workflow
+# passes: the trust of ordinary CI's role admits every event and ref of this repository, and the
+# proof role's trust admits scratch/merge-group-proof/ alone (deploy/aws/ci-cache/Pulumi.yaml),
+# so no list of refs is kept here. A fork's run gets no secret, and runs uncached.
 decide() {
   require GITHUB_OUTPUT REPOSITORY
   case "${BUILDS:-}" in

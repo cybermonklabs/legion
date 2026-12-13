@@ -1,6 +1,6 @@
 # The S3 bucket behind Legion CI's Bazel remote cache, its access-log bucket, the cost allocation
 # tag that names both on the bill, the roles that GitHub Actions jobs and Legion's check pods
-# assume to reach them, and the four Actions secrets that name them.
+# assume to reach them, and the five Actions secrets that name them.
 # README.md in this directory says how to run it.
 name: legion-ci-cache
 runtime: yaml
@@ -15,7 +15,7 @@ config:
   #     other.
   #   bucket: the cache bucket's name.
   #   logsBucket: the name of the bucket that receives the cache bucket's server access logs.
-  #   writerRole, readerRole, checkRole: the three roles' names.
+  #   writerRole, readerRole, checkRole, proofRole: the four roles' names.
   #   checkRoleGoogleSubject: the unique id of the Google service account that Legion's check pods
   #     read AWS with; the check role trusts Google ID tokens of that account alone.
   # They sit in an object because Pulumi YAML reads a top-level value that looks like a number as a
@@ -267,7 +267,7 @@ resources:
     options:
       provider: ${aws}
 
-  # The one role of this repository's CI cache. The jobs of ci.yaml, and of the workflows it calls
+  # The role of ordinary CI's cache. The jobs of ci.yaml, and of the workflows it calls
   # (the ci-job-*.yaml files, docs-site.yaml, dispatch-browser.yaml and worker-image.yaml), read
   # and write the bucket with it on every event and ref of this repository: the bazel-remote that
   # .github/actions/setup-bazel starts sends the bucket what each job's Bazel builds. A job inside a
@@ -324,6 +324,58 @@ resources:
             - Effect: Allow
               Action: s3:ListBucket
               Resource: ${cache.arn}
+    options:
+      provider: ${aws}
+
+  # The role of the scratch proof workflow alone: merge-group-proof.yaml, dispatched on a
+  # scratch/merge-group-proof/ branch. Its policy confines object reads and writes to scratch/,
+  # whatever the dispatched ref's scripts ask. No proof file may match an entry of the writer's
+  # trust, such as ci-job-*.yaml@*, or its jobs could assume the writer as well.
+  proof:
+    type: aws:iam:Role
+    properties:
+      name: ${unpublished.proofRole}
+      maxSessionDuration: 3600
+      assumeRolePolicy:
+        fn::toJSON:
+          Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Principal:
+                Federated: ${github-actions-oidc.arn}
+              Action: sts:AssumeRoleWithWebIdentity
+              Condition:
+                StringEquals:
+                  "token.actions.githubusercontent.com:aud": sts.amazonaws.com
+                  "token.actions.githubusercontent.com:repository_id": ${repositoryId}
+                  "token.actions.githubusercontent.com:repository_owner_id": ${ownerId}
+                StringLike:
+                  "token.actions.githubusercontent.com:sub": "${subjectPrefix}:ref:refs/heads/scratch/merge-group-proof/*"
+                  "token.actions.githubusercontent.com:job_workflow_ref": cybermonklabs/legion/.github/workflows/merge-group-proof.yaml@refs/heads/scratch/merge-group-proof/*
+    options:
+      provider: ${aws}
+
+  # Get and put under scratch/ only; list only with a scratch/ prefix.
+  proof-policy:
+    type: aws:iam:RolePolicy
+    properties:
+      role: ${proof.id}
+      name: cache-proof
+      policy:
+        fn::toJSON:
+          Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+                - s3:PutObject
+              Resource: ${cache.arn}/scratch/*
+            - Effect: Allow
+              Action: s3:ListBucket
+              Resource: ${cache.arn}
+              Condition:
+                StringLike:
+                  "s3:prefix": scratch/*
     options:
       provider: ${aws}
 
@@ -410,7 +462,7 @@ resources:
     options:
       provider: ${aws}
 
-  # Reads the bucket, its settings, the three roles and the OIDC provider, may delete objects until
+  # Reads the bucket, its settings, the four roles and the OIDC provider, may delete objects until
   # checkDeleteUntil, and reads the access logs and the bill.
   check-policy:
     type: aws:iam:RolePolicy
@@ -452,6 +504,7 @@ resources:
                 - ${writer.arn}
                 - ${reader.arn}
                 - ${check.arn}
+                - ${proof.arn}
             - Effect: Allow
               Action: iam:GetOpenIDConnectProvider
               Resource: ${github-actions-oidc.arn}
@@ -478,8 +531,8 @@ resources:
     options:
       provider: ${aws}
 
-  # The Actions secrets that ci.yaml's jobs read, all but LEGION_CACHE_READER_ROLE
-  # (the reader role above). They are secrets, not variables:
+  # The Actions secrets that ci.yaml's jobs and merge-group-proof.yaml read, all but
+  # LEGION_CACHE_READER_ROLE (the reader role above). They are secrets, not variables:
   # GitHub masks a secret's value in this public repository's run logs and prints a variable's in
   # plain text, and these values name the account, the bucket and the roles.
   secret-bucket:
@@ -518,10 +571,20 @@ resources:
     options:
       provider: ${github}
 
+  secret-proof-role:
+    type: github:ActionsSecret
+    properties:
+      repository: ${repository}
+      secretName: LEGION_CACHE_PROOF_ROLE
+      value: ${proof.arn}
+    options:
+      provider: ${github}
+
 outputs:
   bucket: ${cache.bucket}
   region: ${region}
   writerRoleArn: ${writer.arn}
   readerRoleArn: ${reader.arn}
   checkRoleArn: ${check.arn}
+  proofRoleArn: ${proof.arn}
   logsBucket: ${logs.bucket}
