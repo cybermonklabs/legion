@@ -956,6 +956,7 @@ go_test(
         "trees_cross_test.go",
         "trees_exclusive_minute_test.go",
         "trees_load_mix_test.go",
+        "trees_merged_test.go",
         "trees_minute_test.go",
         "trees_no_tree_order_test.go",
         "trees_no_tree_test.go",
