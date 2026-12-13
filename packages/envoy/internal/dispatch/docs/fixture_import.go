@@ -766,7 +766,7 @@ func importedAskRendering(ctx context.Context, tx pgx.Tx, seeded renderedTree, r
 // Markdown with no bytes or hash, at the head of its stored history, and no ask of its blocks - or
 // it is refused: anything else holds something no source recorded.
 func primaryScaffold(ctx context.Context, tx pgx.Tx, row NewArtifact) (model.Artifact, error) {
-	artifact, err := ScanArtifact(tx.QueryRow(ctx, `select `+ArtifactColumns+` from artifacts where id = $1`, row.ID))
+	artifact, err := ScanArtifact(tx.QueryRow(ctx, `select `+ArtifactColumns+` from artifacts`+ArtifactDeletionJoin+` where id = $1`, row.ID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Artifact{}, importRefusal("no artifact %s holds a scaffold: a primary import names the id of its issue's own spec", row.ID)
 	}

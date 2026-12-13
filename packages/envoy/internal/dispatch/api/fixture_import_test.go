@@ -1204,16 +1204,19 @@ func TestFixtureImportCopiesAProjectsOwnDocument(t *testing.T) {
 }
 
 // A creation time that is not after every statement the store holds about the copy's address -
-// here a document of the same slug, made and removed before, whose creation time the import names -
-// is refused 400 ARTIFACT_INPUT naming the address, and nothing is written. The same import at a
-// slug no statement names takes that time (the paired case).
+// here a document of the same slug, made before and removed as a release before this one removed
+// an untouched document (removeAsAnEarlierBuild), which takes its row and leaves its node's
+// statements, whose creation time the import names - is refused 400 ARTIFACT_INPUT naming the
+// address, and nothing is written. This build's delete keeps the row, and so the slug, so only
+// that removal frees the slug while the address keeps its statements. The same import at a slug
+// no statement names takes that time (the paired case).
 // Control: docs/new_document.go creationTime's `if !orders { return time.Time{}, importRefusal(...) }`.
 func TestFixtureImportRefusesACreationTimeTheStoreCannotOrder(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := fixtureImportServer(t)
 	issue := createArtifactIssue(t, handler)
 	earlier := readDocument(t, handler, emptyDocument(t, handler, issue.Key, "notes.md").ID)
-	removedDocument(t, handler, earlier.ID)
+	removeAsAnEarlierBuild(t, database, earlier.ID)
 	text := storedSource(t, handler, "# Notes\n\nImported over a removed address.\n")
 	input := fixtureArtifact(issue.Key, "doc", "notes.md", "notes-md", selectedText(1, text, importTime(2, 0), fixtureAlice))
 	input.Artifact.CreatedAt = earlier.CreatedAt

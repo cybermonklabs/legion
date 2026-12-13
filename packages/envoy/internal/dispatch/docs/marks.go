@@ -143,7 +143,7 @@ func (s *Service) requireMarkableBody(ctx context.Context, artifactID string) er
 	if tx, joined := txFromContext(ctx); joined {
 		head, err = transactionHead(ctx, tx, artifactID)
 	} else {
-		head, err = s.readStoredHead(ctx, artifactID)
+		head, _, err = s.readStoredHeadAndDeletes(ctx, artifactID)
 	}
 	if err != nil || head != 0 {
 		return err
