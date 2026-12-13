@@ -30,8 +30,8 @@ Both help forms accept `-h` and exit successfully without reading an API.
   fail the check. Unreadable or replaced evidence gives UNKNOWN.
   Recorded cache endpoints retain only scheme and host, not credentials or URL suffixes.
   Without `--sha`, it finds the staging whose push names the run.
-- `required-set` compares ruleset 12331919 with exactly `pr-title`,
-  `legion-verdict` and `merge-bot`.
+- `required-set` checks ruleset 12331919 for `pr-title` and `merge-bot`, allowing
+  `legion-verdict` and `private-names` as they join. Other required checks fail.
 - `writer` matches every queue addition and removal with a confirmed journal
   entry. A manual removal needs `dequeue`. Every other removal needs `removed`
   with the same reason. The ruleset must explicitly list no bypass actor. Missing

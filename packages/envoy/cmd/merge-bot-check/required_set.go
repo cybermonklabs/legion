@@ -36,13 +36,13 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 		out.unread("%v", err)
 		return out
 	}
-	for _, want := range []string{"pr-title", "legion-verdict", "merge-bot"} {
+	for _, want := range []string{"pr-title", "merge-bot"} {
 		if !slices.Contains(contexts, want) {
 			out.fail("ruleset lacks required check %s", want)
 		}
 	}
 	for _, got := range contexts {
-		if !slices.Contains([]string{"pr-title", "legion-verdict", "merge-bot"}, got) {
+		if !slices.Contains([]string{"pr-title", "merge-bot", "legion-verdict", "private-names"}, got) {
 			out.fail("ruleset has extra required check %s", got)
 		}
 	}
