@@ -1,9 +1,12 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 
 # What the census scripts import beside their directory: envoy-client's Dispatch client and its
-# test helpers (route-answers.ts and keyed-layer.ts, by path), contracts' sources and the API
-# document route-answers.ts reads, packages/dispatch/scripts/shell-quote.ts (imported by
-# __tests__/ask-census-window.test.ts), and @legion/test-fixtures.
+# test helpers (route-answers.ts and keyed-layer.ts, by path), whose sources also hold the
+# Markdown reader reading-change-census-asks.ts imports with the editor and pmdoc's block schema,
+# contracts' sources and the API document route-answers.ts reads, pmdoc's engine reader
+# (gen/engine.ts, imported by reading-change-census-engine.ts),
+# packages/dispatch/scripts/shell-quote.ts (imported by __tests__/ask-census-window.test.ts), and
+# @legion/test-fixtures.
 _DATA = glob(
     ["**"],
     exclude = ["**/*.test.ts"],
@@ -11,6 +14,7 @@ _DATA = glob(
     "//packages/contracts:srcs",
     "//packages/dispatch:scripts/shell-quote.ts",
     "//packages/envoy-client:test_support",
+    "//packages/envoy/internal/dispatch/pmdoc/gen:engine.ts",
     "//packages/test-fixtures:srcs",
 ]
 
