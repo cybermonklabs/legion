@@ -2,9 +2,7 @@
 
 Derivations of `.github/workflows/ci-job-envoy-go.yaml`.
 The `# why:` lines that point here name the sections below that hold the derivations of those steps.
-The workflow's other `# why:` lines name `.github/ci-notes/ci.md`.
 A value's own arithmetic stays beside the value.
-The legs themselves, and the rows that run alone, are .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs.
 
 ## What the unit step counts and skips
 
@@ -75,8 +73,22 @@ After the `go-envoy-test` restore, leg 2 alone selects and fetches its baseline 
 `.github/scripts/edited-migrations-base.sh`, as envoy-go-build's migration-base step does.
 The selector fetches the commit and its files into the shallow checkout, so the tests can resolve
 `BASELINE_SHA` and read the baseline's SQL with `git show`.
-The selector's event rules are in [The commit a change is measured against](ci.md#the-commit-a-change-is-measured-against)
-and [The commit main pointed at before the push the bypass check read](ci.md#the-commit-main-pointed-at-before-the-push-the-bypass-check-read).
+The selector's header describes its event rules.
+
+The bypass check passes the commit main pointed at before the push as `migration-base`.
+CI reads it through two routes, so a change to the input's name or to what the bypass check passes changes both:
+the inputs forwarded to the jobs below and the event payload read by `packages/dispatch/web/scripts/clone-gate.ts#baseCommit`.
+
+`.github/workflows/ci.yaml#migration-base` is forwarded to envoy-go-build, envoy-go, text-checks and broker-multiprocess.
+Each runs `.github/scripts/edited-migrations-base.sh` to select and fetch the base into its checkout.
+envoy-go-build uses it for the edited-migrations check, the pmdoc differential and the migration lint.
+envoy-go's leg 2 passes it as `BASELINE_SHA` to the requests tests that read the baseline's SQL.
+text-checks compares the move registry (tools/moves/registry) with that base, and
+broker-multiprocess passes it as `BASELINE_SHA` for its lock/schema compatibility tests,
+through its catalog entry's `--test_env=BASELINE_SHA`.
+On a dispatch with the input, each uses the named commit.
+The `changes` job's scope step refuses a dispatch on main without it, naming the input, since the base step could not tell what the run lands.
+A dispatch on another branch without it uses the branch's merge base with main.
 
 “Select the query baseline” passes the commit to the unit step's `BASELINE_SHA` through `GITHUB_OUTPUT`, rather than to every later step through `GITHUB_ENV`.
 
@@ -95,7 +107,7 @@ The comparison counts only on that major: the test reads `server_version_num` on
 A service whose image is an empty string does not start.
 The matrix's `include` gives leg 2 alone `comparison.postgres`, and the service's image, its read-back step's `if:` and the variable's value are all keyed on that one flag, so legs 1, 3, 4 and 5 start no second container, run no read-back for it and get an empty variable.
 The include names leg 2's existing combination, so it adds no job, and `strategy.job-total`, which the unit step hands `.github/scripts/go_legs.py`, stays 5.
-The flag is a matrix object rather than `matrix.leg == 2` because `.github/scripts/check-ci-images.sh` reads a conditional service image only in the form `${{ matrix.<name>.<flag> && '<image>' || '' }}` ([the tree-mode image check](ci.md#what-the-ci-images-job-copies-and-why-the-order-is-the-point)).
+The flag is a matrix object rather than `matrix.leg == 2` because `.github/scripts/check-ci-images.sh` reads a conditional service image only in the form `${{ matrix.<name>.<flag> && '<image>' || '' }}` (`.github/scripts/check-ci-images.sh#SERVICE_IMAGE_IF`).
 
 ## How the shared hot-read fixture prevents automatic maintenance
 
@@ -336,7 +348,8 @@ Each package runs only the tests its tag adds: `-tags natslive ./pkg` would re-r
 the package's untagged tests, which already run elsewhere - natsgrant in a unit leg,
 internal/bus and cmd/listener in envoy-go-race, and internal/cipher/natscallout and
 internal/testnats in both -
-so the -run comes from .github/scripts/go-tagged-tests.sh, which reads the names off the
-source at run time, and no test name is spelled here.
-Each assignment is a line of its own: under bash -e it carries the script's exit status, so an
-empty or refused list fails the step instead of running -run "", which matches every test.
+so the configured plan gives the unit a `--test_filter` that `bazel-shards plan` reads off the
+source when it plans (`tools/bazelci/configurations/tagged.go#TaggedFilter`), and no test name
+is spelled here.
+A package of the unit with no test of the bare tag, or a file whose constraint names the tag in
+any other shape, fails planning, so the step never runs a filter that matches every test.
