@@ -41,14 +41,27 @@ func loneCREventsChanged(t *testing.T, _ *httptest.ResponseRecorder, before, aft
 	assertLoneCRSomeTableChanged(t, "the ordinary write", before, after, "events", "graph_tuples")
 }
 
+var (
+	loneCRRequireActorVia    = []string{"requireActor", "actorFrom", "recordedActor", "bearerSessionActor"}
+	loneCRCorrectionActorVia = []string{"correctionActor", "requireActor", "actorFrom", "recordedActor", "bearerSessionActor"}
+	loneCRRequestWriterVia   = []string{"requestWriter", "recordedActor", "bearerSessionActor"}
+	loneCRActBodyVia         = []string{"actSessionFromBody", "warnLoneCRActSession"}
+)
+
+func loneCRTriples(row, branch string, via ...string) [][3]string {
+	triples := make([][3]string, len(via))
+	for i, symbol := range via {
+		triples[i] = [3]string{row, symbol, branch}
+	}
+	return triples
+}
+
 // The row 1 cases send a body actor.id with the deployment's shared token, which proves no
 // session, so each reaches the unbound branch of bearerSessionActor.
 var loneCRRow1Cases = []loneCRFieldCase{
 	{
 		name: "POST /api/v1/issues/{key}/artifacts actor.id json", entryID: "r01-post-api-v1-issues-key-artifacts-actor-id-json",
-		row12: [][3]string{
-			{"1", "requireActor", "json"}, {"1", "actorFrom", "json"}, {"1", "recordedActor", "json"}, {"1", "bearerSessionActor", "json"},
-		},
+		row12:      loneCRTriples("1", "json", loneCRRequireActorVia...),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true, ordinaryStatus: http.StatusCreated,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
@@ -65,7 +78,7 @@ var loneCRRow1Cases = []loneCRFieldCase{
 	loneCRUploadActorCase("multipart-query", "r01-post-api-v1-issues-key-artifacts-q-actor-multipart-query"),
 	{
 		name: "POST /api/v1/issues/{key}/nodes/{id}/state actor.id", entryID: "r01-post-api-v1-issues-key-nodes-id-state-actor-id-no-person-credential",
-		row12:      [][3]string{{"1", "requireActor", "no-person-credential"}},
+		row12:      loneCRTriples("1", "no-person-credential", loneCRRequireActorVia...),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
@@ -80,7 +93,7 @@ var loneCRRow1Cases = []loneCRFieldCase{
 	},
 	{
 		name: "PATCH /api/v2/issues/{key} actor.id plain", entryID: "r01-patch-api-v2-issues-key-actor-id-plain",
-		row12:      [][3]string{{"1", "requestWriter", "plain"}, {"1", "recordedActor", "plain"}},
+		row12:      loneCRTriples("1", "plain", loneCRRequestWriterVia...),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
@@ -95,7 +108,7 @@ var loneCRRow1Cases = []loneCRFieldCase{
 	},
 	{
 		name: "PATCH /api/v2/issues/{key} actor.id status-change", entryID: "r01-patch-api-v2-issues-key-actor-id-status-change",
-		row12:      [][3]string{{"1", "requestWriter", "status-change"}},
+		row12:      loneCRTriples("1", "status-change", loneCRRequestWriterVia...),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
@@ -117,7 +130,7 @@ var loneCRRow1Cases = []loneCRFieldCase{
 	loneCRCommentStateActorCase("open", "r01-put-api-v2-comments-id-state-actor-id-state-open"),
 	{
 		name: "PATCH /api/v1/comments/{id} actor.id", entryID: "r01-patch-api-v1-comments-id-actor-id",
-		row12:      [][3]string{{"1", "correctionActor", "default"}},
+		row12:      loneCRTriples("1", "default", loneCRCorrectionActorVia...),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, form, sent string) loneCRFieldAttempt {
@@ -140,7 +153,7 @@ var loneCRRow1Cases = []loneCRFieldCase{
 	loneCRClaimReleaseCase(2, "v2_issues.go:875", "r01-delete-api-v2-issues-key-claim-actor-id", true),
 	{
 		name: "POST /api/v1/issues/{key}/messages actor.id", entryID: "r01-post-api-v1-issues-key-messages-actor-id",
-		row12:      [][3]string{{"1", "messages.go:99", "default"}},
+		row12:      loneCRTriples("1", "default", "messages.go:99", "bearerSessionActor"),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true, ordinaryStatus: http.StatusCreated,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
@@ -155,7 +168,7 @@ var loneCRRow1Cases = []loneCRFieldCase{
 	},
 	{
 		name: "POST /api/v1/issues/{key}/handoffs/{phase} actor.id", entryID: "r01-post-api-v1-issues-key-handoffs-phase-actor-id",
-		row12:      [][3]string{{"1", "handoffs.go:86", "default"}},
+		row12:      loneCRTriples("1", "default", "handoffs.go:86", "bearerSessionActor"),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true, ordinaryStatus: http.StatusCreated,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
@@ -173,7 +186,6 @@ var loneCRRow1Cases = []loneCRFieldCase{
 		// session, so every lone-CR spelling of it is already refused 403 STEP_WRITER: no
 		// accepted warning-build form exists for this entry function.
 		name:       "PUT /api/v1/issues/{key}/plans/{id} actor.id (the daemon's session)",
-		row12:      [][3]string{{"1", "requireIssueDaemon", "default"}},
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND",
 		compat: map[string]loneCRCompatAnswer{
 			loneCRFormInterior: {status: http.StatusForbidden, code: "STEP_WRITER"},
@@ -202,7 +214,7 @@ var loneCRRow1Cases = []loneCRFieldCase{
 		// path's existing trim makes any other spelling another session, which a credential with
 		// no person scope may not act on. The path's own refusal answers first (row 3).
 		name: "PUT /api/v1/asks/{id}/followers/{session_id} actor.id own-session", entryID: "r01-put-api-v1-asks-id-followers-session-id-actor-id-own-session",
-		row12:      [][3]string{{"1", "ask_followers.go:154", "own-session"}, {"1", "askFollowerActor", "own-session"}},
+		row12:      loneCRTriples("1", "own-session", "askFollowerActor", "ask_followers.go:154", "bearerSessionActor"),
 		fieldTerms: []string{"session_id"}, code: "FOLLOWER_INPUT", ordinaryStatus: http.StatusNoContent,
 		refuses: []string{loneCRFormInterior},
 		compat: map[string]loneCRCompatAnswer{
@@ -242,7 +254,7 @@ func loneCRUploadActorCase(transport, entry string) loneCRFieldCase {
 	}
 	return loneCRFieldCase{
 		name: "POST /api/v1/issues/{key}/artifacts " + field + " " + transport, entryID: entry,
-		row12:      [][3]string{{"1", "requireActor", transport}},
+		row12:      loneCRTriples("1", transport, loneCRRequireActorVia...),
 		fieldTerms: []string{"actor"}, code: "ACTOR_KIND", keyed: true, ordinaryStatus: http.StatusCreated,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
@@ -282,7 +294,7 @@ func loneCRRewordActorCase(version int, branch, entry string) loneCRFieldCase {
 	prefix := fmt.Sprintf("/api/v%d", version)
 	return loneCRFieldCase{
 		name: "PATCH " + prefix + "/asks/{id} actor.id " + branch, entryID: entry,
-		row12:      [][3]string{{"1", "requireActor", branch}},
+		row12:      loneCRTriples("1", branch, loneCRRequireActorVia...),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-ASKER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, form, sent string) loneCRFieldAttempt {
@@ -304,7 +316,7 @@ func loneCRRewordActorCase(version int, branch, entry string) loneCRFieldCase {
 func loneCRAskStateActorCase(state, entry string) loneCRFieldCase {
 	return loneCRFieldCase{
 		name: "PUT /api/v2/asks/{id}/state actor.id state:" + state, entryID: entry,
-		row12:      [][3]string{{"1", "requireActor", "state:" + state}},
+		row12:      loneCRTriples("1", "state:"+state, loneCRRequireActorVia...),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-ASKER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, form, sent string) loneCRFieldAttempt {
@@ -343,7 +355,7 @@ func loneCRResolvedComment(t *testing.T, rig *loneCRFieldRig) string {
 func loneCRCommentStateActorCase(state, entry string) loneCRFieldCase {
 	return loneCRFieldCase{
 		name: "PUT /api/v2/comments/{id}/state actor.id state:" + state, entryID: entry,
-		row12:      [][3]string{{"1", "correctionActor", "state:" + state}},
+		row12:      loneCRTriples("1", "state:"+state, loneCRCorrectionActorVia...),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
@@ -370,7 +382,7 @@ func loneCRClaimReleaseCase(version int, symbol, entry string, keyed bool) loneC
 	prefix := fmt.Sprintf("/api/v%d", version)
 	return loneCRFieldCase{
 		name: "DELETE " + prefix + "/issues/{key}/claim actor.id", entryID: entry,
-		row12:      [][3]string{{"1", symbol, "default"}},
+		row12:      loneCRTriples("1", "default", symbol, "bearerSessionActor"),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: keyed,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-HOLDER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, form, sent string) loneCRFieldAttempt {
@@ -406,7 +418,7 @@ func loneCRMessageRetryCase(version int, symbol, entry string) loneCRFieldCase {
 	prefix := fmt.Sprintf("/api/v%d", version)
 	return loneCRFieldCase{
 		name: "POST " + prefix + "/messages/{id}/deliveries actor.id", entryID: entry,
-		row12:      [][3]string{{"1", symbol, "default"}},
+		row12:      loneCRTriples("1", "default", symbol, "bearerSessionActor"),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true, ordinaryStatus: http.StatusCreated,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-SENDER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
@@ -433,7 +445,7 @@ func loneCRCommentRetryCase(version int, symbol, entry string) loneCRFieldCase {
 	prefix := fmt.Sprintf("/api/v%d", version)
 	return loneCRFieldCase{
 		name: "POST " + prefix + "/comments/{id}/deliveries actor.id", entryID: entry,
-		row12:      [][3]string{{"1", symbol, "default"}},
+		row12:      loneCRTriples("1", "default", symbol, "bearerSessionActor"),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true, ordinaryStatus: http.StatusCreated,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-SENDER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
@@ -457,7 +469,7 @@ func loneCRCommentRetryCase(version int, symbol, entry string) loneCRFieldCase {
 var loneCRRow1SubscriberCases = []loneCRFieldCase{
 	{
 		name: "DELETE /api/v1/issues/{key}/subscribers/{session_id} actor.id own-session", entryID: "r01-delete-api-v1-issues-key-subscribers-session-id-actor-id-own-session",
-		row12:      [][3]string{{"1", "subscribers.go:392", "own-session"}, {"1", "subscriptionRemover", "own-session"}},
+		row12:      loneCRTriples("1", "own-session", "subscriptionRemover", "subscribers.go:392", "bearerSessionActor"),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", ordinaryStatus: http.StatusNoContent,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-SUBSCRIBER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, form, sent string) loneCRFieldAttempt {
@@ -569,8 +581,9 @@ func TestABodyActorIDWithALoneCRIsRefusedBeforeAnyWrite(t *testing.T) {
 // loneCRActRoute is one route and arm that reads the act session, and how its request is built:
 // in ?session= unless actor is set, in which case the route's body actor names it.
 type loneCRActRoute struct {
-	name, branch, symbol string
-	viaBody, personOnly  bool
+	name, branch        string
+	via                 []string
+	viaBody, personOnly bool
 	// actorFirst: the handler resolves the body actor before the act session (asks.go:520, :553).
 	actorFirst bool
 	// skipsCompare: an equal PUT returns before actSessionFromBody's session compare
@@ -639,7 +652,7 @@ func loneCRActCases(routes []loneCRActRoute) []loneCRFieldCase {
 			}
 			row.name = route.name + " " + field + " " + route.branch + credential
 			row.entryID = entry
-			row.row12 = [][3]string{{"2", route.symbol, route.branch + credential}}
+			row.row12 = loneCRTriples("2", route.branch+credential, route.via...)
 			row.arrange = func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
 				var actor map[string]any
 				switch {
@@ -712,7 +725,7 @@ func loneCRAnsweredAsk(t *testing.T, rig *loneCRFieldRig, declined bool) string 
 
 var loneCRRow2Routes = []loneCRActRoute{
 	{
-		name: "PUT /api/v1/me/issues/{key}/state", symbol: "actingPerson",
+		name: "PUT /api/v1/me/issues/{key}/state", via: []string{"actingPerson"},
 		personEntry: "r02-put-api-v1-me-issues-key-state-q-session-person-token", brokerEntry: "r02-put-api-v1-me-issues-key-state-q-session-broker-own-session",
 		prepare: func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
 			key := rig.newIssue(t, rig.project(t, "BST"), "").Key
@@ -720,7 +733,7 @@ var loneCRRow2Routes = []loneCRActRoute{
 		},
 	},
 	{
-		name: "PUT /api/v1/me/issues/{key}/state", symbol: "actSessionFromBody", viaBody: true,
+		name: "PUT /api/v1/me/issues/{key}/state", via: loneCRActBodyVia, viaBody: true,
 		personEntry: "r02-put-api-v1-me-issues-key-state-actor-id-person-token", brokerEntry: "r02-put-api-v1-me-issues-key-state-actor-id-broker-own-session",
 		prepare: func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
 			key := rig.newIssue(t, rig.project(t, "BST"), "").Key
@@ -728,7 +741,7 @@ var loneCRRow2Routes = []loneCRActRoute{
 		},
 	},
 	{
-		name: "PATCH /api/v2/asks/{id}", branch: "asked_of/", symbol: "actingPerson", keyed: true,
+		name: "PATCH /api/v2/asks/{id}", branch: "asked_of/", via: []string{"actingPerson"}, keyed: true,
 		personEntry: "r02-patch-api-v2-asks-id-q-session-asked-of-person-token", brokerEntry: "r02-patch-api-v2-asks-id-q-session-asked-of-broker-own-session",
 		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
 			key := rig.newIssue(t, rig.project(t, "BAO"), "").Key
@@ -738,25 +751,25 @@ var loneCRRow2Routes = []loneCRActRoute{
 	},
 	// A personal token's body actor must name the trimmed ?session, so an interior CR meets row 1's actor.id refusal first.
 	{
-		name: "PATCH /api/v2/asks/{id}", branch: "reword/", symbol: "actingPerson", keyed: true, actorFirst: true,
+		name: "PATCH /api/v2/asks/{id}", branch: "reword/", via: []string{"actingPerson"}, keyed: true, actorFirst: true,
 		personEntry: "r02-patch-api-v2-asks-id-q-session-reword-person-token", brokerEntry: "r02-patch-api-v2-asks-id-q-session-reword-broker-own-session",
 		prepare: loneCRPersonRewordPrepare,
 	},
 	// Row 1 answers a personal token's lone-CR actor.id first; a broker's bound branch already answers "\r" 403.
 	{
-		name: "PATCH /api/v2/asks/{id}", branch: "reword/", symbol: "actSessionFromBody", viaBody: true, keyed: true, actorFirst: true,
+		name: "PATCH /api/v2/asks/{id}", branch: "reword/", via: loneCRActBodyVia, viaBody: true, keyed: true, actorFirst: true,
 		personEntry: "r02-patch-api-v2-asks-id-actor-id-reword-person-token", brokerEntry: "r02-patch-api-v2-asks-id-actor-id-reword-broker-own-session",
 		prepare: loneCRPersonRewordPrepare,
 	},
 	{
-		name: "PATCH /api/v2/projects/{key}", branch: "default_assignee/", symbol: "actingPerson", keyed: true,
+		name: "PATCH /api/v2/projects/{key}", branch: "default_assignee/", via: []string{"actingPerson"}, keyed: true,
 		personEntry: "r02-patch-api-v2-projects-key-q-session-default-assignee-person-token", brokerEntry: "r02-patch-api-v2-projects-key-q-session-default-assignee-broker-own-session",
 		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
 			return http.MethodPatch, "/api/v2/projects/" + rig.nextProject(t, "BDA"), map[string]any{"default_assignee": "bob"}, loneCRChanged("events")
 		},
 	},
 	{
-		name: "PATCH /api/v2/projects/{key}", branch: "proven_sessions/", symbol: "actingPerson", keyed: true,
+		name: "PATCH /api/v2/projects/{key}", branch: "proven_sessions/", via: []string{"actingPerson"}, keyed: true,
 		personEntry: "r02-patch-api-v2-projects-key-q-session-proven-sessions-person-token", brokerEntry: "r02-patch-api-v2-projects-key-q-session-proven-sessions-broker-own-session",
 		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
 			project := rig.nextProject(t, "BPS")
@@ -765,14 +778,14 @@ var loneCRRow2Routes = []loneCRActRoute{
 		},
 	},
 	{
-		name: "PATCH /api/v2/me/marks", branch: "filter/", symbol: "actingPerson", keyed: true,
+		name: "PATCH /api/v2/me/marks", branch: "filter/", via: []string{"actingPerson"}, keyed: true,
 		personEntry: "r02-patch-api-v2-me-marks-q-session-filter-person-token", brokerEntry: "r02-patch-api-v2-me-marks-q-session-filter-broker-own-session",
 		prepare: func(*testing.T, *loneCRFieldRig, map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
 			return http.MethodPatch, "/api/v2/me/marks", map[string]any{"set": map[string]any{"dismissed": false}}, nil
 		},
 	},
 	{
-		name: "PATCH /api/v2/me/marks", branch: "items/", symbol: "actingPerson", keyed: true,
+		name: "PATCH /api/v2/me/marks", branch: "items/", via: []string{"actingPerson"}, keyed: true,
 		personEntry: "r02-patch-api-v2-me-marks-q-session-items-person-token", brokerEntry: "r02-patch-api-v2-me-marks-q-session-items-broker-own-session",
 		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
 			key := rig.newIssue(t, rig.project(t, "BMI"), "").Key
@@ -780,7 +793,7 @@ var loneCRRow2Routes = []loneCRActRoute{
 		},
 	},
 	{
-		name: "PATCH /api/v2/me/marks items[]", branch: "items:issue/", symbol: "actSessionFromBody", viaBody: true, keyed: true,
+		name: "PATCH /api/v2/me/marks items[]", branch: "items:issue/", via: loneCRActBodyVia, viaBody: true, keyed: true,
 		personEntry: "r02-patch-api-v2-me-marks-items-actor-id-items-issue-person-token", brokerEntry: "r02-patch-api-v2-me-marks-items-actor-id-items-issue-broker-own-session",
 		prepare: func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
 			key := rig.newIssue(t, rig.project(t, "BMI"), "").Key
@@ -817,17 +830,17 @@ var loneCRRow2Routes = []loneCRActRoute{
 		return comment.ID, map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339)}
 	}),
 	{
-		name: "PUT /api/v1/asks/{id}/followers/{session_id}", branch: "other-session/", symbol: "askFollowerActor", ordinaryStatus: http.StatusNoContent,
+		name: "PUT /api/v1/asks/{id}/followers/{session_id}", branch: "other-session/", via: []string{"askFollowerActor", "actingPerson"}, ordinaryStatus: http.StatusNoContent,
 		personEntry: "r02-put-api-v1-asks-id-followers-session-id-q-session-other-session-person-token", brokerEntry: "r02-put-api-v1-asks-id-followers-session-id-q-session-other-session-broker-own-session",
 		prepare: loneCRFollowOtherPrepare,
 	},
 	{
-		name: "PUT /api/v1/asks/{id}/followers/{session_id}", branch: "other-session/", symbol: "askFollowerActor", viaBody: true, ordinaryStatus: http.StatusNoContent,
+		name: "PUT /api/v1/asks/{id}/followers/{session_id}", branch: "other-session/", via: []string{"askFollowerActor", "actSessionFromBody", "warnLoneCRActSession"}, viaBody: true, ordinaryStatus: http.StatusNoContent,
 		personEntry: "r02-put-api-v1-asks-id-followers-session-id-actor-id-other-session-person-token", brokerEntry: "r02-put-api-v1-asks-id-followers-session-id-actor-id-other-session-broker-own-session",
 		prepare: loneCRFollowOtherPrepare,
 	},
 	{
-		name: "POST /api/v1/issues/{key}/nodes/{id}/state", branch: "person-credential/", symbol: "actingPerson", keyed: true,
+		name: "POST /api/v1/issues/{key}/nodes/{id}/state", branch: "person-credential/", via: []string{"actingPerson"}, keyed: true,
 		personEntry: "r02-post-api-v1-issues-key-nodes-id-state-q-session-person-credential-person-token", brokerEntry: "r02-post-api-v1-issues-key-nodes-id-state-q-session-person-credential-broker-own-session",
 		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
 			key, lens := loneCRLens(t, rig)
@@ -842,7 +855,7 @@ var loneCRRow2Routes = []loneCRActRoute{
 	loneCRAskStateRoute("declined", false),
 	loneCRAskStateRoute("declined", true),
 	{
-		name: "PUT /api/v2/asks/{id}/state an equal answer (no-op compare)", branch: "state:answered/unchanged/", symbol: "warnLoneCRActSession", viaBody: true, keyed: true, skipsCompare: true,
+		name: "PUT /api/v2/asks/{id}/state an equal answer (no-op compare)", branch: "state:answered/unchanged/", via: []string{"warnLoneCRActSession"}, viaBody: true, keyed: true, skipsCompare: true,
 		personEntry: "r02-put-api-v2-asks-id-state-actor-id-state-answered-unchanged-person-token",
 		brokerEntry: "r02-put-api-v2-asks-id-state-actor-id-state-answered-unchanged-broker-own-session",
 		otherEntry:  "r02-put-api-v2-asks-id-state-actor-id-state-answered-unchanged-broker-other-session",
@@ -852,7 +865,7 @@ var loneCRRow2Routes = []loneCRActRoute{
 		},
 	},
 	{
-		name: "PUT /api/v2/asks/{id}/state an equal decline (no-op compare)", branch: "state:declined/unchanged/", symbol: "warnLoneCRActSession", viaBody: true, keyed: true, skipsCompare: true,
+		name: "PUT /api/v2/asks/{id}/state an equal decline (no-op compare)", branch: "state:declined/unchanged/", via: []string{"warnLoneCRActSession"}, viaBody: true, keyed: true, skipsCompare: true,
 		personEntry: "r02-put-api-v2-asks-id-state-actor-id-state-declined-unchanged-person-token",
 		brokerEntry: "r02-put-api-v2-asks-id-state-actor-id-state-declined-unchanged-broker-own-session",
 		otherEntry:  "r02-put-api-v2-asks-id-state-actor-id-state-declined-unchanged-broker-other-session",
@@ -865,7 +878,7 @@ var loneCRRow2Routes = []loneCRActRoute{
 	loneCRCredentialStateRoute("denied", true),
 	loneCRCredentialStateRoute("dismissed", false),
 	{
-		name: "PUT /api/v2/issues/{key}/decisions/{block_id}/state", branch: "state:kept/", symbol: "actingPerson", keyed: true, approve: true,
+		name: "PUT /api/v2/issues/{key}/decisions/{block_id}/state", branch: "state:kept/", via: []string{"actingPerson"}, keyed: true, approve: true,
 		personEntry: "r02-put-api-v2-issues-key-decisions-block-id-state-q-session-state-kept-person-token", brokerEntry: "r02-put-api-v2-issues-key-decisions-block-id-state-q-session-state-kept-broker-own-session",
 		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
 			key := rig.newIssue(t, rig.project(t, "BKP"), "A spec.\n").Key
@@ -910,7 +923,7 @@ func loneCRFollowOtherPrepare(t *testing.T, rig *loneCRFieldRig, actor map[strin
 
 func loneCRMarkRoute(kind string, viaBody bool, target func(t *testing.T, rig *loneCRFieldRig) (string, map[string]any)) loneCRActRoute {
 	route := loneCRActRoute{
-		name: "PATCH /api/v2/me/marks/{kind}/{id}", branch: "kind:" + kind + "/", symbol: "actingPerson", viaBody: viaBody, keyed: true,
+		name: "PATCH /api/v2/me/marks/{kind}/{id}", branch: "kind:" + kind + "/", via: []string{"actingPerson"}, viaBody: viaBody, keyed: true,
 		personEntry: "r02-patch-api-v2-me-marks-kind-id-q-session-kind-" + kind + "-person-token",
 		brokerEntry: "r02-patch-api-v2-me-marks-kind-id-q-session-kind-" + kind + "-broker-own-session",
 		prepare: func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
@@ -919,7 +932,7 @@ func loneCRMarkRoute(kind string, viaBody bool, target func(t *testing.T, rig *l
 		},
 	}
 	if viaBody {
-		route.symbol = "actSessionFromBody"
+		route.via = loneCRActBodyVia
 		route.personEntry = "r02-patch-api-v2-me-marks-kind-id-actor-id-kind-" + kind + "-person-token"
 		route.brokerEntry = "r02-patch-api-v2-me-marks-kind-id-actor-id-kind-" + kind + "-broker-own-session"
 	}
@@ -928,7 +941,7 @@ func loneCRMarkRoute(kind string, viaBody bool, target func(t *testing.T, rig *l
 
 func loneCRCommentStateRoute(state string) loneCRActRoute {
 	return loneCRActRoute{
-		name: "PUT /api/v2/comments/{id}/state", branch: "state:" + state + "/", symbol: "actingPerson", keyed: true, personOnly: true,
+		name: "PUT /api/v2/comments/{id}/state", branch: "state:" + state + "/", via: []string{"correctionActor", "actingPerson"}, keyed: true, personOnly: true,
 		personEntry: "r02-put-api-v2-comments-id-state-q-session-state-" + state + "-person-token",
 		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
 			id := ""
@@ -944,7 +957,7 @@ func loneCRCommentStateRoute(state string) loneCRActRoute {
 
 func loneCRAskStateRoute(state string, viaBody bool) loneCRActRoute {
 	route := loneCRActRoute{
-		name: "PUT /api/v2/asks/{id}/state", branch: "state:" + state + "/", symbol: "actingPerson", viaBody: viaBody, keyed: true,
+		name: "PUT /api/v2/asks/{id}/state", branch: "state:" + state + "/", via: []string{"actingPerson"}, viaBody: viaBody, keyed: true,
 		personEntry: "r02-put-api-v2-asks-id-state-q-session-state-" + state + "-person-token",
 		brokerEntry: "r02-put-api-v2-asks-id-state-q-session-state-" + state + "-broker-own-session",
 		prepare: func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
@@ -958,7 +971,7 @@ func loneCRAskStateRoute(state string, viaBody bool) loneCRActRoute {
 		},
 	}
 	if viaBody {
-		route.symbol = "actSessionFromBody"
+		route.via = loneCRActBodyVia
 		route.personEntry = "r02-put-api-v2-asks-id-state-actor-id-state-" + state + "-person-token"
 		route.brokerEntry = "r02-put-api-v2-asks-id-state-actor-id-state-" + state + "-broker-own-session"
 	}
@@ -967,7 +980,7 @@ func loneCRAskStateRoute(state string, viaBody bool) loneCRActRoute {
 
 func loneCRCredentialStateRoute(state string, approveOnly bool) loneCRActRoute {
 	return loneCRActRoute{
-		name: "PUT /api/v2/credential-requests/{id}/state", branch: "state:" + state + "/", symbol: "actingPerson", keyed: true, approveOnly: approveOnly,
+		name: "PUT /api/v2/credential-requests/{id}/state", branch: "state:" + state + "/", via: []string{"actingPerson", "noteActingAgent"}, keyed: true, approveOnly: approveOnly,
 		personEntry: "r02-put-api-v2-credential-requests-id-state-q-session-state-" + state + "-person-token",
 		brokerEntry: "r02-put-api-v2-credential-requests-id-state-q-session-state-" + state + "-broker-own-session",
 		prepare: func(*testing.T, *loneCRFieldRig, map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
@@ -983,7 +996,7 @@ var loneCRRow2Cases = loneCRActCases(loneCRRow2Routes)
 
 var loneCRRow2SubscriberCases = loneCRActCases([]loneCRActRoute{
 	{
-		name: "DELETE /api/v1/issues/{key}/subscribers/{session_id}", branch: "other-session/", symbol: "subscriptionRemover", ordinaryStatus: http.StatusNoContent,
+		name: "DELETE /api/v1/issues/{key}/subscribers/{session_id}", branch: "other-session/", via: []string{"subscriptionRemover", "actingPerson"}, ordinaryStatus: http.StatusNoContent,
 		personEntry: "r02-delete-api-v1-issues-key-subscribers-session-id-q-session-other-session-person-token",
 		brokerEntry: "r02-delete-api-v1-issues-key-subscribers-session-id-q-session-other-session-broker-own-session",
 		prepare:     loneCRUnsubscribeOtherPrepare,
@@ -992,7 +1005,7 @@ var loneCRRow2SubscriberCases = loneCRActCases([]loneCRActRoute{
 		// The body actor names a session other than the path's, so the session resolution
 		// answers another writer, or for a lone CR alone an error, and the person scope falls
 		// back to the person's act.
-		name: "DELETE /api/v1/issues/{key}/subscribers/{session_id}", branch: "other-session/", symbol: "actSessionFromBody", viaBody: true, ordinaryStatus: http.StatusNoContent,
+		name: "DELETE /api/v1/issues/{key}/subscribers/{session_id}", branch: "other-session/", via: []string{"subscriptionRemover", "actSessionFromBody", "warnLoneCRActSession"}, viaBody: true, ordinaryStatus: http.StatusNoContent,
 		personEntry: "r02-delete-api-v1-issues-key-subscribers-session-id-actor-id-other-session-person-token",
 		brokerEntry: "r02-delete-api-v1-issues-key-subscribers-session-id-actor-id-other-session-broker-own-session",
 		prepare:     loneCRUnsubscribeOtherPrepare,
