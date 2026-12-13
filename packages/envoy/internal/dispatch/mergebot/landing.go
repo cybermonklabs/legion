@@ -236,6 +236,10 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		admission.Kind = mergewindow.Free
 		pr.Queued = false
 	}
+	admission, err := b.personOrderAdmission(ctx, s.Repo, seen, admission)
+	if err != nil {
+		return fmt.Errorf("member #%d person order is unreadable: %w", member.Number, err)
+	}
 	results := IssueResults{Read: true}
 	if !Ready(s.Repo, pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 		return fmt.Errorf("member #%d is not ready", member.Number)
@@ -245,7 +249,6 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 			return fmt.Errorf("member #%d design gate is not ready", member.Number)
 		}
 		bases := mergewindow.BaseHeads(seen.snapshot)
-		var err error
 		results, err = b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, member.Head, s.Repo, bases[pr.BaseRef])
 		if err != nil {
 			return err
