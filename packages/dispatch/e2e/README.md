@@ -693,9 +693,9 @@ Each fresh page, stored page and cold load opens a context of its own, but the w
 edit runs in the first fresh page and the typing in the last cold load: when that page failed, that
 step fails without running and opens no context.
 A context close that throws or passes its deadline fails the row softly too.
-In CI, Playwright goes on to a row's next step after a missed deadline, but the 6-minute bound of
-the `chromium-alone` leg's browser step bounds the whole leg, so a row that spends more on missed
-deadlines than that bound's margin ends the leg at that step, which fails by name
+In CI, Playwright goes on to a row's next step after a missed deadline, but the browser-step bound
+of the `chromium-alone` shard leg that runs this file bounds the whole leg, so a row that spends
+more on missed deadlines than that bound's margin ends the leg at that step, which fails by name
 ([the alone job's budget](../../../.github/ci-notes/dispatch-browser.md#alone-budget)).
 `DISPATCH_E2E_DEEP_SAMPLES` is the count of fresh pages, cold loads and presses each row takes: a
 whole number from 1, in decimal digits, and 1 where it is unset or empty, which is the lane's
@@ -1846,8 +1846,11 @@ which is why a run given one keeps its logs whatever it did, and why
 .github/scripts/dispatch-browser-shard-suite.sh and dispatch-browser-alone-suite.sh name
 this file in theirs. `shard-reporter.ts` does nothing in a run without `--shard`, and in one
 with it places the rows on the legs by measured row time in place of Playwright's split by
-count (e2e/shard-split.ts says why), so a local `--shard` run holds the rows the CI leg of
-that number holds; the shard job names it in its own list for the same reason as above. With
+count (e2e/shard-split.ts says why), so a local `--shard` run over the shard job's projects holds
+the rows the CI shard leg of that number holds; the shard job names it in its own list for the
+same reason as above. The alone job's `chromium-alone` legs name no `shard-reporter.ts` and take
+Playwright's own split by row count, so a local command reproduces one of those legs only with
+that suite's reporter list (.github/scripts/dispatch-browser-alone-suite.sh). With
 E2E_MEASURE_FILE set, the timing fixture's reporter writes one row per test beside the list
 reporter's own output (e2e/measure-reporter.ts); the optional timing reporter is absent when E2E_MEASURE_FILE is unset. Under
 Bazel, where TEST_UNDECLARED_OUTPUTS_DIR is set, the list also holds Playwright's own `json`

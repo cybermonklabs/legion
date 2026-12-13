@@ -331,10 +331,11 @@
         "workflow": ".github/workflows/dispatch-browser.yaml",
         "job": "alone",
         "matrix": [
-          { "project": "chromium-alone" },
-          { "project": "chromium-bus" },
-          { "project": "firefox-alone" },
-          { "project": "webkit-alone" }
+          { "leg": "chromium-alone-shard-1" },
+          { "leg": "chromium-alone-shard-2" },
+          { "leg": "chromium-bus" },
+          { "leg": "firefox-alone" },
+          { "leg": "webkit-alone" }
         ],
         "deadline_minutes": 18,
         "runner": "ubuntu-24.04"
@@ -343,7 +344,8 @@
         {
           "from": "dispatch-browser/alone",
           "patterns": [
-            "//packages/dispatch:e2e_chromium_alone",
+            "//packages/dispatch:e2e_chromium_alone_shard_1",
+            "//packages/dispatch:e2e_chromium_alone_shard_2",
             "//packages/dispatch:e2e_chromium_bus",
             "//packages/dispatch:e2e_firefox_alone",
             "//packages/dispatch:e2e_webkit_alone"
