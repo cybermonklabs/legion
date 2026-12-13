@@ -173,7 +173,7 @@ func TestRunLocalTakesALocalPlanAndNoDiskCache(t *testing.T) {
 			t.Fatal("native Bazel client inherited a base or OIDC request credential")
 		}
 	}
-	args := groupCommand(group{Command: "build", Flags: []string{"--config=race"}}, "/workspace", "/plan/labels.txt", "/evidence")
+	args := groupCommand(group{Command: "build", Flags: []string{"--config=race"}}, "/workspace", "/plan/labels.txt", "/evidence", testHead)
 	if !slices.Contains(args, "--nobuild_event_json_file_path_conversion") {
 		t.Fatal("remote-cache test logs lost their local file paths")
 	}

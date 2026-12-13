@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Two-build receipt consumers compare the checkout commit with the invocation's
+  build-event metadata rather than a per-run value in the Dispatch test action.
+  Unchanged Dispatch tests no longer acquire a new action key from GITHUB_SHA.
+time: 2026-12-13T20:05:38Z

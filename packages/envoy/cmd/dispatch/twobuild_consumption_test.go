@@ -26,8 +26,8 @@ import (
 // Inputs identify the consumer's original build-directory input, not an inferred role. An earlier
 // build's COMMIT checks that directory against the measured stamp, and that build's own spawn and
 // receipt are its build link. This checkout's server and CLI are built inside this test spawn, so
-// their link is the current-build receipt the same spawn writes as it builds each one
-// (twoBuildCurrentBuild), read against the GITHUB_SHA Bazel records in that spawn's environment.
+// their link is the current-build receipt the same spawn writes as it builds each one,
+// read against COMMIT_SHA in that invocation's build-event metadata, outside the test action.
 // Neither link shows which sources the compiler read. Controls describe their different inputs
 // rather than claiming an ordinary build.
 type twoBuildInput struct {
@@ -298,10 +298,10 @@ func keepTwoBuildConsumption(t *testing.T, record twoBuildConsumption) {
 // cmdtest.Build for the same-source control newTwoBuildsOf runs) and the dispatch.js bundle
 // (build-dispatch-cli.sh). The spawn writes it as it builds the component, beside the consumption
 // records. A reader joins each ordinary current record to the receipt of the same run_id,
-// component, path and sha256, and compares commit with the GITHUB_SHA Bazel records in the same
-// spawn's environment. Commit and the tree status are what the checkout showed, not a requirement:
-// a changed checkout still builds and runs, its receipt records a non-empty status, and the reader
-// refuses that receipt.
+// component, path and sha256, and compares commit with COMMIT_SHA in that invocation's build-event
+// metadata. A missing or different commit, a non-empty tree status, or a cache-served result is
+// not fresh evidence of that invocation. Commit and tree status describe what the checkout
+// showed: a changed checkout still builds and runs, and the reader refuses its receipt.
 type twoBuildCurrentBuild struct {
 	Schema           int    `json:"schema"`
 	Kind             string `json:"kind"`

@@ -255,7 +255,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 			continue
 		}
 		labels := filepath.Join(filepath.Dir(fromWorkingDirectory(*selection.plan)), filepath.FromSlash(g.LabelsFile))
-		command := groupCommand(g, *selection.root, labels, dir)
+		command := groupCommand(g, *selection.root, labels, dir, p.Head)
 		fmt.Fprintf(stdout, "bazel-shards: %s: %s %s\n", g.Configuration, *bazel, strings.Join(command, " "))
 		cmd := exec.Command(*bazel, command...)
 		cmd.Dir = *selection.root
@@ -295,7 +295,9 @@ func commandEnvironment(p *shardPlan) []string {
 
 // groupCommand retains the native command, flag order, tool wrapper and raw evidence paths.
 // There is deliberately no cache bundle, uploader, packed result, or disk-cache collection.
-func groupCommand(g group, root, labels, dir string) []string {
+// A twobuild test's receipts name the commit its checkout built; head reaches readers through the
+// build-event metadata, which is not in any action's key.
+func groupCommand(g group, root, labels, dir, head string) []string {
 	args := append(slices.Clone(g.StartupFlags), g.Command, "--config=ci")
 	args = append(args, g.Flags...)
 	if g.RunUnder != "" {
@@ -304,6 +306,9 @@ func groupCommand(g group, root, labels, dir string) []string {
 	}
 	if g.Command == "test" {
 		args = append(args, "--nozip_undeclared_test_outputs")
+	}
+	if slices.Contains(g.Flags, "--config=twobuild") {
+		args = append(args, "--build_metadata=COMMIT_SHA="+head)
 	}
 	return append(args, "--build_event_json_file="+filepath.Join(dir, "bep.json"), "--nobuild_event_json_file_path_conversion", "--execution_log_compact_file="+filepath.Join(dir, "execution-log.binpb.zst"), "--target_pattern_file="+labels)
 }
