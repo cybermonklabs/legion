@@ -13,34 +13,10 @@
 // (SkillScenariosAskState), and answers the position a single comment read gives its anchor's
 // block through that read's own step (SkillScenariosAnchorPosition).
 //
-// Seven steps a commit's api package declares in more than one way are each a glue of its own,
-// whose form dispatch-blocks.ts adds beside this file as the checkout's declarations choose
-// (dispatch-blocks-glue.ts).
-// The role-name glue holds the refusal of a file or an image under a role document's name:
-// dispatch-blocks-api-with-role-name.go (fileUnderRoleNameRefusal) or
-// dispatch-blocks-api-without-role-name.go (none); each defines SkillScenariosRoleNameRefusal.
-// The upload-precondition glue reads artifactUploadInput's precondition where it declares one:
-// dispatch-blocks-api-with-upload-precondition.go (the member) or
-// dispatch-blocks-api-without-upload-precondition.go (none); each defines
-// skillScenariosUploadPrecondition, which SkillScenariosReadUpload calls.
-// The input glue reads the bodies of the routes whose input type a
-// commit may not name: dispatch-blocks-api-with-input-types.go, into each route's own type, or
-// dispatch-blocks-api-without-input-types.go, into a map of the body's members, for a commit whose
-// handlers read them into types declared inside themselves; each defines skillScenariosReadInput,
-// which SkillScenariosReadBody calls, and skillScenariosEditInput, which SkillScenariosEditInput
-// calls. The JSON-body glue holds the edit route's reader and its rule of a replace's members:
-// dispatch-blocks-api-with-json-body.go (decodeJSONBody, replaceFieldsRefusal) or
-// dispatch-blocks-api-without-json-body.go (decodeJSON, and no such rule); each defines
-// skillScenariosDecodeEditBody and skillScenariosReplaceFields, which the input glue's forms call.
-// The blank-upload glue holds the upload route's refusals of a write with no content:
-// dispatch-blocks-api-with-blank-refusals.go (createRoleNameRefusal,
-// blankWriteToADocumentThatExists) or dispatch-blocks-api-without-blank-refusals.go (neither);
-// each defines SkillScenariosCreateRoleName and SkillScenariosBlankWrite. The document-text glue
-// holds the upload route's refusal of the text it would store as a markdown document:
-// dispatch-blocks-api-with-document-text.go (documentTextRefusal) or
-// dispatch-blocks-api-without-document-text.go (none, for a commit whose handler refuses such text
-// by no function of its own); each defines skillScenariosDocumentText, which
-// SkillScenariosReadUpload calls.
+// Each step a commit's api package declares in more than one way is a glue of its own, whose
+// form dispatch-blocks.ts adds beside this file as the checkout's declarations choose:
+// dispatch-blocks-glue.ts selectParserBuild selects every such form, and CHOSEN_GLUES holds the
+// glues its one chooser reads.
 
 package api
 

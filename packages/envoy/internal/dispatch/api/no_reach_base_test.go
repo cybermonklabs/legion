@@ -33,7 +33,7 @@ import (
 // whose shape moved. A route, a schema or a field added since the fork point is no regression
 // and is not read.
 //
-// Two moves are no regression. One is a field that now names the values it takes, as an `enum`
+// Three moves are no regression. One is a field that now names the values it takes, as an `enum`
 // over the type it had, where the fork point named none, in a schema this build answers and never
 // takes - reachable from no request body and no parameter of its document (requestSchemas). Every
 // value such a field is sent is a value of the type a reader of the fork point's document reads,
@@ -45,13 +45,16 @@ import (
 // the shape now named, and it is logged, naming the operation and the shape (compareAnswer). A
 // request body the fork point took as JSON of no shape is held as before, since a shape named on
 // it refuses bodies the fork point took.
+// The third is a scalar query parameter becoming an array of that exact scalar schema, with
+// effective form style and explode:true on both sides. Every old request is a one-item list.
+// No other parameter metadata or schema constraint may change (compareParameters).
 //
 // It runs under the build tag `basebuild` because it reads the repository's history: a checkout
 // that does not hold the named commit (a shallow clone, an archive) has nothing to read, which is
 // the reason cmd/dispatch's older-build test reads its base the same way.
 func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 	t.Parallel()
-	root := gitOutput(t, ".", "rev-parse", "--show-toplevel")
+	root := repositoryRoot(t)
 	commit := testbaseline.Commit(t)
 	base := decodeServedDocument(t, "the fork point's document", baselineOpenAPI(t, root, commit))
 	rendered := renderOpenAPI(t, apiV1)
@@ -78,13 +81,12 @@ func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 				t.Errorf("%s was served at the fork point and this build's document declares no such operation", name)
 				continue
 			}
-			for parameter, shape := range served.parameters {
-				switch current, declared := answered.parameters[parameter]; {
-				case !declared:
-					t.Errorf("%s took the parameter %s at the fork point and takes it no longer", name, parameter)
-				case current != shape:
-					t.Errorf("%s's parameter %s was %s at the fork point and is %s now", name, parameter, shape, current)
-				}
+			failures, widenings := compareParameters(t, name, served.parameters, answered.parameters)
+			for _, failure := range failures {
+				t.Error(failure)
+			}
+			for _, widening := range widenings {
+				t.Log(widening)
 			}
 			if served.body != answered.body {
 				t.Errorf("%s took the body %s at the fork point and takes %s now", name, served.body, answered.body)
@@ -147,8 +149,28 @@ func TestAnAnswerTheForkPointLeftOpaqueNarrowsAndNoOtherAnswerMoves(t *testing.T
 	t.Parallel()
 	rendered := renderOpenAPI(t, apiV1)
 	answerOf := func(document map[string]any, path string) map[string]any {
-		operation := document["paths"].(map[string]any)[path].(map[string]any)["get"].(map[string]any)
-		return operation["responses"].(map[string]any)["200"].(map[string]any)
+		t.Helper()
+		paths, ok := document["paths"].(map[string]any)
+		if !ok {
+			t.Fatal("this build's render declares no paths object")
+		}
+		operations, ok := paths[path].(map[string]any)
+		if !ok {
+			t.Fatalf("this build's render declares no path %s", path)
+		}
+		operation, ok := operations["get"].(map[string]any)
+		if !ok {
+			t.Fatalf("this build's render declares no GET operation for %s", path)
+		}
+		responses, ok := operation["responses"].(map[string]any)
+		if !ok {
+			t.Fatalf("GET %s's render declares no responses object", path)
+		}
+		answer, ok := responses["200"].(map[string]any)
+		if !ok {
+			t.Fatalf("GET %s's render declares no object for its 200 answer", path)
+		}
+		return answer
 	}
 	moved := func(what string, move func(document map[string]any)) servedDocument {
 		var document map[string]any
@@ -273,6 +295,188 @@ func TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne(t *testing.T) {
 	}
 	if len(narrowings) != len(answered) {
 		t.Errorf("compareSchemas reads %d narrowings, want the %d of %v: %v", len(narrowings), len(answered), answered, narrowings)
+	}
+}
+
+// compareParameters keeps every parameter the fork point served, including its serialization
+// and metadata. The only widening is a scalar query becoming a list that still takes that scalar.
+func compareParameters(t *testing.T, name string, base, now map[string]string) (failures, widenings []string) {
+	t.Helper()
+	for _, parameter := range slices.Sorted(maps.Keys(base)) {
+		shape := base[parameter]
+		current, declared := now[parameter]
+		switch {
+		case !declared:
+			failures = append(failures, fmt.Sprintf("%s took the parameter %s at the fork point and takes it no longer", name, parameter))
+		case current == shape:
+		case scalarQueryToList(shape, current):
+			widenings = append(widenings, fmt.Sprintf("%s's parameter %s widened from a scalar to a form-style array with explode:true and the same item schema; a scalar request is still one item", name, parameter))
+		default:
+			failures = append(failures, fmt.Sprintf("%s's parameter %s was %s at the fork point and is %s now", name, parameter, shape, current))
+		}
+	}
+	return failures, widenings
+}
+
+// scalarQueryToList reads canonical parameter shapes (schemaShape). Apart from descriptions,
+// the parameter stays the same, its exact scalar schema becoming items. Only array bounds that
+// accept a singleton may be added. Omitted query style and explode mean form and true.
+func scalarQueryToList(base, current string) bool {
+	var was, is map[string]json.RawMessage
+	if json.Unmarshal([]byte(base), &was) != nil || json.Unmarshal([]byte(current), &is) != nil {
+		return false
+	}
+	for _, parameter := range []map[string]json.RawMessage{was, is} {
+		if string(parameter["in"]) != `"query"` {
+			return false
+		}
+		if style, named := parameter["style"]; named && string(style) != `"form"` {
+			return false
+		}
+		if explode, named := parameter["explode"]; named && string(explode) != "true" {
+			return false
+		}
+		delete(parameter, "style")
+		delete(parameter, "explode")
+	}
+	var scalar, array map[string]json.RawMessage
+	if json.Unmarshal(was["schema"], &scalar) != nil || json.Unmarshal(is["schema"], &array) != nil {
+		return false
+	}
+	switch string(scalar["type"]) {
+	case `"string"`, `"integer"`, `"number"`, `"boolean"`:
+	default:
+		return false
+	}
+	if string(array["type"]) != `"array"` || !bytes.Equal(array["items"], was["schema"]) {
+		return false
+	}
+	for key, value := range array {
+		switch key {
+		case "type", "items":
+		case "minItems", "maxItems":
+			var bound uint64
+			if json.Unmarshal(value, &bound) != nil || (key == "minItems" && bound > 1) || (key == "maxItems" && bound < 1) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	delete(was, "schema")
+	delete(is, "schema")
+	return maps.EqualFunc(was, is, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) })
+}
+
+func TestAScalarQueryParameterWidensToAListAndNoOtherParameterMoves(t *testing.T) {
+	t.Parallel()
+	rendered := renderOpenAPI(t, apiV1)
+	const path = "/api/v1/search"
+	const name = "GET " + path
+	const key = "query q"
+	list := func(parameter map[string]any) {
+		parameter["schema"] = map[string]any{"type": "array", "items": parameter["schema"]}
+	}
+	scalar := func(kind string) func(map[string]any) {
+		return func(parameter map[string]any) { parameter["schema"] = map[string]any{"type": kind} }
+	}
+	typedList := func(kind string) func(map[string]any) {
+		return func(parameter map[string]any) { scalar(kind)(parameter); list(parameter) }
+	}
+	explicit := func(parameter map[string]any) {
+		parameter["style"], parameter["explode"] = "form", true
+	}
+	moved := func(what string, move func(map[string]any), remove bool) servedOperation {
+		var document map[string]any
+		if err := json.Unmarshal(rendered, &document); err != nil {
+			t.Fatalf("decode the render: %v", err)
+		}
+		operation := document["paths"].(map[string]any)[path].(map[string]any)["get"].(map[string]any)
+		parameters := operation["parameters"].([]any)
+		index := slices.IndexFunc(parameters, func(value any) bool {
+			parameter := value.(map[string]any)
+			return parameter["name"] == "q" && parameter["in"] == "query"
+		})
+		if index < 0 {
+			t.Fatal("the render declares no query q on " + name)
+		}
+		parameter := parameters[index].(map[string]any)
+		parameter["schema"] = map[string]any{
+			"type": "string", "format": "email", "pattern": "@", "minLength": 3,
+			"maxLength": 100, "enum": []any{"a@b", "c@d"},
+		}
+		parameter["required"], parameter["allowReserved"] = true, false
+		if move != nil {
+			move(parameter)
+		}
+		if remove {
+			operation["parameters"] = slices.Delete(parameters, index, index+1)
+		}
+		raw, err := json.Marshal(document)
+		if err != nil {
+			t.Fatalf("encode %s: %v", what, err)
+		}
+		return decodeServedDocument(t, what, raw).paths[path]["get"]
+	}
+	for _, row := range []struct {
+		name          string
+		before, after func(map[string]any)
+		remove        bool
+		widening      bool
+	}{
+		{name: "implicit defaults and exact constrained string", after: list, widening: true},
+		{name: "explicit current defaults", after: func(p map[string]any) { list(p); explicit(p) }, widening: true},
+		{name: "explicit baseline defaults", before: explicit, after: list, widening: true},
+		{name: "bounds keep a singleton", after: func(p map[string]any) {
+			list(p)
+			array := p["schema"].(map[string]any)
+			array["minItems"], array["maxItems"] = 1, 1
+		}, widening: true},
+		{name: "integer", before: scalar("integer"), after: typedList("integer"), widening: true},
+		{name: "exact large integer bound", before: func(p map[string]any) {
+			p["schema"] = map[string]any{"type": "integer", "minimum": json.Number("9007199254740992")}
+		}, after: func(p map[string]any) {
+			p["schema"] = map[string]any{"type": "integer", "minimum": json.Number("9007199254740992")}
+			list(p)
+		}, widening: true},
+		{name: "large integer bound changed", before: func(p map[string]any) {
+			p["schema"] = map[string]any{"type": "integer", "minimum": json.Number("9007199254740992")}
+		}, after: func(p map[string]any) {
+			p["schema"] = map[string]any{"type": "integer", "minimum": json.Number("9007199254740993")}
+			list(p)
+		}},
+		{name: "number", before: scalar("number"), after: typedList("number"), widening: true},
+		{name: "boolean", before: scalar("boolean"), after: typedList("boolean"), widening: true},
+		{name: "list to scalar", before: list},
+		{name: "different item type", after: typedList("integer")},
+		{name: "non-form current style", after: func(p map[string]any) { list(p); p["style"] = "pipeDelimited" }},
+		{name: "non-form baseline style", before: func(p map[string]any) { p["style"] = "spaceDelimited" }, after: list},
+		{name: "explode false now", after: func(p map[string]any) { list(p); p["explode"] = false }},
+		{name: "explode false before", before: func(p map[string]any) { p["explode"] = false }, after: list},
+		{name: "required added", before: func(p map[string]any) { p["required"] = false }, after: list},
+		{name: "allowReserved changed", after: func(p map[string]any) { list(p); p["allowReserved"] = true }},
+		{name: "item format changed", after: func(p map[string]any) { p["schema"].(map[string]any)["format"] = "uuid"; list(p) }},
+		{name: "item pattern changed", after: func(p map[string]any) { p["schema"].(map[string]any)["pattern"] = "^[a-z]+$"; list(p) }},
+		{name: "item bound changed", after: func(p map[string]any) { p["schema"].(map[string]any)["maxLength"] = 10; list(p) }},
+		{name: "item enum changed", after: func(p map[string]any) { p["schema"].(map[string]any)["enum"] = []any{"a@b"}; list(p) }},
+		{name: "array bound added", after: func(p map[string]any) { list(p); p["schema"].(map[string]any)["minItems"] = 2 }},
+		{name: "array maximum rejects a singleton", after: func(p map[string]any) { list(p); p["schema"].(map[string]any)["maxItems"] = 0 }},
+		{name: "array uniqueness added", after: func(p map[string]any) { list(p); p["schema"].(map[string]any)["uniqueItems"] = true }},
+		{name: "object is not scalar", before: scalar("object"), after: typedList("object")},
+		{name: "removed parameter", remove: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			base := moved("the fork point", row.before, false)
+			now := moved("this build", row.after, row.remove)
+			failures, widenings := compareParameters(t, name, base.parameters, now.parameters)
+			if row.widening {
+				if len(failures) != 0 || len(widenings) != 1 || !strings.HasPrefix(widenings[0], name+"'s parameter "+key+" widened ") {
+					t.Errorf("failures %v, widenings %v; want one widening naming %s and %s", failures, widenings, name, key)
+				}
+			} else if len(failures) != 1 || len(widenings) != 0 || !strings.Contains(failures[0], name) || !strings.Contains(failures[0], key) {
+				t.Errorf("failures %v, widenings %v; want one failure naming %s and %s", failures, widenings, name, key)
+			}
+		})
 	}
 }
 
@@ -449,8 +653,8 @@ type servedDocument struct {
 	schemas map[string]servedSchema
 }
 
-// servedOperation is one method of one path: its parameters by "<in> <name>", its request body's
-// shape, and its answers' shapes by status.
+// servedOperation is one method of one path: its parameters by "<in> <name>", including their
+// schemas and metadata, its request body's shape, and its answers' shapes by status.
 type servedOperation struct {
 	parameters map[string]string
 	body       string
@@ -482,11 +686,7 @@ func decodeServedDocument(t *testing.T, what string, document []byte) servedDocu
 		served.paths[path] = map[string]servedOperation{}
 		for method, body := range operations {
 			var operation struct {
-				Parameters []struct {
-					Name   string          `json:"name"`
-					In     string          `json:"in"`
-					Schema json.RawMessage `json:"schema"`
-				} `json:"parameters"`
+				Parameters  []json.RawMessage `json:"parameters"`
 				RequestBody *struct {
 					Content map[string]struct {
 						Schema json.RawMessage `json:"schema"`
@@ -503,7 +703,14 @@ func decodeServedDocument(t *testing.T, what string, document []byte) servedDocu
 			}
 			read := servedOperation{parameters: map[string]string{}, responses: map[string]string{}}
 			for _, parameter := range operation.Parameters {
-				read.parameters[parameter.In+" "+parameter.Name] = schemaShape(t, parameter.Schema)
+				var key struct {
+					Name string `json:"name"`
+					In   string `json:"in"`
+				}
+				if err := json.Unmarshal(parameter, &key); err != nil {
+					t.Fatalf("decode a parameter of %s %s: %v", method, path, err)
+				}
+				read.parameters[key.In+" "+key.Name] = schemaShape(t, parameter)
 			}
 			if operation.RequestBody != nil {
 				read.body = schemaShape(t, operation.RequestBody.Content["application/json"].Schema)
@@ -536,16 +743,18 @@ func decodeServedDocument(t *testing.T, what string, document []byte) servedDocu
 	return served
 }
 
-// schemaShape is a JSON schema as its shape: the schema with every description taken out, in
-// the one spelling json.Marshal gives it (object keys sorted). A description is prose about a
-// field and no part of what a reader of it decodes, so rewording one is no change of shape.
+// schemaShape is a JSON schema or parameter as its shape: with every description taken out,
+// in the one spelling json.Marshal gives it (object keys sorted). A description is prose,
+// not part of what a request sends or a reader decodes; every other constraint stays.
 func schemaShape(t *testing.T, schema json.RawMessage) string {
 	t.Helper()
 	if len(schema) == 0 {
 		return "none"
 	}
 	var value any
-	if err := json.Unmarshal(schema, &value); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(schema))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
 		t.Fatalf("decode a schema: %v", err)
 	}
 	var strip func(any) any
