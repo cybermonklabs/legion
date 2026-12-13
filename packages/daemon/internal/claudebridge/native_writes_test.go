@@ -52,12 +52,17 @@ func deliverReconciled(t *testing.T, b *bridge, d delivery) {
 
 // Only newline-terminated rows are read, and the offset the read answers is just past the last of
 // them, which is where the next read starts (readNativeFile): a row still being written is read
-// whole there. A complete line that is not JSON proves no write, and its bytes count as read, so
-// it stops neither this read nor the next. Where a row was appended to a fragment a killed
-// process left, the line is the fragment followed by that whole row, and the row is read.
-func TestNativeWritesIgnoresOnlyUnterminatedRows(t *testing.T) {
+// whole there. A complete line that holds no transcript row proves no write, and its bytes count
+// as read, so it stops neither this read nor the next. Where a row was appended to a fragment a
+// killed process left, the line is the fragment followed by that whole row, and the row is read,
+// however many braces the fragment holds and whatever its strings hold.
+func TestNativeWritesReadTheRowThatEndsEachTerminatedLine(t *testing.T) {
 	complete := `{"type":"user","uuid":"` + dispatchUUID + `","message":{"role":"user"}}`
 	fragment := `{"type":"user","uuid":"an-interrupted-row","message":{"role":"us`
+	braces := `{"type":"assistant","message":{"content":"` + strings.Repeat("{", 1100)
+	quoted := `{"type":"user","uuid":"` + dispatchUUID + `","message":{"role":"user","content":"an open { brace"},` +
+		`"toolUseResult":{"stdout":"a close } brace","said":"a \"{\" quoted","cwd":"C:\\"}}`
+	cutInString := `{"type":"assistant","message":{"content":"text","note":{ "a cut`
 	for _, row := range []struct {
 		name    string
 		text    string
@@ -74,6 +79,8 @@ func TestNativeWritesIgnoresOnlyUnterminatedRows(t *testing.T) {
 		{name: "no part of the line parses, before complete row", text: fragment + "\n" + complete + "\n", written: true, end: len(fragment) + len(complete) + 2},
 		{name: "row appended after fragment", text: fragment + complete + "\n", written: true, end: len(fragment) + len(complete) + 1},
 		{name: "row appended after fragment cut inside a string", text: `{"type":"user","uuid":"an-inter` + complete + "\n", written: true, end: len(`{"type":"user","uuid":"an-inter`) + len(complete) + 1},
+		{name: "row appended after fragment that holds over a thousand braces", text: braces + complete + "\n", written: true, end: len(braces) + len(complete) + 1},
+		{name: "row whose strings hold braces, an escaped quote and an escaped backslash, appended after fragment cut inside a string", text: cutInString + quoted + "\n", written: true, end: len(cutInString) + len(quoted) + 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			written := make(map[string]struct{})

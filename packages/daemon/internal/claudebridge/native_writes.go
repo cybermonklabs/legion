@@ -38,8 +38,8 @@ const unreadBound = 30 * time.Second
 
 // nativeSnapshot is what one read of the native transcript found (nativeWrites): which read it
 // was, counted from 1 (bridge.reads), the user UUIDs of the rows it read, where it ended in each
-// transcript file, how many bytes it read, each text it skipped as not JSON, and how long it
-// took, or why it could not be read.
+// transcript file, how many bytes it read, each span it skipped as no transcript row, and how
+// long it took, or why it could not be read.
 type nativeSnapshot struct {
 	read    uint64
 	written map[string]struct{}
@@ -74,8 +74,9 @@ func (b *bridge) readNative() {
 	cfg, files, number := b.cfg, b.nativeFiles, b.reads
 	go func() {
 		start := time.Now()
-		written, ended, total, skipped, err := cfg.nativeWrites(files)
-		read <- nativeSnapshot{read: number, written: written, files: ended, bytes: total, skipped: skipped, took: time.Since(start), err: err}
+		snapshot := cfg.nativeWrites(files)
+		snapshot.read, snapshot.took = number, time.Since(start)
+		read <- snapshot
 	}()
 }
 
@@ -119,9 +120,9 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 		b.log.Printf("read %d bytes of the native transcript in %v", snapshot.bytes, snapshot.took)
 		for _, text := range snapshot.skipped {
 			if text.rowAfter {
-				b.log.Printf("skipped %d bytes at offset %d of %s that are not JSON, and read the row after them on that line: a row appended to a fragment a killed process left", text.bytes, text.offset, text.path)
+				b.log.Printf("skipped %d bytes at offset %d of %s that are not a transcript row, and read the row after them on that line: a row appended to a fragment a killed process left", text.bytes, text.offset, text.path)
 			} else {
-				b.log.Printf("skipped %d bytes at offset %d of %s: a complete line of the native transcript that is not JSON proves no write", text.bytes, text.offset, text.path)
+				b.log.Printf("skipped %d bytes at offset %d of %s: a complete line of the native transcript that is not a transcript row proves no write", text.bytes, text.offset, text.path)
 			}
 		}
 		if b.native == nil {
@@ -701,33 +702,33 @@ func (b *bridge) indexFamily(uuid string) {
 // read cannot prove an existing write.
 //
 // from is where the last read that succeeded ended in each transcript file, nil before the first
-// one. Each file is read on from there (readNativeFile), so written holds the UUIDs of the rows
-// written since, every UUID of the file for one read from its start, and ended is where this
-// read ended in each file it found; total is how many bytes it read, and skipped each text it
-// passed over as not JSON.
-func (cfg Config) nativeWrites(from map[string]nativeFile) (written map[string]struct{}, ended map[string]nativeFile, total int64, skipped []skippedText, err error) {
-	written, ended = make(map[string]struct{}), make(map[string]nativeFile)
+// one. Each file is read on from there (readNativeFile), so the snapshot's written holds the UUIDs
+// of the rows written since, every UUID of the file for one read from its start, and its files
+// where this read ended in each file it found, with how many bytes it read and each span it
+// passed over as no transcript row. The caller sets which read it was and how long it took.
+func (cfg Config) nativeWrites(from map[string]nativeFile) nativeSnapshot {
 	if cfg.SessionID == "" || filepath.Base(cfg.SessionID) != cfg.SessionID {
-		return nil, nil, 0, nil, errors.New("the native transcript needs this session's id")
+		return nativeSnapshot{err: errors.New("the native transcript needs this session's id")}
 	}
 	config := envValue(cfg.Env, "CLAUDE_CONFIG_DIR")
 	if config == "" {
 		home := envValue(cfg.Env, "HOME")
 		if home == "" {
-			home, err = os.UserHomeDir()
-			if err != nil {
-				return nil, nil, 0, nil, err
+			var err error
+			if home, err = os.UserHomeDir(); err != nil {
+				return nativeSnapshot{err: err}
 			}
 		}
 		config = filepath.Join(home, ".claude")
 	}
+	snapshot := nativeSnapshot{written: make(map[string]struct{}), files: make(map[string]nativeFile)}
 	projects := filepath.Join(config, "projects")
 	entries, err := os.ReadDir(projects)
 	if errors.Is(err, os.ErrNotExist) {
-		return written, ended, 0, nil, nil
+		return snapshot
 	}
 	if err != nil {
-		return nil, nil, 0, nil, err
+		return nativeSnapshot{err: err}
 	}
 	for _, entry := range entries {
 		link := entry.Type()&os.ModeSymlink != 0
@@ -746,27 +747,27 @@ func (cfg Config) nativeWrites(from map[string]nativeFile) (written map[string]s
 			}
 		}
 		if err != nil {
-			return nil, nil, 0, nil, err
+			return nativeSnapshot{err: err}
 		}
-		end, read, rows, err := readNativeFile(file, from[path], written)
+		end, read, skipped, err := readNativeFile(file, from[path], snapshot.written)
 		closeErr := file.Close()
 		if err != nil {
-			return nil, nil, 0, nil, fmt.Errorf("read native user UUIDs: %w", err)
+			return nativeSnapshot{err: fmt.Errorf("read native user UUIDs: %w", err)}
 		}
 		if closeErr != nil {
-			return nil, nil, 0, nil, closeErr
+			return nativeSnapshot{err: closeErr}
 		}
-		ended[path] = end
-		total += read
-		skipped = append(skipped, rows...)
+		snapshot.files[path] = end
+		snapshot.bytes += read
+		snapshot.skipped = append(snapshot.skipped, skipped...)
 	}
-	return written, ended, total, skipped, nil
+	return snapshot
 }
 
 // readNativeFile reads the user UUIDs of file into written, from where last ended where file is
 // the file last read and is no shorter than that, and from its start otherwise: a file replaced,
 // or cut, holds rows the last read never saw before that offset. It answers where this read
-// ended, how many bytes it read and each text it skipped, by its offset in the file. A file that
+// ended, how many bytes it read and each span it skipped, by its offset in the file. A file that
 // cannot seek, such as a pipe, is read from the start, where it always begins.
 func readNativeFile(file *os.File, last nativeFile, written map[string]struct{}) (nativeFile, int64, []skippedText, error) {
 	info, err := file.Stat()
@@ -791,8 +792,9 @@ func readNativeFile(file *os.File, last nativeFile, written map[string]struct{})
 
 // readNativeWrites reads the user UUIDs of source's complete rows into written, and answers how
 // many bytes those rows take, the offset, from where source started, just past the last of them,
-// and the text of each complete line that is not JSON (parseLine). That text proves no write, and
-// its bytes count as read, so it stops neither this read nor the next.
+// and each span of a complete line that is not a transcript row (parseLine), by its offset and
+// length. That span proves no write, and its bytes count as read, so it stops neither this read
+// nor the next.
 func readNativeWrites(source io.Reader, written map[string]struct{}) (int64, []skippedText, error) {
 	reader := bufio.NewReader(source)
 	var read int64
@@ -826,40 +828,61 @@ type transcriptRow struct {
 	} `json:"message"`
 }
 
-// rowStartTries bounds how many later '{' of a line that is not JSON parseLine tries as the start
-// of a row. Each try parses the rest of the line, so the bound keeps a long line with many braces
-// to that many parses of it.
-const rowStartTries = 1024
-
 // parseLine parses line, one complete line of the transcript, as a row, and answers the row and
 // where in line it starts: 0 for a line that is one row. A process killed while it appended a row
 // leaves a fragment with no newline, and the next row appended to the file follows it on the same
-// line. That line does not parse, and its row is the first suffix that starts at a '{' and does,
-// of at most rowStartTries tried: a suffix that starts inside the fragment, or inside the appended
-// row, leaves its braces unbalanced. A line with no such suffix answers no row, starting at its
-// end.
+// line, so a line's row is the object that ends it: the suffix from the '{' that matches its last
+// '}' (rowStart), parsed once. A line with no such suffix, or whose suffix is not a transcript
+// row, answers no row, starting at its end.
 func parseLine(line []byte) (transcriptRow, int) {
+	start, ok := rowStart(line)
 	var row transcriptRow
-	if json.Unmarshal(line, &row) == nil {
-		return row, 0
+	if !ok || json.Unmarshal(line[start:], &row) != nil {
+		return transcriptRow{}, len(line)
 	}
-	for i, tries := 1, 0; tries < rowStartTries; i, tries = i+1, tries+1 {
-		next := bytes.IndexByte(line[i:], '{')
-		if next < 0 {
-			break
-		}
-		i += next
-		row = transcriptRow{}
-		if json.Unmarshal(line[i:], &row) == nil {
-			return row, i
-		}
-	}
-	return transcriptRow{}, len(line)
+	return row, start
 }
 
-// skippedText is text of a transcript file that is not JSON, which a read counted as read and
-// passed over (readNativeWrites): the file, the offset in it where the text starts, its length,
-// and whether a row read after it ends its line.
+// rowStart finds the '{' that matches line's last byte, once trailing whitespace is trimmed,
+// where that byte is '}'. It scans back, counting braces outside strings only: a '"' starts or
+// ends a string unless an odd number of backslashes comes just before it. The line's last byte is
+// outside any string, and '{', '}', '"' and '\' never occur inside a multi-byte UTF-8 sequence,
+// so the scan is exact inside a whole row, whatever fragment comes before it.
+func rowStart(line []byte) (int, bool) {
+	end := len(bytes.TrimRight(line, " \t\r\n"))
+	if end == 0 || line[end-1] != '}' {
+		return 0, false
+	}
+	depth, inString := 0, false
+	for i := end - 1; i >= 0; i-- {
+		switch line[i] {
+		case '"':
+			backslashes := 0
+			for j := i - 1; j >= 0 && line[j] == '\\'; j-- {
+				backslashes++
+			}
+			if backslashes%2 == 0 {
+				inString = !inString
+			}
+		case '}':
+			if !inString {
+				depth++
+			}
+		case '{':
+			if !inString {
+				depth--
+				if depth == 0 {
+					return i, true
+				}
+			}
+		}
+	}
+	return 0, false
+}
+
+// skippedText is a span of a transcript file that is not a transcript row, which a read counted
+// as read and passed over (readNativeWrites): the file, the offset in it where the span starts,
+// its length, and whether a row read after it ends its line.
 type skippedText struct {
 	path     string
 	offset   int64
