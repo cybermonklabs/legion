@@ -3176,9 +3176,12 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	terms = append(terms, accountingTerm{"pending CI drain heartbeat and serial work state", "batchProgress state, per-copy slots up to pending.DrainBatch, delivery metadata and bounded contexts", pendingDrainWork})
 	pendingDrainReplies := uint64(64 << 10)
 	terms = append(terms, accountingTerm{"pending CI drain outstanding JetStream replies", "conservative 64 KiB bound for fetch control frames, publish ack, AckSync, consumer info and pending-body delete replies", pendingDrainReplies})
-	adminStream := ((encoded*4 + 2) / 3) + encoded + materialized + (delivery.InlineLimit + 16384)
-	terms = append(terms, accountingTerm{"admin streamed held listing transient", "one sequential NextFromLeader reply, decoded/materialized record and NDJSON output buffer (zero VisitStoredKeys page allocation)", adminStream})
-	// Every term appended so far is heap allocation; later terms account for
+	// Admin streaming walks through VisitStoredKeys (one 100,000-subject page at a time), reads
+	// one record from the leader, and encodes one JSON NDJSON line whose 512 KiB binary body
+	// base64-encodes to 699,052 B (charged twice for encoder buffer + escaping/write copy).
+	const adminBase64Body = ((delivery.InlineLimit + 2) / 3) * 4
+	adminStream := held.StoredKeyPageMemoryBound(100000) + ((encoded*4 + 2) / 3) + encoded + materialized + 2*(adminBase64Body+16384)
+	terms = append(terms, accountingTerm{"admin streamed held listing transient", "one 100,000-subject VisitStoredKeys page, one leader reply, one decoded/materialized record and twice the base64 JSON output buffer for encoder/escaping/write lifetimes", adminStream})
 	// stacks, runtime system memory and non-heap reserves separately.
 	var heap uint64
 	for _, term := range terms {

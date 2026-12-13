@@ -6,6 +6,7 @@ jobs:
     outputs:
       plain: ${{ github.event_name == 'merge_group' }}
       race: ${{ github.event_name == 'merge_group' }}
+      projected: ${{ github.event_name == 'merge_group' }}
       browser: ${{ !steps.select.outputs.full_browser }}
       graph: ${{ steps.select.outputs.graph }}
   plain:
@@ -33,6 +34,15 @@ jobs:
       - name: Native race groups
         working-directory: mod
         run: python3 ../.github/scripts/go_legs.py mod race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r env GODEBUG=checkfinalizers=1 ../.github/scripts/race_memory.py go test -json -race -count=1
+  projected:
+    if: needs.changes.outputs.projected == 'true'
+    strategy:
+      matrix:
+        leg: ${{ fromJSON(needs.changes.outputs.pull_request_legs || '{}').projected || fromJSON('[1]') }}
+    steps:
+      - name: Native projected plain legs
+        working-directory: mod
+        run: python3 ../.github/scripts/go_legs.py mod plain ${{ matrix.leg }} 2 | xargs -r scripts/database-skips.sh --count-table
   browser:
     if: needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.browser == 'true'
     uses: ./.github/workflows/browser.yaml

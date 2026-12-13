@@ -13,7 +13,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Read: declaredRead("GET /api/v1/issues/{key}/handoffs"),
 		Description: fmt.Sprintf("List an issue's handoffs, a "+
 			"closed issue's too. phase=<phase> keeps one phase's (a lowercase slug, %s, 400 HANDOFF_INPUT otherwise). "+
-			"include=body adds each handoff's body, the exact text written, and for a caller that sent Dispatch-Trees: "+
+			"include=body adds each handoff's body, the text as stored, and for a caller that sent Dispatch-Trees: "+
 			"1 its field_trees, as GET /api/v2/handoffs/{id} gives them. sort=-created_at (the default: newest first, "+
 			"then by phase, then the newest version), created_at, version or -version (a phase's newest version first: "+
 			"phase=<phase>&sort=-version&limit=1&include=body reads the phase's latest handoff, as GET "+

@@ -446,13 +446,16 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, caller JetStrea
 //
 // A request whose connection is lost before its reply comes - the connection replaced, closed,
 // or reconnected in place (connWatch.lostRequest) - returns ErrRequestLostWithConnection at that
-// event rather than waiting out ctx: the server dropped the request or its reply with the
-// connection, and nats.go wakes no sync subscription when its connection drops, so the reply
-// would never come. That covers the request whose publish and flush passed before the
+// event rather than waiting out ctx: the server holds the old connection's subscriptions, the
+// reply's route among them, until it reads that connection's close, so the reply can go into a
+// socket nobody reads, and nats.go wakes no sync subscription when its connection drops, so the
+// reply may never come. That covers the request whose publish and flush passed before the
 // connection dropped, which nothing else fails. A close, and so the replacement that follows one,
 // is the exception: nats.go's close wakes the sync subscription itself, and NextMsgWithContext
 // returns nats.ErrConnectionClosed before nats.go runs the close callback the watch hears, so
 // this returns that error when the watch has not seen the close yet.
+// On a reconnect in place, a queued responder message is returned even when the loss ends the
+// wait (readyReply).
 //
 // Every request SessionConsumers sends goes through it or through its gated form (request with
 // gated set, consumerRequest), and so does each stored-message read (storedMessage): both send
@@ -541,11 +544,14 @@ func (c *Client) watchForSend(ctx context.Context) (connWatch, error) {
 // (connWatch.bound), and when gated is set it is refused with ErrMarkerUnread, unsent, unless the
 // marker gate (GateOnMarker) admits that connection. Its reply inbox is a channel of
 // nats.RequestChanLen slots when bounded is set (subscribeReplies). Its error is left for request to
-// name. Its reply subscription ends with the wait (endReplies). The request unsubscribes on the
-// caller's goroutine only for a reply it took while the connection was still in the life it
-// subscribed in (connLife). Once nats.go reports the connection lost, a reconnect's handshake can
-// hold nats.go's connection lock, which the unsubscribe waits for. So a reply taken then, also one
-// that was waiting in the inbox, ends the inbox off the caller's goroutine.
+// name. A send nats.go refuses while the connection is down is retried there within ctx
+// (sentNothingWhileDown). On a reconnect in place, a queued responder message is returned when the
+// loss ends the wait (readyReply). Its reply subscription ends with the wait (endReplies). The
+// request unsubscribes on the caller's goroutine only for a reply it took while the connection was
+// still in the life it subscribed in (connLife). Once nats.go reports the connection lost, a
+// reconnect's handshake can hold nats.go's connection lock, which the unsubscribe waits for. So a
+// reply taken then, also one that was waiting in the inbox, ends the inbox off the caller's
+// goroutine.
 //
 // It is the raw boundary of the request in the client's bank, under caller: the attempt counts as
 // the request is published (rawSend), past every check publishConfirmed makes first and past the
@@ -593,10 +599,13 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, caller
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, cmp.Or(err, ctxErr)
 		}
-		if lostWithConnection(waitCtx) {
+		if !lostWithConnection(waitCtx) {
+			return nil, waitErr
+		}
+		reply = readyReply(replies)
+		if reply == nil {
 			return nil, fmt.Errorf("bus: request to %q: %w", msg.Subject, ErrRequestLostWithConnection)
 		}
-		return nil, waitErr
 	}
 	replied = true
 	if len(reply.Data) == 0 && reply.Header.Get("Status") == "503" {
@@ -604,6 +613,28 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, caller
 	}
 	send.answered(reply)
 	return reply, nil
+}
+
+// readyReply returns a responder message the inbox holds now, or nil when it holds none. A sync
+// subscription's NextMsgWithContext checks ctx.Err() before its inbox, and a channel's wait (next)
+// selects on ctx beside it, so a loss-cancelled wait can miss a queued answer. NextMsg(0) reads a
+// sync subscription's queue without nats.go's connection lock or waiting for a reconnect's
+// handshake, and nats.go answers a no-responders status there as an error, not a responder
+// message; a channel is read without waiting, and a no-responders status taken from it is named by
+// the request's own check.
+func readyReply(replies confirmedReplies) *nats.Msg {
+	if replies.replies == nil {
+		if reply, err := replies.subscription.NextMsg(0); err == nil {
+			return reply
+		}
+		return nil
+	}
+	select {
+	case reply := <-replies.replies:
+		return reply
+	default:
+		return nil
+	}
 }
 
 // RequestCore sends a core NATS request on subject carrying header and no body, and returns its
@@ -634,10 +665,12 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, caller
 // reconnected in place (connWatch.lostRequest) - returns ErrRequestLostWithConnection at that
 // event, as requestConfirmed's does, rather than waiting out ctx: nats.go leaves a channel
 // subscription's channel open when its connection closes, and wakes no subscription when its
-// connection drops, so the reply would never come. A request whose connection drops between its
-// wait for the connection (ensureConnWithContext) and its send sends nothing while the connection
-// is down: nats.go refuses the send, and this waits for the connection again within ctx and sends
-// once it is back (sentNothingWhileDown).
+// connection drops, so the reply would never come. A responder message already queued on the
+// reply channel when the connection is lost is still returned rather than failing with
+// ErrRequestLostWithConnection. A request whose connection drops between its wait for the
+// connection (ensureConnWithContext) and its send sends nothing while the connection is down:
+// nats.go refuses the send, and this waits for the connection again within ctx and sends once it
+// is back (sentNothingWhileDown).
 //
 // Its reply subscription ends as requestConfirmedOn's does (endReplies): on the caller's goroutine
 // only for a reply taken while the connection was still in the life it subscribed in, and off it
@@ -685,10 +718,13 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, cmp.Or(err, ctxErr)
 		}
-		if lostWithConnection(waitCtx) {
+		if !lostWithConnection(waitCtx) {
+			return nil, waitErr
+		}
+		answer = readyReply(replies)
+		if answer == nil {
 			return nil, fmt.Errorf("bus: request to %q: %w", subject, ErrRequestLostWithConnection)
 		}
-		return nil, waitErr
 	}
 	replied = true
 	if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {

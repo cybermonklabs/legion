@@ -73,7 +73,7 @@ const dispatch: ShotSet<DispatchWorkspace> = {
     },
     {
       id: "ask-card",
-      alt: "An ask card in the Inbox drawer: the question, its two options and Other, a note field, and Answer.",
+      alt: "An ask card in the Inbox drawer: the question, its two options and Other, a box for a question back, and Ask back.",
       route: "/projects/CORE/issues",
       viewport: "desktop",
       // The drawer keeps each question's card in its own row at every width; the Inbox page draws

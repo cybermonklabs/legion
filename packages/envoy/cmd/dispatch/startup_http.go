@@ -184,7 +184,7 @@ func (state *startupState) serve() {
 			githubreads.CIReconcile:        reconciler != nil,
 		}, loops: ciLoopsOf(boot.CILoops, reconciler != nil, sweeper != nil)}
 	}
-	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer,
+	handler := dispatchHandler(routesHandler, met, database, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
@@ -214,14 +214,15 @@ func (state *startupState) serve() {
 		embedderIdentity = embedder.Identity()
 	}
 	registration, err := joinRegistry(ctx, database, processes.Instance{
-		Commit:           buildCommit,
-		DashboardBuild:   dashboardBuild.Build,
-		SigningKeys:      signingKey.Fingerprints(),
-		SchemaVersion:    pmdoc.SchemaVersion(),
-		SchemaCreatable:  pmdoc.SchemaCreatable(),
-		EmbedderIdentity: embedderIdentity,
-		FileStore:        fileStore != nil,
-		CILoops:          boot.CILoops,
+		Commit:             buildCommit,
+		DashboardBuild:     dashboardBuild.Build,
+		SigningKeys:        signingKey.Fingerprints(),
+		SchemaVersion:      pmdoc.SchemaVersion(),
+		SchemaCreatable:    pmdoc.SchemaCreatable(),
+		EmbedderIdentity:   embedderIdentity,
+		FileStore:          fileStore != nil,
+		CILoops:            boot.CILoops,
+		MergeableReadSince: state.mergeableReadSince,
 	}, registryPruneLeases, announcer)
 	if err != nil {
 		// A deploy that stops this process while the registration waits for a refusing peer's

@@ -1148,7 +1148,7 @@ func (s *Service) reconcileAskBlocks(
 	// lock, before this settlement's repairs append its update and lock its own pending row: the
 	// copy lock and every other document's pending row come before this document's own pending row
 	// and before any event.
-	reconciled.owedCopies, err = owedCopiesOf(ctx, tx, documentAsks{
+	reconciled.owedCopies, err = owedCopiesOf(ctx, tx, nil, documentAsks{
 		artifactID: artifactID, owner: owner, asks: slices.Concat(reconciled.retracted, restoredDecided),
 	})
 	if err != nil {
@@ -1455,6 +1455,8 @@ func parseAskBlock(node *pmdoc.Node) (askBlock, error) {
 // Every other refusal of the parse is given here, so a block read this way and one read strictly
 // differ in their question alone. The ask-edit route reads a block leniently to repair it, since
 // an ask edit carrying a question writes one into the block (SetAskBlockText).
+// Text copied into the ask's row uses line feeds, including a CR decoded from a character
+// reference in the document: this extraction stores plain text without passing through Render.
 func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
 	blockID := node.ID()
 	view := pmdoc.AskOf(node)
@@ -1471,7 +1473,7 @@ func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
 	for _, child := range content {
 		switch child.Type {
 		case "paragraph":
-			questionParts = append(questionParts, strings.TrimSpace(pmdoc.TextContent(child)))
+			questionParts = append(questionParts, strings.TrimSpace(pmdoc.LineFeeds(pmdoc.TextContent(child))))
 		case "bullet_list":
 			for _, item := range child.Children {
 				if len(item.Children) == 0 {

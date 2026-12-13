@@ -341,11 +341,11 @@ func pastTheDeadline(t *testing.T) time.Duration {
 }
 
 // consumerInfo reads the info of sessionID's consumer. Its read waits until the test's deadline
-// (forgedWait), whatever request wait the client was built with: a read with no deadline of its
+// (rowWait), whatever request wait the client was built with: a read with no deadline of its
 // own waits the client's confirmedWait, which is the bus's 10 s on a client built without one.
 func consumerInfo(t *testing.T, consumers *SessionConsumers, sessionID string) *jetstream.ConsumerInfo {
 	t.Helper()
-	info, err := consumers.Info(forgedWait(t), sessionID)
+	info, err := consumers.Info(rowWait(t), sessionID)
 	if err != nil {
 		t.Fatalf("info of %s: %v", sessionID, err)
 	}
@@ -643,8 +643,8 @@ func TestRestartAtFloorRedeliversTheUnackedInStreamOrder(t *testing.T) {
 	for range delivered {
 		first = append(first, next(t, pull))
 	}
-	// Each stream read waits until the test's deadline (forgedWait), as consumerInfo's does.
-	wait := forgedWait(t)
+	// Each stream read waits until the test's deadline (rowWait), as consumerInfo's does.
+	wait := rowWait(t)
 	for i, msg := range first {
 		if msg.StreamSeq != delivered[i] || msg.Delivered != 1 {
 			t.Fatalf("delivery %d = seq %d delivery %d, want seq %d delivery 1", i, msg.StreamSeq, msg.Delivered, delivered[i])
@@ -879,12 +879,12 @@ func TestAMessageWhoseAckWaitPassedStillAwaitsAnAck(t *testing.T) {
 	// everything the connection sent before the PING, the unsubscribe among it (requireSubscribed
 	// says the same of a subscribe). From then on no pull request of p's has interest.
 	// SessionPull.Stop flushes with sessionPullStopFlush (2 s) and discards its error, so this
-	// helper flushes again under forgedWait(t) and fails the row if the server still has not
+	// helper flushes again under rowWait(t) and fails the row if the server still has not
 	// answered.
 	stop := func(p *SessionPull) {
 		t.Helper()
 		p.Stop()
-		if err := p.watch.conn.FlushWithContext(forgedWait(t)); err != nil {
+		if err := p.watch.conn.FlushWithContext(rowWait(t)); err != nil {
 			t.Fatalf("flush the pull's connection, so the server has taken its unsubscribe: %v", err)
 		}
 	}
@@ -1297,10 +1297,11 @@ func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	}
 }
 
-// A pull whose connection reconnected ends at once: the server drops a pull request with the
-// connection it was sent on and delivers nothing for it, so a pull that waited for it would hand
-// its caller nothing until twice the idle heartbeat of silence ended it (ErrSessionPullStalled),
-// which is a 30 s stall of the relay of that session's consumer after an outage of 2 s.
+// A pull whose connection reconnected ends at once: the pull sends nothing more for its request,
+// which the server drops once it reads the old connection's close, so a pull that waited for it
+// could hand its caller nothing until twice the idle heartbeat of silence ended it
+// (ErrSessionPullStalled), which is a 30 s stall of the relay of that session's consumer after an
+// outage of 2 s.
 //
 // The pull's stall runs on a fake clock nothing moves (pullClock), so silence can never end it:
 // only the reconnect (watch.lost) can end Next with ErrSessionPullReconnected, and a pull that
@@ -1900,7 +1901,7 @@ func (f *detachFlushes) seen() []SessionPullFlushEnd {
 // (SetDrainObserver) says the drain has begun. The call that began the drain sends its flush
 // whatever its context, so that flush ends by its caller (SessionPullFlushEndedByCaller) however
 // soon the row's cancel comes, and the server takes the drain's UNSUB only once the row thaws the
-// link. The first Detach's context carries the shared wait's deadline (forgedWait), but its
+// link. The first Detach's context carries the shared wait's deadline (rowWait), but its
 // confirmation flush still ends by the drain's start plus sessionPullFlushBound (10 s), even
 // with a later caller deadline or none. The row cancels the caller before that fixed boundary.
 // That initial-flush boundary does not bound nats.go's subsequent wait for pending callbacks.
@@ -1943,7 +1944,7 @@ func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *t
 	thaw := srv.Freeze(t)
 	t.Cleanup(thaw)
 
-	first, cancelFirst := context.WithCancelCause(forgedWait(t))
+	first, cancelFirst := context.WithCancelCause(rowWait(t))
 	t.Cleanup(func() { cancelFirst(nil) })
 	detached := make(chan error, 1)
 	go func() { detached <- pull.Detach(first) }()
@@ -1958,7 +1959,7 @@ func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *t
 	}
 	thaw()
 
-	returned, err := pull.Release(forgedWait(t))
+	returned, err := pull.Release(rowWait(t))
 	if err != nil {
 		t.Fatalf("a Release after a Detach cancelled before the server confirmed returned: %v; want the drain confirmed by the Release's own flush, and no error", err)
 	}
@@ -2052,7 +2053,7 @@ func TestADetachCancelledAfterTheServerConfirmedIsFinishedByTheNextCaller(t *tes
 		returned int
 		err      error
 	}
-	live := forgedWait(t)
+	live := rowWait(t)
 	released := make(chan answer, 1)
 	go func() {
 		returned, err := pull.Release(live)
@@ -2551,6 +2552,190 @@ func TestDeleteRemovesTheConsumerAndIsNoErrorWithoutOne(t *testing.T) {
 	if deleted, err := consumers.Delete(ctx, "ses.dotted", nil); err != nil || deleted != (SessionConsumerDelete{}) {
 		t.Fatalf("Delete of a session id that names no consumer = %+v, %v; want the floor 0, nothing deleted, nothing owed and no error", deleted, err)
 	}
+}
+
+// Only a consumer request the server answered proves that the client may make that call. No-op
+// deletes and requests the grant refuses leave no such record; a not-found API answer still counts.
+func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
+	t.Parallel()
+	t.Run("fixed mode: an id that names no consumer", func(t *testing.T) {
+		_, consumers := sessionConsumersOnStream(t)
+		if consumers.ConsumerCallAnswered() {
+			t.Fatal("precondition: the new client's consumer request was already answered")
+		}
+		if deleted, err := consumers.Delete(testwait.Context(t), "ses.no.consumer", nil); err != nil || deleted.Floor != 0 {
+			t.Fatalf("Delete of an id that names no consumer = %+v, %v; want floor 0, nil", deleted, err)
+		}
+		if consumers.ConsumerCallAnswered() {
+			t.Fatal("a fixed-mode delete that sent no consumer request recorded an answer")
+		}
+	})
+	t.Run("fresh mode: a key the naming rule refuses", func(t *testing.T) {
+		_, consumers, _ := freshSessionConsumersOnStream(t)
+		if consumers.ConsumerCallAnswered() {
+			t.Fatal("precondition: the new client's consumer request was already answered")
+		}
+		if deleted, err := consumers.Delete(testwait.Context(t), "ses.no.consumer", nil); err != nil || deleted.Floor != 0 {
+			t.Fatalf("Delete of a key the naming rule refuses = %+v, %v; want floor 0, nil", deleted, err)
+		}
+		if consumers.ConsumerCallAnswered() {
+			t.Fatal("a fresh-mode delete of a refused key recorded a consumer answer")
+		}
+	})
+	t.Run("fresh mode: no selection record", func(t *testing.T) {
+		_, consumers, _ := freshSessionConsumersOnStream(t)
+		if consumers.ConsumerCallAnswered() {
+			t.Fatal("precondition: the new client's consumer request was already answered")
+		}
+		if deleted, err := consumers.Delete(testwait.Context(t), "ses_no_selection_record", nil); err != nil || deleted.Floor != 0 {
+			t.Fatalf("Delete of a session with no selection record = %+v, %v; want floor 0, nil", deleted, err)
+		}
+		if consumers.ConsumerCallAnswered() {
+			t.Fatal("a fresh-mode delete with no current consumer recorded a consumer answer")
+		}
+	})
+	t.Run("a request the grant refuses", func(t *testing.T) {
+		conn, _ := grantedClient(t, clocktest.New(time.Now()))
+		consumers := sessionConsumersOn(clientOwning(conn), 0, nil)
+		if _, err := consumers.Info(testwait.Context(t), "ses_without_the_grant"); !errors.Is(err, ErrConsumerNotGranted) {
+			t.Fatalf("Info without the consumer grant = %v; want ErrConsumerNotGranted", err)
+		}
+		if consumers.ConsumerCallAnswered() {
+			t.Fatal("a consumer request the grant refused recorded an answer")
+		}
+	})
+	t.Run("control: a not-found consumer answer", func(t *testing.T) {
+		_, consumers := sessionConsumersOnStream(t)
+		if consumers.ConsumerCallAnswered() {
+			t.Fatal("precondition: the new client's consumer request was already answered")
+		}
+		if _, err := consumers.Info(testwait.Context(t), "ses_missing_consumer"); !errors.Is(err, ErrSessionConsumerNotFound) {
+			t.Fatalf("Info of a missing consumer = %v; want ErrSessionConsumerNotFound", err)
+		}
+		if !consumers.ConsumerCallAnswered() {
+			t.Fatal("the server's not-found consumer answer was not recorded")
+		}
+	})
+}
+
+// DeleteAnswered reports only this cleanup's consumer replies, not an earlier reply on the
+// client or an unrelated concurrent request. Fresh selection-store reads alone do not count.
+func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
+	t.Parallel()
+	t.Run("fixed mode: not-found reply then no-call cleanup", func(t *testing.T) {
+		_, consumers := sessionConsumersOnStream(t)
+		ctx := testwait.Context(t)
+		if deleted, answered, err := consumers.DeleteAnswered(ctx, "ses_missing_answer", nil); deleted.Floor != 0 || !answered || err != nil {
+			t.Fatalf("DeleteAnswered of a missing consumer = %+v, %t, %v; want floor 0, true, nil", deleted, answered, err)
+		}
+		if !consumers.ConsumerCallAnswered() {
+			t.Fatal("the real not-found reply did not set the permanent reply record")
+		}
+		for range 2 {
+			if deleted, answered, err := consumers.DeleteAnswered(ctx, "ses.no.consumer", nil); deleted.Floor != 0 || answered || err != nil {
+				t.Fatalf("no-call DeleteAnswered after an earlier reply = %+v, %t, %v; want floor 0, false, nil", deleted, answered, err)
+			}
+		}
+	})
+	t.Run("fixed mode: answered delete from listed info", func(t *testing.T) {
+		_, consumers := sessionConsumersOnStream(t)
+		ctx := testwait.Context(t)
+		const sessionID = "ses_answered_delete"
+		if _, err := consumers.Ensure(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0); err != nil {
+			t.Fatalf("ensure the consumer: %v", err)
+		}
+		info, err := consumers.Info(ctx, sessionID)
+		if err != nil {
+			t.Fatalf("read the listed consumer: %v", err)
+		}
+		if _, answered, err := consumers.DeleteAnswered(ctx, sessionID, info); !answered || err != nil {
+			t.Fatalf("DeleteAnswered from listed info = answered %t, %v; want true, nil", answered, err)
+		}
+		if _, err := consumers.Info(ctx, sessionID); !errors.Is(err, ErrSessionConsumerNotFound) {
+			t.Fatalf("Info after the answered delete = %v; want ErrSessionConsumerNotFound", err)
+		}
+	})
+	t.Run("fresh mode: current reply then no-call cleanups", func(t *testing.T) {
+		_, consumers, _ := freshSessionConsumersOnStream(t)
+		ctx := testwait.Context(t)
+		const sessionID = "ses_fresh_answered_delete"
+		if _, err := consumers.Ensure(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0); err != nil {
+			t.Fatalf("ensure the fresh consumer: %v", err)
+		}
+		if _, answered, err := consumers.DeleteAnswered(ctx, sessionID, nil); !answered || err != nil {
+			t.Fatalf("DeleteAnswered through Names with a current consumer = answered %t, %v; want true, nil", answered, err)
+		}
+		if !consumers.ConsumerCallAnswered() {
+			t.Fatal("the answered fresh cleanup left no permanent reply record")
+		}
+		for _, key := range []string{sessionID, "ses_no_selection_record", "ses.no.consumer"} {
+			if deleted, answered, err := consumers.DeleteAnswered(ctx, key, nil); deleted.Floor != 0 || answered || err != nil {
+				t.Fatalf("fresh no-call DeleteAnswered(%q) after an earlier reply = %+v, %t, %v; want floor 0, false, nil", key, deleted, answered, err)
+			}
+		}
+	})
+	t.Run("a real request the grant refuses", func(t *testing.T) {
+		conn, _ := grantedClient(t, clocktest.New(time.Now()))
+		consumers := sessionConsumersOn(clientOwning(conn), 0, nil)
+		deleted, answered, err := consumers.DeleteAnswered(testwait.Context(t), "ses_denied_delete", nil)
+		if deleted.Floor != 0 || answered || !errors.Is(err, ErrConsumerNotGranted) || !errors.Is(err, ErrPublishDenied) {
+			t.Fatalf("denied DeleteAnswered = %+v, %t, %v; want floor 0, false, ErrConsumerNotGranted wrapping ErrPublishDenied", deleted, answered, err)
+		}
+		if consumers.ConsumerCallAnswered() {
+			t.Fatal("the denied request set the permanent reply record")
+		}
+	})
+	t.Run("concurrent replies belong to their own operation", func(t *testing.T) {
+		_, consumers, _ := freshSessionConsumersOnStream(t)
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		defer cancel()
+		const sessionID = "ses_concurrent_reply"
+		if _, err := consumers.Ensure(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0); err != nil {
+			t.Fatalf("ensure the consumer read concurrently: %v", err)
+		}
+		// The Info calls go on until every DeleteAnswered below has returned, so the deletes run
+		// while answered requests are made on the same client.
+		firstReply := make(chan error, 1)
+		infoErr := make(chan error, 1)
+		var requests sync.WaitGroup
+		requests.Add(1)
+		defer func() {
+			cancel()
+			testwait.Returns(t, "the concurrent Info goroutine to stop before its client closes", requests.Wait)
+		}()
+		go func() {
+			defer requests.Done()
+			for first := true; ctx.Err() == nil; first = false {
+				_, err := consumers.Info(ctx, sessionID)
+				if first {
+					firstReply <- err
+				}
+				if err != nil {
+					if ctx.Err() == nil {
+						infoErr <- err
+					}
+					return
+				}
+			}
+		}()
+		if err := testwait.Receive(t, "the first concurrent Info reply", firstReply); err != nil {
+			t.Fatalf("the first concurrent Info failed: %v", err)
+		}
+		for range 256 {
+			for _, key := range []string{"ses.no.consumer", "ses_concurrent_no_selection"} {
+				if deleted, answered, err := consumers.DeleteAnswered(ctx, key, nil); deleted.Floor != 0 || answered || err != nil {
+					t.Fatalf("no-call DeleteAnswered(%q) beside answered Info calls = %+v, %t, %v; want floor 0, false, nil", key, deleted, answered, err)
+				}
+			}
+		}
+		cancel()
+		testwait.Returns(t, "the concurrent Info calls to stop", requests.Wait)
+		select {
+		case err := <-infoErr:
+			t.Fatalf("concurrent Info: %v", err)
+		default:
+		}
+	})
 }
 
 // A restart whose create faulted leaves the consumer's pending start behind, and every later call

@@ -248,9 +248,11 @@ type Reconciler struct {
 	// verifyFailed is the heads the verify loop could not answer a verify request of, by head
 	// (pullHead.key), each with the episode and revision it failed at, how often in a row that
 	// episode failed, when the loop reads the head again and whether it gave the episode up
-	// (Verify, verifyRetryAfter, permanentVerifyFailure); readFailed is the same of the read
-	// requests, whose episode is always zero. Only Verify touches them, never a pass, and a head is
-	// forgotten verifyForget after its last failure.
+	// (Verify, verifyRetryAfter, permanentVerifyFailure), and the run ids of each GitHub Actions
+	// suite that had not completed at the head's last whole read, which the next read compares
+	// its own with and which outlive the episode (judgeSuites); readFailed is the same of the read
+	// requests, whose episode is always zero and which keep no run ids. Only Verify touches them,
+	// never a pass, and a head is forgotten verifyForget after its last failure.
 	verifyFailed map[string]verifyFailure
 	readFailed   map[string]verifyFailure
 	// verifyCurrentness remembers the last named-pull read of an exact verify request, and whether

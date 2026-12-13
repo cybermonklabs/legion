@@ -52,8 +52,9 @@ type cachedRecord struct {
 	// sha is the lowercase 40-hex commit SHA as 20 raw bytes when standard (extra == nil || !extra.hasSHA).
 	sha [20]byte
 	// number is the decimal PR number when standard (-1 for empty), or 0 when extra.hasNumber is set.
-	number         int32
-	Schema         uint16
+	number int32
+	// legacySchema records st.Schema == 0 without truncating larger schema numbers.
+	legacySchema   bool
 	SettledEmitted bool
 	Overflowed     bool
 	// ready is settlementReady of the record.
@@ -147,10 +148,14 @@ func cachedOf(st State, revision uint64) cachedRecord {
 	if st.VerifyRetryAt != 0 || !numOK || !shaOK {
 		extra = &cachedExtra{
 			verifyRetryAt: st.VerifyRetryAt,
-			number:        st.Number,
-			sha:           st.SHA,
 			hasNumber:     !numOK,
 			hasSHA:        !shaOK,
+		}
+		if !numOK {
+			extra.number = st.Number
+		}
+		if !shaOK {
+			extra.sha = st.SHA
 		}
 	}
 	return cachedRecord{
@@ -164,7 +169,7 @@ func cachedOf(st State, revision uint64) cachedRecord {
 		snapshot:       snapshot,
 		sha:            sha,
 		number:         num,
-		Schema:         uint16(st.Schema),
+		legacySchema:   st.Schema == 0,
 		SettledEmitted: st.SettledEmitted,
 		Overflowed:     st.Overflowed,
 		ready:          settlementReady(st),

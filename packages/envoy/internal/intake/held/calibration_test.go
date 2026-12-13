@@ -455,14 +455,13 @@ func measureHeldCalibration(ctx context.Context, role string) (calibrationRead, 
 	if err := client.Connection().Flush(); err != nil {
 		return read, err
 	}
-	read.Baseline = postGCHeap()
+	var transientPeak int64
+	var transientErr error
 	if role == "measure" {
-		if err := measureNoHeldTransient(ctx, kv, &read); err != nil {
-			return read, err
+		transientPeak, transientErr = measureNoHeldTransient(ctx, kv, &read)
+		if transientErr != nil {
+			return read, transientErr
 		}
-		// Re-read the no-held baseline after the no-held transient probe joins
-		// so permanent runtime OS-thread allocations (allocm: mPadded, g0, gsignal)
-		// grown by the probe itself are not charged to held.Store.
 		if err := client.Connection().Flush(); err != nil {
 			return read, err
 		}
@@ -472,6 +471,10 @@ func measureHeldCalibration(ctx context.Context, role string) (calibrationRead, 
 	}
 	var baselineStats runtime.MemStats
 	read.Baseline, baselineStats = postGCHeapStats()
+	if role == "measure" {
+		read.TransientBaseline = transientPeak - read.Baseline
+		read.TransientExcess = max(int64(0), read.TransientBaseline-read.TransientBound)
+	}
 	store, err := held.Open(kv, clk, held.WithLogger(logger))
 	if err != nil {
 		return read, err
@@ -556,7 +559,7 @@ func measureHeldCalibration(ctx context.Context, role string) (calibrationRead, 
 // population snapshot. Sixteen real leader reads of each route's first record,
 // the read a refresh scan's worker makes, overlap with their validated records,
 // matching the measured refresh stage.
-func measureNoHeldTransient(ctx context.Context, kv bus.KeyValue, read *calibrationRead) error {
+func measureNoHeldTransient(ctx context.Context, kv bus.KeyValue, read *calibrationRead) (int64, error) {
 	type result struct {
 		encoded, materialized uint64
 		err                   error
@@ -592,12 +595,11 @@ func measureNoHeldTransient(ctx context.Context, kv bus.KeyValue, read *calibrat
 		}
 	}
 	empty := held.DeriveIndexMemory(nil, [2]int{}, false)
-	read.TransientBaseline = postGCHeap() - read.Baseline
+	transientPeak := postGCHeap()
 	read.TransientBound = int64(empty.RefreshBound(encoded, materialized) - empty.UpperBound())
-	read.TransientExcess = max(int64(0), read.TransientBaseline-read.TransientBound)
 	close(release)
 	workers.Wait()
-	return err
+	return transientPeak, err
 }
 
 // measureRefreshStage holds both routes' refresh pools full at stage. Each

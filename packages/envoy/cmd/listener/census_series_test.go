@@ -14,6 +14,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -302,7 +304,7 @@ type deregistrationFaults struct {
 	release  chan struct{}
 }
 
-func (kv *deregistrationFaults) Delete(key string, opts ...natsgo.DeleteOpt) error {
+func (kv *deregistrationFaults) beforeDelete(key string) error {
 	kv.mu.Lock()
 	lostRace, failing, held := key == kv.lostRace, key == kv.failing, key == kv.held
 	arrived, release := kv.arrived, kv.release
@@ -322,7 +324,26 @@ func (kv *deregistrationFaults) Delete(key string, opts ...natsgo.DeleteOpt) err
 		close(arrived)
 		<-release
 	}
+	return nil
+}
+
+func (kv *deregistrationFaults) Delete(key string, opts ...natsgo.DeleteOpt) error {
+	if err := kv.beforeDelete(key); err != nil {
+		return err
+	}
 	return kv.KeyValue.Delete(key, opts...)
+}
+
+type deregistrationWatchFaults struct {
+	jetstream.KeyValue
+	faults *deregistrationFaults
+}
+
+func (w *deregistrationWatchFaults) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	if err := w.faults.beforeDelete(key); err != nil {
+		return err
+	}
+	return w.KeyValue.Delete(ctx, key, opts...)
 }
 
 // hold arms a held delete of key and returns its arrival and release.
@@ -349,9 +370,9 @@ func TestEachDeregistrationIsCountedOnceByResultAndCaller(t *testing.T) {
 	t.Run("each result of a session's request", func(t *testing.T) {
 		t.Parallel()
 		faults := &deregistrationFaults{}
-		_, sessions := setupSessionsTest(t, nil, nil, session.WithSessionBucketWrap(func(kv natsgo.KeyValue) natsgo.KeyValue {
-			faults.KeyValue = kv
-			return faults
+		_, sessions := setupSessionsTest(t, nil, nil, session.WithSessionBucketWrap(func(raw bus.KeyValue) bus.KeyValue {
+			faults.KeyValue = raw.Legacy()
+			return bus.NewKeyValue(faults, &deregistrationWatchFaults{KeyValue: raw.WatchHandle(), faults: faults}, raw.Streams())
 		}))
 		met := metrics.New()
 		budget := clocktest.New(time.Now())

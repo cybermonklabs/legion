@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,12 +59,19 @@ const (
 	defineSelectionMax  = 500
 )
 
-// defineBound limits the request context used for Define's reads, model call, transaction,
+// DefineBound limits the request context used for Define's reads, model call, transaction,
 // listener send and answer read. A stalled transaction must not keep a Define and its key for
 // the keyed layer's ten-minute bound (contracts.IdempotencyRunLimit). Post-commit side-question
 // settlement deliberately uses postContext instead: the request's deadline must not prevent the
-// record of a confirmed delivery or a failed send from being written.
-const defineBound = 150 * time.Second
+// record of a confirmed delivery or a failed send from being written. A test process may shorten
+// it (Deps.DefineBound).
+const DefineBound = 150 * time.Second
+
+// defineBound is how long one of this server's Defines may run: Deps.DefineBound where a test
+// process set one, else DefineBound.
+func (s *server) defineBound() time.Duration {
+	return cmp.Or(s.deps.DefineBound, DefineBound)
+}
 
 // The states of a definition's side question (definitionAgent.State).
 const (
@@ -184,7 +192,7 @@ type defineSubject struct {
 // holds none of the selections, and a Define of a document, sends none: the definition then names
 // no writer and no question.
 func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
-	deadline := s.clock().Now().Add(defineBound)
+	deadline := s.clock().Now().Add(s.defineBound())
 	bounded, cancel := s.clock().WithDeadline(r.Context(), deadline)
 	defer cancel()
 	r = r.WithContext(bounded)
@@ -246,6 +254,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	if definitions == nil {
 		definitions = []reviewer.Definition{}
 	}
+	lineFeedDefinitions(definitions)
 	id := uuid.NewString()
 	writer, question := "", ""
 	if len(held) > 0 && s.sideQuestionSession(ctx, where.subject.Writer, true) {
@@ -302,7 +311,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.recordDefineUse(ctx, tx, id, person.ID, where, words, defined.Calls); err != nil {
+	if err := s.recordDefineUse(ctx, tx, id, person.ID, where, words, calls); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -315,6 +324,11 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if writer != "" {
+		// The side question reaches the writer session as a frame with no event, which no write's
+		// recipients are read from, so the answer cannot name who the write reaches. A send that
+		// reports an error leaves it so: the frame can have reached the session before the error,
+		// a receipt that timed out (recordSideQuestionNotSent).
+		partialWriteRecipients(ctx)
 		if _, err := s.sendSideQuestion(ctx, id, writer, question); err != nil {
 			slog.Warn("dispatch: record a definition's side question", "definition", id, "error", err)
 		}
@@ -344,12 +358,12 @@ func defineFailure(failed *reviewer.ModelError) string {
 }
 
 // boundDefineStatements has Postgres end each statement of tx, a Define's transaction, that runs
-// longer than what is left of the Define's bound (defineBound) as tx begins, up to deadline on the
-// server's clock. The bounded context ends the run at the deadline, but pgx answers a context's
-// end by closing the connection (pgconn's DeadlineContextWatcherHandler), and Postgres runs a
-// statement on until it next reads that connection: an insert a lock or a trigger holds would go
-// on holding what it took. The timeout is in whole milliseconds, rounded up, since Postgres reads
-// 0 as none.
+// longer than what is left of the Define's bound (server.defineBound) as tx begins, up to
+// deadline on the server's clock. The bounded context ends the run at the deadline, but pgx
+// answers a context's end by closing the connection (pgconn's DeadlineContextWatcherHandler), and
+// Postgres runs a statement on until it next reads that connection: an insert a lock or a trigger
+// holds would go on holding what it took. The timeout is in whole milliseconds, rounded up, since
+// Postgres reads 0 as none.
 func (s *server) boundDefineStatements(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
 	left := deadline.Sub(s.clock().Now())
 	if left <= 0 {
@@ -557,11 +571,14 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 	return err
 }
 
-// defineWords is a Define's selections, each trimmed, blank ones dropped, within the bounds.
+// defineWords is a Define's selections, each trimmed, blank ones dropped, within the bounds. A
+// selection is free text the definition's row and the person's word question keep, so it is read
+// with line feeds alone (pmdoc.LineFeeds), as a run's words are (going_routes.go), before it is
+// trimmed and counted.
 func defineWords(selected []string) ([]string, error) {
 	words := make([]string, 0, len(selected))
 	for _, word := range selected {
-		word = strings.TrimSpace(word)
+		word = strings.TrimSpace(pmdoc.LineFeeds(word))
 		if word == "" {
 			continue
 		}
@@ -577,6 +594,20 @@ func defineWords(selected []string) ([]string, error) {
 		return nil, errorf(apicode.DefinitionInput, "words names at most %d selections", defineSelectionsMax)
 	}
 	return words, nil
+}
+
+// lineFeedDefinitions writes each string of definitions, the words, the meaning and each link a
+// model wrote, with line feeds alone (pmdoc.LineFeeds), in place, as a write stores free text. It
+// runs before the definitions are marshalled: the encoded JSON holds a carriage return as the
+// escape \r, which a replace of its bytes would not find.
+func lineFeedDefinitions(definitions []reviewer.Definition) {
+	for i := range definitions {
+		definition := &definitions[i]
+		definition.Words, definition.Meaning = pmdoc.LineFeeds(definition.Words), pmdoc.LineFeeds(definition.Meaning)
+		for j, link := range definition.Links {
+			definition.Links[j] = pmdoc.LineFeeds(link)
+		}
+	}
 }
 
 // heldWords is the selections of words that own, an ask's own text (definedText), holds, in their
@@ -902,8 +933,12 @@ func recordInputs(record reviewer.Record) []string {
 
 // recordDefineUse records the Define use as person's question about words, in tx, the
 // definition's own transaction: one word_questions row with source define, the model that served
-// it named, dated by the server's clock (server.clock), whose UTC day its record is on.
-func (s *server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person string, where defineSubject, words []string, calls []reviewer.Call) error {
+// it named, dated by the server's clock (server.clock), whose UTC day its record is on. calls are
+// the definition's calls as its record keeps them (callsOf). The model named is the one the
+// provider says served the define call, else the configured deployment that call names.
+// The row's model is a reporting copy stored with line feeds alone (pmdoc.LineFeeds);
+// the calls keep the configured deployment as it is.
+func (s *server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person string, where defineSubject, words []string, calls []reviewerCall) error {
 	served := ""
 	for _, call := range calls {
 		if call.Purpose == reviewer.PurposeDefine {
@@ -914,7 +949,7 @@ func (s *server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person stri
 		}
 	}
 	return s.deps.Store.RecordDefineUse(ctx, tx, store.DefineUse{
-		DefinitionID: id, Person: person, Project: where.project, Words: words, Answers: where.answers, Model: served,
+		DefinitionID: id, Person: person, Project: where.project, Words: words, Answers: where.answers, Model: pmdoc.LineFeeds(served),
 		At: s.clock().Now(),
 	})
 }

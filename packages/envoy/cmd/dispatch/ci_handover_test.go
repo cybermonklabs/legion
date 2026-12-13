@@ -361,7 +361,7 @@ func readSpansTakeover(t *testing.T, now time.Time) {
 	t.Helper()
 	_, url := testnats.Start(t)
 	makeCIStateBucket(t, url)
-	client := startDispatchStream(t, []string{url}, nil)
+	client := connectSettingsBus(t, url)
 	rig := newCoverageRig(t, url, now)
 	covered := contracts.CIHead{Owner: "Acme", Repo: "Widgets", Number: "7", SHA: "abcdef1234567890abcdef1234567890abcdef12"}
 	uncovered := contracts.CIHead{Owner: "Acme", Repo: "Gadgets", Number: "8", SHA: "0123456789abcdef0123456789abcdef01234567"}
@@ -474,7 +474,7 @@ func TestDispatchsFallbackWritesCarryItsMark(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	makeCIStateBucket(t, url)
-	client := startDispatchStream(t, []string{url}, nil)
+	client := connectSettingsBus(t, url)
 	writer, err := fallbackOpen(client, newCIVerifyWatch())()
 	if err != nil {
 		t.Fatalf("bind the fallback writer: %v", err)

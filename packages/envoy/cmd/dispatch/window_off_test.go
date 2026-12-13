@@ -79,7 +79,8 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOffGitHub) {
 	t.Helper()
 	database := storetest.Open(t)
-	// A real issue link lets the ordinary intake attribute the head without reading commits.
+	// The pull request's body trailer names this real issue and outranks commit trailers, so the
+	// intake attributes the head with no GitHub read; a title mention alone would read commits first.
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee, default_repo)
 		values ('ACME', 'Acme', 'alice', 'acme/window');
@@ -160,6 +161,7 @@ func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client) uint64 {
 			"pull_request": map[string]any{
 				"number": float64(7),
 				"state":  "open", "title": "ACME-1: Window test", "user": map[string]any{"login": "octocat"},
+				"body": "Dispatch: ACME-1",
 				"head": map[string]any{"sha": windowOffHead, "ref": "feature", "repo": repo},
 				"base": map[string]any{"ref": "main"},
 			},
@@ -289,10 +291,9 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 
 func (g *windowOffGitHub) graphQL(query string, variables map[string]any) (kind, data string) {
 	const page = `"pageInfo":{"hasNextPage":false}`
-	// alice's approval of windowOffHead is her latest opinion and the one review of #7's approval
-	// history, where GitHub also answers that she can push to the repository.
+	// alice's approval of windowOffHead is her latest opinion.
 	const approval = `"databaseId":701,"state":"APPROVED","submittedAt":"2026-01-01T00:00:00Z","author":{"login":"alice"},"commit":{"oid":"` + windowOffHead + `"}`
-	const pull = `{"number":7,"state":"OPEN","headRefOid":"` + windowOffHead + `","headRefName":"feature","baseRefName":"main","isCrossRepository":false,"isDraft":false,"isInMergeQueue":false,"labels":{"nodes":[]},"latestOpinionatedReviews":{` + page + `,"nodes":[{` + approval + `}]},"reviews":{"pageInfo":{"hasNextPage":false,"endCursor":"Y3Vyc29yOnYyOpHOAAACvQ=="},"nodes":[{` + approval + `,"authorCanPushToRepository":true}]}}`
+	const pull = `{"number":7,"state":"OPEN","headRefOid":"` + windowOffHead + `","headRefName":"feature","baseRefName":"main","isCrossRepository":false,"isDraft":false,"isInMergeQueue":false,"labels":{"nodes":[]},"latestOpinionatedReviews":{` + page + `,"nodes":[{` + approval + `}]}}`
 	const repo = `"repository":{"nameWithOwner":"` + windowOffRepo + `"`
 	if variables["owner"] == windowOffOwner && variables["name"] == windowOffName {
 		if strings.Contains(query, "pullRequests(states:OPEN") {

@@ -147,7 +147,7 @@ func (c *censusStore) openOnceGranted(delivery *sessionDelivery) {
 // awaitConsumerGrant waits until delivery holds the session consumers' grant, as openOnceGranted
 // says, and reports whether it does; it answers false once ctx ends.
 func awaitConsumerGrant(ctx context.Context, delivery *sessionDelivery) bool {
-	granted := delivery.consumerGrantHeld()
+	granted := delivery.consumerGrantHeldCh()
 	for {
 		probe, probed := context.WithTimeout(ctx, bus.RequestTimeout)
 		holds := delivery.holdsConsumerGrant(probe)

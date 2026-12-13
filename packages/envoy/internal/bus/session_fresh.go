@@ -508,7 +508,7 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 // messages awaiting an acknowledgement, which the replacement delivers again. A current Step 0
 // published for an open operation is the fixed mode's create at the start a failed restart left
 // pending: no prior consumer and no Redeliver.
-func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
+func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
@@ -528,7 +528,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return s.published(ctx, sel, result, filters)
 		}
 		name, info := sel.Record.Current, sel.Info
-		if info.NumAckPending == 0 {
+		if mayKeepAtFloor(info, dropRequests) {
 			start, kept, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
 			if err != nil || kept {
 				start.Name = name

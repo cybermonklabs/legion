@@ -565,6 +565,19 @@ func retainedMapBytes(entries, groupBytes uint64) uint64 {
 		allocationRound(2*groups*groupBytes, true)
 }
 
+// StoredKeyPageMemoryBound is the conservative heap allowance for one
+// VisitStoredKeys STREAM.INFO subject page of subjects entries.
+func StoredKeyPageMemoryBound(subjects int) uint64 {
+	n := uint64(subjects)
+	const subjectBytes uint64 = uint64(len("$KV.") + len(bus.IntakeHeldBucket) + 1 + len(delivery.GitHub) + 1 + 2*len(identity{}.token))
+	raw := allocationRound(n*(subjectBytes+24)+4096, false)
+	keys := n * allocationRound(subjectBytes, false)
+	// Both old and new sorting arrays can be live at a growth boundary.
+	sorted := allocationRound(3*max(n, 4)*uint64(unsafe.Sizeof("")), true)
+	last := allocationRound(subjectBytes, false)
+	return raw + keys + sorted + last
+}
+
 func materializedBytes(r Record) uint64 {
 	n := allocationRound(uint64(len(r.Delivery.Body)), false)
 	for _, s := range [...]string{string(r.Delivery.Route), r.Delivery.Attempt, r.Delivery.Hook, r.Delivery.TargetType, r.Delivery.Event, r.Delivery.SenderID, r.Delivery.Digest, r.Delivery.Object, r.Reason} {

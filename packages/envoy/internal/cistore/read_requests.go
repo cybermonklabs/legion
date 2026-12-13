@@ -107,7 +107,8 @@ type readRequest struct {
 // requestRead writes the read request of head where the bucket holds none pending, and answers
 // whether it wrote one. It is a create, never a put: a request another replica wrote, or this one
 // wrote before Dispatch read it, is the same read, and writing it again would only move its
-// revision.
+// revision. The create is sent under ctx (bus.KeyValue.CreateWithin), as every write kvCall leaves
+// running when ctx ends is.
 func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, error) {
 	buf, err := json.Marshal(readRequest{Kind: readKeyPrefix, Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA})
 	if err != nil {
@@ -115,7 +116,7 @@ func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, e
 	}
 	kv := s.kv()
 	key := readKey(head.Owner, head.Repo, head.Number, head.SHA)
-	_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.Create(key, buf) })
+	_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.CreateWithin(ctx, key, buf) })
 	if bus.IsCASConflict(err) {
 		return false, nil
 	}
@@ -157,13 +158,13 @@ func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, e
 // DoneReading deletes head's read request if the bucket still holds it at revision, the one the
 // caller read and answered. A request written since is a newer one, which the delete leaves for
 // the next read, and a request already gone is no error. The delete is the one strict delete at
-// revision (bus.KeyValue.DeleteExact): no read follows a refused one, so a newer request is never
-// deleted at a revision of its own, a request the server stored among them.
+// revision, sent under ctx (bus.KeyValue.DeleteExactWithin): no read follows a refused one, so a
+// newer request is never deleted at a revision of its own, a request the server stored among them.
 func (w *Writer) DoneReading(ctx context.Context, head contracts.CIHead, revision uint64) error {
 	kv := w.store.kv()
 	key := readKey(head.Owner, head.Repo, head.Number, head.SHA)
 	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.DeleteExact(key, revision)
+		return struct{}{}, kv.DeleteExactWithin(ctx, key, revision)
 	})
 	if err == nil || bus.IsCASConflict(err) || errors.Is(err, nats.ErrKeyNotFound) {
 		return nil

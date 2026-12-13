@@ -1,10 +1,12 @@
 --- a/packages/envoy/internal/intake/processor/deliveries.go
 +++ b/packages/envoy/internal/intake/processor/deliveries.go
-@@ -194,7 +194,7 @@
+@@ -193,8 +193,8 @@
+ 	if ackWait <= 0 {
  		ackWait = stores.AckWait
  	}
- 	maxMsgs, maxBytes := routePrefetchBounds(route)
+-	maxMsgs, maxBytes := routePrefetchBounds(route)
 -	limit := min(max(1, info.Config.MaxAckPending), maxMsgs)
++	_, maxBytes := routePrefetchBounds(route)
 +	limit := 1
  	budget.setLimit(limit)
  	p.fullMu.Lock()

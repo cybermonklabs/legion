@@ -371,48 +371,22 @@ func (s *Store) decodeEntry(key string, entry nats.KeyValueEntry) (storedRecord,
 	return storedRecord{Record: r, revision: entry.Revision(), key: key}, nil
 }
 
-// walk is consumer-free and bounded by one leader message and one decoded
-// record at a time. Admin walks read sequentially from the stream leader
-// through NextFromLeader and take no scan lock.
-func (s *Store) walk(ctx context.Context, visit func(storedRecord) error) error {
+// walk is consumer-free and bounded by one STREAM.INFO page and one decoded
+// record. Admin walks use VisitStoredKeys so persistent keys rewritten during
+// the walk are neither omitted nor duplicated, and take no scan lock.
+func (s *Store) walk(ctx context.Context, visit func(string) error) error {
 	state, err := s.kv.ReadStreamState(ctx)
 	if err != nil {
 		return err
 	}
 	for _, route := range delivery.Routes() {
-		filter := string(route) + ".>"
-		for seq := state.FirstSeq; seq <= state.LastSeq; {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			entry, err := s.kv.NextFromLeader(ctx, filter, seq)
-			if errors.Is(err, nats.ErrKeyNotFound) {
-				break
-			}
-			if err != nil {
-				return err
-			}
-			if entry.Revision() > state.LastSeq {
-				break
-			}
-			seq = entry.Revision() + 1
-			key := entry.Key()
+		if err := s.kv.VisitStoredKeys(ctx, string(route)+".>", state.LastSeq, func(key string) error {
 			if _, valid := s.readable(key); !valid {
-				continue
+				return nil
 			}
-			if entry.Operation() != nats.KeyValuePut || bus.IsServerWritten(entry) {
-				continue
-			}
-			r, err := s.decodeEntry(key, entry)
-			if err != nil {
-				return err
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if err := visit(r); err != nil {
-				return err
-			}
+			return visit(key)
+		}); err != nil {
+			return err
 		}
 	}
 	return ctx.Err()
@@ -420,12 +394,25 @@ func (s *Store) walk(ctx context.Context, visit func(storedRecord) error) error 
 
 // Visit reads and visits one complete record at a time without populating the
 // scheduling index or holding its refresh lock. A callback error ends the walk
-// before any subsequent record read.
+// before any subsequent record or page read.
 func (s *Store) Visit(ctx context.Context, visit func(Record) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.walk(ctx, func(r storedRecord) error {
+	return s.walk(ctx, func(key string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		r, err := s.read(ctx, key)
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return visit(r.Record)
 	})
 }
@@ -435,7 +422,14 @@ func (s *Store) Visit(ctx context.Context, visit func(Record) error) error {
 // populate the index or hold its refresh lock.
 func (s *Store) List(ctx context.Context) ([]Record, error) {
 	var records []storedRecord
-	err := s.walk(ctx, func(r storedRecord) error {
+	err := s.walk(ctx, func(key string) error {
+		r, err := s.read(ctx, key)
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 		records = append(records, r)
 		return nil
 	})

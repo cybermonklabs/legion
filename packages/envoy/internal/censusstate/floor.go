@@ -142,8 +142,8 @@ func (s *Store) CommitFloor(ctx context.Context, at FloorRead, next FloorProposa
 	if err != nil {
 		return FloorCommit{}, err
 	}
-	written, err := kvchunk.Write(ctx, kv, FloorKey, record, nil, at.layout, func(head []byte) (uint64, error) {
-		return kv.Update(FloorKey, head, at.Revision)
+	written, err := kvchunk.Write(ctx, kv, FloorKey, record, nil, at.layout, func(writeCtx context.Context, head []byte) (uint64, error) {
+		return kv.UpdateWithin(writeCtx, FloorKey, head, at.Revision)
 	}, s.now, s.logger(), floorRecordName, nil)
 	switch {
 	case err == nil && written.Stored:

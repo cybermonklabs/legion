@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"sync/atomic"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -34,6 +36,43 @@ func (kv *lifecycleFailures) Delete(key string, opts ...natsgo.DeleteOpt) error 
 	return kv.KeyValue.Delete(key, opts...)
 }
 
+func (kv *lifecycleFailures) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &lifecycleFailuresJS{KeyValue: inner, kv: kv}
+}
+
+type lifecycleFailuresJS struct {
+	jetstream.KeyValue
+	kv *lifecycleFailures
+}
+
+func (j *lifecycleFailuresJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+	if j.kv.writes.Load() {
+		return 0, natsgo.ErrTimeout
+	}
+	return j.KeyValue.Put(ctx, key, value)
+}
+
+func (j *lifecycleFailuresJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	if j.kv.writes.Load() {
+		return 0, natsgo.ErrTimeout
+	}
+	return j.KeyValue.Create(ctx, key, value, opts...)
+}
+
+func (j *lifecycleFailuresJS) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	if j.kv.writes.Load() {
+		return 0, natsgo.ErrTimeout
+	}
+	return j.KeyValue.Update(ctx, key, value, last)
+}
+
+func (j *lifecycleFailuresJS) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	if j.kv.deletes.Load() {
+		return natsgo.ErrTimeout
+	}
+	return j.KeyValue.Delete(ctx, key, opts...)
+}
+
 // Native errors, lost compares and maintenance writes are not registration changes. Valid
 // server-written values are removed without counting an end, as invalid values are.
 func TestSessionLifecycleIgnoresNativeRefusalsAndNonregistrations(t *testing.T) {
@@ -43,7 +82,10 @@ func TestSessionLifecycleIgnoresNativeRefusalsAndNonregistrations(t *testing.T) 
 		met := metrics.New()
 		faults := &lifecycleFailures{}
 		now := &clock{}
-		reg := lifecycleRegistry(t, setupNATS(t), met, WithSessionClock(now.Now), WithSessionLiveWindow(time.Minute), WithSessionGoneHorizon(2*time.Minute), WithSessionBucketWrap(func(kv natsgo.KeyValue) natsgo.KeyValue { faults.KeyValue = kv; return faults }))
+		reg := lifecycleRegistry(t, setupNATS(t), met, WithSessionClock(now.Now), WithSessionLiveWindow(time.Minute), WithSessionGoneHorizon(2*time.Minute), WithSessionBucketWrap(func(raw bus.KeyValue) bus.KeyValue {
+			faults.KeyValue = raw.Legacy()
+			return bus.NewKeyValue(faults, watchHandleFor(faults, raw.WatchHandle()), raw.Streams())
+		}))
 		const key = "ses_native_error"
 		faults.writes.Store(true)
 		if _, err := reg.PutWithin(testwait.Context(t), key, lifecycleEntry("one")); err == nil {

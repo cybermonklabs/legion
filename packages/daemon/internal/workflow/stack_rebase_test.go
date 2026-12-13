@@ -61,8 +61,16 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 				applyRefusingNothing(t, pool, engine, intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main",
 					HeadSHA: "rebased", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 
-				if got := recordedPR(t, pool, "LEGION-208"); got.HeadSHA != "rebased" || got.Base != "main" || got.MergeForward != nil {
-					t.Fatalf("after the rebase the pull request is at %q on %q with merge forward %+v, want rebased on main and none", got.HeadSHA, got.Base, got.MergeForward)
+				pr := recordedPR(t, pool, "LEGION-208")
+				if got := pr; got.HeadSHA != "rebased" || got.Base != "main" || got.MergeForward != nil {
+					t.Fatalf("after the rebase the pull request is at %q on %q with merge forward %+v, want rebased on main and no merge-forward ask", got.HeadSHA, got.Base, got.MergeForward)
+				}
+				if read := pr.ForwardRead; at.phase == phase.Merging {
+					if read == nil || read.ID == "" || read.Head != "rebased" || read.Answer != nil {
+						t.Fatalf("after the rebase in merging the forward read is %+v, want a pending read of rebased", read)
+					}
+				} else if read != nil {
+					t.Fatalf("after the rebase in %s the forward read is %+v, want none", at.phase, read)
 				}
 				if got := issuePhase(t, pool); got != at.phase {
 					t.Fatalf("after the rebase the issue is in %s, want it left in %s", got, at.phase)
@@ -73,10 +81,14 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 				if got := phaseRowOf(t, pool, claim.RoleImplementer); got.Pass != 0 {
 					t.Fatalf("after the rebase the implementer's row counts %d passes, want none", got.Pass)
 				}
-				// The rebase and the read queue nothing at all: no message to a role or to the
-				// architect, no worker start, no write to Dispatch.
-				if got := outboxKinds(t, pool); len(got) != 0 {
-					t.Fatalf("after the rebase the outbox holds %v, want nothing", got)
+				// In merging, the rebase queues its read-only observation, never a message,
+				// worker start or write to Dispatch. The other phases queue nothing.
+				var wantKinds []string
+				if at.phase == phase.Merging {
+					wantKinds = []string{"forward_merge_read"}
+				}
+				if got := outboxKinds(t, pool); !slices.Equal(got, wantKinds) {
+					t.Fatalf("after the rebase the outbox holds %v, want only %v", got, wantKinds)
 				}
 				if at.phase != phase.Merging {
 					return

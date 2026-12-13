@@ -55,9 +55,10 @@ func searchSplitSubjectsRead(t *testing.T, passOver string) string {
 }
 
 // searchSplitJoinedFile is one plan of the joined meaning statement in the one-project form, on
-// one side (searchQueryMeaningJoined, and main's mainAt4975SearchQueryMeaningJoined). A search
-// runs it for a project while the embeddings project_key fill is not done, and for every request
-// that names a filter (meaningStatementFor), and under Postgres's default auto plan cache its plan
+// one side (the head's weighted joined statement, search_split_test.go says what runs it, and
+// main's mainAt4975SearchQueryMeaningJoined). Main's search ran it for a project while the
+// embeddings project_key fill was not done, and for every request that named a filter
+// (meaningStatementFor), and under Postgres's default auto plan cache its plan
 // can change from the plan made for the values bound (a custom plan) to the generic plan after a
 // connection's fifth run of it. So the report prints, beside
 // the split and judged by no rule, each run's custom plan of it for each word, and the generic
@@ -89,12 +90,14 @@ func searchSplitJoinedRuns(t *testing.T, subjects searchSplitSubjects, runs int,
 	words := subjects.words()
 	values := map[string][]string{}
 	for _, word := range words {
-		_, values[word.class] = searchSplitBound(t, subjects, word, subjects.oneProject(), searchSplitMeaning)
+		for _, side := range searchSplitSides {
+			_, values[side+" "+word.class] = searchSplitBound(t, subjects, word, subjects.oneProject(), searchSplitMeaning, side)
+		}
 	}
 	joined := func(kind searchSplitPlanKind, file string, word searchSplitWord, side string, run int) searchSplitExplain {
 		return searchSplitExplain{kind: kind, file: filepath.Join("joined", file), word: word, side: side, run: run,
 			name: searchSplitPrepared(side, searchShapeMeaningJoined, false), sql: statements[side][searchShapeMeaningJoined].ranked,
-			settings: settings, values: values[word.class]}
+			settings: settings, values: values[side+" "+word.class]}
 	}
 	var list []searchSplitExplain
 	if _, shape := meaningStatementFor(searchKinds(0).statements(), subjects.Project, subjects.Filled, false); shape != searchShapeMeaningJoined {

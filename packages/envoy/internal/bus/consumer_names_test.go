@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func forgedWait(t *testing.T) context.Context { return rowWait(t) }
+
 // consumerNamesFile holds the answers of the module's nats-server to the page requests of the
 // stream's consumer names that consumerNamesOn sends: TestCaptureConsumerNamesPages writes it, and
 // TestTheConsumerNamesPagesAreReadAsTheServerAnswersThem reads it as a start reads each page.

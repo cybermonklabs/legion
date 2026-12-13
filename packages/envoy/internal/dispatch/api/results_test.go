@@ -782,7 +782,7 @@ const noDeletedBranch = ""
 // The deleted branch is named here rather than answered by `compare`, whose answer is
 // GitHub's compare `status`, because a 404 is a different shape of answer: it says nothing at
 // all about the commit, and the client reads it as a repository it cannot see
-// (delivery.Branches.CommitOnBranch, which holds the pair off for five minutes and answers
+// (delivery.Branches.ApplyCommitOnBranch, which holds the pair off for five minutes and answers
 // unknown meanwhile). It is a variant rather than a widening of the signature above for the
 // reason that one is a variant of resultsGitHubHolding: every call site of that one is about
 // a GitHub holding every branch it is asked about.
@@ -2259,7 +2259,7 @@ func TestAfterMergeResultStandsAtItsMergedBranchWithNoAppKey(t *testing.T) {
 	recordMerge(t, database, "acme/widgets", 53, issue.Key, "integration/x")
 	// The answer a compare read of the merged branch left behind before the App key went
 	// away: that branch does not carry this commit. It is read before any call to GitHub, so
-	// the walk ends on it rather than on a read nobody can make (delivery.CommitOnBranch).
+	// the walk ends on it rather than on a read nobody can make (delivery.Branches.ApplyCommitOnBranch).
 	writeBranchAnswer(t, database, "acme/widgets", "integration/x", strayCommit, false)
 
 	merge := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", baseMergeCommit, nil)))
@@ -2443,6 +2443,9 @@ func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *test
 			"state":"open","merged":false,"updated_at":"2026-01-01T00:00:00Z",
 			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main"}}]`, issueKey+" work", headCommit)
 	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `[]`)
+	})
 	upstream := httptest.NewServer(mux)
 	testcleanup.Add(t, upstream.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
@@ -2502,9 +2505,8 @@ func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsA
 			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
 			title, repo, headCommit, repo)
 	})
-	// The title names a candidate held to acme/gadgets, so the read-through keeps it without
-	// paging the commit messages, the fifth source; the handler answers an empty page for a read
-	// that asks anyway.
+	// The read-through checks commit trailers before accepting a title mention. The empty
+	// commit page leaves the title's first held candidate in place.
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[]`)
 	})

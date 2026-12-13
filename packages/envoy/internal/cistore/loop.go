@@ -324,7 +324,7 @@ func schedule(st cachedRecord, now int64, debounce time.Duration) (scheduleReaso
 	}
 	if claimFresh(st, now, debounce) {
 		at := st.Claim.ClaimedAt + claimWindow(st.Claim, debounce).Milliseconds() + 1
-		if g := st.LastEventAt + (debounce + handoverGrace).Milliseconds(); st.Schema == 0 && g < at {
+		if g := st.LastEventAt + (debounce + handoverGrace).Milliseconds(); st.legacySchema && g < at {
 			at = g
 		}
 		if st.Claim.Verify {
@@ -585,7 +585,7 @@ const heldRunningNamed = 20
 // tick or pass logs it twice, and a change of the hold alone owes it once more. The pass logs what
 // is owed once it has let z.mu go (logOwed). Callers hold z.mu.
 func (z *summarizer) oweHeldLocked(key string, r cachedRecord) {
-	mark := heldMark{snapshot: r.snapshot, overflowed: r.Overflowed, legacy: r.Schema == 0, claimed: r.Claim != nil}
+	mark := heldMark{snapshot: r.snapshot, overflowed: r.Overflowed, legacy: r.legacySchema, claimed: r.Claim != nil}
 	if z.heldLogged[key] == mark {
 		return
 	}

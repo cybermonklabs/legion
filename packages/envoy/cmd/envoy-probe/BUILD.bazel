@@ -4,7 +4,6 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 go_library(
     name = "envoy-probe_lib",
     srcs = [
-        "clock_observation.go",
         "clock_real.go",
         "main.go",
     ],
@@ -13,7 +12,6 @@ go_library(
     deps = [
         "//packages/envoy/cmd/envoy-probe/probe",
         "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
     ],
 )
 

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -127,9 +128,9 @@ func awaitNativeArrival(t *testing.T, what string, arrived <-chan struct{}) {
 }
 
 // wrap is the hold over kv, for WithSessionBucketWrap.
-func (kv *nativeHold) wrap(legacy natsgo.KeyValue) natsgo.KeyValue {
-	kv.KeyValue = legacy
-	return kv
+func (kv *nativeHold) wrap(raw bus.KeyValue) bus.KeyValue {
+	kv.KeyValue = raw.Legacy()
+	return bus.NewKeyValue(kv, watchHandleFor(kv, raw.WatchHandle()), raw.Streams())
 }
 
 // take reports whether this call of key is the one the hold holds, disarming it.
@@ -156,6 +157,37 @@ func (kv *nativeHold) Delete(key string, opts ...natsgo.DeleteOpt) error {
 	<-kv.release
 	err := kv.KeyValue.Delete(key, opts...)
 	kv.answered <- err
+	return err
+}
+
+func (kv *nativeHold) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &nativeHoldJS{KeyValue: inner, kv: kv}
+}
+
+type nativeHoldJS struct {
+	jetstream.KeyValue
+	kv *nativeHold
+}
+
+func (j *nativeHoldJS) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	if !j.kv.take(key, false) {
+		return j.KeyValue.Update(ctx, key, value, last)
+	}
+	close(j.kv.arrived)
+	<-j.kv.release
+	revision, err := j.KeyValue.Update(ctx, key, value, last)
+	j.kv.answered <- err
+	return revision, err
+}
+
+func (j *nativeHoldJS) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	if !j.kv.take(key, true) {
+		return j.KeyValue.Delete(ctx, key, opts...)
+	}
+	close(j.kv.arrived)
+	<-j.kv.release
+	err := j.KeyValue.Delete(ctx, key, opts...)
+	j.kv.answered <- err
 	return err
 }
 

@@ -102,14 +102,15 @@ body: |-
   and derives the returned layout after its retained sample. Materialization bounds charge the
   decoded delivery target type and owned decoded time locations on `Received` and `NextTry`
   separately from their gob encoding.
-  Held refresh scans and admin listings (`Visit`/`List`) enumerate each route's messages directly
-  from the stream leader via `KeyValue.NextFromLeader` (`STREAM.MSG.GET` with `seq` and
-  `next_by_subj` over bounded confirmed-request reply channels) with a tail pass, stream-recreation
-  fence and leader verification before erasing unvisited hints, eliminating `STREAM.INFO` key
-  listing from `held`. The held scheduling index packs entries to 48 bytes in per-route dense
-  512-entry slabs indexed by route-tagged `uint32` hash and heap handles with quarter-full shrink,
-  reducing its conservative maximum-population bound from 6,881,952,000 B to 820,712,016 B and
-  resize transient from 301,989,888 B to 33,554,432 B.
+  Held refresh scans enumerate each route's messages directly from the stream leader via
+  `KeyValue.NextFromLeader` (`STREAM.MSG.GET` with `seq` and `next_by_subj` over bounded
+  confirmed-request reply channels) with a tail pass, stream-recreation fence and leader
+  verification before erasing unvisited hints, eliminating `STREAM.INFO` key listing from refresh
+  (admin `Visit`/`List` keeps `VisitStoredKeys` + leader reads for complete distinct listing).
+  The held scheduling index packs entries to 48 bytes in per-route dense 512-entry slabs indexed
+  by route-tagged `uint32` hash and heap handles with quarter-full shrink, reducing its
+  conservative maximum-population bound from 6,881,952,000 B to 820,712,016 B and resize transient
+  from 301,989,888 B to 33,554,432 B.
   Local incoming durable prefetch budgets persist per route across pull rebinds while prior
   handlers finish, and `contracts` Slack display-tree normalization walks iteratively without
   unbounded call-stack recursion.

@@ -90,9 +90,10 @@ const heartbeatTimeout = 2 * time.Second
 // meanwhile are serialised the same way (Registration.renew).
 // It is a single 64-bit key ("DPROCREG"): every other single-key advisory lock of the server is
 // either a hashtext, which Postgres widens from 32 bits and so never reaches this value, or one of
-// three fixed keys of their own (the migration runner's 8150001 in store/store.go, the events'
-// commit order "DISPATCH" in events/broker.go and the file backfill's "LEGION52" in
-// files/backfill.go), and the two-key form other locks take is a key space of its own.
+// four fixed keys of their own (the migration runner's 8150001 in store/store.go, the search index
+// build's "SRCHIDXB" in store/search_indexes.go, the events' commit order "DISPATCH" in
+// events/broker.go and the file backfill's "LEGION52" in files/backfill.go), and the two-key form
+// other locks take is a key space of its own.
 const registryLock int64 = 0x4450524F43524547
 
 // pruneLease is the duty.Exclusive lease the prune loop runs under, so one process prunes per
@@ -131,6 +132,9 @@ type Instance struct {
 	// CILoopsIntake. admit writes it in server_process_ci_loops, and a heartbeat that rejoins
 	// writes it again from here (Registration.renew), so the fact lasts as long as the process.
 	CILoops string
+	// MergeableReadSince is this print process's database-clock boot cutoff. Zero registers no
+	// mergeability barrier. It is retained across re-admission but is not a liveness clock.
+	MergeableReadSince time.Time
 	// Clock is the clock Register's wait between two admissions and the heartbeat's ticks run on;
 	// nil means clock.Real(). Which rows are live is measured on the database's clock whatever it
 	// is, so a test hands a clocktest.Fake and moves it past Register's give-up while a live peer
@@ -265,6 +269,25 @@ func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the live server processes: %w", err)
 	}
+	return collectLive(rows)
+}
+
+// QueueLive queues in b the read Live makes, for a caller that sends it beside other reads in one
+// round trip: once b has run, live holds what Live would have returned. The fleet guard of an ask
+// block's write is its one caller (docs' blockWriteReads).
+//
+// kept for one release: roll-window-attributes
+// kept for one release: stored-ask-state
+func QueueLive(b *pgx.Batch, live *[]Process) {
+	b.Queue(selectLive, LiveWindow.Seconds()).Query(func(rows pgx.Rows) error {
+		read, err := collectLive(rows)
+		*live = read
+		return err
+	})
+}
+
+// collectLive reads the rows of selectLive into processes, and closes rows.
+func collectLive(rows pgx.Rows) ([]Process, error) {
 	defer rows.Close()
 	var live []Process
 	for rows.Next() {
@@ -547,16 +570,16 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // and stamps the earlier build's mark (migration 20261115200014), which a registration of this
 // build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
 // column's default, 0, is an earlier build's, which legion's startBlocked reads
-// (EarlierLegionIntake). In the same statement, fed by the server_processes row, it writes id's
-// rows in server_process_keyword_spec_vectors, with KeywordSpecVectors,
-// server_process_excerpts_owed_by_document and server_process_ci_loops, with instance's CILoops
-// (ciLoops), where they are not there already. A process with no keyword row reads as 0
-// (EarlierKeywordSpecVectors); one with no excerpt row reads owed excerpts from refs alone
-// (ExcerptsOwedByRow); one with no CI loops row runs the CI loops (CILoopRunners). Only the last of
-// the three facts is carried by Instance, so a heartbeat that rejoins writes it as the process
-// registered it. Their tables, not columns of server_processes, hold them so their migrations take
-// no lock on server_processes, which every page reads (migrations 20261202072449, 20261205112557
-// and 20261210111937).
+// (EarlierLegionIntake). In the same statement, fed by the registry row, it writes the process's
+// feature rows in server_process_keyword_spec_vectors, with KeywordSpecVectors,
+// server_process_ci_loops, with instance's CILoops (ciLoops), server_process_excerpts_owed_by_document
+// and, for a print-enabled Instance, server_process_mergeable_barriers. A process with no keyword
+// row reads as 0 (EarlierKeywordSpecVectors); one with no CI loops row runs the CI loops
+// (CILoopRunners); one with no excerpt row reads owed excerpts from refs alone (ExcerptsOwedByRow);
+// one with no barrier row requires no mergeability cutoff. The CI loops and the barrier are carried
+// by Instance, so a heartbeat that rejoins writes them as the process registered them. Feature
+// tables, not columns of server_processes, hold these facts so their migrations take no lock on the
+// registry that every page reads.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -570,6 +593,10 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		if err := keySetsShared(peer, instance.SigningKeys); err != nil {
 			return err, nil
 		}
+	}
+	var mergeableReadSince *time.Time
+	if !instance.MergeableReadSince.IsZero() {
+		mergeableReadSince = &instance.MergeableReadSince
 	}
 	if _, err := tx.Exec(ctx, `
 		with registered as (
@@ -587,13 +614,17 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			insert into server_process_ci_loops (instance, ci_loops)
 			select instance, $12::text from registered
 			on conflict (instance) do nothing
+		), excerpts as (
+			insert into server_process_excerpts_owed_by_document (instance)
+			select instance from registered
+			on conflict (instance) do nothing
 		)
-		insert into server_process_excerpts_owed_by_document (instance)
-		select instance from registered
-		on conflict (instance) do nothing`,
+		insert into server_process_mergeable_barriers (instance, read_since)
+		select instance, $13::timestamptz from registered where $13::timestamptz is not null
+		on conflict (instance) do update set read_since = excluded.read_since`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, ciLoops(instance)); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, ciLoops(instance), mergeableReadSince); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -797,18 +828,16 @@ type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// deregister deletes process id's server_processes row and its rows in the three registration
-// tables in one statement (deregisterStatement).
+// deregister deletes process id's registry and feature rows in one statement (deregisterStatement).
 func deregister(ctx context.Context, db execer, id string) error {
 	_, err := db.Exec(ctx, deregisterStatement, id)
 	return err
 }
 
-// deregisterStatement deletes process $1's server_processes row first, then its rows in
-// server_process_keyword_spec_vectors, server_process_ci_loops and
-// server_process_excerpts_owed_by_document through the returning CTE, in one statement and so one
-// transaction. This matches admit's and pruneStatement's lock order: server_processes before any
-// registration table.
+// deregisterStatement deletes the registry row before all of its feature rows, in
+// server_process_keyword_spec_vectors, server_process_ci_loops, server_process_mergeable_barriers
+// and server_process_excerpts_owed_by_document, through the returning CTE in one statement and so
+// one transaction, matching admit's and pruneStatement's lock order.
 const deregisterStatement = `
 	with removed as (
 		delete from server_processes where instance = $1
@@ -817,11 +846,13 @@ const deregisterStatement = `
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
 	), loops as (
 		delete from server_process_ci_loops c using removed where c.instance = removed.instance
+	), barriers as (
+		delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
 	)
 	delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`
 
 // RunPrune deletes, every PruneInterval until ctx ends, the rows whose heartbeat is older than
-// PruneAge by the database's clock, each with its three registration rows (pruneStatement): what
+// PruneAge by the database's clock, with their feature registration rows (pruneStatement): what
 // processes that died without deregistering left behind.
 // Each pass runs under pruneLease, so one process prunes per period however many serve the
 // database. The ticks are duty.RunLeased's, a ticker's: the first one interval after the call,
@@ -839,9 +870,10 @@ func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases) {
 }
 
 // pruneStatement is one pass of RunPrune: it deletes each server_processes row whose heartbeat is
-// older than $1 seconds of the database's now(), and each pruned process's rows in the three
-// registration tables, in one statement and so one transaction (deregisterStatement says why),
-// and answers how many processes it pruned.
+// older than $1 seconds of the database's now(), and its feature registrations, in the CI loops,
+// keyword, excerpt and barrier tables, in one statement and so one transaction (deregisterStatement
+// says why). It also removes barrier rows an older prune orphaned. It answers the number of
+// registry rows.
 const pruneStatement = `
 	with pruned as (
 		delete from server_processes where heartbeat_at < now() - make_interval(secs => $1)
@@ -852,6 +884,10 @@ const pruneStatement = `
 		delete from server_process_ci_loops c using pruned where c.instance = pruned.instance
 	), excerpts as (
 		delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
+	), barriers as (
+		delete from server_process_mergeable_barriers b
+		where b.instance in (select instance from pruned)
+			or not exists (select from server_processes p where p.instance = b.instance)
 	)
 	select count(*) from pruned`
 

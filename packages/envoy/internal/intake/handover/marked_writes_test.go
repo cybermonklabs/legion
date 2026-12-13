@@ -113,12 +113,17 @@ func revisionOf(revision uint64) string { return strconv.FormatUint(revision, 10
 // key's revision and a stale one refused; a Delete and a Purge with no option; a stale DeleteExact
 // that leaves the newer record and returns its conflict, and one at the newest revision; DeleteAt
 // and DeleteAtRead at the revision read; DeleteAt's recovery of a record the server stored by a
-// RePublish, both its deletes marked, each at its own revision; and the refusals of a Delete and a
-// Purge given a nats.DeleteOpt and of a DeleteExact at revision 0, none of them sent.
+// RePublish, both its deletes marked, each at its own revision; the calls under a context, a
+// PutWithin, a CreateWithin of a new key, one over a live value refused and one over DeleteWithin's
+// marker, an UpdateWithin and a stale one refused, and a stale DeleteExactWithin and one at the
+// newest revision; and the refusals of a Delete and a Purge given a nats.DeleteOpt, of a
+// DeleteWithin given a jetstream.KVDeleteOpt and of a DeleteExact and a DeleteExactWithin at
+// revision 0, none of them sent.
 func TestEveryWriteOfTheProcessorCarriesItsMark(t *testing.T) {
 	t.Parallel()
-	writes := []string{"Create", "Delete", "DeleteAt", "DeleteAtRead", "DeleteExact", "Purge", "Put", "PutString", "Update"}
-	reads := []string{"Get", "GetFromLeader", "GetLatest", "GetLatestFromLeader", "GetRevision", "GetRevisionFromLeader", "HeldEntries",
+	writes := []string{"Create", "CreateWithin", "Delete", "DeleteAt", "DeleteAtRead", "DeleteExact", "DeleteExactWithin", "DeleteWithin",
+		"Purge", "Put", "PutString", "PutWithin", "Update", "UpdateWithin"}
+	reads := []string{"Get", "GetFromLeader", "GetLatest", "GetLatestFromLeader", "GetRevision", "GetRevisionFromLeader", "GetWithin", "HeldEntries",
 		"NewestFromLeader", "NextFromLeader", "ReadFromLeader", "ReadHistory", "ReadStored", "ReadStreamState", "RefusesDelete", "RefusesRead", "RefusesWrite",
 		"Status", "StoredKeys", "VisitStoredKeys", "WatchFilteredKeys", "WatchKeys"}
 	unmarkedHandles := []string{"Legacy", "Streams", "WatchHandle"}
@@ -247,13 +252,49 @@ func TestEveryWriteOfTheProcessorCarriesItsMark(t *testing.T) {
 	wantMarked(t, "DeleteAt's recovery", r.newest(t, "marked_at_server").Header, "DEL", revisionOf(republished))
 	covered["DeleteAt"], covered["DeleteAtRead"] = true, true
 
+	revision, err = kv.PutWithin(t.Context(), "marked_put_within", value)
+	require.NoError(t, err)
+	wantMarked(t, "PutWithin", r.stored(t, revision).Header, "", "")
+	created, err = kv.CreateWithin(t.Context(), "marked_within", value)
+	require.NoError(t, err)
+	wantMarked(t, "CreateWithin of a new key", r.stored(t, created).Header, "", "0")
+	_, err = kv.CreateWithin(t.Context(), "marked_within", value)
+	require.ErrorIs(t, err, natsgo.ErrKeyExists, "a CreateWithin over a live value")
+	require.True(t, bus.IsCASConflict(err))
+	require.Equal(t, created, r.newest(t, "marked_within").Sequence, "a CreateWithin over a live value stored nothing")
+	updated, err = kv.UpdateWithin(t.Context(), "marked_within", value, created)
+	require.NoError(t, err)
+	wantMarked(t, "UpdateWithin", r.stored(t, updated).Header, "", revisionOf(created))
+	_, err = kv.UpdateWithin(t.Context(), "marked_within", value, created)
+	require.ErrorIs(t, err, natsgo.ErrKeyExists, "a stale UpdateWithin")
+	require.True(t, bus.IsCASConflict(err))
+	require.Equal(t, updated, r.newest(t, "marked_within").Sequence, "a stale UpdateWithin stored nothing")
+	require.NoError(t, kv.DeleteWithin(t.Context(), "marked_within"))
+	marker := r.newest(t, "marked_within")
+	wantMarked(t, "DeleteWithin", marker.Header, "DEL", "")
+	recreated, err := kv.CreateWithin(t.Context(), "marked_within", value)
+	require.NoError(t, err, "a CreateWithin over DeleteWithin's marker")
+	wantMarked(t, "a CreateWithin over DeleteWithin's marker", r.stored(t, recreated).Header, "", revisionOf(marker.Sequence))
+	newer, err = kv.PutWithin(t.Context(), "marked_within", []byte(`{"delivery":"newer"}`))
+	require.NoError(t, err)
+	err = kv.DeleteExactWithin(t.Context(), "marked_within", recreated)
+	require.True(t, bus.IsCASConflict(err), "a stale DeleteExactWithin = %v, want its conflict", err)
+	require.ErrorIs(t, err, natsgo.ErrKeyRevisionMismatch)
+	require.Equal(t, newer, r.newest(t, "marked_within").Sequence, "a stale DeleteExactWithin took the newer record")
+	require.NoError(t, kv.DeleteExactWithin(t.Context(), "marked_within", newer))
+	wantMarked(t, "DeleteExactWithin", r.newest(t, "marked_within").Header, "DEL", revisionOf(newer))
+	covered["PutWithin"], covered["CreateWithin"], covered["UpdateWithin"] = true, true, true
+	covered["DeleteWithin"], covered["DeleteExactWithin"] = true, true
+
 	kept, err := kv.Put("marked_refused", value)
 	require.NoError(t, err)
-	var deleteErr, purgeErr, exactErr error
+	var deleteErr, purgeErr, exactErr, withinErr, exactWithinErr error
 	sent = r.sent(t, "marked_refused", func() {
 		deleteErr = kv.Delete("marked_refused", natsgo.LastRevision(kept))
 		purgeErr = kv.Purge("marked_refused", natsgo.LastRevision(kept))
 		exactErr = kv.DeleteExact("marked_refused", 0)
+		withinErr = kv.DeleteWithin(t.Context(), "marked_refused", jetstream.LastRevision(kept))
+		exactWithinErr = kv.DeleteExactWithin(t.Context(), "marked_refused", 0)
 	})
 	for _, refused := range []struct {
 		name      string
@@ -262,6 +303,8 @@ func TestEveryWriteOfTheProcessorCarriesItsMark(t *testing.T) {
 		{"a Delete given a nats.DeleteOpt", deleteErr, bus.ErrUnmarkable},
 		{"a Purge given a nats.DeleteOpt", purgeErr, bus.ErrUnmarkable},
 		{"a DeleteExact at revision 0", exactErr, bus.ErrNoRevision},
+		{"a DeleteWithin given a jetstream.KVDeleteOpt", withinErr, bus.ErrUnmarkable},
+		{"a DeleteExactWithin at revision 0", exactWithinErr, bus.ErrNoRevision},
 	} {
 		require.ErrorIs(t, refused.err, refused.want, refused.name)
 		require.ErrorIs(t, refused.err, bus.ErrRefused, refused.name)

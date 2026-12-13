@@ -212,7 +212,7 @@ func NewHarnessUsers(password string, includeNOJS bool) []AuthUserSpec {
 	}
 	users := []AuthUserSpec{
 		harness(HarnessUser, AccountENVOY, natsgrant.Permissions{
-			Publish:   append([]string{authJSAPI + "INFO"}, natsgrant.KVRead(bus.CensusBucket)...),
+			Publish:   append([]string{authJSAPI + "INFO"}, censusKVRead(bus.CensusBucket)...),
 			Subscribe: []string{authInboxes},
 		}),
 		harness(HarnessAdminUser, AccountENVOY, natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}),
@@ -223,6 +223,18 @@ func NewHarnessUsers(password string, includeNOJS bool) []AuthUserSpec {
 		users = append(users, harness(HarnessNOJSUser, AccountNOJS, natsgrant.Permissions{Publish: []string{authJSAPI + ">"}, Subscribe: []string{authInboxes}}))
 	}
 	return users
+}
+
+func censusKVRead(bucket string) []string {
+	stream := "KV_" + bucket
+	return []string{
+		authJSAPI + "STREAM.INFO." + stream,
+		authJSAPI + "DIRECT.GET." + stream + ".>",
+		authJSAPI + "STREAM.MSG.GET." + stream,
+		authJSAPI + "CONSUMER.CREATE." + stream + ".>",
+		authJSAPI + "CONSUMER.DELETE." + stream + ".>",
+		"$JS.FC." + stream + ".>",
+	}
 }
 
 // checkGeneration refuses an instance id that is not one word (authInstanceID) and a machine id

@@ -224,7 +224,8 @@ type verifyRequest struct {
 // requestVerify writes the verify request of head for generation and claimID and answers the
 // revision the write got. It is a put, never a compare-and-swap: every write gets a revision past
 // every earlier one, which is all a request needs, and a request another listener wrote for the
-// head is served by the same read.
+// head is served by the same read. The put is sent under ctx (bus.KeyValue.PutWithin), as every
+// write kvCall leaves running when ctx ends is.
 func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, generation uint64, claimID string) (uint64, error) {
 	buf, err := json.Marshal(verifyRequest{Kind: verifyKeyPrefix, Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA, Generation: generation, ClaimID: claimID})
 	if err != nil {
@@ -232,18 +233,19 @@ func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, genera
 	}
 	kv := s.kv()
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
-	return kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.Put(key, buf) })
+	return kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.PutWithin(ctx, key, buf) })
 }
 
 // dropRequest deletes the verify request of the record under key where the bucket still holds it
 // at revision, the summary loop's own: a request written since is another listener's, or a later
-// one, and stays, whoever stored it (bus.KeyValue.DeleteExact, the one strict delete at revision).
+// one, and stays, whoever stored it. The delete is the one strict delete at revision, sent under
+// the RecordWait it waits within (bus.KeyValue.DeleteExactWithin).
 func (s *Store) dropRequest(key string, revision uint64) {
 	ctx, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
 	kv := s.kv()
 	_, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.DeleteExact(verifyKeyPrefix+"."+key, revision)
+		return struct{}{}, kv.DeleteExactWithin(ctx, verifyKeyPrefix+"."+key, revision)
 	})
 	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
 		s.logger.Warn("checks verify request not deleted", slog.String("key", key), slog.Uint64("request", revision), slog.String("error", err.Error()))
@@ -501,15 +503,15 @@ func (w *Writer) MarkVerifyComparison(ctx context.Context, request contracts.CIV
 
 // DoneVerifying deletes head's verify request if the bucket still holds it at revision, the one
 // the caller answered or gave up. A request written since is a newer one, which the delete leaves
-// for the next read, whoever stored it (bus.KeyValue.DeleteExact, the one strict delete at
-// revision), and a request already gone is no error. A request it deleted, or found gone,
-// leaves the process's watch of the requests at once (VerifyWatch.drop): one gone with no delete
-// marker brings the watch nothing that would take it out.
+// for the next read, whoever stored it, and a request already gone is no error. A request it
+// deleted, or found gone, leaves the process's watch of the requests at once (VerifyWatch.drop):
+// one gone with no delete marker brings the watch nothing that would take it out. The delete is the
+// one strict delete at revision, sent under ctx (bus.KeyValue.DeleteExactWithin).
 func (w *Writer) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {
 	kv := w.store.kv()
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
 	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.DeleteExact(key, revision)
+		return struct{}{}, kv.DeleteExactWithin(ctx, key, revision)
 	})
 	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
 		return err
