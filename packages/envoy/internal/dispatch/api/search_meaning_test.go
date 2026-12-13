@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -962,54 +961,6 @@ func TestALongBlocksTailIsFoundByMeaning(t *testing.T) {
 	}
 }
 
-// TestALongDocumentBlocksTailIsFoundByMeaningAtACut is TestALongBlocksTailIsFoundByMeaning's
-// document: one document block longer than embed.MaxInputRunes, whose only distinctive passage is
-// at its end. The whole-text row windows replaced carried the document's first MaxInputRunes
-// runes, so that passage had no vector and no query reached it; the block is embedded as the
-// pieces that cover it, and the piece holding its tail is the only one this query matches. The
-// query shares no term with the document, so no keyword leg can find it, and the hit names the
-// long block and opens the document at it. The search is at a cut taken once the pieces were
-// embedded, since the present finds no document by meaning alone (searchMeaningUnindexedKinds)
-// and a search at a cut does (searchAsOfMeaningBody).
-func TestALongDocumentBlocksTailIsFoundByMeaningAtACut(t *testing.T) {
-	t.Parallel()
-	const tail = "Vernier scales are read against the limb."
-	w := newSearchAtCutWorld(t, "TAIL", "Long block", "Body text.")
-	filler := strings.Repeat("Routine survey notes repeated at length. ", 1+(embed.MaxInputRunes+2000)/40)
-	body := filler + tail + "\n"
-	if len(body) <= embed.MaxInputRunes {
-		t.Fatalf("the document is %d characters, want more than embed.MaxInputRunes (%d)", len(body), embed.MaxInputRunes)
-	}
-	artifact := uploadSearchDocument(t, w.handler, w.issue, "long.md", body)
-
-	// The upload records the document's blocks and leaves their windows to the tick. The piece
-	// holding the tail is the only window mapped to a match: it is a later piece of one block, so
-	// the passage it holds is past where a whole-text row ever reached.
-	windowOwedOwners(t, w.served.deps)
-	block := embedLongBlocksTail(t, w.database, w.embedder, "document_block", artifact.ID, tail)
-	processAllPending(t, w.database, w.embedder)
-	cut := w.cut(t)
-	w.fill(t, cut)
-
-	if words := w.searchAt(t, keywords(searchAtCutQuery), cut); words.hit("document", artifact.ID) != nil {
-		t.Fatalf("the keyword search at the cut finds the document, so its hit below need not be the meaning arm's: %+v", words.Results)
-	}
-	at := w.searchAt(t, meaning(searchAtCutQuery), cut)
-	if at.Degraded != "" {
-		t.Fatalf("the search at the cut answered degraded %q: its meaning arms did not run", at.Degraded)
-	}
-	hit := at.hit("document", artifact.ID)
-	if hit == nil {
-		t.Fatalf("the search at the cut misses the document whose tail its query matches: %+v", at.Results)
-	}
-	if hit.BlockID == nil || *hit.BlockID != block {
-		t.Fatalf("block_id = %v, want the long block %q", hit.BlockID, block)
-	}
-	if want := "#b-" + text.EncodeBlockID(block); !strings.HasSuffix(hit.Href, want) {
-		t.Fatalf("href = %q, want it to end at the block that matched (%s)", hit.Href, want)
-	}
-}
-
 // embedLongBlocksTail maps the one window of ownerKey's windows of kind that holds tail to a
 // vector near the query, fails t unless that window is a piece of one long block past its first
 // (itemblocks' pieces, `<block>/p<n>`), and answers that block's id.
@@ -1126,27 +1077,6 @@ func TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows(t *testing.T) {
 	searchHit(t, response, "ask", ask)
 }
 
-// crowdCommentWindows writes as many comment windows of project as rows says, every one of
-// them at vector, straight into embeddings: the crowd a project-scoped search has to be
-// answered past.
-// They are settled rows of the configured identity (embedded_hash = content_hash, so the queue
-// has nothing to do with them) under ids of the shape a real window carries,
-// "comment/<uuid>#b1", and they belong to no comment: what a candidate CTE reads of a window is
-// the row itself - its kind, its vector, its model and now its project - so a crowd of rows
-// consumes the arm's candidate limit exactly as a crowd of windows of real comments would, at
-// one statement instead of a thousand writes.
-func crowdCommentWindows(t *testing.T, database *store.Store, embedder embed.Embedder, project string, rows int, vector []float32) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
-		select 'comment_block', 'comment/' || gen_random_uuid()::text || '#b1', 'a window of another project',
-		       md5(n::text), md5(n::text), $1, $2::vector, now(), array['b1'], $3
-		from generate_series(1, $4) n
-	`, embedder.Identity(), embed.Literal(vector), project, rows); err != nil {
-		t.Fatalf("write %d comment windows of %s: %v", rows, project, err)
-	}
-}
-
 // TestProjectScopedSearchFindsItsMessagesPastMoreNearerWindowsThanTheArmTakes holds a window
 // arm's project predicate inside its candidate limit. The arm takes searchWindowCandidates
 // windows through its index. A project filter above that limit would let the windows of every
@@ -1182,11 +1112,10 @@ func TestProjectScopedSearchFindsItsMessagesPastThatCrowdWhileTheFillIsStillLabe
 // anything MINE owns. A search scoped to MINE finds all three of its messages.
 //
 // The crowd is windows of one real message of LOUD (crowdOneItemsWindows): the message arm joins
-// each window to its message inside the candidate select, so a window of no message
-// (crowdCommentWindows' shape) would be dropped before the limit and crowd nothing. The control
-// is the same query with no project: unscoped, the arm's whole candidate set is the crowd, and
-// MINE's messages are returned by nothing, which makes the scoped assertion a test of the
-// predicate's place rather than of the fixture.
+// each window to its message inside the candidate select, so a window of no message would be
+// dropped before the limit and crowd nothing. The control is the same query with no project:
+// unscoped, the arm's whole candidate set is the crowd, and MINE's messages are returned by nothing,
+// which makes the scoped assertion a test of the predicate's place rather than of the fixture.
 func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filled bool) {
 	t.Helper()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
@@ -1245,12 +1174,12 @@ func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filled bool) {
 // searchWindowCandidates+1 windows, one more than the arm takes and every one of them nearer to
 // the query than the message under test, of one real message - of bob rather than alice, on an
 // issue in todo rather than in triage, written before the watermark rather than after it. Real,
-// because each filter reads the message's own row and its issue, and a window of no message
-// (crowdCommentWindows' shape) is dropped by the arm's own join instead, which would hold nothing
-// about the filters. The crowd is of the same project as the message, so a project predicate
-// cannot be what cuts it in the scoped case either. The control is the same search with no
-// filter, unscoped and scoped: there the crowd is the arm's whole candidate set, so the message
-// under test is not found, and what finds it in each case is the filter.
+// because each filter reads the message's own row and its issue, and a window of no message is
+// dropped by the arm's own join instead, which would hold nothing about the filters. The crowd is
+// of the same project as the message, so a project predicate cannot be what cuts it in the scoped
+// case either. The control is the same search with no filter, unscoped and scoped: there the crowd
+// is the arm's whole candidate set, so the message under test is not found, and what finds it in
+// each case is the filter.
 //
 // The fill's row reads done, so the unfiltered scoped control runs the statement a deployment
 // past the fill runs, which reads the project on the window row (meaningStatementFor).
@@ -1326,9 +1255,9 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 
 // crowdOneItemsWindows writes rows windows of the item of kind whose windows' owner key is owner
 // (cutItem.owner: a post's `<kind>/<id>`, a document's id), all embedded at vector, of the window
-// kind its arm reads (searchMeaningArmKinds). Unlike crowdCommentWindows, its windows join a real
-// item, so status, author, date and visibility tests can reject them. The "#c<n>" suffix avoids the
-// "#b<n>" windows the block index writes for that item.
+// kind its arm reads (searchMeaningArmKinds). Its windows join a real item, so status, author, date
+// and visibility tests can reject them. The "#c<n>" suffix avoids the "#b<n>" windows the block
+// index writes for that item.
 func crowdOneItemsWindows(
 	t *testing.T, database *store.Store, embedder embed.Embedder, kind, owner, project string, rows int, vector []float32,
 ) {

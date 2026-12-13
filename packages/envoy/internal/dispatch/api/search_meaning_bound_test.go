@@ -1388,8 +1388,10 @@ func holdWaitingKeywordStatement(t *testing.T, answer *httptest.ResponseRecorder
 // meaning, and meaning naming the project, each with no filter, which ranks first, and narrowed by
 // its author, which reads whole. searchNoKind's six run through runSearch with that set and the
 // cut in their parameters and on their context, since no request names that set. Each search is
-// held to the one text it names, run once, and the test ends by requiring that each of the 192
-// texts ran inside its bounded transaction.
+// held to the one text it names, run once, and the test ends by requiring that each of the 176
+// texts ran inside its bounded transaction. A set that names documents, comments or both and no
+// other kind, and searchNoKind, has no meaning arm at a cut, so its meaning searches run its
+// keyword statement under the keyword bound: those four sets build two texts each.
 func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
@@ -1422,11 +1424,12 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 	}
 	sets := len(searchStatementsByKinds)
 	textOf := func(set searchKinds, of reading) string {
+		meaning := of.meaning && set|searchMeaningUnindexedKinds != searchNoKind
 		statement := searchAsOfQuery(versions, of.ranksFirst, set)
-		if of.meaning {
+		if meaning {
 			statement = searchAsOfMeaningQuery(versions, of.ranksFirst, set)
 		}
-		if of.scoped {
+		if meaning && of.scoped {
 			statement = searchAsOfMeaningScopedQuery(versions, of.ranksFirst, set)
 		}
 		bound, err := asof.Bind(statement, cut)
@@ -1435,18 +1438,29 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 		}
 		return bound
 	}
-	// texts names each text and holds it to the statement_timeout setting of its own.
+	// texts names each text by the first reading that builds it and holds it to the
+	// statement_timeout setting of its own.
 	texts := map[string]struct{ name, bound string }{}
+	want := 0
 	for set := range searchKinds(sets) {
+		if set|searchMeaningUnindexedKinds == searchNoKind {
+			want += 2
+		} else {
+			want += len(readings)
+		}
 		for _, of := range readings {
+			text := textOf(set, of)
+			if _, named := texts[text]; named {
+				continue
+			}
 			bound := searchBoundSetting
-			if of.meaning {
+			if of.meaning && set|searchMeaningUnindexedKinds != searchNoKind {
 				bound = searchMeaningBoundAtACutSetting
 			}
-			texts[textOf(set, of)] = struct{ name, bound string }{fmt.Sprintf("set %d %s", set, of.name), bound}
+			texts[text] = struct{ name, bound string }{fmt.Sprintf("set %d %s", set, of.name), bound}
 		}
 	}
-	if want := sets * len(readings); len(texts) != want {
+	if len(texts) != want {
 		t.Fatalf("the %d sets of kinds build %d distinct texts at the cut, want %d", sets, len(texts), want)
 	}
 

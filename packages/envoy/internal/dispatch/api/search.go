@@ -882,17 +882,19 @@ func (k searchKinds) candidateKinds() searchKinds {
 // meaning slot only if one is free, and with none answers it by its keyword statement, unmarked
 // and with no embedding call, as the search with keywords_only answers (searchKinds.hasMeaningArm),
 // where any other interactive search waits in line for a slot (meaningSlots.waitInteractive). A
-// search at a cut reads
-// their windows by walks of its own (searchAsOfMeaningBody) and keeps both arms. An index of their
-// own for those two kinds, a binary HNSW graph of each kind's vectors alone, removes every use of
-// this set at once: the mask in buildSearchMeaningBody, the own-window legs that stand in for the
-// arms, and the keyword answer a set with no other arm takes when every slot is held. Restoring
-// the arms alone would give a keyword-matched document or comment two meaning rows, its arm's and
-// its own windows', and count its meaning twice.
+// search at a cut leaves both arms out too (searchAsOfMeaningBody) and has no own-window legs, so
+// it finds and ranks documents and comments by their words alone; a search at a cut whose kinds
+// are those alone runs its keyword statement, with no slot and no embedding call (runSearch). An
+// index of their own for those two kinds, a binary HNSW graph of each kind's vectors alone,
+// removes every use of this set at once: the masks in buildSearchMeaningBody and
+// searchAsOfMeaningBody, the own-window legs that stand in for the present's arms, and the keyword
+// answer a set with no other arm takes at a cut or when every slot is held. Restoring the arms at
+// the present alone would give a keyword-matched document or comment two meaning rows, its arm's
+// and its own windows', and count its meaning twice.
 const searchMeaningUnindexedKinds = searchKinds(1<<searchDocumentKind | 1<<searchCommentKind)
 
-// hasMeaningArm reports whether the meaning statement of the present over this set runs a
-// meaning arm: whether it ranks a kind outside searchMeaningUnindexedKinds.
+// hasMeaningArm reports whether a meaning statement over this set runs a meaning arm, at the
+// present or at a cut: whether it ranks a kind outside searchMeaningUnindexedKinds.
 func (k searchKinds) hasMeaningArm() bool {
 	return k|searchMeaningUnindexedKinds != searchNoKind
 }
@@ -1673,8 +1675,8 @@ const searchMeaningSimilarity = `1 - distance`
 // searchMeaningIssueProjection, searchMeaningDocumentProjection, searchMeaningAskProjection and
 // searchMeaningMessageProjection are the meaning arms over their candidate CTEs, each kind's
 // candidates at or above the floor ($10) in the row shape of searchKeywordLegs, a window arm's
-// item at its nearest window. searchQueryMeaningBody and searchAsOfMeaningBody share them, each
-// over candidates of its own.
+// item at its nearest window. searchQueryMeaningBody and searchAsOfMeaningBody share the issue, ask
+// and message projections, each over candidates of its own; a search at a cut has no document arm.
 var (
 	searchMeaningIssueProjection = `meaning_issue as (
   select 'issue' as kind, 'meaning' as list, issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, id, null::text as block_id,
@@ -2260,7 +2262,7 @@ func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindo
 
 // searchMeaningCommentJoinedProjection is the comment arm over the candidates of
 // searchMeaningCommentArmJoined, which carry their comment's columns: each comment at its nearest
-// window, at or above the floor. searchAsOfMeaningBody shares it over candidates of its own.
+// window, at or above the floor.
 const searchMeaningCommentJoinedProjection = `meaning_comment as (
   select distinct on (meaning_comment_candidates.id) 'comment' as kind, 'meaning' as list, issue_key, artifact_id, coalesce(artifact_id, (anchor->>'artifact_id')::uuid), id::text, null::text,
          window_id, covers,
@@ -2712,6 +2714,10 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	busy := false
 	switch {
 	case parameters.keywordsOnly:
+		run = s.runKeywordsOnly
+	case parameters.versions != nil && !parameters.kinds.hasMeaningArm():
+		// A search at a cut has no document or comment meaning arm and no own-window leg, so such
+		// a set answers by its keyword statement, unmarked, with no slot or embedding call.
 		run = s.runKeywordsOnly
 	case s.deps.Embedder == nil:
 		trace.noteNoEmbedder()

@@ -3380,7 +3380,11 @@ export const dispatchToolSpecs = [
       `${SEARCH_OWN_WINDOW_COMMENT_WINDOWS} comment windows), ranks each with the meaning of ` +
       "its own windows and names its best block; the first of a kind that does not fit, and every " +
       "later one of the same kind, ranks on its words alone, so an oversized document stops no " +
-      "comment's ranking. A search at a past time (as_of) is unchanged. " +
+      "comment's ranking. A search at a past time finds comments and documents by their words alone. " +
+      "At that time, those hits have no own-window meaning score and no block_id. " +
+      "A historical search of only comments, documents or both takes no meaning slot and makes no embedding call. " +
+      "Its keyword answer has no degraded marker, even with no configured embedder. " +
+      "Historical issues, asks and messages still match by words and meaning. " +
       "A search Dispatch could not run now fails with SEARCH_BUSY (overloaded) or SEARCH_TIMEOUT " +
       "(past its time limit), sent once: run no search again and write no new wording of it, and go " +
       "on without it, since dispatch issue and dispatch ask check for related items on their own.",
@@ -3409,7 +3413,7 @@ export const dispatchToolSpecs = [
         .optional(),
       as_of: asOfArgument(
         z,
-        "It searches the text that each item had at that time, by statements of its own: an item matches what Postgres's websearch_to_tsquery matches, so it holds every plain word of the query, and the answer counts every match, with no cap and no +. Dispatch refuses a time that its keyword table does not reach yet (409 AS_OF_SEARCH_NOT_FILLED), and names the time that it reaches."
+        "It searches the text that each item had at that time, by statements of its own. Its keyword legs match what Postgres's websearch_to_tsquery matches, so a keyword hit holds every plain word of the query. The answer counts every match, with no cap and no +. Comments and documents match by words alone, without own-window meaning scores or block_id. Issues, asks and messages still match by words and meaning. Dispatch refuses a time that its keyword table does not reach yet (409 AS_OF_SEARCH_NOT_FILLED), and names the time that it reaches."
       ),
     }),
     // An empty project searches every project, as the server reads it; any other value is held

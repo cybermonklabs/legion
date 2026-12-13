@@ -37,7 +37,11 @@ import (
 // texts are main's at 588af9ce as well and keep their names. By 588af9ce main had added a search at
 // a past time (#4639), whose two statements run at a cut in place of search's own:
 // searchAsOfQuery and searchAsOfMeaningQuery. They are frozen here too, at 588af9ce, with the
-// prefix mainAt588a (mainAt588aAsOfStatement), and this change keeps them as main wrote them.
+// prefix mainAt588a (mainAt588aAsOfStatement), and this change keeps them as main wrote them. A
+// search at a past time now leaves the document and comment meaning arms out: its meaning
+// statement is held to main's less exactly those two arms
+// (mainAt588aAsOfMeaningWithoutDocumentAndCommentArms), and a search whose kinds are documents,
+// comments or both runs the keyword statement, which is held to main's keyword statement.
 //
 // Every piece is written out, including the ones the package builds in Go: refs' visibility
 // predicate (refs.VisibleKind, refs.VisibleEnd) over each statement's own credential parameter,
@@ -63,7 +67,8 @@ import (
 // statement does not keep, whose meaning this build's statements of the present read from their own
 // windows alone (searchOwnWindowLegs).
 // TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds search's two statements at a cut
-// to main's at 588af9ce over a corpus written through the routes, so a cut has events to read.
+// to main's at 588af9ce, less its document and comment meaning arms, over a corpus written through
+// the routes, so a cut has events to read.
 
 // mainHeadlineColumns is main's headline and the text it is cut from, with main's sentinels,
 // U+E000 and U+E001, written into the options before headlineOptions ($5), which no longer holds
@@ -1956,6 +1961,22 @@ func mainAt588aAsOfStatement(base string, meaning bool, cut time.Time, set uint8
 	return mainAt4975Statement(strings.ReplaceAll(written, mainAt588aSeenMarker, seen), set)
 }
 
+// Excluding document/comment kinds at the outer union would also remove their keyword hits.
+// Removing only these frozen meaning CTEs and union members preserves those hits and keeps the
+// approved historical oracle independent of the production builders.
+func mainAt588aAsOfMeaningWithoutDocumentAndCommentArms(base string) string {
+	for _, arms := range []string{
+		mainAt588aAsOfMeaningDocumentCandidates + mainAt588aAsOfMeaningDocument + mainAt588aAsOfMeaningCommentCandidates + mainAt588aAsOfMeaningComment,
+		"  union all select * from meaning_document\n  union all select * from meaning_comment\n",
+	} {
+		if count := strings.Count(base, arms); count != 1 {
+			panic(fmt.Sprintf("mainAt588aAsOfMeaningWithoutDocumentAndCommentArms: the statement holds the document and comment arms' %q %d times; want once", arms[:min(len(arms), 40)], count))
+		}
+		base = strings.Replace(base, arms, "", 1)
+	}
+	return base
+}
+
 // searchResultsItems is how many items of each kind hold the kind's word in R3's fixture: more
 // than the 1,000 matches of a kind R3 names, and more than searchWindowCandidates, the windows a
 // meaning arm takes.
@@ -2022,8 +2043,9 @@ func searchResultsVectorSQL(dimension, n string) string {
 // the fake embedder's identity, whose vector (searchResultsVectorSQL) is the nearest to the
 // kind's query for the first item and further for each later one, and orthogonal to every other
 // kind's query: a search for one kind's word meets no other kind's window above
-// searchMeaningFloor. The issues' windows are the rows the issues' own trigger enqueued, given
-// their vectors; the other kinds' are written as crowdCommentWindows writes its own.
+// searchMeaningFloor. The issues' windows are the rows the issues' own trigger enqueued. The other
+// kinds' inserted windows have matching content_hash and embedded_hash, so the queue cannot
+// overwrite their controlled vectors.
 func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 	t.Helper()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
@@ -2333,9 +2355,11 @@ func searchKeptByKeywords(t *testing.T, ctx context.Context, database *store.Sto
 // items of 1,500, and main over the whole corpus ranks the 100 nearest by meaning, most of which
 // are no candidate and this build does not find at the present. So every arm this build runs, the
 // meaning term and block of every candidate, the fusion, the totals and the page are held to
-// main's, and the items only main's two arms find by meaning are not: those are found at a cut,
-// whose statements TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds to main's. A set
-// that ranks documents, comments or both and no other kind is held so too.
+// main's, and the items only main's two arms find by meaning are not: this build finds no such
+// item by meaning, since at the present it scores only its keyword arms' candidates by their own
+// windows, and at a cut it leaves both arms out and finds documents and comments by their words
+// alone (TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable). A set that ranks documents,
+// comments or both and no other kind is held so too.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
@@ -2456,14 +2480,18 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 // TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds R3 at a cut: each of search's
 // three statements at a cut, searchAsOfQuery, searchAsOfMeaningQuery and
 // searchAsOfMeaningScopedQuery, built for a search that ranks each post kind first and for one
-// that reads them whole, answers the rows, the order, the total and the reachable main's at
-// 588af9ce answer (mainAt588aAsOfStatement), for each set of kinds a filter row names, over the
-// same arguments, at the same cut and under the settings the route runs them under
+// that reads them whole, answers the rows, the order, the total and the reachable of main's
+// statement at 588af9ce (mainAt588aAsOfStatement), for each set of kinds a filter row names, over
+// the same arguments, at the same cut and under the settings the route runs them under
 // (searchScanSettings over searchKeywordScan or searchMeaningScan), the 15-second bound among them,
 // each sent in an Exec of its own as beginSearchScan sends them at a cut. Main had one meaning
-// statement at a cut, so both meaning statements answer as it does; the scoped one runs only for
-// the filter rows that name the project, since with $2 empty its walks keep no window and no
-// search naming no project runs it (meaningStatementAtACut).
+// statement at a cut, so both meaning statements answer as it does less exactly its document and
+// comment meaning arms (mainAt588aAsOfMeaningWithoutDocumentAndCommentArms), which a search at a
+// past time leaves out, with every keyword leg kept; the scoped one runs only for the filter rows
+// that name the project, since with $2 empty its walks keep no window and no search naming no
+// project runs it (meaningStatementAtACut). A search whose kinds are documents, comments or both
+// runs no meaning statement at a cut (runSearch), so for those filter rows only searchAsOfQuery
+// runs, held to main's keyword statement.
 //
 // The corpus is written through the routes, so each item has the events the keyword table and
 // the shadows read at a cut: an issue whose title and spec hold the word, with a second version of
@@ -2476,6 +2504,11 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 // limit, and two rows from the second. The unfiltered first page of each must hold the comment
 // edited after the cut, by the word it held then, and not the comment written after the cut, so
 // each pair compared is of statements that read the cut.
+//
+// The window of the comment that stays as it was is above searchMeaningFloor and was embedded
+// before the cut, so main's comment arm ranks that comment by meaning. On the unfiltered first page
+// of each meaning statement, main's statement with both arms must answer otherwise than the
+// oracle: a head that still ranked a comment by meaning at a cut would fail the comparison.
 //
 // It runs in two phases, since main's statements match and rank on the vector each row of
 // public.search_text_versions stores, which the keyword fill's background pass narrows. First the
@@ -2526,21 +2559,29 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 	since := cut.Time().Add(-time.Hour)
 	type cutFilter struct {
-		name     string
-		narrow   func(*searchParameters)
-		filtered bool
+		name                 string
+		narrow               func(*searchParameters)
+		filtered, wordsAlone bool
 	}
 	filters := []cutFilter{
-		{"no filter", nil, false},
-		{"project " + project, func(p *searchParameters) { p.project = project }, false},
-		{"status todo", func(p *searchParameters) { p.status = "todo" }, true},
-		{"project " + project + ", status triage", func(p *searchParameters) { p.project, p.status = project, "triage" }, true},
-		{"author alice", func(p *searchParameters) { p.author = "alice" }, true},
-		{"updated since an hour before the cut", func(p *searchParameters) { p.since = &since }, true},
-		{"kinds comment and message", func(p *searchParameters) { p.kinds = searchNoKind &^ (1<<2 | 1<<4) }, false},
+		{"no filter", nil, false, false},
+		{"project " + project, func(p *searchParameters) { p.project = project }, false, false},
+		{"status todo", func(p *searchParameters) { p.status = "todo" }, true, false},
+		{"project " + project + ", status triage", func(p *searchParameters) { p.project, p.status = project, "triage" }, true, false},
+		{"author alice", func(p *searchParameters) { p.author = "alice" }, true, false},
+		{"updated since an hour before the cut", func(p *searchParameters) { p.since = &since }, true, false},
 	}
-	for index, kind := range searchIndexedKinds {
-		filters = append(filters, cutFilter{"kind " + kind, func(p *searchParameters) { p.kinds = searchNoKind &^ (1 << index) }, false})
+	for set := searchKinds(1); set < searchNoKind; set++ {
+		named := searchKindsAsked(set)
+		wordsAlone := true
+		for _, kind := range named {
+			if kind != "document" && kind != "comment" {
+				wordsAlone = false
+				break
+			}
+		}
+		filters = append(filters, cutFilter{"kinds " + strings.Join(named, " and "),
+			func(p *searchParameters) { p.kinds = set }, false, wordsAlone})
 	}
 	pages := []struct{ limit, offset int }{{searchDefaultLimit, 0}, {2, 1}}
 
@@ -2556,8 +2597,12 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 	var cases []cutCase
 	for _, statement := range statements {
+		base := statement.main
+		if statement.meaning {
+			base = mainAt588aAsOfMeaningWithoutDocumentAndCommentArms(base)
+		}
 		for _, filter := range filters {
-			if statement.ranksFirst && filter.filtered {
+			if statement.ranksFirst && filter.filtered || statement.meaning && filter.wordsAlone {
 				continue
 			}
 			for _, page := range pages {
@@ -2578,16 +2623,27 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				if statement.scoped {
 					live = searchAsOfMeaningScopedQuery(versions, statement.ranksFirst, parameters.kinds)
 				}
-				main := mainAt588aAsOfStatement(statement.main, statement.meaning, cut.Time(), uint8(parameters.kinds))
+				main := mainAt588aAsOfStatement(base, statement.meaning, cut.Time(), uint8(parameters.kinds))
+				// main's statements at 588a open q with the broadened run's two values, as main's
+				// at 497581c7 do, before the four this build's opener binds (mainAt4975Arguments).
+				mainArguments := mainAt4975Arguments(arguments, statement.meaning)
+				mainAnswer := readStatementAnswer(t, ctx, w.database, main, mainArguments, settings)
+				unfiltered := filter.narrow == nil && page.offset == 0
+				if statement.meaning && unfiltered {
+					both := readStatementAnswer(t, ctx, w.database,
+						mainAt588aAsOfStatement(statement.main, true, cut.Time(), uint8(parameters.kinds)), mainArguments, settings)
+					if slices.Equal(both.rows, mainAnswer.rows) {
+						t.Fatalf("%s, unfiltered first page: main's statement with its document and comment arms answers as the oracle without them, so the comparison could not find a head that still ranked a comment by meaning at a cut:\n%s",
+							statement.name, strings.Join(mainAnswer.rows, "\n"))
+					}
+				}
 				cases = append(cases, cutCase{
 					name:       fmt.Sprintf("%s, %s, limit %d offset %d", statement.name, filter.name, page.limit, page.offset),
-					unfiltered: filter.narrow == nil && page.offset == 0,
+					unfiltered: unfiltered,
 					live:       live,
 					arguments:  arguments,
 					settings:   settings,
-					// main's statements at 588a open q with the broadened run's two values, as main's
-					// at 497581c7 do, before the four this build's opener binds (mainAt4975Arguments).
-					main: readStatementAnswer(t, ctx, w.database, main, mainAt4975Arguments(arguments, statement.meaning), settings),
+					main:       mainAnswer,
 				})
 			}
 		}
