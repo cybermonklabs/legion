@@ -110,8 +110,9 @@ bun_script_test(
 )
 
 # Real-clock Envoy rows use the prelinked natsd, fixturebuckets and listener instead of compiling
-# beside those rows. Dispatch-stack targets own PostgreSQL and declare the Go SDK and offline
-# workspace proxy; bun_test_followers keeps the job's PostgreSQL service and host Go.
+# beside those rows. The ten migrated Dispatch-stack targets own PostgreSQL and declare the Go
+# SDK and offline workspace proxy; only they inherit the job's GOFLAGS. bun_test_followers and
+# //packages/envoy/scripts:count_filters keep the job's PostgreSQL service and untrimmed host Go.
 # Host-Go suites need no-sandbox to write the derived GOCACHE outside sandbox-writable paths.
 # why: .github/ci-notes/ci-caches.md#the-session-stall-native-builds-and-trimpath
 _STALL_ENV = {
