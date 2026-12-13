@@ -1,21 +1,29 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/build-dispatch-build.test.sh
 #
-# Proves where build-dispatch-build.sh writes its receipt, the line that ends a run whose <dir>
-# holds the build, with no real install or compile. The real script is copied into a fixture
-# repository at packages/envoy/scripts/, so it takes that repository as its own. The repository
-# holds each part the script reads from the commit's archive, and its one commit carries the tag
-# legion-envoy-v30.11.0, the script's floor release. Stand-in `bun` and `go` first on PATH write
-# what the calls the script makes write: the web app, and an executable server. It checks:
-#   - --resolve prints the commit's sha and writes no receipt, and rejects --receipt;
+# Proves what build-dispatch-build.sh prints and writes as its receipt, the lines that end a run
+# whose <dir> holds the build, with no real install or compile. The real script is copied into a
+# fixture repository at packages/envoy/scripts/, so it takes that repository as its own. The
+# repository holds each part the script reads from the commit's archive, and its one commit carries
+# the tag legion-envoy-v30.11.0, the script's floor release. Stand-in `bun` and `go` first on PATH
+# write what the calls the script makes write: the web app, whose index.html names its entry chunk,
+# and an executable server. Each expected receipt is the status line, then sha256sum's line for
+# each part the receipt lists, digested in <dir>. It checks:
+#   - --resolve prints the commit's sha and no receipt line and writes no receipt, and rejects
+#     --receipt;
 #   - --receipt makes a full build, and a run on a directory that already holds the build, write
-#     exactly their last line of standard error, including its newline, to the requested file,
-#     independently of TEST_UNDECLARED_OUTPUTS_DIR;
+#     exactly their last lines of standard error, each with its newline, to the requested file,
+#     independently of TEST_UNDECLARED_OUTPUTS_DIR: the status line, then the digests of
+#     envoy-dispatch, dispatch.js, web/index.html and its entry chunk, in that order;
 #   - without --receipt, a run on a directory that already holds the build, with
 #     TEST_UNDECLARED_OUTPUTS_DIR naming a directory, writes nothing into it and prints the same
 #     standard error, byte for byte;
-#   - a run on a directory that already holds the build fails without printing a receipt when the
-#     explicit receipt path's parent is a file, not a directory;
+#   - a run on a directory that already holds the build fails without printing a receipt line
+#     when the explicit receipt path's parent is a file, not a directory;
+#   - a --web-only build, and a --web-only run on a directory that holds a full build, list only
+#     the digests of web/index.html and its entry chunk;
+#   - a run on a directory whose web/index.html names no entry chunk, or two, fails naming that
+#     page: it prints no receipt line and writes no receipt file;
 #   - a --receipt with no value, and --receipt '', exit 2 with the usage before any work: they
 #     print no receipt and create no file.
 set -euo pipefail
@@ -64,18 +72,22 @@ fixture_git tag legion-envoy-v30.11.0
 sha="$(fixture_git rev-parse HEAD)"
 readonly sha
 
-# --- The stand-ins. bun answers the calls the script makes, each in the directory it makes it
-# in; only the web build writes anything: web/dist, with its index.html and assets/. go answers
-# `go build ... -o <file> ...` with an executable <file>. ---
 mkdir -p "$work/bin"
 cat >"$work/bin/bun" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
 'install --frozen-lockfile --ignore-scripts' | 'run gen:go' | 'run build') ;;
 'run build:web')
-  mkdir -p web/dist/assets
-  printf '<!doctype html>\n' >web/dist/index.html
-  printf '\n' >web/dist/assets/index.js
+  mkdir -p web/dist/assets/sub
+  printf '%s\n' '<!doctype html>' \
+    '<script type="module" crossorigin src="/assets/index-fixture.js"></script>' \
+    '<link rel="modulepreload" crossorigin href="/assets/vendor-fixture.js">' >web/dist/index.html
+  printf 'the entry chunk\n' >web/dist/assets/index-fixture.js
+  printf 'a chunk the entry imports\n' >web/dist/assets/vendor-fixture.js
+  : >web/dist/assets/empty-fixture.js
+  printf 'a hidden chunk\n' >web/dist/assets/.hidden-fixture.js
+  printf 'a nested chunk\n' >web/dist/assets/sub/x.js
+  printf 'not JavaScript\n' >web/dist/assets/style.css
   ;;
 *)
   echo "stand-in bun: build-dispatch-build.sh makes no call bun $*" >&2
@@ -120,47 +132,97 @@ fail() {
   exit 1
 }
 
+# want <file> <dir> <line> <part>...: writes to <file> the receipt of a run on <dir>: the status
+# line <line>, then sha256sum's line for each <part>, digested in <dir> and named from it.
+want() {
+  local file=$1 dir=$2 line=$3
+  shift 3
+  {
+    printf 'build-dispatch-build: %s\n' "$line"
+    (cd "$dir" && sha256sum -- "$@")
+  } >"$file"
+}
+# The parts a receipt lists, in its order: a full request's, then a --web-only request's.
+readonly -a full_parts=(envoy-dispatch dispatch.js web/index.html web/assets/index-fixture.js)
+readonly -a web_parts=(web/index.html web/assets/index-fixture.js)
+
+# receipt_written <name> <want> <file>: <file> holds exactly the receipt in <want>, which is also
+# the last lines of the standard error of the run <name>.
+receipt_written() {
+  cmp -s "$2" "$3" || fail "$3 does not hold exactly this receipt:"$'\n'"$(<"$2")" "$1"
+  tail -n "$(($(wc -l <"$2")))" "$work/$1.err" | cmp -s - "$2" ||
+    fail "the last lines of standard error are not this receipt:"$'\n'"$(<"$2")" "$1"
+}
+
+# printed_receipt <name>: whether the standard error of the run <name> holds a line of a receipt:
+# a status line, or a sha256sum line.
+printed_receipt() {
+  grep -qE '^build-dispatch-build: (built .* in |.* already holds the build of )|^[0-9a-f]{64}  ' "$work/$1.err"
+}
+
+snapshot_written() {
+  local name=$1 dir=$2 snapshot=$3.scripts member
+  [[ -d "$snapshot" ]] || fail "the run wrote no JavaScript snapshot" "$name"
+  [[ "$(ls -A -- "$snapshot")" == $'.hidden-fixture.js\nempty-fixture.js\nindex-fixture.js\nvendor-fixture.js' ]] ||
+    fail "the snapshot does not hold exactly the immediate JavaScript files" "$name"
+  for member in .hidden-fixture.js empty-fixture.js index-fixture.js vendor-fixture.js; do
+    [[ -f "$snapshot/$member" && ! -L "$snapshot/$member" ]] ||
+      fail "the snapshot changed the type of $member" "$name"
+    cmp -s -- "$dir/web/assets/$member" "$snapshot/$member" ||
+      fail "the snapshot changed the bytes of $member" "$name"
+  done
+}
+
+receipt_refused() {
+  [[ "$status" -ne 0 ]] || fail "the run exited 0" "$1"
+  [[ ! -e "$2" ]] || fail "the run wrote a receipt file" "$1"
+  ! printed_receipt "$1" || fail "the run printed a line of a receipt" "$1"
+}
+
 readonly out="$work/out"
-printf 'build-dispatch-build: built HEAD (%s) in %s\n' "$sha" "$out" >"$work/want-built"
-printf 'build-dispatch-build: %s already holds the build of %s. It stays as it is.\n' "$out" "$sha" >"$work/want-held"
 printf 'not a directory\n' >"$work/a-file"
 
-# --- --resolve builds nothing, so it has no receipt to write. ---
+# --- --resolve builds nothing, so it has no receipt to print or write. ---
 mkdir "$work/outputs-resolve"
 run resolve "$work/outputs-resolve" --commit HEAD --resolve
 [[ "$status" -eq 0 && "$(<"$work/resolve.out")" == "$sha" ]] || fail "--resolve exited $status, or printed no $sha" resolve
+! printed_receipt resolve || fail "--resolve printed a receipt line" resolve
 [[ -z "$(ls -A -- "$work/outputs-resolve")" ]] || fail "--resolve wrote into TEST_UNDECLARED_OUTPUTS_DIR" resolve
-printf 'PASS: --resolve prints the sha and writes no receipt\n'
+printf 'PASS: --resolve prints the sha and no receipt line, and writes no receipt\n'
 
 # --- --resolve rejects receipt capture before doing any work. ---
 run resolve-receipt "$work/outputs-resolve" --commit HEAD --resolve \
   --receipt "$work/outputs-resolve/build-dispatch-build-receipt"
 [[ "$status" -eq 2 && ! -s "$work/resolve-receipt.out" ]] ||
   fail "--resolve with --receipt did not exit 2 without printing a sha" resolve-receipt
+! printed_receipt resolve-receipt || fail "--resolve with --receipt printed a receipt line" resolve-receipt
 [[ -z "$(ls -A -- "$work/outputs-resolve")" ]] || fail "--resolve with --receipt wrote a file" resolve-receipt
 printf 'PASS: --resolve rejects --receipt and writes no receipt\n'
 
-# --- A full build: its last line of standard error is its receipt. ---
+# --- A full build: its last lines of standard error are its receipt. ---
 mkdir "$work/outputs-built"
 run built - --commit HEAD --out "$out" --receipt "$work/outputs-built/build-dispatch-build-receipt"
 [[ "$status" -eq 0 && "$(<"$out/COMMIT")" == "$sha" ]] || fail "the build exited $status, or wrote no COMMIT $sha" built
-cmp -s "$work/want-built" "$work/outputs-built/build-dispatch-build-receipt" ||
-  fail "build-dispatch-build-receipt does not hold exactly the line 'built HEAD ($sha) in $out'" built
-tail -n 1 "$work/built.err" | cmp -s - "$work/want-built" || fail "the build's last line of standard error is not its receipt" built
-[[ "$(ls -A -- "$work/outputs-built")" == build-dispatch-build-receipt ]] ||
-  fail "the build wrote more than its receipt into the requested file's directory" built
-printf 'PASS: --receipt writes exactly a full build receipt before printing the same line\n'
+want "$work/want-built" "$out" "built HEAD ($sha) in $out" "${full_parts[@]}"
+receipt_written built "$work/want-built" "$work/outputs-built/build-dispatch-build-receipt"
+[[ "$(ls -A -- "$work/outputs-built")" == $'build-dispatch-build-receipt\nbuild-dispatch-build-receipt.scripts' ]] ||
+  fail "the build wrote outputs other than its receipt and snapshot" built
+snapshot_written built "$out" "$work/outputs-built/build-dispatch-build-receipt"
+printf 'PASS: a fresh full build snapshots exactly the immediate JavaScript files with unchanged bytes, including the non-entry and empty chunks\n'
+printf 'PASS: --receipt writes exactly a full build receipt, its status line and the four digests, before printing the same lines\n'
 
-# --- The same <dir> again: it already holds the build, and that line, its only one, is its
+# --- The same <dir> again: it already holds the build, and those lines, its only ones, are its
 # receipt. ---
 mkdir "$work/outputs-held" "$work/outputs-ambient"
 run held "$work/outputs-ambient" --commit HEAD --out "$out" --receipt "$work/outputs-held/build-dispatch-build-receipt"
 [[ "$status" -eq 0 ]] || fail "the run on a directory that holds the build exited $status" held
-cmp -s "$work/want-held" "$work/outputs-held/build-dispatch-build-receipt" ||
-  fail "build-dispatch-build-receipt does not hold exactly the line '$out already holds the build of $sha. ...'" held
+want "$work/want-held" "$out" "$out already holds the build of $sha. It stays as it is." "${full_parts[@]}"
+receipt_written held "$work/want-held" "$work/outputs-held/build-dispatch-build-receipt"
 cmp -s "$work/want-held" "$work/held.err" || fail "the run on a directory that holds the build printed more or less than its receipt" held
 [[ -z "$(ls -A -- "$work/outputs-ambient")" ]] || fail "the run wrote into the ambient output directory instead of the explicit receipt file" held
-printf 'PASS: --receipt writes exactly a held build receipt to the explicit file, not the ambient output directory\n'
+snapshot_written held "$out" "$work/outputs-held/build-dispatch-build-receipt"
+printf 'PASS: a held full build snapshots exactly the immediate JavaScript files with unchanged bytes\n'
+printf 'PASS: --receipt writes exactly a held build receipt, its status line and the four digests, to the explicit file, not the ambient output directory\n'
 
 # --- Ambient Bazel output settings alone must not opt browser callers into capture. ---
 run held-ambient "$work/outputs-ambient" --commit HEAD --out "$out"
@@ -168,16 +230,110 @@ run held-ambient "$work/outputs-ambient" --commit HEAD --out "$out"
 cmp -s "$work/held.err" "$work/held-ambient.err" || fail "without --receipt, the ambient output directory changed standard error" held-ambient
 [[ -z "$(ls -A -- "$work/outputs-ambient")" ]] ||
   fail "the run without --receipt wrote a file in the ambient output directory" held-ambient
+[[ -z "$(find "$out" "$work/cwd/held-ambient" -name '*.scripts' -print)" ]] ||
+  fail "the run without --receipt wrote a snapshot" held-ambient
 printf 'PASS: without --receipt, a held build writes nothing into the ambient Bazel output directory and prints the same standard error\n'
 
-# --- A receipt that cannot be written fails the run, which prints no receipt. ---
+run built-ambient "$work/outputs-ambient" --commit HEAD --out "$work/out-no-receipt"
+[[ "$status" -eq 0 ]] || fail "the build without --receipt exited $status" built-ambient
+[[ -z "$(find "$work/out-no-receipt" "$work/cwd/built-ambient" "$work/outputs-ambient" -name '*.scripts' -print)" ]] ||
+  fail "the build without --receipt wrote a snapshot" built-ambient
+printf 'PASS: without --receipt, a fresh build writes no snapshot\n'
+
+# --- A receipt that cannot be written fails the run, which prints no line of it. ---
 run held-unwritable - --commit HEAD --out "$out" --receipt "$work/a-file/build-dispatch-build-receipt"
 [[ "$status" -ne 0 ]] || fail "a run whose receipt could not be written exited 0" held-unwritable
-! grep -qxF -- "$(<"$work/want-held")" "$work/held-unwritable.err" || fail "a run whose receipt could not be written printed it" held-unwritable
+! printed_receipt held-unwritable || fail "a run whose receipt could not be written printed a line of it" held-unwritable
 grep -qF -- "could not write the receipt to $work/a-file/build-dispatch-build-receipt." "$work/held-unwritable.err" ||
   fail "a run whose receipt could not be written does not name the file" held-unwritable
 [[ "$(<"$work/a-file")" == 'not a directory' ]] || fail "a run whose receipt could not be written changed the file" held-unwritable
 printf 'PASS: a run on a directory that holds the build fails, printing no receipt, when it cannot write build-dispatch-build-receipt\n'
+
+mkdir "$work/outputs-existing" "$work/outputs-existing/build-dispatch-build-receipt.scripts"
+run snapshot-existing - --commit HEAD --out "$out" \
+  --receipt "$work/outputs-existing/build-dispatch-build-receipt"
+receipt_refused snapshot-existing "$work/outputs-existing/build-dispatch-build-receipt"
+printf 'PASS: a pre-existing snapshot directory fails without writing or printing a receipt\n'
+
+cp -Rp -- "$out" "$work/out-symlink"
+ln -s index-fixture.js "$work/out-symlink/web/assets/link.js"
+mkdir "$work/outputs-symlink"
+run snapshot-symlink - --commit HEAD --out "$work/out-symlink" \
+  --receipt "$work/outputs-symlink/build-dispatch-build-receipt"
+receipt_refused snapshot-symlink "$work/outputs-symlink/build-dispatch-build-receipt"
+printf 'PASS: an immediate JavaScript symlink fails without writing or printing a receipt\n'
+
+cp -Rp -- "$out" "$work/out-directory"
+mkdir "$work/out-directory/web/assets/directory.js" "$work/outputs-directory"
+run snapshot-directory - --commit HEAD --out "$work/out-directory" \
+  --receipt "$work/outputs-directory/build-dispatch-build-receipt"
+receipt_refused snapshot-directory "$work/outputs-directory/build-dispatch-build-receipt"
+printf 'PASS: an immediate JavaScript directory fails without writing or printing a receipt\n'
+
+cp -Rp -- "$out" "$work/out-copy-failure"
+chmod a-r "$work/out-copy-failure/web/assets/vendor-fixture.js"
+mkdir "$work/outputs-copy-failure"
+run snapshot-copy-failure - --commit HEAD --out "$work/out-copy-failure" \
+  --receipt "$work/outputs-copy-failure/build-dispatch-build-receipt"
+chmod u+r "$work/out-copy-failure/web/assets/vendor-fixture.js"
+receipt_refused snapshot-copy-failure "$work/outputs-copy-failure/build-dispatch-build-receipt"
+printf 'PASS: a failed JavaScript copy fails without writing or printing a receipt\n'
+
+mkdir "$work/outputs-unwritable"
+chmod a-w "$work/outputs-unwritable"
+run snapshot-unwritable - --commit HEAD --out "$out" \
+  --receipt "$work/outputs-unwritable/build-dispatch-build-receipt"
+chmod u+w "$work/outputs-unwritable"
+receipt_refused snapshot-unwritable "$work/outputs-unwritable/build-dispatch-build-receipt"
+[[ ! -e "$work/outputs-unwritable/build-dispatch-build-receipt.scripts" ]] ||
+  fail "the run wrote a snapshot in an unwritable parent" snapshot-unwritable
+printf 'PASS: an unwritable snapshot parent fails without writing or printing a receipt\n'
+
+# --- --web-only lists the web app's two parts alone: in a build of its own, and on a directory
+# that holds a full build. ---
+mkdir "$work/outputs-web-built"
+run web-built - --commit HEAD --web-only --out "$work/web-out" \
+  --receipt "$work/outputs-web-built/build-dispatch-build-receipt"
+[[ "$status" -eq 0 && "$(<"$work/web-out/COMMIT")" == "$sha" ]] ||
+  fail "the --web-only build exited $status, or wrote no COMMIT $sha" web-built
+want "$work/want-web-built" "$work/web-out" "built HEAD ($sha) in $work/web-out" "${web_parts[@]}"
+receipt_written web-built "$work/want-web-built" "$work/outputs-web-built/build-dispatch-build-receipt"
+snapshot_written web-built "$work/web-out" "$work/outputs-web-built/build-dispatch-build-receipt"
+printf 'PASS: a fresh web-only build snapshots exactly the immediate JavaScript files with unchanged bytes\n'
+printf 'PASS: a --web-only build receipt lists only the digests of web/index.html and its entry chunk\n'
+
+mkdir "$work/outputs-web-held"
+run web-held - --commit HEAD --web-only --out "$out" --receipt "$work/outputs-web-held/build-dispatch-build-receipt"
+[[ "$status" -eq 0 ]] || fail "the --web-only run on a directory that holds a full build exited $status" web-held
+want "$work/want-web-held" "$out" "$out already holds the build of $sha. It stays as it is." "${web_parts[@]}"
+receipt_written web-held "$work/want-web-held" "$work/outputs-web-held/build-dispatch-build-receipt"
+cmp -s "$work/want-web-held" "$work/web-held.err" ||
+  fail "the --web-only run on a directory that holds a full build printed more or less than its receipt" web-held
+snapshot_written web-held "$out" "$work/outputs-web-held/build-dispatch-build-receipt"
+printf 'PASS: a web-only request on a held full build snapshots exactly the immediate JavaScript files with unchanged bytes\n'
+printf 'PASS: a --web-only run on a directory that holds a full build lists only the digests of web/index.html and its entry chunk\n'
+
+# --- A web/index.html that does not name exactly one entry chunk fails the run. ---
+# page_refused <name> <page>: a run on $work/<name>, a copy of the full build whose web/index.html
+# holds <page>, fails naming that file, prints no line of a receipt and writes no receipt file.
+page_refused() {
+  local name=$1 dir=$work/$1
+  cp -Rp -- "$out" "$dir"
+  printf '%s\n' "$2" >"$dir/web/index.html"
+  mkdir "$work/outputs-$name"
+  run "$name" - --commit HEAD --out "$dir" --receipt "$work/outputs-$name/build-dispatch-build-receipt"
+  [[ "$status" -ne 0 ]] || fail "the run exited 0" "$name"
+  grep -qF -- "$dir/web/index.html" "$work/$name.err" || fail "the run does not name $dir/web/index.html" "$name"
+  ! printed_receipt "$name" || fail "the run printed a line of a receipt" "$name"
+  [[ -z "$(ls -A -- "$work/outputs-$name")" ]] || fail "the run wrote a receipt file" "$name"
+}
+# The page as it is before Vite builds it: its module script carries no crossorigin.
+page_refused entry-none $'<!doctype html>\n<script type="module" src="/assets/index-fixture.js"></script>'
+printf 'PASS: a web/index.html that names no entry chunk fails the run, which prints and writes no receipt\n'
+page_refused entry-two $'<!doctype html>\n<script type="module" crossorigin src="/assets/index-fixture.js"></script>\n<script type="module" crossorigin src="/assets/vendor-fixture.js"></script>'
+printf 'PASS: a web/index.html that names two entry chunks fails the run, which prints and writes no receipt\n'
+page_refused entry-nested $'<!doctype html>\n<script type="module" crossorigin src="/assets/sub/x.js"></script>'
+printf 'PASS: an entry outside the immediate assets directory fails without writing or printing a receipt\n'
 
 # --- A --receipt with no value is a usage error, and so is --receipt '', which a caller's unset
 # variable gives: the run exits 2 before it makes <dir>. ---
@@ -185,7 +341,7 @@ printf 'PASS: a run on a directory that holds the build fails, printing no recei
 # own, so no receipt, and it created neither <dir> nor a file in its working directory.
 usage_refused() {
   [[ "$status" -eq 2 && "$(head -n 1 -- "$work/$1.err")" == 'usage: '* ]] || fail "$2 exited $status without the usage" "$1"
-  ! grep -q '^build-dispatch-build: ' "$work/$1.err" || fail "$2 printed a note or a receipt" "$1"
+  ! grep -qE '^build-dispatch-build: |^[0-9a-f]{64}  ' "$work/$1.err" || fail "$2 printed a note or a receipt line" "$1"
   [[ ! -e "$work/usage-out" && -z "$(ls -A -- "$work/cwd/$1")" ]] || fail "$2 created <dir> or a file in its working directory" "$1"
 }
 run receipt-missing - --commit HEAD --out "$work/usage-out" --receipt
