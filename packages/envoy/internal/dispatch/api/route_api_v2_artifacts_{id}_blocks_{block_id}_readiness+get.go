@@ -21,9 +21,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"whole tree, server-owned attributes included, one value for one tree; and admission, what the " +
 			"document socket admits a page presenting schema_version and schema_creatable to now, each read as " +
 			"the socket reads its own query: state writable, read_only (a closed issue, or a page the live " +
-			"server processes or the document's elements do not admit), or refused with the code of the " +
-			"socket's refusal, DOCUMENT_RETIRED for a retired document, whose node is still answered. The " +
-			"answer grants nothing: the page's socket is admitted when it opens. block_id is the block's whole " +
+			"server processes or the document's elements do not admit), or refused with code DOCUMENT_RETIRED " +
+			"for a retired document, whose node is still answered. Only refused carries code and otherwise; " +
+			"otherwise is writable or read_only by the same issue, fleet, page and document rule with " +
+			"retirement lifted. An absent otherwise is unknown, not permission for a question action. The " +
+			"room still refuses retirement. The answer grants nothing: the page's socket is admitted when it " +
+			"opens. block_id is the block's whole " +
 			"id or a unique prefix of 8 characters or more, a hex digit and then hex digits and hyphens alone. " +
 			"404 BLOCK_NOT_FOUND for a block the live document does not hold, 400 NOT_DOCUMENT for a file or " +
 			"an image, 404 ARTIFACT_NOT_FOUND.",

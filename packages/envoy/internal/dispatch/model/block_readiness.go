@@ -18,12 +18,13 @@ type BlockReadiness struct {
 	Admission BlockAdmission `json:"admission"`
 }
 
-// BlockAdmission is what the document socket decides for a page presenting the read's schema
-// numbers, now: writable, read_only, or refused with the code the socket's refusal carries. It is
-// a reading, not a grant: the page's own socket is decided again when it opens.
+// BlockAdmission is a reading, not a grant: the page's socket is decided again when it opens.
+// Retirement refuses the room without deciding independent question actions, so Otherwise keeps
+// the issue, fleet, page and document disposition separate from that refusal.
 type BlockAdmission struct {
-	State string `json:"state" enum:"writable,read_only,refused"`
-	Code  string `json:"code,omitempty"`
+	State     string `json:"state" enum:"writable,read_only,refused"`
+	Code      string `json:"code,omitempty" enum:"DOCUMENT_RETIRED"`
+	Otherwise string `json:"otherwise,omitempty" enum:"writable,read_only"`
 }
 
 // The states of BlockAdmission.
@@ -32,6 +33,40 @@ const (
 	AdmissionReadOnly = "read_only"
 	AdmissionRefused  = "refused"
 )
+
+// JSONSchemaBytes keeps the refusal's required members in its arm: optional Go fields alone
+// would also admit a refusal with no code or otherwise, and either member on an admitted state.
+func (BlockAdmission) JSONSchemaBytes() ([]byte, error) {
+	states := []string{AdmissionWritable, AdmissionReadOnly, AdmissionRefused}
+	properties := map[string]any{
+		"state":     map[string]any{"type": "string", "enum": states},
+		"code":      map[string]any{"type": "string", "enum": []string{"DOCUMENT_RETIRED"}},
+		"otherwise": map[string]any{"type": "string", "enum": []string{AdmissionWritable, AdmissionReadOnly}},
+	}
+	arms := make([]any, 0, len(states))
+	for _, state := range states {
+		members := map[string]any{"state": map[string]any{"type": "string", "enum": []string{state}}}
+		required := []string{"state"}
+		if state == AdmissionRefused {
+			members["code"] = properties["code"]
+			members["otherwise"] = properties["otherwise"]
+			required = append(required, "code", "otherwise")
+		}
+		arms = append(arms, map[string]any{
+			"type":                 "object",
+			"properties":           members,
+			"required":             required,
+			"additionalProperties": false,
+		})
+	}
+	return json.Marshal(map[string]any{
+		"type":                 "object",
+		"properties":           properties,
+		"required":             []string{"state"},
+		"additionalProperties": false,
+		"oneOf":                arms,
+	})
+}
 
 // BlockNode is one block of a live document as ProseMirror's JSON writes a node, with every
 // attribute the tree holds, server-owned ones included, held as the bytes the document service
