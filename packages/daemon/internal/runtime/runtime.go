@@ -474,6 +474,13 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
+// MemoryKillReportWaiter joins a runtime's pending memory-kill report workers, including their loss
+// warnings, after the runtime is cancelled. The daemon calls it during cleanup even if Observe
+// never began. Runtimes without report workers need not implement it.
+type MemoryKillReportWaiter interface {
+	WaitMemoryKillReports()
+}
+
 // CallerPod is the pod of the project a request came from, as a runtime that runs pods reads it
 // (the Sandbox runtime's PodAt): its uid, and whose claims can name it. An issue pod names its
 // issue's exact key, read from the pod's own provisioning command, not from its issue label,
@@ -659,6 +666,36 @@ type IssuePodReplacer interface {
 // session implements nothing here.
 type LaunchSessionNamer interface {
 	LaunchSession(loc Locator) (session string, named bool)
+}
+
+// PaneDataDirsNamer names the directories under which the claim token's own agent, running on
+// backend, keeps the data of its harness, where the deployment runs its agents as a Unix user of
+// their own: that user's HOME, the XDG_DATA_HOME its processes are given, and, for a Claude Code
+// claim, that claim's own Claude Code directory and no other claim's (tmux.Runtime.PaneDataDirs).
+// Each is an absolute path.
+//
+// It is what lets the supervisor refuse a registration whose session file stands under none of
+// them, and one that names no file at all (supervise's checkSessionNames,
+// claim.SessionFileOutsideThePanesData): the file a claim records is the path its own agent
+// registered, and under such a user that agent is that user, so a file anywhere else is one the
+// agent named and did not write. It answers nothing — no directory — for a deployment whose
+// agents run as the daemon's own user, where a claim may record a file anywhere that user keeps
+// its sessions and nothing is refused; a runtime that runs its agents as no user of their own
+// (the Sandbox runtime, whose agents run in pods) implements nothing here.
+type PaneDataDirsNamer interface {
+	PaneDataDirs(token claim.Token, backend Backend) []string
+}
+
+// PaneUserHelloChecker is a runtime that runs its agents as a Unix user of their own and can
+// hold a claim's shim out of the worker stream until it knows the claim's process runs as that
+// user: the tmux runtime under runtime.tmux.pane_user (tmux.Runtime.CheckPaneUserHello), whose
+// orphan reconciliation reads the user of each pane an earlier daemon left and replaces one that
+// runs as another user. CheckPaneUserHello answers nil for a claim whose hello may be accepted, and
+// otherwise why it waits; the daemon answers the hello with that error, which the worker stream
+// answers by closing the connection unacked, so the shim redials (stream.HelloResolver). A runtime
+// whose agents run as no user of their own implements nothing here.
+type PaneUserHelloChecker interface {
+	CheckPaneUserHello(token claim.Token) error
 }
 
 // LaunchConfirmer is a runtime that keeps, on a cluster object of its own, the record of what each
@@ -980,9 +1017,10 @@ func (e KeptPodUnrecorded) Unwrap() error { return e.Err }
 // import is acyclic, and a second copy of the report would be one more shape to keep in step for
 // no reader that needs it.
 //
-// An error, a store that did not answer among them, is returned to the session, which logs it
-// and drops the report: nothing acknowledges the frame, so the launcher does not send it again,
-// and the guard's kill line in the pod's own log is then the one record of the kill.
+// The runtime queues valid reports in receipt order per launcher, independently of its connection.
+// It logs each error and retries the same report with its authenticated identity, bounding every
+// attempt, until success, daemon shutdown or 24 hours from arrival. Shutdown and expiry log each
+// pending report as lost; nothing acknowledges the frame or persists the queue across a restart.
 type MemoryGuardKilled func(ctx context.Context, issue string, token claim.Token, podUID string, report shimwire.LauncherMemoryKill) error
 
 // ControllerMemoryGuardKilled is the daemon's reading of one process the controller pod's launcher
@@ -998,8 +1036,8 @@ type MemoryGuardKilled func(ctx context.Context, issue string, token claim.Token
 // there is no issue to name, and MemoryGuardKilled, whose note is told to a role of an issue, has
 // nothing to take it with.
 //
-// It takes the wire's own frame for the reason MemoryGuardKilled does, and an error is returned
-// to the session, which logs it and drops the report, as MemoryGuardKilled's is.
+// It takes the wire's own frame for the reason MemoryGuardKilled does, with the same ordered,
+// connection-independent retries and identified losses at shutdown or 24 hours from arrival.
 type ControllerMemoryGuardKilled func(ctx context.Context, token claim.Token, podUID string, report shimwire.LauncherMemoryKill) error
 
 // VolumeReported is the daemon's reading of one sweep of an issue pod's volume, as the cache
@@ -1085,10 +1123,12 @@ func (k Known) Validate() error {
 // names the transcript the same agent continues from. ResumeSessionID is set with it, to the
 // session id the claim recorded beside that file ("" for a claim that recorded none): the id the
 // Sandbox runtime resumes an Oh My Pi role by (`--resume <id>`) where its pod trades an exchange
-// identity (its launch's ompInputs). The tmux runtime, and a Sandbox launch whose pod trades
-// nothing, resume by the file and read no id. ResumeSession is the session id a `Resume`
-// continues when the claim records no file of it: it is set only by supervise's Machine.start, in
-// its branch that resumes a session by its id, and only when ResumeSessionFile (and so
+// identity (its launch's ompInputs). A Sandbox launch whose pod trades nothing resumes by the
+// file and reads no id; the tmux runtime resumes by the file and reads the id to hold a carry
+// under a pane user to the session the claim recorded (tmux's theDaemonsOwnPaneSession).
+// ResumeSession is the session id a `Resume` continues when the claim records no file of it: it
+// is set only by supervise's Machine.start, in its branch that resumes a session by its id, and
+// only when ResumeSessionFile (and so
 // ResumeSessionID) is empty; a Sandbox launch that trades resumes under that id too. ResumeByAgent
 // is read only with ResumeSession: the agent's own command resolves the id
 // (`--resume=<ResumeSession>`), and the runtime names no session and no file to the pod's
