@@ -4,7 +4,8 @@ body: |-
   Waiting runs release capacity; the ceiling and admission signals stop only new runs.
   Every runnable run counts once, including acceptance, retro and merging, regardless of priority.
   A same-number pull request linked from another repository does not replace the run's permit, counted row or queued retro start.
-  Reuse unchanged admission reads within a transaction and refresh proven promotion writes by key, while retaining final rank validation.
+  Return waiting runs when their last prerequisite link is removed, including runs with no release marker.
+  Reuse unchanged admission reads within a transaction and refresh promotion and settlement writes by key, while retaining final rank validation.
   Publishing admission blocks and controller notices no longer invalidates an otherwise current admission judgement.
 
   Remove the separate P0 admission bound and its commands, operations and routes.

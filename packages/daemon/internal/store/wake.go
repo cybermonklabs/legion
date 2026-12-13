@@ -990,24 +990,42 @@ func (p *PodRecords) OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue strin
 	return open, nil
 }
 
-// WaitsForItsSlot reads the shared slotWaitingStart predicate for issue: a worker task waiting
-// for its counted row, or a taskless accepting-role resume waiting for its run's first
-// admission. Neither wait justifies waking a pod before admission can release its real start.
+// WaitingStart is one start held for admission (PodRecords.SlotWaitingStarts): the role, phase
+// and run its payload names (record.SuperviseRequest).
+type WaitingStart struct {
+	Role       claim.Role
+	Phase      phase.Phase
+	Generation uint64
+}
+
+// SlotWaitingStarts reads the shared admission wait so a backstop cannot wake a pod before its
+// real start can run. A marked worker task waits for its counted row; a taskless accepting-role
+// resume waits for its run's first-admission permit, even under a slotless acceptance rule.
 //
-// Only the issue's current phase and generation count. An older marked worker task is left
-// for admission's existing fence repair; an invalidated taskless resume remains claimable so
-// the ordinary executor fences can drain it. Neither silences a backstop for current work.
-// The taskless predicate also requires the current tree re-admission, in-workflow records and a
-// lifecycle open under the workflow.
-// A retired claim is never the released claim the backstop wakes.
-func (p *PodRecords) WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow []string) (bool, error) {
-	var waits bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and `+slotWaitingStart("$2")+`
-		and exists (select 1 from issues i where i.key = outbox.issue
-			and i.phase = outbox.payload->>'phase'
-			and i.generation = coalesce((outbox.payload->>'generation')::bigint, 0)))`,
-		issue, outOfWorkflow).Scan(&waits); err != nil {
-		return false, fmt.Errorf("read whether %s waits for its admission slot: %w", issue, err)
+// Marked tasks are returned without judging their phase, run or role: the workflow must ask
+// record.Issue.HoldsQueued, as admission does before finishing a stale start without acting.
+// Taskless resumes must pass the shared current-first-admission predicate, so an invalidated
+// resume stays drainable by its ordinary executor fences. outOfWorkflow is the caller's list of
+// statuses that take an issue out of the workflow (record.OutOfWorkflowStatuses).
+func (p *PodRecords) SlotWaitingStarts(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow []string) ([]WaitingStart, error) {
+	rows, err := tx.Query(ctx, `select coalesce(payload->>'role', ''), coalesce(payload->>'phase', ''),
+			coalesce((payload->>'generation')::bigint, 0)
+		from outbox where issue = $1 and `+slotWaitingStart("$2")+`
+		order by id`, issue, outOfWorkflow)
+	if err != nil {
+		return nil, fmt.Errorf("read the starts of %s that wait for its admission slot: %w", issue, err)
 	}
-	return waits, nil
+	defer rows.Close()
+	var starts []WaitingStart
+	for rows.Next() {
+		var start WaitingStart
+		if err := rows.Scan(&start.Role, &start.Phase, &start.Generation); err != nil {
+			return nil, fmt.Errorf("read the starts of %s that wait for its admission slot: %w", issue, err)
+		}
+		starts = append(starts, start)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the starts of %s that wait for its admission slot: %w", issue, err)
+	}
+	return starts, nil
 }

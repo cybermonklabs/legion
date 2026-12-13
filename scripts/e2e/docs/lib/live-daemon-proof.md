@@ -60,7 +60,7 @@ bash writes that report at the end of the wait that reaps the job, and the exit 
 
 | argument | is |
 | :--- | :--- |
-| `LABEL` | the run's human-readable name, which its last line prints: `child adoption`, say, or `busy relaunch delivery at <sha12>` for a negative control's base run |
+| `LABEL` | the run's human-readable name, which its last line prints: `child adoption`, say, `roles`, or `busy relaunch delivery at <sha12>` for a negative control's base run |
 | `SLUG` | the name of the run's own files under `TMPDIR` (or `/tmp` when it is unset): the work directory `legion-e2e-SLUG.<pid>.*`, which holds the broker's store and, where the `driver` check builds one, the driver binary `SLUG.test`, and the evidence directory `legion-e2e-SLUG-evidence.*` when `EVIDENCE` is empty |
 | `TEST` | the one test the driver runs (`-test.run '^TEST$'`); `proof` fails unless the driver prints its own `--- PASS: TEST (` line, read by `go_tests_passed` ([`lib/go-tests-passed.sh`](./go-tests-passed.md#libgo-tests-passedsh)), so a driver that skipped, or a pattern that matched nothing, is no pass |
 | `EVIDENCE` | the evidence directory the caller selects, usually the one its own evidence variable names (the entry script names that variable), or a directory inside it for a script that makes more than one run; empty for a fresh one; kept and printed, it holds `transcript.log`, the broker's `nats.log`, the daemon's own `daemon.log`, which the driver writes through `LEGION_E2E_DAEMON_LOG`, and the driver's `proof.log` |
