@@ -780,7 +780,9 @@ func (r *privateRig) stop(t *testing.T, token, session, role string) {
 // Legion project answers, and puts the hand-off over the registry and the view on the routes and on
 // the durable's configuration, as main.go wires it (legionHandoff.privateProjects). The durable's
 // handler is built again from that configuration: newPrivateRig built it from a copy that held no
-// hand-off, where main.go builds it only after the hand-off.
+// hand-off, where main.go builds it only after the hand-off. A roleLane rig's lane keeps the handler
+// it was connected with, which holds no hand-off, so a row that needs the lane after the hand-off
+// must build its rig with the hand-off first.
 func (r *privateRig) withLegionAgent(t *testing.T, entry legionagents.Entry) {
 	t.Helper()
 	agents, err := legionagents.Open(t.Context(), r.deps.client.Conn, legionagents.WithReplicas(1))
