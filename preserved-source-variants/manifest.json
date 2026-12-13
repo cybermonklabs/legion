@@ -1,0 +1,375 @@
+{
+  "format": 1,
+  "purpose": "Archived source variants. Each .blob file in this directory holds the exact raw bytes of one Git blob, kept as data; these paths are not application source.",
+  "pinnedMapSha256": "c752608f0b1150a787731807a56be19285c692abcd3913a6bf2de09c9b57a6c2",
+  "blobCount": 14,
+  "totalBytes": 678572,
+  "bindingCount": 42,
+  "recovery": "git hash-object <file> reproduces the blob id in its file name. To restore a binding, write the file bytes at its original path with its original mode.",
+  "files": [
+    {
+      "dataPath": "preserved-source-variants/085f7fc03b03fe48a3d6495f93ce45a6b7f1b63f.blob",
+      "blobId": "085f7fc03b03fe48a3d6495f93ce45a6b7f1b63f",
+      "bytes": 9258,
+      "sha256": "5c0d1cc5049557c77eecaa1e37ad368f5b393938de91de5375967f4250b8f32b",
+      "originalBindings": [
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-base-0/packages/dispatch/web/src/features/shell/ShortcutHelp.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-side-0/packages/dispatch/web/src/features/shell/ShortcutHelp.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-side-1/packages/dispatch/web/src/features/shell/ShortcutHelp.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": "packages/dispatch/web/src/features/shell/ShortcutHelp.tsx",
+          "mode": "100644",
+          "symlink": false
+        }
+      ]
+    },
+    {
+      "dataPath": "preserved-source-variants/0e17f393d4fcc08ff082e67f533cbf13049c4890.blob",
+      "blobId": "0e17f393d4fcc08ff082e67f533cbf13049c4890",
+      "bytes": 33829,
+      "sha256": "0be37a14274e096ecec6d636d6a8abbba62695b984789ee7df5848d942632ec3",
+      "originalBindings": [
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-base-0/packages/dispatch/web/src/features/margin/draft-matrix.margin.coverage.ts",
+          "mode": "100644",
+          "symlink": false
+        }
+      ]
+    },
+    {
+      "dataPath": "preserved-source-variants/319a9e3b43a3daec9a940ae9365a06866acc2b72.blob",
+      "blobId": "319a9e3b43a3daec9a940ae9365a06866acc2b72",
+      "bytes": 34568,
+      "sha256": "1f4e230393f9924e51f7e6ad8878c297a0dac54b125a694b152b71499650813a",
+      "originalBindings": [
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-side-1/packages/dispatch/web/src/features/margin/draft-matrix.margin.coverage.ts",
+          "mode": "100644",
+          "symlink": false
+        }
+      ]
+    },
+    {
+      "dataPath": "preserved-source-variants/3e3a361800dc9750768a9500b3786391d2cd4aab.blob",
+      "blobId": "3e3a361800dc9750768a9500b3786391d2cd4aab",
+      "bytes": 1702,
+      "sha256": "ed6616e39cb1b6a0ade8c0fbea9a4c37647369372d8973f1d2363d0fcc4ac3f0",
+      "originalBindings": [
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-base-0/packages/dispatch/web/src/features/margin/useMarginDialogReturn.ts",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-side-0/packages/dispatch/web/src/features/margin/useMarginDialogReturn.ts",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-side-1/packages/dispatch/web/src/features/margin/useMarginDialogReturn.ts",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": "packages/dispatch/web/src/features/margin/useMarginDialogReturn.ts",
+          "mode": "100644",
+          "symlink": false
+        }
+      ]
+    },
+    {
+      "dataPath": "preserved-source-variants/3f9b5f283ffc711dad029839c80b307940722cd3.blob",
+      "blobId": "3f9b5f283ffc711dad029839c80b307940722cd3",
+      "bytes": 98588,
+      "sha256": "22f68f6eaa4cc682c0232aad70f3b449a834b996adab20e0bdf8784f41cff55b",
+      "originalBindings": [
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-base-0/packages/dispatch/web/src/features/margin/Margin.landing.test.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-side-0/packages/dispatch/web/src/features/margin/Margin.landing.test.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-side-1/packages/dispatch/web/src/features/margin/Margin.landing.test.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": "packages/dispatch/web/src/features/margin/Margin.landing.test.tsx",
+          "mode": "100644",
+          "symlink": false
+        }
+      ]
+    },
+    {
+      "dataPath": "preserved-source-variants/6f0051d6c6f55646ae15d87a3caff689db247f9c.blob",
+      "blobId": "6f0051d6c6f55646ae15d87a3caff689db247f9c",
+      "bytes": 4932,
+      "sha256": "f1ea8b5626d91ff74c7947b8e6961e642a444c8112642189241ab5f74308b5b7",
+      "originalBindings": [
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-base-0/packages/dispatch/web/src/features/margin/ShortcutHelp.outside-focus.fixture.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-side-0/packages/dispatch/web/src/features/margin/ShortcutHelp.outside-focus.fixture.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-side-1/packages/dispatch/web/src/features/margin/ShortcutHelp.outside-focus.fixture.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": "packages/dispatch/web/src/features/margin/ShortcutHelp.outside-focus.fixture.tsx",
+          "mode": "100644",
+          "symlink": false
+        }
+      ]
+    },
+    {
+      "dataPath": "preserved-source-variants/82c639877e0bee43a33305b17cb8ac785b68e0b5.blob",
+      "blobId": "82c639877e0bee43a33305b17cb8ac785b68e0b5",
+      "bytes": 55965,
+      "sha256": "ac982f0d83015fe1c285f19b8ace3eb3e7ee7571e4c9b2ddb454ddf95829aefa",
+      "originalBindings": [
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-base-0/packages/dispatch/web/src/features/margin/draft-matrix.margin.test.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-side-0/packages/dispatch/web/src/features/margin/draft-matrix.margin.test.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-side-1/packages/dispatch/web/src/features/margin/draft-matrix.margin.test.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": "packages/dispatch/web/src/features/margin/draft-matrix.margin.test.tsx",
+          "mode": "100644",
+          "symlink": false
+        }
+      ]
+    },
+    {
+      "dataPath": "preserved-source-variants/b17712f27b41c65109658a7d048738c0afa033d0.blob",
+      "blobId": "b17712f27b41c65109658a7d048738c0afa033d0",
+      "bytes": 34661,
+      "sha256": "45dbd2d1c2cb30e417584ecd07f01e8907f14b55b779777261409896aa1f1460",
+      "originalBindings": [
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-base-0/packages/dispatch/web/src/features/margin/MarginSheet.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-side-0/packages/dispatch/web/src/features/margin/MarginSheet.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-side-1/packages/dispatch/web/src/features/margin/MarginSheet.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": "packages/dispatch/web/src/features/margin/MarginSheet.tsx",
+          "mode": "100644",
+          "symlink": false
+        }
+      ]
+    },
+    {
+      "dataPath": "preserved-source-variants/b822c66282b18328f1aea008441de4a8e677cd91.blob",
+      "blobId": "b822c66282b18328f1aea008441de4a8e677cd91",
+      "bytes": 97304,
+      "sha256": "0a14049ce0820cd0ab8d1ff27f6c2dd2c462a2e4ff3a59115fd3a0808b440c60",
+      "originalBindings": [
+        {
+          "originalCommit": "adf9b4226a0849823479e4ddc443d2bbc6275d80",
+          "path": ".jjconflict-side-1/packages/dispatch/web/src/features/conversation/MentionComposer.tsx",
+          "mode": "100644",
+          "symlink": false
+        }
+      ]
+    },
+    {
+      "dataPath": "preserved-source-variants/bb10d380f35aa1c715c67883d128e3ee1862cf9a.blob",
+      "blobId": "bb10d380f35aa1c715c67883d128e3ee1862cf9a",
+      "bytes": 24327,
+      "sha256": "d983b93383e665b3281fb4bc03cd1ff5dc8bb91e2d59be37db4de25ccdb8a717",
+      "originalBindings": [
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-base-0/packages/dispatch/web/src/features/margin/Margin.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-side-0/packages/dispatch/web/src/features/margin/Margin.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-side-1/packages/dispatch/web/src/features/margin/Margin.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": "packages/dispatch/web/src/features/margin/Margin.tsx",
+          "mode": "100644",
+          "symlink": false
+        }
+      ]
+    },
+    {
+      "dataPath": "preserved-source-variants/c4a5fa71e32cb8f840ccbb957eadbd7f402a2622.blob",
+      "blobId": "c4a5fa71e32cb8f840ccbb957eadbd7f402a2622",
+      "bytes": 52983,
+      "sha256": "9fc0085beaa2bfe6ff9cd8b95e4db615ef15173629d096f9b239b23b5aef8112",
+      "originalBindings": [
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-base-0/packages/dispatch/web/src/features/margin/margin-context.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-side-0/packages/dispatch/web/src/features/margin/margin-context.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-side-1/packages/dispatch/web/src/features/margin/margin-context.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": "packages/dispatch/web/src/features/margin/margin-context.tsx",
+          "mode": "100644",
+          "symlink": false
+        }
+      ]
+    },
+    {
+      "dataPath": "preserved-source-variants/c8ea641ab5bf70d65b8845ea2b801a35450abf83.blob",
+      "blobId": "c8ea641ab5bf70d65b8845ea2b801a35450abf83",
+      "bytes": 512,
+      "sha256": "ca291e1df1e48c5c0c441f79c91ce6ca736714395868874d960fb8ffbc8097bf",
+      "originalBindings": [
+        {
+          "originalCommit": "adf9b4226a0849823479e4ddc443d2bbc6275d80",
+          "path": "JJ-CONFLICT-README",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": "JJ-CONFLICT-README",
+          "mode": "100644",
+          "symlink": false
+        }
+      ]
+    },
+    {
+      "dataPath": "preserved-source-variants/dc736e1caaf237f8d1944bec608fb2298f514a9a.blob",
+      "blobId": "dc736e1caaf237f8d1944bec608fb2298f514a9a",
+      "bytes": 98318,
+      "sha256": "af2f858335eb7af37df3d92257eb76332a4fbba64e70d3e61ea94407566242f0",
+      "originalBindings": [
+        {
+          "originalCommit": "adf9b4226a0849823479e4ddc443d2bbc6275d80",
+          "path": ".jjconflict-base-0/packages/dispatch/web/src/features/conversation/MentionComposer.tsx",
+          "mode": "100644",
+          "symlink": false
+        }
+      ]
+    },
+    {
+      "dataPath": "preserved-source-variants/f027f6287fa4dac54342d21a8b0cc8302bec183e.blob",
+      "blobId": "f027f6287fa4dac54342d21a8b0cc8302bec183e",
+      "bytes": 131625,
+      "sha256": "601cb22e37006b51c2276185202c73f92163ee3c14c711f5d0c1fb6c4ff346dc",
+      "originalBindings": [
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-base-0/packages/dispatch/web/src/features/margin/Margin.test.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-side-0/packages/dispatch/web/src/features/margin/Margin.test.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": ".jjconflict-side-1/packages/dispatch/web/src/features/margin/Margin.test.tsx",
+          "mode": "100644",
+          "symlink": false
+        },
+        {
+          "originalCommit": "f82b9baaaa145402f60393f2e781e08b84bcc24b",
+          "path": "packages/dispatch/web/src/features/margin/Margin.test.tsx",
+          "mode": "100644",
+          "symlink": false
+        }
+      ]
+    }
+  ]
+}
