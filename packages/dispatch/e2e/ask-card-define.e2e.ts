@@ -491,7 +491,8 @@ test.describe("blank Define replies", () => {
         }),
       ]);
       expect(posted.calls?.[0]).not.toHaveProperty("attempts");
-      expect(saved).toEqual(posted);
+      // The POST's answer also names the write's recipients, which a read of the definition does not.
+      expect(saved).toEqual({ ...posted, write_recipients: undefined });
 
       const panel = popover(page);
       await expect(panel).toBeVisible();
