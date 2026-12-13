@@ -1,6 +1,7 @@
 import {
   type ElementTimingSupport,
   INBOX_OPEN_BODY_ATTRIBUTE,
+  INBOX_OPEN_LATER_ATTRIBUTE,
   PRESS_LIMIT_MS,
   RENDER_SOURCE,
   type RenderTiming,
@@ -309,6 +310,9 @@ export class BrowserDraws {
         if (!witnessed) return false;
       }
       if (bodies === 0) return false;
+      for (const later of root.querySelectorAll(`[${INBOX_OPEN_LATER_ATTRIBUTE}]`)) {
+        if (later.closest(selector) !== null && visible(later, true)) return false;
+      }
       const at = latestInboxPaint(visibleTargets, paints);
       if (at === undefined) return false;
       output({ at, context: { render_source: RENDER_SOURCE.element } });

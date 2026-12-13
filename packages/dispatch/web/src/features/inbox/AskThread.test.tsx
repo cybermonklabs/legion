@@ -587,3 +587,107 @@ test("a kept reply's refused own Retry is the composer's one alert, in Dispatch'
     writes.clear();
   }
 });
+
+/** A thread of `count` unread replies to `answeredAsk`, oldest first, as its read answered at
+ *  `at`: unread, so the fold keeps every one in view, as an Inbox row's thread does. */
+function longThread(count: number, at = 1): { thread: AskThreadQuery; unread: Set<string> } {
+  const replies = Array.from({ length: count }, (_, index) => ({
+    ...reply,
+    body: `Reply ${index}.`,
+    created_at: `2026-09-09T02:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}Z`,
+    id: `comment-${index}`,
+  }));
+  return {
+    thread: { data: { ...read, replies }, dataUpdatedAt: at } as unknown as AskThreadQuery,
+    unread: new Set(replies.map(({ id }) => id)),
+  };
+}
+
+function drawLong(view: { thread: AskThreadQuery; unread: Set<string> }, current?: string) {
+  return (
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <AskThread
+          ask={answeredAsk}
+          currentReplyId={current}
+          order="oldest"
+          showComposer={false}
+          thread={view.thread}
+          unread={view.unread}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+const drawnReplies = (container: HTMLElement) => container.querySelectorAll("[data-reply]").length;
+const laterPlace = (container: HTMLElement) => container.querySelector("[data-inbox-open-later]");
+
+test("a thread of hundreds of replies draws its first 40, then the rest below them in the frames after", async () => {
+  const view = render(drawLong(longThread(200)));
+  try {
+    expect(drawnReplies(view.container)).toBe(40);
+    expect(laterPlace(view.container)).not.toBeNull();
+    const first = view.container.querySelector("[data-reply]");
+    await waitFor(() => expect(drawnReplies(view.container)).toBe(200));
+    expect(laterPlace(view.container)).toBeNull();
+    expect(view.container.querySelector("[data-reply]")).toBe(first);
+  } finally {
+    view.unmount();
+  }
+});
+
+for (const [input, fire] of [
+  ["End", () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "End" }))],
+  [
+    "Control+F",
+    () => window.dispatchEvent(new KeyboardEvent("keydown", { ctrlKey: true, key: "f" })),
+  ],
+  ["a wheel", () => window.dispatchEvent(new WheelEvent("wheel", { deltaY: 100 }))],
+  ["a press", () => window.dispatchEvent(new PointerEvent("pointerdown"))],
+] as const) {
+  test(`${input} before the rest of a long thread is drawn draws every reply in its own listener`, () => {
+    const view = render(drawLong(longThread(200)));
+    try {
+      expect(drawnReplies(view.container)).toBe(40);
+      act(fire);
+      expect(drawnReplies(view.container)).toBe(200);
+      expect(laterPlace(view.container)).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test("a key that only moves to another row draws no more of a long thread", () => {
+  const view = render(drawLong(longThread(200)));
+  try {
+    act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "j" })));
+    expect(drawnReplies(view.container)).toBe(40);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a new answer of a long thread's read draws every reply at once", () => {
+  const view = render(drawLong(longThread(200, 1)));
+  try {
+    expect(drawnReplies(view.container)).toBe(40);
+    view.rerender(drawLong(longThread(201, 2)));
+    expect(drawnReplies(view.container)).toBe(201);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a reply a link names past the first 40 is drawn with the 40 after it", () => {
+  const view = render(drawLong(longThread(200), "comment-60"));
+  try {
+    expect(drawnReplies(view.container)).toBe(101);
+    expect(
+      view.container.querySelector('[data-reply][aria-current="true"]')?.textContent
+    ).toContain("Reply 60.");
+  } finally {
+    view.unmount();
+  }
+});
