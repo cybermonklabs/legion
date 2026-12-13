@@ -1253,21 +1253,24 @@ async function bodyTrees(
 }
 
 /** The corpus samples that hold an ask block, which a message body refuses with
- *  `DECISION_BLOCK_IN_BODY` at both B and H. */
+ *  `DECISION_BLOCK_IN_BODY`. The byte-order-mark sample came with `main`'s reading of a leading
+ *  byte order mark (LINUX-3422), so a baseline older than that has no such sample. */
 const DECISION_BLOCK_SAMPLES = [
   "corpus ask",
   "corpus ask-answer-holding-a-backslash-escape",
   "corpus ask-answered",
   "corpus ask-opening-with-a-list",
+  "corpus byte-order-mark-before-an-ask-block",
   "corpus footnote-definition-ask-opening-with-a-list",
   "corpus typed-block-with-a-server-attribute",
   "corpus typed-blocks-of-every-type",
 ] as const;
 
-/** Records `unstorable` and how many there are, and asserts refusal parity: the exact expected
- *  samples are refused as messages, each with `DECISION_BLOCK_IN_BODY`. */
+/** Records `unstorable` and how many there are, and asserts refusal parity: of `samples`, exactly
+ *  the expected ones are refused as messages, each with `DECISION_BLOCK_IN_BODY`. */
 async function expectUnstorable(
   unstorable: readonly Unstorable[],
+  samples: readonly Sample[],
   expected: readonly string[] = DECISION_BLOCK_SAMPLES
 ): Promise<void> {
   await attach(
@@ -1275,6 +1278,7 @@ async function expectUnstorable(
     unstorable
   );
   await attach("the number of samples not storable as a message", unstorable.length);
+  const drawn = new Set(samples.map(({ name }) => name));
   expect
     .soft(
       unstorable
@@ -1282,7 +1286,11 @@ async function expectUnstorable(
         .sort((left, right) => left.name.localeCompare(right.name)),
       "the samples refused as messages and their refusal codes"
     )
-    .toEqual(expected.map((name) => ({ code: "DECISION_BLOCK_IN_BODY", name })));
+    .toEqual(
+      expected
+        .filter((name) => drawn.has(name))
+        .map((name) => ({ code: "DECISION_BLOCK_IN_BODY", name }))
+    );
 }
 
 /** The sample of the live view each rule of `drawnReadings` decides: a control reads it without
@@ -1541,7 +1549,7 @@ test("a GitHub card draws each sample as the server's display tree of the same t
   );
   await attach("each sample, the card's drawing and the server's display tree", records);
   await attach("the number of samples the GitHub cards drew", records.length);
-  await expectUnstorable(unstorable);
+  await expectUnstorable(unstorable, samples);
 });
 
 // Step (5), a suggestion: a suggestion's card in the document's margin draws its replacement inside
@@ -1712,7 +1720,7 @@ test("a message whose answer carries no tree draws each sample as the server's d
       "the number of samples the fallback drew",
       stored.filter(({ id }) => id !== undefined).length
     );
-    await expectUnstorable(unstorable);
+    await expectUnstorable(unstorable, samples);
     await expectNoTrees(answers);
   });
 });
@@ -1852,7 +1860,7 @@ test("a draft's reference pill reads each sample's words as the server's display
   }
   await attach("each draft, its pills and the server's tree", records);
   await attach("the number of samples the draft's pills drew", records.length);
-  await expectUnstorable(unstorable, []);
+  await expectUnstorable(unstorable, samples, []);
 });
 
 /** A paragraph holding strong, emphasis, a link and inline code, which step (6) quotes whole. */

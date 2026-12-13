@@ -540,6 +540,17 @@ async function pmdocParse(markdown: string): Promise<DocumentJSON> {
   return ((await response.json()) as { doc: DocumentJSON }).doc;
 }
 
+/** `doc` as the live editor's schema builds it (`Schema.nodeFromJSON`). pmdoc keeps a record
+ *  mark with the attributes its Markdown wrote, so it leaves out a null default the editor's
+ *  tree holds; the schema fills that default, so both readings are compared as the same mark. */
+async function schemaTree(page: Page, doc: DocumentJSON): Promise<DocumentJSON> {
+  return documentEditor(page).evaluate((dom, json) => {
+    const handle = window.__dispatchEditorHandles?.get(dom);
+    if (handle === undefined) throw new Error("the document editor has no test handle");
+    return handle.view.state.schema.nodeFromJSON(json).toJSON() as DocumentJSON;
+  }, doc);
+}
+
 /** The document's tree as the server rebuilds it from stored collaborative updates, the
  *  connections this process holds to its room at that read, and whether a room is resident. */
 interface DurableTree {
@@ -1413,7 +1424,7 @@ test("six raw marks keep two leading spaces and Zed inside their span through th
         handle.setMarkdown(markdown);
         return handle.view.state.doc.toJSON() as DocumentJSON;
       }, live);
-      const engine = markSpan(read, mark);
+      const engine = markSpan(await schemaTree(page, read), mark);
       soft(engine, `${mark}: the browser engine's reading of the live bytes`).toEqual(want);
       let parsed: DocumentJSON | undefined;
       let refused: string | undefined;
@@ -1423,7 +1434,7 @@ test("six raw marks keep two leading spaces and Zed inside their span through th
         refused = (error as Error).message;
       }
       soft(refused, `${mark}: pmdoc.Parse reads the live bytes`).toBeUndefined();
-      const go = markSpan(parsed, mark);
+      const go = markSpan(parsed === undefined ? undefined : await schemaTree(page, parsed), mark);
       soft(go, `${mark}: pmdoc.Parse's reading of the live bytes`).toEqual(want);
       records.push({
         codePoints: [...editorSpan.text].map((character) => character.codePointAt(0)),
@@ -1433,6 +1444,7 @@ test("six raw marks keep two leading spaces and Zed inside their span through th
         input,
         live,
         mark,
+        parsed,
         read,
         refused,
       });
