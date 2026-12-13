@@ -21,11 +21,24 @@ import {
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
 } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, use, useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type ReactNode,
+  use,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { api, isNotOfferedYet } from "../../api/client";
-import { agentConversationQuery, agentMessagesQuery, issueQuery } from "../../api/queries";
+import {
+  agentConversationQuery,
+  agentMessageReadOrder,
+  agentMessagesQuery,
+  issueQuery,
+} from "../../api/queries";
 import type {
   Actor,
   CommentWithTrees,
@@ -703,7 +716,31 @@ function AgentThreadBody({
   thread: MyReplyAgentRow;
 }): ReactNode {
   const sessionId = thread.session.id;
+  const client = useQueryClient();
   const options = agentMessagesQuery(sessionId);
+  const focusedOptions = agentConversationQuery(sessionId, thread.thread_id);
+  const listOrder = agentMessageReadOrder(client, options.queryKey).answered;
+  const focusedOrder = agentMessageReadOrder(client, focusedOptions.queryKey);
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      client.getQueryCache().subscribe((event) => {
+        if (event.type !== "updated") return;
+        const key = event.query.queryKey;
+        if (key[0] !== "agents" || key[1] !== sessionId || key[2] !== "messages") return;
+        const action = event.action;
+        if (action.type === "error" || (action.type === "success" && action.manual !== true)) {
+          onChange();
+        }
+      }),
+    [client, sessionId]
+  );
+  useSyncExternalStore(subscribe, () =>
+    Math.max(
+      agentMessageReadOrder(client, options.queryKey).answered,
+      agentMessageReadOrder(client, focusedOptions.queryKey).answered,
+      agentMessageReadOrder(client, focusedOptions.queryKey).refused
+    )
+  );
   const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.live);
   const messages = useQuery({
     ...options,
@@ -718,39 +755,55 @@ function AgentThreadBody({
   // conversation's replies read can leave its root out. That says nothing of the conversation,
   // which is then read by its root.
   const evicted = messages.isSuccess && listed === undefined;
+  // The root can re-enter the window in an earlier-started request's late answer.
+  const byRoot = evicted || Math.max(focusedOrder.answered, focusedOrder.refused) > listOrder;
   const focused = useQuery({
-    ...agentConversationQuery(sessionId, thread.thread_id),
-    enabled: evicted,
+    ...focusedOptions,
+    enabled: byRoot,
     // An answer kept from an earlier eviction is older than the list that held the root since.
     staleTime: 0,
   });
   // The last list answer that held the conversation stays drawn while the read by root is out.
   // Keep its identity too: the open can still be waiting for that answer's native paint.
   const held = useRef<
-    | { readonly at: number; readonly data: readonly MessageRead[]; readonly read: MessageRead }
+    | {
+        readonly order: number;
+        readonly at: number;
+        readonly data: readonly MessageRead[];
+        readonly read: MessageRead;
+      }
     | undefined
   >(undefined);
   useEffect(() => {
-    if (listed !== undefined && messages.data !== undefined) {
-      held.current = { at: messages.dataUpdatedAt, data: messages.data, read: listed };
+    if (!byRoot && listed !== undefined && messages.data !== undefined) {
+      held.current = {
+        order: listOrder,
+        at: messages.dataUpdatedAt,
+        data: messages.data,
+        read: listed,
+      };
     }
-  }, [listed, messages.data, messages.dataUpdatedAt]);
+  }, [byRoot, listed, messages.data, messages.dataUpdatedAt, listOrder]);
   const last = held.current?.read.message.id === thread.thread_id ? held.current : undefined;
-  const since = last?.at ?? 0;
-  const answered = evicted && focused.isSuccess && focused.dataUpdatedAt >= since;
-  const refused = evicted && focused.isError && focused.errorUpdatedAt >= since;
-  const drawn = evicted
+  const since = listed === undefined ? (last?.order ?? 0) : listOrder;
+  const answered = byRoot && focused.isSuccess && focusedOrder.answered > since;
+  const refused = byRoot && focused.isError && focusedOrder.refused > since;
+  const drawn = byRoot
     ? answered
       ? focused.data
       : refused
         ? undefined
         : last?.data
     : messages.data;
-  const drawnAt = evicted ? (answered ? focused.dataUpdatedAt : since) : messages.dataUpdatedAt;
+  const drawnAt = byRoot
+    ? answered
+      ? focused.dataUpdatedAt
+      : (last?.at ?? 0)
+    : messages.dataUpdatedAt;
   // Read before the loading branches, because the mark below is a hook: the thread's own
   // conversation in the answer that draws it, which is undefined until that read lands.
   const read: MessageRead | undefined =
-    evicted && !answered
+    byRoot && !answered
       ? last?.read
       : drawn?.find((candidate) => candidate.message.id === thread.thread_id);
   useInboxOpenResult(
@@ -759,7 +812,7 @@ function AgentThreadBody({
     thread.thread_id
   );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
-  if (messages.isPending || (evicted && !answered && !refused && read === undefined)) {
+  if (messages.isPending || (byRoot && !answered && !refused && read === undefined)) {
     return <LoadingSkeleton label="Opening the conversation" />;
   }
   if (refused && isNotOfferedYet(focused.error)) {

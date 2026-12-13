@@ -2,18 +2,24 @@ import { afterEach, beforeAll, test as bunTest, expect, jest, spyOn } from "bun:
 import type { AgentConversationRead } from "@legion/contracts";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { onRealTurns } from "../../__tests__/fake-clock";
 import { elementPaint, mockFirstScreen } from "../../__tests__/first-screen-timing";
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import { agentMessagesQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
+import {
+  agentConversationQuery,
+  agentMessagesQuery,
+  inboxThreadsQuery,
+  issueQuery,
+} from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   Agent,
@@ -579,6 +585,259 @@ test("a selected Agent root the list holds draws from the list with no read by r
     ["planner", undefined],
   ]);
 });
+
+test("a selected Agent root keeps its newer focused answer when an earlier list request answers last", async () => {
+  listed([session]);
+  const intersections = installIntersectionObserver();
+  const older = Promise.withResolvers<MessageRead[]>();
+  let stage: "listed" | "evicted" | "older list" | "newer focused" | "live focused" = "listed";
+  const answer = (body: string): MessageRead[] => [
+    {
+      message: message("message-1", "The question"),
+      replies: [
+        message("reply-1", body, {
+          author: { id: "planner", kind: "session" },
+          created_at: "2026-10-12T01:00:00Z",
+          in_reply_to: "message-1",
+        }),
+      ],
+    },
+  ];
+  const reads = spyOn(api, "listAgentMessages").mockImplementation(async (_s, _p, root) => {
+    if (root === undefined) {
+      if (stage === "listed") return answer("Listed reply");
+      if (stage === "live focused") return [];
+      return older.promise;
+    }
+    return answer(stage === "live focused" ? "Live focused reply" : "Newer focused reply");
+  });
+  restores.push(reads);
+  const client = renderCard(plannerAgentRow());
+  const listKey = agentMessagesQuery("planner").queryKey;
+  const focusedKey = agentConversationQuery("planner", "message-1").queryKey;
+  const mutations: string[] = [];
+  const observer = new MutationObserver(() => mutations.push(document.body.textContent ?? ""));
+  try {
+    await screen.findByText("Listed reply");
+    const box = await screen.findByRole("textbox", { name: "Comment" });
+    const user = userEvent.setup();
+    await user.click(box);
+    await user.paste("Keep this draft");
+    stage = "evicted";
+    reads.mockImplementationOnce(async () => []);
+    await act(() => client.invalidateQueries({ exact: true, queryKey: listKey }));
+    await screen.findByText("Newer focused reply");
+    stage = "older list";
+    let late: Promise<void> | undefined;
+    act(() => {
+      late = client.refetchQueries({ exact: true, queryKey: listKey });
+    });
+    await waitFor(() => expect(client.getQueryState(listKey)?.fetchStatus).toBe("fetching"));
+    stage = "newer focused";
+    await act(() => client.refetchQueries({ exact: true, queryKey: focusedKey }));
+    expect(screen.getByText("Newer focused reply")).toBeInTheDocument();
+    const newest = document.querySelector('[data-inbox-thread-turn="reply-1"]');
+    const watched = newest?.parentElement;
+    if (newest === null || watched === null || watched === undefined) {
+      throw new Error("The newest reply has no watched wrapper");
+    }
+    expect(intersections.observed()).toContain(watched);
+    expect(newest).toHaveAttribute("data-inbox-thread-unread");
+    observer.observe(document.body, { characterData: true, childList: true, subtree: true });
+    await act(async () => {
+      older.resolve(answer("Stale listed reply"));
+      await late;
+    });
+    await waitFor(() => expect(client.getQueryState(listKey)?.fetchStatus).toBe("idle"));
+    expect(screen.getByText("Newer focused reply")).toBeInTheDocument();
+    expect(screen.queryByText("Stale listed reply")).toBeNull();
+    expect(mutations.some((text) => text.includes("Stale listed reply"))).toBe(false);
+    expect(document.querySelector('[data-inbox-thread-turn="reply-1"]')).toBe(newest);
+    expect(intersections.observed()).toContain(watched);
+    expect(newest).toHaveAttribute("data-inbox-thread-unread");
+    expect(screen.getByRole("textbox", { name: "Comment" })).toBe(box);
+    expect(box).toHaveValue("Keep this draft");
+    expect(box).toHaveFocus();
+    await act(async () => {
+      client.setQueriesData<MessageRead[]>({ queryKey: listKey }, (cached) =>
+        cached?.map((row) => ({
+          ...row,
+          message: {
+            ...row.message,
+            body: "Corrected question",
+            edited_at: "2026-10-12T02:00:00Z",
+          },
+        }))
+      );
+    });
+    await screen.findByText("Corrected question");
+    expect(screen.getByText("Newer focused reply")).toBeInTheDocument();
+    expect(screen.queryByText("Stale listed reply")).toBeNull();
+    const cancelled = Promise.withResolvers<MessageRead[]>();
+    reads.mockImplementationOnce(async () => cancelled.promise);
+    act(() => {
+      void client.refetchQueries({ exact: true, queryKey: listKey });
+    });
+    await waitFor(() => expect(client.getQueryState(listKey)?.fetchStatus).toBe("fetching"));
+    await act(() => client.cancelQueries({ exact: true, queryKey: listKey }));
+    expect(screen.getByText("Newer focused reply")).toBeInTheDocument();
+    await act(async () => cancelled.resolve(answer("Cancelled listed reply")));
+    expect(screen.getByText("Newer focused reply")).toBeInTheDocument();
+    expect(screen.queryByText("Cancelled listed reply")).toBeNull();
+    stage = "live focused";
+    await act(() => client.invalidateQueries({ queryKey: listKey }));
+    await screen.findByText("Live focused reply");
+    expect(screen.queryByText("Stale listed reply")).toBeNull();
+    expect(box).toHaveValue("Keep this draft");
+    expect(box).toHaveFocus();
+  } finally {
+    observer.disconnect();
+    cleanup();
+    client.clear();
+    intersections.restore();
+  }
+});
+
+test("a selected Agent root returns to a later-started list answer and stops refreshing by root", async () => {
+  listed([session]);
+  let stage: "listed" | "evicted" | "listed again" = "listed";
+  const reads = spyOn(api, "listAgentMessages").mockImplementation(async (_s, _p, root) => {
+    if (root !== undefined) return listedOnce("Focused words");
+    if (stage === "evicted") return [];
+    return listedOnce(stage === "listed" ? "Listed words" : "Listed again");
+  });
+  restores.push(reads);
+  const client = renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+  const options = agentMessagesQuery("planner");
+  await screen.findByText("Listed words");
+  stage = "evicted";
+  await act(() => client.invalidateQueries({ queryKey: options.queryKey }));
+  await screen.findByText("Focused words");
+  const other = new QueryObserver(client, { ...options, staleTime: Number.POSITIVE_INFINITY });
+  const unsubscribe = other.subscribe(() => undefined);
+  try {
+    stage = "listed again";
+    await act(() => other.refetch());
+    await screen.findByText("Listed again");
+    expect(screen.queryByText("Focused words")).toBeNull();
+    const before = reads.mock.calls.length;
+    await act(() => client.invalidateQueries({ queryKey: options.queryKey }));
+    expect(screen.getByText("Listed again")).toBeInTheDocument();
+    expect(reads.mock.calls.slice(before).map(([, , root]) => root)).toEqual([undefined]);
+  } finally {
+    unsubscribe();
+  }
+});
+
+test("a selected Agent root keeps a deep-equal later list answer over an earlier focused request", async () => {
+  listed([session]);
+  let stage: "listed" | "evicted" | "listed again" | "focused out" = "listed";
+  const earlier = Promise.withResolvers<MessageRead[]>();
+  const reads = spyOn(api, "listAgentMessages").mockImplementation(async (_s, _p, root) => {
+    if (root !== undefined) {
+      return stage === "focused out" ? earlier.promise : listedOnce("Focused words");
+    }
+    return stage === "evicted" ? [] : listedOnce("Listed words");
+  });
+  restores.push(reads);
+  const client = renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+  const listKey = agentMessagesQuery("planner").queryKey;
+  const focusedOptions = agentConversationQuery("planner", "message-1");
+  await screen.findByText("Listed words");
+  stage = "evicted";
+  await act(() => client.invalidateQueries({ queryKey: listKey }));
+  await screen.findByText("Focused words");
+  stage = "listed again";
+  await act(() => client.refetchQueries({ exact: true, queryKey: listKey }));
+  await screen.findByText("Listed words");
+  const before = client.getQueryData(listKey);
+  stage = "focused out";
+  let pending: Promise<MessageRead[]> | undefined;
+  act(() => {
+    pending = client.fetchQuery(focusedOptions);
+  });
+  await waitFor(() =>
+    expect(client.getQueryState(focusedOptions.queryKey)?.fetchStatus).toBe("fetching")
+  );
+  await act(() => client.refetchQueries({ exact: true, queryKey: listKey }));
+  expect(client.getQueryData(listKey) === before).toBe(true);
+  expect(screen.getByText("Listed words")).toBeInTheDocument();
+  await act(async () => {
+    earlier.resolve(listedOnce("Earlier focused words"));
+    await pending;
+  });
+  expect(screen.getByText("Listed words")).toBeInTheDocument();
+  expect(screen.queryByText("Earlier focused words")).toBeNull();
+});
+
+test("a selected Agent root draws a replacement list request after cancelling its earlier refetch", async () => {
+  listed([session]);
+  const cancelled = Promise.withResolvers<MessageRead[]>();
+  let stage: "listed" | "evicted" | "out" | "replacement" = "listed";
+  const reads = spyOn(api, "listAgentMessages").mockImplementation(async (_s, _p, root) => {
+    if (root !== undefined) return listedOnce("Focused words");
+    if (stage === "evicted") return [];
+    if (stage === "out") return cancelled.promise;
+    return listedOnce(stage === "listed" ? "Listed words" : "Replacement listed words");
+  });
+  restores.push(reads);
+  const client = renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+  const listKey = agentMessagesQuery("planner").queryKey;
+  const focusedKey = agentConversationQuery("planner", "message-1").queryKey;
+  await screen.findByText("Listed words");
+  stage = "evicted";
+  await act(() => client.invalidateQueries({ queryKey: listKey }));
+  await screen.findByText("Focused words");
+  stage = "out";
+  act(() => {
+    void client.refetchQueries({ exact: true, queryKey: listKey });
+  });
+  await waitFor(() => expect(client.getQueryState(listKey)?.fetchStatus).toBe("fetching"));
+  await act(() => client.refetchQueries({ exact: true, queryKey: focusedKey }));
+  stage = "replacement";
+  await act(() => client.refetchQueries({ exact: true, queryKey: listKey }));
+  expect(screen.getByText("Replacement listed words")).toBeInTheDocument();
+  expect(screen.queryByText("Focused words")).toBeNull();
+  await act(async () => cancelled.resolve(listedOnce("Cancelled listed words")));
+  expect(screen.getByText("Replacement listed words")).toBeInTheDocument();
+  expect(screen.queryByText("Cancelled listed words")).toBeNull();
+});
+
+for (const outcome of ["refused", "not offered"] as const) {
+  test(`a selected Agent root whose focused answer owns the pane stays ${outcome} after an older list lands`, async () => {
+    listed([session]);
+    const older = Promise.withResolvers<MessageRead[]>();
+    let failed = false;
+    const reads = spyOn(api, "listAgentMessages").mockImplementation(async (_s, _p, root) => {
+      if (root === undefined) return older.promise;
+      if (failed) {
+        if (outcome === "not offered") throw notOfferedYetError();
+        throw new ApiError(403, { code: "THREAD_FORBIDDEN", error: "Access refused" });
+      }
+      return listedOnce("Focused words");
+    });
+    restores.push(reads);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const listKey = agentMessagesQuery("planner").queryKey;
+    const focusedKey = agentConversationQuery("planner", "message-1").queryKey;
+    client.setQueryData(listKey, []);
+    renderCard(plannerAgentRow({ unread_reply_ids: [] }), client);
+    await screen.findByText("Focused words");
+    await act(async () => older.resolve(listedOnce("Stale listed words")));
+    await waitFor(() => expect(client.getQueryState(listKey)?.fetchStatus).toBe("idle"));
+    expect(screen.getByText("Focused words")).toBeInTheDocument();
+    failed = true;
+    await act(() => client.refetchQueries({ exact: true, queryKey: focusedKey }));
+    await screen.findByText(
+      outcome === "not offered"
+        ? NO_ROUTE_ROLLING_RELEASE_MESSAGE
+        : "Could not load this conversation."
+    );
+    expect(screen.queryByText("Focused words")).toBeNull();
+    expect(screen.queryByText("Stale listed words")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Comment" })).toBeNull();
+  });
+}
 
 for (const status of [403, 404, 500]) {
   test(`a selected Agent root out of the list whose read by root answers ${status} hides the cached turns`, async () => {
