@@ -92,8 +92,10 @@ func TestAVersionReadPlacesEveryBlockWhereThisWriterDoes(t *testing.T) {
 	}
 }
 
-// TestWriteEngineSpellings in the engine-writer tree generates this fixture in a Job.
-// Counter-minted ids make the corpus comparison independent of randomly assigned identities.
+// The engine writer's TestWriteEngineSpellings generates this fixture (cybermonklabs/legion branch
+// legion/LINUX-3461.refs-h28, ee75970a9b78406d95aeed99caac7bc55cf3a2b4, until the one-engine switch
+// carries it) from this package's spelling inputs and testdata/corpus. Counter-minted ids make the
+// corpus comparison independent of randomly assigned identities.
 func engineSpelledVersions(t *testing.T) []struct {
 	Name     string      `json:"name"`
 	Markdown string      `json:"markdown"`

@@ -9,4 +9,4 @@ body: |-
   An owed pass indexes another build's stored bytes when they read as this build's rendering.
 time: 2026-12-13T04:00:00Z
 custom:
-  Issue: LINUX-3461
+  Issue: LINUX-3829
