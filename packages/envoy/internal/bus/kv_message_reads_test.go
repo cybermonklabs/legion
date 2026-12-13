@@ -11,6 +11,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -159,9 +161,16 @@ func TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet(t *testing.
 	const directGetMarker = "$JS.API.DIRECT.GET.MARK_" + bucket
 	stream := "KV_" + bucket
 	uri := testnats.URL(t)
-	kv := withinBucket(t, uri, bucket, nil, WithStreamMessageReads())
+	kv := withinBucket(t, uri, bucket, nil, answered(t,
+		WithStreamMessageReads(),
+		WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		WithWriteDeadline(UntilGiveUp(t)),
+	)...)
 
-	watcher, err := Connect([]string{uri})
+	watcher, err := ConnectLettingRetries(t, Connect, []string{uri}, answered(t,
+		WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		WithWriteDeadline(UntilGiveUp(t)),
+	)...)
 	if err != nil {
 		t.Fatalf("connect the second connection: %v", err)
 	}
@@ -170,28 +179,30 @@ func TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet(t *testing.
 	if err != nil {
 		t.Fatalf("subscribe to the direct gets: %v", err)
 	}
-	if err := watcher.Conn.Flush(); err != nil {
+	if err := watcher.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 
-	if _, err := kv.PutWithin(t.Context(), key, []byte("live")); err != nil {
+	ctx, release := clock.WithShownDeadline(testwait.Context(t))
+	defer release()
+
+	if _, err := kv.PutWithin(ctx, key, []byte("live")); err != nil {
 		t.Fatalf("put %s: %v", key, err)
 	}
-	if err := kv.DeleteWithin(t.Context(), key); err != nil {
+	if err := kv.DeleteWithin(ctx, key); err != nil {
 		t.Fatalf("delete %s: %v", key, err)
 	}
-	if _, err := kv.CreateWithin(t.Context(), key, []byte("again")); err != nil {
+	if _, err := kv.CreateWithin(ctx, key, []byte("again")); err != nil {
 		t.Fatalf("a bound Create(%s) over its delete marker: %v", key, err)
 	}
 	if entry, err := kv.Get(key); err != nil || string(entry.Value()) != "again" {
 		t.Fatalf("Get(%s) after the bound Create = %v, %v; want %q", key, entry, err, "again")
 	}
-	if _, err := kv.CreateWithin(t.Context(), key, []byte("third")); !errors.Is(err, nats.ErrKeyExists) || !IsCASConflict(err) {
+	if _, err := kv.CreateWithin(ctx, key, []byte("third")); !errors.Is(err, nats.ErrKeyExists) || !IsCASConflict(err) {
 		t.Fatalf("a bound Create(%s) over a live value answered %v, want nats.ErrKeyExists", key, err)
 	}
 	// This handle's connection sends the marker after its reads, so any direct get it sent
 	// reaches the watcher before the marker.
-	ctx := testwait.Context(t)
 	if err := kv.Conn().Publish(directGetMarker, nil); err != nil {
 		t.Fatalf("publish the marker after the reads: %v", err)
 	}
@@ -205,18 +216,18 @@ func TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet(t *testing.
 		}
 	}
 
-	other, err := watcher.Conn.JetStream()
+	other, err := watcher.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	plain, err := OpenKeyValue(t.Context(), watcher.Conn, other, bucket)
+	plain, err := OpenKeyValue(ctx, watcher.Conn, other, bucket)
 	if err != nil {
 		t.Fatalf("open %s on the second connection: %v", bucket, err)
 	}
 	if err := plain.Delete(key); err != nil {
 		t.Fatalf("the plain client's delete of %s: %v", key, err)
 	}
-	if _, err := plain.CreateWithin(t.Context(), key, []byte("plain")); err != nil {
+	if _, err := plain.CreateWithin(ctx, key, []byte("plain")); err != nil {
 		t.Fatalf("the plain client's bound Create(%s) over its delete marker: %v", key, err)
 	}
 	awaitRequestOf(t, ctx, directGets, stream, "the direct get of the plain client's bound Create("+key+"), which checks that the watcher can see one")
@@ -291,7 +302,11 @@ func markerGetsOn(t *testing.T, kv *KeyValue, fail bool) *markerGets {
 // the client's own handle on it.
 func liveBucket(t *testing.T, bucket, key string) KeyValue {
 	t.Helper()
-	kv := withinBucket(t, testnats.URL(t), bucket, nil, WithStreamMessageReads())
+	kv := withinBucket(t, testnats.URL(t), bucket, nil, answered(t,
+		WithStreamMessageReads(),
+		WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		WithWriteDeadline(UntilGiveUp(t)),
+	)...)
 	if _, err := kv.Put(key, []byte("live")); err != nil {
 		t.Fatalf("put %s: %v", key, err)
 	}
@@ -375,7 +390,9 @@ func TestABoundCreateWhoseMarkerReadFailsAnswersTheRefusedWrite(t *testing.T) {
 	const key = "ses_live"
 	kv := liveBucket(t, "kv_marker_read_fails", key)
 	gets := markerGetsOn(t, &kv, true)
-	revision, err := kv.CreateWithin(t.Context(), key, []byte("again"))
+	ctx, release := clock.WithShownDeadline(testwait.Context(t))
+	defer release()
+	revision, err := kv.CreateWithin(ctx, key, []byte("again"))
 	if n, _ := gets.read(); n != 1 {
 		t.Fatalf("the bound Create over a live value made %d marker reads, want one, so this row holds nothing", n)
 	}
@@ -384,7 +401,7 @@ func TestABoundCreateWhoseMarkerReadFailsAnswersTheRefusedWrite(t *testing.T) {
 	}
 	// The handle's reads from the leader go through the failing reads, so the key is read back
 	// through its jetstream handle.
-	entry, err := kv.WatchHandle().Get(t.Context(), key)
+	entry, err := kv.WatchHandle().Get(ctx, key)
 	if err != nil || string(entry.Value()) != "live" {
 		t.Fatalf("read %s after the refused Create = %v, %v; want the live value", key, entry, err)
 	}
@@ -403,7 +420,9 @@ func TestABoundCreateWritesNothingOverAMarkerAfterItsCallerCancels(t *testing.T)
 	if err := kv.Delete(key); err != nil {
 		t.Fatalf("delete %s: %v", key, err)
 	}
-	caller, cancel := context.WithCancel(context.Background())
+	ctx, release := clock.WithShownDeadline(testwait.Context(t))
+	defer release()
+	caller, cancel := context.WithCancel(ctx)
 	defer cancel()
 	gets := markerGetsOn(t, &kv, false)
 	gets.after = cancel
@@ -414,7 +433,7 @@ func TestABoundCreateWritesNothingOverAMarkerAfterItsCallerCancels(t *testing.T)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("a bound Create over a delete marker whose caller cancelled after the marker read = revision %d, %v; want context.Canceled", revision, err)
 	}
-	entry, err := kv.WatchHandle().Get(t.Context(), key)
+	entry, err := kv.WatchHandle().Get(ctx, key)
 	if !errors.Is(err, jetstream.ErrKeyNotFound) && !errors.Is(err, jetstream.ErrKeyDeleted) {
 		t.Fatalf("read %s after the cancelled Create = %v, %v; want it still deleted: a write went out after the caller cancelled", key, entry, err)
 	}
@@ -433,7 +452,9 @@ func TestABoundCreateByACancelledCallerWritesNothing(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("a bound Create by a caller that had cancelled = revision %d, %v; want context.Canceled", revision, err)
 	}
-	entry, err := kv.WatchHandle().Get(t.Context(), key)
+	ctx, release := clock.WithShownDeadline(testwait.Context(t))
+	defer release()
+	entry, err := kv.WatchHandle().Get(ctx, key)
 	if !errors.Is(err, jetstream.ErrKeyNotFound) {
 		t.Fatalf("read %s after a cancelled caller's Create = %v, %v; want it absent: the first write went out after the caller cancelled", key, entry, err)
 	}

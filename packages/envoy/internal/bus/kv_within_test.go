@@ -20,15 +20,20 @@ import (
 )
 
 // withinBucket opens a memory-backed KV bucket named bucket on uri with config adjustments in
-// cfg, and removes it when the test ends.
+// cfg, and removes it when the test ends. A positive caller request wait also bounds the raw
+// legacy handle; omitted options keep its native wait and the client's real clock.
 func withinBucket(t *testing.T, uri, bucket string, cfg func(*nats.KeyValueConfig), opts ...ConnectOption) KeyValue {
 	t.Helper()
-	client, err := Connect([]string{uri}, opts...)
+	client, err := ConnectLettingRetries(t, Connect, []string{uri}, opts...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
+	var jsOpts []nats.JSOpt
+	if client.requestWait > 0 {
+		jsOpts = append(jsOpts, nats.MaxWait(client.requestWait))
+	}
+	js, err := client.Conn.JetStream(jsOpts...)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -54,8 +59,12 @@ func TestKeyValueWithinMatchesLegacyAnswers(t *testing.T) {
 	const valueBound = 1024
 	kv := withinBucket(t, testnats.URL(t), "kv_within_answers", func(c *nats.KeyValueConfig) {
 		c.MaxValueSize = valueBound
-	})
-	ctx := testwait.Context(t)
+	}, answered(t,
+		WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		WithWriteDeadline(UntilGiveUp(t)),
+	)...)
+	ctx, release := clock.WithShownDeadline(testwait.Context(t))
+	defer release()
 
 	if _, err := kv.GetWithin(ctx, "absent"); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("GetWithin(absent) = %v, want nats.ErrKeyNotFound", err)
@@ -160,7 +169,10 @@ func (p plantedAnswerKV) Put(context.Context, string, []byte) (uint64, error) {
 // to the legacy errors callers match.
 func TestKeyValueWithinMapsJetStreamErrorsToLegacyErrors(t *testing.T) {
 	t.Parallel()
-	base := withinBucket(t, testnats.URL(t), "kv_within_err_map", nil)
+	base := withinBucket(t, testnats.URL(t), "kv_within_err_map", nil, answered(t,
+		WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		WithWriteDeadline(UntilGiveUp(t)),
+	)...)
 	ctx := testwait.Context(t)
 
 	api10071 := &jetstream.APIError{Code: 400, ErrorCode: jetstream.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 1"}
@@ -261,7 +273,10 @@ func TestKeyValueWithinRespectsContextCancellationAndTimeout(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_within_ctx"
 	proxy := testnats.StartProxy(t, testnats.URL(t))
-	kv := withinBucket(t, proxy.URL(), bucket, nil)
+	kv := withinBucket(t, proxy.URL(), bucket, nil, answered(t,
+		WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		WithWriteDeadline(UntilGiveUp(t)),
+	)...)
 
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -352,9 +367,16 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	const directGetMarker = "$JS.API.DIRECT.GET.MARK_" + bucket
 	stream := "KV_" + bucket
 	uri := testnats.URL(t)
-	kv := withinBucket(t, uri, bucket, nil, WithStreamMessageReads())
+	kv := withinBucket(t, uri, bucket, nil, answered(t,
+		WithStreamMessageReads(),
+		WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		WithWriteDeadline(UntilGiveUp(t)),
+	)...)
 
-	watcher, err := Connect([]string{uri})
+	watcher, err := ConnectLettingRetries(t, Connect, []string{uri}, answered(t,
+		WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		WithWriteDeadline(UntilGiveUp(t)),
+	)...)
 	if err != nil {
 		t.Fatalf("connect watcher: %v", err)
 	}
@@ -367,11 +389,12 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("subscribe stream message gets: %v", err)
 	}
-	if err := watcher.Conn.Flush(); err != nil {
+	if err := watcher.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 
-	ctx := testwait.Context(t)
+	ctx, release := clock.WithShownDeadline(testwait.Context(t))
+	defer release()
 	rev, err := kv.CreateWithin(ctx, key, []byte("first"))
 	if err != nil {
 		t.Fatalf("CreateWithin(%s): %v", key, err)

@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // DeleteAtRead's deletes are DeleteAt's and DeleteWithin's, which go through the bucket's jetstream
@@ -369,7 +373,10 @@ func TestDeleteAtReturnsItsFailedLeaderReadAndDoesNotDelete(t *testing.T) {
 		bucket = "kv_delete_at_leader_read_err"
 		key    = "ses_fenced"
 	)
-	_, kv := leaderReadBucket(t, bucket)
+	_, kv := leaderReadBucket(t, bucket,
+		WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
+		WithWriteDeadline(UntilGiveUp(t)),
+	)
 	first, err := kv.Put(key, []byte("first"))
 	if err != nil {
 		t.Fatalf("put %s first: %v", key, err)
@@ -381,7 +388,9 @@ func TestDeleteAtReturnsItsFailedLeaderReadAndDoesNotDelete(t *testing.T) {
 
 	errLeaderRead := errors.New("leader read failed")
 	wrapped := &failingLeaderReadKV{KeyValue: kv.Legacy(), leaderErr: errLeaderRead}
-	gotRev, err := NewKeyValue(wrapped, wrapped.watching(kv.WatchHandle()), kv.Streams()).DeleteAt(t.Context(), key, first)
+	ctx, release := clock.WithShownDeadline(testwait.Context(t))
+	defer release()
+	gotRev, err := NewKeyValue(wrapped, wrapped.watching(kv.WatchHandle()), kv.Streams()).DeleteAt(ctx, key, first)
 	if wrapped.leaderReads != 1 || wrapped.readKey != key {
 		t.Fatalf("DeleteAt made %d fallback leader reads (last key %q), want 1 for %q", wrapped.leaderReads, wrapped.readKey, key)
 	}

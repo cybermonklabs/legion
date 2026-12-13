@@ -14,11 +14,12 @@ import (
 )
 
 // leaderReadBucket opens bucket on a connection of its own and answers the server's URL with it,
-// so a row can open a second connection to the same server and read the wire.
-func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
+// so a row can open a second connection to the same server and read the wire. Caller options
+// follow answered's defaults; omission keeps the real client clock and native write deadline.
+func leaderReadBucket(t *testing.T, bucket string, options ...ConnectOption) (string, KeyValue) {
 	t.Helper()
 	uri := testnats.URL(t)
-	client, err := Connect([]string{uri}, answered(t)...)
+	client, err := ConnectLettingRetries(t, Connect, []string{uri}, answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

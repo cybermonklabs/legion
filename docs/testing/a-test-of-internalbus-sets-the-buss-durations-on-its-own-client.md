@@ -250,6 +250,27 @@ A context shared by a direct start and keeper pass carries both that deadline an
 Under `-timeout 0`, `answeredStart` leaves the bus's own guard in place.
 A row that tests a bound itself keeps that bound, and a row that owns a fake keeps its clock.
 
+The first four `TestKeyValueWithin*` roots give their `withinBucket` clients `answered` options, a stationary `movedAtTheGiveUp(t, clocktest.New(time.Now()))` through `WithClock`, and `WithWriteDeadline(UntilGiveUp(t))`.
+`liveBucket` gives the same options, plus `WithStreamMessageReads`, to its own client for its five marker-read and cancellation callers.
+`TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet` gives its bucket client those options too.
+`TestDeleteAtReturnsItsFailedLeaderReadAndDoesNotDelete` passes its own stationary client clock and positive native write deadline through `leaderReadBucket`, after that helper's `answered` defaults.
+These setup clocks are independent of caller-deadline clocks and stand still until the shared give-up.
+The options are made on the owning test goroutine before `ConnectLettingRetries` constructs the client.
+
+`withinBucket` forwards caller options unchanged and applies only a positive configured request wait to its raw legacy context with `nats.MaxWait`.
+It adds no `answered` defaults, client clock or native write deadline.
+Omission therefore keeps the raw legacy five-second wait, real client clock, native one-minute write bound and default retry limit for its legacy/no-stream and retry-limit callers.
+`leaderReadBucket` still applies `answered` and `testnats.MaxWait(t)` by default; its caller options come last, and omission keeps its real client clock and native write bound.
+
+The watchers of `TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet` and `TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet` each get their own `answered` options, independent stationary `WithClock` and positive `WithWriteDeadline(UntilGiveUp(t))` before construction.
+Both confirm their subscriptions with `FlushWithContext(testnats.Context(t))`, which shows the shared deadline even under `-timeout 0`.
+The bound-create watcher's independent raw legacy verification context takes `testnats.MaxWait(t)` too; its bus clock does not configure that context.
+
+Required modern KV answers in these rows use `clock.WithShownDeadline(testwait.Context(t))`, with the release deferred on the owning test goroutine.
+This includes successful and refused writes, the failed-leader-read delete, and final reads through `WatchHandle`; `answered` and `WithClock` alone do not suppress modern JetStream's separate five-second fallback for a context without a deadline.
+The cancel-after-marker caller derives from that shared shown context, while its verification read uses the still-live parent.
+The already-cancelled no-write caller, deliberate one-second marker caller and hour-long cancel caller keep their original contexts.
+
 `lostStreamRead` constructs its stream owner with a separate stationary `movedAtTheGiveUp(t, clocktest.New(time.Now()))` through `WithClock`.
 The owner's setup start and read bounds run on that clock.
 `ConnectLettingRetries` bounds that custom-clock constructor by the shared wait without moving the clock.
