@@ -51,7 +51,7 @@ export function SubscribedAgents({
   unsubscribing,
 }: SubscribedAgentsProps): ReactNode {
   const [confirming, setConfirming] = useState<Subscriber | undefined>(undefined);
-  const text = useAgentText();
+  const text = useAgentText(confirming?.session_id, subscribers.length === 0);
   const tooltips = useTooltips();
   const page = usePageWords();
   // The question names the session as its chip above draws it on this surface.
