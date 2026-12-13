@@ -2026,9 +2026,7 @@ The snapshot (`tools/quality/internal/tools/tsc_identity.go#tscSnapshot`) copies
 filesystem, including dirty, untracked and generated inputs and relative workspace links, but
 omits `.git` and `.jj` administration.
 It reuses the installed dependencies without another install.
-The copy is a POSIX `cp -R -P -p`, which copies each symbolic link as a link with its text and
-keeps mode and times; it makes no hard link that compiler writes
-could follow back into the original.
+The copy (`tools/quality/internal/tools/tsc_identity.go#tscCopyTree`) mirrors the tree with parallel Go workers, copying each symbolic link as a link with its text and restoring file and directory modes and modification times; it makes no hard link that compiler writes could follow back into the original.
 Both roots run the same clean, declaration build and checks within the side's six-minute bound,
 without increasing its four-process limit.
 Their final cleans and twin removal share one independent minute

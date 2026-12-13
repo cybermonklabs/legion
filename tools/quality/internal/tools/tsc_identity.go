@@ -204,10 +204,9 @@ func tscCopyRegular(job tscCopyFile) error {
 	if err := os.Chtimes(job.dst, job.mtime, job.mtime); err != nil {
 		return err
 	}
-	if job.mode&0o200 == 0 {
-		if err := os.Chmod(job.dst, job.mode); err != nil {
-			return err
-		}
+	// Always chmod so process umask (e.g. 022) cannot strip group/other bits on owner-writable files.
+	if err := os.Chmod(job.dst, job.mode); err != nil {
+		return err
 	}
 	return nil
 }

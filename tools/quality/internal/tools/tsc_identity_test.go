@@ -18,7 +18,7 @@ import (
 // source values, not paths, even when one looks exactly like a compiler-printed import type.
 // The dirty key.ts and untracked generated.ts must be copied from each checked tree, not Git.
 func TestIntegrationTscIdentityPreservesRootContainingValues(t *testing.T) {
-	requireTools(t, "bun", "git", "cp", "rm")
+	requireTools(t, "bun", "git", "rm")
 	repo := prepareJSFixture(t, map[string]string{
 		"tsconfig.json": `{"compilerOptions":{"strict":true,"noEmit":true,"types":[]},"include":["*.ts"]}` + "\n",
 		"key.ts":        "export const key = 'known', importKey = 'known';\n",
@@ -67,7 +67,7 @@ func TestIntegrationTscIdentityPreservesRootContainingValues(t *testing.T) {
 // its resolved path contains spaces, both quotes and Unicode. A sibling whose name starts with
 // that resolved root is external, so its TS2306 path must remain absolute and unchanged.
 func TestIntegrationTscIdentityEscapedRootsAndSymlinkBoundaries(t *testing.T) {
-	requireTools(t, "bun", "git", "cp", "rm")
+	requireTools(t, "bun", "git", "rm")
 	repo := prepareJSFixture(t, map[string]string{
 		"tsconfig.json": `{"compilerOptions":{"strict":true,"noEmit":true,"types":[],"module":"ESNext","moduleResolution":"bundler"},"files":["use.ts"]}` + "\n",
 		"mine.ts":       "export interface Values { mine: number }\n",
@@ -133,7 +133,7 @@ func TestIntegrationTscIdentityEscapedRootsAndSymlinkBoundaries(t *testing.T) {
 // Exercise mismatches with actual compiler executions, not edited captures or echo compilers.
 // The snapshot is also an ordinary prepared directory with no .git administration.
 func TestIntegrationTscIdentityRefusesCounterfactualInputDifferences(t *testing.T) {
-	requireTools(t, "bun", "git", "cp", "rm")
+	requireTools(t, "bun", "git", "rm")
 	repo := prepareJSFixture(t, map[string]string{
 		"tsconfig.json": `{"compilerOptions":{"strict":true,"noEmit":true,"types":[]},"include":["*.ts"]}` + "\n",
 		"value.ts":      "export const value: number = 'first';\n",
@@ -216,6 +216,9 @@ func TestTscSnapshotPreservesSymlinksModesTimesAndIsolatesWrites(t *testing.T) {
 	if err := os.Chmod(filepath.Join(root, "ro-dir", "file.ts"), 0o444); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(filepath.Join(root, "plain.ts"), 0o664); err != nil {
+		t.Fatal(err)
+	}
 	wantTime := time.Date(2024, 5, 6, 7, 8, 9, 0, time.UTC)
 	if err := os.Chtimes(filepath.Join(root, "plain.ts"), wantTime, wantTime); err != nil {
 		t.Fatal(err)
@@ -255,8 +258,8 @@ func TestTscSnapshotPreservesSymlinksModesTimesAndIsolatesWrites(t *testing.T) {
 		t.Fatalf("ro file mode = %v, %v; want 0444", roInfo.Mode().Perm(), err)
 	}
 	plainInfo, err := os.Stat(filepath.Join(twin, "plain.ts"))
-	if err != nil || !plainInfo.ModTime().Equal(wantTime) {
-		t.Fatalf("plain.ts mtime = %v, %v; want %v", plainInfo.ModTime(), err, wantTime)
+	if err != nil || !plainInfo.ModTime().Equal(wantTime) || plainInfo.Mode().Perm() != 0o664 {
+		t.Fatalf("plain.ts mode=%v mtime=%v err=%v; want 0664 and %v", plainInfo.Mode().Perm(), plainInfo.ModTime(), err, wantTime)
 	}
 	// Modifying a copied file in twin must not alter the original (no hard link).
 	if err := os.WriteFile(filepath.Join(twin, "plain.ts"), []byte("export const x = 999;\n"), 0o644); err != nil {
