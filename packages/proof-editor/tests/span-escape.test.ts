@@ -594,16 +594,9 @@ test("the assembly's writer writes a proof mark inside an ask as both spans arou
       children: [{ type: "paragraph", children: [node] }],
     } as never);
     expect(written).toBe(`${ask.openTag}${inner.openTag}\\*\\*Zed\\*\\*</span></span>\n`);
-    expect(runs(engine.parseMarkdown(written))).toEqual([
-      {
-        type: "text",
-        text: "**Zed**",
-        marks: [
-          { type: ask.mark, attrs: ask.attrs },
-          { type: inner.mark, attrs: inner.attrs },
-        ].sort((a, b) => a.type.localeCompare(b.type)),
-      },
-    ]);
+    expect(runs(engine.parseMarkdown(written))).toEqual(
+      expected([{ text: "**Zed**", marked: true }], [ask, inner])
+    );
   }
 });
 

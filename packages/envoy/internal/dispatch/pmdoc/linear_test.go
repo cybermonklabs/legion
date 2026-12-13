@@ -489,10 +489,13 @@ func unclosedCommentCutRows() []timedRow {
 	var rows []timedRow
 	for _, reader := range []struct {
 		name string
-		read func(text string) bool
+		read func(text string) (bool, error)
 	}{
-		{"balanceCutMarkdown", func(text string) bool { balanced, _ := balanceCutMarkdown(text); return balanced == text }},
-		{"headlineTags", func(text string) bool { return len(headlineTags(text)) == 0 }},
+		{"balanceCutMarkdown", func(text string) (bool, error) {
+			balanced, _, err := balanceCutMarkdown(text)
+			return balanced == text, err
+		}},
+		{"headlineTags", func(text string) (bool, error) { return len(headlineTags(text)) == 0, nil }},
 	} {
 		rows = append(rows, timedRow{
 			shape: shape, operation: reader.name, name: fmt.Sprintf("%s of %q", reader.name, shape),
@@ -501,7 +504,11 @@ func unclosedCommentCutRows() []timedRow {
 				// An even count of them, so that every `*` has another to pair with.
 				text := strings.Repeat(shape, size/len(shape)/2*2)
 				return func() (string, error) {
-					if !reader.read(text) {
+					kept, err := reader.read(text)
+					if err != nil {
+						return "", err
+					}
+					if !kept {
 						return "", fmt.Errorf("%s of %d bytes of %q read a tag or took a byte out", reader.name, size, shape)
 					}
 					return "no tag, every byte kept", nil

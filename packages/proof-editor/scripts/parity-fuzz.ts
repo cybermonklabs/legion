@@ -97,6 +97,7 @@ const packages = [
       { file: "lib/initialize/document.js", marker: "lazyScanFrom" },
       { file: "lib/initialize/document.js", marker: "elementCount" },
       { file: "lib/initialize/text.js", marker: "elementCount" },
+      { file: "lib/initialize/text.js", marker: "elementGuard" },
     ],
   },
   {
@@ -115,26 +116,50 @@ const packages = [
       { file: "lib/attention.js", marker: "inlineSourceFact" },
       { file: "lib/code-text.js", marker: "inlineSourceFact" },
       { file: "lib/label-end.js", marker: "inlineSourceFact" },
+      { file: "lib/label-end.js", marker: "constructs.elementGuard" },
+      { file: "lib/attention.js", marker: "elementGuardMatch" },
+      { file: "lib/html-text.js", marker: "inlineSourceFact" },
+      { file: "lib/html-text.js", marker: "unclosedFrom" },
+      { file: "lib/autolink.js", marker: "inlineSourceFact" },
+      { file: "lib/label-start-image.js", marker: "inlineSourceFact" },
     ],
   },
   {
     name: "micromark-extension-gfm-autolink-literal",
-    sources: [{ file: "lib/syntax.js", marker: "_gfmAutolinkTrailFailed" }],
+    sources: [
+      { file: "lib/syntax.js", marker: "_gfmAutolinkTrailFailed" },
+      { file: "lib/syntax.js", marker: "_gfmAutolinkDomainFailed" },
+      { file: "lib/syntax.js", marker: "unbalancedWalks" },
+    ],
   },
   {
     name: "micromark-extension-gfm-table",
     sources: [
       { file: "lib/edit-map.js", marker: "this.changes" },
       { file: "lib/syntax.js", marker: "elementCount" },
+      { file: "lib/syntax.js", marker: "'tableHead'" },
     ],
   },
   {
     name: "micromark-extension-gfm-footnote",
-    sources: [{ file: "lib/syntax.js", marker: "_gfmFootnoteCallStop" }],
+    sources: [
+      { file: "lib/syntax.js", marker: "_gfmFootnoteCallStop" },
+      { file: "lib/syntax.js", marker: "definedFootnotes" },
+    ],
+  },
+  {
+    name: "micromark-extension-gfm-strikethrough",
+    sources: [
+      { file: "lib/syntax.js", marker: "inlineSourceFact" },
+      { file: "lib/syntax.js", marker: "noOpenerBelow" },
+    ],
   },
   {
     name: "mdast-util-gfm-autolink-literal",
-    sources: [{ file: "lib/index.js", marker: "value.indexOf('@', this.lastIndex)" }],
+    sources: [
+      { file: "lib/index.js", marker: "value.indexOf('@', this.lastIndex)" },
+      { file: "lib/index.js", marker: "urlStart" },
+    ],
   },
   {
     name: "mdast-util-from-markdown",
@@ -144,8 +169,15 @@ const packages = [
     ],
   },
   {
+    name: "mdast-util-to-markdown",
+    sources: [{ file: "lib/util/safe.js", marker: "position in infos" }],
+  },
+  {
     name: "mdast-util-find-and-replace",
-    sources: [{ file: "lib/index.js", marker: "function placeOf(siblings, node)" }],
+    sources: [
+      { file: "lib/index.js", marker: "function placeOf(siblings, node)" },
+      { file: "lib/index.js", marker: "parent.children.push(nodes[i])" },
+    ],
   },
   {
     name: "remark-inline-links",
@@ -175,6 +207,7 @@ function locate(from: string): Tree {
   resolve("micromark-extension-gfm-autolink-literal", gfm);
   resolve("micromark-extension-gfm-table", gfm);
   resolve("micromark-extension-gfm-footnote", gfm);
+  resolve("micromark-extension-gfm-strikethrough", gfm);
   const mdastGfm = resolve("mdast-util-gfm", remarkGfm);
   // GFM's email and URL literals are found again in the tree, by these two. The oracle takes
   // the workspace's versions of them too: an install left to choose takes newer ones, which read
@@ -182,6 +215,7 @@ function locate(from: string): Tree {
   const autolinkLiteral = resolve("mdast-util-gfm-autolink-literal", mdastGfm);
   resolve("mdast-util-find-and-replace", autolinkLiteral);
   resolve("remark-inline-links", from);
+  resolve("mdast-util-to-markdown", from);
   return at;
 }
 
@@ -293,6 +327,20 @@ const strictAttentionCap = { attentionNestingCap: { null: [101] } };
 let elementsCounted = 0;
 const strictElementCount = {
   elementCount: {
+    null: [
+      () => {
+        elementsCounted += 1;
+      },
+    ],
+  },
+  elementGuard: {
+    null: [
+      () => {
+        elementsCounted += 1;
+      },
+    ],
+  },
+  elementGuardMatch: {
     null: [
       () => {
         elementsCounted += 1;
@@ -798,7 +846,7 @@ async function serviceAnswers(changed: Document[]): Promise<Map<string, string>>
     typedBlocks: "strict",
     mintIds: false,
     // MaxDocumentElements in packages/envoy/internal/dispatch/pmdoc/elements.go: one write's.
-    elements: { remaining: 65_536, server: 0 },
+    elements: { remaining: 65_536, server: 0, limit: 65_536, nodes: 0 },
   } as const;
   const answers = new Map<string, string>();
   for (const { label, body } of changed) {

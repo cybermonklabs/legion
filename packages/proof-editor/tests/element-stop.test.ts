@@ -1,16 +1,3 @@
-/**
- * A strict read that weighs its elements against a write's budget (`src/element-stop.ts`) stops
- * its parse once the containers, table body rows and hard breaks micromark has made pass the
- * budget, before it reads on, and gives the refusal of its weight before a schema refusal.
- *
- * Each shape below stops: a read of the same text without a budget meets the inline nesting after
- * it and refuses that, which a read that weighed the whole tree would refuse first too. Where the
- * parse stops, the read of its first lines keeps their block and typed nesting refusals, and over
- * inline nesting the stop stands. The count is a lower bound of the weight: every corpus file, and
- * text whose lines micromark tests for an interruption, reads at a budget of exactly its weight as
- * it reads at a larger one, and the server's bytes ahead of the caller's text count nothing.
- */
-
 import { beforeAll, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { createEngineHost, type EngineAnswer, type EngineHost } from "../src/engine-host.js";
@@ -32,9 +19,11 @@ beforeAll(async () => {
   await host.ready;
 });
 
-/** A strict read of `markdown` with `remaining` elements left of its budget, or with none. */
+/** A strict read of `markdown` with `remaining` elements left of its budget, or with none, as the
+ *  first read of a write whose limit is `remaining`. */
 function read(markdown: string, remaining?: number, server = 0): EngineAnswer {
-  const elements = remaining === undefined ? {} : { elements: { remaining, server } };
+  const elements =
+    remaining === undefined ? {} : { elements: { remaining, server, limit: remaining, nodes: 0 } };
   return host.call({
     op: "read",
     markdown,
@@ -51,6 +40,9 @@ function refusal(answer: EngineAnswer): { message: string; line?: number; kind?:
 const inlineNesting = `${"**".repeat(101)}x${"**".repeat(101)}`;
 const blockNesting = `${"> ".repeat(101)}x\n`;
 const typedNesting = `${":::callout{}\n".repeat(33)}x\n${":::\n".repeat(33)}`;
+const mebibyte = 1 << 20;
+const tableHead = "| a | b |\n| - | - |\n";
+const tableRow = "| x | y |\n";
 
 test.each([
   ["list items", () => "- a\n"],
@@ -63,7 +55,7 @@ test.each([
   ["hard breaks of trailing spaces", () => "a  \n"],
 ] as const)("a strict read stops at %s past its budget before it reads on", (_shape, unit) => {
   let units = "";
-  for (let index = 0; index < 100; index++) units += unit(index);
+  for (let index = 0; index < 200; index++) units += unit(index);
   const markdown = `${units}\n\n${inlineNesting}`;
   expect(refusal(read(markdown)).kind).toBe("inlineNesting");
   const stopped = refusal(read(markdown, 64));
@@ -85,8 +77,7 @@ test("the read of a stopped read's first lines keeps their block and typed nesti
   });
   const stopped = refusal(read(`${inlineNesting}\n\n${items}`, 500));
   expect(stopped.kind).toBe("elements");
-  // Past the marker of the 167th item, the first whose weight of three takes the count past 500.
-  const at = inlineNesting.length + "\n\n".length + 166 * "- a\n".length + "- ".length;
+  const at = inlineNesting.length + "\n\n".length + 499 * "- a\n".length + "- ".length;
   expect(JSON.parse(stopped.message)).toEqual({ at, stopped: true });
 });
 
@@ -150,4 +141,57 @@ test("the server's bytes ahead of the caller's markdown count nothing while the 
   const server = "- a\n".repeat(100);
   expect(read(`${server}\n# b\n`, 4, server.length)).toHaveProperty("doc");
   expect(refusal(read(`${server}\n# b\n`, 4)).kind).toBe("elements");
+});
+
+test.each([
+  ["inline nesting before a list", () => `${inlineNesting}\n\n${"- a\n".repeat(70_000)}`, 65_538],
+  ["inline nesting after a list", () => `${"- a\n".repeat(70_000)}\n\n${inlineNesting}`, 65_536],
+  ["block nesting after a list", () => `${"- a\n".repeat(70_000)}\n${blockNesting}`, 65_536],
+  ["typed nesting after a list", () => `${"- a\n".repeat(70_000)}\n${typedNesting}`, 65_536],
+  ["524288 plain lines", () => "a\n".repeat(1 << 19), 131_073],
+  ["70000 plain lines", () => "a\n".repeat(70_000), 61_074],
+  [
+    "a 1 MiB two-column table",
+    () => `${tableHead}${tableRow.repeat(Math.floor(mebibyte / 10) + 1)}`.slice(0, mebibyte),
+    13_109,
+  ],
+  ["a table a blank line closes", () => `${tableHead}${tableRow.repeat(70_000)}\nend\n`, 30_537],
+  ["a table a heading closes", () => `${tableHead}${tableRow.repeat(70_000)}# end\n`, 30_536],
+] as const)("a strict read keeps the parser guard's line for %s", (_shape, markdown, line) => {
+  const source = markdown();
+  const stopped = refusal(read(source, 65_536));
+  expect(stopped.kind).toBe("elements");
+  const detail = JSON.parse(stopped.message) as { at: number; stopped?: boolean };
+  expect(detail.stopped).toBe(true);
+  expect(source.slice(0, detail.at).split("\n").length).toBe(line);
+});
+
+test("a strict guard counts label markers before successful label resolution", () => {
+  const stopped = refusal(read("[a](b)", 1));
+  expect(stopped.kind).toBe("elements");
+  expect(JSON.parse(stopped.message).stopped).toBe(true);
+});
+
+test("a strict guard counts each mark made by attention resolution", () => {
+  const stopped = refusal(read("*a* ".repeat(300), 650));
+  expect(stopped.kind).toBe("elements");
+  expect(JSON.parse(stopped.message).stopped).toBe(true);
+});
+
+test("a strict guard holds the nodes a write's reads counted against twice its limit", () => {
+  const items = "- a\n".repeat(100);
+  const call = (remaining: number, nodes: number): EngineAnswer =>
+    host.call({
+      op: "read",
+      markdown: items,
+      policy: { ...strict, elements: { remaining, server: 0, limit: 65_536, nodes } },
+    });
+  const first = call(65_536, 0);
+  const counted = "guardNodes" in first && first.guardNodes !== undefined ? first.guardNodes : 0;
+  expect(counted).toBeGreaterThan(0);
+  expect(call(65_536, 2 * 65_536 - counted)).toHaveProperty("doc");
+  expect(JSON.parse(refusal(call(65_536, 2 * 65_536 - counted + 1)).message).stopped).toBe(true);
+  // Ten elements left of the write's limit leave the guard to the write's nodes: the read weighs
+  // the whole tree and names where its weight passes what is left.
+  expect(JSON.parse(refusal(call(10, 0)).message).stopped).toBeUndefined();
 });

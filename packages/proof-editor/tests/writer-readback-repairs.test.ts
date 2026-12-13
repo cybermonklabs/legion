@@ -301,6 +301,13 @@ test("an email before a text opening with an address is written bare", () => {
   }
 });
 
+test("an email after a slash and www prefix keeps its address and the preceding text", () => {
+  const markdown = "x /www.x.test.a_b@c.dd y\n";
+  const tree = read(markdown);
+  expect(read("x /www.<x.test.a_b@c.dd> y\n")).not.toEqual(tree);
+  roundTrip(markdown);
+});
+
 test("a bare dispatch address keeps its @ as written", () => {
   for (const markdown of [
     "Ask dispatch://person/john.doe@example.com now.\n",
@@ -348,6 +355,17 @@ test("list and definition endings inside tight items keep their own blocks", () 
     "- [^uk]: - a\n      ```\n      x\n      ```\n  tail\n",
     "> - [^qd]: a\n>\n>   tail\n",
     "> - [^qe]: a\n>\n>\n>   tail\n",
+  ]) {
+    roundTrip(markdown);
+  }
+});
+
+test("a later HTML line after a hard break keeps its own leading spaces", () => {
+  for (const markdown of [
+    'x\\\n<span a="\n     - y\n">\n',
+    'x\\\n<span a="\n    1. y\n">\n',
+    '> x\\\n> <span a="\n>      - y\n> ">\n',
+    'x\\\n<span a="\n      z\n">\n',
   ]) {
     roundTrip(markdown);
   }

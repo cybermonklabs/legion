@@ -53,6 +53,9 @@ type Root = Parameters<typeof defaultHandlers.root>[0];
  *  the indented code such a line would be cannot interrupt a paragraph. */
 const PAST_ANY_BLOCK = "    ";
 
+/** The columns the reader takes off a paragraph's later line before its text. */
+const READ_OFF = "   ";
+
 // Where a block of HTML opens at the start of the line inline HTML opens after a hard break:
 // micromark's start conditions of types 1 to 6, as its html-flow reads them with its name lists.
 /** Types 2 to 5: a comment, a processing instruction, a declaration, a CDATA section. */
@@ -74,13 +77,15 @@ export function interruptsParagraph(html: string): boolean {
 }
 
 /** The index of `node` among `parent`'s children: the top of `state.indexStack`, where
- *  `containerPhrasing` keeps the index of the child it writes, else found by search, -1 where
- *  `parent` does not hold it. */
+ *  `containerPhrasing` keeps the index of the child it writes, or the one after it, which it writes
+ *  first for the character after that child (a handler without a peek, as the text handler is),
+ *  else found by search, -1 where `parent` does not hold it. A search for each sibling a peek
+ *  writes would cost the square of the number of children. */
 export function indexIn(parent: Parent, node: Phrasing, state: State): number {
   const index = state.indexStack[state.indexStack.length - 1] ?? -1;
-  return parent.children[index] === node
-    ? index
-    : (parent.children as readonly unknown[]).indexOf(node);
+  if (parent.children[index] === node) return index;
+  if (parent.children[index + 1] === node) return index + 1;
+  return (parent.children as readonly unknown[]).indexOf(node);
 }
 
 /**
@@ -269,11 +274,12 @@ type ReadSyntax = (markdown: string) => Root;
  *  of whitespace alone, a line the strict read refuses at every indentation (a typed block's
  *  opening, and where no quote's marker opens the line, a directive: `refusedAsDirective`) and
  *  every line after either are written as the value holds them: no text keeps such a value in the
- *  paragraph. Any other line loses its leading whitespace, and goes four columns past the
- *  paragraph's content where it would change the paragraph (`changesParagraph`): four in all, so
- *  the one space the engine keeps of them, which takes at most three off, writes back as the same
- *  four. Each container puts its prefix before the line, as before any line it holds. Every other
- *  value is written as the default writes it. */
+ *  paragraph. A line led by spaces is written three columns further in, which the reader takes
+ *  off, so its own spaces read back. Any other line loses its leading whitespace, and goes four
+ *  columns past the paragraph's content where it would change the paragraph (`changesParagraph`):
+ *  the one space the engine keeps of those four is the class a person decides. Each container puts
+ *  its prefix before the line, as before any line it holds. Every other value is written as the
+ *  default writes it. */
 function htmlAfterBreakHandler(readSyntax: ReadSyntax) {
   const handler = (node: Html, parent: Parent | undefined, state: State, info: Info): string => {
     const cached = htmlWritten.get(state)?.get(node);
@@ -294,11 +300,16 @@ function htmlAfterBreakHandler(readSyntax: ReadSyntax) {
       for (const line of later) {
         const bare = line.replace(/^[\t ]+/, "");
         held ||= bare === "" || TYPED_OPENING.test(bare) || (!quoted && refusedAsDirective(bare));
+        // A line led by spaces alone keeps them read back where three more stand before it: the
+        // reader takes three columns off a paragraph's later line, and four opens no block.
+        const ownSpaces = bare !== line && /^ +$/.test(line.slice(0, line.length - bare.length));
         const written = held
           ? line
-          : changesParagraph(readSyntax, bare, above, quoted)
-            ? PAST_ANY_BLOCK + bare
-            : bare;
+          : ownSpaces
+            ? READ_OFF + line
+            : changesParagraph(readSyntax, bare, above, quoted)
+              ? PAST_ANY_BLOCK + bare
+              : bare;
         lines.push(written);
         above = written;
       }

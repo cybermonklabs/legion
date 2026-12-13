@@ -1,7 +1,9 @@
 /**
  * The rows that hold the markdown parsers' patches (packages/proof-editor/docs/upstream.md,
  * "Editor and parser patches"): `patches/micromark-extension-gfm-footnote@2.1.0.patch`,
- * `patches/mdast-util-from-markdown@2.0.3.patch` and `patches/micromark@4.0.2.patch`.
+ * `patches/mdast-util-from-markdown@2.0.3.patch`, `patches/micromark@4.0.2.patch`,
+ * `patches/micromark-extension-gfm-autolink-literal@2.1.0.patch` and
+ * `patches/mdast-util-gfm-autolink-literal@2.0.1.patch`.
  *
  * Each patch has rows of two kinds. A cost row reads a shape the unpatched package parses in time
  * that grows with the square of its size, at three sizes, in CPU time
@@ -24,10 +26,16 @@
  * from an eighth of its full size to the full size (`refusalWithinCostBounds`). The cost row also
  * tests the hunk of `patches/micromark-core-commonmark@2.0.3.patch` that builds nested emphasis
  * events once rather than once per level.
+ *
+ * The autolink-literal rows each read a line of rejected bare-address candidates that overlap:
+ * the unpatched tokenizer scanned each rejected domain, or walked back to an open label, from
+ * every start, and the unpatched transform ran its URL pattern to the end of the run from every
+ * rejected candidate.
  */
 
 import { expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { createEngineHost, type EngineAnswer, type EngineHost } from "../src/engine-host.js";
@@ -403,6 +411,107 @@ test(
       },
       /^line 1: text nested past the inline bound$/
     );
+  },
+  measuredRowCeilingMs
+);
+
+test(
+  "micromark-extension-gfm-autolink-literal: rejected overlapping domains scale linearly across 3 sizes",
+  () => {
+    // Each `www` after `_` starts a domain that reaches the final `.`, and an underscore in its
+    // last two segments rejects it. A later start through that underscore is rejected without a
+    // scan (`_gfmAutolinkDomainFailed`); unpatched, every start scanned to the end again.
+    const processor = unified().use(remarkParse).use(remarkGfm);
+    const sizes = [64, 256, 1_024] as const;
+    const root = parsedWithinCostBoundsAtThreeSizes(
+      "overlapping www domains with an underscore in the penultimate segment",
+      sizes,
+      (size) => `${"_www.a".repeat(size)}._\n`,
+      (markdown) => processor.runSync(processor.parse(markdown)) as unknown as MdastNode
+    );
+    const emphasis = root.children?.[0]?.children?.[0];
+    expect(root.children?.length).toBe(1);
+    expect(root.children?.[0]?.children?.length).toBe(1);
+    expect(emphasis?.type).toBe("emphasis");
+    expect(emphasis?.children?.map((node) => node.type)).toEqual(["text", "link", "text"]);
+    expect(emphasis?.children?.[0]?.value).toBe("www.a_".repeat(sizes[2] - 1));
+    expect(mdastText(emphasis?.children?.[1] ?? { type: "" })).toBe("www.a");
+    expect(emphasis?.children?.[2]?.value).toBe(".");
+  },
+  measuredRowCeilingMs
+);
+
+test(
+  "mdast-util-gfm-autolink-literal: rejected decoded URL candidates scale linearly across 3 sizes",
+  () => {
+    // Decoded text nodes such as repeated `.www` or `éhttps://-a.` hold candidates `findUrl`
+    // rejects by `previous` or `isCorrectDomain`; the wrapped `url.exec` skips those candidates
+    // using cached domain-run boundaries instead of running `[^ \t\r\n]*` and `domain.split('.')`
+    // to the end of the run from each one.
+    const processor = unified().use(remarkParse).use(remarkGfm);
+    const sizes = [256, 1_024, 4_096] as const;
+    for (const repeat of [".www", "éhttps://-a."]) {
+      const root = parsedWithinCostBoundsAtThreeSizes(
+        `decoded rejected URLs: ${repeat}`,
+        sizes,
+        (size) => `${repeat.repeat(size)}._\n`,
+        (markdown) => processor.runSync(processor.parse(markdown)) as unknown as MdastNode
+      );
+      expect(mdastText(root)).toBe(`${repeat.repeat(sizes[2])}._`);
+      expect(root.children?.[0]?.children?.every((node) => node.type === "text")).toBe(true);
+    }
+  },
+  measuredRowCeilingMs
+);
+
+test(
+  "micromark-extension-gfm-autolink-literal: an open label before many email starts scales linearly across 3 sizes",
+  () => {
+    // Inside an open `[`, every word start checks `previousUnbalanced`. Without the clean-suffix
+    // stack on `events`, each word walks back over every earlier event to `[`.
+    const processor = unified().use(remarkParse).use(remarkGfm);
+    const sizes = [512, 2_048, 8_192] as const;
+    const root = parsedWithinCostBoundsAtThreeSizes(
+      "email starts inside an unmatched link label",
+      sizes,
+      (size) => `[${"a *b* ".repeat(size)}`,
+      (markdown) => processor.runSync(processor.parse(markdown)) as unknown as MdastNode
+    );
+    expect(mdastText(root)).toBe(`[${"a b ".repeat(sizes[2]).trimEnd()}`);
+    expect(root.children?.[0]?.children?.filter((node) => node.type === "emphasis")).toHaveLength(
+      sizes[2]
+    );
+  },
+  measuredRowCeilingMs
+);
+
+test(
+  "mdast-util-find-and-replace: a mebibyte paragraph of bare links replaces in place without spreading arguments",
+  () => {
+    // Unpatched, `parent.children.splice(index, 1, ...nodes)` passes ~299,590 replacement nodes as
+    // call arguments and overflows V8's call stack on ~65k bare links. Counting the arguments each
+    // `Array.prototype.splice` call takes catches the spread on any runtime: micromark's own
+    // chunked splice passes at most 10,000 items and its 2 positions. Parsing the 1 MiB paragraph
+    // holds the exact tree.
+    const repeats = Math.floor((1 << 20) / "www\\.a ".length) - 1;
+    const markdown = `${"www\\.a ".repeat(repeats)}._\n`;
+    const processor = unified().use(remarkParse).use(remarkGfm);
+    const splice = Array.prototype.splice;
+    let maxSpliceArgs = 0;
+    Array.prototype.splice = function (this: unknown[], ...args: unknown[]) {
+      if (args.length > maxSpliceArgs) maxSpliceArgs = args.length;
+      return Reflect.apply(splice, this, args);
+    } as typeof splice;
+    let root: MdastNode;
+    try {
+      root = processor.runSync(processor.parse(markdown)) as unknown as MdastNode;
+    } finally {
+      Array.prototype.splice = splice;
+    }
+    expect(maxSpliceArgs).toBeLessThanOrEqual(10_002);
+    const children = root.children?.[0]?.children ?? [];
+    expect(children.length).toBe(2 * repeats);
+    expect(children.filter((node) => node.type === "link").length).toBe(repeats);
   },
   measuredRowCeilingMs
 );

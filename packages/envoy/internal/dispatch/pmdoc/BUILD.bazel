@@ -35,6 +35,7 @@ go_library(
         "engine.go",
         "engine_display.go",
         "engine_read.go",
+        "engine_shared_read.go",
         "engine_write.go",
         "find.go",
         "footnotes.go",
@@ -136,6 +137,7 @@ go_test(
         "elements_test.go",
         "email_readback_test.go",
         "engine_answers_test.go",
+        "engine_shared_read_test.go",
         "escape_test.go",
         "fenced_code_test.go",
         "final_resorts_test.go",
@@ -148,6 +150,7 @@ go_test(
         "flanking_test.go",
         "flattened_text_test.go",
         "footnotes_test.go",
+        "fragment_source_test.go",
         "fragment_test.go",
         "frozen_test.go",
         "hard_break_before_html_grid_test.go",
@@ -168,6 +171,7 @@ go_test(
         "malformed_block_id_test.go",
         "manifest_test.go",
         "mark_name_test.go",
+        "markers_test.go",
         "multiblock_test.go",
         "nesting_test.go",
         "node_test.go",
@@ -364,6 +368,17 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/ask-block-scanner.json",
+    ],
+    visibility = [
+        "//packages/envoy-client:__pkg__",
     ],
 )
 

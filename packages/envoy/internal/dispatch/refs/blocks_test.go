@@ -841,9 +841,9 @@ func TestABlockThatStoodInsideAListItemTakesTheNewVersionAtTheTopLevel(t *testin
 	}
 }
 
-// Equal slices can read differently inside their containers. Repeated slices must not supply a
-// guessed reading, and a container move above a child's unchanged parent still changes its context.
-// A move that reads the same and a row with no placement retain the byte rule's version.
+// Equal slices can read differently inside their containers. A repeated slice is placed by the
+// parents its row names, and a container move above a child's unchanged parent still changes its
+// context. A move that reads the same and a row with no placement retain the byte rule's version.
 func TestEqualBlockBytesAreComparedInTheirDocumentContext(t *testing.T) {
 	t.Parallel()
 	type cut = struct{ nodeType, text string }
@@ -863,16 +863,16 @@ func TestEqualBlockBytesAreComparedInTheirDocumentContext(t *testing.T) {
 		changed, unnamed    bool
 	}{
 		{
-			name: "main's dash spelling has the same container ambiguity",
+			name:   "main's dash spelling has the same container ambiguity",
 			before: "- a\n  - b\n  - c\n", after: "- b\n  - c\n",
-			cuts: []cut{{"bullet_list", "- a\n  - b\n  - c"}, {"paragraph", "a"}, {"bullet_list", "- b\n  - c"}, {"paragraph", "b"}, {"paragraph", "c"}},
+			cuts:      []cut{{"bullet_list", "- a\n  - b\n  - c"}, {"paragraph", "a"}, {"bullet_list", "- b\n  - c"}, {"paragraph", "b"}, {"paragraph", "c"}},
 			afterCuts: []cut{{"bullet_list", "- b\n  - c"}, {"paragraph", "b"}, {"bullet_list", "- c"}, {"paragraph", "c"}},
-			block: 2, move: liftAndNest, changed: true,
+			block:     2, move: liftAndNest, changed: true,
 		},
 		{
-			name: "a moved paragraph reads the same",
+			name:   "a moved paragraph reads the same",
 			before: "- a\n\n  b\n  c\n", after: "b\n  c\n",
-			cuts: []cut{{"bullet_list", "- a\n\n  b\n  c"}, {"paragraph", "a"}, {"paragraph", "b\n  c"}},
+			cuts:      []cut{{"bullet_list", "- a\n\n  b\n  c"}, {"paragraph", "a"}, {"paragraph", "b\n  c"}},
 			afterCuts: []cut{{"paragraph", "b\n  c"}}, block: 2,
 			move: func(tree *pmdoc.Node) *pmdoc.Node {
 				paragraph := tree.Children[0].Children[0].Children[1]
@@ -881,13 +881,13 @@ func TestEqualBlockBytesAreComparedInTheirDocumentContext(t *testing.T) {
 			},
 		},
 		{
-			name: "repeated slices in different containers do not choose a reading",
+			name:   "repeated slices in different containers are told apart by their parents",
 			before: "- a\n  * b\n  * c\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n* b\n  * c\n:::\n",
 			cuts: []cut{
 				{"bullet_list", "- a\n  * b\n  * c"}, {"paragraph", "a"}, {"bullet_list", "* b\n  * c"}, {"paragraph", "b"}, {"paragraph", "c"},
 				{"callout", ":::callout{#c1 kind=\"note\" title=\"T\"}\n* b\n  * c\n:::"}, {"bullet_list", "* b\n  * c"}, {"paragraph", "b"}, {"bullet_list", "* c"}, {"paragraph", "c"},
 			},
-			block: 6, changed: true,
+			block: 6,
 			move: func(tree *pmdoc.Node) *pmdoc.Node {
 				list := tree.Children[1].Children[0]
 				tree.Children = []*pmdoc.Node{list}
@@ -895,13 +895,13 @@ func TestEqualBlockBytesAreComparedInTheirDocumentContext(t *testing.T) {
 			},
 		},
 		{
-			name: "a row without a node keeps the byte rule",
+			name:   "a row without a node keeps the byte rule",
 			before: "- a\n  * b\n  * c\n",
-			cuts: []cut{{"bullet_list", "- a\n  * b\n  * c"}, {"paragraph", "a"}, {"bullet_list", "* b\n  * c"}, {"paragraph", "b"}, {"paragraph", "c"}},
-			block: 2, move: liftAndNest, unnamed: true,
+			cuts:   []cut{{"bullet_list", "- a\n  * b\n  * c"}, {"paragraph", "a"}, {"bullet_list", "* b\n  * c"}, {"paragraph", "b"}, {"paragraph", "c"}},
+			block:  2, move: liftAndNest, unnamed: true,
 		},
 		{
-			name: "the child's parent keeps its id while its own container changes",
+			name:   "the child's parent keeps its id while its own container changes",
 			before: "- a\n\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  * b\n  * c\n  :::\n",
 			cuts: []cut{{"bullet_list", "- a\n\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  * b\n  * c\n  :::"}, {"paragraph", "a"},
 				{"callout", ":::callout{#c1 kind=\"note\" title=\"T\"}\n  * b\n  * c\n  :::"}, {"bullet_list", "* b\n  * c"}, {"paragraph", "b"}, {"paragraph", "c"}},
@@ -961,6 +961,177 @@ func TestEqualBlockBytesAreComparedInTheirDocumentContext(t *testing.T) {
 			}
 			if version, _, _, texts := indexedChange(t, tx, artifact, block.ID, 3); version != wantVersion || len(texts) != 0 {
 				t.Errorf("the unchanged version 3 leaves the block at version %d with texts %q, want version %d and no text at version 3", version, texts, wantVersion)
+			}
+		})
+	}
+}
+
+// The earlier build writes a link's bracketed words, a table's cells, a bullet marker and a rule
+// in its own spelling. A version it writes after this build's, which rewords a separate paragraph,
+// changes the bytes of those blocks and not their trees in place: each keeps its version. The
+// reworded paragraph reads otherwise and takes the new version.
+func TestABlockRespelledByAnotherWriterKeepsItsVersion(t *testing.T) {
+	t.Parallel()
+	const thisBuild = "See [**RFC** \\[7231\\]](https://x.test) for details.\n\n| header |\n| ------ |\n| cell   |\n\n* a\n* b\n\nfirst\n\n***\n\nClosing paragraph.\n"
+	earlierSpelling := strings.NewReplacer("\\[7231\\]", "[7231]", "| ------ |", "| --- |", "| cell   |", "| cell |",
+		"* a\n* b", "- a\n- b", "***", "---", "Closing paragraph.", "Closing paragraph, reworded.")
+	ctx := context.Background()
+	tx := windowFixture(t)
+	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "respelled-later-md")
+	tree, err := pmdoc.ParseRendering(thisBuild)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, blocks := renderedBlocks(t, tree)
+	if markdown != thisBuild {
+		t.Fatalf("this build writes %q, want %q", markdown, thisBuild)
+	}
+	insertRenderedVersion(t, tx, artifact, 1, markdown, pmdoc.RendererVersion, versionOneAt)
+	if _, won, _, err := IndexBlocks(ctx, tx, artifact, 1, versionOneAt, markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+		t.Fatalf("index version 1: won %t, %v", won, err)
+	}
+
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type == "text" && node.Text == "Closing paragraph." {
+			node.Text = "Closing paragraph, reworded."
+		}
+		return true
+	})
+	cuts := make([]struct{ nodeType, text string }, len(blocks))
+	reworded := ""
+	for index, block := range blocks {
+		cuts[index] = struct{ nodeType, text string }{block.Type, earlierSpelling.Replace(markdown[block.From:block.To])}
+		if markdown[block.From:block.To] == "Closing paragraph." {
+			reworded = block.ID
+		}
+	}
+	later := earlierSpelling.Replace(markdown)
+	laterBlocks := respelledVersionBlocks(t, tree, later, cuts)
+	at := versionOneAt.Add(time.Hour)
+	insertRenderedVersion(t, tx, artifact, 2, later, pmdoc.RendererVersion-1, at)
+	if _, won, _, err := IndexBlocks(ctx, tx, artifact, 2, at, later, laterBlocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+		t.Fatalf("index version 2: won %t, %v", won, err)
+	}
+	for _, block := range laterBlocks {
+		body := later[block.From:block.To]
+		wantVersion, wantAt, wantTexts := 1, versionOneAt, []string{}
+		if block.ID == reworded {
+			wantVersion, wantAt, wantTexts = 2, at, []string{body}
+		}
+		version, changedAt, sum, texts := indexedChange(t, tx, artifact, block.ID, 2)
+		if version != wantVersion || !changedAt.Equal(wantAt) || sum != BlockTextSum(body) || !slices.Equal(texts, wantTexts) {
+			t.Errorf("%s written %q stands at version %d (%s), sum %s, texts %q; want version %d (%s), its sum, texts %q",
+				block.Type, body, version, changedAt, sum, texts, wantVersion, wantAt, wantTexts)
+		}
+	}
+}
+
+// A pass over a version that no pass indexed reads no block's earlier reading: version 2 changed
+// item b and version 3 restores it in the earlier writer's spelling, so the list keeps no version
+// a reading of versions 1 and 3 alone would give it, and takes version 3, where its text stands.
+func TestAPassOverAnUnindexedVersionKeepsNoVersionByReading(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tx := windowFixture(t)
+	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "skipped-md")
+	tree, err := pmdoc.ParseRendering("* a\n* b\n\nClosing paragraph.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, blocks := renderedBlocks(t, tree)
+	insertRenderedVersion(t, tx, artifact, 1, markdown, pmdoc.RendererVersion, versionOneAt)
+	if _, won, _, err := IndexBlocks(ctx, tx, artifact, 1, versionOneAt, markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+		t.Fatalf("index version 1: won %t, %v", won, err)
+	}
+	itemB := tree.Children[0].Children[1].Children[0].Children[0]
+	itemB.Text = "c"
+	changed, _ := renderedBlocks(t, tree)
+	insertRenderedVersion(t, tx, artifact, 2, changed, pmdoc.RendererVersion, versionOneAt.Add(time.Hour))
+	itemB.Text = "b"
+	cuts := make([]struct{ nodeType, text string }, len(blocks))
+	for index, block := range blocks {
+		cuts[index] = struct{ nodeType, text string }{block.Type, strings.ReplaceAll(markdown[block.From:block.To], "* ", "- ")}
+	}
+	restored := strings.ReplaceAll(markdown, "* ", "- ")
+	restoredBlocks := respelledVersionBlocks(t, tree, restored, cuts)
+	at := versionOneAt.Add(2 * time.Hour)
+	insertRenderedVersion(t, tx, artifact, 3, restored, pmdoc.RendererVersion-1, at)
+	if _, won, _, err := IndexBlocks(ctx, tx, artifact, 3, at, restored, restoredBlocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+		t.Fatalf("index version 3: won %t, %v", won, err)
+	}
+	list := restoredBlocks[0]
+	body := restored[list.From:list.To]
+	if version, changedAt, sum, texts := indexedChange(t, tx, artifact, list.ID, 3); version != 3 || !changedAt.Equal(at) ||
+		sum != BlockTextSum(body) || !slices.Equal(texts, []string{body}) {
+		t.Errorf("the list written %q stands at version %d (%s), sum %s, texts %q; want version 3 (%s), its sum and its text",
+			body, version, changedAt, sum, texts, at)
+	}
+}
+
+// A version that changes a block's text, a mark, an attribute, the id of a typed block it holds,
+// or its nesting changes the block's reading in place, and the block takes that version.
+func TestAGenuineChangeTakesTheNewVersion(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, markdown string
+		change         func(tree *pmdoc.Node)
+	}{
+		{"text", "Alpha beta.\n", func(tree *pmdoc.Node) {
+			tree.Children[0].Children[0].Text = "Alpha gamma."
+		}},
+		{"mark", "Alpha beta.\n", func(tree *pmdoc.Node) {
+			tree.Children[0].Children = []*pmdoc.Node{
+				{Type: "text", Text: "Alpha "}, {Type: "text", Text: "beta", Marks: []pmdoc.Mark{{Type: "strong"}}}, {Type: "text", Text: "."},
+			}
+		}},
+		{"attribute", "# Title\n", func(tree *pmdoc.Node) {
+			tree.Children[0].Attrs.Core = pmdoc.HeadingAttrs{Level: pmdoc.Some(2.0)}
+		}},
+		{"id of a typed block it holds", "> :::callout{#c1 kind=\"note\" title=\"T\"}\n> Body.\n> :::\n", func(tree *pmdoc.Node) {
+			tree.Children[0].Children[0].Attrs.BlockID = pmdoc.Some("c2")
+		}},
+		{"nesting", "* a\n* b\n", func(tree *pmdoc.Node) {
+			list := tree.Children[0]
+			itemA, itemB := list.Children[0], list.Children[1]
+			itemA.Children = append(itemA.Children, &pmdoc.Node{Type: "bullet_list", Children: []*pmdoc.Node{itemB}})
+			list.Children = []*pmdoc.Node{itemA}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := context.Background()
+			tx := windowFixture(t)
+			artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "genuine-md")
+			tree, err := pmdoc.ParseRendering(row.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			markdown, blocks := renderedBlocks(t, tree)
+			insertRenderedVersion(t, tx, artifact, 1, markdown, pmdoc.RendererVersion, versionOneAt)
+			if _, won, _, err := IndexBlocks(ctx, tx, artifact, 1, versionOneAt, markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+				t.Fatalf("index version 1: won %t, %v", won, err)
+			}
+			block := blocks[0]
+			row.change(tree)
+			pmdoc.EnsureBlockIDs(tree)
+			later, laterBlocks := renderedBlocks(t, tree)
+			var body string
+			for _, now := range laterBlocks {
+				if now.ID == block.ID {
+					body = later[now.From:now.To]
+				}
+			}
+			if body == "" {
+				t.Fatalf("version 2 %q holds no block %s", later, block.ID)
+			}
+			at := versionOneAt.Add(time.Hour)
+			insertRenderedVersion(t, tx, artifact, 2, later, pmdoc.RendererVersion-1, at)
+			if _, won, _, err := IndexBlocks(ctx, tx, artifact, 2, at, later, laterBlocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+				t.Fatalf("index version 2: won %t, %v", won, err)
+			}
+			if version, changedAt, _, texts := indexedChange(t, tx, artifact, block.ID, 2); version != 2 || !changedAt.Equal(at) ||
+				!slices.Equal(texts, []string{body}) {
+				t.Errorf("%s written %q at version 1 and %q at version 2 stands at version %d (%s), texts %q; want version 2 with its text",
+					block.Type, markdown[block.From:block.To], body, version, changedAt, texts)
 			}
 		})
 	}

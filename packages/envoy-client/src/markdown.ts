@@ -28,7 +28,7 @@ import {
   createHeadlessProof,
   type DirectiveAttributesFacts,
 } from "@legion/proof-editor/headless";
-import manifest from "../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
+import manifest from "../../envoy/internal/dispatch/pmdoc/schema/blocks.json" with { type: "json" };
 
 /** The block schema this build was made with. The JSON import is typed by its literal shape, which
  *  names an enum's choices as plain strings; the shape is `BlockSchema`, which the server holds
@@ -420,6 +420,16 @@ interface DocumentNode {
 function written(content: readonly DocumentNode[]): string {
   const doc = documentEngine.schema.nodeFromJSON({ type: "doc", content });
   return documentEngine.serializeMarkdown(doc).replace(/\n$/, "");
+}
+
+/** `text` as a plain-text paragraph, so punctuation is not read as Markdown. */
+export function paragraphMarkdown(text: string): string {
+  return written([
+    {
+      type: "paragraph",
+      ...(text === "" ? {} : { content: [{ type: "text", text }] }),
+    },
+  ]);
 }
 
 /** The Markdown of a picture of `address` whose caption is `caption`, as the engine writes an

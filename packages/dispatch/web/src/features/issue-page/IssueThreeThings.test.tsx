@@ -18,7 +18,6 @@ import type {
 import { pageStateText } from "../../theme/classes";
 import { blockWords } from "../decision-card/block-words";
 import { MarginProvider } from "../margin/margin-context";
-import * as engineState from "../refs/engine-state";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
@@ -99,27 +98,6 @@ function summaryNode(text: string): TreeNode {
     tree: displayTree(text),
   });
 }
-
-test("the summary rereads a drawn opener once the Markdown engine loads", async () => {
-  const summary = summaryNode(":::note\nThe summary explains the change.");
-  const engine = engineState.loadedEngine();
-  if (engine === undefined) throw new Error("the test's engine did not load");
-  const cold = spyOn(engineState, "loadedEngine").mockReturnValue(undefined);
-  const head = bullets(summary);
-  const words = () => screen.getByTestId("issue-three-things").textContent ?? "";
-  try {
-    expect(words()).toContain(":::note");
-    await act(async () => {
-      cold.mockRestore();
-      engineState.engineLoaded(engine);
-    });
-    await waitFor(() => expect(words()).not.toContain(":::"));
-    expect(words()).toContain("The summary explains the change.");
-  } finally {
-    head.unmount();
-    cold.mockRestore();
-  }
-});
 
 /** The `n`th task of the issue's plan, holding `text`. */
 function planTask(n: number, text = `Step ${n}`): TreeNode {

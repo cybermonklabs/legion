@@ -51,12 +51,12 @@ export type TypedBlocks = "strict" | "readOnly" | "live" | "none";
  *  stored-version reads (./engine-read-options.ts). `elements` is the read's share of its write's
  *  element budget (./element-budget.ts): the read weighs the syntax tree against it before it
  *  builds the document, refuses with the kind `elements` and the byte offset that passed it, and
- *  otherwise answers the weight. A strict read with a budget also counts what its parse makes as
- *  it goes, and gives the weight's refusal before the schema's (./element-stop.ts): where the
- *  count stops the parse, it answers the read of the markdown up to the end of the line it stopped
- *  on, without the count, where that read refuses a block or typed block nested past the bound or
- *  markdown past the budget, and otherwise the refusal of markdown past the budget, `stopped`, at
- *  the byte offset of the stop. */
+ *  otherwise answers the weight. A strict read with a budget folds the parser's committed block
+ *  and line facts before its inline facts, keeping a parse-guard stop separate from the completed
+ *  tree's weight; its guard holds the nodes it counts, beside the ones the write's earlier reads
+ *  counted, against twice the write's limit, and it answers its own count (`guardNodes`). A stop
+ *  preserves earlier block or typed nesting refusals and names its own offset rather than weighing
+ *  the incomplete tree (./element-stop.ts). */
 export interface ReadPolicy extends EngineReadOptions {
   readonly softBreaks: SoftBreaks | "inline";
   readonly rawHtml: RawHtml;
@@ -117,6 +117,7 @@ export type EngineAnswer =
       readonly syntax?: SyntaxNode;
       readonly askBlocks?: AskBlock[];
       readonly elements?: number;
+      readonly guardNodes?: number;
     }
   | { readonly markdown: string; readonly blocks: BlockSpan[] }
   | { readonly attributes: string }
@@ -232,7 +233,10 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
       policy.syntaxOnly === true,
       policy.elements
     );
-    const parse = (): { doc: ProseMirrorNode } | { answer: EngineAnswer } | { stop: number } => {
+    const parse = ():
+      | { doc: ProseMirrorNode }
+      | { answer: EngineAnswer }
+      | { stop: EarlyElementStop } => {
       tracer.read = trace;
       try {
         // The assembly of the policy's `mintIds` mints or keeps ids itself (`blockId: null`), so
@@ -244,7 +248,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
           }),
         };
       } catch (error) {
-        if (error instanceof EarlyElementStop) return { stop: error.at };
+        if (error instanceof EarlyElementStop) return { stop: error };
         if (error === SYNTAX_READ && trace.syntax !== undefined) {
           return {
             answer: {
@@ -275,16 +279,22 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
       }
     };
     const budget = policy.elements;
-    const parsed =
+    const weighed =
       budget === undefined || policy.typedBlocks !== "strict"
-        ? parse()
+        ? { result: parse(), nodes: undefined }
         : weighing(budget, utf16Offset(markdown, budget.server), count, parse);
+    const parsed = weighed.result;
     if ("answer" in parsed) return parsed.answer;
     if ("stop" in parsed) return pastTheStop(markdown, policy, parsed.stop);
     const doc = parsed.doc;
     const blocks = trace.blocks();
     const json = doc.toJSON();
-    const elements = trace.elements === undefined ? {} : { elements: trace.elements };
+    const elements =
+      trace.elements === undefined
+        ? {}
+        : weighed.nodes === undefined
+          ? { elements: trace.elements }
+          : { elements: trace.elements, guardNodes: weighed.nodes };
     // A read that asks for the syntax tree also answers the question blocks it declares, by the
     // one ask-block reader (./ask-block-reader.ts).
     return trace.syntax === undefined
@@ -298,19 +308,42 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
         };
   };
 
-  /** The answer of a strict read whose early count stopped its parse at `at`, a UTF-16 offset of
-   *  `markdown` (`ReadPolicy` says which). */
-  const pastTheStop = (markdown: string, policy: ReadPolicy, at: number): EngineAnswer => {
-    const lineFeed = markdown.indexOf("\n", at);
-    const carriageReturn = markdown.indexOf("\r", at);
-    const lineEnd = Math.min(
-      lineFeed < 0 ? markdown.length : lineFeed,
-      carriageReturn < 0 ? markdown.length : carriageReturn
-    );
-    const first = read(markdown.slice(0, lineEnd), policy, false, false);
-    if ("refusal" in first) {
-      const { kind, message } = first.refusal;
-      if (kind === "nesting" || kind === "elements" || refusesTypedNesting(message)) return first;
+  const pastTheStop = (
+    markdown: string,
+    policy: ReadPolicy,
+    stop: EarlyElementStop
+  ): EngineAnswer => {
+    const { blockRefusalAt } = stop;
+    if (blockRefusalAt !== undefined) {
+      const line = lineBreaks(markdown.slice(0, blockRefusalAt)) + 1;
+      return {
+        refusal: {
+          message: `line ${line}: a block opens past the block bound`,
+          line,
+          kind: "nesting",
+        },
+      };
+    }
+    const at = lineStartPast(markdown, stop.at, stop.linesPast);
+    // Only native openers can make a nesting refusal; ordinary lines need no second parse.
+    if (stop.needsNestingRead) {
+      const lineFeed = markdown.indexOf("\n", at);
+      const carriageReturn = markdown.indexOf("\r", at);
+      const lineEnd = Math.min(
+        lineFeed < 0 ? markdown.length : lineFeed,
+        carriageReturn < 0 ? markdown.length : carriageReturn
+      );
+      const source = stop.phase === "block" ? markdown.slice(0, lineEnd) : markdown;
+      const first = read(source, { ...policy, elements: undefined }, false, false);
+      if ("refusal" in first) {
+        const { kind, message } = first.refusal;
+        if (
+          kind === "nesting" ||
+          refusesTypedNesting(message) ||
+          (stop.phase === "inline" && kind === "inlineNesting")
+        )
+          return first;
+      }
     }
     return {
       refusal: {
@@ -859,6 +892,16 @@ function lineBreaks(text: string): number {
   let count = 0;
   for (const _ of text.matchAll(LINE_ENDING)) count += 1;
   return count;
+}
+
+/** Where the line `lines` line breaks past offset `at` of `text` starts. */
+function lineStartPast(text: string, at: number, lines: number): number {
+  if (lines === 0) return at;
+  const ending = new RegExp(LINE_ENDING.source, "g");
+  ending.lastIndex = at;
+  let start = at;
+  for (let line = 0; line < lines && ending.exec(text) !== null; line++) start = ending.lastIndex;
+  return start;
 }
 
 function firstLine(text: string): string {

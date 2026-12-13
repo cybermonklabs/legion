@@ -330,11 +330,11 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     The wrappers of legion's own `src/engine-host.ts` record which mdast node each parsed block came from and where each written block's output stands, without changing the parser, serializer or bytes they write.
 
 87. An autolink's address, through legion's own `./autolink-address`.
-    `src/lib-headless.ts` imports `autolinkHandlers` from `./autolink-address` and spreads it in `serializeProcessor`'s remark-stringify `handlers` right after `hardBreakHandlers` (74), as its `link` handler, with a comment naming the module; the live editor writes through that writer (85).
+    `src/lib-headless.ts` imports `autolinkHandlers` from `./autolink-address` and spreads what it answers for the engine's own syntax reader in `serializeProcessor`'s remark-stringify `handlers` right after `hardBreakHandlers` (74), as its `link` handler; the live editor writes through that writer (85).
     A link that mdast-util-to-markdown's own handler writes as an autolink is written `<`, its address and `>`, with no backslash escape, since the reader reads none inside `<…>`.
     In a table cell, one whose address holds `|` is written in upstream's bracketed form, where the pipe is escaped; so is one whose angle form CommonMark's autolink grammar rejects, such as an email domain label that opens with `-`.
     Upstream's handler writes every link and decides which are autolinks; the writer's own `text` handler writes the text of every other link.
-    An email link whose next text opens with an email of its own is written as its bare address, so that the reader's literal transform reads both as one text and links the first address alone.
+    Where angle brackets split the surrounding text so that the reader adds another link, the email is written bare only where the same reader keeps exactly its link and the surrounding plain text.
 
 88. The facts of the syntax a parse records, and a parse that mints no id.
     `src/lib-headless.ts` re-exports the types of legion's own `./syntax-facts` (`SyntaxFacts` and the fact of each node), which the parse list registers (59), and `parseSyntax`'s comment names them.

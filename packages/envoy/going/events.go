@@ -24,12 +24,9 @@ func (e Event) Terminal() bool {
 	return e.Name == contracts.GoingEventEnd || e.Name == contracts.GoingEventError
 }
 
-// TextData carries the next piece of the answer, in the order the model wrote it. It is plain
-// text: every ASCII punctuation byte in it is backslash-escaped, which closes markdown's own
-// constructs, so nothing a renderer is given can become a link, an image, a tag or a code span,
-// by itself or by two frames meeting; and a word GFM would link on its own, which no escape
-// closes, is dropped rather than sent. The links of an answer are its ItemData frames and
-// nothing else.
+// TextData carries literal text written by the Markdown serializer, with no link, image, HTML,
+// code or formatting mark in its reading. A word GFM would link on its own is dropped instead:
+// escapes do not stop that reading. The answer's links live in ItemData frames alone.
 type TextData struct {
 	Text string `json:"text"`
 }

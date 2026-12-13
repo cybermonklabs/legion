@@ -448,6 +448,7 @@ go_test(
         "typed_block_insert_test.go",
         "upload_anchors_test.go",
         "upload_container_id_test.go",
+        "upload_engine_reads_test.go",
         "upload_memory_test.go",
         "upload_rebuild_plain_test.go",
         "upload_rebuild_test.go",

@@ -1,11 +1,12 @@
 diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
-index bca159ead63c2ccb5910d09076ef63b94c307e90..1ec51e3cf27bec0e4abe00e3ee23d5a56de18ccc 100644
+index bca159ead63c2ccb5910d09076ef63b94c307e90..f33d300b95c269380f235b3759ba850631811990 100644
 --- a/dev/lib/initialize/document.js
 +++ b/dev/lib/initialize/document.js
-@@ -46,6 +46,19 @@ function initializeDocument(effects) {
+@@ -46,6 +46,20 @@ function initializeDocument(effects) {
    let childToken
    /** @type {number} */
    let lineStartOffset
++  let continuesConcrete = false
 +  /**
 +   * Index in `childFlow.events` of the first event that can still be open across a line start:
 +   * every event before it is closed at or before `lineStartOffset`.
@@ -22,29 +23,38 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..1ec51e3cf27bec0e4abe00e3ee23d5a5
  
    return start
  
-@@ -223,6 +236,17 @@ function initializeDocument(effects) {
+@@ -223,6 +237,23 @@ function initializeDocument(effects) {
      )
      continued++
      stack.push([self.currentConstruct, self.containerState])
 +    // A parser that counts the blocks it makes while it reads (the hook `elementCount`, which
-+    // only the document service's strict read sets) counts each container where it opens: a
++    // only the document service's strict read sets) counts each container where it opens, with
++    // the blocks goldmark's tree opens for it: a new list opens its list and its first item. A
 +    // start tried inside `effects.check`, whose events are thrown away, never reaches here.
 +    const counters = self.parser.constructs.elementCount
 +
 +    if (counters && counters.null) {
 +      for (const count of counters.null) {
-+        count(self.currentConstruct.name, self.now().offset, 0)
++        count(
++          self.currentConstruct.name,
++          self.now().offset,
++          self.currentConstruct.name === 'list' ? 2 : 1,
++          self.parser
++        )
 +      }
 +    }
 +
      // Try another.
      return documentContinued(code)
    }
-@@ -236,7 +260,12 @@ function initializeDocument(effects) {
+@@ -236,7 +267,15 @@ function initializeDocument(effects) {
        return
      }
  
 -    childFlow = childFlow || self.parser.flow(self.now())
++    const open = childFlow && childFlow.currentConstruct
++    continuesConcrete = Boolean(open && (open.concrete || open.name === 'codeIndented'))
++
 +    if (!childFlow) {
 +      childFlow = self.parser.flow(self.now())
 +      lazyScanFrom = 0
@@ -54,20 +64,35 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..1ec51e3cf27bec0e4abe00e3ee23d5a5
      effects.enter(types.chunkFlow, {
        _tokenizer: childFlow,
        contentType: constants.contentTypeFlow,
-@@ -286,6 +315,12 @@ function initializeDocument(effects) {
+@@ -285,6 +324,27 @@ function initializeDocument(effects) {
+     childToken = token
      childFlow.defineSkip(token.start)
      childFlow.write(stream)
- 
++    const tail = childFlow.events[childFlow.events.length - 1]
++    const counters = self.parser.constructs.elementCount
++
++    if (counters && counters.null) {
++      // A blank line and the end of the flow charge nothing, but each ends a table, whose rows
++      // the strict read charges once it ends, as goldmark's table transformer does.
++      if (!continuesConcrete && tail) {
++        const units = tail[1].type === types.lineEndingBlank ? 0 : 1
++        for (const count of counters.null) count('blockLine', token.start.offset, units, self.parser)
++      }
++
++      if (endOfFile) {
++        for (const count of counters.null) count('flowEnd', self.now().offset, 0, self.parser)
++      }
++    }
++
 +    // Resolvers ran on the end of the stream and can have rewritten every event.
 +    if (endOfFile) {
 +      lazyScanFrom = 0
 +      lazyScanPrevious = undefined
 +    }
-+
+ 
      // Alright, so we just added a lazy line:
      //
-     // ```markdown
-@@ -320,21 +355,43 @@ function initializeDocument(effects) {
+@@ -320,21 +380,43 @@ function initializeDocument(effects) {
      // whether the lazy line started a new flow block.
      // If it did, we exit the current containers between the two flow blocks.
      if (self.parser.lazy[token.start.line]) {
@@ -122,8 +147,19 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..1ec51e3cf27bec0e4abe00e3ee23d5a5
        }
  
        // Note: this algorithm for moving events around is similar to the
+@@ -416,6 +498,10 @@ function initializeDocument(effects) {
+     )
+     assert(childFlow, 'expected `childFlow` to be defined when closing it')
+     childFlow.write([codes.eof])
++    const counters = self.parser.constructs.elementCount
++    if (counters && counters.null) {
++      for (const count of counters.null) count('flowEnd', self.now().offset, 0, self.parser)
++    }
+     childToken = undefined
+     childFlow = undefined
+     self.containerState._closeFlow = undefined
 diff --git a/dev/lib/initialize/text.js b/dev/lib/initialize/text.js
-index 7192e70a0972e808d779999e57153bf3ed7bfc3a..57e075aad25ae4d446533c26c34349481b9486d6 100644
+index 7192e70a0972e808d779999e57153bf3ed7bfc3a..60aba4d7d65682c275f3e43ac721e29cd33cdb77 100644
 --- a/dev/lib/initialize/text.js
 +++ b/dev/lib/initialize/text.js
 @@ -5,7 +5,8 @@
@@ -136,8 +172,17 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..57e075aad25ae4d446533c26c3434948
   * } from 'micromark-util-types'
   */
  
-@@ -116,6 +117,13 @@ function createResolver(extraResolver) {
+@@ -114,8 +115,22 @@ function createResolver(extraResolver) {
+   /** @type {Resolver} */
+   function resolveAllText(events, context) {
      let index = -1
++    // A parser that guards its parse (the hook `elementGuard`, which only the document service's
++    // strict read sets) reads a textblock's native inline tokens here, before data runs merge and
++    // the remaining attention and strikethrough resolution rewrites them.
++    const guard = context.parser.constructs.elementGuard
++    if (extraResolver && guard && guard.null) {
++      for (const fold of guard.null) fold(events, context)
++    }
      /** @type {number | undefined} */
      let enter
 +    /** @type {Event[1] | undefined} */
@@ -150,7 +195,7 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..57e075aad25ae4d446533c26c3434948
  
      // A rather boring computation (to merge adjacent `data` events) which
      // improves mm performance by 29%.
-@@ -123,20 +131,26 @@ function createResolver(extraResolver) {
+@@ -123,20 +138,26 @@ function createResolver(extraResolver) {
        if (enter === undefined) {
          if (events[index] && events[index][1].type === types.data) {
            enter = index
@@ -180,7 +225,7 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..57e075aad25ae4d446533c26c3434948
      return extraResolver ? extraResolver(events, context) : events
    }
  }
-@@ -154,6 +168,17 @@ function createResolver(extraResolver) {
+@@ -154,6 +175,17 @@ function createResolver(extraResolver) {
   */
  function resolveAllLineSuffixes(events, context) {
    let eventIndex = 0 // Skip first.
@@ -198,7 +243,7 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..57e075aad25ae4d446533c26c3434948
  
    while (++eventIndex <= events.length) {
      if (
-@@ -223,16 +248,21 @@ function resolveAllLineSuffixes(events, context) {
+@@ -223,16 +255,21 @@ function resolveAllLineSuffixes(events, context) {
  
          data.end = {...token.start}
  
@@ -227,7 +272,7 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..57e075aad25ae4d446533c26c3434948
          }
        }
  
-@@ -240,5 +270,18 @@ function resolveAllLineSuffixes(events, context) {
+@@ -240,5 +277,18 @@ function resolveAllLineSuffixes(events, context) {
      }
    }
  
@@ -247,13 +292,14 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..57e075aad25ae4d446533c26c3434948
    return events
  }
 diff --git a/lib/initialize/document.js b/lib/initialize/document.js
-index 75e47495681f63306f98a1146f15b9ff4682a063..ec1d0e6f629425bec726555c55f447bdf5e37159 100644
+index 75e47495681f63306f98a1146f15b9ff4682a063..3fa893c41b0b12644e7ea9cadeed209d3d9fa372 100644
 --- a/lib/initialize/document.js
 +++ b/lib/initialize/document.js
-@@ -47,6 +47,19 @@ function initializeDocument(effects) {
+@@ -47,6 +47,20 @@ function initializeDocument(effects) {
    let childToken;
    /** @type {number} */
    let lineStartOffset;
++  let continuesConcrete = false;
 +  /**
 +   * Index in `childFlow.events` of the first event that can still be open across a line start:
 +   * every event before it is closed at or before `lineStartOffset`.
@@ -270,27 +316,30 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..ec1d0e6f629425bec726555c55f447bd
    return start;
  
    /** @type {State} */
-@@ -179,6 +192,15 @@ function initializeDocument(effects) {
+@@ -179,6 +193,16 @@ function initializeDocument(effects) {
    function containerContinue(code) {
      continued++;
      stack.push([self.currentConstruct, self.containerState]);
 +    // A parser that counts the blocks it makes while it reads (the hook `elementCount`, which
-+    // only the document service's strict read sets) counts each container where it opens: a
++    // only the document service's strict read sets) counts each container where it opens, with
++    // the blocks goldmark's tree opens for it: a new list opens its list and its first item. A
 +    // start tried inside `effects.check`, whose events are thrown away, never reaches here.
 +    const counters = self.parser.constructs.elementCount;
 +    if (counters && counters.null) {
 +      for (const count of counters.null) {
-+        count(self.currentConstruct.name, self.now().offset, 0);
++        count(self.currentConstruct.name, self.now().offset, self.currentConstruct.name === 'list' ? 2 : 1, self.parser);
 +      }
 +    }
      // Try another.
      return documentContinued(code);
    }
-@@ -191,7 +213,11 @@ function initializeDocument(effects) {
+@@ -191,7 +215,13 @@ function initializeDocument(effects) {
        effects.consume(code);
        return;
      }
 -    childFlow = childFlow || self.parser.flow(self.now());
++    const open = childFlow && childFlow.currentConstruct;
++    continuesConcrete = Boolean(open && (open.concrete || open.name === 'codeIndented'));
 +    if (!childFlow) {
 +      childFlow = self.parser.flow(self.now());
 +      lazyScanFrom = 0;
@@ -299,10 +348,23 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..ec1d0e6f629425bec726555c55f447bd
      effects.enter("chunkFlow", {
        _tokenizer: childFlow,
        contentType: "flow",
-@@ -236,6 +262,11 @@ function initializeDocument(effects) {
+@@ -236,6 +266,24 @@ function initializeDocument(effects) {
      childToken = token;
      childFlow.defineSkip(token.start);
      childFlow.write(stream);
++    const tail = childFlow.events[childFlow.events.length - 1];
++    const counters = self.parser.constructs.elementCount;
++    if (counters && counters.null) {
++      // A blank line and the end of the flow charge nothing, but each ends a table, whose rows
++      // the strict read charges once it ends, as goldmark's table transformer does.
++      if (!continuesConcrete && tail) {
++        const units = tail[1].type === 'lineEndingBlank' ? 0 : 1;
++        for (const count of counters.null) count('blockLine', token.start.offset, units, self.parser);
++      }
++      if (endOfFile) {
++        for (const count of counters.null) count('flowEnd', self.now().offset, 0, self.parser);
++      }
++    }
 +    // Resolvers ran on the end of the stream and can have rewritten every event.
 +    if (endOfFile) {
 +      lazyScanFrom = 0;
@@ -311,7 +373,7 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..ec1d0e6f629425bec726555c55f447bd
  
      // Alright, so we just added a lazy line:
      //
-@@ -271,19 +302,36 @@ function initializeDocument(effects) {
+@@ -271,19 +319,36 @@ function initializeDocument(effects) {
      // whether the lazy line started a new flow block.
      // If it did, we exit the current containers between the two flow blocks.
      if (self.parser.lazy[token.start.line]) {
@@ -357,8 +419,19 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..ec1d0e6f629425bec726555c55f447bd
        }
  
        // Note: this algorithm for moving events around is similar to the
+@@ -343,6 +408,10 @@ function initializeDocument(effects) {
+   }
+   function closeFlow() {
+     childFlow.write([null]);
++    const counters = self.parser.constructs.elementCount;
++    if (counters && counters.null) {
++      for (const count of counters.null) count('flowEnd', self.now().offset, 0, self.parser);
++    }
+     childToken = undefined;
+     childFlow = undefined;
+     self.containerState._closeFlow = undefined;
 diff --git a/lib/initialize/text.js b/lib/initialize/text.js
-index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..5cf6396aa42af7a66689e1d60d30671a2a808863 100644
+index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..3cd33c4f5385f94d616a3b96ecc8077cbb26751e 100644
 --- a/lib/initialize/text.js
 +++ b/lib/initialize/text.js
 @@ -5,7 +5,8 @@
@@ -371,8 +444,17 @@ index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..5cf6396aa42af7a66689e1d60d30671a
   * } from 'micromark-util-types'
   */
  
-@@ -107,6 +108,13 @@ function createResolver(extraResolver) {
+@@ -105,8 +106,22 @@ function createResolver(extraResolver) {
+   /** @type {Resolver} */
+   function resolveAllText(events, context) {
      let index = -1;
++    // A parser that guards its parse (the hook `elementGuard`, which only the document service's
++    // strict read sets) reads a textblock's native inline tokens here, before data runs merge and
++    // the remaining attention and strikethrough resolution rewrites them.
++    const guard = context.parser.constructs.elementGuard;
++    if (extraResolver && guard && guard.null) {
++      for (const fold of guard.null) fold(events, context);
++    }
      /** @type {number | undefined} */
      let enter;
 +    /** @type {Event[1] | undefined} */
@@ -385,7 +467,7 @@ index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..5cf6396aa42af7a66689e1d60d30671a
  
      // A rather boring computation (to merge adjacent `data` events) which
      // improves mm performance by 29%.
-@@ -114,18 +122,23 @@ function createResolver(extraResolver) {
+@@ -114,18 +129,23 @@ function createResolver(extraResolver) {
        if (enter === undefined) {
          if (events[index] && events[index][1].type === "data") {
            enter = index;
@@ -412,7 +494,7 @@ index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..5cf6396aa42af7a66689e1d60d30671a
      return extraResolver ? extraResolver(events, context) : events;
    }
  }
-@@ -143,7 +156,17 @@ function createResolver(extraResolver) {
+@@ -143,7 +163,17 @@ function createResolver(extraResolver) {
   */
  function resolveAllLineSuffixes(events, context) {
    let eventIndex = 0; // Skip first.
@@ -431,7 +513,7 @@ index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..5cf6396aa42af7a66689e1d60d30671a
    while (++eventIndex <= events.length) {
      if ((eventIndex === events.length || events[eventIndex][1].type === "lineEnding") && events[eventIndex - 1][1].type === "data") {
        const data = events[eventIndex - 1][1];
-@@ -198,15 +221,31 @@ function resolveAllLineSuffixes(events, context) {
+@@ -198,15 +228,31 @@ function resolveAllLineSuffixes(events, context) {
          data.end = {
            ...token.start
          };

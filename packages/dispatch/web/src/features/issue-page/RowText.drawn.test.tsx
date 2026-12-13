@@ -48,6 +48,22 @@ test("a row draws a refused block's words without its source lines", async () =>
   }
 });
 
+test("a literal opener before a drawn block's identical opener keeps its own paragraph", async () => {
+  const text = "\\:::note\n\n:::note\nInside.\n:::\n";
+  const { unmount, view } = renderRowText(<RowText markdown={text} />);
+  try {
+    await waitFor(() => expect(view.container.textContent).toContain("Inside."));
+    const paragraphs = [...view.container.querySelectorAll("p")];
+    expect(paragraphs[0]?.textContent).toBe(":::note");
+    expect(paragraphs[0]?.hidden).toBe(false);
+    expect(paragraphs[1]?.hidden).toBe(true);
+    expect(paragraphs[2]?.textContent).toBe("Inside.");
+    expect(paragraphs[3]?.hidden).toBe(true);
+  } finally {
+    unmount();
+  }
+});
+
 test("a row keeps a literal colon line that no directive opens", async () => {
   const { unmount, view } = renderRowText(<RowText markdown={"Before.\n\n\\:::\n"} />);
   try {

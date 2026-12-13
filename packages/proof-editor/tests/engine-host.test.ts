@@ -551,18 +551,36 @@ test("stored raw HTML drops comments without trimming the retained value", async
 test("table code-pipe findings use the document's table, row and column", async () => {
   const host = createEngineHost(serverBlockSchema);
   await host.ready;
-  const { doc } = answered(
-    host.call({
-      op: "read",
-      markdown: "Outside `x|y`.\n\n| h |\n| - |\n| `a\\|b` |\n",
-      policy: strict,
-    }),
-    "doc"
-  );
-  expect(
-    answered(host.call({ op: "tableCodePipes", doc: doc as DocumentJSON }), "tableCodePipes")
-      .tableCodePipes
-  ).toEqual([{ table: 0, row: 1, column: 0, code: "a|b" }]);
+  const cell = (type: string, text: string): DocumentJSON => ({
+    type,
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "text", text, marks: [{ type: "inlineCode" }] }],
+      },
+    ],
+  });
+  for (const code of ["a|b", "a\\|b"]) {
+    const doc: DocumentJSON = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "outside\\|table", marks: [{ type: "inlineCode" }] }],
+        },
+        {
+          type: "table",
+          content: [
+            { type: "table_header_row", content: [cell("table_header", "h")] },
+            { type: "table_row", content: [cell("table_cell", code)] },
+          ],
+        },
+      ],
+    };
+    expect(
+      answered(host.call({ op: "tableCodePipes", doc }), "tableCodePipes").tableCodePipes
+    ).toEqual(code === "a|b" ? [] : [{ table: 0, row: 1, column: 0, code }]);
+  }
   answered(host.call({ op: "tableCodePipes", doc: { type: "unknown-node" } }), "error");
 });
 
@@ -594,4 +612,43 @@ test("a strict read refuses the first opener past the block bound on a paragraph
       kind: "nesting",
     });
   }
+});
+
+test("syntax source facts after an astral character use UTF-8 byte offsets", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const { syntax } = answered(
+    host.call({
+      op: "read",
+      markdown: "😀 [a](b) ~~c",
+      policy: strict,
+      syntax: true,
+    }),
+    "doc"
+  );
+  const data = syntax?.data as { inlineSource?: unknown[] } | undefined;
+  expect(data?.inlineSource).toContainEqual({
+    type: "resourceAttempt",
+    start: 8,
+    end: 11,
+    closed: true,
+  });
+  expect(data?.inlineSource).toContainEqual({
+    type: "attention",
+    start: 12,
+    end: 14,
+    marker: "~",
+    open: true,
+    close: false,
+  });
+  const link = syntax?.children?.[0]?.children?.find((child) => child.type === "link");
+  expect(link?.from).toBe(5);
+  expect(link?.data).toEqual({
+    resource: { labelEnd: 7, destination: { start: 9, end: 10 } },
+  });
+  const escaped = answered(
+    host.call({ op: "read", markdown: "😀 \\*", policy: strict, syntax: true }),
+    "doc"
+  );
+  expect(escaped.syntax?.data).toEqual({ escapes: [5] });
 });
