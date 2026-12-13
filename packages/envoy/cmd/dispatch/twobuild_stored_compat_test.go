@@ -227,17 +227,24 @@ func compatEditorDefaults(t *testing.T) map[string]map[string]map[string]any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var inventory map[string]map[string]map[string]struct {
+	type declaration struct {
 		HasDefault bool `json:"hasDefault"`
 		Default    any  `json:"default"`
+	}
+	var inventory struct {
+		Nodes map[string]map[string]declaration `json:"nodes"`
+		Marks map[string]map[string]declaration `json:"marks"`
 	}
 	if err := json.Unmarshal(raw, &inventory); err != nil {
 		t.Fatal(err)
 	}
 	defaults := map[string]map[string]map[string]any{}
-	for _, kind := range []string{"nodes", "marks"} {
+	for kind, declared := range map[string]map[string]map[string]declaration{"nodes": inventory.Nodes, "marks": inventory.Marks} {
+		if len(declared) == 0 {
+			t.Fatalf("editor-attributes.json declares no %s", kind)
+		}
 		defaults[kind] = map[string]map[string]any{}
-		for name, attrs := range inventory[kind] {
+		for name, attrs := range declared {
 			defaults[kind][name] = map[string]any{}
 			for attr, decl := range attrs {
 				if decl.HasDefault && attr != pmdoc.BlockIDAttr {
