@@ -2,6 +2,7 @@ import {
   hashKey,
   type QueryClient,
   queryOptions,
+  replaceEqualDeep,
   useQueries,
   useQuery,
   useQueryClient,
@@ -44,7 +45,7 @@ import {
   NO_FAILED_READS,
   SOURCE_LINES,
 } from "./tree-read-state";
-import { Remembered } from "./tree-recall";
+import { Remembered, RememberedLast } from "./tree-recall";
 import { useLineRefusals } from "./useLineRefusals";
 
 /** The issue's tree, and how far the reads it is built from have got. */
@@ -244,10 +245,16 @@ function nodeReferencesOf(node: TreeNode): readonly string[] {
 /** The computation of one issue's tree that every consumer of it shares (`sharedTree`): the
  *  build of the tree before its names (`unnamed`), the build with the first names read's answer
  *  (`first`) and the one with both names reads' answers where the second adds any (`named`),
- *  what the three keep in common (`recall`), and the addresses each tree holds (`references`). */
+ *  what the three keep in common (`recall`), the addresses each tree holds (`references`), the
+ *  one value every consumer publishes of the names (`published`) and the tree every consumer
+ *  draws (`root`). */
 interface SharedTree {
   readonly first: IssueTreeBuilder;
   readonly named: IssueTreeBuilder;
+  readonly published: RememberedLast<
+    [Omit<PublishedReferences, "asked">, readonly string[], readonly string[]],
+    PublishedReferences
+  >;
   readonly recall: TreeRecall;
   /** The origins input makes an unchanged tree read its addresses again when whoami names new
    *  origins, even though each node's reading gets them from `dispatchOrigins` itself. */
@@ -256,6 +263,10 @@ interface SharedTree {
     [readonly TreeAsk[] | undefined, readonly string[]],
     string[]
   >;
+  /** Each builder assembles nodes of its own, so the tree a consumer draws is the last one drawn
+   *  with every part that holds the same taken from it (`replaceEqualDeep`): a names answer that
+   *  changes no node leaves the drawn tree the object it was, though another builder built it. */
+  readonly root: RememberedLast<[TreeNode], TreeNode>;
   readonly unnamed: IssueTreeBuilder;
 }
 
@@ -290,15 +301,31 @@ function sharedTree(client: QueryClient, key: string): SharedTree {
     return held;
   }
   const recall = new TreeRecall(true);
+  let root: TreeNode | undefined;
   const made: SharedTree = {
     first: new IssueTreeBuilder(recall),
     named: new IssueTreeBuilder(recall),
+    published: new RememberedLast(true, publishedReferences),
     recall,
     references: new Remembered(true, treeReferences),
+    root: new RememberedLast(true, (built: TreeNode): TreeNode => {
+      root = root === undefined ? built : replaceEqualDeep(root, built);
+      return root;
+    }),
     unnamed: new IssueTreeBuilder(recall),
   };
   rememberUpTo(trees, SHARED_TREES_KEPT, key, made);
   return made;
+}
+
+/** What every consumer of one issue's tree publishes of its names (`SharedTree.published`), so
+ *  the names store is handed one value however many consumers publish it. */
+function publishedReferences(
+  naming: Omit<PublishedReferences, "asked">,
+  refs: readonly string[],
+  extra: readonly string[]
+): PublishedReferences {
+  return { ...naming, asked: new Set([...refs, ...extra]) };
 }
 
 /** The set of addresses the batched names read is given until the gate first opens: none, and
@@ -712,18 +739,19 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // published from it; the store hands readers the set it already holds where a new one holds
   // the same references (`refs/reference-names.tsx`'s `merged`), so such a set draws nothing
   // again.
-  const published = useMemo<PublishedReferences>(
-    () => ({ ...naming, asked: new Set([...refs, ...extra]) }),
-    [extra, naming, refs]
+  const published = useMemo(
+    () => shared.published.of(naming, refs, extra),
+    [extra, naming, refs, shared]
   );
   usePublishReferenceNames(published);
-  const root = useMemo(
+  const built = useMemo(
     () =>
       named === undefined || named === first
         ? firstTree
         : shared.named.tree({ ...reads, targets: named }),
     [first, firstTree, named, reads, shared]
   );
+  const root = useMemo(() => shared.root.of(built), [built, shared]);
   const conversation = useMemo(
     (): IssueTreeView["reads"] => ({
       asks: own.data.asks,

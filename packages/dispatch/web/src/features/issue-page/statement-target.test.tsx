@@ -17,6 +17,7 @@ import { useKeymapScope } from "../shell/keymap";
 import { BOB, KEY, node, SPEC_SOURCE, STATEMENT_WORDS } from "./composer-fixture";
 import { IssueTree } from "./IssueTree";
 import type { TreeNode } from "./issue-tree";
+import { waitForRows } from "./outline-fixtures";
 import {
   type OutlineWriter,
   OutlineWriterProvider,
@@ -224,6 +225,7 @@ test("r on a statement aims the writer at it, and every other aim ends it", asyn
   const { writer } = page;
   try {
     const press = async (nodeId: string, key: string) => {
+      await waitForRows(page.view.container);
       const row = page.view.container.querySelector<HTMLElement>(
         `[data-node-row][data-node-id="${nodeId}"]`
       );
@@ -411,6 +413,7 @@ test("a refused comment on a statement holds the writer on it, and a writer moun
   const first = renderPage(root, asks);
   try {
     const press = async (nodeId: string, key: string) => {
+      await waitForRows(document.body);
       const row = document.querySelector<HTMLElement>(`[data-node-row][data-node-id="${nodeId}"]`);
       if (row === null) throw new Error(`the tree drew no row for ${nodeId}`);
       await act(async () => row.focus());
@@ -476,6 +479,7 @@ test("a requirement block of the plan draws no Reply, and r on it aims the write
   });
   const page = renderPage(node({ children: [planned], id: KEY, type: "issue" }), []);
   try {
+    await waitForRows(page.view.container);
     const row = page.view.container.querySelector<HTMLElement>(
       `[data-node-row][data-node-id="${planned.id}"]`
     );

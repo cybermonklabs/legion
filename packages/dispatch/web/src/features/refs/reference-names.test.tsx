@@ -148,3 +148,50 @@ test("a reader under a page's own subtree reads the statuses the store holds", (
     view.unmount();
   }
 });
+
+/** What a reader of the store saw of one reference in each of its renders: whether the page asks
+ *  for it, and its name. */
+interface Seen {
+  readonly asked: boolean;
+  readonly name: string | undefined;
+}
+
+/** Records, on every render, what the store says of `reference` (`Seen`). */
+function Watcher({ reference, seen }: { reference: string; seen: Seen[] }): ReactNode {
+  const { asked, names } = useKnownReferences();
+  seen.push({ asked: asked.has(reference), name: names.get(reference) });
+  return null;
+}
+
+// A post the page's read names - a comment here - is named by its citation (`citedPostName`),
+// which reads no projection of its words, so the store names it in the render that takes the
+// page's value: every render in which a reader holds the comment among the references the page
+// asks for holds its name as well. Named a render later, by a projection's own report, every
+// reader of the store drew once more for it: on the issue page, the Contents list and each row,
+// once for the read and again for its names.
+test("a post the page publishes is named in the render that takes the page's value", () => {
+  const reference = "dispatch://CORE-1/comment/c1";
+  const page: PublishedReferences = {
+    ...publication({}),
+    asked: new Set([reference]),
+    readings: new Map([
+      [reference, { cited: { author: { id: "alice", kind: "user" } }, words: "The comment." }],
+    ]),
+  };
+  const seen: Seen[] = [];
+  const view = render(
+    <ReferenceNamesProvider>
+      <Publisher published={page} />
+      <Watcher reference={reference} seen={seen} />
+    </ReferenceNamesProvider>
+  );
+  try {
+    expect(seen.at(-1)?.name, "the store never named the comment").toContain("CORE-1 · comment");
+    expect(
+      seen.filter(({ asked, name }) => asked && name === undefined),
+      "a reader drew the comment asked for and not named"
+    ).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});

@@ -134,7 +134,6 @@ function drawRows({
   const view = render(
     <ol>
       {Array.from({ length: ROWS }, (_unused, at) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: the rows never move.
         <li data-node-row="" key={at}>
           <CutWords className="" whole={false}>
             <p>{WORDS}</p>

@@ -25,7 +25,7 @@ import {
   SPEC_SLUG,
 } from "./decisions-filter/decisions-fixtures";
 import { presetPath } from "./issue-address";
-import { TWO_THREADS, waitInAct } from "./outline-fixtures";
+import { TWO_THREADS, waitForRows, waitInAct } from "./outline-fixtures";
 import * as outlineReads from "./outline-reads";
 import { CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { BodySlot } from "./slots/body";
@@ -61,6 +61,13 @@ interface Held {
  *  what they gave it. */
 function SecondCaller({ held, issue }: { held: Held; issue: IssueDetails }): ReactNode {
   held.second = useOutlineReadsItself(issue);
+  return null;
+}
+
+/** Another caller of the outline's reads, holding what they gave it where the body's would be
+ *  held, for a case that draws two callers and no body. */
+function FirstCaller({ held, issue }: { held: Held; issue: IssueDetails }): ReactNode {
+  held.body = useOutlineReadsItself(issue);
   return null;
 }
 
@@ -141,10 +148,103 @@ test("the body and a second caller of the outline's reads send each read once an
       sent(),
       "the second caller mounted again past 30 s read the outline's reads again"
     ).toEqual(SENT_ONCE);
+    await waitForRows(document.body);
   } finally {
     setSystemTime();
     body.mockRestore();
     for (const spy of [...Object.values(reads), ...others]) spy.mockRestore();
+  }
+});
+
+/** The outline's six reads and the reader, answered so that none reaches the network, and the
+ *  names read answered by `names`: `namesAsked` counts its asks, and `restore` gives every read
+ *  back. */
+function answeredReads(names: () => Promise<unknown>) {
+  const named = spyOn(api, "getReferenceTargets").mockImplementation(names as never);
+  const spies = [
+    named,
+    spyOn(api, "listIssueAsks").mockResolvedValue([] as never),
+    spyOn(api, "listComments").mockResolvedValue(TWO_THREADS as never),
+    spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
+    spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
+    spyOn(api, "listIssueMessages").mockResolvedValue([] as never),
+    spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
+    spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
+  ];
+  return {
+    namesAsked: () => named.mock.calls.length,
+    restore: () => {
+      for (const spy of spies) spy.mockRestore();
+    },
+  };
+}
+
+// Every slot of the page that draws from the tree - the body, the Contents list, the view row,
+// the foot, Details - calls the outline's reads itself, and an answer of one of them is told to
+// every caller at once. Each caller built the whole tree, named it and listed what it cites again
+// from the same answers, in the one task that told them all: one build serves them all now, so
+// they hold the very tree it made.
+test("two callers of the outline's reads hold the very tree one build made", async () => {
+  const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
+  const route = { key: issue.key, kind: "issue" } as const;
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const reads = answeredReads(() => Promise.resolve({ targets: [] }));
+  const held: Held = {};
+  try {
+    render(
+      <MemoryRouter>
+        <AppProviders client={client}>
+          <ProvidersSlot issue={issue} route={route}>
+            <SecondCaller held={held} issue={issue} />
+            <FirstCaller held={held} issue={issue} />
+          </ProvidersSlot>
+        </AppProviders>
+      </MemoryRouter>
+    );
+    await waitFor(() => {
+      expect(held.body?.namesHeld, "the first caller's names were never held").toBe(true);
+      expect(held.second?.namesHeld, "the second caller's names were never held").toBe(true);
+    });
+    const tree = held.body?.root;
+    if (tree === undefined) throw new Error("the first caller drew no tree");
+    expect(
+      nodesInOrder(tree).map((node) => node.id),
+      "the tree holds no turn of the comments' read"
+    ).toEqual(expect.arrayContaining(TWO_THREADS.map((comment) => comment.id)));
+    expect(held.second?.root, "the two callers hold trees two builds made").toBe(tree);
+  } finally {
+    reads.restore();
+  }
+});
+
+// The names read answers last, and a reference's name changes the words of no node that cites
+// none: the turns of two threads cite nothing. Such an answer leaves the tree the object it was,
+// so what draws from the tree - the Contents list, the view row, the foot, Details, every row -
+// has nothing to draw again for it. Made anew for each answer, the tree drew all of them again in
+// the task that told the answer, as long as they took on the whole issue.
+test("a names answer that changes no node's words leaves the tree the object it was", async () => {
+  const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const names = Promise.withResolvers<unknown>();
+  const reads = answeredReads(() => names.promise);
+  const held: Held = {};
+  try {
+    renderReads(issue, client, held);
+    await waitFor(() => {
+      expect(held.second?.readsHeld, "the reads were never held").toBe(true);
+      expect(reads.namesAsked(), "the names read was not asked").toBeGreaterThan(0);
+    });
+    expect(held.second?.namesHeld, "the names were held before their read answered").toBe(false);
+    const unnamed = held.second?.root;
+    await act(async () => names.resolve({ targets: [] }));
+    await waitFor(() => expect(held.second?.namesHeld, "the names never answered").toBe(true));
+    expect(held.second?.root, "the names answer made the tree anew").toBe(unnamed);
+  } finally {
+    reads.restore();
   }
 });
 

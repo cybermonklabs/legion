@@ -315,12 +315,12 @@ const FLOOR_RULES = [
   },
   {
     selector:
-      'html:has([data-issue-page]) [data-issue-composer] button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *)',
+      'html[data-issue-page-active] [data-issue-composer] button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *)',
     property: "display",
     condition: COARSE_FLOOR,
   },
   {
-    selector: 'html:has([data-issue-page]) [data-issue-composer] textarea:not([role="dialog"] *)',
+    selector: 'html[data-issue-page-active] [data-issue-composer] textarea:not([role="dialog"] *)',
     property: "min-height",
     condition: COARSE_FLOOR,
   },

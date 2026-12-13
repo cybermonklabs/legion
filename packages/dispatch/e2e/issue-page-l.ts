@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import {
   createAsk,
   createComment,
@@ -11,9 +12,10 @@ import {
   recordCheckResult,
 } from "./api";
 import { marginShell } from "./issue-page";
-import { focusRow, READER, recorderActor, rowAct } from "./issue-page-g";
-import { onScreen } from "./issue-page-i";
+import { focusRow, nodeRow, nodeRows, READER, recorderActor, rowAct, tree } from "./issue-page-g";
+import { onScreen, openEveryDeeperBranch } from "./issue-page-i";
 import { daemonOf } from "./issue-page-m";
+import { settledState } from "./settled";
 
 /**
  * What the browser rows of the page's writing (the spec file
@@ -38,6 +40,36 @@ import { daemonOf } from "./issue-page-m";
  * - **The read mark** `[data-outline-end]`, 1 px tall, after the outline's last row and moved
  *   down by the box's height, so it comes on screen only once that row is clear of the box.
  */
+
+/** Opens the thread's folds by their fold controls and the line its fourth level is folded
+ *  to at this width, as the first row of `issue-page-l.e2e.ts` does, so `third`'s row is drawn.
+ *  A press's redraw can wait in the outline's queue, which keeps the tree busy (`aria-busy`) and
+ *  the pressed row's old Unfold drawn until a later slice draws it, so each next press is chosen
+ *  from the tree once it has drawn every row it holds. */
+export async function openThread(page: Page, third: string): Promise<void> {
+  const folds = nodeRows(page).getByRole("button", {
+    exact: true,
+    name: CONTROL_LABELS.unfold,
+  });
+  const drawn = tree(page).and(page.locator(':not([aria-busy="true"])'));
+  const shut = page.locator("[data-node-row]").getByRole("button", {
+    exact: true,
+    name: CONTROL_LABELS.unfold,
+  });
+  for (let pressed = 0; pressed < 20; pressed += 1) {
+    const state = await settledState("the thread's folds", [
+      ["folded", drawn.filter({ has: shut })],
+      ["open", drawn.filter({ hasNot: shut })],
+    ]);
+    if (state === "open") break;
+    await folds.first().click();
+  }
+  await openEveryDeeperBranch(page);
+  await expect(
+    nodeRow(page, third),
+    "the thread's fourth level is not drawn once its branches are open"
+  ).not.toHaveCount(0);
+}
 
 /** The box at the foot of the screen. */
 export function composer(page: Page): Locator {

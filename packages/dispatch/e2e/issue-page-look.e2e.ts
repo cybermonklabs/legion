@@ -1,13 +1,12 @@
 /** The typeface Dispatch ships, `Dispatch Inter`, and the one page that draws in it.
  *
  *  `web/src/styles.css` declares the face under a family name of its own and names that family
- *  in one rule, `html:has([data-issue-page])`, so the whole document takes it while the new issue
- *  page (`web/src/features/issue-page/IssueOutlinePage.tsx`, whose outermost element carries
- *  `data-issue-page`) is in it, and no other page names it or requests its file. The first row
- *  reads three other pages for the absence, and the second reads the new issue page for the
- *  presence: the face, the file the browser fetched for it, the stacks of the elements a menu can
- *  attach to, the notice the build lists the typeface under, and the way back to a page in the
- *  root's own stack without a reload.
+ *  in one rule, `html[data-issue-page-active]`. The outer `IssueOutlinePage` owns that flag for
+ *  its committed lifetime, so the whole document takes the stack while the new issue page is in
+ *  it, and no other page names it or requests its file. The first row reads three other pages for
+ *  the absence, and the second reads the new issue page for the presence: the face, the file the
+ *  browser fetched for it, the stacks of the elements a menu can attach to, the notice the build
+ *  lists the typeface under, and the way back to a page in the root's own stack without a reload.
  *
  *  Every family name the rows compare in Node is compared whole and whatever its case; the two
  *  helpers from `issue-page-typeface.ts`, `typefaceAddress` and `typefaceStatuses`, compare the

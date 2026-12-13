@@ -11,7 +11,7 @@ import type { ArtifactBlock, Ask, Comment, IssueDetails } from "../../../api/typ
 import { KEY } from "../../decision-card/decision-fixture";
 import { artifact, issueDetails, SPEC_SLUG, specRef } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
-import { framesByHand, TWO_THREADS, waitInAct } from "../outline-fixtures";
+import { framesByHand, TWO_THREADS, waitForRows, waitInAct } from "../outline-fixtures";
 import { CONTROL_LABELS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { blockNodeId } from "../statement-rules";
 import { FAILED_READ_RETRY, nodeRowSelectorOf } from "../tree-focus";
@@ -43,7 +43,18 @@ import {
 
 let stubs: { mockRestore(): void }[] = [];
 beforeEach(() => {
-  stubs = stubReads();
+  stubs = [
+    ...stubReads(),
+    // The read mark of a thread's row in the outline reads the reader's unread set
+    // (`outline-thread-read.tsx`): this case holds no unread replies.
+    spyOn(api, "listMyReplies").mockResolvedValue({
+      as_of: "2026-11-05T02:00:00Z",
+      limit: 200,
+      offset: 0,
+      rows: [],
+      total: 0,
+    }),
+  ];
 });
 afterEach(() => {
   cleanup();
@@ -151,22 +162,26 @@ test("a plan task under a statement, named on the Verification view's address, d
   answerVerificationReads();
   const task = blockNodeId(PLAN_DOCUMENT.slug, PLAN_TASK);
   const view = drawStage(`#b-${PLAN_TASK}`, { issue: verifiedIssue(), preset: "verification" });
-  await waitFor(() =>
+  try {
+    await waitFor(() =>
+      expect(
+        focusedRow(),
+        `the plan task's address left the focus on ${focusedRow() ?? document.activeElement?.tagName}; the stage drew ${drawnSlot(view)}`
+      ).toBe(task)
+    );
+    // Only the outline draws the task's row, once the view has said it draws none, and the stage
+    // takes nothing more the view says in this following, so nothing is waited for here.
+    expect(drawnSlot(view), "the stage drew the view, which has no row for the plan task").toBe(
+      "the body"
+    );
     expect(
-      focusedRow(),
-      `the plan task's address left the focus on ${focusedRow() ?? document.activeElement?.tagName}; the stage drew ${drawnSlot(view)}`
-    ).toBe(task)
-  );
-  // Only the outline draws the task's row, once the view has said it draws none, and the stage
-  // takes nothing more the view says in this following, so nothing is waited for here.
-  expect(drawnSlot(view), "the stage drew the view, which has no row for the plan task").toBe(
-    "the body"
-  );
-  expect(
-    view.container.querySelector("[data-verification-body]"),
-    "the Verification view was drawn beside the outline"
-  ).toBeNull();
-  expect(focusedRow(), "the focus left the plan task's row").toBe(task);
+      view.container.querySelector("[data-verification-body]"),
+      "the Verification view was drawn beside the outline"
+    ).toBeNull();
+    expect(focusedRow(), "the focus left the plan task's row").toBe(task);
+  } finally {
+    view.unmount();
+  }
 });
 
 // A node the Verification view draws a row of keeps the view: a comment of the issue, which is
@@ -217,8 +232,13 @@ for (const [name, preset, body] of PLAN_AND_SPEC) {
         view.container.querySelector(body),
         `the ${name} view was drawn beside the line`
       ).toBeNull();
+      await waitForRows(view.container);
     } finally {
-      read.mockRestore();
+      try {
+        cleanup();
+      } finally {
+        read.mockRestore();
+      }
     }
   });
 }
@@ -229,11 +249,15 @@ for (const [name, preset, body] of PLAN_AND_SPEC) {
 test("a comment of the issue, named on the Plan view's address, draws the outline in the view's place, with the focus on the comment's row", async () => {
   answerVerificationReads();
   const view = drawStage("?comment=head-b", { issue: verifiedIssue(), preset: "plan" });
-  await rowTakesFocus(view, COMMENT_ROW, "the comment's address");
-  expect(
-    view.container.querySelector("[data-plan-body]"),
-    "the Plan view was drawn beside the outline"
-  ).toBeNull();
+  try {
+    await rowTakesFocus(view, COMMENT_ROW, "the comment's address");
+    expect(
+      view.container.querySelector("[data-plan-body]"),
+      "the Plan view was drawn beside the outline"
+    ).toBeNull();
+  } finally {
+    view.unmount();
+  }
 });
 
 // A key on the step ends the address's landing before the outline replaces the view;
@@ -243,15 +267,20 @@ test("`j` on the Plan view's step ends the landing before the outline replaces t
   const commentsOut = Promise.withResolvers<Comment[]>();
   spyOn(api, "listComments").mockReturnValue(commentsOut.promise);
   const view = drawStage("?comment=head-b", { issue: verifiedIssue(), preset: "plan" });
-  await rowTakesFocus(view, TASK_STEP, "the Plan view with the comments out");
-  act(() => {
-    document.activeElement?.dispatchEvent(
-      new KeyboardEvent("keydown", { bubbles: true, key: "j" })
-    );
-  });
-  await act(async () => commentsOut.resolve([...TWO_THREADS]));
-  await waitFor(() => expect(view.container.querySelector(COMMENT_ROW)).not.toBeNull());
-  expect(document.activeElement).toBe(document.body);
+  try {
+    await rowTakesFocus(view, TASK_STEP, "the Plan view with the comments out");
+    act(() => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "j" })
+      );
+    });
+    await act(async () => commentsOut.resolve([...TWO_THREADS]));
+    await waitFor(() => expect(view.container.querySelector(COMMENT_ROW)).not.toBeNull());
+    await waitForRows(view.container);
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    view.unmount();
+  }
 });
 
 // Every entry the browser makes has the key "default", so each fragment it changes under the Plan
@@ -284,6 +313,7 @@ test("fragments the browser changes under one key each land under the Plan view:
     view.container.querySelector("[data-issue-body]"),
     "the task's fragment again drew the outline beside the Plan view"
   ).toBeNull();
+  await waitForRows(document.body);
 });
 
 // The outline decides each following of an address once: one whose tree has held the address's
@@ -306,6 +336,7 @@ test("a fragment the browser changes under one key, from a block the tree holds 
     }
   );
   await waitFor(() => expect(heading).toHaveFocus());
+  await waitForRows(view.container);
 });
 
 // `FollowingReaderActsProvider` starts the original following's watch above the issue read;
@@ -326,6 +357,7 @@ test("after the reader pressed a key, a fragment the browser changes under one k
   });
   view.follow(`${conversation}#b-${PLAN_TASK}`);
   await rowTakesFocus(view, TASK_ROW, "the task's fragment under the same key, after a key");
+  await waitForRows(view.container);
 });
 
 // Every entry the browser makes has the key "default". Under the Verification view a check keeps
@@ -357,6 +389,7 @@ test("under the Verification view, a fragment the browser changes under one key 
     view.container.querySelector("[data-verification-body]"),
     "the task's fragment drew the Verification view beside the outline"
   ).toBeNull();
+  await waitForRows(view.container);
 });
 
 // The Verification view draws a line for the coverage read, the results read and, where the
@@ -375,6 +408,7 @@ test("the plan's blocks refused, a plan task named on the Verification view's ad
     view.container.querySelector("[data-verification-body]"),
     "the Verification view was drawn beside the outline"
   ).toBeNull();
+  await waitForRows(view.container);
 });
 
 // Where the results read holds no check the Verification view needs no blocks read, and draws no
@@ -398,6 +432,7 @@ test("the results read holding no check and the Verification document's blocks r
     view.container.querySelector("[data-verification-body]"),
     "the Verification view was drawn beside the outline"
   ).toBeNull();
+  await waitForRows(view.container);
 });
 
 // The Plan view draws a line for the plan's blocks and the spec's alone, so with the comments
@@ -419,6 +454,7 @@ for (const [name, preset, body] of PLAN_AND_SPEC) {
       view.container.querySelector(body),
       `the ${name} view was drawn beside the outline`
     ).toBeNull();
+    await waitForRows(view.container);
   });
 }
 
@@ -478,6 +514,7 @@ test("a comment of the issue, named on the Spec view's address, keeps the view, 
   const view = drawStage("?comment=head-b", { issue: verifiedIssue(), preset: "spec" });
   await rowTakesFocus(view, SPEC_COMMENT_ROW, "the comment's address under Spec");
   expect(drawnSlot(view), "the stage drew the outline in place of the Spec view").toBe("the view");
+  await waitForRows(document.body);
 });
 
 // The Spec view draws a line of its own for the spec's blocks, the statements' line, so with that
@@ -512,6 +549,7 @@ test("the spec's blocks refused, a comment of the issue named on the Spec view's
   );
   expect(line, "the statements' line left the Spec view").toBeInTheDocument();
   expect(drawnSlot(view), "the stage drew the outline in place of the Spec view").toBe("the view");
+  await waitForRows(document.body);
 });
 
 // The Spec view lands on the row an address names only once every read the tree's rows come from
@@ -548,6 +586,7 @@ test("the spec's blocks out, a comment of the issue named on the Spec view's add
     ),
     "the statement's row does not stand above the comment's"
   ).toEqual([blockNodeId(SPEC_SLUG, STATEMENT), "head-b"]);
+  await waitForRows(document.body);
 });
 
 // The Spec view lands on the row an address names until the reader's first act since they
@@ -579,6 +618,7 @@ test("a press outside the stage before the Spec view's reads settle keeps the fo
       control,
       `the reads settling after the press moved the focus to ${focusedRow() ?? document.activeElement?.tagName}`
     ).toHaveFocus();
+    await waitForRows(document.body);
   } finally {
     control.remove();
   }
@@ -602,6 +642,7 @@ test("the comment's address followed again under the Spec view, after a press mo
   await rowTakesFocus(view, SPEC_STATEMENT_ROW, "a press on the statement's row");
   await act(async () => held.navigate?.(`${presetPath(KEY, "spec")}?comment=head-b`));
   await rowTakesFocus(view, SPEC_COMMENT_ROW, "the comment's address followed again");
+  await waitForRows(document.body);
 });
 
 /** A second statement of the spec, below the first. */
@@ -681,6 +722,7 @@ test("an approval request marked on the Spec view's address draws the view, with
     "tabindex",
     "0"
   );
+  await waitForRows(document.body);
 });
 
 /** The views that draw a comment the address names as a row after their first: that row, and
@@ -811,6 +853,7 @@ test.each([
       return found;
     });
     await waitFor(() => expect(client.isFetching()).toBe(0));
+    await waitForRows(view.container);
     expect(row, "the address took its row before the held frame").not.toHaveFocus();
     expect(frames.asked(), "the address queued no held frame").not.toHaveLength(0);
     if (after === "unrelated focus loss") {

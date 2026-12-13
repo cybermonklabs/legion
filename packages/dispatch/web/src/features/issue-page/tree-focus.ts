@@ -7,6 +7,9 @@
 /** The row of a slot's tree that holds its one tab stop (the WAI-ARIA tree pattern). */
 export const TAB_STOP_ROW = '[role="tree"] [role="treeitem"][tabindex="0"]';
 
+/** The mark of a row that stands for a node (`NodeRow.tsx`). */
+export const NODE_ROW = "[data-node-row]";
+
 /** The Retry of a failed read's line (`slots/failed-read-line.tsx`), the one control it draws. */
 export const FAILED_READ_RETRY = "[data-failed-read] button";
 
