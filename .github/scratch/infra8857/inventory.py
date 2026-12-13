@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import platform
 import posixpath
 import re
 import shlex
@@ -22,7 +23,7 @@ import time
 sys.dont_write_bytecode = True
 
 PLAN_SHA256 = "276265a9d3c0f2309bb358189923fe79e62aa1be6f2d0470dd9e9e28598b410e"
-BASELINE = "2cb1c93086eeea34781e6c299bcc541ed1375d2e"
+BASELINE = "c14040a488500b06ed7e8b6f81e28af0f5ce2185"
 LIST_URI = "dispatch://INFRA-7803/artifact/child-sandbox-targets-json@v3"
 PLAN_SOURCE = "approved plan.md v40, target inventory:321-345, acquisitions:376-442, network:446-495, shapes:537-554"
 MIB = 1024 * 1024
@@ -61,6 +62,23 @@ PRODUCERS = {
     "//packages/envoy/infra/host/heldportwrapper:heldport_image_archive": ("heldport-image.oci.tar", "heldport-image.metadata.json"),
 }
 LOADER = "//tools/oci/cmd/load-oci-archive:load-oci-archive"
+HOST_LABEL = "//packages/envoy/infra/host:host_test"
+HOST_CONFIGURATIONS = (
+    ("default-amd64", "amd64", ()),
+    ("race-arm64", "arm64", ("--config=race",)),
+    ("pulumilive-amd64", "amd64", ("--config=pulumilive",)),
+)
+HOST_QUERIES = {
+    "aquery": ("--include_artifacts=true", "--include_commandline=true", "--include_param_files=false",
+               "--output=jsonproto", "--noshow_progress", f'mnemonic("TestRunner", {HOST_LABEL})'),
+    "cquery": ("--output=label", "--noshow_progress", f"deps(labels(data, {HOST_LABEL}))"),
+}
+HOST_OUTPUT_FILES = {"aquery": (".json", ".stderr"), "cquery": (".cquery.txt", ".cquery.stderr")}
+HOST_ARCHIVE, HOST_METADATA = ("//packages/envoy/infra/host/heldportwrapper:" + output for output in PRODUCERS["//packages/envoy/infra/host/heldportwrapper:heldport_image_archive"])
+HOST_OLD_IMAGE_TEST = "//packages/envoy/infra/host/heldportwrapper:heldport_image"
+MACHINE_ARCHITECTURES = {"x86_64": "amd64", "aarch64": "arm64"}
+HOST_IMPORT_KEYS = {"schema", "head", "architecture", "analyses"}
+HOST_RECORD_KEYS = {"configuration", "kind", "argv", "stdout", "stderr", "exit_code", "stdout_sha256"}
 TOOL_EDGES = {
     "go": ("//bazel/tools:go", "//:go_work"),
     "bun": ("@bun//:bun",),
@@ -150,6 +168,47 @@ class Incomplete(Exception):
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def host_command(kind, bazel, startup, flags, analysis):
+    return [bazel, *startup, kind, "--config=ci", "--jobs=2", *flags, *analysis, *HOST_QUERIES[kind]]
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate object key {key!r}")
+        result[key] = value
+    return result
+
+
+def aquery_payload(data, purpose):
+    try:
+        payload = json.loads(data)
+    except ValueError as error:
+        raise Incomplete(f"{purpose}: malformed aquery JSON: {error}") from error
+    if not isinstance(payload, dict):
+        raise Incomplete(f"{purpose}: aquery output is not a JSON object.")
+    return payload
+
+
+def cquery_labels(data, purpose):
+    try:
+        lines = data.decode("utf-8").splitlines()
+    except UnicodeDecodeError as error:
+        raise Incomplete(f"{purpose}: cquery output is not UTF-8: {error}") from error
+    labels = set()
+    for line in lines:
+        match = re.fullmatch(r"(.+) \([^()]*\)", line)
+        if not match:
+            raise Incomplete(f"{purpose}: unreadable cquery label line: {line[:200]}")
+        labels.add(canonical_label(match.group(1)))
+    return {"lines": lines, "labels": labels}
+
+
+def host_output(kind, data, purpose):
+    return aquery_payload(data, purpose) if kind == "aquery" else cquery_labels(data, purpose)
 
 
 def load_module(name, path):
@@ -255,11 +314,13 @@ class Inspector:
             "native_population_status": "requires-real-c-tests-kept-evidence",
             "spec_sha256": "48500877db25ed2cd9faefa0e33823676d7c7179ab6a68a7f3bafba2de6189d9",
             "verification_sha256": "760a3bc97fbd3900327ca8f6d307198302420fd00ad0396cac9d27ff4ced2c56",
+            "host_base_expectation": {"commit": BASELINE, "status": "expectation recorded as data; not evaluated as a pass",
+                                      "configurations": {name: {"has_old_image_test_edge": True, "has_archive": False, "has_metadata": False} for name, _, _ in HOST_CONFIGURATIONS}},
             "limits": {"wall_seconds": 1500, "command_seconds": 120,
                        "command_count": 100, "command_stdout_bytes": 24 * MIB,
                        "command_stderr_bytes": MIB, "all_command_bytes": 192 * MIB,
                        "source_bytes": 512 * MIB, "one_source_bytes": 4 * MIB,
-                       "tracked_paths": 60000, "report_bytes": 48 * MIB},
+                       "tracked_paths": 60000, "report_bytes": 48 * MIB, "host_analysis_manifest_bytes": MIB},
         }
 
     def missing(self, category, subject, detail):
@@ -910,23 +971,113 @@ class Inspector:
             "tested_kernel_or_container_facts": [], "runtime_status": "not-executed",
         }
 
+    def host_imports(self):
+        self.machine = platform.machine()
+        self.architecture = MACHINE_ARCHITECTURES.get(self.machine)
+        if not self.architecture:
+            raise Incomplete(f"No host analysis architecture is known for machine {self.machine!r}.")
+        self.imported = {}
+        if not self.args.host_analysis_dir:
+            return
+        wanted = {name: (architecture, flags) for name, architecture, flags in HOST_CONFIGURATIONS if architecture != self.architecture}
+        (other,) = {architecture for architecture, _ in wanted.values()}
+        head = self.report["checked_out_head"]
+        try:
+            directory = self.args.host_analysis_dir.resolve(strict=True)
+        except (OSError, RuntimeError) as error:
+            raise Incomplete(f"--host-analysis-dir is unreadable: {error}") from error
+        if not directory.is_dir():
+            raise Incomplete(f"--host-analysis-dir is not a directory: {directory}")
+        evidence = self.out / "queries" / "imported"
+        evidence.mkdir()
+        manifest = self.imported_file(directory, evidence, "host-analyses.json", MIB)
+        try:
+            document = json.loads(manifest.pop("data"), object_pairs_hook=unique_object)
+        except ValueError as error:
+            raise Incomplete(f"host-analyses.json is malformed JSON: {error}") from error
+        if (not isinstance(document, dict) or set(document) != HOST_IMPORT_KEYS or type(document["schema"]) is not int
+                or document["schema"] != 1 or not isinstance(document["analyses"], list)):
+            raise Incomplete(f"host-analyses.json is not schema 1 with exactly the keys {sorted(HOST_IMPORT_KEYS)} and an analyses list.")
+        if document["head"] != head:
+            raise Incomplete(f"host-analyses.json head {document['head']!r} is not the checkout head {head}.")
+        if document["architecture"] != other:
+            raise Incomplete(f"host-analyses.json architecture {document['architecture']!r} is not {other}, which this {self.architecture} runner cannot analyse natively.")
+        records = {}
+        for record in document["analyses"]:
+            if not isinstance(record, dict) or set(record) != HOST_RECORD_KEYS:
+                raise Incomplete(f"A host-analyses.json analysis does not have exactly the keys {sorted(HOST_RECORD_KEYS)}.")
+            key = (record["configuration"], record["kind"])
+            if not all(isinstance(value, str) for value in key) or key[0] not in wanted or key[1] not in HOST_QUERIES:
+                raise Incomplete(f"host-analyses.json names configuration and kind {key!r}, which is not a native {other} host analysis.")
+            if key in records:
+                raise Incomplete(f"host-analyses.json repeats configuration {key[0]} kind {key[1]}.")
+            records[key] = record
+        for name, (architecture, flags) in wanted.items():
+            self.imported[name] = {}
+            for kind, (stdout_suffix, stderr_suffix) in HOST_OUTPUT_FILES.items():
+                record = records.get((name, kind))
+                if not record:
+                    raise Incomplete(f"host-analyses.json lacks native configuration {name} kind {kind}.")
+                # The capture job recorded its original argv, which names plain bazel and no startup or analysis option.
+                expected = host_command(kind, "bazel", [], flags, [])
+                if record["argv"] != expected:
+                    raise Incomplete(f"{name} {kind}: imported argv {record['argv']!r} is not the original argv {expected!r}.")
+                if type(record["exit_code"]) is not int or record["exit_code"] != 0:
+                    raise Incomplete(f"{name} {kind}: imported command exit status is {record['exit_code']!r}, not 0.")
+                if record["stdout"] != name + stdout_suffix or record["stderr"] != name + stderr_suffix:
+                    raise Incomplete(f"{name} {kind}: imported output files must be {name}{stdout_suffix} and {name}{stderr_suffix}.")
+                stdout = self.imported_file(directory, evidence, record["stdout"], 24 * MIB)
+                stderr = self.imported_file(directory, evidence, record["stderr"], MIB)
+                if record["stdout_sha256"] != stdout["sha256"]:
+                    raise Incomplete(f"{name} {kind}: imported stdout SHA-256 is {stdout['sha256']}, not the recorded {record['stdout_sha256']!r}.")
+                parsed = host_output(kind, stdout.pop("data"), f"imported host {kind} {name}")
+                stderr.pop("data")
+                self.imported[name][kind] = ({"origin": "imported", "kind": kind, "architecture": architecture, "head": head,
+                                              "argv": record["argv"], "exit_code": record["exit_code"], "stdout": stdout,
+                                              "stderr": stderr, "manifest": manifest, "directory": str(directory)}, parsed)
+
+    def imported_file(self, directory, evidence, name, limit):
+        try:
+            resolved = (directory / name).resolve(strict=True)
+        except (OSError, RuntimeError) as error:
+            raise Incomplete(f"Imported host analysis file {name} is unreadable: {error}") from error
+        if not resolved.is_relative_to(directory) or not resolved.is_file():
+            raise Incomplete(f"Imported host analysis file escapes --host-analysis-dir or is not regular: {name}")
+        with resolved.open("rb") as handle:
+            data = handle.read(limit + 1)
+        if len(data) > limit:
+            raise Incomplete(f"Imported host analysis file exceeds its {limit}-byte bound: {name}")
+        (evidence / name).write_bytes(data)
+        return {"data": data, "evidence": str((evidence / name).relative_to(self.out)), "sha256": digest(data), "bytes": len(data)}
+
+    def native_host(self, name, kind, architecture, flags):
+        purpose = f"host configured {kind} {name}"
+        argv = host_command(kind, self.args.bazel, self.args.bazel_startup_arg, flags, self.args.analysis_arg)
+        parsed = host_output(kind, self.command(argv, purpose), purpose)
+        record = self.commands[-1]
+        return {"origin": "native", "kind": kind, "architecture": architecture, "machine": self.machine,
+                "head": self.report["checked_out_head"], "argv": argv, "exit_code": record["exit"],
+                "stdout": {"evidence": record["stdout"], "sha256": record["stdout_sha256"], "bytes": record["stdout_bytes"]},
+                "stderr": {"evidence": record["stderr"], "sha256": record["stderr_sha256"], "bytes": record["stderr_bytes"]}}, parsed
+
     def configured_host(self):
-        host = next((label for label in self.labels if tuple(label[2:].split(":", 1)) == ("packages/envoy/infra/host", "host_test")), None)
-        if not host or host not in self.rules:
+        if HOST_LABEL not in self.rules:
             return
         results = []
-        for name, flags in (("default-amd64", ["--platforms=@rules_go//go/toolchain:linux_amd64"]),
-                            ("race-arm64", ["--config=race", "--platforms=@rules_go//go/toolchain:linux_arm64"]),
-                            ("pulumilive-amd64", ["--config=pulumilive", "--platforms=@rules_go//go/toolchain:linux_amd64"])):
-            argv = [self.args.bazel, *self.args.bazel_startup_arg, "aquery", "--config=ci", "--jobs=2", *flags,
-                    *self.args.analysis_arg, "--include_artifacts=true", "--include_commandline=true", "--include_param_files=false",
-                    "--output=jsonproto", "--noshow_progress", f'mnemonic("TestRunner", {host})']
+        for name, architecture, flags in HOST_CONFIGURATIONS:
+            origin = "native" if architecture == self.architecture else "imported"
             try:
-                payload = json.loads(self.command(argv, f"host configured analysis {name}"))
+                if origin == "native":
+                    read = {kind: self.native_host(name, kind, architecture, flags) for kind in HOST_QUERIES}
+                elif name in self.imported:
+                    read = self.imported[name]
+                else:
+                    raise Incomplete(f"{name}: no --host-analysis-dir supplies its native {architecture} records, and this {self.architecture} runner does not analyse it.")
             except Incomplete as error:
                 self.incomplete.append(str(error))
-                results.append({"configuration": name, "status": "unreadable", "reason": str(error)})
+                results.append({"configuration": name, "architecture": architecture, "origin": origin, "status": "unreadable", "reason": str(error)})
                 continue
+            (aquery_source, payload), (cquery_source, closure) = read["aquery"], read["cquery"]
             fragments = {str(entry["id"]): entry for entry in payload.get("pathFragments", [])}
             memo = {}
             def fragment(identifier):
@@ -967,15 +1118,17 @@ class Inspector:
                                     "arguments": action.get("arguments", []), "execution_info": action.get("executionInfo", [])})
             if not actions:
                 self.incomplete.append(f"{name}: no host TestRunner action was returned")
-            archive = any("heldport-image.oci.tar" in path for action in actions for path in action["inputs"])
-            metadata = any("heldport-image.metadata.json" in path for action in actions for path in action["inputs"])
-            old_edge = any("heldport_image" in path and "heldport_image_archive" not in path for action in actions for path in action["inputs"])
+            archive = HOST_ARCHIVE in closure["labels"]
+            metadata = HOST_METADATA in closure["labels"]
+            old_edge = HOST_OLD_IMAGE_TEST in closure["labels"]
             if name == "pulumilive-amd64" and not (archive and metadata):
-                self.missing("configured-archive-edge", f"{host} {name}", "Live action lacks held-port archive and/or metadata.")
+                self.missing("configured-archive-edge", f"{HOST_LABEL} {name}", "Live action lacks held-port archive and/or metadata.")
             if name != "pulumilive-amd64" and (archive or metadata or old_edge):
-                self.missing("configured-archive-edge", f"{host} {name}", "Default/race action retains a live archive or old heldport_image edge.")
-            results.append({"configuration": name, "flags": flags, "actions": actions, "has_archive": archive,
-                            "has_metadata": metadata, "has_old_image_test_edge": old_edge,
+                self.missing("configured-archive-edge", f"{HOST_LABEL} {name}", "Default/race action retains a live archive or old heldport_image edge.")
+            results.append({"configuration": name, "architecture": architecture, "origin": origin,
+                            "sources": {"aquery": aquery_source, "cquery": cquery_source}, "flags": list(flags),
+                            "actions": actions, "aquery_output": payload, "cquery_output": closure["lines"],
+                            "has_archive": archive, "has_metadata": metadata, "has_old_image_test_edge": old_edge,
                             "configurations": payload.get("configuration", payload.get("configurations", [])),
                             "analysis_only": True})
         self.report["host_configuration_analysis"] = results
@@ -996,6 +1149,11 @@ class Inspector:
         prior = {row["label"]: row for row in base.get("rows", [])}
         if set(prior) != set(self.labels):
             raise Incomplete("The baseline does not contain all 19 exact input rows.")
+        host_before = {entry.get("configuration"): entry for entry in base.get("host_configuration_analysis", [])}
+        for name, _, _ in HOST_CONFIGURATIONS:
+            entry = host_before.get(name)
+            if not entry or entry.get("status") == "unreadable" or "sources" not in entry:
+                raise Incomplete(f"The baseline has no readable host configuration analysis {name} with its native source.")
         diffs = []
         for row in self.rows:
             label = row["label"]
@@ -1016,7 +1174,12 @@ class Inspector:
                           "removed_selected_source_files": sorted(before_files - after_files),
                           "added_selected_source_files": sorted(after_files - before_files),
                           "native_preservation": "requires-c-tests-kept; a changed route needs the approved before/after identity mapping"})
-        self.report["baseline_comparison"] = {"inventory_sha256": digest(data), "checked_out_head": base.get("checked_out_head"), "differences": diffs}
+        host_after = {entry["configuration"]: entry for entry in self.report.get("host_configuration_analysis", [])}
+        fields = ("status", "origin", "sources", "has_archive", "has_metadata", "has_old_image_test_edge")
+        host_differences = [{"configuration": name, "before": {key: host_before[name].get(key) for key in fields},
+                             "after": {key: host_after.get(name, {}).get(key) for key in fields}} for name, _, _ in HOST_CONFIGURATIONS]
+        self.report["baseline_comparison"] = {"inventory_sha256": digest(data), "checked_out_head": base.get("checked_out_head"), "differences": diffs,
+                                              "host_configurations": host_differences}
 
     def finish(self):
         self.report["rows"] = self.rows
@@ -1040,6 +1203,17 @@ class Inspector:
                    f"Missing declarations: {len(self.problems)}", "Classes:"]
         summary += [f"  {name}: {count}" for name, count in sorted(counts.items())]
         summary += ["Incomplete:"] + (["  " + reason.replace("\n", " ")[:2000] for reason in self.incomplete] or ["  none"])
+        summary += ["Host configured analyses:"]
+        for entry in self.report.get("host_configuration_analysis", []):
+            if entry.get("status") == "unreadable":
+                summary.append(f"  {entry['configuration']}: unreadable {entry['origin']} {entry['architecture']} records")
+            else:
+                aquery, cquery = entry["sources"]["aquery"], entry["sources"]["cquery"]
+                summary.append(f"  {entry['configuration']}: {entry['origin']} {entry['architecture']} at {aquery['head']}; aquery stdout sha256 {aquery['stdout']['sha256']}; "
+                               f"cquery stdout sha256 {cquery['stdout']['sha256']}; old heldport_image edge {entry['has_old_image_test_edge']}, "
+                               f"archive {entry['has_archive']}, metadata {entry['has_metadata']}")
+        if "host_configuration_analysis" not in self.report:
+            summary.append("  not reached")
         summary += ["Runtime proof: NOT RUN. Native case counts: UNKNOWN.",
                     "Source markers are not native cases, assertions proved, container egress evidence or kernel capability results.",
                     "Use c-tests-kept for exact native identities/order/outcomes/skips/configurations/platforms and public-label report binding.",
@@ -1052,6 +1226,7 @@ class Inspector:
     def run(self):
         try:
             self.input()
+            self.host_imports()
             self.readers()
             self.declarations()
             self.target_rows()
@@ -1077,7 +1252,8 @@ def main():
     parser.add_argument("--expected-head", help="Refuse a checkout whose git HEAD differs from this full commit.")
     parser.add_argument("--bazel", default=os.environ.get("BAZEL", "bazel"))
     parser.add_argument("--bazel-startup-arg", action="append", default=[], help="Pinned CI startup option, for example --bazel-startup-arg=--bazelrc=/path/runtime.bazelrc.")
-    parser.add_argument("--analysis-arg", action="append", default=[], help="Existing CI aquery build option, for example a premeasured --repo_env binding. Use --analysis-arg=--flag=value.")
+    parser.add_argument("--analysis-arg", action="append", default=[], help="Existing CI build option for the native host aquery and cquery, for example a premeasured --repo_env binding. Use --analysis-arg=--flag=value.")
+    parser.add_argument("--host-analysis-dir", type=Path, help="Directory holding host-analyses.json and the raw aquery and cquery outputs it binds, captured natively on the other architecture at this checkout's head.")
     args = parser.parse_args()
     if os.environ.get("GITHUB_ACTIONS") != "true":
         parser.error("Run this inspector only in the authorized CI-native job. Do not run it in the issue pod.")
