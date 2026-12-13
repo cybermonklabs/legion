@@ -189,8 +189,8 @@ test("a write's quote begins on its first line holding more than its marker", as
   const host = createEngineHost(serverBlockSchema);
   await host.ready;
   const keeping = await createHeadlessProof({ blockSchema: serverBlockSchema, blockId: null });
-  // Each quote's first line and column and its last line, in document order, where the Go writer
-  // listed it in its own writing of the same document: index rows that writer stored cut there.
+  // Index rows use these points in the Go writer's listing. Each quote ends at its last line's
+  // end; marker spellings change that line's width, not the point the quote ends at.
   const rows: [string, string, [number, number, number][]][] = [
     [
       "quotes opening with a block that cannot interrupt a paragraph, after a marker-only line",
@@ -214,6 +214,9 @@ test("a write's quote begins on its first line holding more than its marker", as
     ["a marker-only line after a quote's first line", "> a\n>\n> b\n", [[1, 0, 3]]],
     ["a quote of a marker-only line, in an item", "- Item.\n  >\n", [[2, 2, 2]]],
     ["a quote of a marker-only line", ">\n", [[1, 0, 1]]],
+    ["a quote of marker-only lines, in an item", "- Item.\n  >\n  >\n", [[2, 2, 2]]],
+    ["a quote of marker-only lines", ">\n>\n", [[1, 0, 1]]],
+    ["a quote with a lazy continuation", "> quote\ncontinued\n", [[1, 0, 1]]],
   ];
   for (const [name, input, quotes] of rows) {
     const doc = keeping.parseMarkdown(input);
@@ -229,9 +232,17 @@ test("a write's quote begins on its first line holding more than its marker", as
       });
     };
     visit(doc, []);
+    const writtenLines = markdown.split("\n");
     const placed = paths.map((path) => {
       const span = spanAt(blocks, path);
-      return span && [...lineAndColumn(markdown, span.from), lineAndColumn(markdown, span.to)[0]];
+      if (span === undefined) return undefined;
+      const [last, column] = lineAndColumn(markdown, span.to);
+      expect({ name, path, column }).toEqual({
+        name,
+        path,
+        column: Buffer.byteLength(writtenLines[last - 1] ?? ""),
+      });
+      return [...lineAndColumn(markdown, span.from), last];
     });
     expect({ name, markdown, placed }).toEqual({ name, markdown, placed: quotes });
   }
