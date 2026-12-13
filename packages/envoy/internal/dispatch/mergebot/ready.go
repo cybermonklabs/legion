@@ -14,7 +14,7 @@ const CIOKCheck = "ci-ok"
 
 const PrivateNamesCheck = "private-names"
 
-// RepositoryRequiredChecks matches REQUIRED_CHECKS in .github/scripts/workflow_paths.py;
+// RepositoryRequiredChecks matches BOT_READINESS_CHECKS in .github/scripts/workflow_paths.py;
 // TestRepositoryRequiredChecksAreWorkflowPathsRequiredChecks checks the two lists.
 var RepositoryRequiredChecks = []string{CIOKCheck, "pr-title", PrivateNamesCheck}
 

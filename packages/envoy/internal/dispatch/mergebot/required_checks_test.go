@@ -13,13 +13,13 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-var requiredLine = regexp.MustCompile(`(?m)^REQUIRED_CHECKS = \((.*)\)$`)
+var requiredLine = regexp.MustCompile(`(?m)^BOT_READINESS_CHECKS = \((.*)\)$`)
 var quotedCheck = regexp.MustCompile(`["']([^"']+)["']`)
 
 func requiredCheckDifference(text string, actual []string) error {
 	line := requiredLine.FindStringSubmatch(text)
 	if line == nil {
-		return fmt.Errorf("workflow_paths.py holds no REQUIRED_CHECKS line")
+		return fmt.Errorf("workflow_paths.py holds no BOT_READINESS_CHECKS line")
 	}
 	var expected []string
 	for _, match := range quotedCheck.FindAllStringSubmatch(line[1], -1) {
@@ -42,11 +42,11 @@ func TestRepositoryRequiredChecksAreWorkflowPathsRequiredChecks(t *testing.T) {
 	if err := requiredCheckDifference(string(data), mergebot.RepositoryRequiredChecks); err != nil {
 		t.Fatal(err)
 	}
-	changed := strings.Replace(string(data), `"private-names")`, `"private-names", "legion-verdict")`, 1)
+	changed := strings.Replace(string(data), `BOT_READINESS_CHECKS = ("ci-ok", "pr-title", "private-names")`, `BOT_READINESS_CHECKS = ("ci-ok", "pr-title", "private-names", "legion-verdict")`, 1)
 	if err := requiredCheckDifference(changed, mergebot.RepositoryRequiredChecks); err == nil || !strings.Contains(err.Error(), "legion-verdict") {
 		t.Fatalf("extra check control: %v", err)
 	}
-	if err := requiredCheckDifference("not a list", mergebot.RepositoryRequiredChecks); err == nil || !strings.Contains(err.Error(), "workflow_paths.py holds no REQUIRED_CHECKS line") {
+	if err := requiredCheckDifference("not a list", mergebot.RepositoryRequiredChecks); err == nil || !strings.Contains(err.Error(), "workflow_paths.py holds no BOT_READINESS_CHECKS line") {
 		t.Fatalf("missing line control: %v", err)
 	}
 }

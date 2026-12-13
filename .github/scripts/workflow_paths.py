@@ -34,6 +34,8 @@ SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor", ".codegraph"}
 # sentence "Main's ruleset requires ci-ok and pr-title"). private-names joins the ruleset once its
 # pull_request_target workflow reports it.
 REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
+# Checks the merge bot requires at each member's head, independent of the ruleset.
+BOT_READINESS_CHECKS = ("ci-ok", "pr-title", "private-names")
 # The required checks ci.yaml posts on a merge group, each mapped to the workflow whose job of the
 # check's own id posts it on a pull request's head
 # (.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). Each one's ci.yaml job runs where
