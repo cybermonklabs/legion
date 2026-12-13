@@ -26,6 +26,7 @@ type minuteLine struct {
 	ExclusiveWaits                *int                      `json:"exclusiveWaits"`
 	ExclusiveWaitMaxSeconds       *float64                  `json:"exclusiveWaitMaxSeconds"`
 	ExclusiveWaitingOldestSeconds *float64                  `json:"exclusiveWaitingOldestSeconds"`
+	ExclusiveByType               map[string]int            `json:"exclusiveByType"`
 	Consumers                     map[string]minuteConsumer `json:"consumers"`
 }
 
@@ -51,7 +52,8 @@ func (r *treesRig) minuteLines() []minuteLine {
 			r.t.Fatalf("a minute line that does not parse: %v: %s", err, line)
 		}
 		if _, err := time.Parse(time.RFC3339, parsed.Minute); err != nil || parsed.Peak == nil || parsed.ExclusiveWaits == nil ||
-			parsed.ExclusiveWaitMaxSeconds == nil || parsed.ExclusiveWaitingOldestSeconds == nil || len(parsed.Consumers) != 3 {
+			parsed.ExclusiveWaitMaxSeconds == nil || parsed.ExclusiveWaitingOldestSeconds == nil || parsed.ExclusiveByType == nil ||
+			len(parsed.Consumers) != 3 {
 			r.t.Fatalf("a minute line lacks a field of the spec's line: %s", line)
 		}
 		for name, consumer := range parsed.Consumers {

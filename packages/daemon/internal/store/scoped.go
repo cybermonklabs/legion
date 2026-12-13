@@ -37,9 +37,22 @@ func TransactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 		return pg.TransactRaw(ctx, pool, pgx.TxOptions{}, scopedWrite(what, scope, write, nil))
 	}
 	ctx = pg.InClass(ctx, pg.ClassFacts)
+	// The fact this write applies counts here alone: a write its handlers open is no fact.
+	factName, census := treelock.FactOf(ctx)
+	ctx = treelock.WithFact(ctx, "", false)
+	began := scope.Kind
+	var fallbacks []treelock.Fallback
 	for attempt := 1; ; attempt++ {
 		err := scopedAttempt(ctx, pool, what, scope, write)
 		if err == nil {
+			if factName != "" {
+				if scope.Kind == treelock.KindExclusive || treelock.Serial() {
+					treelock.NoteExclusiveCommit(factName)
+				}
+				if census {
+					writeCensusLine(factName, began, fallbacks)
+				}
+			}
 			return nil
 		}
 		if errors.Is(err, pg.ErrCommitOutcomeUnknown) {
@@ -50,6 +63,7 @@ func TransactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 			return err
 		}
 		treelock.NoteFallback(what, reason)
+		fallbacks = append(fallbacks, reason)
 		scope = next
 	}
 }

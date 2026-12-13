@@ -27,7 +27,10 @@ type minuteConsumers interface {
 // facts held their keys at one instant; exclusiveWaits, the exclusive takes that waited 1 ms or
 // more for the barrier; exclusiveWaitMaxSeconds, the longest of those; and
 // exclusiveWaitingOldestSeconds, the age of the oldest exclusive take still waiting at the
-// minute's end, 0 when none waits. Last is consumers, one group per durable consumer by its name
+// minute's end, 0 when none waits; and exclusiveByType, an object from each fact type's name in
+// package intake to the facts of that type that committed as an exclusive operation in that
+// minute, by their scope or after a fallback, {} when none. Last is consumers, one group per
+// durable consumer by its name
 // with its prefixLagSeconds, the age at the minute's end of its oldest delivered message that has
 // not finished (intake.Consumers.PrefixLag), and applied, the messages whose fact committed with a
 // new processed_events mark in that minute (intake.Consumers.TakeApplied); a consumer that applied
@@ -65,6 +68,7 @@ func writeFactMinute(ctx context.Context, log *slog.Logger, minute, now time.Tim
 		"exclusiveWaits", reading.ExclusiveWaits,
 		"exclusiveWaitMaxSeconds", reading.ExclusiveWaitMax.Seconds(),
 		"exclusiveWaitingOldestSeconds", reading.ExclusiveWaitingOldest.Seconds(),
+		"exclusiveByType", reading.ExclusiveByType,
 		slog.Group("consumers", groups...),
 	)
 }
