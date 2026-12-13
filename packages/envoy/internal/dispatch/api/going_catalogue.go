@@ -302,6 +302,14 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 			Path: map[string]string{"session_id": goingCallerSession},
 		},
 	},
+	"dispatch_remove_document": {{
+		Method: http.MethodDelete, Pattern: "/api/v2/artifacts/{id}",
+		Path: map[string]string{"id": "document"},
+	}},
+	"dispatch_restore_document": {{
+		Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/restores",
+		Path: map[string]string{"id": "document"},
+	}},
 	"dispatch_project": {{
 		Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{},
 	}},
