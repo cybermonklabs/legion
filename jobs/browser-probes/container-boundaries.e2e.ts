@@ -175,6 +175,70 @@ for (const [id, before, at, after, placed] of [
   });
 }
 
+for (const [id, before, at, after, placed] of [
+  ["T-new-task-tab", "- [ ]\tb", 7, "- [ ]\tb\n- [ ] ", 14],
+  ["T-new-task-tab-checked", "- [x]\tb\n- c", 7, "- [x]\tb\n- [ ] \n- c", 14],
+  ["T-new-task-tab-code", "- [ ]\tb\n\n\t  code", 7, "- [ ]\tb\n\n- [ ] \n\n\t  code", 15],
+] as const) {
+  // SLOW(>=2s): Splits the real textarea and checks its native undo step.
+  test(`newline writes a new empty task as its box and one space: ${id}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, at);
+    await field.press("Enter");
+    await expect(field).toHaveValue(after);
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([placed, placed]);
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+  });
+}
+
+for (const [id, before, at] of [
+  ["X-heading", "- a\n\n  ===", 3],
+  ["X-code", "- a\n\n      code", 3],
+  ["Y-heading", "-    a\n    ===", 6],
+  ["Y-code", "-    a\n\n          code", 6],
+  ["B-blank-split-code", "- a b\n\n      code", 3],
+  ["E-end-code-moves", "-    a\n    b\n\n    code", 12],
+] as const) {
+  // SLOW(>=2s): Presses the newline key in the real textarea, where words typed after a move would change a later block.
+  test(`newline refuses where typed words would change a later block: ${id}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, at);
+    await field.press("Enter");
+    await expect(field).toHaveValue(before);
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([at, at]);
+  });
+}
+
+for (const [id, before, at, after, placed] of [
+  ["Y-code2", "-    a\n    b\n\n          code", 6, "-    a\n- \n  b\n\n       code", 9],
+  ["Y-underline", "-    a\n    -", 6, "-    a\n- \n  \\-", 9],
+  ["Y-ordered2", "-    a\n    2. kid", 6, "-    a\n- \n  2\\. kid", 9],
+  ["X-para-control", "- a\n\n  b", 3, "- a\n\n- \n  b", 7],
+  ["Q-quote-control", "- a\n  > b", 3, "- a\n- \n  > b", 6],
+  ["Q-quote-blank-control", "- a\n\n  > b", 3, "- a\n\n- \n  > b", 7],
+] as const) {
+  // SLOW(>=2s): Splits the real textarea and checks its native undo step.
+  test(`newline moves where typed words keep every later block: ${id}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, at);
+    await field.press("Enter");
+    await expect(field).toHaveValue(after);
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([placed, placed]);
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+  });
+}
+
 function codeKinds(markdown: string) {
   let inline = 0;
   let block = 0;

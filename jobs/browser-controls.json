@@ -224,6 +224,18 @@
     "titles": ["container boundary move: Tab writes a whole quote tab before HTML as the quote's space"]
   },
   {
+    "label": "control-new-task-space",
+    "entry": "e2e/container-boundaries.e2e.ts::newline writes a new empty task as its box and one space: T-new-task-tab$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-new-item-marker-typed-heading",
+    "entry": "e2e/container-boundaries.e2e.ts::newline refuses where typed words would change a later block: X-heading$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
     "label": "control-empty-marker-shift-html",
     "entry": "e2e/container-boundaries.e2e.ts::empty marker padding keeps typed HTML: Shift\\+Tab$",
     "dist": "dist-new-item-marker",
