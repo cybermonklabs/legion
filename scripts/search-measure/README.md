@@ -307,12 +307,14 @@ For a refused set run, the Job logs the build, mode, and refusal (query ID and f
 The Job logs each build's `/healthz` status, commits, and schema version in a `healthz` frame and requires HTTP 200 and matching commits.
 After a build's coverage wait and its `healthz` frame, and before its first measured search, the Job settles the copy's bm25 indexes for that build in a `settle` step.
 Dispatch's bm25 read takes a candidate's score from the index scan, and pg_textsearch 1.5.1 scores a row still in an index's memtable with its exact length and a row in a spilled segment with a fieldnorm-rounded length, so a spill between two searches moves places with no write.
-The step sends the build one keywords-only search of the present (`limit=1`, with the run's bearer) until it answers HTTP 200: Dispatch answers 503 `SEARCH_ITEMS_NOT_FILLED` until its search items are filled and every search index is built, and the step waits and asks again.
+The step sends the build one fixed keywords-only search of the present (`q=settle`, `keywords_only=true`, `limit=1`, with the run's bearer) and waits through 503 `SEARCH_ITEMS_NOT_FILLED` answers.
+It also waits through HTTP 200 with `degraded=indexes_building`, which says the build reads around indexes still being built.
+Only an unmarked 200 ends the readiness wait.
 It then waits until `search_items_queue` is empty, so the build's search items worker has written every queued item.
 Then one statement spills every index of the copy whose access method is `bm25` with `bm25_spill_index`, so every row is in one state for the whole of that build's measurement.
 A later build gets a settle step of its own; a `prepare_vectors` serve measures nothing and does not settle.
-The `settle` frame names the build, each index spilled with the function's result (`indexes`), the time the statement returned (`at`), how long the search took to answer 200 (`ready_seconds`), and how many 503 `SEARCH_ITEMS_NOT_FILLED` answers came before it (`not_filled_answers`).
-Any other answer to the search, a wait past the run's deadline, a copy with no bm25 index, or a failed statement refuses the run before that build measures anything.
+The `settle` frame names the build, each index spilled with the function's result (`indexes`), the time the statement returned (`at`), how long the search took to answer with an unmarked 200 (`ready_seconds`), how many 503 `SEARCH_ITEMS_NOT_FILLED` answers came before it (`not_filled_answers`), and how many 200 answers marked `indexes_building` came before it (`indexes_building_answers`).
+Any other answer to the search, a malformed 200 body, a wait past the run's deadline, a copy with no bm25 index, or a failed statement refuses the run before that build measures anything.
 
 ### Profile
 

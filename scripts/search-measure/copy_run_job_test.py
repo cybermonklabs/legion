@@ -232,6 +232,9 @@ from urllib.parse import parse_qs, urlsplit
 name = os.environ["STUB_NAME"]
 events = Path(os.environ["STUB_EVENTS"])
 # Each settle probe takes the next answer, a status or status:code, and the last one repeats.
+# A 200's code names its body: none is an answer with no mark, indexes_building is the answer
+# Dispatch marks while it reads around an index still being built, malformed is not JSON, and
+# not_object is JSON that is not an object.
 probe_answers = os.environ.get("STUB_PROBE_ANSWERS", "200").split(",")
 
 def note(event):
@@ -264,7 +267,16 @@ class Handler(BaseHTTPRequestHandler):
             note("probe")
             answer, _, code = (probe_answers.pop(0) if len(probe_answers) > 1 else probe_answers[0]).partition(":")
             status = int(answer)
-            reply = {"results": []} if status == 200 else {"code": code, "error": "private refusal detail"}
+            if status == 200:
+                reply = {"results": []}
+                if code == "indexes_building":
+                    reply["degraded"] = "indexes_building"
+                elif code == "malformed":
+                    reply = b"{"
+                elif code == "not_object":
+                    reply = []
+            else:
+                reply = {"code": code, "error": "private refusal detail"}
         elif path.endswith("/results"):
             note("keywords" if "keywords_only=true" in self.path else "full")
             reply = {"results": [{"id": "ACME-1", "kind": "issue", "owner": {"key": "ACME-1"},
@@ -278,7 +290,7 @@ class Handler(BaseHTTPRequestHandler):
             reply = {"status": "todo", "title": "Seeded title"}
         self.send_response(status)
         self.end_headers()
-        self.wfile.write(json.dumps(reply).encode())
+        self.wfile.write(reply if isinstance(reply, bytes) else json.dumps(reply).encode())
 
 def stop(*_):
     note("stop")
@@ -550,10 +562,11 @@ class ScoringJoinTest(JobFixture):
             for build in (main, change)
         ])
         settles = [row for row in records if row["kind"] == "settle"]
-        self.assertEqual([(row["build"], row["indexes"], row["not_filled_answers"]) for row in settles],
-                         [("main", SPILLED, 0), ("change", SPILLED, 0)])
+        self.assertEqual([(row["build"], row["indexes"], row["not_filled_answers"], row["indexes_building_answers"])
+                          for row in settles], [("main", SPILLED, 0, 0), ("change", SPILLED, 0, 0)])
         for row in settles:
-            self.assertEqual(set(row), {"kind", "build", "indexes", "at", "ready_seconds", "not_filled_answers"})
+            self.assertEqual(set(row), {"kind", "build", "indexes", "at", "ready_seconds", "not_filled_answers",
+                                        "indexes_building_answers"})
             self.assertIsInstance(row["at"], float)
             self.assertGreaterEqual(row["ready_seconds"], 0)
         self.assertEqual([row["build"] for row in records if row["kind"] == "timing" and row["step"] == "settle"
@@ -640,10 +653,28 @@ class SettleTest(JobFixture):
         ])
         records = self.records()
         [settle] = [row for row in records if row["kind"] == "settle"]
-        self.assertEqual((settle["build"], settle["indexes"], settle["not_filled_answers"]), ("main", SPILLED, 2))
+        self.assertEqual((settle["build"], settle["indexes"], settle["not_filled_answers"],
+                          settle["indexes_building_answers"]), ("main", SPILLED, 2, 0))
         # Two waits come before the 200 that ends the readiness wait; the queue's wait is not in it.
         self.assertGreaterEqual(settle["ready_seconds"], 2 * job.SETTLE_POLL_SECONDS)
         self.assertLess(settle["ready_seconds"], 3 * job.SETTLE_POLL_SECONDS)
+        self.assertEqual([row["mode"] for row in records if row["kind"] == "saved_run"], ["full", "keywords_only"])
+
+    def test_indexes_building_answers_wait_for_ready_before_queue_spill_and_measurement(self):
+        self.serve("503:SEARCH_ITEMS_NOT_FILLED,200:indexes_building,200:indexes_building,200",
+                   queue=("2", "0"))
+        self.assertEqual(self.events.read_text().splitlines(), [
+            "main:boot", "main:coverage", "main:healthz", "main:probe", "main:probe", "main:probe",
+            "main:probe", "queue", "queue", "spill", "main:full", "main:keywords",
+            "main:coverage", "main:stop", "clear",
+        ])
+        records = self.records()
+        [settle] = [row for row in records if row["kind"] == "settle"]
+        self.assertEqual((settle["build"], settle["indexes"], settle["not_filled_answers"],
+                          settle["indexes_building_answers"]), ("main", SPILLED, 1, 2))
+        # Three readiness waits precede the unmarked 200; the queue's wait is not in this time.
+        self.assertGreaterEqual(settle["ready_seconds"], 3 * job.SETTLE_POLL_SECONDS)
+        self.assertLess(settle["ready_seconds"], 4 * job.SETTLE_POLL_SECONDS)
         self.assertEqual([row["mode"] for row in records if row["kind"] == "saved_run"], ["full", "keywords_only"])
 
     def test_a_search_not_ready_by_the_runs_deadline_refuses_the_build(self):
@@ -652,6 +683,19 @@ class SettleTest(JobFixture):
                                      deadline=60)
         self.assertGreater(events.count("main:probe"), 1)
         self.assertNotIn("spill", events)
+
+    def test_indexes_building_until_the_runs_deadline_refuses_the_build(self):
+        events = self.assert_refused("Run deadline spent during settle", "200:indexes_building", deadline=60)
+        self.assertGreater(events.count("main:probe"), 1)
+        self.assertNotIn("queue", events)
+        self.assertNotIn("spill", events)
+
+    def test_a_malformed_200_refuses_the_build_before_queue_or_spill(self):
+        for probe in ("200:malformed", "200:not_object"):
+            with self.subTest(probe=probe):
+                self.reset()
+                events = self.assert_refused("main settle search answered HTTP 200 without a JSON object", probe)
+                self.assertEqual(events, ["main:boot", "main:coverage", "main:healthz", "main:probe", "main:stop"])
 
     def test_any_other_answer_to_the_search_refuses_the_build(self):
         for probe, message in (("500:INTERNAL", "main settle search answered HTTP 500 INTERNAL"),
