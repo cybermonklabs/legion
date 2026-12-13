@@ -25,11 +25,13 @@ func TestMain(m *testing.M) {
 	os.Exit(testbuild.Main(func() int { return testnats.Main(m) }))
 }
 
-// checkoutListener is this checkout's listener, which the helper's own tests run: they hold what
-// the helper does, not which release production pins (PinnedBinary, pinned.go).
-func checkoutListener(t *testing.T) string {
+// startCheckoutListener runs this checkout's listener rather than the pinned release. The
+// listener does not create copied buckets, so the test provisions its server before startup.
+func startCheckoutListener(t *testing.T, options testenvoy.Options) *testenvoy.Listener {
 	t.Helper()
-	return testbuild.EnvoyBinary(t, "./cmd/listener")
+	url := testnats.URL(t)
+	testbuild.ProvisionFixtureBuckets(t, url)
+	return testenvoy.Start(t, testbuild.EnvoyBinary(t, "./cmd/listener"), url, options)
 }
 
 // The rig runs a real Envoy listener, not the stand-in the daemon's other live proofs read their
@@ -40,7 +42,7 @@ func checkoutListener(t *testing.T) string {
 // two reads the rig makes of it before any session has registered.
 func TestAStartedListenerAnswersItsHealthAndItsSessionList(t *testing.T) {
 	t.Parallel()
-	listener := testenvoy.Start(t, checkoutListener(t), testnats.URL(t), testenvoy.Options{})
+	listener := startCheckoutListener(t, testenvoy.Options{})
 
 	health := get(t, listener, "/healthz")
 	if health["status"] != "healthy" {
@@ -68,7 +70,7 @@ func TestAStartedListenerAnswersItsHealthAndItsSessionList(t *testing.T) {
 // rather than whatever the listener's own default is.
 func TestTheSessionAgeTheCallerNamesReachesTheListener(t *testing.T) {
 	t.Parallel()
-	listener := testenvoy.Start(t, checkoutListener(t), testnats.URL(t), testenvoy.Options{
+	listener := startCheckoutListener(t, testenvoy.Options{
 		SessionAge: 10 * time.Minute,
 	})
 
@@ -83,7 +85,7 @@ func TestTheSessionAgeTheCallerNamesReachesTheListener(t *testing.T) {
 // and the listener answers a call that carries what the file holds.
 func TestTheTokenFileHoldsTheBearerTheListenerTakes(t *testing.T) {
 	t.Parallel()
-	listener := testenvoy.Start(t, checkoutListener(t), testnats.URL(t), testenvoy.Options{})
+	listener := startCheckoutListener(t, testenvoy.Options{})
 
 	path := listener.TokenFile(t)
 	held, err := os.ReadFile(path)
@@ -104,11 +106,13 @@ func TestAListenerThatExitsIsStartedAgainOnItsAddress(t *testing.T) {
 	dir := t.TempDir()
 	starts := filepath.Join(dir, "starts")
 	binary := filepath.Join(dir, "listener")
-	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$$\" >> %q\nexec %q\n", starts, checkoutListener(t))
+	url := testnats.URL(t)
+	testbuild.ProvisionFixtureBuckets(t, url)
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$$\" >> %q\nexec %q\n", starts, testbuild.EnvoyBinary(t, "./cmd/listener"))
 	if err := testexec.WriteFile(binary, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	listener := testenvoy.Start(t, binary, testnats.URL(t), testenvoy.Options{SessionAge: 10 * time.Minute})
+	listener := testenvoy.Start(t, binary, url, testenvoy.Options{SessionAge: 10 * time.Minute})
 	address := listener.BaseURL()
 	started := func() []string {
 		body, err := os.ReadFile(starts)

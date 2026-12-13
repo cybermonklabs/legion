@@ -48,7 +48,8 @@
 //
 // And beyond those: the reviewer loads thermonuclear-code-quality through its own `read` tool in
 // its launched session. The controller reads its default repository's skill references through
-// its own read tool. Peer messages reach no controller model, while a person's message does.
+// its own read tool. A peer's message sent to the controller's session reaches its model, as a
+// person's message does.
 // Under tmux, ordinary sessions provide controls for the superpowers start text and ask tool.
 // The ordinary architect reads the pinned simplification skill and dispatches its complete
 // package persona through the offered generic task agent; that child's own request proves receipt.
@@ -96,12 +97,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -1008,13 +1011,14 @@ func (r *roleProfileRun) bindAll() string {
 	return "0.0.0.0"
 }
 
-// daemonEnviron is the daemon's own environment under tmux, which every pane is told the
-// allow-listed part of (tmux.PaneEnvironment): the run's Oh My Pi home and profile, the tmux
-// socket directory, and what boot resolves Oh My Pi and Claude Code from.
+// daemonEnviron is the daemon's own environment under tmux, which every pane inherits less the
+// names Legion owns (tmux.PaneEnvironment): the run's Oh My Pi home and profile, the tmux socket
+// directory, and what boot resolves Oh My Pi and Claude Code from. Its PATH leads with this
+// daemon's launcher directory, as every tmux deployment's must.
 func (l *roleProfileLeg) daemonEnviron() []string {
 	r := l.run
 	environ := []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + l.home, "OMP_PROFILE=" + r.profile, "TMUX_TMPDIR=" + r.tmuxDir,
+		"PATH=" + workerbin.Path(os.Getenv("PATH"), l.cfg.StateDir), "HOME=" + l.home, "OMP_PROFILE=" + r.profile, "TMUX_TMPDIR=" + r.tmuxDir,
 		"TMPDIR=" + r.paneTmp, "XDG_STATE_HOME=" + filepath.Join(r.work, "xdg-state"), "TERM=xterm-256color",
 		liveOmpPathEnv + "=" + r.omp, "LEGION_CLAUDE_PATH=" + r.claude, "LEGION_BUN_PATH=" + r.bun,
 		claudePluginDirEnv + "=" + l.claudePlugins,
@@ -1048,12 +1052,16 @@ func (l *roleProfileLeg) tmuxRuntime(environ []string, lookup func(string) (stri
 		if err != nil {
 			return nil, err
 		}
-		dispatchFile, err := runtime.WriteDispatchTokenFile(l.cfg.StateDir, strings.TrimSpace(string(token)))
+		dispatchFile, err := runtime.WriteDispatchTokenFile(l.cfg.StateDir, strings.TrimSpace(string(token)), paneuser.Modes{})
 		if err != nil {
 			return nil, err
 		}
-		opts := tmuxOptions(l.cfg, l.ptoken, launchers, "", dispatchFile, log)
-		opts.StreamAddress, opts.Conns, opts.Environ = address, listener, environ
+		tmuxPath, err := resolveTmux(lookup, l.cfg.StateDir)
+		if err != nil {
+			return nil, err
+		}
+		opts := tmuxOptions(l.cfg, l.ptoken, launchers, "", dispatchFile, tmuxReads{environ: environ, tmuxPath: tmuxPath}, log)
+		opts.StreamAddress, opts.Conns = address, listener
 		opts.Executable = func() (string, error) { return r.legion, nil }
 		rt, err := tmux.New(opts)
 		if err != nil {
@@ -1726,10 +1734,10 @@ func (r *roleProfileRun) tmuxCommand(socket string, args ...string) *exec.Cmd {
 // ---- the switch -------------------------------------------------------------------------------
 
 // switchMessage sends the controller one peer message through the real listener, from the root
-// architect's own session, then, on the same route and after it, a person's message, which the
-// controller's inbound filter keeps. The person's message reaching the controller's model is the
-// ordered probe: the controller's model must not have been shown the peer message, up to and
-// including the request that shows it the person's.
+// architect's own session to the controller's session, then, on the same route and after it, a
+// person's message. The controller's inbound filter keeps both: a request another agent addresses
+// to the controller reaches its model, as a person's message does. The check passes once a request
+// of the controller's model has shown each of them.
 func (l *roleProfileLeg) switchMessage(c *roleProfileCheck, controller, source *roleProfileClaim) {
 	r := l.run
 	target, from := l.session(controller.token), l.session(source.token)
@@ -1746,7 +1754,7 @@ func (l *roleProfileLeg) switchMessage(c *roleProfileCheck, controller, source *
 	c.note("sent the controller (session %s) a peer message from %s's session %s, then a person's message on the same route: %v", target, source.token, from, sent)
 	deadline := time.Now().Add(4 * time.Minute)
 	var shownPerson, shownPeer *roleProfileRequest
-	for time.Now().Before(deadline) && shownPerson == nil {
+	for time.Now().Before(deadline) && (shownPerson == nil || shownPeer == nil) {
 		for _, request := range r.standin.requestsSince(mark) {
 			r.mu.Lock()
 			isController := request.claim == controller
@@ -1773,11 +1781,11 @@ func (l *roleProfileLeg) switchMessage(c *roleProfileCheck, controller, source *
 	controller.result.Switch = result
 	switch {
 	case shownPerson == nil:
-		c.failFor(controller, "no request of the controller's model showed the person's message %s within 4m, so the probe that orders the read reached nothing", person)
-	case shownPeer != nil:
-		c.failFor(controller, "the rebuilt controller's model was shown the peer message %s in request #%d (%s), which its inbound filter drops", peer, shownPeer.seq, shownPeer.file)
+		c.failFor(controller, "no request of the controller's model showed the person's message %s within 4m", person)
+	case shownPeer == nil:
+		c.failFor(controller, "no request of the rebuilt controller's model showed the peer message %s, sent to its session, within 4m: its inbound filter must keep a request another agent addresses to it", peer)
 	default:
-		c.note("the rebuilt controller's model was shown the person's message in request #%d and no request of it, that one included, holds the peer message", shownPerson.seq)
+		c.note("the rebuilt controller's model was shown the peer message in request #%d and the person's message in request #%d", shownPeer.seq, shownPerson.seq)
 	}
 }
 
