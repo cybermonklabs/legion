@@ -1243,7 +1243,11 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	case len(tail) >= 2 && tail[0] == "pulls":
 		number, err := strconv.Atoi(tail[1])
 		p := pulls[number]
-		if err != nil || p == nil || !p.listed {
+		// A review exists on GitHub before the rig shows its pull request to a recorder's read, so
+		// a read of its body is answered either way (a read made while the review is kept is one
+		// the condition test counts).
+		review := len(tail) == 4 && tail[2] == "reviews"
+		if err != nil || p == nil || (!p.listed && !review) {
 			g.miss(w, req)
 			return
 		}
