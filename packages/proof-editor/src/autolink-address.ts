@@ -22,6 +22,10 @@ const EMAIL_AUTOLINK =
   /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
 const URI_AUTOLINK = /^[A-Za-z][A-Za-z0-9+.-]{1,31}:[!-;=?-~\u0080-\uffff]*$/;
 
+/** An email GFM's literal transform links where a text opens with it. */
+const EMAIL_AT_START = /^[\w+.-]+@[\w-]+(?:\.[\w-]+)+/;
+const ASCII_PUNCTUATION = /[!-/:-@[-`{-~]/g;
+
 function bareEmail(readSyntax: ReadSyntax, node: Link, parent: Parent | undefined): boolean {
   const child = node.children[0];
   if (parent === undefined || node.title || node.children.length !== 1 || child?.type !== "text")
@@ -35,25 +39,34 @@ function bareEmail(readSyntax: ReadSyntax, node: Link, parent: Parent | undefine
   if (next !== undefined && next.type !== "text") return false;
   const before = prior?.value ?? "";
   const after = next?.value ?? "";
-  const readsAsLink = (address: string): boolean => {
-    const [paragraph, ...rest] = readSyntax(before + address + after).children;
+  if (EMAIL_AT_START.test(after) && (prior === undefined || !/[\w/]$/.test(before))) return true;
+  const readsAsLink = (address: string, escaped: boolean): boolean => {
+    const left = escaped ? before.replace(ASCII_PUNCTUATION, "\\$&") : before;
+    const right = escaped ? after.replace(ASCII_PUNCTUATION, "\\$&") : after;
+    const [paragraph, ...rest] = readSyntax(left + address + right).children;
     if (rest.length !== 0 || paragraph?.type !== "paragraph") return false;
     const children = paragraph.children;
-    const left = children[0];
+    const first = children[0];
     const link = children[before === "" ? 0 : 1];
-    const right = children.at(-1);
+    const last = children.at(-1);
     return (
       children.length === 1 + Number(before !== "") + Number(after !== "") &&
-      (before === "" || (left?.type === "text" && left.value === before)) &&
+      (before === "" || (first?.type === "text" && first.value === before)) &&
       link?.type === "link" &&
       link.url === node.url &&
       link.children.length === 1 &&
       link.children[0]?.type === "text" &&
       link.children[0].value === child.value &&
-      (after === "" || (right?.type === "text" && right.value === after))
+      (after === "" || (last?.type === "text" && last.value === after))
     );
   };
-  return !readsAsLink(`<${child.value}>`) && readsAsLink(child.value);
+  // The writer escapes only some neighbouring punctuation; require the bare spelling to read
+  // back with neighbours both raw and fully escaped before replacing a valid angle spelling.
+  return (
+    !readsAsLink(`<${child.value}>`, false) &&
+    readsAsLink(child.value, false) &&
+    readsAsLink(child.value, true)
+  );
 }
 
 /** Whether upstream would write `node` in angle brackets that the reader reads as no link
