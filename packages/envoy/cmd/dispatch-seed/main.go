@@ -81,6 +81,20 @@ func main() {
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// minScale and maxScale are the smallest and the largest --scale run takes. minScale is the
+// scale the command's tests seed under each profile (TestRunSeedsATinyScaleUnderEachProfile),
+// where each profile seeds two issues, neither of them with a parent. At 0.000075 and below the
+// default profile seeds a single issue: newSizes rounds its 20,000 issues times the scale to the
+// nearest row and holds the count at one (scaled), and the hub's first blocked_by link that
+// blockedByLinks plans names the issue after the hub, which is not there. At 0.00003
+// writeIssueLinks indexes past the end of the issues and the run panics after it has committed
+// the projects, their architecture and that one issue. run refuses a scale outside the two
+// before Seed connects, so such a run writes no row.
+const (
+	minScale float64 = 0.0001
+	maxScale float64 = 1000
+)
+
 // run parses the command's arguments, seeds the database they name, repairs its documents'
 // histories with --repair-document-history or checks them with --check-document-history, and
 // reports what it wrote or read on stdout. Every refusal is written to stderr and answers a
@@ -93,7 +107,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
-	scale := flags.Float64("scale", 1, "multiplier on the selected corpus; 0.01 seeds about 200 issues in the default corpus")
+	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
 	embeddedFraction := flags.String("embedded-fraction", "", "give a vector to this fraction of the issues and of every window row (above 0 and at most 1); omitted, the seed's own rule: every other issue and the first window of every other document, ask, comment and message")
 	embeddingModel := flags.String("embedding-model", "", "write every vector under this model identity, such as the embedder identity of the server that will serve the database; omitted, "+defaultEmbeddingModel)
@@ -127,8 +141,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", pgdsn.ConnectError("--database-url", *databaseURL, err))
 		return 2
 	}
-	if !(*scale > 0) || *scale > 1000 {
-		fmt.Fprintln(stderr, "dispatch-seed: --scale must be above 0 and at most 1000; the argument is not printed")
+	// The negated comparison also refuses NaN, for which every comparison is false.
+	if !(*scale >= minScale) || *scale > maxScale {
+		fmt.Fprintf(stderr, "dispatch-seed: --scale must be at least %g and at most %g; the argument is not printed\n", minScale, maxScale)
 		return 2
 	}
 	if !validProfile(*profile) {

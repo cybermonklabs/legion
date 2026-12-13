@@ -209,6 +209,57 @@ func TestTheIssueWritesWaitForTheirFirstLocksOutsideTheirTransactions(t *testing
 	}
 }
 
+func TestNeedsChangesWaitForTheirDependencyAndOwnerLocksOutsideTheirTransactions(t *testing.T) {
+	// Not parallel: checks HeldWaitTransactionBound over each 5.5 s HeldWaitSpan.
+	for _, field := range []string{"needs_add", "needs_remove"} {
+		locks := []string{"project", "deployment", "owner"}
+		if field == "needs_add" {
+			locks = append(locks, "foreign")
+		}
+		for _, lock := range locks {
+			t.Run(field+"/"+lock, func(t *testing.T) {
+				fixture := newItemRowFixture(t, testServerOptions{settle: time.Hour}, "Blocker delta behind a lock", "A spec.\n")
+				blocker := createInteractionIssue(t, fixture.handler, "FOREIGN", "A prerequisite", "Another spec.\n")
+				var links, added, removed []string
+				if field == "needs_remove" {
+					setBlockerLinks(t, fixture.handler, fixture.issueKey, blocker.Key)
+					removed = []string{blocker.Key}
+				} else {
+					links, added = []string{blocker.Key}, []string{blocker.Key}
+				}
+				before := readTestIssue(t, fixture.handler, fixture.issueKey)
+				write := fixture.routeWriteAndDocs(t, field, func(handler http.Handler) *httptest.ResponseRecorder {
+					return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+fixture.issueKey,
+						map[string]any{field: []string{blocker.Key}}, "alice")
+				}, func(t *testing.T, answer *httptest.ResponseRecorder) {
+					if answer.Code != http.StatusOK {
+						t.Fatalf("PATCH %s after the hold: %d %s", field, answer.Code, answer.Body.String())
+					}
+					requireBlockerChange(t, field, decodeBody[blockerChangeAnswer](t, answer), links, added, removed)
+					if stored := readTestIssue(t, fixture.handler, fixture.issueKey); !sameBlockerKeys(stored.BlockedBy, links) {
+						t.Errorf("stored blocked_by %v, want %v", stored.BlockedBy, links)
+					}
+					requireOneBlockerEvent(t, fixture.handler, fixture.issueKey, before.LastSeq, links)
+				})
+				var held storetest.HeldWaitLock
+				switch lock {
+				case "project":
+					held = storetest.HeldKey(store.ProjectDependenciesKey("LOCK"))
+				case "foreign":
+					held = storetest.HeldKey(store.ProjectDependenciesKey("FOREIGN"))
+				case "deployment":
+					held = storetest.HeldKey(store.DeploymentDependenciesKey())
+				case "owner":
+					held = storetest.HeldOwner(store.IssueOwner(fixture.issueKey), store.OwnerHoldStatement)
+				}
+				_, samples := storetest.HoldPastTries(t, write.database, write.pid, held, write.call)
+				samples.RequireOutside(t, held.Statement)
+				write.wrote(t)
+			})
+		}
+	}
+}
+
 // TestClosingAndReopeningWaitForTheirDocumentsRoomOutsideTheirTransactions holds a settled
 // document's room while an issue close withdraws its open asks, or a reopen restores them.
 // The fixture has no pending settlement, so the close's preparatory settlement takes no room

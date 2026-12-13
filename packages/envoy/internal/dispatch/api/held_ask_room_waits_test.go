@@ -102,6 +102,7 @@ func (f blockClosingRoom) requireClosed(t *testing.T, answer *httptest.ResponseR
 // no transaction older than storetest.HeldWaitTransactionBound, and closes the ask once the room
 // is given back.
 func TestClosingABlockAskWaitsForItsRoomOutsideItsTransaction(t *testing.T) {
+	// Not parallel: checks HeldWaitTransactionBound over each 5.5 s HeldWaitSpan.
 	for _, projectDocument := range []bool{false, true} {
 		for _, closing := range askClosings {
 			t.Run(fmt.Sprintf("project-document=%t/%s", projectDocument, closing.name), func(t *testing.T) {
