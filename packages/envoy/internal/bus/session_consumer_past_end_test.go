@@ -473,7 +473,7 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 		createAsAnEarlierBuild(t, consumers, atTheEnd, atTheEndFilters, 1)
 		lastSeq := createAsAnEarlierBuild(t, consumers, session, filters, pastTheEnd)
 		held := below(t, session, lastSeq)
-		listed, err := consumers.ListSessionConsumers(ctx)
+		listed, _, err := consumers.ListSessionConsumers(ctx)
 		if err != nil {
 			t.Fatalf("list: %v", err)
 		}

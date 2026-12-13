@@ -972,8 +972,9 @@ func (m *sessionRelays) loop() {
 				}
 			}
 			m.listedAt = m.delivery.mark()
-			m.listed = m.listConsumers()
-			m.sweep.bindingListed(m.listed)
+			var complete bool
+			m.listed, complete = m.listConsumers()
+			m.sweep.bindingListed(m.listed, complete)
 		}
 		for sessionID, notice := range events {
 			m.apply(sessionID, notice)
@@ -1086,14 +1087,15 @@ func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason) {
 // for the relays that gaining the receive term starts together, so a relay whose consumer a
 // restart would keep unchanged starts pulling with no call of its own (sessionRelays.restart). It
 // returns nil when the list fails, and each relay then reads its own consumer; a list the NATS
-// user may not make is logged once.
-func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
+// user may not make is logged once. Usable entries of an incomplete list still let relays keep
+// their consumers, but cannot settle the sweep's causes.
+func (m *sessionRelays) listConsumers() (map[string]*jetstream.ConsumerInfo, bool) {
 	ctx, cancel := clock.WithShownTimeout(m.clk(), m.ctx, sessionConsumerCallTimeout)
 	defer cancel()
-	listed, err := m.delivery.consumers.ListSessionConsumers(ctx)
+	listed, complete, err := m.delivery.consumers.ListSessionConsumers(ctx)
 	switch {
 	case err == nil:
-		return listed
+		return listed, complete
 	case consumerGrantRefused(err):
 		if !m.listRefusedLogged {
 			m.listRefusedLogged = true
@@ -1102,7 +1104,7 @@ func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
 	default:
 		m.logger.Warn("session relays could not list the session consumers; each relay reads its own", slog.String("error", err.Error()))
 	}
-	return nil
+	return nil, false
 }
 
 // start starts a run of sessionID's relay, once the run it replaces, previous, has returned. A run

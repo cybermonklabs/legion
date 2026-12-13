@@ -131,7 +131,7 @@ func TestKeepListedLeavesAConsumerAWholeLossLeftUnreconciledToARestartAtTheStrea
 	restartAfterAWholeLossLeftItUnreconciled(t, "ses_went_back_listed", func(t *testing.T, consumers *SessionConsumers, session string, filters []string) SessionConsumerStart {
 		t.Helper()
 		ctx := context.Background()
-		listed, err := consumers.ListSessionConsumers(ctx)
+		listed, _, err := consumers.ListSessionConsumers(ctx)
 		if err != nil {
 			t.Fatalf("list: %v", err)
 		}

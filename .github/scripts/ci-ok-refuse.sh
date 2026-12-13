@@ -1,10 +1,6 @@
 #!/usr/bin/env bash
-# The two refusals of `.github/workflows/ci.yaml#ci-ok`, each the body of a step of its own that
-# runs before the verdict: `draft` for a draft pull request, and `rerun` for an attempt above the
-# first of a merge-group run, whose number RUN_ATTEMPT names. Each prints its reason as an error
-# annotation and exits 1, which fails the job. Why each is a step and not a term of the job's
-# `if:` is in .github/ci-notes/ci.md, "Why a draft pull request is refused in a step" and "Why a
-# re-run attempt of a merge-group run is refused in a step".
+# Refuse these cases in a step rather than skipping ci-ok: a skipped required job can
+# satisfy branch protection without judging the change.
 set -euo pipefail
 
 case "${1-}" in

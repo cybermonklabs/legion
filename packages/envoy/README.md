@@ -480,6 +480,9 @@ are in [`consumernames/README.md`](consumernames/README.md).
   `envoy_session_consumers`. The start's bind, the monitor's rebuild, the probe, the bound wait and
   `/healthz` all read the durable through its record. The sweep lists only `session~` names that
   carry `envoy.session_id`.
+  Consumer listings keep usable answered records from every page, but exclude records also named missing or offline.
+  Missing or offline consumers, or nil or unnamed records, make the scan incomplete even if later pages answer normally.
+  Relays can keep usable consumers from an incomplete startup list; the sweep keeps its cleanup cause and does not end selection replay until a complete scan.
 - **The mode setting.** `ENVOY_CONSUMER_NAMES` is `fixed` (also when unset) or `fresh`, read once
   at the start and exactly: any other value, a padded one among them, refuses the start. The start
   logs `session consumer naming mode` with `consumer_names` and `streams_operator_made` (the raw

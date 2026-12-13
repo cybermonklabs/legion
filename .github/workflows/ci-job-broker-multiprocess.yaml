@@ -6,15 +6,13 @@ name: CI job broker-multiprocess
 # runs while the other is skipped. Each caller keeps `needs: changes` and the whole `if:` that
 # decides whether its job runs, so the `if:` here only picks which of the two that is. The two
 # share a file because ci.yaml already calls as many reusable workflows as
-# .github/scripts/check-workflow-files.sh allows it
-# (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+# .github/scripts/check-workflow-files.sh allows it.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -105,8 +103,7 @@ jobs:
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       # Only what the multiprocess tag adds: envoy-go runs cmd/cipherd's untagged tests, so
-      # the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone
-      # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
+      # the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
       - name: Two-process tests of the secrets broker
         uses: ./.github/actions/bazel-test
         with:
@@ -143,7 +140,6 @@ jobs:
       # go-envoy: the test binary, and the listener binaries cmdtest.Build makes from the same
       # packages, as listener-server-change builds them. ci-caches.yaml fills this family on a
       # push to main; no job of this workflow writes a cache.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -157,8 +153,7 @@ jobs:
           job: listener-multiprocess
           export-go-env: 'true'
       # Only what the multiprocess tag adds: envoy-go-race runs the untagged tests, so the plan's
-      # --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone
-      # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
+      # --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
       - name: Two-process and two-build tests of the listener
         uses: ./.github/actions/bazel-test
         with:

@@ -295,7 +295,7 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(consumers.Close)
-	sets, err := consumers.SessionConsumerSets(ctx)
+	sets, _, err := consumers.SessionConsumerSets(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
