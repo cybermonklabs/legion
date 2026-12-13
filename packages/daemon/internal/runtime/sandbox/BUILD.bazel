@@ -17,6 +17,7 @@ go_library(
         "launcher_auth.go",
         "leak_check.go",
         "manifest.go",
+        "memory_kill_queue.go",
         "names.go",
         "observe.go",
         "operatorpod.go",
@@ -167,7 +168,9 @@ go_test(
         "long_prompt_test.go",
         "main_test.go",
         "manifest_test.go",
+        "memory_guard_retry_control_test.go",
         "memory_guard_test.go",
+        "memory_kill_queue_test.go",
         "memory_test.go",
         "merged_heads_pod_test.go",
         "model_omp_test.go",
@@ -179,7 +182,9 @@ go_test(
         "out_of_memory_test.go",
         "overlay_holding_test.go",
         "plain_cause_test.go",
+        "plan_inventory_test.go",
         "plan_read_test.go",
+        "plan_role_app_test.go",
         "plugins_test.go",
         "pod_end_boot_test.go",
         "pod_end_reading_test.go",
@@ -231,6 +236,7 @@ go_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],  # keep
     deps = [
         "//packages/daemon/internal/api",
@@ -251,6 +257,7 @@ go_test(
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/promptrefs",

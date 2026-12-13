@@ -68,6 +68,7 @@ bun_script_test(
         exclude = ["dist/**"],
     ) + _GO_READS,
     script = "check:go",
+    tags = ["x86_64"],
 )
 
 # The entries and the scripts every typecheck that runs gen-api.ts reads: it assembles the
@@ -423,6 +424,7 @@ exports_files(
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envoy-session-no-interests.json",
+        "fixtures/legion-wake-envelopes.json",
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",
