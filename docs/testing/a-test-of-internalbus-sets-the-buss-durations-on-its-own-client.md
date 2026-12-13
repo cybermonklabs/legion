@@ -300,6 +300,10 @@ Grant subjects, seed-only environment and cleanup remain the original helper's; 
 Omitted options on either shared fixture add no client clock, window clock or native write setting, and keep the existing `answered` behavior.
 The excluded fresh fixture and external-package granted fixture do not change.
 
+`TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing` uses `consumerReplyOptions` and its own stationary client clock before constructing the qualified consumer handle.
+Its stand-in server's raw connection has a give-up-owned native write span, and both subscription setup and the paged read use the shared shown context.
+These contexts keep the SDK's deadline requirement satisfied under `-timeout 0`; no page, offset, missing/offline or duplicate-record assertion changes.
+
 `storedOn` and `newestMsgID` verify the resume records through independent raw connections, each with `conn.JetStream(testnats.MaxWait(t))`.
 `testnats.MaxWait(t)` sets each context's native request wait to the test's shared give-up span, with its existing fallback under `-timeout 0`; the bus clients' `answered` options do not configure these raw connections.
 

@@ -2496,13 +2496,14 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 			}
 			_, uri := testnats.StartConfig(t, "", nil, true)
 			asked := serveConsumerList(t, uri, shapes, tc.total, positions)
-			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
+			options := append(consumerReplyOptions(t), WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+			consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, options...)...)
 			if err != nil {
 				t.Fatalf("connect session consumers: %v", err)
 			}
 			t.Cleanup(consumers.Close)
 
-			listed, err := consumers.ListSessionConsumers(testwait.Context(t))
+			listed, err := consumers.ListSessionConsumers(testnats.Context(t))
 			if err != nil {
 				t.Fatalf("list the session consumers: %v; the list asked for the pages at offsets %v", err, asked())
 			}
@@ -2735,7 +2736,7 @@ type consumerListAnswer struct {
 func serveConsumerList(t *testing.T, uri string, shapes consumerListShapes, total int, positions []listPosition) func() []int {
 	t.Helper()
 	const maxRequests = 32
-	stand, err := testnats.ConnectSeed(t, uri, "", nats.Name(t.Name()+"-stand-in"))
+	stand, err := testnats.ConnectSeed(t, uri, "", nats.Name(t.Name()+"-stand-in"), nats.FlusherTimeout(UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the stand-in list: %v", err)
 	}
@@ -2794,7 +2795,7 @@ func serveConsumerList(t *testing.T, uri string, shapes consumerListShapes, tota
 	}); err != nil {
 		t.Fatalf("subscribe the stand-in list: %v", err)
 	}
-	if err := stand.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := stand.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the stand-in list's subscription: %v", err)
 	}
 	return func() []int {
