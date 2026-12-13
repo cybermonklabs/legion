@@ -91,6 +91,9 @@ CI, a runtime and another agent use their own wait protocols, not asks.
 A pending broker request already uses the broker's approval protocol.
 Do not create a duplicate Dispatch ask for it.
 Link a blocking issue when the work depends on it.
+Add a link with `dispatch issue blocker add --issue <KEY> --blocked-by <KEY>`, and remove one with `dispatch issue blocker remove`.
+Each changes only the links it names and keeps every other link, so read no list first.
+To move a wait to another issue, add the new link first, then remove the old one, so the issue always has a blocker.
 
 ## 5. Store files outside Dispatch
 
