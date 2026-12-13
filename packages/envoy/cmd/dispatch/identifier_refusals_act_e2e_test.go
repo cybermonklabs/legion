@@ -18,7 +18,28 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 )
+
+func init() {
+	registerIdentifierStackEnv(func(t *testing.T, role string, env map[string]string) {
+		t.Helper()
+		stand := modeltest.New(t,
+			modeltest.Rule{
+				Contains: "You write a text again for its reader.",
+				Reply:    modeltest.Reply{Text: `{"question":"Which option should proceed?","options":[{"label":"Option A","description":"Take option A."}],"multiple":false}`},
+			},
+			modeltest.Rule{
+				Contains: "You define words for a reader.",
+				Reply:    modeltest.Reply{Text: `{"definitions":[{"words":"transaction","meaning":"A unit of work that commits all writes together.","links":[]}]}`},
+			},
+		)
+		env["DISPATCH_TEST_MODEL_URL"] = stand.URL
+		env["DISPATCH_REWRITE_DEFINE_MODEL_KIND"] = "anthropic"
+		env["DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT"] = "stand-in-rewrite-define"
+		env["DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE"] = "1000000"
+	})
+}
 
 const (
 	actRowSideLeft  = "ACTCRLEFTA"
@@ -53,6 +74,7 @@ type actRowStackState struct {
 	personalApproveToken    string
 	personalApproveWarmedAt time.Time
 	approveBrokerRegistered bool
+	brokerRelaysRegistered  bool
 	interruptSubscribed     bool
 	broadcastRegistered     bool
 	readFixtures            *actRowReadFixtures
@@ -126,7 +148,7 @@ func actRowEnsurePersonalApproveToken(t *testing.T, stack *identifierRoleStack) 
 	if st.personalApproveToken == "" {
 		h := stack.credentialHeaders(t, credPersonCookie, http.MethodPost, "/api/v1/me/agent-tokens")
 		h.Set("User-Agent", "actrow-mint-approve-"+stack.Role)
-		body := fmt.Sprintf(`{"name":"actrow-%s-approve","scopes":["person","approve"]}`, stack.Role)
+		body := `{"name":"actrow-approve","scopes":["person","approve"]}`
 		ans := doHTTPRequest(t, stack.DirectHTTP, http.MethodPost, stack.Process.url("/api/v1/me/agent-tokens"), idRefCanonicalHost, h, body)
 		if ans.status != http.StatusCreated {
 			t.Fatalf("%s mint personal person+approve token: status=%d body=%s", stack.Role, ans.status, string(ans.body))
@@ -176,6 +198,42 @@ func actRowEnsureApproveBrokerToken(t *testing.T, stack *identifierRoleStack) {
 	st.approveBrokerRegistered = true
 }
 
+func actRowEnsureBrokerRelays(t *testing.T, stack *identifierRoleStack) {
+	t.Helper()
+	if stack.Probes == nil || stack.Probes.BrokerFront == nil {
+		return
+	}
+	st := actRowStateFor(stack)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.brokerRelaysRegistered {
+		return
+	}
+	writeJSON := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(body))
+		}
+	}
+	bf := stack.Probes.BrokerFront
+	bf.RegisterRelay(http.MethodGet, "/v1/pending", writeJSON(`{"pending":[]}`))
+	bf.RegisterRelay(http.MethodGet, "/v1/grants", writeJSON(`{"grants":[]}`))
+	bf.RegisterRelay(http.MethodGet, "/v1/launcher-credentials", writeJSON(`{"credentials":[]}`))
+	bf.RegisterRelay(http.MethodGet, "/v1/person-signins", writeJSON(`{"signins":[]}`))
+	bf.RegisterRelay(http.MethodGet, "/.well-known/oauth-authorization-server", writeJSON(`{"grant_types_supported":["urn:ietf:params:oauth:grant-type:device_code"],"scopes_supported":["dispatch"]}`))
+	bf.RegisterRelay(http.MethodPost, "/v1/machine-logins/lookup", writeJSON(
+		`{"record_id":"actrow-record","kind":"launcher_credential","state":"pending","approver":"`+idRefPersonEmail+`","machine_account":null,"thumbprint":null,"enrollment":null,"session":{},"identifiers":["box-1"],"service":null,"dispatch_scopes":null,"reason":"e2e","lifetime_seconds":3600,"rules_version":"v1","expires_at":"2030-01-01T00:00:00Z","requested_at":"2026-01-01T00:00:00Z","decided":null}`,
+	))
+	bf.RegisterRelay(http.MethodPost, "/v1/credential-requests/actrow-record/approve", writeJSON(`{"credential_id":"actrow-cred-1","state":"approved"}`))
+	bf.RegisterRelay(http.MethodPost, "/v1/credential-requests/actrow-record/deny", writeJSON(`{"state":"denied"}`))
+	bf.RegisterRelay(http.MethodPost, "/v1/credential-requests/actrow-record/dismiss", writeJSON(`{"record_id":"actrow-record","dismissed_by":"`+idRefPersonEmail+`","dismissed_at":"2026-01-01T00:00:00Z"}`))
+	bf.RegisterRelay(http.MethodPost, "/v1/grants/actrow-record/revoke-by-approver", writeJSON(`{"state":"revoked"}`))
+	bf.RegisterRelay(http.MethodPost, "/v1/launcher-credentials/actrow-record/revoke-by-approver", writeJSON(`{"state":"revoked"}`))
+	bf.RegisterRelay(http.MethodPost, "/v1/person-signins/actrow-record/revoke", writeJSON(`{"state":"revoked","tokens_ended":1}`))
+	st.brokerRelaysRegistered = true
+}
+
 func actRowBrokerSessionFor(needsApprove bool) string {
 	if needsApprove {
 		return actRowApproveBrokerSession
@@ -185,6 +243,7 @@ func actRowBrokerSessionFor(needsApprove bool) string {
 
 func actRowApplyCredential(t *testing.T, stack *identifierRoleStack, req *identifierBuiltRequest, kind actRowCredKind, needsApprove bool) {
 	t.Helper()
+	actRowEnsureBrokerRelays(t, stack)
 	if req.Headers == nil {
 		req.Headers = http.Header{}
 	}
@@ -385,8 +444,6 @@ func actRowEnsureInterruptResponder(t *testing.T, stack *identifierRoleStack) st
 	}
 	return actRowInterruptTarget
 }
-
-// --- Seed helpers (all through real HTTP APIs on the target stack) ---
 
 type actRowSeededIssue struct {
 	Key          string
@@ -640,8 +697,6 @@ func actRowSeedProposedNode(t *testing.T, env *identifierCaseEnv, issueKey strin
 	return nodeID
 }
 
-// --- DB-verified B-to-H comparison binder ---
-
 var actRowBindableTables = []struct {
 	table string
 	query string
@@ -735,10 +790,12 @@ func actRowBindWalk(
 			if rStr, ok2 := right.(string); ok2 {
 				if lt, err1 := time.Parse(time.RFC3339Nano, lStr); err1 == nil {
 					if rt, err2 := time.Parse(time.RFC3339Nano, rStr); err2 == nil {
+						col, preexisting := actRowFindTimestampSource(leftStack, rightStack, lt, rt)
 						built.TimestampPaths[path] = identifierTimestampBinding{
-							SourceColumn:  "response.timestamp",
+							SourceColumn:  col,
 							LeftExpected:  lt,
 							RightExpected: rt,
+							Preexisting:   preexisting,
 						}
 						return
 					}
@@ -785,8 +842,6 @@ func actRowBindWalk(
 	}
 }
 
-// --- Declarative row-2 entry registration ---
-
 type actRowEntryDef struct {
 	ID           string
 	Method       string
@@ -820,6 +875,75 @@ func actRowExpectWarning(entry identifierInventoryEntry, form string) (bool, str
 		return true, "session"
 	}
 	return true, "actor.id"
+}
+
+var actRowTimestampTables = []struct {
+	source string
+	query  string
+}{
+	{"issues.created_at", `SELECT EXISTS (SELECT 1 FROM issues WHERE created_at = $1 OR updated_at = $1)`},
+	{"artifacts.created_at", `SELECT EXISTS (SELECT 1 FROM artifacts WHERE created_at = $1 OR updated_at = $1)`},
+	{"asks.created_at", `SELECT EXISTS (SELECT 1 FROM asks WHERE created_at = $1 OR edited_at = $1 OR answered_at = $1 OR resolved_at = $1)`},
+	{"comments.created_at", `SELECT EXISTS (SELECT 1 FROM comments WHERE created_at = $1 OR edited_at = $1 OR resolved_at = $1)`},
+	{"messages.created_at", `SELECT EXISTS (SELECT 1 FROM messages WHERE created_at = $1 OR edited_at = $1)`},
+	{"agent_tokens.created_at", `SELECT EXISTS (SELECT 1 FROM agent_tokens WHERE created_at = $1 OR last_used_at = $1)`},
+	{"broadcasts.created_at", `SELECT EXISTS (SELECT 1 FROM broadcasts WHERE created_at = $1)`},
+	{"definitions.created_at", `SELECT EXISTS (SELECT 1 FROM definitions WHERE created_at = $1)`},
+	{"artifact_reviews.created_at", `SELECT EXISTS (SELECT 1 FROM artifact_reviews WHERE created_at = $1)`},
+	{"decision_keeps.kept_at", `SELECT EXISTS (SELECT 1 FROM decision_keeps WHERE kept_at = $1)`},
+	{"graph_nodes.made_at", `SELECT EXISTS (SELECT 1 FROM graph_nodes WHERE made_at = $1)`},
+	{"user_issue_state.updated_at", `SELECT EXISTS (SELECT 1 FROM user_issue_state WHERE updated_at = $1)`},
+	{"user_agent_state.updated_at", `SELECT EXISTS (SELECT 1 FROM user_agent_state WHERE updated_at = $1)`},
+	{"spec_sources.updated_at", `SELECT EXISTS (SELECT 1 FROM spec_sources WHERE updated_at = $1)`},
+}
+
+func actRowFindTimestampSource(leftStack, rightStack *identifierRoleStack, lt, rt time.Time) (string, bool) {
+	ctx := context.Background()
+	for _, tbl := range actRowTimestampTables {
+		var lOK, rOK bool
+		if err := leftStack.Pool.QueryRow(ctx, tbl.query, lt).Scan(&lOK); err != nil || !lOK {
+			continue
+		}
+		if err := rightStack.Pool.QueryRow(ctx, tbl.query, rt).Scan(&rOK); err != nil || !rOK {
+			continue
+		}
+		return tbl.source, true
+	}
+	return "response.timestamp", false
+}
+
+func actRowAssertAccessLogNote(t *testing.T, stack *identifierRoleStack, userAgent string, status int, credKind actRowCredKind, ownSess, sentSession string) {
+	t.Helper()
+	if status < 200 || status >= 300 || userAgent == "" {
+		return
+	}
+	parsed, err := parseDispatchLogOutput([]byte(stack.Process.Output.String()))
+	if err != nil {
+		t.Errorf("%s parse logs for accesslog-note: %v", stack.Role, err)
+		return
+	}
+	wantKind := "token"
+	wantCaller := idRefPersonEmail
+	trimmed := strings.TrimSpace(sentSession)
+	if credKind != actRowCredPersonal {
+		wantKind = "session"
+		wantCaller = ownSess
+	} else if trimmed != "" {
+		wantKind = "session"
+		wantCaller = trimmed
+	}
+	for i := len(parsed.Access) - 1; i >= 0; i-- {
+		line := parsed.Access[i]
+		if line.UserAgent != userAgent {
+			continue
+		}
+		if line.CallerKind != wantKind || line.Caller != wantCaller {
+			t.Errorf("%s accesslog-note for %s: got caller_kind=%q caller=%q, want caller_kind=%q caller=%q",
+				stack.Role, userAgent, line.CallerKind, line.Caller, wantKind, wantCaller)
+		}
+		return
+	}
+	t.Errorf("%s accesslog-note: no access log line found for user_agent=%q", stack.Role, userAgent)
 }
 
 func actRowRegisterDefs(defs []actRowEntryDef, routeFn actRowRouteBuilder) {
@@ -861,8 +985,24 @@ func actRowRegisterDefs(defs []actRowEntryDef, routeFn actRowRouteBuilder) {
 					req.IdempotencyKey = fmt.Sprintf("actrow-%s-%s-%d", entry.ID, form, env.Seq)
 				}
 				actRowApplyCredential(t, env.Stack, &req, credKind, def.NeedsApprove)
+				hasAccessLogNote := slices.Contains(entry.Effects, "accesslog-note")
+				if hasAccessLogNote && req.UserAgent == "" {
+					req.UserAgent = fmt.Sprintf("actrow-%s-%s-%s-%d", env.Stack.Role, entry.ID, form, env.Seq)
+				}
+				if hasAccessLogNote && req.AfterWarningWrite == nil {
+					ua := req.UserAgent
+					req.AfterWarningWrite = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
+						actRowAssertAccessLogNote(t, stack, ua, ans.status, credKind, ownSess, val)
+					}
+				}
 				if req.AfterComparison == nil {
-					req.AfterComparison = actRowBindComparison(env.Seq)
+					bindFn := actRowBindComparison(env.Seq)
+					req.AfterComparison = func(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
+						bindFn(t, built, leftStack, rightStack, leftAns, rightAns, binder)
+						if hasAccessLogNote {
+							actRowAssertAccessLogNote(t, rightStack, built.UserAgent, rightAns.status, credKind, ownSess, val)
+						}
+					}
 				}
 				return req
 			},

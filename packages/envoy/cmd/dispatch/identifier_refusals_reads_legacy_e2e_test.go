@@ -1,0 +1,600 @@
+//go:build e2e
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+)
+
+const (
+	actRowLegacyProject         = "ARLG"
+	actRowLegacyLabel           = "ARLGLBL\rPART"
+	actRowLegacyLabelLF         = "ARLGLBL\nPART"
+	actRowLegacyFollower        = "ses-arlg-fol\r-01"
+	actRowLegacyCommentFollower = "ses-arlg-cfol\r-01"
+	actRowLegacyDocName         = "legacy-doc\r-note.md"
+	actRowLegacyProjDocName     = "legacy-proj\r-note.md"
+	actRowLegacyAgentFileName   = "legacy-agent\r-file.txt"
+	actRowLegacyURL             = "https://example.test/arlg/legacy\r"
+	actRowLegacyGroupName       = "Legacy\rCrew"
+	actRowLegacyGroupMember     = "ses-arlg-grp\r-01"
+	actRowLegacyGateArtifact    = "gate-arlg\r-art"
+	actRowLegacyAuthorSession   = "ses-arlg-auth\r-01"
+	actRowLegacyWorkflowPath    = ".github/workflows/arlg\r-deploy.yml"
+	actRowLegacyPRWorkflowPath  = ".github/workflows/arlg\r-pr.yml"
+)
+
+type actRowLegacyFixtures struct {
+	mu               sync.Mutex
+	seeded           bool
+	IssueKey         string
+	DocID            string
+	DocSlug          string
+	ProjectDocID     string
+	ProjectDocSlug   string
+	AgentDocID       string
+	AgentDocSlug     string
+	AskID            string
+	CommentID        string
+	AuthoredComment  string
+	AuthoredResultID string
+	MessageID        string
+	GroupID          string
+	ScreenshotRef    string
+	WarningLabelHits map[string]int
+}
+
+var actRowLegacy = &actRowLegacyFixtures{WarningLabelHits: map[string]int{}}
+
+func actRowSeedLegacyReaders(t *testing.T, w *identifierRoleStack) {
+	t.Helper()
+	actRowLegacy.mu.Lock()
+	defer actRowLegacy.mu.Unlock()
+	if actRowLegacy.seeded {
+		return
+	}
+	w.ensureSeedProject(t, actRowLegacyProject)
+
+	createIssue := actRowSendAs(t, w, credSharedAgent, http.MethodPost, "/api/v1/issues", actRowMustJSON(t, map[string]any{
+		"project": actRowLegacyProject,
+		"title":   "Legacy reader fixture issue",
+		"labels":  []string{actRowLegacyLabel},
+		"force":   true,
+		"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+	}))
+	if createIssue.status != http.StatusCreated {
+		t.Fatalf("W seed legacy labeled issue: status=%d body=%s", createIssue.status, string(createIssue.body))
+	}
+	var created struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(createIssue.body, &created); err != nil || created.Key == "" {
+		t.Fatalf("W decode legacy issue: err=%v body=%s", err, string(createIssue.body))
+	}
+	actRowLegacy.IssueKey = created.Key
+
+	for _, pat := range []string{"/api/v1/issues", "/api/v2/issues", "/api/v2/projects/" + actRowLegacyProject + "/issues"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			p := actRowAppendQueryParam(pat, "label", actRowLegacyLabel)
+			if !strings.Contains(pat, "/projects/") {
+				p = actRowAppendQueryParam(p, "project", actRowLegacyProject)
+			}
+			ans := actRowSendAs(t, w, credPersonalPerson, method, p, "")
+			if ans.status != http.StatusOK {
+				t.Fatalf("W label filter baseline %s %s: status=%d body=%s", method, pat, ans.status, string(ans.body))
+			}
+			if method == http.MethodGet && !strings.Contains(string(ans.body), created.Key) {
+				t.Fatalf("W label filter baseline %s did not match seeded legacy issue %s", pat, created.Key)
+			}
+			actRowLegacy.WarningLabelHits[method+" "+pat] = ans.status
+		}
+	}
+
+	patchLink := actRowSendAs(t, w, credSharedAgent, http.MethodPatch, "/api/v1/issues/"+created.Key, actRowMustJSON(t, map[string]any{
+		"external_links": []map[string]string{{"url": actRowLegacyURL, "kind": "pr"}},
+		"actor":          map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+	}))
+	if patchLink.status != http.StatusOK {
+		t.Fatalf("W seed legacy external link: status=%d body=%s", patchLink.status, string(patchLink.body))
+	}
+
+	docAns := actRowSendAs(t, w, credSharedAgent, http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts", actRowMustJSON(t, map[string]any{
+		"name":    actRowLegacyDocName,
+		"content": "Legacy issue document.\n",
+		"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+	}))
+	if docAns.status != http.StatusCreated {
+		t.Fatalf("W seed legacy issue doc: status=%d body=%s", docAns.status, string(docAns.body))
+	}
+	var docOut struct {
+		Artifact struct {
+			ID   string `json:"id"`
+			Slug string `json:"slug"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal(docAns.body, &docOut); err != nil || docOut.Artifact.ID == "" {
+		t.Fatalf("W decode legacy issue doc: err=%v", err)
+	}
+	actRowLegacy.DocID, actRowLegacy.DocSlug = docOut.Artifact.ID, docOut.Artifact.Slug
+
+	projDocAns := actRowSendAs(t, w, credSharedAgent, http.MethodPost, "/api/v1/projects/"+actRowLegacyProject+"/artifacts", actRowMustJSON(t, map[string]any{
+		"name":    actRowLegacyProjDocName,
+		"content": "Legacy project document.\n",
+		"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+	}))
+	if projDocAns.status != http.StatusCreated {
+		t.Fatalf("W seed legacy project doc: status=%d body=%s", projDocAns.status, string(projDocAns.body))
+	}
+	var projDocOut struct {
+		Artifact struct {
+			ID   string `json:"id"`
+			Slug string `json:"slug"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal(projDocAns.body, &projDocOut); err != nil || projDocOut.Artifact.ID == "" {
+		t.Fatalf("W decode legacy project doc: err=%v", err)
+	}
+	actRowLegacy.ProjectDocID, actRowLegacy.ProjectDocSlug = projDocOut.Artifact.ID, projDocOut.Artifact.Slug
+
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	_ = mw.WriteField("name", actRowLegacyAgentFileName)
+	_ = mw.WriteField("actor", actRowMustJSON(t, map[string]string{"kind": "session", "id": idRefBrokerSession}))
+	fw, err := mw.CreateFormFile("file", "legacy-agent-file.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write([]byte("legacy agent bytes"))
+	_ = mw.Close()
+	mpH := w.credentialHeaders(t, credSharedAgent, http.MethodPost, "/api/v1/agents/"+idRefBrokerSession+"/artifacts")
+	mpH.Set("Content-Type", mw.FormDataContentType())
+	mpH.Set("User-Agent", "actrow-seed-legacy-agent-doc")
+	agentDocAns := doHTTPRequest(t, w.DirectHTTP, http.MethodPost, w.Process.url("/api/v1/agents/"+idRefBrokerSession+"/artifacts"), idRefCanonicalHost, mpH, mpBuf.String())
+	if agentDocAns.status != http.StatusCreated {
+		t.Fatalf("W seed legacy agent artifact: status=%d body=%s", agentDocAns.status, string(agentDocAns.body))
+	}
+	var agentDocOut struct {
+		Artifact struct {
+			ID   string `json:"id"`
+			Slug string `json:"slug"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal(agentDocAns.body, &agentDocOut); err != nil || agentDocOut.Artifact.ID == "" {
+		t.Fatalf("W decode legacy agent artifact: err=%v", err)
+	}
+	actRowLegacy.AgentDocID, actRowLegacy.AgentDocSlug = agentDocOut.Artifact.ID, agentDocOut.Artifact.Slug
+
+	env := &identifierCaseEnv{Stack: w, Project: actRowLegacyProject, Seq: 910001}
+	askID := actRowSeedAsk(t, env, created.Key, "Legacy follower question?")
+	actRowLegacy.AskID = askID
+	followAsk := actRowSendAs(t, w, credPersonCookie, http.MethodPut, "/api/v1/asks/"+askID+"/followers/"+url.PathEscape(actRowLegacyFollower), "{}")
+	if followAsk.status != http.StatusNoContent {
+		t.Fatalf("W seed legacy ask follower: status=%d body=%s", followAsk.status, string(followAsk.body))
+	}
+
+	commentID := actRowSeedPersonComment(t, env, created.Key, "Legacy comment follower thread.")
+	actRowLegacy.CommentID = commentID
+	followComment := actRowSendAs(t, w, credPersonCookie, http.MethodPut, "/api/v1/comments/"+commentID+"/followers/"+url.PathEscape(actRowLegacyCommentFollower), "{}")
+	if followComment.status != http.StatusNoContent {
+		t.Fatalf("W seed legacy comment follower: status=%d body=%s", followComment.status, string(followComment.body))
+	}
+
+	authoredComment := actRowSendAs(t, w, credSharedAgent, http.MethodPost, "/api/v1/issues/"+created.Key+"/comments", actRowMustJSON(t, map[string]any{
+		"body":  "Comment by legacy lone-CR session.",
+		"actor": map[string]string{"kind": "session", "id": actRowLegacyAuthorSession},
+	}))
+	if authoredComment.status != http.StatusCreated {
+		t.Fatalf("W seed legacy authored comment: status=%d body=%s", authoredComment.status, string(authoredComment.body))
+	}
+	var acOut struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(authoredComment.body, &acOut); err != nil || acOut.ID == "" {
+		t.Fatalf("W decode legacy authored comment: err=%v", err)
+	}
+	actRowLegacy.AuthoredComment = acOut.ID
+
+	msgAns := actRowSendAs(t, w, credPersonCookie, http.MethodPost, "/api/v1/agents/"+actRowMessageTarget+"/messages", actRowMustJSON(t, map[string]any{
+		"body":     "Legacy direct thread message.",
+		"delivery": "steer",
+	}))
+	if msgAns.status != http.StatusCreated {
+		t.Fatalf("W seed direct message: status=%d body=%s", msgAns.status, string(msgAns.body))
+	}
+	var msgOut struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(msgAns.body, &msgOut); err != nil || msgOut.ID == "" {
+		t.Fatalf("W decode direct message: err=%v", err)
+	}
+	actRowLegacy.MessageID = msgOut.ID
+
+	grpAns := actRowSendAs(t, w, credPersonCookie, http.MethodPost, "/api/v1/delivery/session-groups", actRowMustJSON(t, map[string]any{
+		"name":     actRowLegacyGroupName,
+		"sessions": []string{actRowLegacyGroupMember},
+	}))
+	if grpAns.status != http.StatusCreated {
+		t.Fatalf("W seed legacy session group: status=%d body=%s", grpAns.status, string(grpAns.body))
+	}
+	var grpOut struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(grpAns.body, &grpOut); err != nil || grpOut.ID == "" {
+		t.Fatalf("W decode legacy session group: err=%v", err)
+	}
+	actRowLegacy.GroupID = grpOut.ID
+
+	delivAns := actRowSendAs(t, w, credPersonCookie, http.MethodPut, "/api/v1/settings/delivery", actRowMustJSON(t, map[string]any{
+		"deploy_repo":             idRefGitHubFullRepo,
+		"deploy_workflow_path":    actRowLegacyWorkflowPath,
+		"pr_checks_workflow_path": actRowLegacyPRWorkflowPath,
+		"production_job_names":    []string{"prod\r-job"},
+		"population_authors":      []string{"bot\r-author"},
+		"excluded_repos":          []string{"acme/excl\r-repo"},
+	}))
+	if delivAns.status != http.StatusOK {
+		t.Fatalf("W seed legacy delivery settings: status=%d body=%s", delivAns.status, string(delivAns.body))
+	}
+
+	daemonTok := "actrow-daemon-" + actRowLegacyProject
+	daemonSess := ciphertoken.LegionDaemonSessionPrefix + actRowLegacyProject
+	w.Rig.broker.Says(daemonTok, ciphertoken.Introspection{
+		Active:       true,
+		Session:      daemonSess,
+		Service:      "system:serviceaccount:e2e:daemon",
+		ProjectScope: ciphertoken.ProjectScopeNamed,
+		Projects:     []string{actRowLegacyProject},
+		Scope:        ciphertoken.ScopeLegionStatus,
+		ExpiresAt:    time.Now().Add(2 * time.Hour).Unix(),
+		ClientID:     ciphertoken.ExchangeClientID,
+		Thumbprint:   w.Rig.agentCaller.JKT(),
+	})
+	ctrlPath := "/api/v1/projects/" + actRowLegacyProject + "/controller"
+	ctrlSigned := w.Rig.agentCaller.Signed(t, http.MethodPut, idRefCanonicalOrigin+ctrlPath, daemonTok)
+	ctrlH := http.Header{
+		"Authorization": {ctrlSigned.Header.Get("Authorization")},
+		"DPoP":          {ctrlSigned.Header.Get("DPoP")},
+		"User-Agent":    {"actrow-seed-legacy-controller"},
+	}
+	ctrlAns := doHTTPRequest(t, w.DirectHTTP, http.MethodPut, w.Process.url(ctrlPath), idRefCanonicalHost, ctrlH,
+		actRowMustJSON(t, map[string]any{"session": "ctrl-arlg\r-01", "revision": 1}))
+	if ctrlAns.status != http.StatusOK {
+		t.Fatalf("W seed legacy controller: status=%d body=%s", ctrlAns.status, string(ctrlAns.body))
+	}
+
+	gateAns := actRowSendAs(t, w, credSharedAgent, http.MethodPut, "/api/v1/issues/"+created.Key+"/design-gates", actRowMustJSON(t, map[string]any{
+		"gates": []map[string]any{{"step": "spec", "artifact_id": actRowLegacyGateArtifact}},
+		"actor": map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+	}))
+	if gateAns.status != http.StatusOK {
+		t.Fatalf("W seed legacy design gate: status=%d body=%s", gateAns.status, string(gateAns.body))
+	}
+
+	resAns := actRowSendAs(t, w, credSharedAgent, http.MethodPost, "/api/v1/issues/"+created.Key+"/results", actRowMustJSON(t, map[string]any{
+		"check":       "arlg-legacy-check",
+		"verdict":     "pass",
+		"commit":      idRefGitHubCommit,
+		"surface":     "api",
+		"run":         "legacy check run",
+		"observed":    "observed legacy result",
+		"screenshots": []string{fmt.Sprintf("dispatch://%s/artifact/%s\r", created.Key, docOut.Artifact.Slug)},
+		"actor":       map[string]string{"kind": "session", "id": actRowLegacyAuthorSession},
+	}))
+	if resAns.status == http.StatusCreated {
+		var resOut struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(resAns.body, &resOut); err == nil {
+			actRowLegacy.AuthoredResultID = resOut.ID
+		}
+	}
+
+	actRowLegacy.seeded = true
+}
+
+func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
+	t.Helper()
+
+	t.Run("label-filter", func(t *testing.T) {
+		targetStacks := []*identifierRoleStack{h.Head}
+		if h.Inputs.Mode == idRefModeComplete {
+			upgradedH := h.ensureUpgradedFromWarning(t)
+			upgradedB := h.ensureBaseOn(t, h.UpgradedDB)
+			targetStacks = []*identifierRoleStack{upgradedB, upgradedH}
+		}
+		for _, pat := range []string{"/api/v1/issues", "/api/v2/issues", "/api/v2/projects/" + actRowLegacyProject + "/issues"} {
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				name := strings.ToLower(method) + "-" + actRowSlug(pat)
+				t.Run(name, func(t *testing.T) {
+					for _, stack := range targetStacks {
+						pExact := actRowAppendQueryParam(pat, "label", actRowLegacyLabel)
+						pLF := actRowAppendQueryParam(pat, "label", actRowLegacyLabelLF)
+						pOnly := actRowAppendQueryParam(pat, "label", "\r")
+						if !strings.Contains(pat, "/projects/") {
+							pExact = actRowAppendQueryParam(pExact, "project", actRowLegacyProject)
+							pLF = actRowAppendQueryParam(pLF, "project", actRowLegacyProject)
+							pOnly = actRowAppendQueryParam(pOnly, "project", actRowLegacyProject)
+						}
+						ans, _, logs := stack.sendBuilt(t, identifierBuiltRequest{
+							Method: method, Path: pExact, Credential: credPersonalPerson,
+							UserAgent: "actrow-label-exact-" + stack.Role + "-" + name,
+						})
+						if ans.status != http.StatusOK {
+							t.Errorf("%s %s %s exact legacy label: status=%d want 200", stack.Role, method, pat, ans.status)
+						}
+						if h.Inputs.Mode == idRefModeComplete && actRowLegacy.IssueKey != "" && method == http.MethodGet {
+							if !strings.Contains(string(ans.body), actRowLegacy.IssueKey) {
+								t.Errorf("%s %s %s exact legacy label did not return %s", stack.Role, method, pat, actRowLegacy.IssueKey)
+							}
+						}
+						if method == http.MethodHead && len(ans.body) != 0 {
+							t.Errorf("%s HEAD %s returned %d body bytes", stack.Role, pat, len(ans.body))
+						}
+						if stack.Role != "B" && !strings.HasPrefix(stack.Role, "B-") {
+							parsed, err := parseDispatchLogOutput([]byte(strings.Join(logs, "\n")))
+							if err != nil || len(parsed.Warnings) != 0 {
+								t.Errorf("%s %s %s label read emitted %d warnings, want 0 (Decision 1)", stack.Role, method, pat, len(parsed.Warnings))
+							}
+						}
+						if h.Inputs.Mode == idRefModeComplete && actRowLegacy.IssueKey != "" && method == http.MethodGet {
+							lfAns, _, _ := stack.sendBuilt(t, identifierBuiltRequest{
+								Method: method, Path: pLF, Credential: credPersonalPerson,
+								UserAgent: "actrow-label-lf-" + stack.Role + "-" + name,
+							})
+							if lfAns.status != http.StatusOK || strings.Contains(string(lfAns.body), actRowLegacy.IssueKey) {
+								t.Errorf("%s %s %s LF spelling unexpectedly matched legacy CR label (status=%d)", stack.Role, method, pat, lfAns.status)
+							}
+						}
+						onlyAns, _, _ := stack.sendBuilt(t, identifierBuiltRequest{
+							Method: method, Path: pOnly, Credential: credPersonalPerson,
+							UserAgent: "actrow-label-only-" + stack.Role + "-" + name,
+						})
+						if onlyAns.status != http.StatusBadRequest {
+							t.Errorf("%s %s %s only-CR label compat: status=%d want 400 LABELS_INPUT", stack.Role, method, pat, onlyAns.status)
+						}
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("boundary-removed", func(t *testing.T) {
+		f := actRowEnsureReadFixtures(t, h.Head)
+		routes := []string{
+			"/api/v1/agents/known",
+			"/api/v2/known-sessions",
+			"/api/v1/users",
+			"/api/v2/users",
+			"/api/v1/issues/" + f.IssueKey + "/subscribers",
+			"/api/v2/issues/" + f.IssueKey + "/subscribers",
+			"/api/v1/artifacts/" + f.ProjectDocID + "/subscribers",
+			"/api/v2/artifacts/" + f.ProjectDocID + "/subscribers",
+		}
+		for _, pat := range routes {
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				name := strings.ToLower(method) + "-" + actRowSlug(pat)
+				t.Run(name, func(t *testing.T) {
+					p := actRowAppendQueryParam(pat, "session", actRowSideLeft+"\r"+actRowSideRight)
+					ans, _, logs := h.Head.sendBuilt(t, identifierBuiltRequest{
+						Method: method, Path: p, Credential: credPersonalPerson,
+						UserAgent: "actrow-removed-" + name,
+					})
+					if ans.status != http.StatusOK {
+						t.Errorf("H %s %s with lone-CR ?session: status=%d want 200", method, pat, ans.status)
+					}
+					parsed, err := parseDispatchLogOutput([]byte(strings.Join(logs, "\n")))
+					if err != nil || len(parsed.Warnings) != 0 {
+						t.Errorf("H %s %s emitted %d warnings, want 0", method, pat, len(parsed.Warnings))
+					}
+				})
+			}
+		}
+	})
+
+	if h.Inputs.Mode == idRefModeComplete && actRowLegacy.seeded {
+		upgradedH := h.ensureUpgradedFromWarning(t)
+		upgradedB := h.ensureBaseOn(t, h.UpgradedDB)
+
+		t.Run("unchanged-readers", func(t *testing.T) {
+			checkReader := func(name, method, path string, cred identifierCredentialKind, wantNeedle string) {
+				t.Run(name, func(t *testing.T) {
+					ansB, winB, _ := upgradedB.sendBuilt(t, identifierBuiltRequest{
+						Method: method, Path: path, Credential: cred, UserAgent: "actrow-ur-b-" + name,
+					})
+					ansH, winH, logsH := upgradedH.sendBuilt(t, identifierBuiltRequest{
+						Method: method, Path: path, Credential: cred, UserAgent: "actrow-ur-h-" + name,
+					})
+					if ansB.status != http.StatusOK || ansH.status != http.StatusOK {
+						t.Errorf("%s %s: status B=%d H=%d want 200", method, path, ansB.status, ansH.status)
+						return
+					}
+					if method == http.MethodGet && wantNeedle != "" && !strings.Contains(string(ansH.body), wantNeedle) {
+						t.Errorf("%s %s: H response missing expected legacy identifier marker", method, path)
+					}
+					cmp := compareIdentifierAnswers(
+						identifierObservedAnswer{Method: method, Status: ansB.status, Header: ansB.header, Body: ansB.body, Window: winB},
+						identifierObservedAnswer{Method: method, Status: ansH.status, Header: ansH.header, Body: ansH.body, Window: winH},
+						identifierComparisonConfig{Mode: compareBToH},
+					)
+					if !cmp.Equal {
+						t.Errorf("%s %s: B-to-H mismatch: %s", method, path, strings.Join(cmp.Differences, "; "))
+					}
+					parsed, err := parseDispatchLogOutput([]byte(strings.Join(logsH, "\n")))
+					if err != nil || len(parsed.Warnings) != 0 {
+						t.Errorf("H %s %s emitted %d warnings, want 0", method, path, len(parsed.Warnings))
+					}
+				})
+			}
+
+			for _, ver := range []string{"v1", "v2"} {
+				for _, method := range []string{http.MethodGet, http.MethodHead} {
+					checkReader("comment-followers-"+ver+"-"+strings.ToLower(method), method,
+						"/api/"+ver+"/comments/"+actRowLegacy.CommentID+"/followers", credPersonalPerson, actRowLegacyCommentFollower)
+				}
+			}
+			checkReader("ask-followers-v1", http.MethodGet,
+				"/api/v1/asks/"+actRowLegacy.AskID+"/followers", credPersonalPerson, actRowLegacyFollower)
+
+			checkReader("getArtifact-v1", http.MethodGet, "/api/v1/artifacts/"+actRowLegacy.DocID, credPersonalPerson, actRowLegacy.DocID)
+			checkReader("getArtifactV2", http.MethodGet, "/api/v2/artifacts/"+actRowLegacy.DocID, credPersonalPerson, actRowLegacy.DocID)
+			checkReader("listArtifacts-v1", http.MethodGet, "/api/v1/issues/"+actRowLegacy.IssueKey+"/artifacts", credPersonalPerson, actRowLegacy.DocID)
+			checkReader("loadArtifactByRefKey-issue-slug", http.MethodGet,
+				"/api/v1/issues/"+actRowLegacy.IssueKey+"/artifacts/"+url.PathEscape(actRowLegacy.DocSlug), credPersonalPerson, actRowLegacy.DocID)
+			checkReader("lookupArtifactByNameOrSlug-issue-name", http.MethodGet,
+				"/api/v1/issues/"+actRowLegacy.IssueKey+"/artifacts/"+url.PathEscape(actRowLegacyDocName), credPersonalPerson, actRowLegacy.DocID)
+			checkReader("listProjectArtifacts-v1", http.MethodGet, "/api/v1/projects/"+actRowLegacyProject+"/artifacts", credPersonalPerson, actRowLegacy.ProjectDocID)
+			checkReader("listProjectArtifactsV2-slug", http.MethodGet,
+				actRowAppendQueryParam("/api/v2/projects/"+actRowLegacyProject+"/artifacts", "slug", actRowLegacy.ProjectDocSlug), credPersonalPerson, actRowLegacy.ProjectDocID)
+			checkReader("listAgentArtifactsV2-slug", http.MethodGet,
+				actRowAppendQueryParam("/api/v2/agents/"+idRefBrokerSession+"/artifacts", "slug", actRowLegacy.AgentDocSlug), credPersonalPerson, actRowLegacy.AgentDocID)
+
+			checkReader("readableThreadAs-v1", http.MethodGet,
+				actRowAppendQueryParam("/api/v1/messages/"+actRowLegacy.MessageID, "session", actRowMessageTarget), credPersonalPerson, actRowLegacy.MessageID)
+			checkReader("readableThreadAs-v2", http.MethodGet,
+				actRowAppendQueryParam("/api/v2/messages/"+actRowLegacy.MessageID, "session", actRowMessageTarget), credPersonalPerson, actRowLegacy.MessageID)
+
+			checkReader("issueRefKeys-v2", http.MethodGet,
+				actRowAppendQueryParam("/api/v2/issues", "ref", actRowLegacyURL), credPersonalPerson, actRowLegacy.IssueKey)
+
+			checkReader("delivery-settings-v1", http.MethodGet, "/api/v1/settings/delivery", credPersonalPerson, actRowLegacy.GroupID[:0])
+			checkReader("delivery-settings-v2", http.MethodGet, "/api/v2/settings/delivery", credPersonalPerson, "")
+			checkReader("session-groups-timeline-v2", http.MethodGet, "/api/v2/delivery/timeline", credPersonalPerson, actRowLegacy.GroupID)
+			checkReader("controller-v1", http.MethodGet, "/api/v1/projects/"+actRowLegacyProject+"/controller", credPersonalPerson, "")
+			checkReader("controller-v2", http.MethodGet, "/api/v2/projects/"+actRowLegacyProject+"/controller", credPersonalPerson, "")
+			checkReader("design-gates-issue-v1", http.MethodGet, "/api/v1/issues/"+actRowLegacy.IssueKey, credPersonalPerson, actRowLegacy.IssueKey)
+			checkReader("design-gates-issue-v2", http.MethodGet, "/api/v2/issues/"+actRowLegacy.IssueKey, credPersonalPerson, actRowLegacy.IssueKey)
+			checkReader("results-v1", http.MethodGet, "/api/v1/issues/"+actRowLegacy.IssueKey+"/results", credPersonalPerson, "")
+
+			t.Run("not-author-stored-compare", func(t *testing.T) {
+				body := actRowMustJSON(t, map[string]any{
+					"body":  "Unauthorized edit attempt.",
+					"actor": map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+				})
+				ansH, _, _ := upgradedH.sendBuilt(t, identifierBuiltRequest{
+					Method: http.MethodPatch, Path: "/api/v1/comments/" + actRowLegacy.AuthoredComment,
+					Body: body, Credential: credSharedAgent, UserAgent: "actrow-not-author-h",
+				})
+				rb, err := parseRefusalBody(ansH.body)
+				if ansH.status != http.StatusForbidden || err != nil || rb.Code != "NOT_AUTHOR" {
+					t.Errorf("NOT_AUTHOR stored compare: status=%d code=%q err=%v, want 403 NOT_AUTHOR", ansH.status, rb.Code, err)
+				}
+			})
+
+			if actRowLegacy.AuthoredResultID != "" {
+				t.Run("retraction-forbidden-stored-compare", func(t *testing.T) {
+					body := actRowMustJSON(t, map[string]any{
+						"reason": "Unauthorized retraction attempt.",
+						"actor":  map[string]string{"kind": "session", "id": idRefSharedAgentSess},
+					})
+					ansH, _, _ := upgradedH.sendBuilt(t, identifierBuiltRequest{
+						Method: http.MethodPost, Path: "/api/v1/results/" + actRowLegacy.AuthoredResultID + "/retract",
+						Body: body, Credential: credSharedAgent, UserAgent: "actrow-retract-forbid-h",
+					})
+					rb, err := parseRefusalBody(ansH.body)
+					if ansH.status != http.StatusForbidden || err != nil || rb.Code != "RETRACTION_FORBIDDEN" {
+						t.Errorf("RETRACTION_FORBIDDEN stored compare: status=%d code=%q err=%v, want 403 RETRACTION_FORBIDDEN", ansH.status, rb.Code, err)
+					}
+				})
+			}
+		})
+	}
+
+	t.Run("v27-branch-consumption", func(t *testing.T) {
+		env := &identifierCaseEnv{Stack: h.Head, Project: "ARBC", Seq: 920001}
+		h.Head.ensureSeedProject(t, env.Project)
+
+		t.Run("correctionActor-broker-reads-no-act", func(t *testing.T) {
+			docID, _ := actRowSeedProjectDoc(t, env, "bc-doc-v1.md", "Branch consumption doc.\n")
+			for _, ver := range []string{"v1", "v2"} {
+				p := actRowAppendQueryParam("/api/"+ver+"/artifacts/"+docID, "session", actRowSideLeft+"\r"+actRowSideRight)
+				ans, _, logs := h.Head.sendBuilt(t, identifierBuiltRequest{
+					Method:     http.MethodPatch,
+					Path:       p,
+					Body:       actRowMustJSON(t, map[string]any{"name": "bc-renamed-" + ver + ".md"}),
+					Credential: credBrokerPerson,
+					UserAgent:  "actrow-bc-correction-" + ver,
+				})
+				if ans.status != http.StatusOK {
+					t.Errorf("correctionActor broker %s with lone-CR ?session: status=%d want 200", ver, ans.status)
+				}
+				parsed, err := parseDispatchLogOutput([]byte(strings.Join(logs, "\n")))
+				if err != nil || len(parsed.Warnings) != 0 {
+					t.Errorf("correctionActor broker %s emitted %d warnings, want 0", ver, len(parsed.Warnings))
+				}
+			}
+		})
+
+		t.Run("same-session-subscriber-early-return", func(t *testing.T) {
+			issue := actRowSeedIssue(t, env, "Same-session subscriber")
+			topic := "notifications.dispatch.issue." + issue.Key + ".>"
+			actRowRegisterListenerSession(t, h.Head, idRefBrokerSession, "Broker own sub", []string{topic})
+			p := actRowAppendQueryParam("/api/v1/issues/"+issue.Key+"/subscribers/"+idRefBrokerSession, "session", actRowSideLeft+"\r"+actRowSideRight)
+			ans, _, logs := h.Head.sendBuilt(t, identifierBuiltRequest{
+				Method:     http.MethodDelete,
+				Path:       p,
+				Credential: credBrokerPerson,
+				UserAgent:  "actrow-bc-same-sub",
+			})
+			if ans.status != http.StatusNoContent {
+				t.Errorf("same-session subscriber DELETE with lone-CR ?session: status=%d want 204", ans.status)
+			}
+			parsed, err := parseDispatchLogOutput([]byte(strings.Join(logs, "\n")))
+			if err != nil || len(parsed.Warnings) != 0 {
+				t.Errorf("same-session subscriber DELETE emitted %d warnings, want 0", len(parsed.Warnings))
+			}
+		})
+
+		t.Run("same-session-follower-early-return", func(t *testing.T) {
+			issue := actRowSeedIssue(t, env, "Same-session follower")
+			askID := actRowSeedAsk(t, env, issue.Key, "Same-session follower ask?")
+			p := actRowAppendQueryParam("/api/v1/asks/"+askID+"/followers/"+idRefBrokerSession, "session", actRowSideLeft+"\r"+actRowSideRight)
+			ans, _, logs := h.Head.sendBuilt(t, identifierBuiltRequest{
+				Method:     http.MethodPut,
+				Path:       p,
+				Body:       "{}",
+				Credential: credBrokerPerson,
+				UserAgent:  "actrow-bc-same-fol",
+			})
+			if ans.status != http.StatusNoContent {
+				t.Errorf("same-session follower PUT with lone-CR ?session: status=%d want 204", ans.status)
+			}
+			parsed, err := parseDispatchLogOutput([]byte(strings.Join(logs, "\n")))
+			if err != nil || len(parsed.Warnings) != 0 {
+				t.Errorf("same-session follower PUT emitted %d warnings, want 0", len(parsed.Warnings))
+			}
+		})
+	})
+
+	if h.Inputs.Mode == idRefModeComplete && actRowLegacy.seeded {
+		upgradedH := h.ensureUpgradedFromWarning(t)
+		t.Run("comment-followers-head-length", func(t *testing.T) {
+			for _, ver := range []string{"v1", "v2"} {
+				p := "/api/" + ver + "/comments/" + actRowLegacy.CommentID + "/followers"
+				getAns, _, _ := upgradedH.sendBuilt(t, identifierBuiltRequest{
+					Method: http.MethodGet, Path: p, Credential: credPersonalPerson, UserAgent: "actrow-cf-get-" + ver,
+				})
+				headAns, _, _ := upgradedH.sendBuilt(t, identifierBuiltRequest{
+					Method: http.MethodHead, Path: p, Credential: credPersonalPerson, UserAgent: "actrow-cf-head-" + ver,
+				})
+				if rawCL := headAns.header.Get("Content-Length"); rawCL != "" {
+					n, err := strconv.Atoi(rawCL)
+					if err != nil || n != len(getAns.body) {
+						t.Errorf("HEAD %s Content-Length=%q disagrees with GET body len=%d", p, rawCL, len(getAns.body))
+					}
+				}
+			}
+		})
+	}
+}

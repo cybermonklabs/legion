@@ -1,0 +1,348 @@
+//go:build e2e
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+)
+
+type actRowReadMount struct {
+	pattern string
+	arms    []string
+}
+
+var actRowReadMounts = []actRowReadMount{
+	{"/api/v1/agents/{session_id}/artifacts", nil},
+	{"/api/v1/agents/{session_id}/messages", nil},
+	{"/api/v1/broadcasts", nil},
+	{"/api/v1/broadcasts/{id}", nil},
+	{"/api/v1/credential-grants", nil},
+	{"/api/v1/credential-requests", nil},
+	{"/api/v1/credentials/capabilities", nil},
+	{"/api/v1/definitions/{id}", nil},
+	{"/api/v1/inbox", nil},
+	{"/api/v1/issues", []string{"pinned=true"}},
+	{"/api/v1/machine-logins", nil},
+	{"/api/v1/me/agent-tokens", nil},
+	{"/api/v1/me/agents/state", nil},
+	{"/api/v1/me/answers", nil},
+	{"/api/v1/me/asks/by-session", nil},
+	{"/api/v1/me/asks/waiting-count", nil},
+	{"/api/v1/me/definitions", nil},
+	{"/api/v1/me/documents/{id}/read", nil},
+	{"/api/v1/me/replies", nil},
+	{"/api/v1/me/reviews", nil},
+	{"/api/v1/me/state", nil},
+	{"/api/v1/people/{login}/nodes", nil},
+	{"/api/v1/projects/{key}/asks/waiting-count", nil},
+	{"/api/v1/settings/project-default-assignees", nil},
+	{"/api/v1/signins", nil},
+	{"/api/v2/agents/{session_id}/artifacts", []string{"no-slug"}},
+	{"/api/v2/agents/{session_id}/messages", nil},
+	{"/api/v2/artifacts/{id}/asks", []string{"include=mark"}},
+	{"/api/v2/asks", []string{"waiting_on=me", "include=mark"}},
+	{"/api/v2/asks/{id}", []string{"include=mark"}},
+	{"/api/v2/broadcasts", nil},
+	{"/api/v2/broadcasts/{id}", nil},
+	{"/api/v2/credential-grants", nil},
+	{"/api/v2/credential-requests", nil},
+	{"/api/v2/definitions/{id}", nil},
+	{"/api/v2/issues", []string{"pinned=true"}},
+	{"/api/v2/issues/{key}/asks", []string{"include=mark"}},
+	{"/api/v2/machine-logins", nil},
+	{"/api/v2/me/agent-tokens", nil},
+	{"/api/v2/me/answers", nil},
+	{"/api/v2/me/asks/by-session", nil},
+	{"/api/v2/me/asks/waiting-count", nil},
+	{"/api/v2/me/definitions", nil},
+	{"/api/v2/me/marks", nil},
+	{"/api/v2/me/marks/{kind}/{id}", nil},
+	{"/api/v2/me/signins", nil},
+	{"/api/v2/me/threads", nil},
+	{"/api/v2/nodes", nil},
+	{"/api/v2/projects/{key}/asks/waiting-count", nil},
+	{"/api/v2/projects/{key}/issues", []string{"pinned=true"}},
+	{"/api/v2/settings/credential-broker", nil},
+}
+
+func init() {
+	for _, mount := range actRowReadMounts {
+		arms := mount.arms
+		if len(arms) == 0 {
+			arms = []string{""}
+		}
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			for _, arm := range arms {
+				for _, credential := range []string{"person-token", "broker-own-session", "broker-other-session"} {
+					branch := credential
+					if arm != "" {
+						branch = arm + "/" + credential
+					}
+					actRowRegisterDefs([]actRowEntryDef{{
+						ID: actRowID(method, mount.pattern, "?session", branch), Method: method, Pattern: mount.pattern,
+						Field: "?session", Branch: branch, Forms: actRowFormsRead,
+					}}, actRowBuildRead)
+				}
+			}
+		}
+	}
+	registerIdentifierWarningSeeder("actRow-reader-baselines", actRowSeedReadBaselines)
+	registerIdentifierFamily(identifierFamilyHook{
+		Name: "reads", Modes: []string{idRefModeComplete, idRefModeProduction}, Implemented: true, NeedsUpgradedDB: true,
+		Run: actRowRunReads,
+	})
+}
+
+func actRowEnsureReadFixtures(t *testing.T, stack *identifierRoleStack) *actRowReadFixtures {
+	t.Helper()
+	st := actRowStateFor(stack)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.readFixtures != nil {
+		return st.readFixtures
+	}
+	env := &identifierCaseEnv{Stack: stack, Project: "ARDR", Seq: 900001}
+	stack.ensureSeedProject(t, env.Project)
+	issue := actRowSeedIssue(t, env, "Reader fixtures")
+	projectDoc, slug := actRowSeedProjectDoc(t, env, "reader-fixture.md", "A transaction commits all writes together.\n")
+	ask := actRowSeedAsk(t, env, issue.Key, "Which reader fixture should proceed?")
+	comment := actRowSeedPersonComment(t, env, issue.Key, "Reader fixture thread.")
+	st.readFixtures = &actRowReadFixtures{
+		IssueKey: issue.Key, PrimaryDocID: issue.PrimaryDocID,
+		ProjectDocID: projectDoc, ProjectDocSlug: slug,
+		AskID: ask, CommentID: comment, ThreadID: comment,
+	}
+	return st.readFixtures
+}
+
+func actRowBuildRead(t *testing.T, env *identifierCaseEnv, entry identifierInventoryEntry, form string, cred actRowCredKind, session string, tokens []identifierSideTokenPair) identifierBuiltRequest {
+	t.Helper()
+	actRowEnsureBrokerRelays(t, env.Stack)
+	path := strings.ReplaceAll(entry.Pattern, "{session_id}", idRefBrokerSession)
+	path = strings.ReplaceAll(path, "{login}", idRefPersonEmail)
+	path = strings.ReplaceAll(path, "{kind}", "issue")
+	if strings.ContainsAny(path, "{}") {
+		f := actRowEnsureReadFixtures(t, env.Stack)
+		path = strings.ReplaceAll(path, "{key}", f.IssueKey)
+		switch {
+		case strings.Contains(entry.Pattern, "/broadcasts/{id}"):
+			if f.BroadcastID == "" {
+				body := actRowMustJSON(t, map[string]any{
+					"body":        "Reader fixture broadcast.",
+					"delivery":    "steer",
+					"session_ids": []string{actRowEnsureBroadcastSession(t, env.Stack)},
+				})
+				ans := actRowSendAs(t, env.Stack, credPersonCookie, http.MethodPost, "/api/v1/broadcasts", body)
+				if ans.status != http.StatusCreated {
+					t.Fatalf("seed reader broadcast: status=%d", ans.status)
+				}
+				var out struct {
+					ID string `json:"id"`
+				}
+				if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" {
+					t.Fatalf("decode reader broadcast: err=%v", err)
+				}
+				f.BroadcastID = out.ID
+			}
+			path = strings.ReplaceAll(path, "{id}", f.BroadcastID)
+		case strings.Contains(entry.Pattern, "/definitions/{id}"):
+			if f.DefinitionID == "" {
+				body := actRowMustJSON(t, map[string]any{"document": f.ProjectDocID, "words": []string{"transaction"}})
+				ans := actRowSendAs(t, env.Stack, credPersonCookie, http.MethodPost, "/api/v1/definitions", body)
+				if ans.status != http.StatusCreated {
+					t.Fatalf("seed reader definition: status=%d", ans.status)
+				}
+				var out struct {
+					ID string `json:"id"`
+				}
+				if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" {
+					t.Fatalf("decode reader definition: err=%v", err)
+				}
+				f.DefinitionID = out.ID
+			}
+			path = strings.ReplaceAll(path, "{id}", f.DefinitionID)
+		case strings.Contains(entry.Pattern, "/me/marks/"):
+			path = strings.ReplaceAll(path, "{id}", f.IssueKey)
+		case strings.Contains(entry.Pattern, "/asks/{id}"):
+			path = strings.ReplaceAll(path, "{id}", f.AskID)
+		default:
+			path = strings.ReplaceAll(path, "{id}", f.ProjectDocID)
+		}
+		for _, seed := range []actRowSeedPair{
+			{"issues.key", f.IssueKey}, {"artifacts.id", f.PrimaryDocID},
+			{"artifacts.id", f.ProjectDocID}, {"asks.id", f.AskID},
+			{"comments.id", f.CommentID}, {"broadcasts.id", f.BroadcastID},
+			{"definitions.id", f.DefinitionID},
+		} {
+			actRowRecordSeed(env.Seq, env.Stack, seed.Source, seed.ID)
+		}
+	}
+	if strings.HasPrefix(entry.Branch, "pinned=true/") {
+		path = actRowAppendQueryParam(path, "pinned", "true")
+	}
+	if strings.HasPrefix(entry.Branch, "include=mark/") {
+		path = actRowAppendQueryParam(path, "include", "mark")
+	}
+	if strings.HasPrefix(entry.Branch, "waiting_on=me/") {
+		path = actRowAppendQueryParam(path, "waiting_on", "me")
+	}
+	if strings.HasPrefix(path, "/api/v1/") && (entry.Pattern == "/api/v1/credential-grants" || entry.Pattern == "/api/v1/credential-requests") {
+		path = actRowAppendQueryParam(path, "approver", "me")
+	}
+	path = actRowAppendQueryParam(path, "session", session)
+	return identifierBuiltRequest{Method: entry.Method, Path: path, SideTokens: tokens}
+}
+
+type actRowReadCapture struct {
+	entry    identifierInventoryEntry
+	form     string
+	clean    identifierObservedAnswer
+	dirty    identifierObservedAnswer
+	warnings int
+}
+
+var (
+	actRowReadCapturesMu sync.Mutex
+	actRowWarningReads   = map[string]actRowReadCapture{}
+)
+
+func actRowSeedReadBaselines(t *testing.T, w *identifierRoleStack) {
+	t.Helper()
+	t.Run("reads-warning-baseline", func(t *testing.T) {
+		inv := loadIdentifierInventory(t)
+		for _, entry := range inv.Entries {
+			if entry.Row != 2 || entry.Class != "reads" || entry.warningBuildMode() != "reads" {
+				continue
+			}
+			t.Run(entry.ID, func(t *testing.T) {
+				for _, form := range actRowReadCRForms(entry) {
+					t.Run(form, func(t *testing.T) {
+						capture := actRowObserveRead(t, w, entry, form)
+						actRowReadCapturesMu.Lock()
+						actRowWarningReads[entry.ID+"/"+form] = capture
+						actRowReadCapturesMu.Unlock()
+					})
+				}
+			})
+		}
+		actRowSeedLegacyReaders(t, w)
+	})
+}
+
+func actRowReadCRForms(entry identifierInventoryEntry) []string {
+	if strings.HasSuffix(entry.Branch, "broker-other-session") {
+		return []string{"leading", "interior", "trailing"}
+	}
+	return []string{"leading", "interior", "trailing", "only"}
+}
+
+func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifierInventoryEntry, form string) actRowReadCapture {
+	t.Helper()
+	cred := actRowCredKindFromBranch(entry.Branch)
+	env := &identifierCaseEnv{Stack: stack, Project: "ARDR", Seq: 900002, Form: form}
+	dirtyValue, _ := actRowSessionValue(form, cred, idRefBrokerSession)
+	cleanValue, _ := actRowSessionValue("ordinary", cred, idRefBrokerSession)
+	want := entry.Status
+	if cred == actRowCredBrokerOwn && form == "interior" {
+		cleanValue, want = actRowOtherSession, http.StatusForbidden
+	}
+	clean := actRowBuildRead(t, env, entry, "ordinary", cred, cleanValue, nil)
+	dirty := actRowBuildRead(t, env, entry, form, cred, dirtyValue, nil)
+	clean.Credential, dirty.Credential = credPersonalPerson, credPersonalPerson
+	if cred != actRowCredPersonal {
+		clean.Credential, dirty.Credential = credBrokerPerson, credBrokerPerson
+	}
+	clean.UserAgent = "actrow-read-clean-" + entry.ID + "-" + form
+	dirty.UserAgent = "actrow-read-cr-" + entry.ID + "-" + form
+	before := captureEffectSnapshot(t, context.Background(), stack.Pool, nil, nil)
+	cleanAnswer, cleanWindow, _ := stack.sendBuilt(t, clean)
+	dirtyAnswer, dirtyWindow, logs := stack.sendBuilt(t, dirty)
+	after := captureEffectSnapshot(t, context.Background(), stack.Pool, nil, nil)
+	assertEffectSnapshotEqual(t, entry.ID+" read", before, after)
+	if cleanAnswer.status != want || dirtyAnswer.status != want {
+		t.Errorf("%s %s (%s): status clean=%d CR=%d want=%d", stack.Role, entry.ID, form, cleanAnswer.status, dirtyAnswer.status, want)
+	}
+	if want == http.StatusForbidden && entry.Method != http.MethodHead {
+		refusal, err := parseRefusalBody(dirtyAnswer.body)
+		if err != nil || refusal.Code != "ACTOR_SESSION_MISMATCH" {
+			t.Errorf("%s %s (%s): broker mismatch code=%q parse_err=%v", stack.Role, entry.ID, form, refusal.Code, err)
+		}
+	}
+	parsed, parseErr := parseDispatchLogOutput([]byte(strings.Join(logs, "\n")))
+	if parseErr != nil {
+		t.Errorf("%s %s (%s): parse logs: %v", stack.Role, entry.ID, form, parseErr)
+	} else if stack.Role != "W" && stack.Role != "B" && len(parsed.Warnings) != 0 {
+		t.Errorf("%s %s (%s): read emitted %d identifier warnings, want 0 (Decision 1 removes read warnings)", stack.Role, entry.ID, form, len(parsed.Warnings))
+	}
+	capture := actRowReadCapture{
+		entry:    entry,
+		form:     form,
+		clean:    identifierObservedAnswer{Method: entry.Method, Status: cleanAnswer.status, Header: cleanAnswer.header, Body: cleanAnswer.body, Window: cleanWindow},
+		dirty:    identifierObservedAnswer{Method: entry.Method, Status: dirtyAnswer.status, Header: dirtyAnswer.header, Body: dirtyAnswer.body, Window: dirtyWindow},
+		warnings: len(parsed.Warnings),
+	}
+	cmp := compareIdentifierAnswers(capture.clean, capture.dirty, identifierComparisonConfig{Mode: compareBToH})
+	if !cmp.Equal {
+		t.Errorf("%s %s (%s): CR read differs from clean baseline: %s", stack.Role, entry.ID, form, strings.Join(cmp.Differences, "; "))
+	}
+	if entry.Method == http.MethodHead {
+		get := dirty
+		get.Method = http.MethodGet
+		get.UserAgent += "-get"
+		answer, _, _ := stack.sendBuilt(t, get)
+		if length := dirtyAnswer.header.Get("Content-Length"); length != "" {
+			advertised, err := strconv.Atoi(length)
+			if err != nil || advertised != len(answer.body) {
+				t.Errorf("%s %s (%s): HEAD Content-Length=%q disagrees with GET body bytes=%d", stack.Role, entry.ID, form, length, len(answer.body))
+			}
+		}
+	}
+	return capture
+}
+
+func actRowRunReads(t *testing.T, h *identifierRefusalsHarness) {
+	t.Helper()
+	stacks := []*identifierRoleStack{h.Head}
+	if h.Inputs.Mode == idRefModeComplete {
+		stacks = []*identifierRoleStack{h.Base, h.Head}
+	}
+	for _, entry := range h.Inventory.Entries {
+		if entry.Row != 2 || entry.Class != "reads" {
+			continue
+		}
+		t.Run(entry.ID, func(t *testing.T) {
+			for _, form := range actRowReadCRForms(entry) {
+				t.Run(form, func(t *testing.T) {
+					var baseObs, headObs actRowReadCapture
+					for _, stack := range stacks {
+						obs := actRowObserveRead(t, stack, entry, form)
+						if stack == h.Base {
+							baseObs = obs
+						}
+						if stack == h.Head {
+							headObs = obs
+						}
+					}
+					if h.Inputs.Mode == idRefModeComplete {
+						actRowReadCapturesMu.Lock()
+						wObs, hasW := actRowWarningReads[entry.ID+"/"+form]
+						actRowReadCapturesMu.Unlock()
+						if hasW && wObs.dirty.Status != headObs.dirty.Status {
+							t.Errorf("%s (%s): status drifted W=%d H=%d", entry.ID, form, wObs.dirty.Status, headObs.dirty.Status)
+						}
+						if baseObs.dirty.Status != headObs.dirty.Status {
+							t.Errorf("%s (%s): status drifted B=%d H=%d", entry.ID, form, baseObs.dirty.Status, headObs.dirty.Status)
+						}
+					}
+				})
+			}
+		})
+	}
+	actRowRunLegacyReaders(t, h)
+}
