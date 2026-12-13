@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "code",
+    "error"
+  ],
+  "type": "object"
+}

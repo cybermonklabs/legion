@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The plugin ships the Legion worker skill with no rule for reading a database outside the pod: whether a deployment has such a database, and how a role reads it, is for the deployment's own instructions to say. Before, the skill sent every role to a reader URL in a file that no deployment gives. The repository's `scripts/sessions/message-wait.ts` reads the session store only from the file `--dsn-file` names, and without that flag it reads no file, exits 2 and says to give `--dsn-file` a file that holds the store's connection URL.
+time: 2026-11-29T20:04:00Z
+custom:
+    Issue: INFRA-6701

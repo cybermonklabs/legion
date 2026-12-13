@@ -773,6 +773,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
 		"GET /api/v2/search-records":    searchedWindow,
+		"GET /api/v2/events/pages":      url.Values{"issue": {owned.issue}}.Encode(),
 		"GET /api/v2/repositories/{owner}/{repo}/forward-merge": url.Values{
 			"base": {"main"},
 			"from": {"1111111111111111111111111111111111111111"},
@@ -1474,13 +1475,24 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // readRelations are the tables each of the two reads touches, which is its plan as this test
 // holds it: a read that gained a join, lost an index or started reading another table would name a
 // different set. They are pinned rather than derived, because a derivation from the same
-// statement would move with it. GET /api/v1/artifacts/{id}/blocks loads the artifact through
-// loadArtifactDetails, whose pipeline reads artifact_versions, artifact_reviews and the open
-// approval asks' answer state in graph_tuples. Its document read also probes artifact_retirements
-// by primary key (docs.ArtifactColumns, migration 20261117002045_artifact_retirements).
+// statement would move with it.
+//
+// Three relations are not the fork point's, and two of them are artifact_deletions, the deleted
+// mark of a document (migration 20261210055750_artifact_deletions). In the comment read, where a
+// room holds the document, the read of its anchor block reads the stored head and the document's
+// count of deletes, its row's delete_count, in one statement
+// (docs.Service.readStoredHeadAndDeletes), so that a room that outlived a delete is absent and
+// the stored document is what the anchor is read from. In the block read, the read of its
+// document (docs.ArtifactColumns) joins that row for the mark (docs.ArtifactDeletionJoin).
+// The third is artifact_retirements, which the block read's read of its document probes by its
+// primary key, the retirement read of this child (migration 20261117002045_artifact_retirements).
+//
+// GET /api/v1/artifacts/{id}/blocks also loads the artifact through loadArtifactDetails, whose
+// pipeline reads artifact_versions, artifact_reviews and the open approval asks' answer state in
+// graph_tuples; the recorder records a pipeline's statements one by one (TraceBatchStart).
 var readRelations = map[string][]string{
-	"GET /api/v1/comments/{id}":         {"comment_deliveries", "comment_mentions", "comments", "doc_updates"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifact_retirements", "artifact_reviews", "artifact_versions", "artifacts", "asks", "comments", "doc_updates", "embeddings", "graph_tuples"},
+	"GET /api/v1/comments/{id}":         {"artifact_deletions", "comment_deliveries", "comment_mentions", "comments", "doc_updates"},
+	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_versions", "artifacts", "asks", "comments", "doc_updates", "embeddings", "graph_tuples"},
 }
 
 // readAnswerPaths are the fields each of the two reads answers for the seed readsUnchanged

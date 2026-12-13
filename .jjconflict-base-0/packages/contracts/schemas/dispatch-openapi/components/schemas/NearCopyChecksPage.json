@@ -1,0 +1,44 @@
+{
+  "properties": {
+    "checks": {
+      "items": {
+        "$ref": "#/components/schemas/NearCopyCheck"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "from": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "next_after": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "project": {
+      "type": "string"
+    },
+    "to": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "project",
+    "from",
+    "to",
+    "checks",
+    "next_after"
+  ],
+  "type": "object"
+}

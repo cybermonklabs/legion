@@ -190,9 +190,17 @@ test.skipIf(guard.skip)(
     const ours = new Set(Object.values(every).flat());
     const theirs = (request: Request) => listedSkills(request).filter((name) => !ours.has(name));
 
+    // The three panes share nothing — each has its own stand-in, scratch root and session — so
+    // they run together, and the checks below read each one's first request once all have settled.
+    const [personPane, architectPane, testerPane] = await Promise.all([
+      pane(binary, nats, "person"),
+      pane(binary, nats, "architect"),
+      pane(binary, nats, "tester"),
+    ]);
+
     // The control first: the person's session shows the start text that the role's request must
     // not, and the dispatch-first text that both carry.
-    const person = firstTurn(await pane(binary, nats, "person"));
+    const person = firstTurn(personPane);
     const personBody = JSON.stringify(person.body);
     expect(personBody).toContain(SUPERPOWERS_START_MARKER);
     expect(personBody).toContain(DISPATCH_FIRST_MARKER);
@@ -203,8 +211,10 @@ test.skipIf(guard.skip)(
     const catalog = taskAgents(person);
     expect(catalog.filter((name) => SHIPPED_AGENTS.includes(name))).toEqual(SHIPPED_AGENTS);
 
-    for (const role of ["architect", "tester"] as const) {
-      const run = await pane(binary, nats, role);
+    for (const [role, run] of [
+      ["architect", architectPane],
+      ["tester", testerPane],
+    ] as const) {
       const turn = firstTurn(run);
       const row = Object.values(roleSkills(role)).flat().sort();
       // Exactly the row of this plugin's skills, ce-dogfood among them: only the architect's

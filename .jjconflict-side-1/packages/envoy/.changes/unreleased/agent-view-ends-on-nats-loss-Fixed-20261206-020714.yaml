@@ -1,0 +1,24 @@
+kind: Fixed
+body: |-
+  A drop of Dispatch's own NATS connection to the sessions no longer leaves an open agent live
+  view silent about what it missed. Core NATS keeps nothing, and nats.go's reconnect resumes a
+  subscription with no word of the frames a session published while the connection was down, so
+  such a view went on as if nothing were missing. Now each loss of that connection, a close
+  included, ends every agent view that was open then as `behind`, as a view that fell past its
+  budget ends. The page subscribes again at once, and the new view rebuilds from the session's
+  replay once the connection is back.
+
+  A view whose session does not answer its replay request within 2 s holds the session's frames
+  and asks for the replay again at each re-arm, every 10 s. Once the session answers, the view
+  sends the replay, then the frames it held. The page can mark a gap before a live frame that
+  arrives first, but needs a replay's cursor to load the missing turns. Should the session stop
+  listening on its control subject instead, the view ends as `behind`, and the view the page
+  opens again is told that the session is not answering. A session that answers with an empty
+  history, and one nobody answers for, get their frames at once as before.
+
+  The agent live view's line for a session that is not answering also says "Records may be
+  missing." above the session's own turns, since later turns may be missing from this view.
+  A session that never streamed a turn to the view keeps the line it had.
+time: 2026-12-06T02:07:14Z
+custom:
+    Issue: agent-view-ends-on-nats-loss

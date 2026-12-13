@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The search-record timeout test gives its own keyword read a deadline past the test run, so recording a successful fallback does not depend on completing the real read in 75 ms. Production search deadlines and the tests of their bounds are unchanged.
+time: 2026-12-08T01:30:07Z
+custom:
+    Issue: pr7880

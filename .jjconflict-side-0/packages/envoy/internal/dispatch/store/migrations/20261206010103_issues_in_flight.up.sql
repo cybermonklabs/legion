@@ -1,0 +1,30 @@
+-- pgmigrate:non-transactional
+-- 20261206010103_issues_in_flight.up.sql
+--
+-- The index behind the first fault of GET /api/v1/priorities and its summary: the open issues that
+-- stand in flight (closed_at is null and a status of model.IssueStatusesInFlight), of which the
+-- work under no priority is those no live priority's member issue is. The read over the stored
+-- membership and its fields (priorityReadQuery, prioritySummaryQuery in
+-- internal/dispatch/api/priority_queries.go) reads those issues and nothing else of issues for the
+-- first fault, so it reads them through this index rather than scanning every issue: the open
+-- issues in flight are a small part of all issues. The walking reads write the same conditions
+-- (priorityReadWalkQuery, prioritySummaryWalkQuery), so they read through it too.
+--
+-- Postgres uses a partial index only where the query's conditions imply its predicate, so the
+-- predicate is written as the reads write theirs, the statuses in model.IssueStatusesInFlight's
+-- order, and TestTheInFlightIndexHoldsTheStatusesInFlight holds the two equal: a change to that
+-- list needs a new index whose predicate holds the new list.
+--
+-- An issue enters the index and leaves it as its status or its close changes, which costs a write
+-- to this index on those updates and on an insert in flight. An event append's update of issues
+-- changes neither its key nor a column the predicate reads, so an append that Postgres writes as a
+-- heap-only tuple stays one.
+--
+-- It is built `concurrently`, outside the runner's transaction, because issues is the table every
+-- issue write, claim, route and status change writes: a plain build holds SHARE on it for one read
+-- of the table, which blocks every one of those writes until it ends, where a concurrent build
+-- takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on (20261117100010 gives the
+-- same reason). A failed build leaves an INVALID index of this name on issues, which the runner
+-- drops with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
+create index concurrently if not exists issues_in_flight on issues (key)
+    where closed_at is null and status in ('in_progress', 'testing', 'needs_review', 'retro');

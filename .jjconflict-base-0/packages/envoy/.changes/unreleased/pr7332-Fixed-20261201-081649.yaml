@@ -1,0 +1,5 @@
+kind: Fixed
+body: Keep a role-directed comment pending while its controller handover settles. The authenticated replacement can then read the original recipient without changing the stored attempt.
+time: 2026-12-01T08:16:49Z
+custom:
+  Issue: pr7332

@@ -1,0 +1,176 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+// TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts is the pool-metrics inventory: with
+// every pool of the store opened and a process registered, scraping /metrics carries the three
+// connection gauges for exactly the eleven pools (ten of store.Pool.Stats plus registry), reports
+// a held connection of the shared pool in dispatch_db_pool_in_use_conns{pool="requests"}, and
+// sums every pool's max_conns but listen's, plus store.ListenerConnections, to
+// store.ConnectionsPerProcess. listen is left out of that sum because its one-connection pool
+// bounds dials in flight; the connections it hands off are hijacked out of it and counted by
+// store.ListenerConnections.
+func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+
+	keys, err := auth.ParseSigningKeys("pool-metrics-test-signing-key")
+	if err != nil {
+		t.Fatalf("parse signing keys: %v", err)
+	}
+	registration, err := processes.Register(ctx, database.Pool, processes.Instance{
+		Commit:         "test",
+		DashboardBuild: "test",
+		SigningKeys:    keys.Fingerprints(),
+	})
+	if err != nil {
+		t.Fatalf("register server process: %v", err)
+	}
+	t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
+
+	if _, err := database.Pool.Rooms(); err != nil {
+		t.Fatalf("open rooms pool: %v", err)
+	}
+	if _, err := database.Pool.RoomAppends(); err != nil {
+		t.Fatalf("open room-appends pool: %v", err)
+	}
+	if _, err := database.Pool.Healthy(ctx); err != nil {
+		t.Fatalf("open health pool: %v", err)
+	}
+	listener, err := database.Pool.Listener(ctx)
+	if err != nil {
+		t.Fatalf("open listener pool: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close(context.Background()) })
+	if _, err := database.Pool.Leases(); err != nil {
+		t.Fatalf("open leases pool: %v", err)
+	}
+	if _, err := database.Pool.Outbox(); err != nil {
+		t.Fatalf("open outbox pool: %v", err)
+	}
+	if _, err := database.Pool.Compaction(); err != nil {
+		t.Fatalf("open compaction pool: %v", err)
+	}
+	if _, err := database.Pool.Horizon(); err != nil {
+		t.Fatalf("open horizon pool: %v", err)
+	}
+	if _, err := database.Pool.TextTrees(); err != nil {
+		t.Fatalf("open text-trees pool: %v", err)
+	}
+
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a shared connection: %v", err)
+	}
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			conn.Release()
+		}
+	}
+	defer release()
+
+	registry := metrics.New()
+	registerPoolMetrics(registry, database.Pool, registration)
+
+	scrape := func() (string, map[string]map[string]int64) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		registry.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /metrics status = %d, want %d", rec.Code, http.StatusOK)
+		}
+		body := rec.Body.String()
+		series := map[string]map[string]int64{}
+		re := regexp.MustCompile(`^(dispatch_db_pool_[a-z_]+)\{pool="([^"]+)"\} (-?\d+)$`)
+		for _, line := range strings.Split(body, "\n") {
+			match := re.FindStringSubmatch(line)
+			if match == nil {
+				continue
+			}
+			val, err := strconv.ParseInt(match[3], 10, 64)
+			if err != nil {
+				t.Fatalf("parse value on %q: %v", line, err)
+			}
+			if series[match[1]] == nil {
+				series[match[1]] = map[string]int64{}
+			}
+			series[match[1]][match[2]] = val
+		}
+		return body, series
+	}
+
+	body, got := scrape()
+
+	wantPools := []string{
+		"compaction",
+		"health",
+		"horizon",
+		"leases",
+		"listen",
+		"outbox",
+		"registry",
+		"requests",
+		"room-appends",
+		"rooms",
+		"text-trees",
+	}
+	for _, metricName := range []string{
+		"dispatch_db_pool_in_use_conns",
+		"dispatch_db_pool_open_conns",
+		"dispatch_db_pool_max_conns",
+	} {
+		byPool := got[metricName]
+		pools := make([]string, 0, len(byPool))
+		for p := range byPool {
+			pools = append(pools, p)
+		}
+		slices.Sort(pools)
+		if !slices.Equal(pools, wantPools) {
+			t.Errorf("%s pools = %v, want %v\nscrape:\n%s", metricName, pools, wantPools, body)
+		}
+	}
+
+	if !strings.Contains(body, `dispatch_db_pool_in_use_conns{pool="requests"} 1`+"\n") {
+		t.Errorf("scrape does not contain dispatch_db_pool_in_use_conns{pool=\"requests\"} 1:\n%s", body)
+	}
+	if got["dispatch_db_pool_open_conns"]["requests"] < 1 {
+		t.Errorf(`dispatch_db_pool_open_conns{pool="requests"} = %d, want >= 1`, got["dispatch_db_pool_open_conns"]["requests"])
+	}
+
+	var maxSum int64
+	for pool, maxConns := range got["dispatch_db_pool_max_conns"] {
+		if pool == "listen" {
+			continue
+		}
+		maxSum += maxConns
+	}
+	if total := maxSum + store.ListenerConnections; total != store.ConnectionsPerProcess {
+		t.Errorf("sum(dispatch_db_pool_max_conns without listen) (%d) + store.ListenerConnections (%d) = %d, want store.ConnectionsPerProcess (%d)",
+			maxSum, store.ListenerConnections, total, store.ConnectionsPerProcess)
+	}
+
+	// Releasing the shared connection is reflected on the next scrape.
+	release()
+	_, after := scrape()
+	if after["dispatch_db_pool_in_use_conns"]["requests"] != 0 {
+		t.Errorf(`after release, dispatch_db_pool_in_use_conns{pool="requests"} = %d, want 0`, after["dispatch_db_pool_in_use_conns"]["requests"])
+	}
+}

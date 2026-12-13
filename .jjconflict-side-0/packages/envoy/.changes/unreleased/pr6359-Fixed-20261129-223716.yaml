@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  Dispatch's GitHub client no longer waits without end on the shared rate-limit read, and no longer
+  leaves a cached GitHub lookup stuck until the process restarts when the database stops answering.
+  Before each REST request and each GraphQL query the client reads the shared rate limit from the
+  database, and the client's 20-second request timeout did not cover that read; on a connection
+  that stopped answering it never returned. That read now ends after 5 seconds, the bound the
+  client already gave the write of a limit, and the request or query is then sent, as after any
+  failed read. A repository's installation, an installation's grant, the App's installation list
+  and an installation's repository list are each looked up once for every caller that waits on
+  them, and that lookup runs past every caller's cancellation, so a stalled step used to hold it for
+  every later caller. Each shared lookup now also ends at an outer deadline of its own, the most it
+  takes while each step ends within its own bound: 30 seconds for a repository's installation or an
+  installation's grant, 530 for the installation list and 580 for an installation's repositories,
+  which read up to 21 pages. The callers still waiting then get an error saying the shared lookup
+  ran past its own deadline, and the next caller starts a fresh lookup.
+time: 2026-11-29T22:37:16Z
+custom:
+    Issue: pr6359

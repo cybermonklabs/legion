@@ -1,0 +1,5 @@
+kind: Fixed
+body: The broker proxy's idle limit (BROKER_AIRLOCK_IDLE_SECONDS) now takes the time of a write when the write starts, not when it returns. A command can read the bytes of a write before the write returns. So a time taken at the return could start the quiet window again after the command had read those bytes, and a quiet upgraded (WebSocket) connection could stay open after its window ended. Now such a connection closes when its window ends. After a write that blocks and then returns, the quiet time that is left is shorter by the time that the write blocked.
+time: 2026-11-30T17:24:29.462944316Z
+custom:
+    Issue: pr6458

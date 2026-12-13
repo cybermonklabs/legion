@@ -1,0 +1,5 @@
+kind: Changed
+body: '`dispatch result` records a result without `--role`, and sends no `role`: Dispatch records the role that the session holds on the issue. This release still takes `--role`, does not send it, and writes one warning line to stderr; a later release refuses it.'
+time: 2026-11-30T14:12:36.512305303Z
+custom:
+    Issue: pr6484

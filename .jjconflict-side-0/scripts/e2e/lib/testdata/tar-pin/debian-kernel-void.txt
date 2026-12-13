@@ -1,0 +1,5 @@
+# The output of `openat2-enosys run sh packages/daemon/docker/tar/tar-check.sh /usr/bin/tar kernel debian-kernel`, run as uid 1000 outside CI on Debian 13's stock tar 1.35+dfsg-3.1: under openat2-enosys the probe answers ENOSYS, which the path kernel does not take, so the run exits 3 before its first case
+tar-check (debian-kernel): id: uid=1000(legion) gid=1000(legion) groups=1000(legion)
+tar-check (debian-kernel): tar: /usr/bin/tar: tar (GNU tar) 1.35
+tar-check (debian-kernel): probe: openat2(AT_FDCWD, ".", O_RDONLY|O_DIRECTORY) = -1 errno 38 (Function not implemented)
+tar-check (debian-kernel): the probe's answer does not match PATH kernel: this run proves nothing

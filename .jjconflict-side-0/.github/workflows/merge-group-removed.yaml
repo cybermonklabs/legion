@@ -1,0 +1,36 @@
+name: CI (removed merge group)
+
+# Each run is titled with the deleted ref, which is how `cancel-started-act.sh report` joins a
+# deleted queue branch to the run that acted on it.
+run-name: ${{ github.event.ref }}
+
+# why: .github/ci-notes/merge-group-removed.md#what-this-workflow-ends-and-why-on-the-delete-event
+on: delete
+
+permissions: {}
+
+jobs:
+  # why: .github/ci-notes/merge-group-removed.md#what-the-job-does-and-what-it-holds
+  cancel-removed-group:
+    if: github.event.ref_type == 'branch' && startsWith(github.event.ref, 'gh-readonly-queue/')
+    runs-on: ubuntu-24.04-arm
+    # A run list, two ref reads 10 s apart, a compare and a cancel per unfinished run: the limit is
+    # short so that a wedged API call cannot hold a runner.
+    timeout-minutes: 5
+    env:
+      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      # For .github/scripts/cancel-started-act.sh and the scripts it runs. A delete run checks out
+      # the default branch's last commit (github.sha), so no code of a pull request runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Cancel the removed group's ci.yaml run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REMOVED_REF: ${{ github.event.ref }}
+        run: .github/scripts/cancel-started-act.sh

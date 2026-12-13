@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "assignee": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "assignee"
+  ],
+  "type": "object"
+}
