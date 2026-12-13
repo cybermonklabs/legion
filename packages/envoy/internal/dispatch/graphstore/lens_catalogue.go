@@ -84,7 +84,7 @@ func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (s
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`, kind.ID); err != nil {
 		return "", fmt.Errorf("take the lock of lens kind %s: %w", kind.ID, err)
 	}
-	if _, held, err := ReadNode(ctx, tx, KindLensKind, kind.ID); err != nil {
+	if _, held, err := ReadNode[LensKindAttributes](ctx, tx, KindLensKind, kind.ID); err != nil {
 		return "", fmt.Errorf("read whether the catalogue holds lens kind %s: %w", kind.ID, err)
 	} else if held {
 		return "", &LensKindHeldError{ID: kind.ID}
@@ -94,17 +94,23 @@ func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (s
 	constraint := Node{
 		Kind: KindConstraint, ID: source, Supertag: KindConstraint,
 		Visibility: VisibilityProject, State: StateLive,
-		Attributes: map[string]any{AttributeStandard: kind.Source, AttributeReference: kind.Reference},
+		Attributes: ConstraintAttributes{Standard: kind.Source, Reference: kind.Reference},
 		MadeAt:     at, MadeBy: lensKindWriter, SourceEvent: NoEvent,
 	}
 	lensKind := Node{
 		Kind: KindLensKind, ID: kind.ID, Supertag: KindLensKind,
 		Visibility: VisibilityProject, State: StateLive,
-		Attributes: map[string]any{AttributeWords: kind.Words},
+		Attributes: LensKindAttributes{Words: kind.Words},
 		MadeAt:     at, MadeBy: lensKindWriter, SourceEvent: NoEvent,
 	}
-	tuples := append(AttributeTuples(constraint, AttributeReference, AttributeStandard),
-		AttributeTuples(lensKind, AttributeWords)...)
+	var tuples []Tuple
+	for _, node := range [...]Node{constraint, lensKind} {
+		stated, err := AttributeTuples(node)
+		if err != nil {
+			return "", err
+		}
+		tuples = append(tuples, stated...)
+	}
 	tuples = append(tuples, Tuple{
 		FromKind: KindLensKind, FromID: kind.ID, Kind: TupleConstrainedBy, ToKind: KindConstraint, ToID: source,
 		At: at, Who: lensKindWriter, SourceEvent: NoEvent, Asserted: true,

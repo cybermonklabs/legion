@@ -382,7 +382,7 @@ func TestARetriedMessageStartAfterATurnMarksNothingThatStands(t *testing.T) {
 	if err := r.runner.execute(t.Context(), row); err != nil {
 		t.Fatalf("run the start row again: %v", err)
 	}
-	claims, err := r.st.Claims(t.Context())
+	claims, err := r.st.EveryClaimOfProject(t.Context(), "legion")
 	if err != nil {
 		t.Fatal(err)
 	}

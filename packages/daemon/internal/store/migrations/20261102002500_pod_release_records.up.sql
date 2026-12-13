@@ -4,6 +4,10 @@
 -- released, how long a resume took from the wake to the woken role's first turn, and which pods
 -- were held and why. An issue pod reads them through the daemon's API with the claim credential
 -- it holds, so the production check can measure from inside the cluster.
+--
+-- It carries no way back: the idle release it came with changes no table the earlier release
+-- reads, beyond the check 20261101201850_claim_suspended_by_released widens, so the database needs
+-- no restore to roll that release back.
 create table pod_releases (
   id bigserial primary key,
   project text not null,

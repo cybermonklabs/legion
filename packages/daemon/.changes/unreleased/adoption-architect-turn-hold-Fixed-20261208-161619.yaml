@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+    An architect's live turn no longer blocks another role's phase task from adopting the issue's
+    shared working copy. An architect's send in flight, any other role's live turn or send in
+    flight, and reported background work from any live claim of the issue still hold adoption.
+
+    A phase task held by another claim's turn or send now sends one `worker-background-stalled`
+    notice to the issue's architect when its wait reaches `worker_background_hours`, naming the
+    holder at that moment while keeping the task held. The wait age is kept in memory from the
+    delivery's first turn hold across repeated turns and changing holders, and starts again after a
+    daemon restart.
+time: 2026-12-08T16:16:19Z
+custom:
+    Issue: adoption-architect-turn-hold

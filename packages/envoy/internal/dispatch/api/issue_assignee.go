@@ -16,8 +16,8 @@ import (
 
 // parseIssueAssignee decodes the tri-state `assignee` field of an issue write. Absent →
 // (nil, false): leave it alone. JSON null → (nil, true): clear it, which only an update does; a
-// create reads a null as naming nobody, as it reads an absent field, and fills the assignee in
-// (defaultAssignee). A string → its canonical email, which must name a person who has signed in
+// create reads null as naming nobody, as it reads an absent field, and fills the default unless
+// unassigned is true. A string → its canonical email, which must name a person who has signed in
 // (400 ASSIGNEE_NOT_ALLOWED otherwise). Anything else → 400 INVALID_ISSUE.
 func (s *server) parseIssueAssignee(ctx context.Context, raw json.RawMessage) (assignee *string, provided bool, err error) {
 	if len(raw) == 0 {
@@ -37,19 +37,45 @@ func (s *server) parseIssueAssignee(ctx context.Context, raw json.RawMessage) (a
 	return &canonical, true, nil
 }
 
-// allowedLogin canonicalises login and checks that it names a person who has signed in.
+// allowedLogin canonicalises login, a login the caller named, and checks that it names a person
+// who has signed in. Its refusal quotes login back to the caller, whose own input it is.
 func (s *server) allowedLogin(ctx context.Context, login string) (string, error) {
 	canonical := model.CanonicalLogin(login)
-	var known bool
-	if canonical != "" {
-		if err := s.deps.Store.Pool.QueryRow(ctx, `select exists(select 1 from people where email = $1)`, canonical).Scan(&known); err != nil {
-			return "", fmt.Errorf("read person %q: %w", canonical, err)
-		}
+	known, err := s.signedIn(ctx, canonical)
+	if err != nil {
+		return "", err
 	}
 	if !known {
 		return "", errorf(apicode.AssigneeNotAllowed, "%q has not signed in to Dispatch", strings.TrimSpace(login))
 	}
 	return canonical, nil
+}
+
+// allowedActingPerson is allowedLogin for person, the canonical login the request's credential
+// acts for (actorPerson) rather than one the caller typed. Its refusal names no login: the value
+// is the request's own identity, not the caller's input.
+func (s *server) allowedActingPerson(ctx context.Context, person string) (string, error) {
+	known, err := s.signedIn(ctx, person)
+	if err != nil {
+		return "", err
+	}
+	if !known {
+		return "", errorf(apicode.AssigneeNotAllowed, "the person this credential acts for has not signed in to Dispatch")
+	}
+	return person, nil
+}
+
+// signedIn reports whether canonical, a canonical login, names a person who has signed in; a blank
+// one names nobody. Its error names no login.
+func (s *server) signedIn(ctx context.Context, canonical string) (bool, error) {
+	if canonical == "" {
+		return false, nil
+	}
+	var known bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select exists(select 1 from people where email = $1)`, canonical).Scan(&known); err != nil {
+		return false, fmt.Errorf("read whether a person has signed in: %w", err)
+	}
+	return known, nil
 }
 
 // actorPerson is the one rule for which person a credential acts for, read off the actor the
@@ -81,9 +107,8 @@ func actorPerson(actor model.Actor) (string, bool) {
 // human sets through PUT /api/v1/projects/{key}/default-assignee or PATCH /api/v2/projects/{key}
 // with default_assignee). parent is nil for a parent of another project, which passes on no
 // assignee (createIssueFrom), so such an issue falls to its own project's default. A create that
-// names a person never reaches here: parseIssueAssignee checks that login instead. So no create
-// leaves an issue nobody holds, under a parent that holds nobody included; only PATCH
-// /api/v1/issues/{key} or PATCH /api/v2/issues/{key} with a null assignee does.
+// names a person never reaches here: parseIssueAssignee checks that login instead. A create
+// explicitly marked unassigned bypasses this rule.
 //
 // The last step is the stored column as it stands, which every project names
 // (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql): a shared token
@@ -139,6 +164,35 @@ func (s *server) signedInUsers(ctx context.Context) ([]dispatchUser, error) {
 		return nil, fmt.Errorf("list people: %w", err)
 	}
 	return users, nil
+}
+
+type directoryPerson struct {
+	Name  *string `json:"name"`
+	Email string  `json:"email"`
+}
+
+func (s *server) listPeople(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	rows, err := s.deps.Store.Pool.Query(r.Context(), `select name, email from people order by email`)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	people, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (directoryPerson, error) {
+		var person directoryPerson
+		err := row.Scan(&person.Name, &person.Email)
+		return person, err
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if people == nil {
+		people = []directoryPerson{}
+	}
+	WriteJSON(w, http.StatusOK, people)
 }
 
 // whoamiUser is the body GET /api/v1/whoami answers a person at a browser.
@@ -212,8 +266,9 @@ type whoamiAgent struct {
 // for every read-only credential, which writes nothing whoever signs in (signInRequired).
 //
 // Every caller is told the OAuth scopes its credential holds, which is what decides the routes it
-// may call (gateRouteScopes) and whether it may make an issue's priority 0 (p0): all three for a
-// person at a browser, the set its own row names for a personal token, and none for the shared
+// may call (gateRouteScopes), whether it may make an issue's priority 0 (p0), and whether it may
+// create an issue under enforcement: all of model.Scopes for a person at a browser, the set its
+// own row names for a personal token, and none for the shared
 // token, a pod's service-account token and a broker-issued token that names a service and no
 // person. The kind stays `agent` for a personal token holding the person scope, since the kind
 // names the credential and not the act; the

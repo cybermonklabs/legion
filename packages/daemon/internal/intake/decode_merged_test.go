@@ -25,7 +25,7 @@ func TestAMergeCarriesWhenGitHubMergedIt(t *testing.T) {
 		for key, value := range tc.extra {
 			fields[key] = value
 		}
-		decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories,
+		decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories, nil,
 			githubEventEnvelope(t, "merged-"+tc.name, fields), nil)
 		want := PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-1", HeadSHA: "head-2", Base: "main", MergedAt: tc.want}
 		if err != nil || !reflect.DeepEqual(decoded.Fact, want) {
@@ -38,7 +38,7 @@ func TestDecodeMergedCarriesItsBase(t *testing.T) {
 	t.Parallel()
 	const base = "legion/ACME-0"
 	const mergedAt = "2026-11-30T10:00:00Z"
-	decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories,
+	decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories, nil,
 		githubEventEnvelope(t, "stacked-merge", map[string]any{
 			"kind": "pr", "action": "closed", "number": "42", "merged": "true",
 			"head_ref": "legion/ACME-1", "head_repo": "sjawhar/legion", "head_sha": "head-1", "base_ref": base, "merge_commit_sha": "merge-1",

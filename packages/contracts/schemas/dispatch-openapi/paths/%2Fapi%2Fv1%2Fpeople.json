@@ -1,0 +1,42 @@
+{
+  "get": {
+    "description": "List signed-in people as [{name, email}], sorted by email. Any authenticated credential permitted to read the present can use this directory. Name is null until a sign-in supplies a name claim. A stored name keeps at most 256 Unicode code points (store.MaxPersonNameRunes) after control characters and invisible format characters other than the zero-width joiner and non-joiner are removed. A later sign-in without a name keeps the stored name for the same account. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+    "operationId": "getApiV1People",
+    "parameters": [
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "items": {
+                "$ref": "#/components/schemas/DirectoryPerson"
+              },
+              "type": "array"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any"
+  }
+}

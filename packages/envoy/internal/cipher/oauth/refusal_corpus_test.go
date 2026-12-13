@@ -53,6 +53,7 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidRequest, "The subject token was refused: its entry names the project %s, which its person %s cannot see.", []any{corpusProject, corpusPerson}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The subject token was refused: its entry names no project, and its person %s is a restricted member, who sees only the projects that name them.", []any{corpusPerson}, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked whether the token's person sees the projects it names; try again.", nil, "exchange.go"},
+	{oauth2.ErrInvalidRequest, "Claim 'iss' from token names no issuer this broker's exchange takes.", nil, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again.", nil, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last %d days. Ask under a name of your own.", []any{corpusSession, 30}, "exchange.go"},
 	// The broker writes this one's description as oauthwire.PodSessionNotRegistered and a colon in
@@ -126,6 +127,7 @@ var corpusSessionRule = fmt.Sprintf(corpusSessionRuleFormat, exchange.MaxSession
 var policyRefusals = []policyRefusal{
 	{"%w: %s presented a token bound to no pod, which proves only that the account exists", []any{exchange.ErrNoPodBinding, corpusAccount}, kubernetesSource},
 	{"%w: no entry lists the service account %s", []any{exchange.ErrNoEntry, corpusAccount}, kubernetesSource},
+	{"%w: the entry of %s names the issuers %q, and its token is of %q", []any{exchange.ErrIssuerNotNamed, corpusAccount, []string{"home", "other"}, "third"}, kubernetesSource},
 	{"%w: %s's tokens all name the session %s, which every pod of it may use, so its pods are registered for no name", []any{exchange.ErrSessionFixed, corpusAccount, "legion-broker"}, kubernetesSource},
 	{"%w: the registration of %s names a session of %d bytes; %s", []any{exchange.ErrSessionInvalid, corpusAccount, 230, corpusSessionRule}, kubernetesSource},
 	{"%w: the registration of %s names a session %s", []any{exchange.ErrSessionInvalid, corpusAccount, exchange.DaemonSessionRule}, kubernetesSource},

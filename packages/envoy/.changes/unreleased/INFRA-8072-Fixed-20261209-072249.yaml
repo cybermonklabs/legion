@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Preserve decoded carriage returns in text nodes outside code, in link and image titles and in
+  image alts through canonical Markdown and structural exchanges. Write them as `&#13;`, and
+  double a literal backslash right before one in text, right before a control character in a
+  link or image destination and right before white space in a footnote label. This keeps
+  neighboring literal backslashes and delimiters unchanged.
+  Renderer version 8 prevents current-text reads from reusing another renderer's stored rendering.
+time: 2026-12-09T07:22:49Z
+custom:
+  Issue: INFRA-8072

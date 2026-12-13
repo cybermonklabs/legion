@@ -127,10 +127,10 @@ func (s *sendWatch) answered() []watchedSend {
 	return append([]watchedSend(nil), s.answers...)
 }
 
-func newRoleRouteRig(t *testing.T) *roleRouteRig {
+func newRoleRouteRig(t *testing.T, configureRelay ...func(*sessionRelays)) *roleRouteRig {
 	t.Helper()
 	warm, cold, sessionClock := stillRouteListeners(t)
-	deliveryLog := startListenerDelivery(t, warm)
+	deliveryLog := startListenerDelivery(t, warm, configureRelay...)
 	useDispatchPrincipal(cold, rigDispatchPrincipal)
 
 	broker := ciphertokentest.NewStubBroker(t)
@@ -502,9 +502,9 @@ func refusedForRole(t *testing.T, what string, response *httptest.ResponseRecord
 // TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers.
 func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T) {
 	t.Parallel()
-	// The rows run one after another on the one rig: its sendWatch runs the step a row sets on
-	// whichever send reaches the listener next, and row (8) gives the cold listener a wake reporter
-	// of its own while it runs.
+	// The rows sharing this rig run one after another: its sendWatch runs the step a row sets
+	// on whichever send reaches the listener next, and row (8) gives the cold listener a wake
+	// reporter of its own while it runs. Row (2) has its own rig to isolate its relay clock.
 	rig := newRoleRouteRig(t)
 	key := rig.issueKey(t, "Role-route sends")
 
@@ -546,12 +546,30 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 	})
 
 	t.Run("(2) no takeover, the holder continues: it receives each once, and its reply is accepted", func(t *testing.T) {
+		// A rig of this row's own keeps other rows' unanswered frames from satisfying its
+		// receipt-deadline witness and leaves their relay retries on the real clock.
+		relayClock := clocktest.New(time.Now())
+		rig := newRoleRouteRig(t, func(relays *sessionRelays) {
+			relays.clock = relayClock
+		})
+		key := rig.issueKey(t, "Role-route sends to the returning holder")
 		const role = "route-continues"
 		holder := rig.register(t, "ses_route_continues", "Holder")
 		rig.claim(t, holder.id, role)
 		rig.crash(t, holder)
 		message := dispatchRoleMessage(t, rig.dispatch, key, role, "Continues message")
 		comment, _ := rig.roleMention(t, key, role, "Continues mention")
+
+		// End the unanswered frame's receipt wait, then hold the relay's pause timer. Opening
+		// the replacement subscription cannot let the old epoch send again: only the new
+		// epoch's registration can end this pause, by cancelling the old run (sessionRelays.apply).
+		expireReceiptWait(t, relayClock)
+		testwait.Until(t, "the offline relay to pause on the held clock", func() (int, bool) {
+			pauses := len(edgeSessionLogLines(rig.deliveryLog.String(), "INFO", relayPausedPrefix, holder.id))
+			return pauses, pauses > 0
+		})
+		relayClock.AwaitArmedAt(t, "the held relay pause", relayClock.Now().Add(relayPauseFirst))
+		awaitSessionConsumerStored(t, rig.warm.client.Conn, holder.id)
 
 		resumed := rig.register(t, holder.id, "Holder")
 		texts := []string{"Continues message", "Continues mention"}
@@ -600,13 +618,13 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		// other credential (dispatchenvoy.Client.do). The rig's listener keeps the wall clock, so
 		// the tokens the other rows present stay live.
 		verifierClock := clocktest.New(time.Now())
-		keys, err := oidc.NewKeys(t.Context(), rig.issuer.issuer.URL())
+		keys, err := oidc.NewKeys(testwait.Context(t), rig.issuer.issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 		if err != nil {
 			t.Fatalf("read the issuer's discovery document: %v", err)
 		}
 		expiring := apiAuth(listenerAPIAuth{
 			token:    rigSharedToken,
-			verifier: oidc.DiscoveredVerifier(oidc.NewWithKeysOn(rig.issuer.issuer.URL(), listenerTestAudience, keys, verifierClock)),
+			verifier: oidc.DiscoveredVerifier(oidc.NewWithKeysOn(rig.issuer.issuer.URL(), listenerTestAudience, keys, verifierClock), oidc.WithWaitArm(testwait.BoundArm(t))),
 			accounts: []string{rigDispatchPrincipal},
 			logger:   listenerRigLogger(t, "listener auth on the row's clock"),
 		}, v1Routes(t, rig.cold))

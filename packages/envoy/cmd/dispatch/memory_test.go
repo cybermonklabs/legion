@@ -33,7 +33,7 @@ const (
 	requestMemoryBound    = 256 << 20
 	concurrentMemoryBound = 512 << 20
 	documentCap           = 1 << 20
-	// documentReadBudgetForTest mirrors docs.documentReadBudget, the cold reads' cache budget of a
+	// documentReadBudgetForTest mirrors docs.ColdReadBudgetDefault, the cold reads' cache budget of a
 	// process with no Go memory limit, which the server this test starts runs under and reports
 	// (TestColdReadCacheEvictionPlateaus reads it back). The cache's test hook supplies each
 	// entry's real accounting weight, so this process can build two complete cache fills.
@@ -195,7 +195,7 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 		t.Fatalf("weigh cache-fill document: %v", err)
 	}
 	if weight > documentReadBudgetForTest/8 {
-		t.Fatalf("cache-fill document weighs %d MiB, want at most documentReadBudget/8 (%d MiB)", weight>>20, (documentReadBudgetForTest/8)>>20)
+		t.Fatalf("cache-fill document weighs %d MiB, want at most docs.ColdReadBudgetDefault/8 (%d MiB)", weight>>20, (documentReadBudgetForTest/8)>>20)
 	}
 	perFill := int((2*int64(documentReadBudgetForTest) + weight - 1) / weight)
 	memory, artifactID := storedCopyForConsumer(t, shape).open(t)
@@ -257,7 +257,7 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	}{{"first", first}, {"second", second}} {
 		held := fill.cache
 		if held.Budget != documentReadBudgetForTest {
-			t.Fatalf("the server's cache budget is %d MiB, want documentReadBudget's %d MiB (documentReadBudgetForTest)", held.Budget>>20, documentReadBudgetForTest>>20)
+			t.Fatalf("the server's cache budget is %d MiB, want docs.ColdReadBudgetDefault's %d MiB (documentReadBudgetForTest)", held.Budget>>20, documentReadBudgetForTest>>20)
 		}
 		// put drops the least recently read entries only until the cache is within its budget, so
 		// a fill of twice the budget leaves it within one entry of the budget. Two entries are

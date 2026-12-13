@@ -12,16 +12,8 @@ This is the chain `store/migrations/20261109060737_drop_awaiting_slot_notice.up.
 The same row breaks one more reader of that set: `releaseWaiting` (`daemon/notice_exceptions.go`), which releases the notices a ready architect is owed, returns on the first row it cannot decode as well, so every release for the architects that became ready since the last one logs `release the notices waiting for ready architects` at Error for the whole project, and the notices it would have released wait out their own backoff instead.
 Delivery itself is not held, since `earlierNoticeFor` passes over a row it cannot decode, and the delete below ends both effects.
 
-No migration of that earlier release deletes these rows, so unlike the `waiting-for-slot` row above this one is the operator's.
-Run this with the daemon stopped, before the earlier image is pinned:
-
-```sql
-with dropped as (
-  delete from outbox where kind = 'notice' and payload->>'kind' = 'volume-near-full'
-  returning issue, payload->'volume'->>'podUid' as pod_uid
-)
-delete from pod_volume_notices where (issue, pod_uid) in (select issue, pod_uid from dropped);
-```
+The way back in the header of `20261111090000_volume_trim_notices.up.sql` deletes these notices and their pods' count rows.
+Run it with the daemon stopped, in its place among [the ways back of the rollback](../../kubernetes.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
 
 The statement deletes those rows and, in the same statement, every row of `pod_volume_notices` for each pod one of them was of: the counts the daemon's bounds on this notice read (`store/volume_notices.go`), which a daemon of the earlier release never reads or deletes.
 A pod the rollback leaves running keeps its trimmer and the identifier that trimmer minted, so without the second half that pod's next report, once the newer release is pinned again, would be counted against a notice that never reached its architect, and the three-notice bound or the hour could hold it back.

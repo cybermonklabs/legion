@@ -13,7 +13,6 @@ import {
   longSkillBodies,
   misnamedSkills,
   oversizedFiles,
-  REPO_ROOT,
   shippedAgents,
   skillLinks,
   stageSkills,
@@ -22,9 +21,8 @@ import {
 
 // The rules (`@legion/pi-shared/test/skills-guard`) over the skills this package stages into
 // dist/skills: the partition scripts/pi-plugin-prepack.sh gives @sjawhar/pi-envoy, staged here as
-// its prepack stages it. A `skill://` link resolves by name through Oh My Pi's discovery, so it is
-// held to the repository's skills/, where both plugins' skills live.
-const repoSkillsRoot = path.join(REPO_ROOT, "skills");
+// its prepack stages it. A `skill://` link resolves by name through Oh My Pi's discovery, and a
+// session with this plugin alone finds no other plugin's skills, so it is held to this partition.
 const packageRoot = path.resolve(import.meta.dir, "..");
 // LEGION_TEST_OMP names the pinned Oh My Pi binary, as in extensions/dispatch-first-omp.test.ts: the
 // fork pin CI's pi-envoy job installs. A run without one skips the rule that reads it, except on
@@ -62,8 +60,8 @@ test("the injected dispatch-first skill fits its budget on every host", () => {
   expect(readDispatchFirstContext(file).length).toBeLessThan(6_000);
 });
 
-test("every skill://<name>/<path> link names a file that exists, and its #anchor a heading in it", () => {
-  expect(brokenSkillLinks(skillLinks([staged]), repoSkillsRoot)).toEqual([]);
+test("every skill://<name>/<path> link names a file of this partition, and its #anchor a heading in it", () => {
+  expect(brokenSkillLinks(skillLinks([staged]), staged)).toEqual([]);
 });
 
 test("every relative link resolves to a file inside the staged partition", () => {
@@ -73,12 +71,7 @@ test("every relative link resolves to a file inside the staged partition", () =>
 // This plugin's skills reach every session with Dispatch, including one with no other plugin
 // installed (the Envoy entry injects dispatch-first into each request), so a task agent they
 // dispatch must come with this plugin (`agents/`, which ships none today) or with Oh My Pi itself
-// (what `omp agents unpack` writes, read off the pinned binary rather than listed here). A
-// `skill://legion-*` mention in these skills is held to no such partition, on purpose: each is a
-// sentence conditioned on a Legion role (skills/dispatch/SKILL.md:13,
-// skills/dispatch-writing-specs/SKILL.md:10, skills/dispatch-first/SKILL.md:48), inert
-// for a person and right for a pane with both plugins, and `brokenSkillLinks` above resolves a
-// `skill://<name>/<path>` link against the repository's skills/ for the same reason.
+// (what `omp agents unpack` writes, read off the pinned binary rather than listed here).
 test.skipIf(omp === undefined && !onActions)(
   "every task agent the staged skills dispatch is one this plugin ships or Oh My Pi bundles",
   async () => {

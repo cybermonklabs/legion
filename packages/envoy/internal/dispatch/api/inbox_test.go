@@ -187,9 +187,9 @@ func TestInboxCarriesAnchorDocumentForIssueAsk(t *testing.T) {
 }
 
 // The inbox partitions by the person each question reaches, three steps resolved as the
-// question is read (askedOfPersonExpression): the person it was handed to, its issue's
+// question is read (askedOfPersonExpression): the explicit recipient, its issue's
 // assignee, then its project's default assignee. ?assignee=me is every question that reaches
-// the caller - the ones on their own issues, and the ones on an issue nobody holds or on a
+// the caller - named questions and those without a recipient on their own issues, on an issue nobody holds or on a
 // project document in a project that defaults to them - and no filter is everything. Every
 // project names a default, so ?assignee=unassigned, the questions nobody waits on, answers
 // nothing. A named person is lowercased before it is checked against the people who have
@@ -259,7 +259,7 @@ func TestInboxFiltersByAssignee(t *testing.T) {
 	}
 
 	// CORE was created by alice, so it defaults to her: her list holds the question on her own
-	// issue, the one on the issue the shared token created, which nobody handed on, and the one
+	// issue, the one on the issue the shared token created, which has no explicit recipient, and the one
 	// on the project document, which has no issue at all.
 	mine := questions(readInbox("?assignee=me", "Alice"))
 	if len(mine) != 3 || mine["Alice's question"].Issue == nil || mine["Alice's question"].Issue.Key != aliceKey {

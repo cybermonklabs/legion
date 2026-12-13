@@ -1,12 +1,12 @@
 // read_only_token_test.go holds Dispatch to its read class: a read-only token — one the secrets
 // broker minted from a read entry, or narrowed to reading because its trade asked for read, or a
 // personal token a person minted holding read — reaches the routes whose declarations class them
-// as reads (routeDecl.Read) and
-// nothing else. Every other row of the table and GET /ws/live answer it 403 READ_ONLY_TOKEN before
-// the route's handler, before the row's scopes and the sign-in check and before its
-// Idempotency-Key is read. A token that carries a cut is answered as of its cut on the routes of
-// kind answers and named by GET /api/v1/whoami and GET /api/v2/me, and every other read and GET
-// /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED (refuseLimitedToken, as_of_token_test.go).
+// as reads (routeDecl.Read) and the caller-introspection routes. Every other row of the table and
+// GET /ws/live answer it 403 READ_ONLY_TOKEN before the route checks scopes, sign-in or
+// Idempotency-Key, and before it runs the handler. A token that carries a cut is answered as of
+// its cut on the routes of kind answers and named by GET /api/v1/whoami and GET /api/v2/me.
+// Caller-introspection routes answer with no cut; every other read and GET /ws/live answer it
+// 403 AS_OF_TOKEN_NOT_SERVED (refuseLimitedToken, as_of_token_test.go).
 // register refuses a table whose GET routes are not all classed, and a personal token the gate
 // resolves before the route keeps the answer it had before the gate.
 //
@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // readOnlyProbePath is routeProbePath with every wildcard it leaves filled too - a test hook's
@@ -212,28 +213,31 @@ func readOnlyPersonalTokens(t *testing.T, rig *brokerTokenRig) []readOnlyWalkTok
 }
 
 // readOnlyAnswer is the refusal the gate, or the row's own scopes, answer token on route, and
-// empty where the row's handler runs: READ_ONLY_TOKEN on every row that is not a read, every
-// write among them; AS_OF_TOKEN_NOT_SERVED on every read but GET /api/v1/whoami, GET /api/v2/me
-// and the routes of kind answers for a token that carries a cut; OAUTH_SCOPE_REQUIRED on a read
-// whose scopes the token's credential does not hold, the scopes of an authority rule the probe
-// meets among them: each rule that holds, as gateV2Authorities holds it (holdsFor), for the probe
+// empty where the row's handler runs. Caller-introspection routes skip the read-class and cut
+// refusals. Elsewhere, every row that is not a read, every write among them, answers
+// READ_ONLY_TOKEN. For a token with a cut, a read other than GET /api/v1/whoami, GET /api/v2/me
+// or a route of kind answers returns AS_OF_TOKEN_NOT_SERVED. A read whose scopes the token's
+// credential does not hold returns OAUTH_SCOPE_REQUIRED. This includes the scopes of each
+// authority rule that holds, as gateV2Authorities holds it (holdsFor), for the probe
 // as the decoder reads it, which names no query key and no body member a read takes, so a rule
 // that holds for a key's absence (a list form that names no slug) holds for it. The class and the
 // kind are read from the declarations (declaredClass) and not from the mounted route, so a table
 // routes() or mountRow built wrong fails the walks rather than agreeing with the gate.
 func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
-	if route.Method != http.MethodGet {
-		return contracts.DispatchReadOnlyToken
-	}
-	name := route.Method + " " + route.Pattern
-	read := declaredClass(route)
-	switch {
-	case read.Writes != readWritesNothing:
-		return contracts.DispatchReadOnlyToken
-	case token.cut != "" && read.AsOf != asOfAnswers && name != asOfCallerRow && name != asOfCallerV2Row:
-		return contracts.DispatchAsOfTokenNotServed
-	case read.RefuseReadOnly:
-		return contracts.DispatchReadOnlyToken
+	if !route.CallerIntrospection {
+		if route.Method != http.MethodGet {
+			return contracts.DispatchReadOnlyToken
+		}
+		name := route.Method + " " + route.Pattern
+		read := declaredClass(route)
+		switch {
+		case read.Writes != readWritesNothing:
+			return contracts.DispatchReadOnlyToken
+		case token.cut != "" && read.AsOf != asOfAnswers && name != asOfCallerRow && name != asOfCallerV2Row:
+			return contracts.DispatchAsOfTokenNotServed
+		case read.RefuseReadOnly:
+			return contracts.DispatchReadOnlyToken
+		}
 	}
 	for _, scope := range route.OAuthScopes {
 		if !token.credential.Holds(scope) {
@@ -315,15 +319,15 @@ func (tally *readOnlyTally) count(want string) {
 
 // TestEveryRowAnswersEachReadOnlyTokenByItsClass builds every row's own chain as register does
 // (routeHandler), test hooks in, with the row's handler replaced by a counter, and sends each a
-// body and a valid Idempotency-Key under every kind of read-only token (readOnlyWalkTokens). A
-// row that is not a read answers 403 READ_ONLY_TOKEN with no challenge and never runs its
-// handler. A read runs its handler once for a token with no cut, unless the row's own scopes
-// refuse that token first (OAUTH_SCOPE_REQUIRED, which the gate never answers). The token with a
-// cut runs the handler of GET /api/v1/whoami, GET /api/v2/me and each row of kind answers in the
-// same way. Every other read answers that token 403 AS_OF_TOKEN_NOT_SERVED naming the cut and runs
-// nothing. GET /ws/live is walked the same way through its own chain (liveSocketHandler), with the
-// socket replaced, and answers the token with a cut 403 AS_OF_TOKEN_NOT_SERVED and every other
-// token 403 READ_ONLY_TOKEN. A row is counted once its assertions have run, and each token's count
+// body and a valid Idempotency-Key under every kind of read-only token (readOnlyWalkTokens).
+// Caller-introspection routes skip the read-class and cut refusals. Elsewhere, a non-read
+// answers 403 READ_ONLY_TOKEN without a challenge and never runs its handler. A read runs its
+// handler once for a token without a cut, unless the row's own scopes refuse it first
+// (OAUTH_SCOPE_REQUIRED, which the gate never answers). With a cut, GET /api/v1/whoami,
+// GET /api/v2/me and rows of kind answers do so; other reads answer 403 AS_OF_TOKEN_NOT_SERVED
+// naming the cut and run nothing. The walk replaces the socket in GET /ws/live's
+// own chain (liveSocketHandler); it answers the cut token 403 AS_OF_TOKEN_NOT_SERVED and
+// every other token 403 READ_ONLY_TOKEN. A row is counted once its assertions have run, and each token's count
 // is held to the rows the registered server mounts (its route index, one entry a row), so a walk
 // that skipped a row, or walked none, fails.
 func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
@@ -391,13 +395,14 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 }
 
 // TestTheMountedServerAnswersEachReadOnlyTokenByItsClass walks the server register mounted, test
-// hooks in, with every kind of read-only token: every row that is not a read answers 403
-// READ_ONLY_TOKEN; every read that is not GET /api/v1/whoami or GET /api/v2/me and not of kind
-// answers answers the token with a cut 403 AS_OF_TOKEN_NOT_SERVED naming the cut; and every other
-// read answers its handler's own answer of its probe path, which is neither refusal nor a 401,
-// since the token resolved (or its scopes' OAUTH_SCOPE_REQUIRED, for a token that does not hold
-// them). GET /ws/live answers the token with a cut 403 AS_OF_TOKEN_NOT_SERVED naming the cut and
-// every other token 403 READ_ONLY_TOKEN. GET /api/v1/whoami and GET /api/v2/me answer every token
+// hooks in, with every kind of read-only token. Caller-introspection routes skip the read-class
+// and cut refusals. Elsewhere, non-reads answer 403 READ_ONLY_TOKEN and reads other than
+// GET /api/v1/whoami, GET /api/v2/me and rows of kind answers answer a cut token
+// 403 AS_OF_TOKEN_NOT_SERVED naming the cut. A route that passes the limited-token gate gives
+// its handler's own answer of its probe path, neither limited-token refusal nor a 401, since the
+// token resolved (or its scopes' OAUTH_SCOPE_REQUIRED, for a token that does not hold them).
+// GET /ws/live answers the cut token 403 AS_OF_TOKEN_NOT_SERVED naming the cut and every other
+// token 403 READ_ONLY_TOKEN. GET /api/v1/whoami and GET /api/v2/me answer every token
 // 200 with the cut it carries, null for none, and GET /ws/doc/{room}, which reads no broker token
 // at all, answers 401. A row is counted once its assertions have run, and each token's count is
 // held to the rows the registered server mounts, as the walk above is.
@@ -429,6 +434,9 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 				if why := notTheGatesRefusal(response, want, token.cut); why != "" {
 					t.Errorf("%s: %s %s, want 403 %s", token.name, name, why, want)
 				}
+			}
+			if name == introspectionDocument && response.Code != http.StatusOK {
+				t.Errorf("%s: %s answered %d %s, want 200", token.name, name, response.Code, response.Body.String())
 			}
 			if name == asOfCallerRow || name == asOfCallerV2Row {
 				wantCut := "null"
@@ -530,7 +538,7 @@ func withRouteRegistry(t *testing.T, routes []routeDecl) {
 	t.Helper()
 	kept := routeRegistry
 	routeRegistry = routes
-	t.Cleanup(func() { routeRegistry = kept })
+	testcleanup.Add(t, func() { routeRegistry = kept })
 }
 
 // routeChange is one change a negative control makes to the declaration of route, named
@@ -679,10 +687,10 @@ var agentTokenLookup = regexp.MustCompile(`(?is)\bfrom\s+agent_(read_)?tokens\s+
 // TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate: the read-only gate resolves a personal
 // token before the route does, and a token that does not resolve is answered as it was before the
 // gate, by the layer that answered it then. An unknown dsp_ bearer, a revoked one and a revoked
-// read-only one are each sent to the two rows that take no credential (GET /api/v1 and GET
-// /api/v1/schema/blocks), which answer 200, and to GET /api/v1/limits, GET /api/v1/issues/{key}
-// and a keyed POST /api/v1/issues, which answer the refusal optionalActor gives each: 401
-// UNAUTHORIZED "invalid bearer token" for the unknown one, 401 TOKEN_REVOKED for the revoked ones.
+// read-only one are each sent to the rows that take no credential (GET /api/v1, GET
+// /api/v1/schema/blocks and GET /api/v2/openapi), which answer 200. GET /api/v1/limits,
+// GET /api/v1/issues/{key} and a keyed POST /api/v1/issues answer the refusal optionalActor gives
+// each: 401 UNAUTHORIZED "invalid bearer token" for the unknown one, 401 TOKEN_REVOKED for the revoked ones.
 // Every statement each request ran, its handler's and the work it detached, is read through a
 // tracer on the server's pool: none writes, and exactly one looks the token up, so the gate
 // resolved it once and every later layer read the refusal it carried.
@@ -729,6 +737,7 @@ func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/v1", "", true},
 		{http.MethodGet, "/api/v1/schema/blocks", "", true},
+		{http.MethodGet, "/api/v2/openapi", "", true},
 		{http.MethodGet, "/api/v1/limits", "", false},
 		{http.MethodGet, "/api/v1/issues/" + issue, "", false},
 		{http.MethodPost, "/api/v1/issues", `{"project":"TEST","title":"Never created"}`, false},

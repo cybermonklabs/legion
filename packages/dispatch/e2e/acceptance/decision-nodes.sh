@@ -1417,7 +1417,7 @@ pairing_verdict
 # block stands in no document - an ask on the issue itself, or one a person removed from its spec
 # - names none in entries, and the old member answers it under the block id its asks row names: ""
 # where the row names none. Each decision's stale, changed_version and changed_at are held equal
-# in both too, but the handler fills both members' from one model.Decision (api/decisions.go,
+# in both too, but the handler fills both members' from one displaymodel.Decision (api/decisions.go,
 # decisionEntries), so that holds only the wiring, and the pass line claims the decisions and their
 # block ids alone.
 compare_members() {

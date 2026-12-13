@@ -11,6 +11,9 @@
     },
     "issue": {
       "$ref": "#/components/schemas/Issue"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

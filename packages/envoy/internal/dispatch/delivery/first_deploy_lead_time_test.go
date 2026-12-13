@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -30,7 +31,7 @@ func TestAPullRequestMergedBeforeItsRepositorysFirstDeployCountsNoLeadTime(t *te
 	first, later := day.Add(10*time.Hour), day.Add(12*time.Hour)
 	record := func(commit int, deployedAt time.Time) int64 {
 		t.Helper()
-		deploy, created, err := delivery.RecordDeploy(ctx, pool, model.Deploy{
+		deploy, created, err := delivery.RecordDeploy(ctx, pool, displaymodel.Deploy{
 			Repo: repo, Program: "widgets", Commit: fmt.Sprintf("%040x", commit), DeployedAt: deployedAt,
 			Source: "route", RecordedBy: model.Actor{Kind: "system", ID: "test"},
 		})

@@ -97,8 +97,10 @@ func (s *server) retireOperatorMachine(w http.ResponseWriter, r *http.Request, c
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// listOperatorGrants lists the live grants of the calling credential's operator's sessions and
-// those the operator approved, as GET /v1/grants lists them for that person.
+// listOperatorGrants lists the calling credential's operator's grants as GET /v1/grants lists
+// them for that person (writeApproverGrants): each live grant whose recorded approver is the
+// operator or a group that lists the operator, and each live grant of a session that acts for the
+// operator now.
 func (s *server) listOperatorGrants(w http.ResponseWriter, r *http.Request, cred enroll.Credential) {
 	operator, ok := s.operatorOf(w, cred)
 	if !ok {

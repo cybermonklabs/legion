@@ -1,4 +1,4 @@
-prosemirror-view 1.42.3 with two upstream changes, each in both files the package loads.
+prosemirror-view 1.42.3 with two upstream changes and one of the repository's own, each in both files the package loads.
 
 The focus handler of 1.42.9: upstream commit 2978d100a6, "Only sync selection on focus if it has
 changed at focus time, not right after"
@@ -17,12 +17,24 @@ reads the caret for it. Upstream's `forceFlush(always)` calls `flush(true)`; 1.4
 takes no argument and always reads the DOM selection, which is what `flush(true)` does, so the
 patch calls `flush()`.
 
+The delayed selection sync, the repository's own change. While a native drag selects text in
+Chrome, ProseMirror holds back writing its selection to the page, and when the press ends,
+`LeftMouseDown.done` queues a zero-delay timer that writes it. Chrome runs input events before
+that timer, so a click or a double-click right after the drag moves the page's selection before the
+timer runs and before ProseMirror reads the move, whose `selectionchange` is a later task.
+Unpatched, the timer then writes ProseMirror's old selection, the dragged words, over the reader's
+new one. Now the timer reads a page selection that moved since ProseMirror last read it
+(`DOMObserver.flush`) and does not write over it. During a composition, while a DOM change waits
+in the observer's queue or a flush is already scheduled, and wherever the page's selection is the
+one ProseMirror last read, the timer writes ProseMirror's selection as before.
+
 1.42.9 and later need prosemirror-model ^1.25.12, whose attribute check refuses Milkdown 7.22.1's
-image with no title, so the repository stays on 1.42.3 and takes these changes alone. Delete this
-patch once the repository resolves prosemirror-view 1.43.0 or later.
+image with no title, so the repository stays on 1.42.3 and takes the two upstream changes alone.
+They go once the repository resolves prosemirror-view 1.43.0 or later; the third change stays
+until upstream holds an equivalent.
 
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..77446011b413617673f18d18e96e8359ed8d00f2 100644
+index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..e25cebc979f52146892ed18a1b998adbef6b7939 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -3018,7 +3018,6 @@ editHandlers.keydown = function (view, _event) {
@@ -52,7 +64,19 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..77446011b413617673f18d18e96e8359
  };
  editHandlers.keyup = function (view, event) {
    if (event.keyCode == 16) view.input.shiftKey = false;
-@@ -3667,9 +3665,15 @@ handlers.focus = function (view) {
+@@ -3283,7 +3281,10 @@ var LeftMouseDown = function (_MouseDown) {
+         this.view.domObserver.start();
+       }
+       if (this.delayedSelectionSync) setTimeout(function () {
+-        if (!_this9.view.isDestroyed) selectionToDOM(_this9.view);
++        var view = _this9.view;
++        if (view.isDestroyed) return;
++        var observer = view.domObserver;
++        if (!view.composing && observer.queue.length == 0 && observer.flushingSoon < 0 && !observer.currentSelection.eq(view.domSelectionRange())) observer.flush();else selectionToDOM(view);
+       });
+     }
+   }, {
+@@ -3667,9 +3668,15 @@ handlers.focus = function (view) {
      view.dom.classList.add("ProseMirror-focused");
      view.domObserver.start();
      view.focused = true;
@@ -71,7 +95,7 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..77446011b413617673f18d18e96e8359
    }
  };
  handlers.blur = function (view, _event) {
-@@ -4378,10 +4382,13 @@ var DOMObserver = function () {
+@@ -4378,10 +4385,13 @@ var DOMObserver = function () {
    }, {
      key: "forceFlush",
      value: function forceFlush() {
@@ -86,7 +110,7 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..77446011b413617673f18d18e96e8359
      }
    }, {
 diff --git a/dist/index.js b/dist/index.js
-index 012237dd813a21d86d6d527263b49c5af0a0e2f0..0f5ab7a7484592d1096afc7a3334178ca3025641 100644
+index 012237dd813a21d86d6d527263b49c5af0a0e2f0..066a5be9e7cf814813e71dfd80e8438a2252455d 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -3198,8 +3198,6 @@ editHandlers.keydown = (view, _event) => {
@@ -117,7 +141,25 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..0f5ab7a7484592d1096afc7a3334178c
  };
  editHandlers.keyup = (view, event) => {
      if (event.keyCode == 16)
-@@ -3908,10 +3907,15 @@ handlers.focus = view => {
+@@ -3457,8 +3456,15 @@ class LeftMouseDown extends MouseDown {
+         }
+         if (this.delayedSelectionSync)
+             setTimeout(() => {
+-                if (!this.view.isDestroyed)
+-                    selectionToDOM(this.view);
++                let view = this.view;
++                if (view.isDestroyed)
++                    return;
++                let observer = view.domObserver;
++                if (!view.composing && observer.queue.length == 0 && observer.flushingSoon < 0 &&
++                    !observer.currentSelection.eq(view.domSelectionRange()))
++                    observer.flush();
++                else
++                    selectionToDOM(view);
+             });
+     }
+     up(event) {
+@@ -3908,10 +3914,15 @@ handlers.focus = view => {
          view.dom.classList.add("ProseMirror-focused");
          view.domObserver.start();
          view.focused = true;
@@ -137,7 +179,7 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..0f5ab7a7484592d1096afc7a3334178c
      }
  };
  handlers.blur = (view, _event) => {
-@@ -4711,12 +4715,15 @@ class DOMObserver {
+@@ -4711,12 +4722,15 @@ class DOMObserver {
          if (this.flushingSoon < 0)
              this.flushingSoon = window.setTimeout(() => { this.flushingSoon = -1; this.flush(); }, 20);
      }

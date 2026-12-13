@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    `legion worker-shim` reads `unix://` worker-stream addresses as literal socket paths instead of
+    URLs.
+    URL parsing previously caused malformed `--connect` errors at worker-pane startup for
+    directory paths holding `?`, `#`, or invalid percent escapes.
+    Valid `%XX` escapes were decoded to different socket paths and now remain literal.
+time: 2026-12-08T17:45:41Z
+custom:
+    Issue: pr8165

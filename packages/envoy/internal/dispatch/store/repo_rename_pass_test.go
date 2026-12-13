@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -187,7 +186,7 @@ type passLog map[string]any
 // of the records logged so far.
 func capturePassLogs(t *testing.T) func() []passLog {
 	t.Helper()
-	var buffer bytes.Buffer
+	var buffer markedLog
 	logtest.SetDefault(t, slog.NewJSONHandler(&buffer, nil))
 	return func() []passLog {
 		var records []passLog
@@ -802,7 +801,7 @@ func TestARenamePassWhoseCountFailsSaysTheRowsLeftAreUnknown(t *testing.T) {
 	if pass.Failures != 2 || pass.Left != (RepoRenamesLeft{}) || pass.Err() == nil {
 		t.Fatalf("the pass = %+v (%v), want the line of the dropped table and the count failed, and the rows left unknown", pass, pass.Err())
 	}
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	slog.New(slog.NewTextHandler(&logs, nil)).Info("summary", pass.LogArgs()...)
 	if !strings.Contains(logs.String(), "failures=2 left=unknown") {
 		t.Errorf("the summary's counts = %s, want failures=2 left=unknown", logs.String())

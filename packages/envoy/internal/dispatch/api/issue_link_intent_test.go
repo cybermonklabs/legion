@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -189,8 +190,10 @@ func TestAnIssueLinkWhosePostCommitStepNeverRanIsStillReadByTheWindow(t *testing
 			t.Fatalf("the window posted a success on %s (%s) while the read #401's link owes was not made", posted.Head, posted.Title)
 		}
 	}
+	// S's conclusion moves from success, so S gets a new run; T's stays a failure, so the window
+	// patches the title of T's run (mergewindow's planPosts).
 	x.w.require(t, "the committed link, before any read",
-		windowCreate(x.s, "failure", "Not judged: the Dispatch issue of #401"), windowCreate(x.tt, "failure", "Not judged: the Dispatch issue of #401"))
+		windowCreate(x.s, "failure", "Not judged: the Dispatch issue of #401"), windowPatch(x.tt, "Not judged: the Dispatch issue of #401"))
 	if reads := x.h.GitHub.PullReads(); len(reads) != 0 {
 		t.Fatalf("REST reads before the window's pass = %+v, want none", reads)
 	}
@@ -203,7 +206,7 @@ func TestAnIssueLinkWhosePostCommitStepNeverRanIsStillReadByTheWindow(t *testing
 		t.Fatal("#401 still owes the window a read after the window's scheduled pass read it")
 	}
 	x.h.Pass()
-	x.w.require(t, "the scheduled pass that applies the link", windowCreate(x.s, "failure", "Held by #402"), windowCreate(x.tt, "success", windowFree(402)))
+	x.w.require(t, "the scheduled pass that applies the link", windowPatch(x.s, "Held by #402"), windowCreate(x.tt, "success", windowFree(402)))
 	reads := x.h.GitHub.PullReads()
 	if len(reads) != 1 || reads[0].Path != "/repos/"+mergewindowtest.Repo+"/pulls/401" || !x.h.GitHub.Minted(reads[0].Token) {
 		t.Fatalf("REST reads of pull requests = %+v, want one of #401 with an installation token the App minted, and none of #402", reads)
@@ -235,7 +238,7 @@ func TestAnIssueLinkCommitsWhileAHeadWriteHoldsThePullRequestsRow(t *testing.T) 
 			_ = headWrite.Rollback(context.Background())
 		}
 	}
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	if _, err := headWrite.Exec(ctx, `select from pull_request_heads where repo = $1 and number = 401 for no key update`, mergewindowtest.Repo); err != nil {
 		t.Fatalf("hold #401's head row as a head write does: %v", err)
 	}

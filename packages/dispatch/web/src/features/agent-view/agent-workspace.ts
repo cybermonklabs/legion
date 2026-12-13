@@ -9,6 +9,7 @@ import {
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
+import { holdHandOff } from "../../components/focus-place";
 import { buildAgentLivePath, parseAgentLivePath } from "../refs/page-routes";
 import type { AgentWorkspaceLinkState } from "../refs/WorkspaceLink";
 import { useLiveViews } from "./live-views";
@@ -35,6 +36,10 @@ interface PaneFocusRequests {
     sessionId: string;
     source: HTMLElement;
   } | null;
+  /** The element that held the focus in the pane area, outside the left pane, as the area
+   *  narrowed below two panes' room (`measure`). Once the left pane is the only pane, the left
+   *  pane takes that focus where it was lost, but only for a loss this tab's reader or viewport
+   *  caused (`focusOnNarrowing`). */
   narrowing: Element | null;
 }
 
@@ -48,7 +53,7 @@ export interface AgentWorkspace {
   close: (sessionId: string) => void;
   focusOnClose: () => void;
   focusOnEntry: () => void;
-  focusOnNarrowing: () => void;
+  focusOnNarrowing: (caused: () => boolean) => void;
   focusPane: (pane: AgentPane) => void;
   invalid: string | null;
   left: string | null;
@@ -94,6 +99,8 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     paneFocus.current = { paneClose: null, paneEntry: null, paneFollow: null, narrowing: null };
   }
   const pendingPaneFocus = paneFocus.current;
+  // What lets go of the reader's press that the pane area's narrowing holds (`measure`).
+  const narrowingHold = useRef(() => {});
   // An ordinary link from another page still opens its target when the old split no longer fits.
   const left =
     !settling &&
@@ -110,19 +117,32 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     if (!shown || box === null) {
       setAreaWidth(null);
       pendingPaneFocus.narrowing = null;
+      narrowingHold.current();
       return;
     }
+    // The width this effect last measured. A measure that finds the same width commits nothing.
+    let measured: number | null = null;
     const measure = () => {
       const width = box.getBoundingClientRect().width;
+      const changed = width !== measured;
+      measured = width;
       const focused = document.activeElement;
+      const narrow = compact || !fitsTwoPanes(width);
       if (
-        (compact || !fitsTwoPanes(width)) &&
+        narrow &&
         paneElement(box, "right") !== null &&
         focused !== null &&
         box.contains(focused) &&
         !paneElement(box, "left")?.contains(focused)
       ) {
         pendingPaneFocus.narrowing = focused;
+      }
+      // Keeps a live narrowing press through React's deferred width commit, covering both panes
+      // and their shared controls. An unchanged-width measurement needs no hold (see
+      // `components/focus-place.ts`).
+      if (narrow && changed && box.parentElement?.contains(focused)) {
+        narrowingHold.current();
+        narrowingHold.current = holdHandOff();
       }
       setAreaWidth(width);
     };
@@ -170,11 +190,17 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     },
     [sessionAt]
   );
-  const focusOnNarrowing = () => {
+  // The left pane takes a focus the pane area's narrowing took (`narrowing`) once it is the only
+  // pane, and only where `caused`, the shell's focus fallback's one test of a cause
+  // (`useWorkspaceFocusFallback`), says this tab's reader or viewport caused the loss. A sidebar
+  // shown in another tab, or a live update, narrows the area as much at a fixed
+  // viewport and is no act of this tab's reader's: its loss stays on the body, with no scroll.
+  const focusOnNarrowing = (caused: () => boolean) => {
+    narrowingHold.current();
     const focused = pendingPaneFocus.narrowing;
     if (focused === null || right !== null || paneElement(area.current, "left") === null) return;
     pendingPaneFocus.narrowing = null;
-    if (focusLostFrom(focused)) focusPane("left");
+    if (focusLostFrom(focused) && caused()) focusPane("left");
   };
 
   const focusOnClose = () => {

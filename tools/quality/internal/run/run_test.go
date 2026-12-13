@@ -337,9 +337,9 @@ func TestDeadlineIsFailed(t *testing.T) {
 }
 
 func TestRunThatIgnoresItsDeadlineIsAbandoned(t *testing.T) {
-	saved := abandonAfter
-	abandonAfter = 20 * time.Millisecond
-	t.Cleanup(func() { abandonAfter = saved })
+	savedAbandon, savedSide := abandonAfter, sideAbandonAfter
+	abandonAfter, sideAbandonAfter = 20*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { abandonAfter, sideAbandonAfter = savedAbandon, savedSide })
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	tool := shellTool()
@@ -357,6 +357,86 @@ func TestRunThatIgnoresItsDeadlineIsAbandoned(t *testing.T) {
 		requireReason(t, row, "did not end within 30ms")
 	case <-time.After(10 * time.Second):
 		t.Fatal("Execute waited for a Run that ignores its context")
+	}
+}
+
+// TestSideDeadlineWaitsForTheRunsCleanupError: a Run that returns its own error some time after
+// its side's deadline, later than abandonAfter and sooner than sideAbandonAfter, reaches the row
+// with that error.
+func TestSideDeadlineWaitsForTheRunsCleanupError(t *testing.T) {
+	savedAbandon, savedSide := abandonAfter, sideAbandonAfter
+	abandonAfter, sideAbandonAfter = 20*time.Millisecond, time.Minute
+	t.Cleanup(func() { abandonAfter, sideAbandonAfter = savedAbandon, savedSide })
+	tool := shellTool()
+	tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
+		<-ctx.Done()
+		time.Sleep(100 * time.Millisecond)
+		return Result{}, errors.New("cleanup x: its tails")
+	}
+	env := fakeEnv(t, map[string]string{"a.sh": "shell"})
+	env.Deadline = 200 * time.Millisecond
+	row := Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
+	requireStatus(t, row, StatusFailed)
+	if want := "base: did not end within 200ms: cleanup x: its tails"; row.Reason != want {
+		t.Fatalf("Reason = %q, want %q", row.Reason, want)
+	}
+	if !tool.ran("base") {
+		t.Fatalf("the base side did not run: %v", tool.calls)
+	}
+}
+
+// TestRunThatIgnoresTheReportsDeadlineIsAbandonedSoon: once the report's context has ended, a Run
+// that ignores its context is left behind after abandonAfter, not sideAbandonAfter, whether the
+// report's context ends first or ends while within waits on the side's own deadline, and the row
+// names the report's cause. The Run records whether the report's context had ended when its own
+// context did, so each subtest fails unless its order held.
+func TestRunThatIgnoresTheReportsDeadlineIsAbandonedSoon(t *testing.T) {
+	savedAbandon, savedSide := abandonAfter, sideAbandonAfter
+	abandonAfter, sideAbandonAfter = 20*time.Millisecond, time.Minute
+	t.Cleanup(func() { abandonAfter, sideAbandonAfter = savedAbandon, savedSide })
+	for _, order := range []struct {
+		name         string
+		side, report time.Duration
+		reportFirst  bool
+	}{
+		{"the report's context ends first", time.Minute, 30 * time.Millisecond, true},
+		{"the side's deadline ends first", 200 * time.Millisecond, time.Second, false},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			reportCtx, cancel := context.WithTimeoutCause(context.Background(), order.report, errors.New("the report's 14m0s deadline passed"))
+			defer cancel()
+			release := make(chan struct{})
+			t.Cleanup(func() { close(release) })
+			reportEnded := make(chan bool, 1)
+			tool := shellTool()
+			tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
+				<-ctx.Done()
+				reportEnded <- reportCtx.Err() != nil
+				<-release
+				return Result{}, nil
+			}
+			env := fakeEnv(t, map[string]string{"a.sh": "shell"})
+			env.Deadline = order.side
+			done := make(chan Row, 1)
+			go func() { done <- Execute(reportCtx, tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}}) }()
+			select {
+			case row := <-done:
+				requireStatus(t, row, StatusFailed)
+				if want := "base: the report's 14m0s deadline passed"; row.Reason != want {
+					t.Fatalf("Reason = %q, want %q", row.Reason, want)
+				}
+				if !tool.ran("base") {
+					t.Fatalf("the base side did not run: %v", tool.calls)
+				}
+				// Execute has returned, so within has cancelled the Run's context, and the Run has
+				// sent or is about to send.
+				if ended := <-reportEnded; ended != order.reportFirst {
+					t.Fatalf("the report's context had ended (%v) when the Run's context ended, want %v", ended, order.reportFirst)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("Execute waited toward sideAbandonAfter for a Run that ignores the report's deadline")
+			}
+		})
 	}
 }
 
@@ -607,9 +687,11 @@ func TestConfigurationInNeitherSideIsFailed(t *testing.T) {
 	tool := fakeRyl(t)
 	row := Execute(context.Background(), tool, env, changes)
 	requireStatus(t, row, StatusFailed)
-	requireReason(t, row, ".ryl.toml")
 	if len(tool.calls) != 0 {
 		t.Fatalf("the tool was called with no configuration: %v", tool.calls)
+	}
+	if want := "the configuration file .ryl.toml is in neither the base nor the head"; row.Reason != want {
+		t.Fatalf("configuration failure = %q, want the original error %q", row.Reason, want)
 	}
 }
 
