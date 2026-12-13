@@ -1,0 +1,1 @@
+{"claim":{"actor":{"kind":"session","id":"CLMHOLDAA\rCLMHOLDBB","origin":{"session_title":"CLMORIGAA\nCLMORIGBB"}},"at":"2026-12-13T17:28:21.852762Z"},"code":"CLAIM_CONTENDED","error":"session CLMHOLDAA\rCLMHOLDBB (CLMORIGAA\nCLMORIGBB) holds the claim on CAPB-2 as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"}

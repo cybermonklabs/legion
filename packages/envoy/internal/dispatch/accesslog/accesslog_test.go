@@ -917,3 +917,106 @@ func TestRouteOfUsesTheRequestsRecorder(t *testing.T) {
 		})
 	}
 }
+
+func TestAPathWithALoneCRIsLoggedByItsRoute(t *testing.T) {
+	const (
+		matchedRoute = "/api/v1/asks/{id}/followers/{session_id}"
+		sideA        = "SIDEAAA"
+		sideB        = "SIDEBBB"
+	)
+	for _, row := range []struct {
+		name       string
+		route      string
+		target     string
+		wantPath   string
+		forbidLeak bool
+	}{
+		{
+			name:       "matched route with lone CR",
+			route:      matchedRoute,
+			target:     "/api/v1/asks/ask-1/followers/" + sideA + "%0D" + sideB,
+			wantPath:   matchedRoute,
+			forbidLeak: true,
+		},
+		{
+			name:       "matched route with lowercase percent lone CR",
+			route:      matchedRoute,
+			target:     "/api/v1/asks/ask-1/followers/" + sideA + "%0d" + sideB,
+			wantPath:   matchedRoute,
+			forbidLeak: true,
+		},
+		{
+			name:       "matched route with trailing lone CR",
+			route:      matchedRoute,
+			target:     "/api/v1/asks/ask-1/followers/" + sideA + sideB + "%0D",
+			wantPath:   matchedRoute,
+			forbidLeak: true,
+		},
+		{
+			name:       "unmatched route with lone CR",
+			route:      "unmatched",
+			target:     "/api/v1/no-such-route/" + sideA + "%0D" + sideB,
+			wantPath:   "-",
+			forbidLeak: true,
+		},
+		{
+			name:     "matched route ordinary path",
+			route:    matchedRoute,
+			target:   "/api/v1/asks/ask-1/followers/session-clean",
+			wantPath: "/api/v1/asks/ask-1/followers/session-clean",
+		},
+		{
+			name:     "matched route LF path",
+			route:    matchedRoute,
+			target:   "/api/v1/asks/ask-1/followers/" + sideA + "%0A" + sideB,
+			wantPath: "/api/v1/asks/ask-1/followers/" + sideA + "%0A" + sideB,
+		},
+		{
+			name:     "matched route CRLF path",
+			route:    matchedRoute,
+			target:   "/api/v1/asks/ask-1/followers/" + sideA + "%0D%0A" + sideB,
+			wantPath: "/api/v1/asks/ask-1/followers/" + sideA + "%0D%0A" + sideB,
+		},
+		{
+			name:     "matched route literal backslash-r path",
+			route:    matchedRoute,
+			target:   "/api/v1/asks/ask-1/followers/" + sideA + "%5Cr" + sideB,
+			wantPath: "/api/v1/asks/ask-1/followers/" + sideA + "%5Cr" + sideB,
+		},
+		{
+			name:     "unmatched route ordinary path",
+			route:    "unmatched",
+			target:   "/api/v1/no-such-route/clean-item",
+			wantPath: "/api/v1/no-such-route/clean-item",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			request := httptest.NewRequest(http.MethodPut, row.target, nil)
+			Handler(row.route, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
+				ServeHTTP(httptest.NewRecorder(), request)
+			got := line(t, logged)
+			wantRoute := "route=" + row.route + " "
+			wantPath := "path=" + row.wantPath + " "
+			if !strings.Contains(got, wantRoute) {
+				t.Errorf("access-log line missing expected route field %q", wantRoute)
+			}
+			if !strings.Contains(got, wantPath) {
+				t.Errorf("access-log line missing expected path field %q", wantPath)
+			}
+			if row.forbidLeak {
+				lower := strings.ToLower(got)
+				for _, forbidden := range []struct{ label, needle string }{
+					{"side-a", strings.ToLower(sideA)},
+					{"side-b", strings.ToLower(sideB)},
+					{"percent-0d", "%0d"},
+					{"escaped-r", `\r`},
+				} {
+					if strings.Contains(lower, forbidden.needle) {
+						t.Errorf("access-log line leaked forbidden lone-CR path fragment (%s)", forbidden.label)
+					}
+				}
+			}
+		})
+	}
+}
