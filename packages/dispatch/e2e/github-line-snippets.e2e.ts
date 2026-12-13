@@ -18,6 +18,7 @@ import {
   createIssue,
   createMessage,
   createProject,
+  getIssue,
   mintAgentToken,
   patchIssue,
   publishAgentStreamFrame,
@@ -53,7 +54,6 @@ import {
   referenceSession,
   SESSION_ID,
 } from "./reference-surfaces";
-import { insertExternalLink } from "./seed";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 import { dispatchOrigin, verifiedPeople } from "./verified-identity";
@@ -786,7 +786,11 @@ test("metadata edits cannot grant private source", async ({ page }) => {
       await expectReads(bob, source, version, "none", `bob before his edits (${visibility})`);
       await putProjectDefaultRepository("BOBS", source.repo, { login: "bob" });
       await patchIssue(issue.key, { repo: source.repo }, { login: "bob" });
-      await insertExternalLink(issue.key, linkTo(source));
+      await patchIssue(issue.key, { external_links: [{ url: linkTo(source) }] }, { login: "bob" });
+      expect(
+        (await getIssue(issue.key, { login: "bob" })).external_links?.map((link) => link.url),
+        "the link bob wrote on his own issue"
+      ).toEqual([linkTo(source)]);
       await sql(
         "insert into pull_request_heads (repo, number, head_sha, head_ref, state, issue_key, attribution_source, title, url, event_at) " +
           `values ('${source.repo}', ${41 + index}, '${source.commit}', '${issue.key.toLowerCase()}-work', 'open', ` +
