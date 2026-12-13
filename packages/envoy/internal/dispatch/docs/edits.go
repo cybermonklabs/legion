@@ -3873,8 +3873,8 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 	// carries the refusal of a `with` that renders to no text, the hard breaks, the whitespace at
 	// the text's edges and the anchor marks it strips, and reusing this paragraph would change
 	// all four. HTML the parser reads as a block goes there too: the Proof schema holds no block
-	// of HTML, so that text names no block, and where it lands it is inline text, as it is today
-	// (pmdoc's dropHTMLFlowLines), which the read-back refusals judge. Every other refusal of the
+	// of HTML, so that text names no block, and where it lands it is inline text, as it is today,
+	// which the read-back refusals judge. Every other refusal of the
 	// parse is the caller's to read, as an insert's markdown is: the parse's own refusal says
 	// which, since the name uploadedInput gives it does not carry the refusal it wraps.
 	//

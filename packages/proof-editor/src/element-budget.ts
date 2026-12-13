@@ -3,8 +3,8 @@
  * plugins left, before the ProseMirror document is built from it, so that markdown making more
  * elements than a write may is refused without building that document.
  *
- * Each node weighs what it makes, in units of an inline node (`elementWeight` in
- * packages/envoy/internal/dispatch/pmdoc/elements.go gives the units and why): a block three, and
+ * Each node weighs what it makes, in units of an inline node, with the weights of pmdoc's
+ * elements.go (packages/envoy/internal/dispatch/pmdoc): a block three, and
  * three more for each block the tree makes of it that the syntax tree holds no node for (the empty
  * paragraph of a container holding nothing or of a list item opening with another block, and the
  * empty row of a table with no body row); a table cell four; a hard break three; raw HTML two; an
