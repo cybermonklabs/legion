@@ -10,10 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 )
 
-// The listener the rig runs is the one production runs: built from the commit the pinned image
-// carries, with nothing in its tree modified. A binary of any other tree is refused naming the
-// revision it was built from and the pinned one, so a proof cannot pass against this checkout's
-// listener and say it ran production's.
+// A proof must not pass against this checkout's listener just because the same change made it
+// accept the head's behavior. Its target is the deployment configuration's pin.
 func TestAListenerOfAnotherTreeIsRefusedAsThePinnedOne(t *testing.T) {
 	t.Parallel()
 	binary := testbuild.EnvoyBinary(t, "./cmd/listener")

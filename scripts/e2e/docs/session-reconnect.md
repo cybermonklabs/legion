@@ -73,7 +73,7 @@ Use the untagged `go test ./internal/daemon -run '^TestW4'` reader and judgment 
 
 ## Base controls
 
-Add `--base-commit <rev>` to one selected case to measure the base's plugins against the same head driver and pinned production listener:
+Add `--base-commit <rev>` to one selected case to measure the base's plugins against the same head driver and pinned listener:
 
 ```sh
 bash scripts/e2e/session-reconnect.sh --end heartbeat-stopped --state idle --base-commit <base>
@@ -93,6 +93,8 @@ The driver chooses this binary for the shim before admitting the claim; the rig'
 Its `shim-input` is `supplied` when the prebuilt base CLI was selected, `unnecessary` when production sources match and D3 selected the head shim, `built` for a fallback base build, or `not-supplied` when matching production sources need no base binary.
 `base-production-diff.txt` retains the comparison that chose the shim.
 The scratch plugin tree is removed on exit; a fallback-built base shim and its build log remain in the evidence directory.
+Before the shared rig starts, the entry script's EXIT trap owns that scratch tree.
+The script then hands the tree to the rig as its work directory, so the rig removes the base plugins before its final verdict.
 The base must emit no `envoy-watchdog:` line.
 
 A base failure is not converted to success.
@@ -147,10 +149,14 @@ Neither input contains a token or secret.
 
 ## Outcomes and evidence
 
-The library prints its final `session reconnect e2e: PASS in <n>s (evidence: <dir>)` or `session reconnect e2e: FAIL at <check> after <n>s (evidence: <dir>)` line after teardown.
-A setup refusal exits 2; proof and teardown failures exit nonzero.
-`driver-exit-status.txt` contains the actual driver status or `not-started`.
-`outcome.txt` retains step outcomes and every violation; `proof.log` retains their full context.
+The script ends with one standalone call to the shared proof library.
+The library's EXIT cleanup ends marked processes, removes its work directory, writes the status and outcome evidence, then prints `session reconnect e2e: PASS in <n>s (evidence: <dir>)` or `session reconnect e2e: FAIL at <check> after <n>s (evidence: <dir>)`.
+A metadata write failure prevents PASS and makes an otherwise successful run fail at `evidence`.
+A setup refusal exits 2; a failed run keeps a completed driver's nonzero status, while proof validation, wrapper or teardown failures after a status-0 driver remain nonzero.
+`driver-exit-status.txt` contains the actual driver status, recorded when its pipeline returns, or `not-started` when no status was collected.
+The latter includes setup failures and a signal that stopped the run before the driver returned.
+The library records this value directly, not by rereading the asynchronously written transcript.
+`outcome.txt`, written when `proof.log` exists, retains step outcomes and every violation; `proof.log` retains their full context.
 The driver appends observations immediately to `w4-<end>-<state>.results`, so an interrupted run keeps earlier readings.
 Raw session-list bodies, `/connz`, the transcript and pane stderr remain beside the daemon and NATS logs in the caller's evidence directory.
 Each head run retains the original session launch's generation and pane path.

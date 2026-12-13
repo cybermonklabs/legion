@@ -24,7 +24,7 @@
 #                   (require_nats_server, live_daemon_proof's too). It notes `go version`,
 #                   `$LEGION_OMP_PATH --version` and `nats-server --version`.
 #   pinned-listener the two pins of packages/daemon/internal/testenvoy/pinned.go: the listener
-#                   production runs (PinnedRelease, PinnedRevision, PinnedImage) and the
+#                   release production pins (PinnedRelease, PinnedRevision, PinnedImage) and the
 #                   envoy-infra release whose grants production's NATS users hold
 #                   (PinnedGrantsRelease, PinnedGrantsRevision). Each commit is fetched into a git
 #                   repository of the run's own under its work directory (live_rig_fetch) and
@@ -106,6 +106,7 @@ live_rig_repository=https://github.com/cybermonklabs/legion.git
 # control (live-rig-smoke.sh's `--leave-out grants`), which the entry script sets after sourcing
 # this file.
 live_rig_render_grants=yes
+live_rig_preserve_driver_status=no
 
 # live_rig_model MODEL prints the model a run of a proof that asks for MODEL takes, `standin` or
 # `gateway`, and refuses with exit 2, the reason on stderr, a MODEL the inputs cannot give: a
@@ -197,13 +198,19 @@ live_rig_pin() {
   awk -F'"' -v name="$1" '$0 ~ "^\t" name " +=" {print $2; exit}' "$root/packages/daemon/internal/testenvoy/pinned.go"
 }
 
-# live_rig_cleanup prints the run's last line through lib/run-verdict.sh, which
-# live-daemon-proof.sh sources: PASS only for a run that reached run_end, live_rig_proof's last
-# statement, so a run a signal ended reads FAIL. It first ends every process of the run still
-# alive, a driver a signal stopped among them, and only for a run that marked its processes.
-# A failed sweep is diagnosed before the remaining cleanup runs, then makes a status-0 run fail
-# at process-sweep; an existing non-zero status is kept.
-# It ignores SIGHUP before that sweep, and nothing restores it, since the run is exiting. A run
+live_rig_write_evidence() {
+  python3 - "$1" "$2" <<'PY'
+import pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+(root / "driver-exit-status.txt").write_text(sys.argv[2] + "\n")
+proof = root / "proof.log"
+if proof.exists():
+    outcomes = [line for line in proof.read_text().splitlines() if re.match(r"^(?:ok |FAIL |.*violation )", line)]
+    (root / "outcome.txt").write_text("\n".join(outcomes) + "\n")
+PY
+}
+
+# Cleanup ignores SIGHUP before sweeping marked processes, since the run is exiting. A run
 # that leads a session of its own, as an agent's bash tool starts it, has an orphaned process
 # group, which holds this shell, the driver, and the nats-server, listener and scratch Dispatch
 # the driver starts. In an issue pod the kernel (gVisor) sends SIGHUP and then SIGCONT to an
@@ -215,6 +222,12 @@ live_rig_pin() {
 live_rig_cleanup() {
   local status=$?
   trap '' HUP
+  if [ "${live_rig_preserve_driver_status:-no}" = yes ] && ! run_passed "$status"; then
+    case ${live_rig_driver_status:-not-started} in
+      not-started | 0) ;;
+      *) status=$live_rig_driver_status ;;
+    esac
+  fi
   if [ -n "$work" ] && [ "${LEGION_E2E_RUN:-}" = "$work" ]; then
     stop_marked_processes "$work" || {
       echo "the run's sweep of its own processes failed (stop_marked_processes exited $?), so a process of the run may still be running" >&2
@@ -224,6 +237,10 @@ live_rig_cleanup() {
   if [ -n "$work" ]; then
     rm -rf -- "$work" || echo "the run could not remove its work directory $work" >&2
   fi
+  live_rig_write_evidence "$evidence" "${live_rig_driver_status:-not-started}" || {
+    echo "the run could not record its driver status and outcomes in $evidence" >&2
+    [ "$status" -ne 0 ] || { status=1 check=evidence; }
+  }
   run_verdict "$status" \
     "$proof_label e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "$proof_label e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
@@ -234,11 +251,12 @@ live_rig_proof() {
   local base model_id key_from name repo listener_from grants_from build_info changed missing leftovers removed
   local line waited release revision image grants_release grants_revision ldflags live_rig_status=0 live_rig_proof_failed=''
   local -A pins=()
+  live_rig_driver_status=not-started
   proof_label=$1
   evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
   mkdir -p "$evidence"
   transcript_to "$evidence/transcript.log"
-  work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug.$$.XXXXXXXX")
+  work=${work:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug.$$.XXXXXXXX")}
   # Every program the run execs from here on carries its mark, and teardown and the EXIT trap read
   # the run's processes by it (marked_processes). The transcript's tee, started above, carries
   # none, so it outlives the trap's sweep and writes the run's last line.
@@ -246,6 +264,7 @@ live_rig_proof() {
   driver=$work/$slug.test
   started=$SECONDS
   trap live_rig_cleanup EXIT
+  rm -f -- "$evidence/proof.log" "$evidence/outcome.txt"
   test_name=${pattern%%/*}
   test_name=${test_name#^}
   test_name=${test_name%\$}
@@ -302,7 +321,7 @@ live_rig_proof() {
   done
   release=${pins[PinnedRelease]} revision=${pins[PinnedRevision]} image=${pins[PinnedImage]}
   grants_release=${pins[PinnedGrantsRelease]} grants_revision=${pins[PinnedGrantsRevision]}
-  note "the listener: $release ($revision), production's image $image; the grants: $grants_release ($grants_revision)"
+  note "the listener: $release ($revision), the pinned image $image; the grants: $grants_release ($grants_revision)"
   : >"$evidence/listener-build.log"
   # A grants.json an earlier run left in a reused evidence directory goes before anything is
   # built, so the driver reads only the one this run writes, and in the grants control none.
@@ -412,7 +431,6 @@ EOF
   # Envoy, Dispatch and NATS it reaches, who it is there and its credentials, and where its Oh My Pi
   # session is kept: the names the plugins and the daemon read. The rig names its own.
   : >"$evidence/daemon.log"
-  rm -f "$evidence/proof.log"
   env -u ENVOY_CONFIG_FILE -u ENVOY_MACHINE_ID -u ENVOY_URL -u ENVOY_TOKEN -u ENVOY_TOKEN_FILE \
     -u ENVOY_NATS_URL -u ENVOY_SESSION_ID -u ENVOY_ROLE_TOPICS -u ENVOY_INBOUND \
     -u DISPATCH_URL -u DISPATCH_PUBLIC_URL -u DISPATCH_HOST -u DISPATCH_PROXY_SOCKET -u DISPATCH_TOKEN \
@@ -433,6 +451,7 @@ EOF
     TMPDIR="$work" \
     "$driver" -test.count=1 -test.timeout="${LIVE_RIG_TEST_TIMEOUT:-90m}" -test.v -test.run "$pattern" 2>&1 |
     tee "$evidence/proof.log" || live_rig_status=${PIPESTATUS[0]}
+  live_rig_driver_status=$live_rig_status
   note "the driver exited $live_rig_status"
   # A driver that skipped, or whose -test.run matched nothing, exits 0 having proved nothing.
   if ! grep -qxF "=== RUN   $test_name" "$evidence/proof.log"; then

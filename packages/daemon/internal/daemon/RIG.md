@@ -139,7 +139,7 @@ It holds:
 
 - `model.txt`;
 
-- `listener.txt`: both pins, production's image, where each commit was fetched from (`checkout`, or the public repository) and the binary's build information;
+- `listener.txt`: both pins, the pinned image, where each commit was fetched from (`checkout`, or the public repository) and the binary's build information;
 
 - `listener-build.log`, every fetch and build of `pinned-listener`;
 
@@ -197,10 +197,12 @@ The reads a step makes:
 
 `packages/daemon/internal/testenvoy/pinned.go` holds two pins:
 
-- the listener production runs: `PinnedImage`, `PinnedRevision`, the commit that image was built from, and `PinnedRelease`, the release tag at that commit;
+- the listener release the deployment configuration pins: `PinnedImage`, `PinnedRevision`, the commit that image was built from, and `PinnedRelease`, the release tag at that commit;
 
 - the envoy-infra release whose NATS grants production's users hold: `PinnedGrantsRelease` and its commit, `PinnedGrantsRevision`.
   It is not the listener's commit: the deployment repository renders the hub's users with the envoy-infra package it pins, which moves apart from the listener's image.
+
+The configured listener pin can lead the latest successful apply, so it does not establish the deployed release.
 
 The reads that give them, which `pinned.go` names beside each, and the read of the session age that moves with them:
 

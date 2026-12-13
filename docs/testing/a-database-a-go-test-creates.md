@@ -175,7 +175,7 @@ A test that needs one of envoy's binaries takes it from
 `packages/daemon/internal/testbuild`'s `EnvoyBinary`, which builds each command once per test
 process and removes the directory when `testbuild.Main` ends the run.
 
-A test that needs the Envoy listener production runs, rather than the checkout's, takes `packages/daemon/internal/testenvoy`'s `Start` with the binary `testenvoy.PinnedBinary` answers:
+A test that needs the Envoy listener release production pins, rather than the checkout's, takes `packages/daemon/internal/testenvoy`'s `Start` with the binary `testenvoy.PinnedBinary` answers:
 the listener `scripts/e2e/lib/live-rig.sh` builds from the commit `pinned.go` names.
 `PinnedBinary` refuses a binary whose Go build information names another commit or a modified tree, and skips the test where the script named none.
 The package's own tests run the checkout's listener (`testbuild.EnvoyBinary(t, "./cmd/listener")`), since they hold the helper and not a release.

@@ -120,20 +120,7 @@ PY
   } >"$SESSION_RECONNECT_EVIDENCE_DIR/base.txt"
 fi
 
-status=0
-# The library owns its EXIT trap and verdict in this subshell; the outer trap owns only the base tree.
-(live_rig_proof 'session reconnect' session-reconnect "$pattern" "$SESSION_RECONNECT_EVIDENCE_DIR" pass gateway) | cat || status=${PIPESTATUS[0]}
-python3 - "$SESSION_RECONNECT_EVIDENCE_DIR" "$status" <<'PY'
-import pathlib, re, sys
-root = pathlib.Path(sys.argv[1])
-log = root / "transcript.log"
-text = log.read_text() if log.exists() else ""
-statuses = re.findall(r"the driver exited ([0-9]+)", text)
-raw_status = int(statuses[-1]) if statuses else None
-(root / "driver-exit-status.txt").write_text("not-started\n" if raw_status is None else f"{raw_status}\n")
-proof = root / "proof.log"
-if proof.exists():
-    outcomes = [line for line in proof.read_text().splitlines() if re.match(r"^(?:ok |FAIL |.*violation )", line)]
-    (root / "outcome.txt").write_text("\n".join(outcomes) + "\n")
-sys.exit(raw_status if raw_status else int(sys.argv[2]))
-PY
+# The rig must remove the base plugins before printing its final verdict.
+work=$base_work
+live_rig_preserve_driver_status=yes
+live_rig_proof 'session reconnect' session-reconnect "$pattern" "$SESSION_RECONNECT_EVIDENCE_DIR" pass gateway

@@ -6,9 +6,10 @@ body: >-
   liveness and clean-stop observations. Reject a resumed replacement as
   same-process evidence and correlate each head run's terminal watchdog record
   with its original launch. Accept exact-source prebuilt base CLI and real Cipher
-  inputs so repeated cases need no Go compilation. Refresh the production listener
+  inputs so repeated cases need no Go compilation. Refresh the configured listener
   fixture pin. Match controller smoke cards to their authenticated outbox key
-  while retaining the listener's original wire ID.
+  while retaining the listener's original wire ID. Write driver status and outcomes
+  before the final verdict so a metadata failure cannot follow PASS.
 time: 2026-12-13T00:52:14Z
 custom:
     Issue: pr9317

@@ -81,7 +81,7 @@ func TestTheRigBootsAndItsPartsWorkTogetherLive(t *testing.T) {
 	r.step("the-nats-server-restarts-on-its-reserved-ports-and-store", func() { r.smokeNATSRestart(controller) })
 }
 
-// smokeListener reads that the listener is production's: healthy, with production's session age
+// smokeListener reads that the listener is the pinned release: healthy, with the configured session age
 // (its /healthz's session_max_age, the session bucket's TTL); built from the pinned commit with its
 // tree unmodified, by the build information Go stamped into the binary; and on NATS under the name
 // the pinned listener gives each of its connections, which names its build (its bus's

@@ -7,9 +7,9 @@ import (
 	"testing"
 )
 
-// The listener release production runs, which the daemon's live-proof rig runs in place of this
-// checkout's: a check on the rig holds the head's daemon and plugins against the listener every
-// issue pod's sessions register with, not against one the same change could have moved too.
+// The listener release the deployment configuration pins, rather than this checkout's, keeps a
+// change from testing against a listener it also changed. The configured release may not yet
+// be applied.
 //
 // Each is read again the same way when production moves.
 // PinnedImage is `envoyImage` in the deployment repository's envoy-cluster/Pulumi.prod.yaml.
@@ -76,7 +76,7 @@ func CheckPinned(path string) error {
 	case built == "":
 		return fmt.Errorf("%s names no vcs.revision, so nothing says it was built from %s", path, PinnedRevision)
 	case built != PinnedRevision:
-		return fmt.Errorf("%s was built from %s, not from %s, the commit production's listener image %s carries", path, built, PinnedRevision, PinnedImage)
+		return fmt.Errorf("%s was built from %s, not from %s, the commit the pinned listener image %s carries", path, built, PinnedRevision, PinnedImage)
 	case settings["vcs.modified"] != "false":
 		return fmt.Errorf("%s was built from %s with its tree modified (vcs.modified=%q), so it is not that commit's listener", path, PinnedRevision, settings["vcs.modified"])
 	}
@@ -84,7 +84,7 @@ func CheckPinned(path string) error {
 }
 
 // PinnedBinary is the pinned listener the script built, checked (CheckPinned). With none named
-// the test skips, naming the script that builds it: a proof that says it runs production's
+// the test skips, naming the script that builds it: a proof that says it runs the pinned
 // listener must not run another one. A binary named and refused fails the test.
 func PinnedBinary(t testing.TB) string {
 	t.Helper()
