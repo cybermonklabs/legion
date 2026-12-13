@@ -354,9 +354,9 @@ describe("round-robin proxy", () => {
     expect(await answeredBy("/who")).toBe("b");
   });
 
-  test("a /_test/ request goes to both processes and answers A's, or a non-2xx of either", async () => {
+  test("a process-local room hook goes to both processes and answers A's, or a non-2xx of either", async () => {
     const hook = (headers: Record<string, string> = {}) =>
-      Bun.fetch(`${origin}/api/v1/live/_test/disconnect`, {
+      Bun.fetch(`${origin}/api/v1/artifacts/document/_test/hold-persistence`, {
         body: "payload",
         headers,
         method: "POST",
@@ -365,7 +365,7 @@ describe("round-robin proxy", () => {
     expect([pinned.status, await pinned.text()]).toEqual([200, "hook on a"]);
     for (const upstream of [a, b]) {
       expect(upstream.seen.map((seen) => [seen.method, seen.path, seen.body])).toEqual([
-        ["POST", "/api/v1/live/_test/disconnect", "payload"],
+        ["POST", "/api/v1/artifacts/document/_test/hold-persistence", "payload"],
       ]);
     }
     expect((await proxyRequests()).map((entry) => entry.upstream)).toEqual(["a", "b"]);
@@ -382,6 +382,45 @@ describe("round-robin proxy", () => {
     expect([aFailed.status, await aFailed.text()]).toEqual([404, "hook on a"]);
     // A fan-out took no turn either.
     expect(await answeredBy("/who")).toBe("a");
+  });
+
+  for (const path of [
+    "/api/v1/live/_test/disconnect",
+    "/api/v1/live/_test/rotate",
+    "/api/v1/artifacts/_test/quiesce",
+    "/api/v1/agents/session/stream/_test/publish?as=interrupt",
+  ]) {
+    test(`a server-fan-out hook enters A once without duplicating its key: ${path}`, async () => {
+      b.hookStatus = 409;
+      const response = await Bun.fetch(`${origin}${path}`, {
+        method: "POST",
+        body: "payload",
+        headers: { "X-Dispatch-E2E-Process": "b", "Idempotency-Key": "one-logical-hook" },
+      });
+      expect([response.status, await response.text()]).toEqual([200, "hook on a"]);
+      expect(a.seen.map((request) => [request.method, request.path, request.body])).toEqual([
+        ["POST", path, "payload"],
+      ]);
+      expect(b.seen).toEqual([]);
+      expect((await proxyRequests()).map((entry) => entry.upstream)).toEqual(["a"]);
+      a.hookStatus = 503;
+      const failed = await Bun.fetch(`${origin}${path}`, { method: "POST" });
+      expect([failed.status, await failed.text()]).toEqual([503, "hook on a"]);
+      expect(b.seen).toEqual([]);
+      expect(await answeredBy("/who")).toBe("a");
+    });
+  }
+
+  test("an interrupt fixture does not enter an older B when A is stopped", async () => {
+    await Bun.fetch(`${origin}/_proxy/stopped/a`, { method: "POST" });
+    const response = await Bun.fetch(
+      `${origin}/api/v1/agents/session/stream/_test/publish?as=interrupt`,
+      { method: "POST", body: '{"v":1,"outcome":"stopped","withdrawn":[]}' }
+    );
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ code: "TEST_HOOK_UNAVAILABLE" });
+    expect(a.seen).toEqual([]);
+    expect(b.seen).toEqual([]);
   });
 
   test("a /_proxy/ path is answered by the proxy and never forwarded", async () => {

@@ -17,10 +17,10 @@
  *    browser context, websocket upgrades included. The header wins. Any other value of any of
  *    them is refused (400), never read as no pin. A pinned request takes no turn from the
  *    alternation.
- *  - An HTTP request whose path contains `/_test/` (a `DISPATCH_TEST_HOOKS` route: close every
- *    live socket, quiesce every document) goes to both processes whatever its pin, since each
- *    holds its own connections and rooms, or to the remaining process alone while the other is
- *    stopped. The answer is A's, or the first non-2xx of A's and B's.
+ *  - Server-wide `/_test/` hooks already fan out through the shared database. They enter A once,
+ *    or the remaining process while A is stopped, so one keyed call cannot wait on its duplicate.
+ *    An `as=interrupt` fixture must enter A: a frozen B cannot configure that answer. Other,
+ *    process-local hooks still go to both processes, answering A's or the first non-2xx.
  *  - A path containing `/_proxy/` is the proxy's own and never forwarded: `GET /_proxy/requests`
  *    lists every HTTP request forwarded (`[{id, path, method, upstream}]`, path with its query), `GET
  *    /_proxy/sockets` every websocket relayed (`[{id, path, upstream, open, openedAt}]` in the
@@ -310,7 +310,7 @@ const listener = Bun.serve<RoundRobinSocket>({
   idleTimeout: 0,
   port: ports.dispatch.port,
   async fetch(request, server) {
-    const { pathname } = new URL(request.url);
+    const { pathname, searchParams } = new URL(request.url);
     if (pathname.includes("/_proxy/")) return answerOwn(request, pathname);
     if (captureRum && pathname === "/api/v2/rum") return receiveRum(request);
     const pin = pinOf(request, pathname);
@@ -343,6 +343,22 @@ const listener = Bun.serve<RoundRobinSocket>({
     }
     const targets = runningProcesses();
     if (targets.length === 0) return noProcessRunning();
+    const serverFanout =
+      pathname === "/api/v1/live/_test/disconnect" ||
+      pathname === "/api/v1/live/_test/rotate" ||
+      pathname === "/api/v1/artifacts/_test/quiesce" ||
+      /^\/api\/v1\/agents\/[^/]+\/stream\/_test\/publish$/.test(pathname);
+    if (serverFanout) {
+      if (searchParams.get("as") === "interrupt" && !targets.includes("a"))
+        return Response.json(
+          {
+            code: "TEST_HOOK_UNAVAILABLE",
+            error: "the interrupt fixture requires the current server on A",
+          },
+          { status: 503 }
+        );
+      return forward(request, targets.includes("a") ? "a" : targets[0], headers, body);
+    }
     if (targets.length === 1) return forward(request, targets[0], headers, body);
     const [a, b] = await Promise.all([
       forward(request, "a", headers, body),

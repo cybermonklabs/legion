@@ -6,6 +6,8 @@ import {
   type ConversationStage,
   compareFrozenParity,
   compareParity,
+  conversationStageDifferences,
+  conversationTreeText,
   expectedCandidate,
   FROZEN_THREAD_BASE,
   isThreadRegistryRead,
@@ -841,5 +843,64 @@ test("the CLI requires and judges frozen paired proof artifacts and their contro
     }
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+describe("canonical conversation body text", () => {
+  test("preserves paragraph boundaries without splitting inline text nodes", () => {
+    const tree = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "PARITY_agent_root." }] },
+        {
+          type: "blockquote",
+          content: [{ type: "paragraph", content: [{ type: "text", text: "Quoted root words." }] }],
+        },
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "The root " },
+            { type: "text", text: "pass" },
+            { type: "text", text: "age stays in this thread." },
+          ],
+        },
+      ],
+    };
+    expect(conversationTreeText(tree)).toBe(
+      "PARITY_agent_root. Quoted root words. The root passage stays in this thread."
+    );
+    const domShaped = {
+      type: "section",
+      content: [
+        { type: "p", content: [{ type: "text", text: "PARITY_agent_root." }] },
+        {
+          type: "blockquote",
+          content: [{ type: "p", content: [{ type: "text", text: "Quoted root words." }] }],
+        },
+        {
+          type: "p",
+          content: [
+            { type: "text", text: "The root " },
+            { type: "span", content: [{ type: "text", text: "pass" }] },
+            { type: "text", text: "age stays in this thread." },
+          ],
+        },
+      ],
+    };
+    expect(conversationTreeText(domShaped)).toBe(
+      "PARITY_agent_root. Quoted root words. The root passage stays in this thread."
+    );
+  });
+
+  for (const body of ["Root changed", "Rootcurrent", "Root cur rent"]) {
+    test(`does not normalize a real word change away: ${body}`, () => {
+      const stage = frozenProofs()[0].stages[0];
+      stage.drawn.turns[0].body = body;
+      expect(
+        conversationStageDifferences(stage, "alice", "agent/root").some((failure) =>
+          failure.includes(".body")
+        )
+      ).toBe(true);
+    });
   }
 });

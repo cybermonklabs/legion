@@ -24,7 +24,9 @@ import type {
   Surface,
 } from "./acceptance/inbox-thread-parity-compare";
 import {
+  CONVERSATION_TEXT_BLOCKS,
   conversationStageDifferences,
+  conversationTreeText,
   FROZEN_THREAD_BASE,
   isThreadRegistryRead,
   reversePinDifferences,
@@ -399,13 +401,6 @@ function readMessage(value: unknown): ReadMessage {
   };
 }
 
-/** The words a display tree renders, in order: the server's own reading of the stored text. */
-function renderedWords(node: unknown): string {
-  if (field(node, "type") === "text") return text(field(node, "text")) ?? "";
-  const content = field(node, "content");
-  return Array.isArray(content) ? content.map(renderedWords).join(" ") : "";
-}
-
 /** `withdrawnFromSession`'s rule over the server's attempts: the latest one to the session. */
 function withdrawnFor(deliveries: unknown[], session: string): boolean {
   const latest = deliveries.filter((attempt) => field(attempt, "session_id") === session).at(-1);
@@ -471,8 +466,7 @@ export async function readAuthoritativeConversation(
     turns: messages.map(
       (message): ConversationTurn => ({
         id: alias(message.id),
-        body:
-          message.deletedAt === null ? renderedWords(message.tree).replace(/\s+/g, " ").trim() : "",
+        body: message.deletedAt === null ? conversationTreeText(message.tree) : "",
         deleted: message.deletedAt !== null,
         edited: message.editedAt !== null && message.deletedAt === null,
         withdrawn: withdrawnFor(message.deliveries, THREAD_SESSION.session_id),
@@ -497,7 +491,7 @@ export async function watchConversation(
   aliases: Record<string, string>
 ): Promise<void> {
   await page.evaluate(
-    async ({ row, root, session, aliases }) => {
+    async ({ row, root, session, aliases, textBlocks }) => {
       const host = window as ConversationWindow;
       host.__selectedConversation?.stop();
       const whoami: unknown = await (await fetch("/auth/whoami")).json();
@@ -506,6 +500,11 @@ export async function watchConversation(
           ? String(whoami.login)
           : "";
       const words = (node: Element) => (node.textContent ?? "").replace(/\s+/g, " ").trim();
+      const bodyWords = (node: Node): string => {
+        if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
+        const content = [...node.childNodes].map(bodyWords).join("");
+        return textBlocks.includes(node.nodeName.toLowerCase()) ? `${content}\n` : content;
+      };
       const alias = (id: string) => aliases[id] ?? id;
       const read = (): ConversationObservation => {
         const pane = document.querySelector('[data-testid="inbox-pane"]');
@@ -530,7 +529,7 @@ export async function watchConversation(
               note.closest("p")?.remove();
             return {
               id: alias(node.getAttribute("data-inbox-thread-turn") ?? ""),
-              body: deleted ? "" : words(copy),
+              body: deleted ? "" : bodyWords(copy).replace(/\s+/g, " ").trim(),
               deleted,
               edited,
               withdrawn,
@@ -627,7 +626,13 @@ export async function watchConversation(
       };
       sample();
     },
-    { row: thread.row, root: thread.id, session: THREAD_SESSION.session_id, aliases }
+    {
+      row: thread.row,
+      root: thread.id,
+      session: THREAD_SESSION.session_id,
+      aliases,
+      textBlocks: CONVERSATION_TEXT_BLOCKS,
+    }
   );
 }
 
@@ -658,6 +663,7 @@ export async function readDrawnConversation(
   thread: ParityThread,
   aliases: Record<string, string>
 ): Promise<ConversationStage["drawn"]> {
+  // Whether this page already watches the row is a fact of this instant, not a state that settles.
   const installed = await page.evaluate(
     (row) => (window as ConversationWindow).__selectedConversation?.row === row,
     thread.row
@@ -810,8 +816,7 @@ export function returnedConversation(
     const id = aliases[message.id] ?? message.id;
     return {
       id,
-      body:
-        message.deletedAt === null ? renderedWords(message.tree).replace(/\s+/g, " ").trim() : "",
+      body: message.deletedAt === null ? conversationTreeText(message.tree) : "",
       deleted: message.deletedAt !== null,
       edited: message.editedAt !== null && message.deletedAt === null,
       withdrawn: withdrawnFor(message.deliveries, THREAD_SESSION.session_id),
@@ -1006,6 +1011,7 @@ export async function holdConversationEvents(page: Page): Promise<{
 }
 
 export async function conversationInteraction(page: Page): Promise<ConversationInteraction> {
+  // The observer records the interaction in the same read, so this one instant is the answer.
   const interaction = (await conversationObservation(page)).interaction;
   if (interaction === undefined) throw new Error("the conversation interaction was not recorded");
   return interaction;

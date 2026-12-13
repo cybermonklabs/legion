@@ -548,6 +548,8 @@ and shaping. Preserve current refusal/unavailable controls and compare with a no
 same-reader base-page conversation for relative update application. Both contexts receive
 corresponding live events together, with unheld HTTP responses; slower application fails
 without adding a numerical update deadline or a reselect/reload step.
+Body snapshots put spaces at semantic block boundaries and preserve inline text joins.
+After that normalization, the comparison is exact: joining or splitting words fails.
 
 The stale-response rows fetch and buffer the real old answer before changing state, then
 fulfill it after the newer selected result. The old list must contain the selected root,
@@ -657,6 +659,10 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
 For the old-client rows, `dispatch-e2e-page=b` takes each page and asset from the frozen base,
 and `dispatch-e2e-api=a` takes its API, sockets and `/auth` from the candidate. The spec checks
 those assignments in the proxy's request and socket records.
+The server-wide test hooks enter A once, because the server already fans them out through
+the shared database. In particular, the interrupt fixture must be configured on A: the
+frozen B build does not understand `as=interrupt`. Process-local room hooks still reach
+both processes.
 
 The same file also runs the candidate page against the frozen base server. Its page stays on A.
 With the API on A, it opens an older Agent conversation, marks its replies read, and sees A's

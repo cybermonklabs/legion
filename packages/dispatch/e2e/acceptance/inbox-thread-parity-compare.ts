@@ -170,6 +170,49 @@ export const CONTROLS = [
 ] as const;
 export type Control = (typeof CONTROLS)[number];
 
+export const CONVERSATION_TEXT_BLOCKS: readonly string[] = [
+  "paragraph",
+  "p",
+  "blockquote",
+  "codeblock",
+  "code_block",
+  "pre",
+  "heading",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "listitem",
+  "list_item",
+  "li",
+  "ul",
+  "ol",
+  "tablecell",
+  "table_cell",
+  "tableheader",
+  "table_header",
+  "td",
+  "th",
+  "tr",
+  "hardbreak",
+  "hard_break",
+  "br",
+];
+
+export function conversationTreeText(node: unknown): string {
+  const read = (value: unknown): string => {
+    if (value === null || typeof value !== "object") return "";
+    const type = "type" in value && typeof value.type === "string" ? value.type : "";
+    if (type === "text") return "text" in value && typeof value.text === "string" ? value.text : "";
+    const content =
+      "content" in value && Array.isArray(value.content) ? value.content.map(read).join("") : "";
+    return CONVERSATION_TEXT_BLOCKS.includes(type.toLowerCase()) ? `${content}\n` : content;
+  };
+  return read(node).replace(/\s+/g, " ").trim();
+}
+
 function unique<T extends { key: string }>(items: T[], what: string): Map<string, T> {
   const result = new Map<string, T>();
   for (const item of items) {
@@ -312,7 +355,7 @@ export function conversationStageDifferences(
       differences(want[field], got[field], `${at}.${field}`, out);
     if (want.deleted) differences("", got.body, `${at}.body`, out);
     else if (want.body === "") out.push(`${at}: the authoritative message has no rendered words`);
-    else if (got.body.replace(/\s+/g, "") !== want.body.replace(/\s+/g, ""))
+    else if (got.body !== want.body)
       out.push(`${at}.body: ${JSON.stringify(got.body)} -> expected ${JSON.stringify(want.body)}`);
   }
   return out;
