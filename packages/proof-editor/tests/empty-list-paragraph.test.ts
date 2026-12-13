@@ -132,8 +132,9 @@ for (const markdown of [
   test(`canonical list spelling survives both writers: ${JSON.stringify(markdown)}`, async () => {
     const engine = await createHeadlessProof({ blockId: null });
     const doc = engine.parseMarkdown(markdown);
-    expect(engine.serializeMarkdown(doc)).toBe(markdown);
-    expect(exactTree(engine.parseMarkdown(markdown).toJSON())).toEqual(exactTree(doc.toJSON()));
+    const saved = engine.serializeMarkdown(doc);
+    expect(saved).toBe(markdown);
+    expect(exactTree(engine.parseMarkdown(saved).toJSON())).toEqual(exactTree(doc.toJSON()));
     await withMarksEditor(
       markdown,
       ({ handle }) => {
@@ -143,6 +144,19 @@ for (const markdown of [
       },
       { proofMarks: false }
     );
+  });
+}
+
+for (const checked of [" ", "x"]) {
+  test(`an emptied task after a standalone table writes a bare hyphen: ${JSON.stringify(checked)}`, async () => {
+    const engine = await createHeadlessProof();
+    const read = tightRead(engine, `- | a |\n  | - |\n  | b |\n\n  - [${checked}] Z\n`);
+    const [doc, items] = emptyTask(read, "Z");
+    const saved = engine.serializeMarkdown(doc);
+    expect(saved).toBe("- | a |\n  | - |\n  | b |\n  -\n");
+    expect(itemTree(engine.parseMarkdown(saved))).toEqual(items);
+    await expectWritersKeep(engine, doc, items);
+    expect(engine.serializeMarkdown(engine.parseMarkdown("- a\n"))).toBe("- a\n");
   });
 }
 
@@ -254,26 +268,26 @@ test("an ordered sublist starting past 1 reads back under its parent's words", a
 // paragraph and then a sublist. Each writer must write the tight document so that it reopens with
 // the same items at every level: each item keeps its blocks, and the parent's words do not change.
 // A row whose empty sub-item writes its sublist's first line on its marker's line gives the exact
-// Markdown both writers write (`written`): the input's form, with `*` for its `-` bullets.
+// Markdown both writers write (`written`).
 const emptySubItemRows: readonly (readonly [
   markdown: string,
   written?: string,
   emptiedTask?: string,
 ])[] = [
-  ["- P\n  - - B\n", "* P\n  * * B\n"],
+  ["- P\n  - - B\n", "- P\n  - - B\n"],
   ["1. P\n   1. 1. B\n", "1. P\n   1. 1. B\n"],
-  ["- [ ] P\n  - - B\n", "* [ ] P\n  * * B\n"],
-  ["> - P\n>   - - B\n", "> * P\n>   * * B\n"],
-  ["- A\n- - - B\n", "* A\n* * * B\n"],
+  ["- [ ] P\n  - - B\n", "- [ ] P\n  - - B\n"],
+  ["> - P\n>   - - B\n", "> - P\n>   - - B\n"],
+  ["- A\n- - - B\n", "- A\n- - - B\n"],
   ["1. A\n2. 1. 1. B\n", "1. A\n2. 1. 1. B\n"],
-  ["- [ ] A\n- - - B\n", "* [ ] A\n* * * B\n"],
-  ["> - A\n> - - - B\n", "> * A\n> * * * B\n"],
+  ["- [ ] A\n- - - B\n", "- [ ] A\n- - - B\n"],
+  ["> - A\n> - - - B\n", "> - A\n> - - - B\n"],
   ["- P\n\n  -\n    -\n"],
   ["- P\n\n  -\n    1.\n"],
   ["- P\n\n  -\n    -\n      - B\n"],
   ["- P\n\n  -\n    2. B\n"],
-  ["- [ ] P\n\n  - [ ] X\n\n    - B\n", "* [ ] P\n  * * B\n", "X"],
-  ["- [ ] P\n- [ ] X\n\n  - B\n", "* [ ] P\n* * B\n", "X"],
+  ["- [ ] P\n\n  - [ ] X\n\n    - B\n", "- [ ] P\n  - - B\n", "X"],
+  ["- [ ] P\n- [ ] X\n\n  - B\n", "- [ ] P\n- - B\n", "X"],
 ];
 for (const [markdown, written, emptied] of emptySubItemRows) {
   const deleted = emptied === undefined ? "" : ` with ${JSON.stringify(emptied)} deleted`;
@@ -299,30 +313,23 @@ for (const [markdown, written, emptied] of emptySubItemRows) {
   });
 }
 
-// An emptied task followed by a code block, a quote or a footnote definition is written as a plain
-// item (`isEmptiedTaskBeforeBlock` in src/empty-list-paragraph.ts): remark's task writer would put
-// the task's box at the start of the line after the bare marker, and both readers would read the
-// box and the block outside the item. No Markdown reads an empty task back as a task, so the engine
-// must read each writing back as a plain item that holds the task's empty paragraph and then its
-// block, the code with its text. The first six rows are tight documents: three tasks as a task
-// list's second item, written as a bare marker with the block on the line after it, and three as
-// the first sub-item under words, written with the block on the sub-item's marker line, as a plain
-// first sub-item under words is (`withSubItemsOnMarkerLine`). The last three rows leave the nested
-// task spread, written the same way. Each writer gives the exact bytes `written`.
+// An emptied task before a code block, quote or footnote definition is written as a plain item:
+// a checkbox cannot stand before a line break. The block opens on the marker line. These rows
+// check the item's blocks, code text and checked state in both writers and on read-back.
 const emptiedTaskBlockRows: readonly (readonly [
   markdown: string,
   written: string,
   spread?: boolean,
 ])[] = [
-  ["- [ ] A\n- [ ] X\n  ```\n  x\n  ```\n", "* [ ] A\n*\n  ```\n  x\n  ```\n"],
-  ["- [ ] B\n- [ ] X\n  > q\n", "* [ ] B\n*\n  > q\n"],
-  ["- [ ] C[^n]\n- [ ] X\n  [^n]: note\n", "* [ ] C[^n]\n*\n  [^n]: note\n"],
-  ["- P\n  - [ ] X\n    ```\n    x\n    ```\n", "* P\n  * ```\n    x\n    ```\n"],
-  ["- P\n  - [ ] X\n    > q\n", "* P\n  * > q\n"],
-  ["- P[^m]\n  - [ ] X\n    [^m]: note\n", "* P[^m]\n  * [^m]: note\n"],
-  ["- P\n  - [ ] X\n\n    ```\n    x\n    ```\n", "* P\n  * ```\n    x\n    ```\n", true],
-  ["- P\n  - [ ] X\n\n    > q\n", "* P\n  * > q\n", true],
-  ["- P[^m]\n  - [ ] X\n\n    [^m]: note\n", "* P[^m]\n  * [^m]:\n        note\n", true],
+  ["- [ ] A\n- [ ] X\n  ```\n  x\n  ```\n", "- [ ] A\n- ```\n  x\n  ```\n"],
+  ["- [ ] B\n- [ ] X\n  > q\n", "- [ ] B\n- > q\n"],
+  ["- [ ] C[^n]\n- [ ] X\n  [^n]: note\n", "- [ ] C[^n]\n- [^n]: note\n"],
+  ["- P\n  - [ ] X\n    ```\n    x\n    ```\n", "- P\n  - ```\n    x\n    ```\n"],
+  ["- P\n  - [ ] X\n    > q\n", "- P\n  - > q\n"],
+  ["- P[^m]\n  - [ ] X\n    [^m]: note\n", "- P[^m]\n  - [^m]: note\n"],
+  ["- P\n  - [ ] X\n\n    ```\n    x\n    ```\n", "- P\n  - ```\n    x\n    ```\n", true],
+  ["- P\n  - [ ] X\n\n    > q\n", "- P\n  - > q\n", true],
+  ["- P[^m]\n  - [ ] X\n\n    [^m]: note\n", "- P[^m]\n  - [^m]:\n        note\n", true],
 ];
 for (const [markdown, written, spread = false] of emptiedTaskBlockRows) {
   test(`an emptied ${spread ? "spread " : "tight "}task before a block is written as a plain item: ${JSON.stringify(markdown)}`, async () => {
@@ -397,15 +404,13 @@ for (const spread of [false, true]) {
   for (const ordered of [false, true]) {
     for (const [name, node, lines, writtenLines = lines, next = "Q"] of sublistBlocks) {
       const [parent, second] = ordered ? ["1. ", "2. "] : ["- ", "- "];
-      const [proofParent, proofSecond] = ordered ? ["1. ", "2. "] : ["* ", "* "];
-      const proofSub = !ordered && node === "hr" ? "- " : proofParent;
       const indent = " ".repeat(parent.length);
       const under = (blockLines: readonly string[]) =>
         blockLines.map((line) => `${indent}${indent}${line}\n`).join("");
       const y = spread ? `\n${indent}${indent}y\n` : "";
       // The input writes the block's first line on the sub-item's marker line.
       const markdown = `${parent}P\n${indent}${parent}${lines[0]}\n${under(lines.slice(1))}${y}${second}${next}\n`;
-      const written = `${proofParent}P\n${indent}${proofSub}${writtenLines[0]}\n${under(writtenLines.slice(1))}${y}${proofSecond}${next}\n`;
+      const written = `${parent}P\n${indent}${parent}${writtenLines[0]}\n${under(writtenLines.slice(1))}${y}${second}${next}\n`;
       test(`an item with words keeps a ${spread ? "spread " : ""}sublist item that opens with a ${name}: ${JSON.stringify(markdown)}`, async () => {
         const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
         const read = engine.parseMarkdown(markdown).toJSON() as Json;
@@ -822,13 +827,13 @@ const deletedXRows: readonly (readonly [seed: string, written?: string, tightWri
     ["- P\n\n  - 2. BX\n"],
     [
       "- | a |\n  | - |\n  | b |\n\n  * - X\n",
-      "*\n  | a |\n  | - |\n  | b |\n\n  *\n    *\n",
-      "*\n  | a |\n  | - |\n  | b |\n  * *\n",
+      "- | a |\n  | - |\n  | b |\n\n  -\n    -\n",
+      "- | a |\n  | - |\n  | b |\n  - -\n",
     ],
     [
       "- | a |\n  | - |\n  | b |\n\n  1. - X\n",
-      "*\n  | a |\n  | - |\n  | b |\n\n  1.\n     *\n",
-      "*\n  | a |\n  | - |\n  | b |\n  1. *\n",
+      "- | a |\n  | - |\n  | b |\n\n  1.\n     -\n",
+      "- | a |\n  | - |\n  | b |\n  1. -\n",
     ],
   ];
 for (const [seed, written, tightWritten] of deletedXRows) {
@@ -855,14 +860,14 @@ for (const [state, seed, written, tightWritten] of [
   [
     "an item whose empty first paragraph is followed by a table and then a list",
     "- | a |\n  | - |\n  | b |\n\n  - c\n",
-    "*\n  | a |\n  | - |\n  | b |\n\n  * c\n",
-    "*\n  | a |\n  | - |\n  | b |\n  * c\n",
+    "- | a |\n  | - |\n  | b |\n\n  - c\n",
+    "- | a |\n  | - |\n  | b |\n  - c\n",
   ],
   [
     "an item whose empty first paragraph is followed by a fenced code block and then a list",
     "- ```\n  x\n  ```\n\n  - c\n",
-    "*\n  ```\n  x\n  ```\n\n  * c\n",
-    "*\n  ```\n  x\n  ```\n  * c\n",
+    "- ```\n  x\n  ```\n\n  - c\n",
+    "- ```\n  x\n  ```\n  - c\n",
   ],
 ] as const) {
   addWithQuote({
@@ -894,42 +899,42 @@ for (const [state, seed, make, written, spread] of [
     "a table and then a paragraph in a tight item",
     "- P\n  | a |\n  | - |\n  | b |\n\n  y\n",
     asSeeded(true),
-    "* P\n\n  | a |\n  | - |\n  | b |\n\n  y\n",
+    "- P\n\n  | a |\n  | - |\n  | b |\n\n  y\n",
     true,
   ],
   [
     "a table and then a table in a tight item",
     "- P\n  | a |\n  | - |\n  | b |\n\n  | t |\n  | - |\n  | u |\n",
     asSeeded(true),
-    "* P\n\n  | a |\n  | - |\n  | b |\n\n  | t |\n  | - |\n  | u |\n",
+    "- P\n\n  | a |\n  | - |\n  | b |\n\n  | t |\n  | - |\n  | u |\n",
     true,
   ],
   [
     "a table and then an ordered sublist starting at 2 in a tight item",
     "- P\n  | a |\n  | - |\n  | b |\n\n  2. w\n",
     asSeeded(true),
-    "* P\n\n  | a |\n  | - |\n  | b |\n\n  2. w\n",
+    "- P\n\n  | a |\n  | - |\n  | b |\n\n  2. w\n",
     true,
   ],
   [
     "Z deleted from a tight item's bullet sublist right after a table, its only item",
     "- P\n  | a |\n  | - |\n  | b |\n\n  - Z\n",
     deleteWord("Z", true),
-    "* P\n  | a |\n  | - |\n  | b |\n  *\n",
+    "- P\n  | a |\n  | - |\n  | b |\n  *\n",
     false,
   ],
   [
     "Z deleted from a tight item's ordered sublist right after a table, its only item",
     "- P\n  | a |\n  | - |\n  | b |\n\n  1. Z\n",
     deleteWord("Z", true),
-    "* P\n  | a |\n  | - |\n  | b |\n  1.\n",
+    "- P\n  | a |\n  | - |\n  | b |\n  1.\n",
     false,
   ],
   [
     "Z deleted before a code block in a sub-item right after a table in a tight item",
     "- P\n  | a |\n  | - |\n  | b |\n\n  - Z\n    ```\n    d\n    ```\n",
     deleteWord("Z", true),
-    "* P\n  | a |\n  | - |\n  | b |\n  * ```\n    d\n    ```\n",
+    "- P\n  | a |\n  | - |\n  | b |\n  - ```\n    d\n    ```\n",
     false,
   ],
 ] as const)
@@ -987,7 +992,7 @@ for (const [name, inline] of [
   ["a soft break then a hard break", [true, false]],
 ] as const) {
   const seed = "- P\n  | a |\n  | - |\n  | b |\n\n  - Z\n\n    -\n    - Kid\n";
-  const written = "* P\n  | a |\n  | - |\n  | b |\n  * *\n    * Kid\n";
+  const written = "- P\n  | a |\n  | - |\n  | b |\n  - -\n    - Kid\n";
   for (const inQuote of [false, true]) {
     test(`a table then an item opening with ${name} and a sublist ${inQuote ? "in a quote" : "at the top level"}`, async () => {
       await expectBreaksInPlaceOfZ(
@@ -1003,7 +1008,7 @@ test("words then an item opening with a soft break then a hard break and a subli
   await expectBreaksInPlaceOfZ(
     "- P\n  - Z\n\n    -\n    - Kid\n",
     [true, false],
-    "* P\n\n  *\n    *\n    * Kid\n"
+    "- P\n\n  -\n    -\n    - Kid\n"
   );
 });
 
@@ -1014,7 +1019,7 @@ for (const level of [1, 2]) {
   for (const spread of [false, true]) {
     test(`a paragraph then a level-${level} heading ending in two breaks keeps its item ${spread ? "spread" : "tight"}`, async () => {
       const engine = await createHeadlessProof();
-      const written = `* P\n${spread ? "\n" : ""}  ${"#".repeat(level)} Zed\n`;
+      const written = `- P\n${spread ? "\n" : ""}  ${"#".repeat(level)} Zed\n`;
       const read = engine.parseMarkdown(written);
       const hardbreak = engine.schema.nodes.hardbreak;
       const doc = new Transform(read).insert(wordAt(read, "Zed") + 3, [
@@ -1060,7 +1065,7 @@ for (const [container, block, writtenBlock] of [
               hardbreak.create({ isInline: false }),
             ]).doc;
         const expectWriting = (saved: string) => {
-          expect(saved).toBe(`* P\n${writtenBlock}\n  #${empty ? "" : " Zed"}\n`);
+          expect(saved).toBe(`- P\n${writtenBlock}\n  #${empty ? "" : " Zed"}\n`);
           expect(shape(engine.parseMarkdown(saved))).toEqual(shape(read));
         };
         if (writer === "headless") {
@@ -1127,10 +1132,10 @@ for (const [state, seed, quotedSpread = true] of yRows)
 // item's next block on the line right after it, where the block reads back after the sublist, in
 // the item.
 for (const [seed, words, written] of [
-  ["- P\n\n  - k\n\n  y\n", ["k", "P"], "*\n  *\n  y\n"],
-  ["- P\n\n  - k\n\n  ```\n  c\n  ```\n", ["k", "P"], "*\n  *\n  ```\n  c\n  ```\n"],
-  ["- P\n\n  - Q\n\n    - k\n\n    y\n", ["k", "Q"], "* P\n\n  *\n    *\n    y\n"],
-  ["- w\n\n  - k\n\n  y\n", ["k"], "* w\n\n  *\n  y\n"],
+  ["- P\n\n  - k\n\n  y\n", ["k", "P"], "-\n  -\n  y\n"],
+  ["- P\n\n  - k\n\n  ```\n  c\n  ```\n", ["k", "P"], "-\n  -\n  ```\n  c\n  ```\n"],
+  ["- P\n\n  - Q\n\n    - k\n\n    y\n", ["k", "Q"], "- P\n\n  -\n    -\n    y\n"],
+  ["- w\n\n  - k\n\n  y\n", ["k"], "- w\n\n  -\n  y\n"],
 ] as const)
   addWithQuote({
     state: `${words.join(", then ")} deleted, leaving a sublist that ends in an empty item before the item's next block`,
@@ -1187,9 +1192,9 @@ for (const [seed, levels] of [
   });
 
 for (const [seed, written] of [
-  ["- Zed\n\n  -\n", "* Zed\n*\n  *\n"],
-  ["- Zed\n\n  2. Kid\n", "* Zed\n*\n  2. Kid\n"],
-  ["- One\n\n* Zed\n\n  -\n", "* One\n\n- Zed\n-\n  *\n"],
+  ["- Zed\n\n  -\n", "- Zed\n-\n  -\n"],
+  ["- Zed\n\n  2. Kid\n", "- Zed\n-\n  2. Kid\n"],
+  ["- One\n\n* Zed\n\n  -\n", "- One\n\n* Zed\n*\n  -\n"],
 ])
   addWithQuote({ state: "Enter at the end of Zed", seed, make: enterAt("Zed", true), written });
 

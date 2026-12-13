@@ -6,16 +6,12 @@ import type { Clipboard } from "./paste";
  * clipboard, which paste-matrix.test.ts pastes there in the editor Dispatch runs. The comment
  * above each group of cases says what the group holds.
  *
- * Each case's `stored` is the markdown the document service stores for the document the paste
- * leaves, as its writer (the engine) spells it. A column a paste fills from cells that set no
- * alignment is `---`, a column aligned nowhere.
- * The editor's own serializer writes that same document, and the two writers spell it
- * differently, so paste-matrix.test.ts compares through a normaliser.
- * That normaliser collapses a row's padding, the editor's `<br />` for an empty cell, its
- * `&#x20;` against the engine's `&#32;`, its `*` bullet against the engine's `-`, a directive
- * attribute left bare against the engine's `title=""`, and the blank line the engine writes after
- * a table in a list item. It keeps each column's alignment, which the test compares column by
- * column against the delimiter row of `stored`.
+ * Each case's `stored` gives the expected Markdown after the paste. A column a paste fills from
+ * cells that set no alignment is `---`, a column aligned nowhere.
+ * paste-matrix.test.ts compares the editor's writing through a normaliser for the spellings
+ * retained in these expected strings: table padding, `<br />` in an empty cell, `&#x20;` against
+ * `&#32;`, and a blank line after a table in a list item. It keeps each column's alignment, which
+ * the test compares column by column against the delimiter row of `stored`.
  */
 
 export type PasteTarget =
@@ -43,10 +39,9 @@ export interface PasteCase {
   /** Copy the cells of this rectangle out of the editor first, by a real `copy` event, and paste
    *  that copy: ProseMirror's own clipboard HTML with its `data-pm-slice`. */
   readonly copyCells?: readonly [string, string];
-  /** The markdown the document service stores for the document the case leaves in the editor, as
-   *  its writer (the engine) spells it. The editor's own writer spells that same document
-   *  differently, so paste-matrix.test.ts compares through its writer normaliser, and compares
-   *  each column's alignment with the one this markdown's delimiter row names. */
+  /** The expected Markdown after the paste, compared through the table and escaped-space
+   *  normaliser in paste-matrix.test.ts. Each column's alignment is also compared with the one
+   *  this Markdown's delimiter row names. */
   readonly stored: string;
   /** A saved reading instead of a spelling where the paste's required gap spreads its item. */
   readonly reading?: DocumentJSON;

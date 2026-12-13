@@ -197,7 +197,7 @@ await test("headless Proof round-trips a typed block with arbitrary block childr
   assert(transcript.type.name === "transcript", `parsed node type = ${transcript.type.name}`);
   const serialized = proof.serializeMarkdown(doc);
   assert(
-    serialized === markdown,
+    serialized === markdown.replaceAll("\n* ", "\n- "),
     `block+ typed block markdown did not round-trip: ${JSON.stringify(serialized)}`
   );
 });
@@ -219,9 +219,18 @@ await test("headless Proof accepts a paragraph sequence followed by an optional 
   assert(ask.type.name === "ask", `parsed node type = ${ask.type.name}`);
   const serialized = proof.serializeMarkdown(doc);
   assert(
-    serialized === markdown,
+    serialized === markdown.replaceAll("\n* ", "\n- "),
     `paragraph+ bullet_list? typed block markdown did not round-trip: ${JSON.stringify(serialized)}`
   );
+  const reopened = proof.parseMarkdown(serialized).child(0);
+  assert(reopened.childCount === 2, `ask child count = ${reopened.childCount}`);
+  assert(reopened.child(0).type.name === "paragraph", "the question is not a paragraph");
+  assert(reopened.child(0).textContent === "Which option?", "the question changed");
+  const options = reopened.child(1);
+  assert(options.type.name === "bullet_list", "the options are not a bullet list");
+  assert(options.childCount === 2, `option count = ${options.childCount}`);
+  assert(options.child(0).textContent === "First option", "the first option changed");
+  assert(options.child(1).textContent === "Second option", "the second option changed");
 });
 
 await test("headless Proof round-trips directive-like content in fenced code blocks", async () => {
