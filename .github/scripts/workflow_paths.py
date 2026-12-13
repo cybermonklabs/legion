@@ -39,20 +39,20 @@ REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
 # The required checks another workflow posts on a pull request's head, each mapped to that
 # workflow, whose job of the check's own id is, with a ci.yaml job of that id, the only job that may
 # carry the check's name (check-workflow-files.sh, rule 9). A ci.yaml job of that id would run
-# where MERGE_GROUP_CHECK_JOB_IF holds, on a group's first attempt (MERGE_GROUP_CHECK_IF) and on a
-# scheduled run (SCHEDULE_IF), and carry the name merge_group_check_name gives it, which is the
-# check where MERGE_GROUP_CHECK_IF holds and `<check> (schedule)` on a scheduled run: GitHub
-# evaluates no name for a job it skips, so every other run posts the expression's text and never
-# the check's name. ci.yaml holds no such job today.
+# where MERGE_GROUP_CHECK_JOB_IF holds, on a group's first attempt (MERGE_GROUP_CHECK_IF), a
+# scheduled run (SCHEDULE_IF), and a staging push (STAGING_PUSH_IF). The staging name differs from
+# the required check so it cannot satisfy a pull request or merge group. GitHub evaluates no name
+# for a skipped job, which posts the expression's text instead. ci.yaml holds no such job today.
 MERGE_GROUP_CHECKS = {"private-names": ".github/workflows/private-names.yaml"}
 MERGE_GROUP_CHECK_IF = "github.event_name == 'merge_group' && github.run_attempt == '1'"
 SCHEDULE_IF = "github.event_name == 'schedule'"
-MERGE_GROUP_CHECK_JOB_IF = f"({MERGE_GROUP_CHECK_IF}) || {SCHEDULE_IF}"
+STAGING_PUSH_IF = "github.event_name == 'push'"
+MERGE_GROUP_CHECK_JOB_IF = f"({MERGE_GROUP_CHECK_IF}) || {SCHEDULE_IF} || {STAGING_PUSH_IF}"
 
 
 def merge_group_check_name(check: str) -> str:
     return (f"${{{{ {MERGE_GROUP_CHECK_IF} && '{check}' || {SCHEDULE_IF} && '{check} (schedule)' || "
-            f"'{check} (not run)' }}}}")
+            f"{STAGING_PUSH_IF} && '{check} (staging)' || '{check} (not run)' }}}}")
 
 
 def walk(root: Path = Path(".")) -> list[str]:

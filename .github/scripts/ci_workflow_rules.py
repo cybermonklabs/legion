@@ -1,16 +1,16 @@
 """The rules about ci.yaml and the workflows beside it that check-workflow-files.sh runs as its rules
-12, 14 and 17 to 19 (its header numbers and says each): what no condition in ci.yaml may say, what
+12, 14 and 17 to 19 (its header numbers and says each): ci.yaml's staging push trigger, what
 the cache fill workflows (CACHE_WORKFLOWS) must save for the entries ci.yaml restores, what
 ci-caches.yaml's browser-binaries fill must run, what a job that runs the results action may run go
 test with, and what .github/workflows/ci-results.yaml, the workflow that reports CI results, with
 ci-results-push.yaml, which calls it, and the program checks of .dispatch/spec must hold. None of
 them reads which files a change touched.
 
-check() runs them all over the tree at the working directory, the repository root: the push and
-cache rules over ci.yaml and every workflow its jobs call, where the tree holds a ci.yaml, and the
-others over the workflow directory, which directory_workflows reads once for every rule that walks
-it. Each refusal is an Annotation naming the file it is about; check-workflow-files.sh prints each
-as a workflow command of its own.
+check() runs them all over the tree at the working directory, the repository root: the staging
+trigger rule over ci.yaml, the cache rule over ci.yaml and every workflow its jobs call, where the
+tree holds a ci.yaml, and the others over the workflow directory, which directory_workflows reads
+once for every rule that walks it. Each refusal is an Annotation naming the file it is about;
+check-workflow-files.sh prints each as a workflow command of its own.
 
 The readers below serve these rules: the loader that refuses a repeated key, the calls of a
 workflow, a step's label and conditions, the lines of a run: script that hold a go command, the
@@ -340,23 +340,8 @@ def pin_difference(script: str, pinned: str) -> str:
             f"`{excerpt(pin, start, len(pin) - same_end)}`" + held_character(line[start:len(line) - same_end]))
 
 
-# ---------------------------------------------------------------- the conditions ci.yaml cannot hold
-# ci.yaml runs on no push, so an if: testing for a push event decides nothing (`== 'push'` never
-# holds and `!= 'push'` always does). The comparison is read either way round, as a GitHub
-# expression may be written; its string is single-quoted, a double-quoted one being no expression
-# at all.
-def comparison(left: str, right: str) -> str:
-    return rf"{left}\s*[=!]=\s*{right}|{right}\s*[=!]=\s*{left}"
-
-
-PUSH_EVENT = re.compile(comparison(r"github\.event_name", "'push'"))
-# Where the work such a condition would gate belongs.
-PUSH_INSTEAD = (f"a cache that must be filled on a push to main belongs in {CACHE_WORKFLOW}; "
-                f"a job that must run at main's tip runs in the workflow_dispatch "
-                f".github/workflows/main-bypass-check.yaml sends and in the daily scheduled run, "
-                f"which both select every job")
-# The one `on:` a workflow this rule reads beyond ci.yaml may declare, and the directory and the
-# two suffixes GitHub reads it in.
+# ---------------------------------------------------------------- workflow documents and staging trigger
+# The directory and the two suffixes GitHub reads workflows in.
 WORKFLOW_CALL = "workflow_call"
 WORKFLOW_DIR = ".github/workflows"
 WORKFLOW_SUFFIXES = (".yaml", ".yml")
@@ -376,59 +361,22 @@ def _read_directory_workflows() -> dict:
 
 def directory_workflows() -> dict:
     """Every workflow of this repository, as {its repository-relative path: the parsed document},
-    in path order. The four rules that walk the directory - the push-condition rule (through
-    ci_only_documents), the cache rule, the report rule (check_report_steps) and the
-    results-workflow rule (check_ci_results_workflow) - read this
-    one answer: parsing each file for each of them is a second read of every workflow in the
+    in path order. The cache rule, the report rule (check_report_steps) and the results-workflow
+    rule (check_ci_results_workflow) read this one answer: parsing each file for each of them is a
+    second read of every workflow in the
     repository. When check() is given pre-parsed documents from check-workflow-files.sh, those are
     reused directly without re-parsing from disk."""
     if _PRELOADED_WORKFLOWS is not None:
         return _PRELOADED_WORKFLOWS
     return _read_directory_workflows()
 
-def ci_only_documents(documents: dict) -> dict:
-    """Of the document set, the files whose every run is a run of ci.yaml: ci.yaml itself, and
-    each workflow it calls that no other workflow of this repository calls and whose `on:`
-    declares workflow_call and nothing else.
-
-    The rule below is about conditions that decide nothing because the workflow they are in has no
-    push trigger, and that reason carries to a called file only when ci.yaml is the only way
-    into it. A reusable workflow runs inside its caller's run and under its caller's event, so a
-    file two workflows call is live under each caller's events, and a file with a trigger of its
-    own has runs no caller starts at all. Both cases are in this repository today:
-    .github/workflows/docs-site.yaml is called by docs-pages.yaml as well, which runs on a push
-    to main, and docs-site.yaml's cache save step carries `github.event_name == 'push'` for that
-    caller; .github/workflows/worker-image.yaml is called by release.yaml twice. The
-    .github/workflows/ci-job-*.yaml files, which hold the steps of one ci.yaml job each, are the
-    other case: nothing else calls them and they run on workflow_call alone, so a push condition
-    in one of them decides nothing, as in ci.yaml."""
-    called_elsewhere: set = set()
-    for path, document in directory_workflows().items():
-        if path != WORKFLOW:
-            called_elsewhere |= set(called_workflows(document))
-    return {path: document for path, document in documents.items()
-            if path == WORKFLOW
-            or (path not in called_elsewhere and set(events(document)) == {WORKFLOW_CALL})}
-
-
-def check_push_conditions(documents: dict, problems: list) -> None:
-    """A job or a step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event is
-    refused: the workflow has no push trigger, so the condition decides nothing. Dead code that
-    reads as live is worse than none - a step held back by `if: github.event_name == 'push'` runs
-    in no run of this workflow while its text says it runs on main - so a later pull request may
-    not bring one back. Read off the if: text, one comparison at a time: a committer who writes the
-    same test as a function call is the review's to catch. Which files it reads, and why it is not
-    every file ci.yaml calls, is ci_only_documents above; each refusal names the file the condition
-    is in."""
-    for path, document in ci_only_documents(documents).items():
-        for job_id, job in (document.get("jobs") or {}).items():
-            job = job or {}
-            for step, condition in conditions(job):
-                for found in dict.fromkeys(m.group(0) for m in PUSH_EVENT.finditer(condition)):
-                    runs = (f"{WORKFLOW} runs" if path == WORKFLOW
-                            else f"{path} runs only as part of {WORKFLOW}, which runs")
-                    problems.append(error(path, f"{where_if(job_id, step)} has `if: {squash(condition)}`, which "
-                                                f"tests `{found}`: {runs} on no push; {PUSH_INSTEAD}"))
+def check_staging_push_trigger(document: dict, problems: list) -> None:
+    """Rule 12: admit only staging pushes, without filters that can suppress a staging run."""
+    expected = {"branches": ["automation/merge-bot/**"]}
+    push = events(document).get("push")
+    if push != expected:
+        problems.append(error(WORKFLOW, f"{WORKFLOW}'s on.push must be exactly "
+                                       f"{json.dumps(expected)}, but is {json.dumps(push, default=str)}"))
 
 
 # ---------------------------------------------------------------- the cache round trip
@@ -1663,7 +1611,7 @@ SPEC_DIR = ".dispatch/spec"
 SPEC_SUFFIX = ".yaml"
 RESULTS_TRIGGERS = (WORKFLOW_CALL, "schedule")
 PUSH_TRIGGERS = ("push",)
-RESULTS_BRANCHES_IGNORE = ["main", "gh-readonly-queue/**", "dependabot/**"]
+RESULTS_BRANCHES_IGNORE = ["main", "gh-readonly-queue/**", "dependabot/**", "automation/merge-bot/**"]
 RESULTS_CRON = "23 3 * * *"
 # The call's one input, the depth, with its two keys (a description beside them is free), and the
 # depth of a run as the workflow reads it: a call that passes no depth gets the default, ci, and a
@@ -2268,9 +2216,9 @@ def check_ci_results_workflow(problems: list) -> None:
 def check(documents: dict | None = None, reported_inputs: set[str] | None = None,
           refused_workflows: set[str] | None = None) -> tuple:
     """Every rule of this module over the tree at the working directory, as (the refusals, the
-    report lines). Rules 12 and 14 read ci.yaml and every workflow its jobs call (workflow_documents),
-    and run where the tree holds a ci.yaml; the others (17, 18 and 19) read the workflow
-    directory, and run on every tree. When `documents` is
+    report lines). Rule 12 reads ci.yaml and rule 14 reads ci.yaml and every workflow its jobs call
+    (workflow_documents); both run where the tree holds a ci.yaml. The others (17, 18 and 19) read the
+    workflow directory, and run on every tree. When `documents` is
     given ({repo-relative-path: parsed_doc} for every clean workflow in WORKFLOW_DIR), the rules
     reuse those already-parsed mappings instead of re-reading and re-parsing every workflow.
     `refused_workflows` names the workflow files check-workflow-files.sh's rules 3 and 4 refused
@@ -2291,7 +2239,7 @@ def check(documents: dict | None = None, reported_inputs: set[str] | None = None
         workflows = directory_workflows()
         if WORKFLOW in workflows:
             run_documents = workflow_documents(problems)
-            check_push_conditions(run_documents, problems)
+            check_staging_push_trigger(workflows[WORKFLOW], problems)
             check_cache_round_trip(run_documents, problems)
         check_binaries_fill(BINARIES_FILLS, problems)
         report += check_report_steps(workflows, problems)

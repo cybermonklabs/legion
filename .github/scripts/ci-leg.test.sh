@@ -202,6 +202,9 @@ case "$command" in
           *) echo "stand-in bazel: no answer for bazel-cache $1" >&2; exit 2 ;;
         esac
         ;;
+      //tools/bazelci/cmd/bazel-replay)
+        exit "${STUB_REPLAY_EXIT:-0}"
+        ;;
       *) echo "stand-in bazel: no answer for run $target" >&2; exit 2 ;;
     esac
     ;;
@@ -292,6 +295,7 @@ new_case() {
   unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
     STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_PRELOAD STUB_GIT_FETCH_EXIT CI_LEG_FRESH \
     STUB_GO_BUILD_EXIT CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS
+  check_run_id=987654321 stub_replay_exit=0
   event=pull_request
   ref=refs/pull/7/merge
   first_parent=$base_sha
@@ -320,6 +324,7 @@ leg() {
   status=0
   out=$(env -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE -u LEGION_ENVOY_STACK_BIN RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
     GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" \
+    CI_LEG_CHECK_RUN_ID="$check_run_id" STUB_REPLAY_EXIT="$stub_replay_exit" \
     PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
     STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" STUB_SCRIPT_LOG="$temp/scripts.log" \
     STUB_FIRST_PARENT="$first_parent" STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" \
@@ -337,6 +342,24 @@ manifest_sha() {
   sum=$(sha256sum < "$temp/ci-targets/selection.json")
   echo "${sum%% *}"
 }
+
+new_case "validate writes the identity of the leg's current attempt"
+select_leg test-arm64 1 '[]' '[]' '.run_attempt = "1"'
+leg validate test-arm64 1
+check "validate exits 0" "$(is "$status" 0)"
+check "attempt.json binds all six string fields to this leg, not the selection's earlier attempt" \
+  "$(if jq -e --arg head "$head_sha" \
+    '. == {run_id:"4711", run_attempt:"2", job:"test-arm64", leg:"1", check_run_id:"987654321", head_sha:$head}' \
+    "$temp/leg/attempt.json" > /dev/null 2>&1; then echo true; else echo false; fi)"
+
+new_case "validate refuses an empty check run id"
+select_leg test-arm64 1 '[]'
+check_run_id=
+leg validate test-arm64 1
+check "validate exits 1" "$(is "$status" 1)"
+check "names CI_LEG_CHECK_RUN_ID" "$(contains "$err" "CI_LEG_CHECK_RUN_ID")"
+check "does not record an attempt with an empty id" \
+  "$(is "$(test -e "$temp/leg/attempt.json" && echo yes || echo no)" no)"
 
 # ------------------------------------------------------------------------------- the empty part
 
@@ -604,6 +627,125 @@ check "verdict asks the reader about exactly the part" \
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/ci-targets/parts/test-arm64-1.txt $temp/leg/ordinary/bep.json")"
 check "keeps the judgment" "$(is "$(jq -r .outcome "$temp/leg/ordinary/verdict.json")" PASS)"
 check "a pull-request run owes no daily pair" "$(is "$(count "$calls" "/fresh/")" 0)"
+new_case "ordinary on a staging push keeps the compact execution log"
+event=push ref=refs/heads/automation/merge-bot/0190f3a4-1b2c-7d3e-8f40-123456789abc/1
+select_leg test-arm64 1 '["//:pass_test"]' '[]' '.route = "group"'
+leg service test-arm64 1
+leg ordinary test-arm64 1
+check "ordinary exits 0" "$(is "$status" 0)"
+check "Bazel receives the ordinary leg's compact log path" \
+  "$(contains "$calls" "--execution_log_compact_file=$temp/leg/ordinary/execution-log.binpb.zst")"
+
+new_case "ordinary on a merge group keeps no compact execution log"
+event=merge_group ref=refs/heads/gh-readonly-queue/main/pr-42-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+select_leg test-arm64 1 '["//:pass_test"]' '[]' '.route = "group"'
+leg service test-arm64 1
+leg ordinary test-arm64 1
+check "ordinary exits 0" "$(is "$status" 0)"
+check "Bazel receives no compact log option" "$(is "$(count "$calls" "--execution_log_compact_file")" 0)"
+
+attribute_ready() {
+  select_leg test-arm64 1 '["//:pass_test"]' '[]' "${1:-.route = \"group\"}"
+  leg service test-arm64 1
+  mkdir -p "$temp/leg/ordinary"
+  cp "$shapes/cold/bep.json" "$temp/leg/ordinary/bep.json"
+  printf '0\n' > "$temp/leg/ordinary/status"
+}
+
+new_case "attribute after a failed ordinary run on the group route runs failed-inputs"
+event=merge_group
+attribute_ready
+printf '3\n' > "$temp/leg/ordinary/status"
+leg attribute test-arm64 1
+check "attribute exits 0" "$(is "$status" 0)"
+check "runs failed-inputs on the kept leg and part with the frozen rc and repository carrier" \
+  "$(contains "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-replay -- failed-inputs --leg $temp/leg --part $temp/ci-targets/parts/test-arm64-1.txt --out $temp/merge-bot/failed-targets.json")"
+check "passes the frozen startup flag" "$(contains "$calls" "--startup-flag=--bazelrc=$temp/runtime.bazelrc")"
+check "passes the lockfile query flag" "$(contains "$calls" "--query-flag=--lockfile_mode=error")"
+check "queries the repository inputs carrier" "$(contains "$calls" "--also=//bazel:repository_inputs")"
+for path in .github/scripts/ci-leg.sh .github/scripts/leg-evidence.sh \
+  .github/scripts/edited-migrations-base.sh .github/scripts/fetch-depth-if-shallow.sh \
+  .github/scripts/dispatch-e2e-prepare.sh .github/ci-images.yaml .github/ci-tools.yaml \
+  .github/actions/setup-bazel tools/bazelci/cmd/bazel-replay; do
+  check "includes $path in failed inputs" "$(contains "$calls" "--also-path=$path")"
+done
+check "runs failed-inputs once and no executed-targets on a merge group" \
+  "$(is "$(count "$calls" "bazel-replay -- failed-inputs") $(count "$calls" "bazel-replay -- executed-targets")" "1 0")"
+check "attribute runs no second Bazel test" "$(is "$(count "$calls" " test --config=ci")" 0)"
+
+new_case "attribute treats a FLAKY summary as a failed ordinary run"
+event=merge_group
+attribute_ready
+cp "$shapes/flaky/bep.json" "$temp/leg/ordinary/bep.json"
+leg attribute test-arm64 1
+check "attribute exits 0" "$(is "$status" 0)"
+check "runs failed-inputs despite exit status 0" "$(is "$(count "$calls" "bazel-replay -- failed-inputs")" 1)"
+
+new_case "attribute after a passing group run with no failed summary runs no writer"
+event=merge_group
+attribute_ready
+leg attribute test-arm64 1
+check "attribute exits 0" "$(is "$status" 0)"
+check "runs neither writer" "$(is "$(count "$calls" "bazel-replay")" 0)"
+check "writes no merge-bot artifact" "$(is "$(test -e "$temp/merge-bot/failed-targets.json" && echo yes || echo no) $(test -e "$temp/merge-bot/executed-targets.json" && echo yes || echo no)" "no no")"
+
+new_case "attribute after a failed pull-request route runs no writer"
+event=pull_request
+attribute_ready '.route = "pull_request"'
+printf '3\n' > "$temp/leg/ordinary/status"
+leg attribute test-arm64 1
+check "attribute exits 0" "$(is "$status" 0)"
+check "runs neither writer" "$(is "$(count "$calls" "bazel-replay")" 0)"
+
+new_case "attribute on a staging push runs executed-targets"
+event=push
+attribute_ready
+leg attribute test-arm64 1
+check "attribute exits 0" "$(is "$status" 0)"
+check "runs executed-targets on the kept leg and part" \
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-replay -- executed-targets --leg $temp/leg --part $temp/ci-targets/parts/test-arm64-1.txt --out $temp/merge-bot/executed-targets.json")"
+check "runs executed-targets once and no failed-inputs for the passing run" \
+  "$(is "$(count "$calls" "bazel-replay -- executed-targets") $(count "$calls" "bazel-replay -- failed-inputs")" "1 0")"
+
+new_case "attribute on an empty part writes nothing"
+select_leg test-arm64 1 '[]' '[]' '.route = "group"'
+leg validate test-arm64 1
+event=push
+leg attribute test-arm64 1
+check "attribute exits 0" "$(is "$status" 0)"
+check "runs no Bazel command" "$(is "$calls" "")"
+check "writes no merge-bot artifacts" "$(is "$(test -e "$temp/merge-bot" && echo yes || echo no)" no)"
+check "says the part is empty" "$(contains "$out" "empty")"
+
+new_case "attribute without a frozen runtime file writes nothing"
+event=push
+select_leg test-arm64 1 '["//:pass_test"]' '[]' '.route = "group"'
+leg attribute test-arm64 1
+check "attribute exits 0" "$(is "$status" 0)"
+check "runs no writer" "$(is "$(count "$calls" "bazel-replay")" 0)"
+check "writes no merge-bot artifacts" "$(is "$(test -e "$temp/merge-bot" && echo yes || echo no)" no)"
+check "names the missing runtime file" "$(contains "$out $err" "runtime.bazelrc")"
+
+new_case "attribute without the ordinary BEP writes nothing"
+event=push
+select_leg test-arm64 1 '["//:pass_test"]' '[]' '.route = "group"'
+leg service test-arm64 1
+leg attribute test-arm64 1
+check "attribute exits 0" "$(is "$status" 0)"
+check "runs no writer" "$(is "$(count "$calls" "bazel-replay")" 0)"
+check "writes no merge-bot artifacts" "$(is "$(test -e "$temp/merge-bot" && echo yes || echo no)" no)"
+check "names the missing BEP" "$(contains "$out $err" "bep.json")"
+
+new_case "attribute exits 0 when a writer fails"
+event=push
+attribute_ready
+printf '3\n' > "$temp/leg/ordinary/status"
+stub_replay_exit=1
+leg attribute test-arm64 1
+check "attribute exits 0" "$(is "$status" 0)"
+check "attempts both writers despite the first failure" \
+  "$(is "$(count "$calls" "bazel-replay -- failed-inputs") $(count "$calls" "bazel-replay -- executed-targets")" "1 1")"
+
 
 new_case "a failed ordinary run is recorded and the step succeeds"
 select_leg test-arm64 1 '["//:pass_test"]'
@@ -1051,6 +1193,10 @@ leg evidence test-arm64 1
 check "evidence without its run exits 2" "$(is "$status" 2)"
 leg sweep test-arm64 1
 check "an unknown subcommand exits 2" "$(is "$status" 2)"
-check "names the usage" "$(contains "$err" "usage: ci-leg.sh validate|prepare|service|ordinary|daily|verdict <job> <leg>")"
+check "names each subcommand in the usage" \
+  "$(if [[ $err == *'usage: ci-leg.sh'* && $err == *validate* && $err == *prepare* && \
+    $err == *service* && $err == *ordinary* && $err == *daily* && $err == *verdict* && \
+    $err == *attribute* && $err == *evidence* && $err == *'<job> <leg>'* && \
+    $err == *'<ordinary|fresh>'* ]]; then echo true; else echo false; fi)"
 
 summary "ci-leg.sh validates the selection, freezes runtime.bazelrc, runs the leg and reads its verdict"

@@ -1,3 +1,8 @@
+exports_files(
+    ["pg_query_go-parser-headers.patch"],
+    visibility = ["//bazel:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

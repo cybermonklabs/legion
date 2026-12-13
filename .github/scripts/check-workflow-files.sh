@@ -62,12 +62,11 @@
 #   9. a job that a check main's ruleset requires is named for, read from its `name:` or, where it
 #      has none, its job id, as GitHub names it: named so as a plain word while it carries an
 #      `if:` (where the `if:` skips it, its check run, of that name, reads as a pass); named so by
-#      a `<condition> && '<check>' || '<other>'` expression whose condition is not its own `if:`
-#      word for word, or by a `<condition> && '<check>' || <second condition> && '<other>' ||
-#      '<last>'` one whose `if:` is not `(<condition>) || <second condition>` word for word
-#      (GitHub evaluates the name only where the job runs); named by an expression that can yield
-#      the check's name in any other form (in an arm between the first and the last, or in the
-#      first of four arms or more), which this rule cannot read; and, in its
+#      a name expression whose first arm yields the check and whose job `if:` is not the first
+#      condition, parenthesized when other arms exist, followed by every middle condition joined
+#      with `||`, word for word. Two, three or four arms are admitted; a check's name in a middle
+#      arm or the first of five or more arms is refused. GitHub evaluates the name only where the
+#      job runs; and, in its
 #      file, each job that waits for nothing whose `if:` is not that job's. A job is selected by
 #      the name it can carry, not by its condition's text, so no drift of a condition, a name or
 #      an `if:` takes it out of the rule; an expression that yields the check's name only where
@@ -119,10 +118,10 @@
 #
 # Rules 12, 14 and 17 to 19 are .github/scripts/ci_workflow_rules.py's, whose functions say each in
 # full, and whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a
-# change touched. Rules 12 and 14 hold ci.yaml, where the tree holds one, and every workflow its
-# jobs call. The numbers 13, 15 and 16 are not used.
-#  12. a job or step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event:
-#      ci.yaml runs on no push;
+# change touched. Rule 12 holds ci.yaml's trigger; rule 14 holds ci.yaml, where the tree holds one,
+# and every workflow its jobs call. The numbers 13, 15 and 16 are not used.
+#  12. ci.yaml's push trigger when it is not exactly the branch filter automation/merge-bot/**:
+#      extra filters could suppress a staging run or start CI for another push;
 #  14. a cache family the fill workflow (ci-caches.yaml) saves under
 #      another key or other paths than its restores name, one no workflow but a fill workflow
 #      restores (a composite action's restore counts), a restore of a family no save writes, a
@@ -485,23 +484,25 @@ def check_one_condition(path: Path, jobs: dict) -> None:
             continue
         arms = name_arms(name)
         required = {i for i, (_, named) in enumerate(arms or []) if named in REQUIRED_CHECKS}
-        if arms is None or required - {0, len(arms) - 1} or (0 in required and len(arms) > 3):
+        if arms is None or required - {0, len(arms) - 1} or (0 in required and len(arms) > 4):
             problem(path, f"{path}: job '{job_id}' carries `name: {name}`, which can evaluate to "
                           f"{', '.join(sorted(yields))}, a check main's ruleset requires, in a form "
                           f"this rule does not read. Write it as `${{{{ <if> && '<check>' || "
                           f"'<another name>' }}}}`, with the job's `if:` as its condition, or as "
                           f"`${{{{ <condition> && '<check>' || <second condition> && '<another name>' "
-                          f"|| '<another name>' }}}}` with `if: (<condition>) || <second condition>`."
+                          f"|| '<another name>' }}}}` with `if: (<condition>) || <second condition>`; "
+                          f"one more conditional arm is allowed with its condition joined to `if:`."
                           + limits(path))
             continue
         if 0 not in required:
             continue  # it yields the check only where its conditions fail (the header's rule 9)
-        (wanted, check), second = arms[0], (arms[1] if len(arms) == 3 else None)
+        wanted, check = arms[0]
         if check == CI_VERDICT:
             verdict_named = True
-        runs = wanted if second is None else f"({wanted}) || {second[0]}"
+        middle = arms[1:-1]
+        runs = wanted if not middle else f"({wanted}) || " + " || ".join(condition for condition, _ in middle)
         if runs != own:
-            named_else = "" if second is None else f", and {second[1]} where `{second[0]}` holds"
+            named_else = "".join(f", and {named} where `{condition}` holds" for condition, named in middle)
             problem(path, f"{path}: job '{job_id}' is named {check}, a check main's ruleset "
                           f"requires, where `{wanted}` holds{named_else}, and runs where "
                           f"{f'`{own}` holds' if own else 'nothing skips it (it has no `if:`)'}. "
@@ -937,7 +938,7 @@ print(
     f"rule 11 read none"
 )
 print(
-    f"{ROUTER} and the workflows it calls gate no job or step on a push, and restore only what a "
+    f"{ROUTER} admits only the merge-bot staging push and its workflows restore only what a "
     f"fill saves under the same key and paths; ci-caches.yaml fills only what a workflow restores and "
     f"runs the browser-binaries fill's texts; " + "; ".join(rule_report)
     + "; and the results workflows hold rule 19"

@@ -84,6 +84,7 @@ filegroup(
         "//tools/bazelci/bucket:all_files",
         "//tools/bazelci/bucket/bucketfake:all_files",
         "//tools/bazelci/bytehours:all_files",
+        "//tools/bazelci/cachetrust:all_files",
         "//tools/bazelci/cmd/bazel-cache:all_files",
         "//tools/bazelci/cmd/bazel-capture:all_files",
         "//tools/bazelci/cmd/bazel-replay:all_files",

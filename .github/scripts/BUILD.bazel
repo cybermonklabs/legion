@@ -1653,6 +1653,7 @@ harness_test(
     data = [
         "ci-route.sh",
         "workflow_expressions.py",
+        "workflow_paths.py",
         "//:github_workflows",
     ],
 )

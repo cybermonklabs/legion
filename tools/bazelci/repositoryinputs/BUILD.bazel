@@ -5,15 +5,18 @@ go_library(
     srcs = [
         "executed.go",
         "global.go",
+        "inputs.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/repositoryinputs",
     visibility = ["//visibility:public"],
+    deps = ["@com_github_bazelbuild_buildtools//build"],
 )
 
 go_test(
     name = "repositoryinputs_test",
-    srcs = ["inputs_test.go", "task7_red_standin_test.go"],
-    data = ["//:tree"],
+    srcs = ["inputs_test.go"],
+    data = ["//:tree"],  # keep
+    embed = [":repositoryinputs"],
     tags = ["no-sandbox"],
     visibility = ["//bazel:__pkg__"],
     deps = ["//tools/internal/testcheckout"],

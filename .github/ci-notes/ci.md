@@ -95,13 +95,16 @@ tests-closed.yaml cancels a closed pull request's run
 merge_group runs this workflow on the merge queue's commit of each queued group: `targets`
 selects what the group's change reaches from main's commit under the group
 ([the base](#the-commit-a-change-is-measured-against)), and ci-ok reports there, so the required
-checks pass on the merged tree before anything lands. No `push`: the queue tests every change on
-the tree it lands as, so a run on a push to main would only test that tree again, and
-.github/workflows/ci-caches.yaml fills the Go caches on that push instead.
+checks pass on the merged tree before anything lands. A push starts ci.yaml only for a merge-bot
+staging ref, never for main: the queue tests every change on the tree it lands as.
+.github/workflows/ci-caches.yaml fills the Go caches on a main push instead. The staging push and
+the merge bot's tree-check dispatch take the group route
+([the staging run](#the-merge-bots-staging-run)).
 workflow_dispatch of main is the bypass check's (.github/workflows/main-bypass-check.yaml): it
 starts a run at main's tip when a commit reached main without a passing merge-group ci-ok, and
 that run takes every test ([the full route](#the-routes-and-the-condition-every-job-carries)).
-A dispatch of any other ref names one job, or names `two-builds-previous`, or is the train
+A dispatch of any other ref names one job, names `two-builds-previous`, is the train or is a
+merge-bot tree check
 ([what a dispatch selects](#what-a-dispatched-run-of-a-branch-selects-and-when-to-name-a-job)),
 and reports under names of its own
 ([why](#why-a-dispatched-run-off-main-reports-under-names-of-its-own)).
@@ -110,8 +113,26 @@ naming the release before that one, and that run is the release comparison
 ([the release route](#a-dispatch-that-names-a-previous-build-runs-the-release-comparison)).
 `schedule` starts one run a day at main's tip that takes every test
 ([the daily run](#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip)).
-The `job`, `fresh`, `migration-base`, `two-builds-previous` and `round-trips` inputs belong to a
-dispatch.
+The `job`, `fresh`, `migration-base`, `two-builds-previous`, `round-trips` and `merge-bot-intent`
+inputs belong to a dispatch.
+
+## The merge bot's staging run
+
+A push to `automation/merge-bot/<UUIDv7>/<n>` starts CI on the group route. The route refuses a
+different push ref; its merge base with main covers every staged member. Its checks use
+`ci-ok (staging)` and `pr-title (staging)`, not names a pull request or merge group requires.
+The public-rules `private-names` job is not present on this tree.
+
+Each non-empty leg records its run, attempt, head and check-run identity. On a failed group-route
+ordinary run, the failed-inputs writer reads the kept build events and the graph; on a staging
+push, the executed-targets writer reads the kept build events and compact execution log. Their
+separate artifacts use the check-run ID, and writer failures leave the leg verdict unchanged.
+No second test run or verdict cache is used.
+
+The tree-check dispatch names a lowercase UUIDv7 intent, a migration base and a merge-group ref.
+Its run name carries the intent and its concurrency group carries the run ID, so recovery can
+find an accepted dispatch without another dispatch cancelling it. One group in flight permits
+about 56 staging runs a day at the planning rate, excluding retry runs.
 
 ## The routes, and the condition every job carries
 
@@ -122,7 +143,7 @@ admits; its header lists both. The routes:
 | Route | When | What `targets` selects | Jobs started |
 | --- | --- | --- | --- |
 | pull_request | a `pull_request` event | the tests bazel-diff finds impacted against the base, without those tagged `slow` or `merge-group-placement` | every job |
-| group | a `merge_group` event; or a `workflow_dispatch` of a `refs/heads/force-march/` ref that sjawhar or sjawhar-agent[bot] started (the train) | the impacted tests, `slow` included, without those tagged `merge-group-excluded` | every job |
+| group | a `merge_group` event, a merge-bot staging push or tree-check dispatch, or a `workflow_dispatch` of a `refs/heads/force-march/` ref by sjawhar or sjawhar-agent[bot] (the train) | the impacted tests, `slow` included, without those tagged `merge-group-excluded` | every job |
 | full | a `schedule` event; or a `workflow_dispatch` of `refs/heads/main` naming neither `job` nor `two-builds-previous` | every test | every job |
 | release | a `workflow_dispatch` off main naming `two-builds-previous` and no `job` | the tests tagged `release-comparison`, all of them `x86_64` | `targets` and `test-x86_64` |
 | named | a `workflow_dispatch` naming one work job | that job's whole class, `slow` and `merge-group-placement` included | `targets` and that job |
@@ -134,6 +155,7 @@ directly in its `if:`, and no `needs` output. With ALL standing for
     || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '')
     || (startsWith(github.ref, 'refs/heads/force-march/')
         && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))
+    || (github.event_name == 'workflow_dispatch' && inputs.merge-bot-intent != '')
 
 each test job and each retained leg job carries `ALL || inputs.job == '<its id>'`, `test-x86_64`
 also `|| (inputs.two-builds-previous != '' && inputs.job == '')`, and `ci-ok` carries
@@ -300,6 +322,8 @@ and each step calls one subcommand of .github/scripts/ci-leg.sh, whose header sa
    the tests that read history. An entry with no label is a validated empty part: the leg runs no
    test and passes. `bazel-cache verdict` refuses an empty requested set, so the proof that an
    empty leg is legitimate is the selection's, never that reader's.
+   It records the current run, attempt, job, leg, check-run ID and head in leg/attempt.json, so a
+   reader can reject an overwritten artifact from another attempt.
 2. `prepare`: what the part's tests need before any test runs, and only where they need it (the
    user-namespace sysctl, the checkout's node_modules, the tools modules, a second Postgres that
    preloads pg_stat_statements, the envoy smoke images, and on the x86_64 and browser legs
@@ -312,8 +336,8 @@ and each step calls one subcommand of .github/scripts/ci-leg.sh, whose header sa
    fills. It makes the file read-only and records its SHA-256.
 4. `ordinary`: `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over the part, its
    build events in leg/ordinary/bep.json and its test outputs unzipped; with `fresh: true` on a
-   dispatch it adds `--nocache_test_results`. It records Bazel's exit status and succeeds: the
-   verdict judges the run.
+   dispatch it adds `--nocache_test_results`. On a staging push it keeps the compact execution log.
+   It records Bazel's exit status and succeeds: the verdict judges the run.
 5. `evidence` (`if: always()`): .github/scripts/leg-evidence.sh copies each result's test.log,
    test.xml and test.outputs beside the BEP and writes test-results.jsonl with each result's
    provenance (executed, or reused from the local or the remote cache), before a later run can
@@ -322,6 +346,9 @@ and each step calls one subcommand of .github/scripts/ci-leg.sh, whose header sa
    every cache read off, and one call of the comparator, `bazel-cache daily`, over the ordinary and
    the fresh BEP. It refuses to start when runtime.bazelrc's SHA-256 has changed, and a leg with no
    such test writes leg/daily/empty and runs neither.
+   `attribute` then reads the ordinary evidence. On a failed group-route run it writes failed
+   targets and their inputs; on a staging push it also writes executed targets and spawn keys.
+   Its failure does not change the leg verdict.
 7. The upload (`if: always()`): the leg's whole leg/ directory as the artifact
    `bazel-bep-<job>-<leg>`, which holds ordinary/bep.json, its testlogs/ and test-results.jsonl,
    and on the daily run fresh/ and daily/ beside them. A leg that a re-run runs again uploads under
@@ -331,6 +358,8 @@ and each step calls one subcommand of .github/scripts/ci-leg.sh, whose header sa
    ran it. A re-run leg whose validate failed before it wrote leg/ uploads nothing, and the earlier
    artifact stays; that leg's failure fails ci-ok all the same, since ci-ok judges each job's
    newest result.
+   The failed and executed files upload separately under their check-run ID, so attempts cannot
+   overwrite each other's files.
 8. `verdict` (`if: always()`): `bazel-cache verdict --command test --requested <part>` over the
    ordinary BEP, whose JSON it reads, never its exit status alone (it exits 0 for PASS, FAIL and
    INCOMPLETE alike): the leg passes only on PASS, complete for every label of its part, so a
@@ -422,8 +451,8 @@ shapes), for a comparison of such a run with the head.
 
 ## What a dispatched run of a branch selects, and when to name a job
 
-A dispatch of a ref other than main names what it runs, since no change of a pull request or a
-merge group selects for it:
+A dispatch of a ref other than main names what it runs, unless it is a train or merge-bot
+tree-check dispatch:
 
 - `gh workflow run ci.yaml --ref <branch> -f job=<job>` runs `targets` and that one job, over its
   machine class's whole population, `slow` included: `test-arm64`, `test-x86_64`,
@@ -435,9 +464,11 @@ merge group selects for it:
   ([below](#a-dispatch-that-names-a-previous-build-runs-the-release-comparison)).
 - A dispatch of a `refs/heads/force-march/` ref by sjawhar or sjawhar-agent[bot] is the train, the
   group route: it runs every job over the tests its change reaches from main.
+- A merge-bot tree-check dispatch names its intent and migration base on a merge-group ref, and
+  takes the group route ([the staging run](#the-merge-bots-staging-run)).
 
-ci-route.sh refuses a dispatch off main that names neither a job nor `two-builds-previous`, so a
-run of a whole branch is a run of each job named in turn. A dispatch of a branch is for a result
+ci-route.sh refuses another dispatch off main that names neither a job nor `two-builds-previous`,
+so a run of a whole branch is a run of each job named in turn. A dispatch of a branch is for a result
 no run of the pull request or of the merge group gives: a measurement that sets an input only a
 dispatch takes, such as `fresh` or the `round-trips` choice; a run of one class's whole population
 on the branch's tree, as a check that a test still passes after a change outside its declared
@@ -531,8 +562,9 @@ holds none of these tests pays them too.
 
 `targets` runs `.github/scripts/edited-migrations-base.sh` and writes the commit it prints to
 base.txt: the commit the run's change lands onto. On a merge group, main's commit under the group
-(the merge base of the group's head with main); on a pull request, the first parent of the merge
-commit the run checked out; on a dispatch, `migration-base` or the merge base with main. bazel-diff
+(the merge base of the group's head with main); on a staging push, the merge base of the staging
+commit with main; on a pull request, the first parent of the merge commit the run checked out; on
+a dispatch, `migration-base` or the merge base with main. bazel-diff
 measures the change from it, and every leg exports it as `LEGION_BASE_SHA` to every Bazel command,
 so the tests that compare a change with its base take it through
 `env_inherit = ["LEGION_BASE_SHA"]`, as .github/scripts/with-legion-base.sh hands it the daemon
@@ -610,8 +642,11 @@ github.ref = the base branch, so the number is the only key that names the pull 
 event. A reopen within about a minute of the close can race tests-closed.yaml's run:
 tests-closed.yaml says what happens and what to do. A merge group is a group of its own per
 commit (its head) and is never cancelled: the queue waits for its ci-ok.
+A staging push keys on its ref and never cancels another. An intent dispatch keys on its run ID,
+so another dispatch cannot cancel it.
 
-A dispatch of a ref other than main keys on that ref (`ci-refs/heads/<branch>`), with the `job`
+
+An ordinary dispatch of a ref other than main keys on that ref (`ci-refs/heads/<branch>`), with the `job`
 it names and the `two-builds-previous` it names added, and cancels the older dispatched run of the
 same key, waiting or running: the newer dispatch tests the ref's newer state, and the older run's
 checks are required by nothing ([names](#why-a-dispatched-run-off-main-reports-under-names-of-its-own)),
@@ -1782,14 +1817,12 @@ and a record that keeps one check run per name and lets the higher id replace th
 packages/envoy/internal/cistore's does (cistore.go's check-run update), would hold the dispatched
 run's success as the head's ci-ok, and its skipped pr-title as the head's pr-title.
 
-So a dispatch off main never carries the plain names. ci-ok runs on a dispatch off main only on the
-train, and is named `ci-ok (dispatch)` there; on a dispatch that names a job or a release it is
-skipped, and GitHub, which evaluates a job's name only when the job runs, leaves its check run the
-text of its name expression. ci-ok is named `ci-ok` on every other run, the bypass check's dispatch
-of main included. pr-title runs on every run but a draft's. It is named `pr-title (dispatch)` on a
-dispatch, main's included, `pr-title (schedule)` on a scheduled run
-([the daily run](#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip)), and pr-title on
-every other run. A draft's run skips it, leaves its name unevaluated, and its check run carries the
+So a dispatch off main never carries the plain names. ci-ok runs on the train and a merge-bot
+tree check as `ci-ok (dispatch)`; on a dispatch that names a job or a release it is skipped.
+On a staging push it is `ci-ok (staging)`; otherwise it is `ci-ok`, including on a dispatch of
+main. pr-title runs on every run but a draft's. It is named `pr-title (dispatch)` on a dispatch,
+`pr-title (schedule)` on a scheduled run, and `pr-title (staging)` on a staging push.
+A draft's run skips it, leaves its name unevaluated, and its check run carries the
 text of the expression, `github.event_name == 'workflow_dispatch' && … || 'pr-title'`, with the
 conclusion skipped (check run 136755360755 of draft scratch run 44874260916, read 2026-11-21). A
 check run named by an expression's literal text reads as a defect on the head, so the job's `if:`

@@ -132,6 +132,8 @@ commit 'merge group entry 2' "$entry_mark"
 entry2_mark=$mark
 commit 'merge group entry 3' "$entry2_mark"
 entry3_mark=$mark
+line 2 'main moved after staging' "$main_tip_mark"
+advanced_main_mark=$mark
 line 3 'unrelated root'
 unrelated_mark=$mark
 
@@ -154,16 +156,19 @@ whole=${shas[$whole_mark]}
 entry=${shas[$entry_mark]}
 entry2=${shas[$entry2_mark]}
 entry3=${shas[$entry3_mark]}
+advanced_main=${shas[$advanced_main_mark]}
 no_ff_side=${shas[$no_ff_side_mark]}
 no_ff=${shas[$no_ff_mark]}
 queue_ref="gh-readonly-queue/main/pr-7-$feature"
 queue2_ref="gh-readonly-queue/main/pr-8-$entry"
 queue3_ref="gh-readonly-queue/main/pr-9-$entry2"
+staging_ref="automation/merge-bot/0190f3a4-1b2c-7d3e-8f40-123456789abc/1"
 unrelated=${shas[$unrelated_mark]}
 {
   printf 'update refs/heads/%s %s\n' main "$main_tip" feature "$feature" merged "$merged" \
     no-ff "$no_ff" two-paths "$two_paths" two-paths-mirror "$mirror" two-paths-whole "$whole" \
-    "$queue_ref" "$entry" "$queue2_ref" "$entry2" "$queue3_ref" "$entry3" unrelated "$unrelated"
+    "$queue_ref" "$entry" "$queue2_ref" "$entry2" "$queue3_ref" "$entry3" \
+    "$staging_ref" "$entry3" unrelated "$unrelated"
   printf 'delete refs/fixture/commits\n'
 } > "$work/refs"
 git_fixture -C "$origin" update-ref --stdin < "$work/refs"
@@ -340,6 +345,21 @@ check "the base is the tip's first parent" "$(is "$out" "$main_parent")"
 check "it names the base and why" \
   "$(contains "$err" "^edited-migrations base: $main_parent, the first parent of $main_tip, the commit this push run checked out\$")"
 check "the base is in the checkout" "$(holds "$dir" "$main_parent")"
+
+echo "case: a push of a merge-bot staging ref compares with its merge base with main"
+git_fixture -C "$origin" update-ref refs/heads/main "$advanced_main" "$main_tip"
+dir=$(checkout "$staging_ref")
+pick "$dir" push "refs/heads/$staging_ref" "$entry3" ''
+check "it answers" "$(is "$status" 0)"
+check "the base is main's tip before the staged chain, not its second member" "$(is "$out" "$main_tip")"
+check "the staging commit's first parent is the chain's second member" \
+  "$(is "$(git_fixture -C "$origin" rev-parse "$entry3^1")" "$entry2")"
+check "main advanced without taking the staged chain" \
+  "$(is "$(git_fixture -C "$origin" merge-base "$entry3" "$advanced_main")" "$main_tip")"
+check "it names the base and why" \
+  "$(contains "$err" "^edited-migrations base: $main_tip, the merge base of HEAD $entry3 with main $advanced_main: a staging commit of the merge bot lands onto main, and from there it checks every member\$")"
+check "the base is in the checkout" "$(holds "$dir" "$main_tip")"
+git_fixture -C "$origin" update-ref refs/heads/main "$main_tip" "$advanced_main"
 
 echo "control: a merge group's first entry compares with its merge base with main, main's tip, which is its first parent too"
 dir=$(checkout "$queue_ref")

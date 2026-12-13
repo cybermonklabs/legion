@@ -18,16 +18,17 @@
 # What it writes: everything under $RUNNER_TEMP/leg/, which the job uploads whole, with hidden
 # files, as the artifact bazel-bep-<job>-<leg>, in place of the one an earlier attempt of the run
 # uploaded for the leg where a re-run runs the leg again; $RUNNER_TEMP/runtime.bazelrc, whose
-# SHA-256 it keeps in leg/runtime.bazelrc.sha256; and, where prepare builds them, natsd and the
-# listener in $RUNNER_TEMP/envoy-stack-bin. It runs from the checkout's root, whatever directory it
-# is called from.
+# SHA-256 it keeps in leg/runtime.bazelrc.sha256; merge-bot evidence under
+# $RUNNER_TEMP/merge-bot/; and, where prepare builds them, natsd and the listener in
+# $RUNNER_TEMP/envoy-stack-bin. It runs from the checkout's root, whatever directory it is called from.
 #
 # The job's steps call the subcommands in this order (no step condition reads the manifest or the
 # part: the script decides, so every condition of ci.yaml reads only the event):
 #
-#   validate  Reads selection.json, the part file and base.txt and fails, naming the reason, on: no
-#             manifest; a manifest that is not one JSON object; complete other than true; a manifest
-#             of another run or another head (run_id and head_sha against GITHUB_RUN_ID and
+#   validate  Records this leg's run and attempt identity in leg/attempt.json. Reads selection.json,
+#             the part file and base.txt and fails, naming the reason, on: no manifest; a manifest
+#             that is not one JSON object; complete other than true; a manifest of another run or
+#             another head (run_id and head_sha against GITHUB_RUN_ID and
 #             GITHUB_SHA), or of a later attempt (run_attempt above GITHUB_RUN_ATTEMPT); no entry
 #             for this job and leg, or a malformed one; no part file; an entry whose labels differ
 #             from the part file's lines; a daily set holding a label the part does not, or one
@@ -115,9 +116,9 @@
 #             the file read-only and records its SHA-256 in leg/runtime.bazelrc.sha256.
 #   ordinary  The ordinary run: `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over
 #             the part, its BEP in leg/ordinary/bep.json, with file:// paths for leg-evidence.sh and
-#             unzipped test outputs, and --nocache_test_results where CI_LEG_FRESH is true (a fresh
-#             named-job dispatch). It records Bazel's exit status in leg/ordinary/status and itself
-#             succeeds: the verdict judges the run.
+#             unzipped test outputs, --nocache_test_results where CI_LEG_FRESH is true (a fresh
+#             named-job dispatch), and a compact execution log on a staging push. It records Bazel's
+#             exit status in leg/ordinary/status and itself succeeds: the verdict judges the run.
 #   evidence  ci-leg.sh evidence <job> <leg> <ordinary|fresh>: leg-evidence.sh beside this file,
 #             which keeps the run's results, testlogs and its Go tests' test2json events.
 #   daily     The scheduled main run's pair, after the ordinary evidence. It refuses to start when
@@ -130,6 +131,8 @@
 #             comparator once, `bazel-cache daily` with a --target for each label of the set and
 #             --artifacts leg/daily, its status in leg/daily/status and its output in
 #             leg/daily/comparison.txt. It runs after a failed ordinary run too, so the pair is kept.
+#   attribute Reads the ordinary run's evidence to write failed-targets.json for a failed group
+#             route and executed-targets.json on a staging push. It never changes the leg's verdict.
 #   verdict   The leg's verdict. A validated empty part passes when leg/empty-part holds this
 #             manifest's SHA-256. Otherwise it runs `bazel-cache verdict --command test --requested
 #             <part>` over leg/ordinary/bep.json and reads its JSON, never its exit status alone
@@ -144,7 +147,7 @@
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
-# service, ordinary and daily do nothing. Then each exports the variables leg/images and
+# service, ordinary, daily and attribute do nothing. Then each exports the variables leg/images and
 # leg/envoy-stack record (export_prepared), which a subcommand before prepare finds none of. Bazel
 # records its client's environment in its build events, so the script unsets the token-request
 # variables before any Bazel command.
@@ -155,10 +158,10 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-usage='usage: ci-leg.sh validate|prepare|service|ordinary|daily|verdict <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
+usage='usage: ci-leg.sh validate|prepare|service|ordinary|daily|attribute|verdict <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
 command=${1:-}
 case "$command:$#" in
-  validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | verdict:3 | evidence:4) ;;
+  validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | attribute:3 | verdict:3 | evidence:4) ;;
   *)
     echo "::error::$usage" >&2
     exit 2
@@ -178,6 +181,9 @@ if ! [[ $leg =~ ^[1-9][0-9]*$ ]]; then
 fi
 if [ "$command" = evidence ]; then
   exec bash "$script_dir/leg-evidence.sh" "$job" "$leg" "$4"
+fi
+if [ "$command" = attribute ]; then
+  trap 'exit 0' EXIT
 fi
 
 : "${RUNNER_TEMP:?RUNNER_TEMP must name the runner temporary directory}"
@@ -298,8 +304,14 @@ point_origin_main() {
 }
 
 cmd_validate() {
-  point_origin_main
   mkdir -p "$legdir"
+  [ -n "${CI_LEG_CHECK_RUN_ID:-}" ] || fail "CI_LEG_CHECK_RUN_ID is unset or empty"
+  jq -n --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+    --arg job "$job" --arg leg "$leg" --arg check_run_id "$CI_LEG_CHECK_RUN_ID" \
+    --arg head_sha "$GITHUB_SHA" \
+    '{run_id: $run_id, run_attempt: $run_attempt, job: $job, leg: $leg, check_run_id: $check_run_id, head_sha: $head_sha}' \
+    > "$legdir/attempt.json"
+  point_origin_main
   if [ "${#labels[@]}" -eq 0 ]; then
     printf '%s\n' "$manifest_sha" > "$legdir/empty-part"
     echo "ci-leg: $job leg $leg: a validated empty part (selection.json $manifest_sha); the leg runs no test and passes"
@@ -620,10 +632,14 @@ cmd_ordinary() {
     *) fail "CI_LEG_FRESH is $CI_LEG_FRESH; want true, false or empty" ;;
   esac
   mkdir -p "$legdir/ordinary"
+  local execution_log=()
+  if [ "$GITHUB_EVENT_NAME" = push ]; then
+    execution_log=(--execution_log_compact_file="$legdir/ordinary/execution-log.binpb.zst")
+  fi
   local status=0
   bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" \
     --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
-    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?
+    --nozip_undeclared_test_outputs --target_pattern_file="$part" "${execution_log[@]}" || status=$?
   printf '%s\n' "$status" > "$legdir/ordinary/status"
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"
 }
@@ -659,6 +675,56 @@ cmd_daily() {
   cat "$legdir/daily/comparison.txt"
   echo "ci-leg: $job leg $leg: the fresh run exited $(< "$legdir/fresh/status") and the comparator $status; the verdict step judges both"
   [ "$evidence" -eq 0 ] || fail "keeping the fresh run's evidence failed: leg-evidence.sh exited $evidence"
+}
+
+cmd_attribute() {
+  if [ "${#labels[@]}" -eq 0 ]; then
+    echo "ci-leg: $job leg $leg: an empty part, so attribute runs nothing"
+    return 0
+  fi
+  if [ ! -f "$rc" ] || [ ! -f "$rc_record" ]; then
+    echo "ci-leg: $job leg $leg: no frozen runtime.bazelrc, so attribute runs nothing"
+    return 0
+  fi
+  local actual recorded
+  actual=$(sha256sum < "$rc")
+  actual=${actual%% *}
+  recorded=$(< "$rc_record")
+  if [ "$actual" != "$recorded" ]; then
+    echo "ci-leg: $job leg $leg: runtime.bazelrc changed since it was frozen, so attribute runs nothing"
+    return 0
+  fi
+  local bep=$legdir/ordinary/bep.json status_file=$legdir/ordinary/status
+  if [ ! -f "$bep" ]; then
+    echo "ci-leg: $job leg $leg: no ordinary bep.json, so attribute runs nothing"
+    return 0
+  fi
+  local status=missing route
+  [ ! -f "$status_file" ] || status=$(< "$status_file")
+  route=$(field route)
+  if [ "$route" = group ] && { [ "$status" != 0 ] ||
+    ! jq -ne 'reduce inputs as $event (true; . and ($event.testSummary == null or $event.testSummary.overallStatus == "PASSED"))' "$bep" > /dev/null; }; then
+    mkdir -p "$RUNNER_TEMP/merge-bot"
+    bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-replay -- failed-inputs \
+      --leg "$legdir" --part "$part" --out "$RUNNER_TEMP/merge-bot/failed-targets.json" \
+      --startup-flag="--bazelrc=$rc" --query-flag=--lockfile_mode=error \
+      --also=//bazel:repository_inputs \
+      --also-path=.github/scripts/ci-leg.sh \
+      --also-path=.github/scripts/leg-evidence.sh \
+      --also-path=.github/scripts/edited-migrations-base.sh \
+      --also-path=.github/scripts/fetch-depth-if-shallow.sh \
+      --also-path=.github/scripts/dispatch-e2e-prepare.sh \
+      --also-path=.github/ci-images.yaml \
+      --also-path=.github/ci-tools.yaml \
+      --also-path=.github/actions/setup-bazel \
+      --also-path=tools/bazelci/cmd/bazel-replay || echo "ci-leg: $job leg $leg: failed-inputs writer failed" >&2
+  fi
+  if [ "$GITHUB_EVENT_NAME" = push ]; then
+    mkdir -p "$RUNNER_TEMP/merge-bot"
+    bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-replay -- executed-targets \
+      --leg "$legdir" --part "$part" --out "$RUNNER_TEMP/merge-bot/executed-targets.json" ||
+      echo "ci-leg: $job leg $leg: executed-targets writer failed" >&2
+  fi
 }
 
 problems=()
@@ -741,6 +807,7 @@ export_prepared
 case "$command" in
   validate) cmd_validate ;;
   verdict) cmd_verdict ;;
+  attribute) cmd_attribute ;;
   *)
     if [ "${#labels[@]}" -eq 0 ]; then
       echo "ci-leg: $job leg $leg: a validated empty part, so $command runs nothing"

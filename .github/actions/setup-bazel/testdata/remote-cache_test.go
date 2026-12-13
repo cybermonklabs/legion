@@ -302,6 +302,7 @@ func TestDecideAdmitsEveryRunOfThisRepository(t *testing.T) {
 	for _, c := range []struct{ event, ref string }{
 		{"pull_request", "refs/pull/7/merge"},
 		{"merge_group", "refs/heads/gh-readonly-queue/main/pr-7-0123456789abcdef"},
+		{"push", "refs/heads/automation/merge-bot/0190f3a4-1b2c-7d3e-8f40-123456789abc/2"},
 		{"schedule", "refs/heads/main"},
 		{"workflow_dispatch", "refs/heads/main"},
 		{"workflow_dispatch", "refs/heads/force-march/gM8"},
@@ -365,6 +366,7 @@ func TestStartReachesS3OverHTTPSWithNoProxy(t *testing.T) {
 		{"workflow_dispatch", "refs/heads/scratch/probe", "scratch"},
 		{"workflow_dispatch", "refs/tags/scratch/probe", "scratch"},
 		{"merge_group", "refs/heads/gh-readonly-queue/main/probe", ""},
+		{"push", "refs/heads/automation/merge-bot/0190f3a4-1b2c-7d3e-8f40-123456789abc/1", ""},
 		{"workflow_dispatch", "refs/heads/legion/INFRA-0000", ""},
 	} {
 		t.Run(c.event+c.ref, func(t *testing.T) {

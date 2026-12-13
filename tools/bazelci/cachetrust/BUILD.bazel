@@ -1,0 +1,8 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "cachetrust_test",
+    srcs = ["trust_test.go"],
+    data = ["//:deploy/aws/ci-cache/Pulumi.yaml"],
+    deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
+)

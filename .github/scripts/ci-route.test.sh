@@ -12,6 +12,7 @@
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
+import copy
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,8 @@ import yaml
 
 SCRIPTS = Path(sys.argv[1])
 sys.path.insert(0, str(SCRIPTS))
-from workflow_expressions import Evaluator, expression_of, runs  # noqa: E402
+from workflow_expressions import Evaluator, expression_of, interpolate, matrix_rows, runs  # noqa: E402
+from workflow_paths import REQUIRED_CHECKS  # noqa: E402
 
 REPO = SCRIPTS.parent.parent
 CI_PATH = REPO / ".github/workflows/ci.yaml"
@@ -37,6 +39,10 @@ ROUTE_JOBS = {"pull_request": EVERY_JOB, "group": EVERY_JOB, "full": EVERY_JOB,
               "release": {"targets", "test-x86_64"}}
 STATUS = re.compile(r"\b(success|failure|always|cancelled)\s*\(", re.I)
 LEGS = {"test-arm64": [1, 2, 3], "test-x86_64": [1, 2], "test-browser": [1, 2]}
+STAGING_ID = "0190f3a4-1b2c-7d3e-8f40-123456789abc"
+STAGING_REF = f"refs/heads/automation/merge-bot/{STAGING_ID}"
+QUEUE_REF = "refs/heads/gh-readonly-queue/main/pr-42-" + "a" * 40
+INTENT_INPUTS = {"merge-bot-intent": STAGING_ID, "migration-base": "1" * 40}
 
 
 def load(text):
@@ -76,14 +82,18 @@ class Case:
     def context(self, document):
         # The event fields alone: a job `if:` that reads any other context is unresolved.
         return {"github": {"event_name": self.event, "ref": self.ref, "triggering_actor": self.actor,
-                           "event": {"pull_request": {"draft": self.draft if self.event == "pull_request" else None}}},
+                           "run_attempt": self.attempt, "run_id": "123", "sha": "a" * 40,
+                           "event": {"pull_request": {"draft": self.draft if self.event == "pull_request" else None,
+                                                       "number": 42 if self.event == "pull_request" else None}}},
                 "inputs": dispatch_inputs(document, self.event, self.inputs)}
 
     def run_route(self):
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_EVENT_NAME": self.event,
                "GITHUB_REF": self.ref, "GITHUB_TRIGGERING_ACTOR": self.actor, "GITHUB_RUN_ATTEMPT": self.attempt,
                "CI_JOB": str(self.inputs.get("job", "") or ""),
-               "TWO_BUILDS_PREVIOUS": str(self.inputs.get("two-builds-previous", "") or "")}
+               "TWO_BUILDS_PREVIOUS": str(self.inputs.get("two-builds-previous", "") or ""),
+               "MERGE_BOT_INTENT": str(self.inputs.get("merge-bot-intent", "") or ""),
+               "MIGRATION_BASE": str(self.inputs.get("migration-base", "") or "")}
         return subprocess.run(["bash", str(ROUTE)], env=env, capture_output=True, text=True)
 
 
@@ -121,6 +131,24 @@ CASES = [
     Case("pull request", "pull_request", "refs/pull/42/merge", route="pull_request"),
     Case("draft pull request", "pull_request", "refs/pull/42/merge", draft=True, route="pull_request"),
     Case("merge group", "merge_group", "refs/heads/gh-readonly-queue/main/pr-42-abc", route="group"),
+    Case("staging push", "push", f"{STAGING_REF}/1", route="group"),
+    Case("staging restart push", "push", f"{STAGING_REF}/2", route="group"),
+    Case("merge-bot tree check", "workflow_dispatch", QUEUE_REF, inputs=INTENT_INPUTS, route="group"),
+    Case("tree check on a feature branch", "workflow_dispatch", "refs/heads/feature",
+         inputs=INTENT_INPUTS, refusal=""),
+    Case("tree check on main", "workflow_dispatch", "refs/heads/main", inputs=INTENT_INPUTS, refusal=""),
+    Case("tree check beside a job", "workflow_dispatch", QUEUE_REF,
+         inputs={**INTENT_INPUTS, "job": "test-arm64"}, refusal=""),
+    Case("tree check beside a release", "workflow_dispatch", QUEUE_REF,
+         inputs={**INTENT_INPUTS, "two-builds-previous": "2" * 40}, refusal=""),
+    Case("tree check without migration base", "workflow_dispatch", QUEUE_REF,
+         inputs={"merge-bot-intent": STAGING_ID}, refusal=""),
+    Case("tree check with invalid intent", "workflow_dispatch", QUEUE_REF,
+         inputs={**INTENT_INPUTS, "merge-bot-intent": "not-a-uuid"}, refusal=""),
+    Case("tree check with invalid migration base", "workflow_dispatch", QUEUE_REF,
+         inputs={**INTENT_INPUTS, "migration-base": "A" * 40}, refusal=""),
+    Case("tree check with malformed queue ref", "workflow_dispatch",
+         "refs/heads/gh-readonly-queue/main/pr-0-" + "a" * 40, inputs=INTENT_INPUTS, refusal=""),
     Case("train by sjawhar", "workflow_dispatch", "refs/heads/force-march/train-1", actor="sjawhar", route="group"),
     Case("train re-run by sjawhar-agent[bot]", "workflow_dispatch", "refs/heads/force-march/train-1",
          actor="sjawhar-agent[bot]", attempt="2", route="group"),
@@ -159,7 +187,20 @@ CASES = [
     Case("main spelled in another case", "workflow_dispatch", "refs/heads/Main", refusal="which is not refs/heads/main"),
     Case("train prefix in another case", "workflow_dispatch", "refs/heads/Force-March/t", actor="sjawhar",
          refusal="which is not refs/heads/main"),
-    Case("an event ci.yaml does not run on", "push", "refs/heads/main", refusal="not on push"),
+    Case("push to main", "push", "refs/heads/main", refusal="is no staging ref of the merge bot"),
+    Case("one-level staging push", "push", STAGING_REF, refusal="is no staging ref of the merge bot"),
+    Case("zero staging push", "push", f"{STAGING_REF}/0", refusal="is no staging ref of the merge bot"),
+    Case("leading zero staging push", "push", f"{STAGING_REF}/01", refusal="is no staging ref of the merge bot"),
+    Case("uppercase staging id", "push", f"refs/heads/automation/merge-bot/{STAGING_ID.upper()}/1",
+         refusal="is no staging ref of the merge bot"),
+    Case("non-v7 staging id", "push",
+         "refs/heads/automation/merge-bot/0190f3a4-1b2c-4d3e-8f40-123456789abc/1",
+         refusal="is no staging ref of the merge bot"),
+    Case("invalid staging uuid variant", "push",
+         "refs/heads/automation/merge-bot/0190f3a4-1b2c-7d3e-0f40-123456789abc/1",
+         refusal="is no staging ref of the merge bot"),
+    Case("invalid staging id", "push", "refs/heads/automation/merge-bot/x/1",
+         refusal="is no staging ref of the merge bot"),
 ]
 
 
@@ -209,7 +250,7 @@ class Routes(unittest.TestCase):
     def test_every_route_and_refusal_has_a_case(self):
         self.assertEqual({case.route for case in CASES if case.route}, {"pull_request", "group", "full", "release", "named"})
         self.assertEqual({case.job for case in CASES if case.route == "named"}, WORK_JOBS)
-        self.assertGreaterEqual(sum(1 for case in CASES if case.refusal), 8)
+        self.assertGreaterEqual(sum(1 for case in CASES if case.refusal is not None), 16)
 
     def test_broken_copies_are_caught(self):
         for label, replacements, case_name in (
@@ -221,9 +262,6 @@ class Routes(unittest.TestCase):
             ("test-browser widened to every dispatch",
              [("|| inputs.job == 'test-browser' }}", "|| github.event_name == 'workflow_dispatch' }}")],
              "named test-arm64 on a branch"),
-            ("ci-ok without the train",
-             [("|| (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}",
-               ") }}")], "train by sjawhar"),
             ("a test job that reads a job's output",
              [("|| inputs.job == 'test-arm64' }}", "|| inputs.job == 'test-arm64' || needs.targets.outputs.timeouts != '' }}")],
              "pull request"),
@@ -236,8 +274,148 @@ class Routes(unittest.TestCase):
                     faults = [str(error)]
                 self.assertNotEqual(faults, [], label)
 
+    def test_tree_check_arm_and_train_controls(self):
+        document = load(CI_TEXT)
+        intent = next(case for case in CASES if case.name == "merge-bot tree check")
+        train = next(case for case in CASES if case.name == "train by sjawhar")
+        for job, case, arm in (
+            ("test-arm64", intent, " || (github.event_name == 'workflow_dispatch' && inputs.merge-bot-intent != '')"),
+            ("ci-ok", intent, " || (github.event_name == 'workflow_dispatch' && inputs.merge-bot-intent != '')"),
+            ("ci-ok", train, " || (startsWith(github.ref, 'refs/heads/force-march/') && "
+             "(github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))"),
+        ):
+            with self.subTest(job=job, case=case.name):
+                self.assertEqual(mismatches(document, case), [])
+                broken = copy.deepcopy(document)
+                condition = broken["jobs"][job]["if"]
+                self.assertEqual(condition.count(arm), 1)
+                broken["jobs"][job]["if"] = condition.replace(arm, "", 1)
+                self.assertNotEqual(mismatches(broken, case), [])
+
+
+def job_names(job_id, job, context):
+    matrix = (job.get("strategy") or {}).get("matrix") or {}
+    rows = matrix_rows({key: value for key, value in matrix.items() if key not in ("include", "exclude")},
+                       matrix.get("include"), matrix.get("exclude"))
+    if not rows:
+        raise AssertionError(f"{job_id} has no matrix rows")
+    for row in rows:
+        if "name" in job:
+            name = interpolate(job["name"], Evaluator({**context, "matrix": row}))
+        else:
+            name = job_id
+            if row:
+                name += " (" + ", ".join(str(value) for value in row.values()) + ")"
+        yield name
+
 
 class Shape(unittest.TestCase):
+    def test_push_is_only_the_staging_filter(self):
+        triggers = load(CI_TEXT).get("on", load(CI_TEXT).get(True)) or {}
+        self.assertEqual(triggers.get("push"), {"branches": ["automation/merge-bot/**"]})
+
+    def test_the_staging_run_posts_no_required_name(self):
+        document = load(CI_TEXT)
+        staging = next(case for case in CASES if case.name == "staging push")
+        tree = next(case for case in CASES if case.name == "merge-bot tree check")
+        context = staging.context(document)
+        names = []
+        for job_id, job in document["jobs"].items():
+            caller_names = list(job_names(job_id, job, context))
+            called = str(job.get("uses", ""))
+            if called.startswith("./.github/workflows/"):
+                body = load((REPO / called[2:]).read_text())
+                for caller_name in caller_names:
+                    for inner_id, inner_job in body["jobs"].items():
+                        names.extend(f"{caller_name} / {name}" for name in job_names(inner_id, inner_job, context))
+            else:
+                names.extend(caller_names)
+        self.assertTrue(names)
+        for name in names:
+            self.assertNotIn(name, REQUIRED_CHECKS, f"staging job posts required name {name}")
+        self.assertEqual(list(job_names("ci-ok", document["jobs"]["ci-ok"], context)), ["ci-ok (staging)"])
+        self.assertEqual(list(job_names("pr-title", document["jobs"]["pr-title"], context)), ["pr-title (staging)"])
+        self.assertEqual(list(job_names("ci-ok", document["jobs"]["ci-ok"], tree.context(document))),
+                         ["ci-ok (dispatch)"])
+
+    def test_pr_title_does_not_read_a_pull_request_on_a_staging_push(self):
+        document = load(CI_TEXT)
+        steps = document["jobs"]["pr-title"]["steps"]
+        checkout = next(step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@"))
+        check = next(step for step in steps if step.get("name") ==
+                     "Check the pull request's title, body, branch name, commits, comments and reviews")
+        for case_name, expected in (("staging push", False), ("pull request", True), ("merge group", True)):
+            case = next(case for case in CASES if case.name == case_name)
+            for step in (checkout, check):
+                with self.subTest(case=case_name, step=step.get("name", "checkout")):
+                    self.assertEqual(runs(step, Evaluator(case.context(document)), "pr-title"), expected)
+
+    def test_the_intent_names_its_run(self):
+        document = load(CI_TEXT)
+        tree = next(case for case in CASES if case.name == "merge-bot tree check")
+        pull = next(case for case in CASES if case.name == "pull request")
+        name = document.get("run-name", "")
+        self.assertEqual(interpolate(name, Evaluator(tree.context(document))), f"merge-bot check {STAGING_ID}")
+        self.assertEqual(interpolate(name, Evaluator(pull.context(document))), "")
+
+    def test_each_staging_push_and_intent_run_has_a_group_of_its_own(self):
+        document = load(CI_TEXT)
+        concurrency = document["concurrency"]
+        first = next(case for case in CASES if case.name == "staging push").context(document)
+        second = next(case for case in CASES if case.name == "staging restart push").context(document)
+        tree = next(case for case in CASES if case.name == "merge-bot tree check").context(document)
+        other_tree = copy.deepcopy(tree)
+        other_tree["github"]["run_id"] = "124"
+        group = concurrency["group"]
+        self.assertNotEqual(interpolate(group, Evaluator(first)), interpolate(group, Evaluator(second)))
+        self.assertNotEqual(interpolate(group, Evaluator(tree)), interpolate(group, Evaluator(other_tree)))
+        for context in (first, second):
+            self.assertFalse(interpolate(concurrency["cancel-in-progress"], Evaluator(context)))
+
+    # packages/envoy/internal/dispatch/mergebot/cause.go reads FailedTargetsStep,
+    # FailedTargetsArtifactPrefix and ExecutedTargetsArtifactPrefix.
+    def assert_leg_evidence(self, document):
+        for job in LEGS:
+            steps = document["jobs"][job]["steps"]
+            names = [step.get("name") for step in steps]
+            self.assertEqual(names[-1], "Judge this leg", job)
+            evidence = names.index("Keep the ordinary run's evidence")
+            self.assertIn("Write this leg's evidence for the merge bot", names, job)
+            attribute = names.index("Write this leg's evidence for the merge bot")
+            self.assertLess(evidence, attribute, job)
+            writer = steps[attribute]
+            self.assertTrue(writer.get("continue-on-error"), job)
+            self.assertEqual(writer.get("timeout-minutes"), 10, job)
+            self.assertTrue(runs(writer, Evaluator({}, failure=True), job))
+            validate = steps[names.index("Validate this leg's selection")]
+            self.assertEqual(validate.get("env", {}).get("CI_LEG_CHECK_RUN_ID"), "${{ job.check_run_id }}", job)
+            for step_name, artifact, path in (
+                ("Keep this leg's failed targets for the merge bot",
+                 "bazel-failed-${{ job.check_run_id }}", "${{ runner.temp }}/merge-bot/failed-targets.json"),
+                ("Keep this leg's executed targets for the merge bot",
+                 "bazel-executed-${{ job.check_run_id }}", "${{ runner.temp }}/merge-bot/executed-targets.json"),
+            ):
+                self.assertIn(step_name, names, job)
+                index = names.index(step_name)
+                upload = steps[index]
+                self.assertLess(attribute, index, job)
+                self.assertLess(index, len(steps) - 1, job)
+                self.assertTrue(upload.get("continue-on-error"), job)
+                self.assertTrue(runs(upload, Evaluator({}, failure=True), job))
+                self.assertTrue(upload.get("uses", "").startswith("actions/upload-artifact@"), job)
+                self.assertEqual(upload.get("with", {}).get("name"), artifact, job)
+                self.assertEqual(upload.get("with", {}).get("path"), path, job)
+                self.assertEqual(upload.get("with", {}).get("if-no-files-found"), "ignore", job)
+                self.assertEqual(upload.get("with", {}).get("retention-days"), 14, job)
+
+    def test_each_leg_keeps_the_merge_bots_evidence(self):
+        document = load(CI_TEXT)
+        self.assert_leg_evidence(document)
+        broken = copy.deepcopy(document)
+        broken["jobs"]["test-arm64"]["steps"][-1]["name"] = "Not the verdict"
+        with self.assertRaises(AssertionError):
+            self.assert_leg_evidence(broken)
+
     def conditions(self):
         documents = {"ci.yaml": load(CI_TEXT)}
         for name in ("ci-job-envoy-go.yaml", "ci-job-envoy-go-race-docs.yaml"):

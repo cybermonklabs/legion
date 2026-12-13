@@ -8,6 +8,9 @@ go_test(
         "cli_test.go",
         "cost_test.go",
         "costs_test.go",
+        "executedtargets_test.go",
+        "failedinputs_groups_test.go",
+        "failedinputs_test.go",
         "graph_test.go",
         "plan_test.go",
         "replay_test.go",
@@ -22,6 +25,7 @@ go_test(
     deadline = 900,  # keep
     embed = [":bazel-replay_lib"],
     deps = [
+        "//tools/bazelci/bep",
         "//tools/bazelci/execlog",
         "//tools/bazelci/github",
         "//tools/bazelci/s3record",
@@ -34,6 +38,8 @@ go_library(
         "artifacts.go",
         "cost.go",
         "costs.go",
+        "executedtargets.go",
+        "failedinputs.go",
         "git.go",
         "graph.go",
         "logs.go",

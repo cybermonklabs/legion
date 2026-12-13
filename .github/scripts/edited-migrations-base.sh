@@ -15,9 +15,9 @@
 # reads the base's clone baseline.
 #
 # The base is the commit the run's tree lands onto:
-#   * any event but workflow_dispatch and merge_group: the first parent of the commit the run
-#     checked out. That is the base of a pull request's merge commit, and of main's tip on a
-#     scheduled run, which checks the tip's own change.
+#   * any event but workflow_dispatch, merge_group and a staging push: the first parent of the
+#     commit the run checked out. That is the base of a pull request's merge commit, and of main's
+#     tip on a scheduled run.
 #   * a merge group: the merge base of HEAD with main, the commit of main's first-parent line
 #     under the group. The queue builds each group on the head of the group ahead of it, so the
 #     first parent would check the group's own entry alone; from main a group checks every entry
@@ -26,6 +26,9 @@
 #     failed, and this is what makes that safe
 #     (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Once the group ahead has
 #     merged, main's tip is that group's head, and that is the base.
+#   * a push of a merge-bot staging ref (refs/heads/automation/merge-bot/): the merge base of
+#     HEAD with main. Its first parent is the previous member's squash, so it checks the last
+#     member alone.
 #   * a workflow_dispatch that names migration-base: that commit. The bypass check
 #     (main-bypass-check.yaml) dispatches ci.yaml at main's tip after a push the queue never
 #     tested, which can carry several commits, and passes the commit main pointed at before
@@ -35,7 +38,7 @@
 #   * a workflow_dispatch on any other ref that names none: the merge base of HEAD with main,
 #     the newest commit of main the branch holds, which is what the branch lands onto. This is
 #     a run of a branch started by hand (`gh workflow run ci.yaml --ref <branch>`).
-#   For either merge base the script fetches the two histories deeper until git finds a commit
+#   For a merge base the script fetches the two histories deeper until git finds a commit
 #   both hold and every commit above it is fetched with its parents, so no newer one can hide
 #   past the fetch, and exits 2 when the whole of both shares none, or when git merge-base fails
 #   rather than answers.
@@ -48,7 +51,7 @@
 #                      base with main it reads. A checkout's HEAD is; priority-conflicts.sh points
 #                      the HEAD of the repository it fetched at the group's head before
 #                      merge-group-entries.sh runs this script there.
-#   GITHUB_REF         workflow_dispatch only: the ref the run was started on.
+#   GITHUB_REF         workflow_dispatch and push: the ref the run was started on.
 #   MIGRATION_BASE     workflow_dispatch only: ci.yaml's migration-base input; may be empty.
 #
 # Stdout holds the base's sha and nothing else. Every message goes to stderr: the line that names
@@ -104,7 +107,8 @@ no_shallow_commit_in() {
   [ "$all" -eq "$uncut" ]
 }
 
-if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ]; then
+if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ] &&
+  ! { [ "$event" = push ] && [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* ]]; }; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$sha" >&2
   base=$(git rev-parse HEAD^1)
   echo "edited-migrations base: $base, the first parent of $sha, the commit this $event run checked out" >&2
@@ -112,11 +116,14 @@ if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ]; then
   exit 0
 fi
 
-# A merge group, and a dispatch of a branch that names no migration-base, take the merge base of
-# HEAD with main, below; run, why and remedy name the run in what the script prints there.
+# Staging pushes, merge groups and branch dispatches without migration-base use a merge base.
 if [ "$event" = merge_group ]; then
   run="this merge_group run"
   why="a merge group lands onto main, and from there it checks every entry ahead of it in the queue too"
+  remedy=
+elif [ "$event" = push ]; then
+  run="this push of $GITHUB_REF"
+  why="a staging commit of the merge bot lands onto main, and from there it checks every member"
   remedy=
 else
   ref=${GITHUB_REF:?GITHUB_REF must name the ref the run was started on}

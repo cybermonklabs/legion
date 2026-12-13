@@ -46,8 +46,9 @@ type node struct {
 
 // Graph is a read dump.
 type Graph struct {
-	nodes   []node
-	byLabel map[string]int32
+	nodes               []node
+	byLabel             map[string]int32
+	packageRepositories map[int32][]string
 	// Rules, SourceFiles, GeneratedFiles and Others count the dump's targets by type.
 	Rules, SourceFiles, GeneratedFiles, Others int
 }
@@ -210,19 +211,149 @@ func (g *Graph) walk(start int32, seen []uint32, stamp uint32, visit func(int32)
 
 // Files returns the repository files label reads, sorted.
 func (g *Graph) Files(label string) ([]string, error) {
+	return g.files(label, nil)
+}
+
+func (g *Graph) files(label string, repositories map[string]int32) ([]string, error) {
 	i, ok := g.byLabel[mainLabel(label)]
 	if !ok {
 		return nil, fmt.Errorf("the graph holds no %s", label)
 	}
 	var files []string
-	g.walk(i, make([]uint32, len(g.nodes)), 1, func(j int32) {
-		if f := g.nodes[j].file; f != "" {
-			files = append(files, f)
+	seen := make([]uint32, len(g.nodes))
+	var visit func(int32)
+	visit = func(j int32) {
+		nd := &g.nodes[j]
+		if nd.file != "" {
+			files = append(files, nd.file)
 		}
-	})
+		if input, ok := repositoryInput(repositories, externalRepository(nd.label)); ok && seen[input] != 1 {
+			g.walk(input, seen, 1, visit)
+		}
+		for _, repo := range g.packageRepositories[j] {
+			if input, ok := repositoryInput(repositories, repo); ok && seen[input] != 1 {
+				g.walk(input, seen, 1, visit)
+			}
+		}
+	}
+	g.walk(i, seen, 1, visit)
 	slices.Sort(files)
 	return slices.Compact(files), nil
 }
+
+func externalRepository(label string) string {
+	if !strings.HasPrefix(label, "@") {
+		return ""
+	}
+	repository, _, _ := strings.Cut(strings.TrimLeft(label, "@"), "//")
+	return repository
+}
+
+func repositoryInput(repositories map[string]int32, name string) (int32, bool) {
+	if input, ok := repositories[name]; ok {
+		return input, true
+	}
+	if i := strings.LastIndexByte(name, '+'); i >= 0 {
+		input, ok := repositories[name[i+1:]]
+		return input, ok
+	}
+	return 0, false
+}
+
+const repositoryInputsTag = "repository-inputs"
+
+func (g *Graph) repositoryInputs(label string) (map[string]int32, bool, error) {
+	root, ok := g.byLabel[mainLabel(label)]
+	if !ok || !slices.Contains(g.nodes[root].tags, repositoryInputsTag) {
+		return nil, false, nil
+	}
+	repositories := map[string]int32{}
+	for _, child := range g.nodes[root].deps {
+		tagged := false
+		for _, tag := range g.nodes[child].tags {
+			name, ok := strings.CutPrefix(tag, repositoryInputsTag+"=")
+			if !ok {
+				continue
+			}
+			if name == "" {
+				return nil, true, fmt.Errorf("%s has an empty repository-input name", g.nodes[child].label)
+			}
+			if previous, exists := repositories[name]; exists && previous != child {
+				return nil, true, fmt.Errorf("%s declares repository inputs twice", name)
+			}
+			repositories[name] = child
+			tagged = true
+		}
+		if !tagged {
+			return nil, true, fmt.Errorf("%s has no repository-input tag", g.nodes[child].label)
+		}
+	}
+	if len(repositories) == 0 {
+		return nil, true, fmt.Errorf("%s holds no repository-input declarations", label)
+	}
+	return repositories, true, nil
+}
+
+func (g *Graph) unmappedRepositoryInputs(targets []failedTarget, also []string, module repositoryinputs.Module) []string {
+	var repositories map[string]int32
+	var roots []string
+	for _, label := range also {
+		model, carrier, _ := g.repositoryInputs(wholeLabel(label))
+		if carrier {
+			repositories = model
+		} else {
+			roots = append(roots, label)
+		}
+	}
+	for _, target := range targets {
+		roots = append(roots, target.Label)
+	}
+	known := make(map[string]bool, len(module.RepoRules)+len(module.Overrides))
+	for _, name := range module.RepoRules {
+		known[name] = true
+	}
+	for name := range module.Overrides {
+		known[name] = true
+	}
+	missing := map[string]bool{}
+	check := func(name string) {
+		if name == "" {
+			return
+		}
+		apparent := name
+		if i := strings.LastIndexByte(name, '+'); i >= 0 {
+			apparent = name[i+1:]
+		}
+		if known[apparent] {
+			if _, ok := repositoryInput(repositories, name); !ok {
+				missing[name] = true
+			}
+		}
+	}
+	seen := make([]uint32, len(g.nodes))
+	for _, label := range roots {
+		if i, ok := g.byLabel[wholeLabel(label)]; ok && seen[i] == 0 {
+			g.walk(i, seen, 1, func(j int32) {
+				check(externalRepository(g.nodes[j].label))
+				for _, name := range g.packageRepositories[j] {
+					check(name)
+				}
+			})
+		}
+	}
+	var reasons []string
+	for name := range missing {
+		reasons = append(reasons, fmt.Sprintf("repository %s has no repository-input carrier mapping", name))
+	}
+	slices.Sort(reasons)
+	return reasons
+}
+
+var (
+	globalNames = []string{"MODULE.bazel", "MODULE.bazel.lock", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod",
+		".bazelversion", ".bazelrc", ".bazelignore", "go.work", "go.work.sum", "go.mod", "go.sum"}
+	globalSuffixes = []string{".bzl"}
+)
 
 // Files such as module configuration and Starlark rule definitions can change every action.
 func globalFile(p string) bool {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for rules 12, 14 and 17 to 19 of `check-workflow-files.sh`, the rules of
-# `ci_workflow_rules.py` that hold ci.yaml and the workflows beside it: no push condition in a job or
-# step condition of ci.yaml or a file only ci.yaml calls (12), the cache key and path pairs between
+# `ci_workflow_rules.py` that hold ci.yaml and the workflows beside it: the staging push trigger
+# (12), the cache key and path pairs between
 # the fill workflows and every restore (14), the browser-binaries fill's texts (17), the go test
 # lines of a job that runs the results action (18) and the results workflows (19).
 #
@@ -37,7 +37,7 @@ fixture() {
   ln -s "$script_dir/check-workflow-files.sh" "$root/.github/scripts/check-workflow-files.sh"
   cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: CI
-on: [pull_request]
+on: {pull_request: {}, push: {branches: ['automation/merge-bot/**']}}
 jobs:
   app:
     runs-on: ubuntu-24.04
@@ -128,29 +128,60 @@ echo "case: the fixture passes every rule"
 root=$(fixture plain)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
-check "and says what rules 12, 14 and 17 to 19 held" \
-  "$(contains "$out" '^.github/workflows/ci.yaml and the workflows it calls gate no job or step on a push')"
+check "reports no workflow error" "$(is "$(contains "$out" '^::error file=.github/workflows/ci.yaml::')" false)"
 
-echo "case: a step of ci.yaml gated on a push, an event the workflow does not run on"
+echo "case: ci.yaml refuses a push filter for main"
+root=$(fixture push-main)
+replace "$root/.github/workflows/ci.yaml" "branches: ['automation/merge-bot/**']" "branches: [main]"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names ci.yaml" "$(contains "$out" '^::error file=.github/workflows/ci.yaml::')"
+
+echo "case: ci.yaml refuses a one-level staging push filter"
+root=$(fixture push-one-level)
+replace "$root/.github/workflows/ci.yaml" "branches: ['automation/merge-bot/**']" "branches: ['automation/merge-bot/*']"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names ci.yaml" "$(contains "$out" '^::error file=.github/workflows/ci.yaml::')"
+
+echo "case: ci.yaml refuses a paths filter beside the staging branches"
+root=$(fixture push-paths)
+replace "$root/.github/workflows/ci.yaml" "push: {branches: ['automation/merge-bot/**']}" \
+  "push: {branches: ['automation/merge-bot/**'], paths: ['src/**']}"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names ci.yaml" "$(contains "$out" '^::error file=.github/workflows/ci.yaml::')"
+
+for extra in branches-ignore tags paths-ignore; do
+  echo "case: ci.yaml refuses $extra beside the staging branches"
+  root=$(fixture "push-$extra")
+  replace "$root/.github/workflows/ci.yaml" "push: {branches: ['automation/merge-bot/**']}" \
+    "push: {branches: ['automation/merge-bot/**'], $extra: ['other/**']}"
+  run_check "$root"
+  check "fails" "$(is "$status" 1)"
+  check "names ci.yaml" "$(contains "$out" '^::error file=.github/workflows/ci.yaml::')"
+done
+
+echo "case: ci.yaml refuses a missing push trigger"
+root=$(fixture push-missing)
+replace "$root/.github/workflows/ci.yaml" "on: {pull_request: {}, push: {branches: ['automation/merge-bot/**']}}" "on: [pull_request]"
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names ci.yaml" "$(contains "$out" '^::error file=.github/workflows/ci.yaml::')"
+
+echo "case: a step of ci.yaml may be gated on a push"
 root=$(fixture push-gated-step)
 replace "$root/.github/workflows/ci.yaml" "      - name: Test the app" \
   $'      - name: Test the app\n        if: github.event_name == \'push\''
 run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the job, the step and the expression" \
-  "$(contains "$out" "job app step \"Test the app\" has \`if: github.event_name == 'push'\`, which tests \`github.event_name == 'push'\`")"
-check "says where such work belongs instead" \
-  "$(contains "$out" 'belongs in .github/workflows/ci-caches.yaml')"
+check "exits 0" "$(is "$status" 0)"
 
-echo "case: a job of ci.yaml gated on a push, the comparison written the other way round"
+echo "case: a job of ci.yaml may be gated on a push"
 root=$(fixture push-gated-job)
 replace "$root/.github/workflows/ci.yaml" "    if: github.event_name == 'pull_request'" \
-  "    if: \${{ 'push' != github.event_name }}"
+  "    if: github.event_name == 'push'"
 run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the job and the comparison" \
-  "$(has "$out" "job image has \`if: \${{ 'push' != github.event_name }}\`, which tests \`'push' != github.event_name\`")"
-check "and nothing else" "$(contains "$out" '^1 problem(s) across ')"
+check "exits 0" "$(is "$status" 0)"
 
 echo "case: a comparison of github.ref or github.ref_name, and startsWith of github.ref, are no push gate"
 # ci.yaml's own conditions compare github.ref with refs/heads/main on a dispatch; ci-route.sh, not
@@ -1107,7 +1138,7 @@ cat > "$caller" <<'YAML'
 name: CI results on a push
 on:
   push:
-    branches-ignore: [main, 'gh-readonly-queue/**', 'dependabot/**']
+    branches-ignore: [main, 'gh-readonly-queue/**', 'dependabot/**', 'automation/merge-bot/**']
 permissions:
   contents: read
 jobs:
@@ -1345,8 +1376,11 @@ results_refused "a schedule entry with a key beside cron" \
   "$refused_at's on.schedule is \[{\"cron\": \"23 3 \* \* \*\", \"timezone\": \"UTC\"}\], where it is exactly .*: rule 19 (k)" \
   "    - cron: '23 3 * * *'" $'    - cron: \'23 3 * * *\'\n      timezone: UTC'
 caller_refused "a branches-ignore without main" \
-  "$caller_refused_at's on.push.branches-ignore is \[\"gh-readonly-queue/\*\*\", \"dependabot/\*\*\"\], where it is exactly .*: rule 19 (k)" \
+  "$caller_refused_at's on.push.branches-ignore is \[\"gh-readonly-queue/\*\*\", \"dependabot/\*\*\", \"automation/merge-bot/\*\*\"\], where it is exactly .*: rule 19 (k)" \
   "branches-ignore: [main, " "branches-ignore: ["
+caller_refused "a branches-ignore without the staging refs" \
+  "$caller_refused_at's on.push.branches-ignore is \[\"main\", \"gh-readonly-queue/\*\*\", \"dependabot/\*\*\"\], where it is exactly .*: rule 19 (k)" \
+  ", 'automation/merge-bot/**'" ""
 caller_refused "a branches key beside branches-ignore" \
   "$caller_refused_at's on.push holds \[\"branches\", \"branches-ignore\"\], where it holds the one key branches-ignore: rule 19 (k)" \
   "    branches-ignore:" $'    branches: [\'**\']\n    branches-ignore:'
@@ -1359,7 +1393,7 @@ results_refused "no workflow_call" "$refused_at's on has no workflow_call: rule 
 results_refused "no schedule" "$refused_at's on has no schedule: rule 19 (k)" \
   $'  schedule:\n    - cron: \'23 3 * * *\'\n' ""
 caller_refused "a caller with no push" "$caller_refused_at's on has no push: rule 19 (k)" \
-  $'  push:\n    branches-ignore: [main, \'gh-readonly-queue/**\', \'dependabot/**\']\n' ""
+  $'  push:\n    branches-ignore: [main, \'gh-readonly-queue/**\', \'dependabot/**\', \'automation/merge-bot/**\']\n' ""
 # (l)
 results_refused "a reporting job with a name" "$refused_at job go-checks has \`name: Go checks\`: rule 19 (l)" \
   $'  go-checks:\n' $'  go-checks:\n    name: Go checks\n'

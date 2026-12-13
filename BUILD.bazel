@@ -1,6 +1,11 @@
 load("@gazelle//:def.bzl", "gazelle", "gazelle_test")
 load("//bazel/sh:defs.bzl", "step_test")
 
+exports_files(
+    ["deploy/aws/ci-cache/Pulumi.yaml"],
+    visibility = ["//tools/bazelci/cachetrust:__pkg__"],
+)
+
 # Gazelle writes the BUILD.bazel file of every Go package, and //:gazelle_test, which a test leg
 # runs, fails a Go change whose BUILD.bazel change is missing; `bazel run //:gazelle` writes it.
 #
@@ -334,6 +339,7 @@ exports_files(
         "package.json",
     ],
     visibility = [
+        "//bazel:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
     ],
@@ -1181,6 +1187,7 @@ filegroup(
         "//tools/bazelci/bucket:all_files",
         "//tools/bazelci/bucket/bucketfake:all_files",
         "//tools/bazelci/bytehours:all_files",
+        "//tools/bazelci/cachetrust:all_files",
         "//tools/bazelci/cmd/bazel-cache:all_files",
         "//tools/bazelci/cmd/bazel-capture:all_files",
         "//tools/bazelci/cmd/bazel-replay:all_files",
@@ -1262,6 +1269,7 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//bazel:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
         "//tools/models/internal/manifest:__pkg__",

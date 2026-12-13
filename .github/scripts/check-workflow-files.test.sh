@@ -41,7 +41,7 @@ has_text() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
 workflow() {
   cat > "$1" <<'YAML'
 name: Build
-on: push
+on: {push: {branches: ['automation/merge-bot/**']}}
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -168,7 +168,7 @@ echo "case: a mapping an alias repeats, holding http_proxy and HTTP_PROXY, is re
 root=$(fixture folded-aliased)
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: Build
-on: push
+on: {push: {branches: ['automation/merge-bot/**']}}
 env: &proxy
   http_proxy: http://proxy.invalid:3128
   HTTP_PROXY: http://proxy.invalid:3128
@@ -259,7 +259,7 @@ echo "case: a key written as an alias that repeats no key"
 root=$(fixture aliased-key-once)
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: Build
-on: push
+on: {push: {branches: ['automation/merge-bot/**']}}
 env:
   NAME: &key HTTP_PROXY
   *key : http://proxy.invalid:3128
@@ -348,7 +348,7 @@ echo "case: a key holding a newline and a workflow command, and its upper-case t
 root=$(fixture forged-command)
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: Build
-on: push
+on: {push: {branches: ['automation/merge-bot/**']}}
 env:
   "a\n::warning title=forged::injected": one
   "A\n::WARNING TITLE=FORGED::INJECTED": two
@@ -449,7 +449,7 @@ jobs:
 YAML
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: Caller
-on: push
+on: {push: {branches: ['automation/merge-bot/**']}}
 permissions:
   contents: write
   checks: write
@@ -488,7 +488,7 @@ jobs:
 YAML
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: Caller
-on: push
+on: {push: {branches: ['automation/merge-bot/**']}}
 jobs:
   short:
     permissions:
@@ -516,7 +516,7 @@ echo "case: a check posted on a merge group alone sets no condition for the othe
 merge_group_file() {
   cat > "$1/.github/workflows/ci.yaml" <<YAML
 name: CI
-on: [pull_request, merge_group]
+on: {pull_request: {}, merge_group: {}, push: {branches: ['automation/merge-bot/**']}}
 jobs:
   lint:
     if: \${{ !github.event.pull_request.draft }}
@@ -524,7 +524,7 @@ jobs:
     steps:
       - run: echo changes
   private-names:
-    name: \${{ $2 && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
+    name: \${{ $2 && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)'${4:-} || 'private-names (not run)' }}
     if: $3
     runs-on: ubuntu-latest
     steps:
@@ -567,6 +567,31 @@ for drift in widened merge-group-only; do
     "$(has_text "$out" ".github/workflows/ci.yaml: job 'private-names' is named private-names, a check main's ruleset requires, where \`$merge_group_if\` holds, and private-names (schedule) where \`github.event_name == 'schedule'\` holds, and runs where \`$drift_if\` holds. GitHub evaluates the name only where the job runs, so its \`if:\` must be \`$merge_group_job_if\`")"
   check "refuses that one and nothing else" "$(contains "$out" '^1 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 done
+
+echo "case: a four-arm required-check name runs on each named condition"
+push_if="github.event_name == 'push'"
+push_arm=" || $push_if && 'private-names (staging)'"
+four_arm_if="$merge_group_job_if || $push_if"
+root=$(fixture merge-group-four-arm)
+merge_group_file "$root" "$merge_group_if" "$four_arm_if" "$push_arm"
+run_check "$root"
+check "four arms and all three conditions: exits 0" "$(is "$status" 0)"
+
+root=$(fixture merge-group-four-arm-missing-push)
+merge_group_file "$root" "$merge_group_if" "$merge_group_job_if" "$push_arm"
+run_check "$root"
+check "four arms without the push condition: exits 1" "$(is "$status" 1)"
+check "names the required-check job" "$(has_text "$out" "job 'private-names'")"
+check "refuses that one and nothing else" "$(contains "$out" '^1 problem(s) across the 1 workflow file(s) under .github/workflows$')"
+
+root=$(fixture merge-group-five-arm)
+merge_group_file "$root" "$merge_group_if" \
+  "$four_arm_if || github.event_name == 'workflow_dispatch'" \
+  "$push_arm || github.event_name == 'workflow_dispatch' && 'private-names (dispatch)'"
+run_check "$root"
+check "five arms with the required check first: exits 1" "$(is "$status" 1)"
+check "names the required-check job" "$(has_text "$out" "job 'private-names'")"
+check "refuses that one and nothing else" "$(contains "$out" '^1 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 
 echo "case: a job of another workflow that can carry the private-names name"
 posting_file() {
@@ -699,7 +724,7 @@ check "and that rule 11 could not read it" "$(has_text "$out" "rule 11 cannot re
 
 # The shared loader refuses what the runner's own action reader refuses (a repeated key, a merge
 # key written as an alias). The fixture holds a ci.yaml and a ci-caches.yaml, as the repository
-# does, so the rules over ci.yaml run too; its ci.yaml fails on its own (a push condition).
+# does, so the rules over ci.yaml run too; its ci.yaml lacks the staging push trigger.
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: CI
 on: pull_request
