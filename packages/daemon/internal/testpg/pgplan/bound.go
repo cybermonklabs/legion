@@ -32,6 +32,65 @@ type Bound struct {
 	Allowance int64
 }
 
+// OutboxExcessRowsLimit is the maximum outbox rows a plan may read beyond those it returns
+// (INFRA-8926 Verification v9, item 5). 28 is twice the largest measured excess.
+const OutboxExcessRowsLimit int64 = 28
+
+// OutboxBlockGrowthLimit bounds a grown plan's whole-plan shared blocks (INFRA-8926 Verification
+// v9, item 6). It gives each plan form its own base, eight blocks, and 25% slack while scaling in
+// proportion to its outbox-derived returned rows. Negative counts are invalid evidence.
+func OutboxBlockGrowthLimit(baseBlocks, baseReturned, grownReturned int64) (float64, error) {
+	if baseBlocks < 0 || baseReturned < 0 || grownReturned < 0 {
+		return 0, fmt.Errorf("negative block or returned-row count")
+	}
+	ratio := max(1.0, float64(grownReturned)/float64(max(int64(1), baseReturned)))
+	return 8 + 1.25*float64(baseBlocks)*ratio, nil
+}
+
+// OutboxGrowth is one statement's outbox rows read, the outbox-derived rows it returns (its
+// answers) and its whole-plan shared blocks, measured at one fixture size.
+type OutboxGrowth struct {
+	Read, Returned, Blocks int64
+}
+
+// RequireOutboxGrowth holds a statement's base and grown measurements to the two rules the
+// architect approved for INFRA-8926 Verification v9: outbox rows read beyond those returned stay
+// within OutboxExcessRowsLimit at both sizes (v9 item 5), and the grown plan's whole-plan shared
+// blocks stay within OutboxBlockGrowthLimit (v9 item 6). name labels any failure. It reports
+// whether both rules held, so a control can hold a check to failing.
+func RequireOutboxGrowth(t testing.TB, name string, base, grown OutboxGrowth) bool {
+	t.Helper()
+	held := true
+	for _, m := range []struct {
+		label string
+		at    OutboxGrowth
+	}{{"base", base}, {"grown", grown}} {
+		switch {
+		case m.at.Read < 0 || m.at.Returned < 0:
+			t.Errorf("%s %s: negative read %d or returned %d", name, m.label, m.at.Read, m.at.Returned)
+			held = false
+		case m.at.Returned > m.at.Read:
+			t.Errorf("%s %s: outbox answers %d exceed reads %d", name, m.label, m.at.Returned, m.at.Read)
+			held = false
+		default:
+			if excess := m.at.Read - m.at.Returned; excess > OutboxExcessRowsLimit {
+				t.Errorf("%s %s: outbox rows read beyond returned = %d, above the limit %d", name, m.label, excess, OutboxExcessRowsLimit)
+				held = false
+			}
+		}
+	}
+	limit, err := OutboxBlockGrowthLimit(base.Blocks, base.Returned, grown.Returned)
+	if err != nil {
+		t.Errorf("%s: invalid block evidence: %v", name, err)
+		return false
+	}
+	if grown.Blocks < 0 || float64(grown.Blocks) > limit {
+		t.Errorf("%s: whole-plan shared blocks grew to %d, above the limit %.2f", name, grown.Blocks, limit)
+		held = false
+	}
+	return held
+}
+
 // Require holds each measurement of statement to bound, failing t for each breach, naming the
 // statement and its plan form. subject names the store call under test.
 func Require(t testing.TB, subject string, statement *Statement, relation string, bound Bound) {
