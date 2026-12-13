@@ -198,15 +198,31 @@ def bazel_query(text: str, output: str = "label") -> list:
 
 
 def go_tests() -> dict:
-    """Each go_test rule of the tree: label -> (package, name, args)."""
-    rules = {}
-    for line in bazel_query('kind("go_test rule", //packages/... + //tools/...)', "streamed_jsonproto"):
+    """Each Go test of the tree: label -> (package, name, args). A with_tools_test that execs a
+    go_test is that test under the wrapper's public label and args; its manual inner go_test is
+    not another selectable test."""
+    scope = "//packages/... + //tools/..."
+    entries = {}
+    for line in bazel_query(f'kind("go_test rule", {scope}) + {bazel_patterns.wrappers(scope)}', "streamed_jsonproto"):
         rule = json.loads(line).get("rule") or {}
-        label = rule.get("name", "")
+        if rule:
+            entries[rule["name"]] = rule
+    rules = {}
+    wrapped = set()
+    for label, rule in entries.items():
+        try:
+            inner = bazel_patterns.wrapped_test(rule)
+        except ValueError as error:
+            raise SystemExit(f"go_name_lists.py: {error}") from None
+        target = entries.get(inner) if inner else rule
+        if target is None or target.get("ruleClass") != "go_test":
+            continue
         args = next((a.get("stringListValue", []) for a in rule.get("attribute", []) if a.get("name") == "args"), [])
-        package, _, name = label[2:].partition(":")
-        rules[label] = (package, name, args)
-    return rules
+        package = target["name"][2:].partition(":")[0]
+        rules[label] = (package, label.partition(":")[2], args)
+        if inner:
+            wrapped.add(inner)
+    return {label: rule for label, rule in rules.items() if label not in wrapped}
 
 
 def alternatives(pattern: str) -> list:
@@ -245,17 +261,16 @@ def units():
 
 
 def reached(patterns: list, graph: Graph) -> set:
-    """The go_test labels of `graph` the patterns reach, read left to right (a leading - subtracts).
-    The patterns are read against the go_test rules themselves, which is what
-    `kind("go_test rule", tests(...))` answers here: no test_suite widens a pattern (this tree
-    declares none), and only a label of `graph` is read below. A pattern of another shape is asked
-    of Bazel, one query a unit."""
+    """The public Go test labels of graph the patterns reach, read left to right (a leading -
+    subtracts). No test_suite widens a pattern in this tree. A with_tools_test that runs a Go
+    test is read under its public label, not its manual inner test's. A pattern of another shape
+    is asked of Bazel, one query a unit."""
     if not any(not p.startswith("-") for p in patterns):
         return set()
     found = graph.evaluate(patterns)
     if found is not None:
         return found
-    return set(bazel_query(f'kind("go_test rule", tests({expression(patterns)}))'))
+    return set(bazel_query(f'tests({expression(patterns)})')) & graph.labels
 
 
 def main():
@@ -354,7 +369,8 @@ def main():
                             "a plain part of the package (its _norace_test) that a plain unit runs")
 
 
-main()
-for problem in problems:
-    print(problem)
-sys.exit(1 if problems else 0)
+if __name__ == "__main__":
+    main()
+    for problem in problems:
+        print(problem)
+    sys.exit(1 if problems else 0)

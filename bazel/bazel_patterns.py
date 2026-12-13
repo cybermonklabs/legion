@@ -2,7 +2,8 @@
 
 The catalog is the only target-membership source. Each pattern set is read left to right,
 and subtraction in one set never removes a target supplied by another set.
-Independent readers retain query_lines, query, expression, path_of, flag_value and Graph.
+Independent readers retain query_lines, query, expression, path_of, flag_value, wrappers,
+wrapped_test, runner_tests and Graph.
 """
 
 import json
@@ -261,6 +262,58 @@ def flag_value(args, flag):
         elif arg.startswith(flag + "="):
             value = arg.split("=", 1)[1].replace("$$", "$")
     return value
+
+
+WITH_TOOLS = "//bazel/tools:with-tools.sh"
+RLOCATIONPATH = re.compile(r"\$\(rlocationpath ([^()\s]+)\)")
+
+
+def wrappers(text):
+    """The query of the with_tools_test targets (bazel/tools/defs.bzl) among the targets of the
+    query text: those whose one src is with-tools.sh."""
+    return rf'attr(srcs, "^\[//bazel/tools:with-tools\.sh\]$", {text})'
+
+
+def wrapped_test(rule):
+    """The label of what a with_tools_test (bazel/tools/defs.bzl) runs, read off its rule as
+    `bazel query --output=streamed_jsonproto` prints it: with-tools.sh, its one src, execs the
+    runfile LEGION_WRAPPED_TEST names with the wrapper's args. The wrapper's data also holds
+    files and tests it does not run, so only that variable says what runs. The label is canonical,
+    //package:name, as the query names rules and source files: a go_test's <name>_inner, or a
+    runner such as //bazel/bun:runner.sh. None for a rule that is no with_tools_test; ValueError
+    for one whose LEGION_WRAPPED_TEST names no label."""
+    attributes = {attribute.get("name"): attribute for attribute in rule.get("attribute", [])}
+    if attributes.get("srcs", {}).get("stringListValue") != [WITH_TOOLS]:
+        return None
+    env = {pair.get("key"): pair.get("value", "") for pair in attributes.get("env", {}).get("stringDictValue", [])}
+    found = RLOCATIONPATH.fullmatch(env.get("LEGION_WRAPPED_TEST", ""))
+    if not found:
+        raise ValueError(f"{rule.get('name')}: it runs {WITH_TOOLS}, and its LEGION_WRAPPED_TEST names no "
+                         "$(rlocationpath <label>), so what it runs cannot be read")
+    label, package = found[1], rule["name"][2:].partition(":")[0]
+    if label.startswith(":"):
+        return f"//{package}{label}"
+    if not label.startswith(("//", "@")):
+        return f"//{package}:{label}"
+    if label.startswith("//") and ":" not in label:
+        return f"{label}:{label.rsplit('/', 1)[-1]}"
+    return label
+
+
+def runner_tests(runner):
+    """Public test labels that execute a source-file runner directly or through with_tools_test.
+    A runner declared as data alone does not execute."""
+    candidates = f'attr(srcs, "{re.escape(runner)}", tests(//...)) + {wrappers("tests(//...)")}'
+    found = set()
+    for line in query_lines(candidates, output="streamed_jsonproto"):
+        rule = json.loads(line).get("rule") or {}
+        if not rule:
+            continue
+        srcs = next((a.get("stringListValue", []) for a in rule.get("attribute", [])
+                     if a.get("name") == "srcs"), [])
+        if srcs == [runner] or wrapped_test(rule) == runner:
+            found.add(rule["name"])
+    return sorted(found)
 
 
 class Graph:

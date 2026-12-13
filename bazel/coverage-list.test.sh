@@ -392,6 +392,110 @@ check "exits 2" "$(is "$status" 2)"
 check "names the directory" \
   "$(contains "$(cat "$work/err")" "bazel-bep-text-checks-gone-1: no unit of the head is bazel-bep-<job>-<unit>-<leg> of it")"
 
+echo "case: a with_tools_test holds what it runs, and no test of its data"
+status=0
+PYTHONDONTWRITEBYTECODE=1 python3 - "$tool" "$root" "$work" <<'PY' || status=$?
+import importlib.util
+import json
+from pathlib import Path
+import sys
+
+spec = importlib.util.spec_from_file_location("coverage_list", sys.argv[1])
+coverage = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(coverage)
+checkout = coverage.Checkout(Path(sys.argv[2]))
+work = Path(sys.argv[3])
+
+# Rules modelled by hand on `bazel query --output=xml` of the wrapper fixture's go, bun-tools and
+# explicit-data packages at 5fab251b218175ba6deef1f02b8778d16149e6c5: converted, not captured.
+records = [
+    {"name": "//go:go_wrapped_inner", "ruleClass": "go_test", "attribute": [
+        {"name": "srcs", "stringListValue": ["//go:contract_test.go"]},
+        {"name": "data", "stringListValue": ["//go:message.txt"]},
+        {"name": "tags", "stringListValue": ["manual"]},
+        {"name": "args", "stringListValue": ["-test.run", "^TestContract$$"]}]},
+    {"name": "//go:go_wrapped", "ruleClass": "sh_test", "attribute": [
+        {"name": "srcs", "stringListValue": ["//bazel/tools:with-tools.sh"]},
+        {"name": "data", "stringListValue": ["//go:go_wrapped_inner", "//other:other_test"]},
+        {"name": "args", "stringListValue": ["-test.run", "^TestContract$$"]},
+        {"name": "env", "stringDictValue": [
+            {"key": "LEGION_WRAPPED_TEST", "value": "$(rlocationpath :go_wrapped_inner)"}]}]},
+    {"name": "//wrapper:bun", "ruleClass": "sh_test", "attribute": [
+        {"name": "srcs", "stringListValue": ["//bazel/tools:with-tools.sh"]},
+        {"name": "data", "stringListValue": [
+            "//bazel/bun:runner.sh", "//bun:a.test.ts", "//bun:b.test.ts",
+            "//:bun_install_inputs", "//:.bun-version", "@bun_deps//:package.json"]},
+        {"name": "args", "stringListValue": [
+            "$(rlocationpath @bun//:bun)", "$(rlocationpath @bun_deps//:package.json)",
+            "bun", "--junit", "--", "bun", "test", "./a.test.ts"]},
+        {"name": "env", "stringDictValue": [
+            {"key": "LEGION_WRAPPED_TEST", "value": "$(rlocationpath //bazel/bun:runner.sh)"}]}]},
+    {"name": "//wrapper:checkout", "ruleClass": "sh_test", "attribute": [
+        {"name": "srcs", "stringListValue": ["//bazel/tools:with-tools.sh"]},
+        {"name": "data", "stringListValue": [
+            "//bazel/sh:checkout.sh", "//scripts:contract.sh", "//scripts:helper.py",
+            "//bazel/bun:runner.sh", "//bun:b.test.ts", "//other:other_test"]},
+        {"name": "args", "stringListValue": [
+            "--in", "scripts", "--", "bash", "-c", "'./contract.sh && python3 helper.py'"]},
+        {"name": "env", "stringDictValue": [
+            {"key": "LEGION_WRAPPED_TEST", "value": "$(rlocationpath //bazel/sh:checkout.sh)"}]}]},
+    {"name": "//other:other_test", "ruleClass": "go_test", "attribute": []},
+    {"name": "//wrapper:shell", "ruleClass": "sh_test", "attribute": [
+        {"name": "srcs", "stringListValue": ["//bazel/tools:with-tools.sh"]},
+        {"name": "data", "stringListValue": ["//shell:payload"]},
+        {"name": "env", "stringDictValue": [
+            {"key": "LEGION_WRAPPED_TEST", "value": "$(rlocationpath //shell:payload)"}]}]},
+    {"name": "//shell:payload", "ruleClass": "sh_binary", "attribute": [
+        {"name": "srcs", "stringListValue": ["//scripts:shell-contract.sh"]}]},
+    {"name": "//plain:bun", "ruleClass": "sh_test", "attribute": [
+        {"name": "srcs", "stringListValue": ["//bazel/bun:runner.sh"]}]},
+]
+records = {rule["name"]: rule for rule in records}
+
+def query_lines(text, output="label"):
+    assert output == "streamed_jsonproto", (text, output)
+    if text.startswith("set("):
+        labels = text[4:-1].split()
+    elif text == 'tests("//...")':
+        labels = [label for label, rule in records.items() if rule["ruleClass"].endswith("_test")]
+    elif text.startswith("attr(srcs, "):
+        labels = records
+    else:
+        raise AssertionError(f"unexpected fixture query: {text}")
+    return iter(json.dumps({"type": "RULE", "rule": records[label]})
+                for label in labels if label in records)
+
+coverage.bazel_patterns.query_lines = query_lines
+for path in ("scripts/contract.sh", "scripts/helper.py", "scripts/shell-contract.sh"):
+    (checkout.root / path).touch()
+# The install and pin checks of .github/scripts/ci-bazel-jobs.test.sh hold every target this
+# names: the checkout step's data holds the Bun runner too, which it never runs.
+assert coverage.bazel_patterns.runner_tests("//bazel/bun:runner.sh") == ["//plain:bun", "//wrapper:bun"]
+
+units = {"text-checks": {"wrapped": {"patterns": ["//go:all", "//wrapper:all"], "runs": []}}}
+listing = coverage.Listing()
+coverage.held_by_units(units, coverage.query_rules('tests("//...")'), checkout, listing)
+expected = {
+    ("go", "go tags=- race=off", "text-checks/wrapped"): "//go:go_wrapped",
+    ("bun", "bun/a.test.ts", "text-checks/wrapped"): "//wrapper:bun",
+    ("harness", "scripts/contract.sh", "text-checks/wrapped"): "//wrapper:checkout",
+    ("harness", "scripts/helper.py", "text-checks/wrapped"): "//wrapper:checkout",
+    ("harness", "scripts/shell-contract.sh", "text-checks/wrapped"): "//wrapper:shell",
+}
+assert listing.rows == expected, listing.rows
+
+bep = work / "wrapped-bep" / "bazel-bep-text-checks-wrapped-1" / "bep.json"
+bep.parent.mkdir(parents=True)
+labels = ("//go:go_wrapped", "//wrapper:bun", "//wrapper:checkout", "//wrapper:shell")
+bep.write_text("".join(json.dumps({"id": {"testResult": {"label": label}}}) + "\n" for label in labels))
+units_file = work / "wrapped-units.json"
+units_file.write_text(json.dumps(units))
+listing = coverage.from_bep(bep.parent.parent, checkout, units_file)
+assert {key: value for key, value in listing.rows.items() if key[2] == "text-checks/wrapped"} == {
+    key: value + " (leg 1)" for key, value in expected.items()}, listing.rows
+PY
+check "a wrapper holds its go_test's package, its run's Bun file and its step's files" "$(is "$status" 0)"
+
 # --------------------------------------------------------------------------------- --compare
 
 # The head the comparison reads: a Go package of each kind of holder, test files held, one not

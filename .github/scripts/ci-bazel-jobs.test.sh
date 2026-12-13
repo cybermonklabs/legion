@@ -78,10 +78,12 @@
 #                              plugin-pack part; and each test only a plain build runs (a
 #                              `//go:build !race` file's, or one whose body reads raceEnabled) of a
 #                              package a race unit runs is run by a plain unit, the populations read
-#                              from .github/ci/configurations.json.
+#                              from .github/ci/configurations.json. A with_tools_test of a go_test
+#                              is that go_test under the wrapper's label and args, which the rows
+#                              of the GO_WRAPPERS program below give over modelled query records.
 #
-# A Bun test target is a test whose srcs is the runner of bazel/bun/defs.bzl. The fixtures under
-# bazel/testdata/f1/ are bazel-diff's answer for one scratch change each: go-sum.txt
+# A Bun test target runs the runner of bazel/bun/defs.bzl, itself or through with_tools_test. The
+# fixtures under bazel/testdata/f1/ are bazel-diff's answer for one scratch change each: go-sum.txt
 # (an empty line after packages/daemon/go.sum's last), module-bazel-lock.txt (the same after
 # MODULE.bazel.lock's) and go-work-go-line.txt (go.work's go line one patch release up), each the
 # raw answer of bazel/affected.sh from the commit the fixture names to a scratch commit on it that
@@ -153,7 +155,6 @@ timing = open(os.environ["CI_BAZEL_JOBS_TIMING_PIPE"], "w", buffering=1)
 problems: list[str] = []
 F1 = Path("bazel/testdata/f1")
 BUN_RUNNER = "//bazel/bun:runner.sh"
-BUN_TARGETS = f'attr(srcs, "{re.escape(BUN_RUNNER)}", tests(//...))'
 
 
 @cache
@@ -285,6 +286,7 @@ def prepared_native_target(label, rule, coverage, checkout, rows, native):
         return False
     if label in {f"//.github/ci/jobs:{name}_steps" for name in native}:
         return True
+    label, rule = coverage.executed(label, rule)
     command = coverage.checkout_command(rule)
     if command is not None and ("native-command", command) in rows:
         return True
@@ -673,8 +675,11 @@ def every_step_file_declared():
 
 @cache
 def _bun_targets_raw():
-    found, error = query(BUN_TARGETS)
-    if found is None:
+    try:
+        found = bazel_patterns.runner_tests(BUN_RUNNER)
+    except bazel_patterns.QueryFailed as error:
+        return None, f"the Bun test targets cannot be listed: {error.reason}"
+    except ValueError as error:
         return None, f"the Bun test targets cannot be listed: {error}"
     if not found:
         return None, f"no test target runs {BUN_RUNNER}, so no Bun test target exists"
@@ -686,6 +691,12 @@ def bun_targets():
     if error:
         problems.append(error)
     return found
+
+
+def bun_universe():
+    """The Bun test targets as a query, or None where they cannot be listed."""
+    targets = bun_targets()
+    return None if targets is None else "set(" + " ".join(targets) + ")"
 
 
 def held_by(inputs, universe, what):
@@ -752,10 +763,10 @@ def workspace_inputs():
 
 
 def lock_inputs():
-    targets = bun_targets()
-    if targets is not None:
+    universe = bun_universe()
+    if universe is not None:
         # A target that runs with no install (bun-no-install) reads no manifest or lock file.
-        held_by(workspace_inputs(), f'{BUN_TARGETS} except attr(tags, "bun-no-install", tests(//...))', "every Bun test target that installs")
+        held_by(workspace_inputs(), f'{universe} except attr(tags, "bun-no-install", tests(//...))', "every Bun test target that installs")
     f1("go-sum.txt")
     f1("module-bazel-lock.txt")
 
@@ -765,8 +776,9 @@ def pin_inputs():
     units_by_job = ci_units()
     native = ci_native()
     held_by([".bazelversion", ".bazelrc"], "tests(//...)", "every test target")
-    if bun_targets() is not None:
-        held_by([".bun-version"], BUN_TARGETS, "every Bun test target")
+    universe = bun_universe()
+    if universe is not None:
+        held_by([".bun-version"], universe, "every Bun test target")
     # Each pin's holders among the targets of every unit of the jobs that read it, in one query a
     # pin; each job's targets are its patterns read against the rules of the graph, so a job with
     # a holder costs no query. A job they find none for is asked of Bazel on its own, as the
@@ -814,16 +826,21 @@ def every_test_target_in_a_unit():
     if not expressions:
         problems.append(".github/ci/configurations.json names no configured population")
         return
-    # A with_tools_test (bazel/tools/defs.bzl), an sh_test whose one src is with-tools.sh, runs the
-    # test in its data, which is tagged manual so that no wildcard runs it alone: a unit that holds
-    # the wrapper holds that test. No other test in a held test's data counts as held.
+    # A with_tools_test (bazel/tools/defs.bzl) runs the test its LEGION_WRAPPED_TEST names, which is
+    # tagged manual so that no wildcard runs it alone: a unit that holds the wrapper holds that
+    # test. A test that is only in a wrapper's data does not run, so it stays unheld.
     held = " + ".join(expressions)
-    wrappers = r'attr(srcs, "^\[//bazel/tools:with-tools\.sh\]$", $held)'
-    unheld, error = query(f"let held = {held} in tests(//...) except ($held + tests(labels(data, {wrappers})))")
+    unheld, error = query(f"let held = {held} in tests(//...) except $held")
     if unheld is None:
         problems.append(f"the query of the test targets no unit holds fails: {error}")
         return
     coverage, checkout, native_rows, native = native_declarations()
+    try:
+        wrappers = coverage.read_rules(f"let held = {held} in {bazel_patterns.wrappers('$held')}")
+    except coverage.Failed as failure:
+        problems.append(f"the query of the with_tools_tests the units hold fails: {failure}")
+        return
+    unheld = sorted(set(unheld) - {rule["wrapped"] for rule in wrappers.values()})
     rules = coverage.query_rules("set(" + " ".join(unheld) + ")") if unheld else {}
     for label in sorted(unheld):
         if label in rules and prepared_native_target(label, rules[label], coverage, checkout, native_rows, native):
@@ -956,12 +973,76 @@ with tempfile.TemporaryDirectory() as root:
 sys.exit(1 if failed else 0)
 PY
 
+# go_name_lists.py's go_tests() and reached(), imported and run over modelled query records: a
+# go_test with tools (the with_tools_test p_test around the manual go_test p_test_inner, whose data
+# also holds the package's other_test) and a bun_test with tools. Each row is a reading and its
+# answer.
+read -r -d '' GO_WRAPPERS <<'PY' || true
+import json
+import sys
+
+sys.path[:0] = [".github/scripts", "bazel"]
+import go_name_lists  # noqa: E402
+from bazel_patterns import Graph  # noqa: E402
+
+# Rules modelled by hand on `bazel query --output=xml` of the wrapper fixture's go and bun-tools
+# packages at 5fab251b218175ba6deef1f02b8778d16149e6c5: converted, not captured.
+RECORDS = [
+    {"name": "//packages/p:p_test_inner", "ruleClass": "go_test", "attribute": [
+        {"name": "srcs", "stringListValue": ["//packages/p:p_test.go"]},
+        {"name": "tags", "stringListValue": ["manual"]},
+        {"name": "args", "stringListValue": ["-test.run", "^(TestPlain)$$"]}]},
+    {"name": "//packages/p:p_test", "ruleClass": "sh_test", "attribute": [
+        {"name": "srcs", "stringListValue": ["//bazel/tools:with-tools.sh"]},
+        {"name": "data", "stringListValue": ["//packages/p:p_test_inner", "//packages/p:other_test"]},
+        {"name": "env", "stringDictValue": [
+            {"key": "LEGION_WRAPPED_TEST", "value": "$(rlocationpath :p_test_inner)"}]},
+        {"name": "args", "stringListValue": ["-test.run", "^(TestPlain)$$"]}]},
+    {"name": "//packages/p:other_test", "ruleClass": "go_test", "attribute": []},
+    {"name": "//packages/p:bun_test", "ruleClass": "sh_test", "attribute": [
+        {"name": "srcs", "stringListValue": ["//bazel/tools:with-tools.sh"]},
+        {"name": "data", "stringListValue": ["//bazel/bun:runner.sh", "//packages/p:other_test"]},
+        {"name": "env", "stringDictValue": [
+            {"key": "LEGION_WRAPPED_TEST", "value": "$(rlocationpath //bazel/bun:runner.sh)"}]}]},
+]
+go_name_lists.bazel_query = lambda text, output="label": [
+    json.dumps({"type": "RULE", "rule": rule}) for rule in RECORDS]
+rules = go_name_lists.go_tests()
+graph = Graph(rules)
+ROWS = [
+    (sorted(rules), ["//packages/p:other_test", "//packages/p:p_test"],
+     "the Go tests are the wrapper and the plain go_test, not the manual go_test the wrapper runs "
+     "nor a bun_test with tools"),
+    (rules.get("//packages/p:p_test"), ("packages/p", "p_test", ["-test.run", "^(TestPlain)$$"]),
+     "the wrapper holds the package of the go_test it runs and the args it runs it with"),
+    (go_name_lists.reached(["//packages/p:p_test"], graph), {"//packages/p:p_test"},
+     "a unit that names the wrapper reaches its go_test"),
+    (go_name_lists.reached(["//packages/p/...", "-//packages/p:p_test"], graph), {"//packages/p:other_test"},
+     "a unit that takes the wrapper out of a wildcard leaves out the go_test it runs"),
+]
+failed = False
+for got, want, what in ROWS:
+    if got != want:
+        print(f".github/scripts/go_name_lists.py: got {got}, not {want}: {what}")
+        failed = True
+sys.exit(1 if failed else 0)
+PY
+
 # tree_aggregates_complete: NESTED's rows, then bazel/tree-aggregates.sh --check; fails when either
 # fails.
 tree_aggregates_complete() {
   local status=0
   env PYTHONDONTWRITEBYTECODE=1 python3 -c "$NESTED" || status=1
   bazel/tree-aggregates.sh --check || status=1
+  return "$status"
+}
+
+# go_name_lists: GO_WRAPPERS's rows, then .github/scripts/go_name_lists.py over the tree; fails
+# when either fails.
+go_name_lists() {
+  local status=0
+  env PYTHONDONTWRITEBYTECODE=1 python3 -c "$GO_WRAPPERS" || status=1
+  env PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py || status=1
   return "$status"
 }
 
@@ -1064,7 +1145,7 @@ for name in "${cases[@]}"; do
   case "$name" in
     every-test-file-in-a-target) run_case "$name" bazel/test-inventory.sh ;;
     tree-aggregates-complete) run_case "$name" tree_aggregates_complete ;;
-    go-name-lists) run_case "$name" env PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py ;;
+    go-name-lists) run_case "$name" go_name_lists ;;
     every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
       echo "case: $name"
       if [ -f "$py_dir/$name.status" ]; then
