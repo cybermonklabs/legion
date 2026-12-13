@@ -856,6 +856,7 @@ const OWN_READS: Record<PressKind, RegExp | undefined> = {
   "answered-ask": /\/api\/v1\/asks\/[^/?]+(\?|$)/,
   approval: undefined,
   decision: undefined,
+  "decision-reply": /\/api\/v1\/asks\/[^/?]+(\?|$)/,
   "document-comment": /\/api\/v1\/(artifacts\/[^/]+\/comments|comments\/[^/?]+)(\?|$)/,
   "issue-comment": /\/api\/v1\/(issues\/[^/]+\/comments|comments\/[^/?]+)(\?|$)/,
   "issue-message": /\/api\/v1\/issues\/[^/]+\/messages(\/[^/?]+)?(\?|$)/,

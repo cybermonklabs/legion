@@ -411,10 +411,11 @@ the unpaged `GET /api/v1/issues?advances=<id>&open=true`, with the fixture's hea
 stand-ins of `curl`, `gh`, `gcloud` and `sleep` that reach nothing past the host.
 
 `e2e/acceptance/inbox-open-press.sh` is the driver of the check `c-open`: it presses each kind of
-Inbox row (`e2e/inbox-open-press-seed.ts` lists the ten: comment threads on an issue, anchored to
-its spec, anchored to a project document and on a project document with no anchor, an answered
-ask's thread, an issue message, an agent message, an open question, an approval request and a
-decision block) over owners as large as production's largest, and judges the press by the page's
+Inbox row (`e2e/inbox-open-press-seed.ts` lists the eleven: comment threads on an issue, anchored
+to its spec, anchored to a project document and on a project document with no anchor, an answered
+ask's thread, an issue message, an agent message, an open question, an approval request, a
+decision block and the Reply row of an answered decision block) over owners as large as
+production's largest, and judges the press by the page's
 own `dispatch.inbox.open` mark. It runs where Go, Bun, Playwright's Chromium and PostgreSQL 18 are
 installed, a build Job, never an issue pod, from `packages/dispatch`:
 
@@ -422,7 +423,8 @@ installed, a build Job, never an issue pod, from `packages/dispatch`:
 OUT=<directory> [MODE=gate|profile] [SAMPLES=20] [KINDS=<kind>,<kind>] \
   [LAYOUTS=desktop,intermediate,phone] [SEED=production|small] \
   [RUNNER_CLASS=<class>] [RUNNER_IMAGE=<image>] bash e2e/acceptance/inbox-open-press.sh
-OUT=<directory> MODE=production bash e2e/acceptance/inbox-open-press.sh -- <reader arguments>
+OUT=<directory> MODE=production INBOX_REPAIR=<manifest> \
+  bash e2e/acceptance/inbox-open-press.sh -- <reader arguments>
 ```
 
 It builds the web app and runs `e2e/inbox-open-press.multiprocess.e2e.ts` on one worker against a
@@ -440,9 +442,13 @@ Enter in turn. The modes:
 - `profile` adds a CPU profile and a Chromium trace of each press, an Element Timing probe of the
   result, which tags its elements and so decides no gate, a timeline of what the result showed at
   each frame, and each JSON body's read and parse.
-- `production` runs the expert-path reader with the arguments after `--`, as
-  `packages/dispatch/README.md` ("Expert-path timing report") runs it, keeps its record in
-  `$OUT/production.md` and prints its Inbox open rows.
+- `production` runs the expert-path reader with `--inbox-repair "$INBOX_REPAIR"` and the arguments
+  after `--`, as `packages/dispatch/README.md` ("Expert-path timing report") runs it and describes
+  the repair manifest, keeps its record in `$OUT/production.md`, and prints its two cohort verdict
+  lines (`Inbox open configured verdict:`, `Inbox open all verdict:`), its
+  `Inbox open speed condition:` line and its Inbox open rows.
+  It exits 0 when the speed condition is `pass.`, 1 when it is `miss.`, 3 when it is `unknown.` or
+  `pending.`, and 2 when the reader refused its input or its reads.
 
 `SEED=small` writes small owners for a loop run. `RUNNER_CLASS` and `RUNNER_IMAGE` only name the
 runner in the report's head. `e2e/acceptance/inbox-open-press-report.ts` reads the run
