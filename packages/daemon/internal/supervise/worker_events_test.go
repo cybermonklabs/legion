@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -482,6 +483,96 @@ func TestARefusalReadTwiceIsRecordedOnce(t *testing.T) {
 	h.m.Wait()
 	if facts, want := factsOf(events(), sent), []string{"prompt:operator task", "prompt_result:sent", "prompt_refused:agent_busy"}; !slices.Equal(facts, want) {
 		t.Fatalf("facts of the prompt = %v, want %v", facts, want)
+	}
+}
+
+// The lane is published in the order its rows commit, so a prompt's result whose write stalled can
+// land after a later prompt's events: the process the first prompt went to was let go while that
+// write waited, its refusal moved the task to a delivery of its own, and that delivery went to the
+// relaunched process. Paired by delivery, the lane still says which prompt was delivered: the
+// later one, though the earlier one's sent result is the last fact the lane holds.
+func TestAStalledResultCommittedAfterALaterPromptStillPairsByDelivery(t *testing.T) {
+	h := newBareHarness(t)
+	var mu sync.Mutex
+	var events []WorkerEvent
+	first, stall, stalled := "", make(chan struct{}), make(chan string, 1)
+	h.deps.WorkerEvent = func(_ context.Context, event WorkerEvent) error {
+		mu.Lock()
+		if first == "" && event.Kind == WorkerEventPrompt {
+			first = event.Delivery
+		}
+		held := event.Kind == WorkerEventPromptResult && event.Delivery == first &&
+			!slices.ContainsFunc(events, func(e WorkerEvent) bool { return e.Kind == WorkerEventPromptResult && e.Delivery == first })
+		mu.Unlock()
+		if held {
+			stalled <- event.Delivery
+			<-stall
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, event)
+		return nil
+	}
+	recorded := func() []WorkerEvent {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(events)
+	}
+	handle := func(ev Event) {
+		t.Helper()
+		if err := h.m.Handle(h.ctx, ev); err != nil {
+			t.Fatalf("handle %T: %v", ev, err)
+		}
+	}
+	until := func(what string, done func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("waited 10s for %s; events %+v", what, recorded())
+			}
+		}
+	}
+	c := queuedClaim()
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.reach(StateReady)
+	handle(RequestDeliver{Claim: h.token, Task: "the task", Reason: "operator task"})
+	earlier := waitFor(t, "the stalled result", stalled)
+	handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	handle(StreamLateRefusal{Claim: h.token, DeliveryID: earlier, Error: "agent busy", Outcome: runtime.OutcomeAgentBusy,
+		ConnSequence: h.conn.Sequence()})
+	handle(RequestResume{Claim: h.token, By: SuspendedByOperator})
+	until("the relaunch to record its process", func() bool { c := h.m.Claim(); return c.State == StateLaunching && c.Locator != nil })
+	h.conns.Register(h.token, h.conn)
+	handle(StreamHello{Claim: h.token, Generation: h.generation()})
+	handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
+		CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+	handle(RequestReady{Claim: h.token, Generation: h.generation(), Session: session})
+	later := ""
+	until("the later prompt's result", func() bool {
+		for _, e := range recorded() {
+			if e.Kind == WorkerEventPromptResult && e.Delivery != earlier {
+				later = e.Delivery
+			}
+		}
+		return later != ""
+	})
+	close(stall)
+	h.m.Wait()
+	got := recorded()
+	at := func(delivery string) int {
+		return slices.IndexFunc(got, func(e WorkerEvent) bool { return e.Kind == WorkerEventPromptResult && e.Delivery == delivery })
+	}
+	if at(earlier) < at(later) {
+		t.Fatalf("the earlier result landed at %d, before the later one at %d: the stall did not reorder the lane; events %+v", at(earlier), at(later), got)
+	}
+	if facts := factsOf(got, later); len(facts) != 2 || !strings.HasPrefix(facts[0], "prompt:") || facts[1] != "prompt_result:sent" || !delivered(got, later) {
+		t.Fatalf("facts of the later delivery %s = %v, want its own prompt and its sent result, read as delivered", later, facts)
+	}
+	if facts := factsOf(got, earlier); !slices.Contains(facts, "prompt_refused:agent_busy") || facts[len(facts)-1] != "prompt_result:sent" || delivered(got, earlier) {
+		t.Fatalf("facts of the earlier delivery %s = %v, want its refusal and its stalled sent result last, read as not delivered", earlier, facts)
 	}
 }
 
