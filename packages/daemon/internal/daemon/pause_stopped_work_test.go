@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -125,7 +127,10 @@ func (r podRolesRuntime) PodCreatedAt(pod string) (time.Time, bool) {
 // pod an older daemon made (sandbox.Contracts.Below): a drift that breaks the pod.
 func floorDrift(t *testing.T) runtime.DriftReason {
 	t.Helper()
-	floor, below := sandboxContracts().Below(beforeReviewerClone(t))
+	contracts := sandboxContracts()
+	floor, below := contracts.Below(sandbox.PodContract{
+		Pod: podUpdatePod, Recorded: strconv.Itoa(contracts.Floor - 1), Present: true,
+	})
 	if !below || !runtime.DriftReasons([]runtime.DriftReason{floor}).Breaks() {
 		t.Fatalf("the floor's drift %+v is not a drift below the floor that breaks the pod, so these cases hold nothing", floor)
 	}
