@@ -26,6 +26,7 @@ func displayPolicy(mode DisplayMode) mdengine.ReadPolicy {
 		RawHTML:     mdengine.RawHTMLRefuse,
 		TypedBlocks: mdengine.TypedBlocksReadOnly,
 		DisplayHTML: true,
+		DisplayMisplaced: true,
 	}
 	switch mode {
 	case DisplayVersion:

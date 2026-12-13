@@ -22,6 +22,9 @@ export interface EngineReadOptions {
   /** Stored-text display for Latest and Version: leaves a block of HTML's terminal line feeds out
    *  of its drawn atom without changing Body reads, strict parses or live editor loads. */
   readonly displayHTML?: boolean;
+  /** Server display rereads top-level spans independently when a typed block stands outside its
+   *  declared parent; browser imports keep their existing drawing policy. */
+  readonly displayMisplaced?: boolean;
 }
 
 /** The names of micromark's constructs that open a block, the document's and its extensions'
