@@ -15,7 +15,7 @@ const CIOKCheck = "ci-ok"
 
 const PrivateNamesCheck = "private-names"
 
-// RepositoryRequiredChecks matches REQUIRED_CHECKS in .github/scripts/workflow_paths.py for
+// RepositoryRequiredChecks matches BOT_READINESS_CHECKS in .github/scripts/workflow_paths.py for
 // cybermonklabs/legion; TestRepositoryRequiredChecksAreWorkflowPathsRequiredChecks checks parity.
 func RepositoryRequiredChecks(repo string) []string {
 	if strings.EqualFold(repo, "cybermonklabs/legion") {
