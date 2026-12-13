@@ -232,10 +232,10 @@ func TestEachCatchupNumberNamesItsSourceOrTheIssueThatOwesIt(t *testing.T) {
 		{"the budget's write rate owed by no one", "KV_envoy_sender_budget",
 			func(row *topology.Store) { row.Sizing.Terms[1].Rate.Owed = "" },
 			"names no issue that owes it"},
-		{"a stated size of predecessor progress keys beside its owed one", "KV_envoy_session_positions",
+		{"a stated count of predecessor progress keys beside its owed one", "KV_envoy_session_positions",
 			func(row *topology.Store) {
-				row.Sizing.Terms[2].Size.Value = "2758"
-				row.Sizing.Terms[2].Size.Source = "the native position's size"
+				row.Sizing.Terms[2].Count.Value = "2758"
+				row.Sizing.Terms[2].Count.Source = "a count of retained predecessor keys"
 			},
 			"states 2758 and names an issue that owes it"},
 		{"a byte limit on the queue", "ENVOY_CATCHUP_REQUESTS",
@@ -255,8 +255,6 @@ type catchupRecord struct {
 	value           int
 }
 
-// A nil expected record is deliberately unresolved: assigning it a known family's maximum would
-// hide the missing value contract.
 func catchupRecordFaults(rows []topology.Store, records map[string]*catchupRecord) []string {
 	var faults []string
 	seen := make(map[string]bool, len(records))
@@ -266,14 +264,8 @@ func catchupRecordFaults(rows []topology.Store, records map[string]*catchupRecor
 			key := row.Name() + ": " + term.What
 			seen[key] = true
 			record, ok := records[key]
-			switch {
-			case !ok:
+			if !ok {
 				faults = append(faults, key+": the test knows no longest record of it")
-				continue
-			case record == nil:
-				if term.Size.Value != "" || !owedBy.MatchString(term.Size.Owed) {
-					faults = append(faults, fmt.Sprintf("%s: states a size of %q, owed by %q, where no contract bounds its record", key, term.Size.Value, term.Size.Owed))
-				}
 				continue
 			}
 			if !slices.ContainsFunc(subjects, func(s string) bool { return topology.SubjectsOverlap(record.subject, s) }) {
@@ -292,9 +284,8 @@ func catchupRecordFaults(rows []topology.Store, records map[string]*catchupRecor
 	return faults
 }
 
-// The byte oracle builds the subjects and headers independently of the row. Bounds come from
-// listenerwire's queued-request and budget declarations and native's position codecs, which this
-// storage branch does not contain. A predecessor key has no declared value codec to measure yet.
+// The byte oracle constructs wire records independently: body, headers and subject all contribute
+// to the capacity needed even when the bucket keeps only the newest revision of each key.
 func TestTheCatchupRowsSizeEachRecordAsTheFileStoreKeepsIt(t *testing.T) {
 	t.Parallel()
 	sid := strings.Repeat("s", 1905)
@@ -312,6 +303,7 @@ func TestTheCatchupRowsSizeEachRecordAsTheFileStoreKeepsIt(t *testing.T) {
 	}
 	ttl := "Nats-TTL: " + longest + "\r\n"
 	legacy := `{"protocol":1,"source_stream_id":"` + strings.Repeat("s", 64) + `","source_seq":9007199254740991}`
+	progress := `{"protocol":1,"mailbox_stream_id":"` + strings.Repeat("s", 64) + `","progress":9007199254740991,"sent_through":9007199254740991}`
 	budget := &catchupRecord{
 		"$KV.envoy_sender_budget." + sid,
 		"NATS/1.0\r\n" + ttl + "Nats-Expected-Stream: KV_envoy_sender_budget\r\n" + expected + "\r\n",
@@ -335,8 +327,12 @@ func TestTheCatchupRowsSizeEachRecordAsTheFileStoreKeepsIt(t *testing.T) {
 		"KV_envoy_session_positions: legacy positions of moved sessions": {
 			"$KV.envoy_session_positions." + legacySID + ".legacy", "NATS/1.0\r\n" + expected + "\r\n", len(legacy),
 		},
-		"KV_envoy_session_positions: predecessor progress keys": nil,
-		"KV_envoy_session_positions: the hold barrier":          barrier("envoy_session_positions"),
+		"KV_envoy_session_positions: predecessor progress keys": {
+			"$KV.envoy_session_positions.p." + strings.Repeat("f", 64),
+			"NATS/1.0\r\nNats-Expected-Stream: KV_envoy_session_positions\r\n" + expected + "\r\n",
+			len(progress),
+		},
+		"KV_envoy_session_positions: the hold barrier": barrier("envoy_session_positions"),
 	}
 	if found := catchupRecordFaults(topology.RowsINFRA8632(), records); len(found) > 0 {
 		t.Errorf("the catch-up rows' sizes are not their longest records:\n%s", strings.Join(found, "\n"))
@@ -362,6 +358,14 @@ func TestTheCatchupRowsSizeEachRecordAsTheFileStoreKeepsIt(t *testing.T) {
 	sized[2].Sizing.Terms[2].Size = topology.Number{Value: "2758", Source: "the native position's size"}
 	if got := catchupRecordFaults(sized, records); len(got) != 1 || !strings.HasPrefix(got[0], "KV_envoy_session_positions: predecessor progress keys: ") {
 		t.Errorf("control: with a size of the predecessor progress keys the check names %q, want those keys alone", got)
+	}
+
+	omittedStream := maps.Clone(records)
+	withoutStream := *records["KV_envoy_session_positions: predecessor progress keys"]
+	withoutStream.header = strings.Replace(withoutStream.header, "Nats-Expected-Stream: KV_envoy_session_positions\r\n", "", 1)
+	omittedStream["KV_envoy_session_positions: predecessor progress keys"] = &withoutStream
+	if got := catchupRecordFaults(topology.RowsINFRA8632(), omittedStream); len(got) != 1 || !strings.HasPrefix(got[0], "KV_envoy_session_positions: predecessor progress keys: ") {
+		t.Errorf("control: omitting the predecessor writer's stream header names %q, want that family alone", got)
 	}
 
 	short := maps.Clone(records)

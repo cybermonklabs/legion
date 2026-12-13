@@ -10,7 +10,7 @@ import (
 // The wire contracts and writers are not on this storage branch, and topology cannot import
 // serving packages. Keep their bounds traceable to the source read rather than adding copies.
 const (
-	catchupBranch = "legion/INFRA-8632 at aa24813a143e2f6cac217e664717808eca81d0dd"
+	catchupBranch = "legion/INFRA-8632 at 2558d9ea868aafdd748f4c98d109173b54d5b98f"
 
 	catchupQueueStream        = "ENVOY_CATCHUP_REQUESTS"
 	catchupQueueSubjectPrefix = "envoy.catchup-queue.v1.session."
@@ -52,6 +52,7 @@ const (
 	catchupQueuedRequestMaxBytes = 10_320
 	catchupBudgetRecordMaxBytes  = 966_050
 	catchupPositionMaxBytes      = 2_559
+	catchupProgressMaxBytes      = 161
 
 	// catchupLegacyPositionMaxBytes is the largest legacy position (native.EncodeLegacyPosition):
 	// its three fields in their order, with no space and no trailing newline (encodeRecord), a
@@ -105,6 +106,11 @@ var (
 		kvUpdateHeader,
 		catchupLegacyPositionMaxBytes,
 	)
+	catchupProgressBytes = recordBytes(
+		len("$KV."+catchupPositionsBucket+".p.")+catchupPositionKeyDigestBytes,
+		kvUpdateHeader+len("Nats-Expected-Stream: ")+len("KV_"+catchupPositionsBucket)+len("\r\n"),
+		catchupProgressMaxBytes,
+	)
 )
 
 const (
@@ -112,7 +118,7 @@ const (
 	catchupRecordSource  = "in nats-server 2.15.3's file store record (server/filestore.go fileStoreMsgSizeRaw), with an expected last sequence of 20 digits, 2^64 - 1, where the write names one; each constant as " + catchupBranch + " states it"
 	catchupLiveSessions  = "the live sessions at ten times, from INFRA-7049's T5 reading: 10 × the peak live sessions, which INFRA-7053's architect puts at 21,690 until T5 holds 7 days (dispatch://INFRA-7053/comment/e188714c-8c45-4cf4-ab01-a0f7bcee81ef, item 3)"
 	catchupContextCap    = "INFRA-7049: its T15 reading of contexts per session, from which the context cap comes, the most contexts one session holds: the deployment's positive value of at least 2 from INFRA-7052's storage table, with no default (dispatch://INFRA-8632/spec@v17, \"Limits, sizes and times\"; dispatch://INFRA-7053/comment/e188714c-8c45-4cf4-ab01-a0f7bcee81ef). That spec and the storage table read for this row do not state its value"
-	catchupProgressValue = "INFRA-7053: the encoded maximum of a predecessor-progress key's value, the sequence of the last copy of a predecessor's that the successor handled, with the mailbox_stream_id it is under, and the headers of the catch-up service's write of it, conditional on the key's revision (dispatch://INFRA-7053/spec, \"Predecessor mail\"). Its subject, $KV.envoy_session_positions.p.<pred>, is 94 bytes (native.PredecessorProgressKeySubject), but INFRA-8631's spec v18 R9 declares the key's builder alone, and " + catchupBranch + " holds no codec and no writer of its value"
+	catchupProgressValue = "CatchupPredecessorProgressMaxBytes = 161 B (listenerwire/catchup_generated.go, measured by its largest shared vector): protocol, mailbox_stream_id, progress and sent_through; on $KV.envoy_session_positions.p.<pred>, 94 bytes (native.PredecessorProgressKeySubject), under the expected-key-revision header plus Nats-Expected-Stream naming KV_envoy_session_positions, 121 bytes at a 20-digit revision; " + catchupRecordSource
 	catchupProgressKeys  = "INFRA-7053: the ten-times count of distinct (successor session, context, predecessor session) triples whose progress was written within the last 72 hours, including retired contexts and predecessors no longer in the current chain. dispatch://INFRA-7053/spec, \"Predecessor mail\" and \"Storage\", requires one p.<pred> key per predecessor of a context and retains it for 72 hours after its last write, but lists a chain of any length in pages and states no population or churn bound. Its derivation needs the context population from " + catchupLiveSessions + ", the context cap (" + catchupContextCap + "), and the retained predecessor-chain population over that 72-hour window"
 )
 
@@ -228,7 +234,7 @@ func rowsINFRA8632() []Store {
 					},
 					{
 						What:    "predecessor progress keys",
-						Size:    Number{Owed: catchupProgressValue},
+						Size:    Number{Value: strconv.Itoa(catchupProgressBytes), Source: catchupProgressValue},
 						Count:   &Number{Owed: catchupProgressKeys},
 						History: oneRecordPerKey(),
 					},
