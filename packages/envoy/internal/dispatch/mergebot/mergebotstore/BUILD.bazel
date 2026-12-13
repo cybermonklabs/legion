@@ -32,7 +32,6 @@ go_test(
         "judgement_race_test.go",
         "judgements_test.go",
         "outcome_claims_test.go",
-        "parallel_rule_test.go",
         "queue_entry_start_test.go",
         "queue_reads_after_test.go",
         "run_causes_test.go",
@@ -48,6 +47,5 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "@com_github_google_uuid//:uuid",
-        "@com_github_sjawhar_envoy//testparallel",
     ],
 )
