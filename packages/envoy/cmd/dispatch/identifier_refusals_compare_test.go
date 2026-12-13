@@ -118,6 +118,7 @@ type identifierObservedAnswer struct {
 	Window      identifierTimeWindow
 	ServerTime  time.Time
 	BuildCommit string
+	PairedGET   *identifierObservedAnswer
 	Storage     map[string]string
 	Effects     map[string]int64
 }
@@ -206,10 +207,14 @@ func compareIdentifierAnswers(left, right identifierObservedAnswer, cfg identifi
 	}
 
 	compareStatus(left, right, cfg, &res)
+	pairedGETEqual := false
+	if strings.EqualFold(left.Method, http.MethodHead) || strings.EqualFold(right.Method, http.MethodHead) {
+		pairedGETEqual = verifyPairedGETs(left, right, cfg, &res)
+	}
 	bodyDifferences := len(res.Differences)
 	compareBodies(left, right, cfg, &res)
 	bodyEqual := len(res.Differences) == bodyDifferences
-	compareHeaders(left, right, cfg, bodyEqual, &res)
+	compareHeaders(left, right, cfg, bodyEqual, pairedGETEqual, &res)
 	compareStorageSnapshots(left.Storage, right.Storage, cfg, &res)
 	compareEffectCounters(left.Effects, right.Effects, &res)
 
@@ -232,7 +237,7 @@ func compareStatus(left, right identifierObservedAnswer, cfg identifierCompariso
 	res.Differences = append(res.Differences, fmt.Sprintf("status mismatch: left=%d right=%d", left.Status, right.Status))
 }
 
-func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparisonConfig, bodyEqual bool, res *identifierComparisonResult) {
+func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparisonConfig, bodyEqual, pairedGETEqual bool, res *identifierComparisonResult) {
 	verifyContentLength("left", left, res)
 	verifyContentLength("right", right, res)
 	verifyHTTPDate("left", left, res)
@@ -291,7 +296,13 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 			if lPresent {
 				if !slices.Equal(lVals, rVals) {
 					if strings.EqualFold(left.Method, http.MethodHead) || strings.EqualFold(right.Method, http.MethodHead) {
-						res.Differences = append(res.Differences, fmt.Sprintf("%s value mismatch on HEAD: left=%v right=%v", path, lVals, rVals))
+						if !pairedGETEqual || left.PairedGET == nil || right.PairedGET == nil || len(left.PairedGET.Body) == len(right.PairedGET.Body) {
+							res.Differences = append(res.Differences, fmt.Sprintf("%s value mismatch on HEAD: left=%v right=%v", path, lVals, rVals))
+							continue
+						}
+						res.Bindings = append(res.Bindings, identifierBindingRecord{
+							Path: path, Kind: "derived-head-content-length", Source: "paired-get-comparison-and-exact-get-bytes",
+						})
 						continue
 					}
 					if !bodyEqual || len(left.Body) == len(right.Body) {
@@ -315,7 +326,7 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 			if slices.Equal(lVals, rVals) && cfg.DeriveETag == nil {
 				continue
 			}
-			wantLeft, wantRight, source := deriveExpectedETags(left, right, cfg, bodyEqual)
+			wantLeft, wantRight, source := deriveExpectedETags(left, right, cfg, bodyEqual, pairedGETEqual)
 			if wantLeft != "" && wantRight != "" && len(lVals) == 1 && len(rVals) == 1 && lVals[0] == wantLeft && rVals[0] == wantRight {
 				if !slices.Equal(lVals, rVals) {
 					res.Bindings = append(res.Bindings, identifierBindingRecord{
@@ -407,6 +418,63 @@ func compareIdentifierHeaderTokens(path string, left, right []string, binder *id
 	return records, len(records) > 0
 }
 
+// verifyPairedGETs validates each side's HEAD against its companion GET (status and exact
+// Content-Length == len(GET.Body)) and compares the two GET responses under the same bindings.
+// It reports true only when both paired GETs are present, match their HEADs, and compare clean.
+func verifyPairedGETs(left, right identifierObservedAnswer, cfg identifierComparisonConfig, res *identifierComparisonResult) bool {
+	if left.PairedGET == nil && right.PairedGET == nil {
+		return false
+	}
+	if left.PairedGET == nil || right.PairedGET == nil {
+		res.Differences = append(res.Differences, "paired GET must be present on both sides of a HEAD comparison")
+		return false
+	}
+	before := len(res.Differences)
+	checkSide := func(side string, headObs identifierObservedAnswer, getObs *identifierObservedAnswer) {
+		if headObs.Status != getObs.Status {
+			res.Differences = append(res.Differences, fmt.Sprintf("%s HEAD status=%d does not equal paired GET status=%d", side, headObs.Status, getObs.Status))
+		}
+		vals, present := headerValuesCanonical(headObs.Header, "Content-Length")
+		if present {
+			if len(vals) != 1 {
+				res.Differences = append(res.Differences, fmt.Sprintf("%s HEAD Content-Length has %d values, want 1", side, len(vals)))
+				return
+			}
+			parsed, err := strconv.Atoi(strings.TrimSpace(vals[0]))
+			if err != nil || parsed != len(getObs.Body) {
+				res.Differences = append(res.Differences, fmt.Sprintf("%s HEAD Content-Length=%q does not equal paired GET body bytes=%d", side, vals[0], len(getObs.Body)))
+			}
+		} else if len(getObs.Body) > 0 {
+			res.Differences = append(res.Differences, fmt.Sprintf("%s HEAD absent Content-Length with paired GET body bytes=%d", side, len(getObs.Body)))
+		}
+	}
+	checkSide("left", left, left.PairedGET)
+	checkSide("right", right, right.PairedGET)
+
+	leftGET := *left.PairedGET
+	rightGET := *right.PairedGET
+	if leftGET.Method == "" {
+		leftGET.Method = http.MethodGet
+	}
+	if rightGET.Method == "" {
+		rightGET.Method = http.MethodGet
+	}
+	leftGET.PairedGET = nil
+	rightGET.PairedGET = nil
+	getCmp := compareIdentifierAnswers(leftGET, rightGET, cfg)
+	if !getCmp.Equal {
+		for _, d := range getCmp.Differences {
+			res.Differences = append(res.Differences, "paired GET: "+d)
+		}
+		return false
+	}
+	for _, b := range getCmp.Bindings {
+		b.Path = "paired-get:" + b.Path
+		res.Bindings = append(res.Bindings, b)
+	}
+	return len(res.Differences) == before
+}
+
 // computeBodyETag matches internal/dispatch/api/conditional_reads.go:339-340 (taggingWriter.finish).
 func computeBodyETag(body []byte) string {
 	sum := sha256.Sum256(body)
@@ -423,12 +491,20 @@ func computeListETag(prefixBytes []byte, trees bool, parserVersion int, buildCom
 	return `"` + hex.EncodeToString(h.Sum(nil)) + `"`
 }
 
-func deriveExpectedETags(left, right identifierObservedAnswer, cfg identifierComparisonConfig, bodyEqual bool) (wantLeft, wantRight, source string) {
+func deriveExpectedETags(left, right identifierObservedAnswer, cfg identifierComparisonConfig, bodyEqual, pairedGETEqual bool) (wantLeft, wantRight, source string) {
+	isHead := strings.EqualFold(left.Method, http.MethodHead) && strings.EqualFold(right.Method, http.MethodHead)
 	if cfg.DeriveETag != nil {
-		if !bodyEqual {
+		if !bodyEqual || (isHead && (left.PairedGET != nil || right.PairedGET != nil) && !pairedGETEqual) {
 			return "", "", ""
 		}
 		return cfg.DeriveETag(left, right)
+	}
+	if isHead {
+		if pairedGETEqual && left.PairedGET != nil && right.PairedGET != nil &&
+			len(left.PairedGET.Body) > 0 && len(right.PairedGET.Body) > 0 {
+			return computeBodyETag(left.PairedGET.Body), computeBodyETag(right.PairedGET.Body), "paired-get-body-sha256"
+		}
+		return "", "", ""
 	}
 	if bodyEqual && !strings.EqualFold(left.Method, http.MethodHead) && !strings.EqualFold(right.Method, http.MethodHead) &&
 		len(left.Body) > 0 && len(right.Body) > 0 {
@@ -1634,6 +1710,84 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 		}
 		if res := compareIdentifierAnswers(headObs(leftTime, "-1", nil), headObs(rightTime, "-1", nil), identifierComparisonConfig{Mode: compareBToH}); res.Equal {
 			t.Fatal("negative HEAD Content-Length must fail")
+		}
+	})
+
+	t.Run("head-content-length-derived-from-clean-paired-gets", func(t *testing.T) {
+		lt := baseTime.Add(120 * time.Millisecond)
+		rt := baseTime.Add(123456789 * time.Nanosecond)
+		leftBody := fmt.Sprintf("{\"created_at\":%q}\n", lt.Format(time.RFC3339Nano))
+		rightBody := fmt.Sprintf("{\"created_at\":%q}\n", rt.Format(time.RFC3339Nano))
+		leftGET := makeObs(leftBody, leftTime, nil)
+		rightGET := makeObs(rightBody, rightTime, nil)
+		leftGET.Method = http.MethodGet
+		rightGET.Method = http.MethodGet
+		leftGET.Header.Set("ETag", computeBodyETag([]byte(leftBody)))
+		rightGET.Header.Set("ETag", computeBodyETag([]byte(rightBody)))
+
+		makeHead := func(ts time.Time, getObs identifierObservedAnswer, length string) identifierObservedAnswer {
+			cp := getObs
+			return identifierObservedAnswer{
+				Method: http.MethodHead,
+				Status: getObs.Status,
+				Header: http.Header{
+					"Content-Type":   {"application/json"},
+					"Content-Length": {length},
+					"Date":           {ts.UTC().Format(http.TimeFormat)},
+					"ETag":           {getObs.Header.Get("ETag")},
+					"Vary":           {"Accept-Encoding", "Dispatch-Trees"},
+				},
+				Window:     window,
+				ServerTime: ts,
+				PairedGET:  &cp,
+			}
+		}
+		cfg := identifierComparisonConfig{
+			Mode: compareBToH,
+			TimestampPaths: map[string]identifierTimestampBinding{
+				"$.created_at": {SourceColumn: "issues.created_at", LeftExpected: lt, RightExpected: rt},
+			},
+		}
+		leftHead := makeHead(leftTime, leftGET, strconv.Itoa(len(leftBody)))
+		rightHead := makeHead(rightTime, rightGET, strconv.Itoa(len(rightBody)))
+		res := compareIdentifierAnswers(leftHead, rightHead, cfg)
+		if !res.Equal {
+			t.Fatalf("HEAD with clean paired GETs must pass: %v", res.Differences)
+		}
+		if !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool {
+			return b.Path == "header:Content-Length" && b.Kind == "derived-head-content-length"
+		}) {
+			t.Fatal("derived HEAD Content-Length must be audited as derived-head-content-length")
+		}
+		if !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool {
+			return b.Path == "header:Etag" && b.Kind == "derived-etag"
+		}) {
+			t.Fatal("HEAD ETag derived from paired GETs must be audited as derived-etag")
+		}
+
+		// Unexplained paired GET body difference must fail HEAD comparison.
+		if res := compareIdentifierAnswers(leftHead, rightHead, identifierComparisonConfig{Mode: compareBToH}); res.Equal {
+			t.Fatal("HEAD length difference without clean paired GET comparison must fail")
+		}
+
+		// HEAD Content-Length != len(GET body) must fail.
+		badLen := makeHead(rightTime, rightGET, strconv.Itoa(len(rightBody)+1))
+		if res := compareIdentifierAnswers(leftHead, badLen, cfg); res.Equal {
+			t.Fatal("HEAD Content-Length not matching paired GET body length must fail")
+		}
+
+		// HEAD status != paired GET status must fail.
+		badStatus := rightHead
+		badStatus.Status = http.StatusAccepted
+		if res := compareIdentifierAnswers(leftHead, badStatus, cfg); res.Equal {
+			t.Fatal("HEAD status differing from paired GET status must fail")
+		}
+
+		// HEAD carrying non-empty body must still fail even with clean paired GETs.
+		nonEmpty := rightHead
+		nonEmpty.Body = []byte("x")
+		if res := compareIdentifierAnswers(leftHead, nonEmpty, cfg); res.Equal {
+			t.Fatal("HEAD response carrying body bytes must fail")
 		}
 	})
 

@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -35,7 +37,12 @@ func buildIssueLabelsCreateV1(t *testing.T, env *identifierCaseEnv, entry identi
 		rightTok = "LBLCRRIGHTB"
 	)
 
-	project := env.Project
+	// Isolate each (entry, form, seq) into its own deterministic project so repeated ordinary
+	// creates on one stack never collide with the near-copy duplicate gate while B and H keep
+	// identical issue keys.
+	project := identifierLabelCreateProjectKey(entry.ID, form, env.Seq)
+	env.Stack.ensureSeedProject(t, project)
+
 	var label string
 	var sideTokens []identifierSideTokenPair
 	expectWarn := false
@@ -60,16 +67,10 @@ func buildIssueLabelsCreateV1(t *testing.T, env *identifierCaseEnv, entry identi
 		idemKey = fmt.Sprintf("idref-labels-v1-only-%d", env.Seq)
 	case "ordinary":
 		label = leftTok + "-clean-" + rightTok
-		project = "IDRO"
-		env.Stack.ensureSeedProject(t, project)
 	case "lf":
 		label = leftTok + "\n" + rightTok
-		project = "IDRL"
-		env.Stack.ensureSeedProject(t, project)
 	case "crlf":
 		label = leftTok + "\r\n" + rightTok
-		project = "IDRC"
-		env.Stack.ensureSeedProject(t, project)
 	default:
 		t.Fatalf("buildIssueLabelsCreateV1: unsupported form %q", form)
 	}
@@ -202,4 +203,9 @@ func buildIssueLabelsCreateV1(t *testing.T, env *identifierCaseEnv, entry identi
 	}
 
 	return req
+}
+
+func identifierLabelCreateProjectKey(entryID, form string, seq int64) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d", entryID, form, seq)))
+	return "LB" + strings.ToUpper(hex.EncodeToString(sum[:4]))
 }

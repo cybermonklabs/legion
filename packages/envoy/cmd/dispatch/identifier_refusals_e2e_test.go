@@ -1685,6 +1685,73 @@ func (s *identifierRoleStack) sendBuilt(t *testing.T, req identifierBuiltRequest
 	return ans, identifierTimeWindow{Start: winStart, End: winEnd}, parsed.AllLines
 }
 
+// sendPairedGET issues the exact same request as GET immediately after a HEAD on s, checks that
+// HEAD status == GET status, HEAD Content-Length == len(GET body), and the GET leaves database
+// tables unchanged, and returns the paired GET observation for cross-build comparison.
+func (s *identifierRoleStack) sendPairedGET(t *testing.T, label string, headReq identifierBuiltRequest, headAns httpAnswer) *identifierObservedAnswer {
+	t.Helper()
+	if !strings.EqualFold(headReq.Method, http.MethodHead) {
+		return nil
+	}
+	if len(headAns.body) != 0 {
+		t.Errorf("%s: HEAD response carried %d body bytes, want 0", label, len(headAns.body))
+	}
+	s.quiesce(t, label+" before paired GET")
+	beforeGET := captureEffectSnapshot(t, context.Background(), s.Pool, s.Probes, headReq.ExtraTables)
+	getReq := headReq
+	getReq.Method = http.MethodGet
+	if getReq.UserAgent != "" {
+		getReq.UserAgent += "-paired-get"
+	}
+	getAns, getWin, _ := s.sendBuilt(t, getReq)
+	afterGET := captureEffectSnapshot(t, context.Background(), s.Pool, s.Probes, headReq.ExtraTables)
+	assertReadSnapshotUnchanged(t, label+" (paired GET)", beforeGET, afterGET)
+
+	if headAns.status != getAns.status {
+		t.Errorf("%s: HEAD status=%d does not equal paired GET status=%d", label, headAns.status, getAns.status)
+	}
+	clVals, clPresent := headerValuesCanonical(headAns.header, "Content-Length")
+	if clPresent {
+		if len(clVals) != 1 {
+			t.Errorf("%s: HEAD Content-Length has %d values, want 1", label, len(clVals))
+		} else if parsed, err := strconv.Atoi(strings.TrimSpace(clVals[0])); err != nil || parsed != len(getAns.body) {
+			t.Errorf("%s: HEAD Content-Length=%q does not equal paired GET body bytes=%d", label, clVals[0], len(getAns.body))
+		}
+	} else if len(getAns.body) > 0 {
+		t.Errorf("%s: HEAD absent Content-Length with paired GET body bytes=%d", label, len(getAns.body))
+	}
+	return &identifierObservedAnswer{
+		Method:      http.MethodGet,
+		Status:      getAns.status,
+		Header:      getAns.header,
+		Body:        getAns.body,
+		Window:      getWin,
+		BuildCommit: s.Health.Commit,
+	}
+}
+
+// assertReadSnapshotUnchanged requires every database table and write-effect probe to remain
+// identical across a paired GET (read-only queries to listener/broker/GitHub are permitted).
+func assertReadSnapshotUnchanged(t *testing.T, label string, before, after identifierEffectSnapshot) {
+	t.Helper()
+	var diffs []string
+	for tbl, beforeSHA := range before.Tables {
+		afterSHA, ok := after.Tables[tbl]
+		if !ok || beforeSHA != afterSHA {
+			diffs = append(diffs, fmt.Sprintf("table %s changed (before count=%d sha=%s; after count=%d sha=%s)",
+				tbl, before.Counts[tbl], beforeSHA[:12], after.Counts[tbl], afterSHA[:min(12, len(afterSHA))]))
+		}
+	}
+	for _, writeProbe := range []string{"listener_sends", "agent_stream_stops", "blob_writes", "nats_stream_head"} {
+		if bv, av := before.Probes[writeProbe], after.Probes[writeProbe]; bv != av {
+			diffs = append(diffs, fmt.Sprintf("probe %s changed: before=%d after=%d", writeProbe, bv, av))
+		}
+	}
+	if len(diffs) > 0 {
+		t.Errorf("%s: paired GET caused unexpected side effects:\n  %s", label, strings.Join(diffs, "\n  "))
+	}
+}
+
 func doHTTPRequest(t *testing.T, client *http.Client, method, target, host string, header http.Header, body string) httpAnswer {
 	t.Helper()
 	var r io.Reader
@@ -2069,7 +2136,11 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 						if err != nil {
 							t.Fatalf("parse W logs: %v", err)
 						}
-						h.recordWarningAnswer(id, form, identifierObservedAnswer{Method: req.Method, Status: ans.status, Header: ans.header, Body: ans.body, Window: win, BuildCommit: target.Health.Commit})
+						wObs := identifierObservedAnswer{Method: req.Method, Status: ans.status, Header: ans.header, Body: ans.body, Window: win, BuildCommit: target.Health.Commit}
+						if strings.EqualFold(req.Method, http.MethodHead) && (!applicable || spec.Class != formClassCompat) {
+							wObs.PairedGET = target.sendPairedGET(t, "W "+id+"/"+form, req, ans)
+						}
+						h.recordWarningAnswer(id, form, wObs)
 
 						if !applicable {
 							h.Coverage.recordWarningNotApplicable(id, spec.CanonicalForm)
@@ -2125,6 +2196,10 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 							}
 							after := captureEffectSnapshot(t, context.Background(), target.Pool, target.Probes, req.ExtraTables)
 							assertCompatEffectSnapshot(t, "W "+id+"/"+form, before, after, *spec.Compat, req.IdempotencyKey)
+							if strings.EqualFold(req.Method, http.MethodHead) {
+								wObs.PairedGET = target.sendPairedGET(t, "W "+id+"/"+form, req, ans)
+								h.recordWarningAnswer(id, form, wObs)
+							}
 						case formClassOrdinary:
 							if ans.status != spec.WarningStatus {
 								t.Fatalf("W %s %s (%s): status=%d, want %d (body=%s)", req.Method, req.Path, form, ans.status, spec.WarningStatus, string(ans.body))
@@ -2258,6 +2333,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									t.Errorf("%s (%s): layered R4 scanner detected leak: %s", id, form, formatLeakFindingsSummary(findings))
 								}
 								assertEffectSnapshotEqual(t, id+"/"+form, before, after)
+								if strings.EqualFold(req.Method, http.MethodHead) {
+									_ = targetHead.sendPairedGET(t, targetHead.Role+" "+id+"/"+form, req, ans)
+								}
 
 								// Every entry (including warningBuild absent/ignores) asserts B's warning-only acceptance + warning line.
 								if inputs.Mode == idRefModeComplete && targetBase != nil {
@@ -2265,6 +2343,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									baseReq := reg.Builder(t, baseEnv, entry, form)
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
 									ansBase, _, baseLogsRaw := targetBase.sendBuilt(t, baseReq)
+									if strings.EqualFold(baseReq.Method, http.MethodHead) {
+										_ = targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase)
+									}
 									if ansBase.status != spec.WarningStatus {
 										t.Errorf("B %s %s (%s, class=%s): status=%d, want warning baseline %d", baseReq.Method, baseReq.Path, form, spec.Class, ansBase.status, spec.WarningStatus)
 									}
@@ -2314,6 +2395,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									}
 								}
 								assertCompatEffectSnapshot(t, targetHead.Role+" "+id+"/"+form, before, after, *spec.Compat, req.IdempotencyKey)
+								headPairedGET := targetHead.sendPairedGET(t, targetHead.Role+" "+id+"/"+form, req, ansHead)
 								if findings := scanIdentifierLeaks(ansHead.body, ansHead.header, logLines, identifierLeakScanConfig{
 									CaseID:               id + "/" + form,
 									Tokens:               req.SideTokens,
@@ -2327,6 +2409,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									baseReq := reg.Builder(t, baseEnv, entry, form)
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
 									ansBase, winBase, _ := targetBase.sendBuilt(t, baseReq)
+									basePairedGET := targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase)
 									if ansBase.status != spec.Compat.Status {
 										t.Errorf("B %s (%s, compat): status=%d, want %d", id, form, ansBase.status, spec.Compat.Status)
 									}
@@ -2334,11 +2417,16 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									targetBase.quiesce(t, "B before comparison "+id+"/"+form)
 									targetHead.quiesce(t, targetHead.Role+" before comparison "+id+"/"+form)
 									if req.AfterComparison != nil {
-										req.AfterComparison(t, &req, targetBase, targetHead, ansBase, ansHead, binder)
+										cbLeft, cbRight := ansBase, ansHead
+										if basePairedGET != nil && headPairedGET != nil {
+											cbLeft = httpAnswer{status: basePairedGET.Status, header: basePairedGET.Header, body: basePairedGET.Body}
+											cbRight = httpAnswer{status: headPairedGET.Status, header: headPairedGET.Header, body: headPairedGET.Body}
+										}
+										req.AfterComparison(t, &req, targetBase, targetHead, cbLeft, cbRight, binder)
 									}
 									cmpRes := compareIdentifierAnswers(
-										identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit},
-										identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit},
+										identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET},
+										identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET},
 										identifierComparisonConfig{
 											Mode:           compareBToH,
 											IDBinder:       binder,
@@ -2365,12 +2453,14 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									t.Errorf("%s (%s) on %s: %s form emitted %d identifier warnings, want 0", id, form, targetHead.Role, form, len(headLogs.Warnings))
 								}
 
-								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit}
+								headPairedGET := targetHead.sendPairedGET(t, targetHead.Role+" "+id+"/"+form, req, ansHead)
+								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, PairedGET: headPairedGET}
 								if inputs.Mode == idRefModeComplete && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
 									ansBase, winBase, _ := targetBase.sendBuilt(t, baseReq)
+									basePairedGET := targetBase.sendPairedGET(t, "B "+id+"/"+form, baseReq, ansBase)
 									if spec.Class == formClassOrdinary && ansBase.status != spec.WarningStatus {
 										t.Errorf("B %s (%s): status=%d, want %d", id, form, ansBase.status, spec.WarningStatus)
 									}
@@ -2379,10 +2469,15 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									targetBase.quiesce(t, "B before comparison "+id+"/"+form)
 									targetHead.quiesce(t, targetHead.Role+" before comparison "+id+"/"+form)
 									if req.AfterComparison != nil {
-										req.AfterComparison(t, &req, targetBase, targetHead, ansBase, ansHead, binder)
+										cbLeft, cbRight := ansBase, ansHead
+										if basePairedGET != nil && headPairedGET != nil {
+											cbLeft = httpAnswer{status: basePairedGET.Status, header: basePairedGET.Header, body: basePairedGET.Body}
+											cbRight = httpAnswer{status: headPairedGET.Status, header: headPairedGET.Header, body: headPairedGET.Body}
+										}
+										req.AfterComparison(t, &req, targetBase, targetHead, cbLeft, cbRight, binder)
 									}
 									cmpRes := compareIdentifierAnswers(
-										identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit},
+										identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, PairedGET: basePairedGET},
 										headObs,
 										identifierComparisonConfig{
 											Mode:           compareBToH,
@@ -2402,7 +2497,11 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 										wBinder := newIdentifierIDBinder()
 										targetHead.quiesce(t, targetHead.Role+" before W-to-H comparison "+id+"/"+form)
 										if req.AfterWToHComparison != nil {
-											req.AfterWToHComparison(t, &req, h.warningReadStack(t), targetHead, wObs, headObs, wBinder)
+											cbW, cbH := wObs, headObs
+											if wObs.PairedGET != nil && headObs.PairedGET != nil {
+												cbW, cbH = *wObs.PairedGET, *headObs.PairedGET
+											}
+											req.AfterWToHComparison(t, &req, h.warningReadStack(t), targetHead, cbW, cbH, wBinder)
 										}
 										wCmp := compareIdentifierAnswers(wObs, headObs, identifierComparisonConfig{
 											Mode:           compareWToH,
