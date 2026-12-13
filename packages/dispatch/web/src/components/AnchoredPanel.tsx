@@ -399,18 +399,19 @@ export function AnchoredPanel({
       // rather than over it. `short` is how far `floor` runs past that room: past the window's
       // bottom margin as a count over 0, past its top margin as one under 0.
       const placed = (at: DOMRect, floor: number): { short: number; spot: Placement } => {
-        const below = window.innerHeight - 8 - (at.bottom + 4);
-        const above = at.top - 4 - 8;
-        if (height <= below) return { short: 0, spot: { left, top: Math.max(8, at.bottom + 4) } };
+        const top = Math.max(8, Math.min(at.bottom + 4, window.innerHeight - 8));
+        const bottom = Math.max(8, Math.min(at.top - 4, window.innerHeight - 8));
+        const below = window.innerHeight - 8 - top;
+        const above = bottom - 8;
+        if (height <= below) return { short: 0, spot: { left, top } };
         if (below >= above) {
           const room = Math.max(below, 0);
           const maxHeight = Math.max(room, floor);
-          const top = Math.max(8, at.bottom + 4);
           return { short: maxHeight - room, spot: { left, maxHeight, top } };
         }
-        if (height <= above) return { short: 0, spot: { left, top: at.top - 4 - height } };
+        if (height <= above) return { short: 0, spot: { left, top: bottom - height } };
         const maxHeight = Math.max(above, floor);
-        return { short: above - maxHeight, spot: { left, maxHeight, top: at.top - 4 - maxHeight } };
+        return { short: above - maxHeight, spot: { left, maxHeight, top: bottom - maxHeight } };
       };
       let next = placed(box, Number.NEGATIVE_INFINITY).spot;
       // A cut panel is cut no lower than its least height (`leastHeight`), or than all it holds

@@ -1233,6 +1233,7 @@ test("a scroll of the reader's that leaves an open panel less room than its leas
 // Where the side it takes has room for its least height, a panel is placed and cut as it always
 // was, and nothing scrolls.
 test("a panel with room for its text box, one row and its foot is placed and cut as before, and the page does not scroll", async () => {
+  const belowWindow = { height: 664, pageEnd: 2000, top: 1469 };
   const placed = [
     // 744 px under the trigger: room for all 652 px.
     await openFloored({ height: 900, pageEnd: 400, top: 100 }),
@@ -1242,6 +1243,9 @@ test("a panel with room for its text box, one row and its foot is placed and cut
     await openFloored({ height: 600, pageEnd: 400, top: 100 }),
     // 144 px under it and 388 over it.
     await openFloored({ height: 600, pageEnd: 400, top: 400 }),
+    await openFloored(belowWindow),
+    await openFloored({ height: 600, pageEnd: 400, top: -100 }),
+    await openFloored(belowWindow, false),
   ];
   expect(placed).toEqual([
     ["148px", "none", 0],
@@ -1250,6 +1254,9 @@ test("a panel with room for its text box, one row and its foot is placed and cut
     ["148px", "444px", 0],
     // Cut to the room over it, from the window's 8 px margin.
     ["8px", "388px", 0],
+    ["8px", "648px", 0],
+    ["8px", "584px", 0],
+    ["126px", "none", 0],
   ]);
 });
 

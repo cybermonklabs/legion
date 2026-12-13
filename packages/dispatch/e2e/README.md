@@ -572,6 +572,9 @@ Only Issue properties and Settings runs Edit priorities, after its single-pick l
 Each viewport asserts the group's expected single-pick descriptor count before reading its lists.
 Each test has its own 360000 ms guard and its own final assertions that no list or closed-trigger keyboard defect was recorded.
 
+The separate Edit priorities row checks Enter and click openings at both widths, including whole-window placement and Escape's focus return.
+The placement cases in `web/src/components/AnchoredPanel.test.tsx` also start with anchors outside the viewport, so an engine's focus scrolling cannot hide incorrect panel coordinates.
+
 With the Postgres provider available as described above, run the complete targeted set on Chromium and WebKit:
 
 ```bash
