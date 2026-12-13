@@ -10,8 +10,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { hostGate } from "@legion/test-fixtures/host-tools";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import {
   a4,
   answers,
@@ -39,8 +40,9 @@ import { scriptAssignments, sourcedLibraries } from "./script-functions";
 // lib/live-daemon-proof-fixture.ts's stand-ins, so the script's own end mark is the one under
 // test: its run_end, its finish and the real lib/run-verdict.sh print the last line. The same runs
 // show the base the script finds for part two's base arm and for part one's negative control, in
-// scratch histories of their own. approved-version-news-verdicts.test.ts runs the script's
-// controls, its plan check and its last line by name.
+// scratch histories of their own whose prompt files this harness owns.
+// approved-version-news-verdicts.test.ts runs the script's controls, its plan check and its last
+// line by name.
 
 const assignment = scriptAssignments(script);
 const scratch = temporaryDirectories("approved-version-news-run-test");
@@ -48,6 +50,7 @@ const scratch = temporaryDirectories("approved-version-news-run-test");
 // need them naming what it lacks, and under GITHUB_ACTIONS fails each by its own name (hostGate).
 const setsidHost = hostGate({ programs: ["setsid"] });
 const gitHost = hostGate({ programs: ["git", "tar"] });
+const gitProgram = hostTool("git");
 
 // Part one's steps and the checks each makes, read from the script's own part_one_checks, so the
 // stand-in driver below prints what the script counts.
@@ -176,8 +179,9 @@ const controlSeamFiles = [
 // scratch history holds.
 const scriptPath = relative(repoRoot, script);
 const realChange = scriptValue("news_change");
-// The two prompt files part two's base arm takes in the scratch checkout: each holds basePrompt at
-// the base, and a change writes changedPrompt into the second.
+// The two prompt files part two's base arm takes in the scratch checkout, inputs owned by this
+// harness and not text read from production prompts: each holds basePrompt at the base, and a
+// change writes changedPrompt into the second.
 const reviewerPrompt = join(promptsDir, "roles", "reviewer.md");
 const commonPrompt = join(promptsDir, "roles", "common.md");
 const basePrompt = "the base's prompt\n";
@@ -199,11 +203,14 @@ const callerVariables = [
 ];
 
 function git(checkout: string, ...args: string[]): string {
-  const env = { ...process.env } as Record<string, string>;
-  for (const name of callerVariables) delete env[name];
+  if (gitProgram === null) throw new Error("This host has no git.");
+  const env = {
+    PATH: `${dirname(gitProgram)}:${process.env.PATH ?? ""}`,
+    ...versionControlEnvironment(join(dirname(checkout), "home")),
+  };
   const run = Bun.spawnSync(
     [
-      "git",
+      gitProgram,
       "-C",
       checkout,
       "-c",
@@ -379,6 +386,12 @@ function bothPartsRun(
   const dir = scratch();
   const env = liveDaemonStandIns(dir, { driverOutput: partOneDriver });
   for (const name of callerVariables) delete env[name];
+  for (const name of Object.keys(env)) {
+    if (/^(GIT_|JJ_)/.test(name)) delete env[name];
+  }
+  Object.assign(env, versionControlEnvironment(join(dir, "home")));
+  if (gitProgram !== null)
+    env.PATH = `${join(dir, "bin")}:${dirname(gitProgram)}:${process.env.PATH ?? ""}`;
   const { checkout, commits } = scratchCheckout(dir, history);
   writeFileSync(join(dir, "full-plan"), `${plans.full}\n`);
   writeFileSync(join(dir, "pick-plan"), `${plans.pick ?? plans.full}\n`);
@@ -841,17 +854,29 @@ const controlDriver = [
   "FAIL",
 ];
 
-/** Runs the script with --control and no --base-commit over lib/live-daemon-proof-fixture.ts's
- * stand-ins, whose driver prints controlDriver, from a scratch checkout whose history HISTORY
- * builds (scratchCheckout). It answers `code`, `out`, `last` and `commits` as bothPartsRun does. */
-function controlRun(history: History) {
+/** Runs part one's negative control over lib/live-daemon-proof-fixture.ts's stand-ins, whose
+ * driver prints controlDriver, from a scratch checkout whose history HISTORY builds
+ * (scratchCheckout): with --control and no --base-commit, or, where EXPLICIT_BASE is true, with
+ * --base-commit naming the history's `base`, which bypasses news_base even where the clone holds
+ * no news_change. It answers `code`, `out`, `last` and `commits` as bothPartsRun does. */
+function controlRun(history: History, { explicitBase = false } = {}) {
   const dir = scratch();
   const env = liveDaemonStandIns(dir, { driverOutput: controlDriver });
   for (const name of callerVariables) delete env[name];
+  for (const name of Object.keys(env)) {
+    if (/^(GIT_|JJ_)/.test(name)) delete env[name];
+  }
+  Object.assign(env, versionControlEnvironment(join(dir, "home")));
+  if (gitProgram !== null)
+    env.PATH = `${join(dir, "bin")}:${dirname(gitProgram)}:${process.env.PATH ?? ""}`;
   const { checkout, commits } = scratchCheckout(dir, history);
   env.APPROVED_VERSION_NEWS_EVIDENCE_DIR = join(dir, "evidence");
   const result = Bun.spawnSync(
-    ["bash", join(checkout, "scripts", "e2e", "approved-version-news.sh"), "--control"],
+    [
+      "bash",
+      join(checkout, "scripts", "e2e", "approved-version-news.sh"),
+      ...(explicitBase ? ["--base-commit", commits.base] : ["--control"]),
+    ],
     { env }
   );
   const out = result.stdout.toString() + result.stderr.toString();
@@ -865,7 +890,9 @@ function controlRun(history: History) {
 // this rule, holds the change: the first test shows both, so it fails on the old rule. A clone
 // that holds no commit the script names, a HEAD whose history does not hold the change, and a
 // clone cut at the change, as a shallow clone cuts it, are each refused with exit 2, naming the
-// remedies.
+// remedies. Part one's --control is refused the same way where the clone holds no commit the
+// script names, and an explicit --base-commit runs it there. Base inputs are checked through the
+// script's consumers, without reading production prompt words.
 gitHost.describe("the base", () => {
   /** Each prompt file part two's stand-in driver was given as the base's, by its path in the copy
    * it kept, with its text. */
@@ -899,7 +926,7 @@ gitHost.describe("the base", () => {
       [commonPrompt]: basePrompt,
     });
     expect(run.last).toMatch(/^approved version news e2e: PASS in \d+s \(/);
-  }, 60_000);
+  });
 
   test("is refused with exit 2 where the clone holds no commit the script names as the change, naming the remedies", () => {
     const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, realChangeAbsent);
@@ -914,7 +941,7 @@ gitHost.describe("the base", () => {
     expect(run.out).not.toContain("the base: ");
     expect(run.out).not.toContain("== plan");
     expect(run.last).toMatch(/^approved version news e2e: FAIL at arguments after \d+s \(/);
-  }, 60_000);
+  });
 
   test("is refused with exit 2 where HEAD's history does not hold the change the script names", () => {
     const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, changeOffHead);
@@ -929,7 +956,7 @@ gitHost.describe("the base", () => {
     expect(run.out).not.toContain("the base: ");
     expect(run.out).not.toContain("== plan");
     expect(run.last).toMatch(/^approved version news e2e: FAIL at arguments after \d+s \(/);
-  }, 60_000);
+  });
 
   test("is refused with exit 2 where the clone lacks the parent of the change", () => {
     const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, shallowAtChange);
@@ -942,7 +969,7 @@ gitHost.describe("the base", () => {
     expect(run.out).not.toContain("the base: ");
     expect(run.out).not.toContain("== plan");
     expect(run.last).toMatch(/^approved version news e2e: FAIL at arguments after \d+s \(/);
-  }, 60_000);
+  });
 
   test("is the same for part one's negative control, --control with no --base-commit", () => {
     const run = controlRun(mergedForward);
@@ -957,5 +984,24 @@ gitHost.describe("the base", () => {
         `^approved version news e2e: control bites at ${controlStep} against ${c0} in \\d+s \\(assertions: \\d+/\\d+; part one alone, part two did not run, evidence: `
       )
     );
-  }, 60_000);
+  });
+
+  test("is refused with exit 2 for part one's --control too where the clone holds no commit the script names as the change", () => {
+    const run = controlRun(realChangeAbsent);
+    expect(run.code).toBe(2);
+    expect(run.out).toContain(
+      `FAIL arguments: this clone holds no commit ${realChange}, the change this proof measures, so this run finds no base for part one's control or part two's base arm: ${fetchRemedy}\n`
+    );
+    expect(run.out).not.toContain("== base-tree");
+    expect(run.last).toMatch(/^approved version news e2e: FAIL at arguments after \d+s \(/);
+  });
+
+  test("keeps an explicit --base-commit for part one's control where the clone holds no commit the script names as the change", () => {
+    const run = controlRun(realChangeAbsent, { explicitBase: true });
+    const { base } = run.commits;
+    expect(run.code).toBe(0);
+    expect(run.out).toContain(`\n   the base: ${base}\n`);
+    expect(run.out).toContain(`\n   part one's negative control against ${base}\n`);
+    expect(run.last).toMatch(/^approved version news e2e: control bites at /);
+  });
 });
