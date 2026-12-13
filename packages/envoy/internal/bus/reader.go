@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nuid"
 )
@@ -131,8 +132,12 @@ func (r *Reader) open(ctx context.Context) error {
 // Next never skips a stream message: a gap in its consumer's delivery sequence is a delivery the
 // reader lost, so it deletes the consumer and makes a new one from just after the last message it
 // answered, and goes on there. The messages it answers are those before the gap, with the new
-// consumer's pending count; where the gap came first, it pulls once from the new consumer. ctx
-// bounds every request.
+// consumer's pending count; where the gap came first, it pulls once from the new consumer.
+//
+// A no-responder before any delivery, or on the empty pull's pending-count read, is retried on the
+// same consumer after pullRetryWait: its request route may not be available yet. No other failure,
+// or failed pull that already took a delivery, is retried. ctx bounds the whole call; one carrying
+// no deadline is bounded by the client's request wait (jetStreamWait).
 func (r *Reader) Next(ctx context.Context, max int) ([]SubjectMessage, uint64, error) {
 	named := func(err error) error {
 		return fmt.Errorf("bus: read stream %s under %s from %d: %w", r.stream, r.filter, r.next, err)
@@ -140,6 +145,8 @@ func (r *Reader) Next(ctx context.Context, max int) ([]SubjectMessage, uint64, e
 	if max <= 0 {
 		return nil, 0, named(fmt.Errorf("a read of %d messages", max))
 	}
+	ctx, cancel := r.client.requestBound(ctx)
+	defer cancel()
 	for restarted := false; ; restarted = true {
 		messages, pending, lost, err := r.pull(ctx, max)
 		if err != nil {
@@ -156,20 +163,46 @@ func (r *Reader) Next(ctx context.Context, max int) ([]SubjectMessage, uint64, e
 			return messages, pending, nil
 		}
 		if len(messages) == 0 {
-			info, err := r.consumer.Info(ctx)
-			if err != nil {
-				return nil, 0, named(jetStreamAnswer(err))
+			for {
+				info, err := r.consumer.Info(ctx)
+				if err == nil {
+					pending = info.NumPending
+					break
+				}
+				if !errors.Is(err, nats.ErrNoResponders) {
+					return nil, 0, named(jetStreamAnswer(err))
+				}
+				if err := r.client.ownClock().Sleep(ctx, pullRetryWait); err != nil {
+					return nil, 0, named(err)
+				}
 			}
-			pending = info.NumPending
 		}
 		return messages, pending, nil
 	}
 }
 
-// pull is one no_wait pull of up to max messages from the reader's consumer: the messages it took
-// in order, the pending count the last of them carries, and whether a gap in the delivery sequence
-// showed the reader lost a delivery, in which case the messages are those before the gap.
+// pull retries only a no-responder that took no delivery. A failed partial batch has already
+// advanced the consumer and the reader's cursor, so retrying it would skip the messages it took.
 func (r *Reader) pull(ctx context.Context, max int) ([]SubjectMessage, uint64, bool, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, false, err
+		}
+		messages, pending, lost, err := r.pullOnce(ctx, max)
+		if !errors.Is(err, nats.ErrNoResponders) || len(messages) != 0 {
+			return messages, pending, lost, err
+		}
+		if err := r.client.ownClock().Sleep(ctx, pullRetryWait); err != nil {
+			return nil, 0, false, err
+		}
+	}
+}
+
+// pullOnce is one no_wait pull of up to max messages: the messages it took in order, the pending
+// count of the last, and whether a delivery gap showed a lost message. On a batch error it keeps
+// the messages already collected, so pull can distinguish an unanswered request from a partial
+// delivery and never retry past it.
+func (r *Reader) pullOnce(ctx context.Context, max int) ([]SubjectMessage, uint64, bool, error) {
 	batch, err := r.consumer.FetchNoWait(max)
 	if err != nil {
 		return nil, 0, false, Reconnecting(err)
@@ -187,7 +220,7 @@ func (r *Reader) pull(ctx context.Context, max int) ([]SubjectMessage, uint64, b
 		case next, ok := <-delivered:
 			if !ok {
 				if err := batch.Error(); err != nil {
-					return nil, 0, false, Reconnecting(err)
+					return messages, pending, false, Reconnecting(err)
 				}
 				return messages, pending, false, nil
 			}
