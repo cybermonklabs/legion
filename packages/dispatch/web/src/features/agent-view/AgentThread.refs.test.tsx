@@ -11,6 +11,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { coldEngine } from "../../__tests__/cold-engine";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
@@ -640,4 +641,27 @@ test("a door opens in a link's address, and an agent picked there is its bare ad
   // assistant-ui leaves a space after a pick, which a link may hold before its `)`.
   await waitFor(() => expect(input.value).toBe("[the plan](dispatch://agent/planner-session "));
   expect(pane?.sent).toEqual([]);
+});
+
+// A reader can type a trigger before the lazy Markdown engine finishes loading (`readTrigger`
+// refuses before the engine exists, so no door opens on those keystrokes). Once the engine loads,
+// the trigger standing at the caret is evaluated again from the engine's reading and the picker
+// opens with no second keystroke.
+test("a trigger typed before the engine loads opens the picker once it loads", async () => {
+  const user = userEvent.setup();
+  const engine = coldEngine();
+  try {
+    const input = renderThread();
+    await type(user, input, "#relay");
+    expect(input.value).toBe("#relay");
+    expect(screen.queryByRole("listbox", { name: "References" })).not.toBeInTheDocument();
+    expect(pane?.search).not.toHaveBeenCalled();
+
+    engine.load();
+
+    await waitFor(() => expect(drawnRows()).toEqual(["Issues: Relay drops a reply"]));
+    expect(pane?.search).toHaveBeenCalled();
+  } finally {
+    engine.restore();
+  }
 });

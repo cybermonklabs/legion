@@ -124,11 +124,10 @@ const SearchSnippetWords = 24
 // comment is none to the display read, which pairs the two after it otherwise than the cut does;
 // a comment that starts a line runs its block of HTML over blank lines to the line that holds its
 // `-->`, so a paragraph under it is that block's text in the source and a paragraph of its own in
-// the cut; and a fence line inside a block of HTML opens a code block to text.CodeRanges and none
-// to the display read (TestASearchSnippetDrawsNoCodeBlockAFenceInsideHTMLDoesNotOpen). A removal
-// the balancer makes can too: "```a`" without its last backtick opens a fenced code block, and a
-// removal inside what the display read draws as code, a line of a fenced block the cut ends in or
-// a code span it pairs otherwise than cutSpans does, takes a byte out of that code.
+// the cut. A removal the balancer makes can too: "```a`" without its last backtick opens a fenced
+// code block, and a removal inside what the display read draws as code, a line of a fenced block
+// the cut ends in or a code span it pairs otherwise than cutSpans does, takes a byte out of that
+// code.
 //
 // A hit is read three times at most, each read one display parse of a text no longer than the
 // source with the headline set back: the source so, before the answer where a cut inside a code
@@ -244,8 +243,7 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 			// The block's first line is put in front where the source's display read opens a
 			// fenced block on it, with its own line ending, a line feed, a CR LF or a lone carriage
 			// return, as the source has them: an indented block's first line is code of its own,
-			// whatever it holds, and a line text.CodeRanges reads as a fence opens none to the
-			// display read inside a block of HTML.
+			// whatever it holds, and a display mode can read a block differently from raw syntax.
 			readWhole()
 			if openerEnd := snippetLineEnd(source, block.Start); held.opensFenceOn(block.Start, openerEnd) {
 				if strings.HasPrefix(source[openerEnd:], "\r\n") {

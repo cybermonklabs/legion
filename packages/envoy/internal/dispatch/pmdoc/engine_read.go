@@ -239,6 +239,11 @@ func readEngineSource(markdown string, options readOptions, placeholder byte) (e
 		}
 		return engineReading{}, namedRefusal(refusalAt(err, options.at.line, inserted >= 0), markdown, options.at.line)
 	}
+	if result.Syntax != nil && (placeholder != 0 || inserted >= 0) {
+		if result.Syntax, err = cloneSyntax(result.Syntax); err != nil {
+			return engineReading{}, err
+		}
+	}
 	if placeholder != 0 {
 		restoreLoneCRs(&result, placeholder)
 	}

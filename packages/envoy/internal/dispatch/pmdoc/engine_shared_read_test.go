@@ -2,27 +2,46 @@ package pmdoc
 
 import (
 	"errors"
+	"strings"
 	"testing"
+	"unsafe"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 )
 
 // sharedReadsText holds a table whose short row a parse pads, so a read of it spends table cells
 // as well as elements.
 const sharedReadsText = "# Shared reads\n\nRevision token r0 and dispatch://DOC-1.\n\n| a | b |\n| - | - |\n| c |\n"
 
-// engineReadsWith runs read with sharedReads replaced by cache and answers how many reads the
-// engine was asked to run meanwhile. Its callers run alone, since the engine and the cache are
+// withoutSharedReads disables sharedReads for the test so every parse reaches the engine, and
+// restores the previous cache on cleanup. Callers run alone (no t.Parallel), since the cache is
 // the process's.
-func engineReadsWith(t *testing.T, cache *sharedReadCache, read func()) uint64 {
+func withoutSharedReads(t *testing.T) {
+	t.Helper()
+	previous := sharedReads.Swap(noSharedReads())
+	t.Cleanup(func() { sharedReads.Store(previous) })
+}
+
+// engineReads is how many reads the process's engine has been asked to run since it was made.
+func engineReads(t *testing.T) uint64 {
 	t.Helper()
 	e, err := engine()
 	if err != nil {
 		t.Fatalf("start the engine: %v", err)
 	}
+	return e.Reads()
+}
+
+// engineReadsWith runs read with sharedReads replaced by cache and answers how many reads the
+// engine was asked to run meanwhile. Its callers run alone, since the engine and the cache are
+// the process's.
+func engineReadsWith(t *testing.T, cache *sharedReadCache, read func()) uint64 {
+	t.Helper()
+	before := engineReads(t)
 	previous := sharedReads.Swap(cache)
 	defer sharedReads.Store(previous)
-	before := e.Reads()
 	read()
-	return e.Reads() - before
+	return engineReads(t) - before
 }
 
 func freshSharedReads() *sharedReadCache {
@@ -34,6 +53,7 @@ func noSharedReads() *sharedReadCache { return newSharedReadCache(0, 0) }
 // writeAnswers is what an upload's parse and the measure of its rendering answer.
 type writeAnswers struct {
 	doc, readBack *Node
+	syntax        *SyntaxNode
 	rendering     string
 	size          DocumentSize
 	err           string
@@ -41,7 +61,7 @@ type writeAnswers struct {
 
 func uploadReads(markdown string) writeAnswers {
 	doc, read, err := ParseWritten(markdown, nil)
-	answers := writeAnswers{doc: doc, readBack: read.Tree, rendering: read.Markdown, size: MeasureDocument(read.Markdown)}
+	answers := writeAnswers{doc: doc, readBack: read.Tree, syntax: read.Syntax, rendering: read.Markdown, size: MeasureDocument(read.Markdown)}
 	if err != nil {
 		answers.err = err.Error()
 	}
@@ -56,6 +76,9 @@ func (a writeAnswers) differences(b writeAnswers) []string {
 	if (a.readBack == nil) != (b.readBack == nil) || a.readBack != nil && !a.readBack.Equal(b.readBack) {
 		differ = append(differ, "read-back")
 	}
+	if (a.syntax == nil) != (b.syntax == nil) {
+		differ = append(differ, "syntax")
+	}
 	if a.rendering != b.rendering {
 		differ = append(differ, "rendering")
 	}
@@ -69,9 +92,9 @@ func (a writeAnswers) differences(b writeAnswers) []string {
 }
 
 // TestAnUploadOfItsOwnRenderingReadsItOnceForItsParseReadBackAndMeasure: an upload of the
-// rendering it stores reads that markdown once between its parse, its read-back and its measure,
-// three times without the shared reads, and answers the same trees, rendering, size and refusal
-// either way.
+// rendering it stores reads that markdown once between its parse, its read-back (with syntax) and
+// its measure, three times without the shared reads, and answers the same trees, rendering, size
+// and refusal either way.
 func TestAnUploadOfItsOwnRenderingReadsItOnceForItsParseReadBackAndMeasure(t *testing.T) {
 	var rendering string
 	var again writeAnswers
@@ -83,14 +106,22 @@ func TestAnUploadOfItsOwnRenderingReadsItOnceForItsParseReadBackAndMeasure(t *te
 		t.Fatalf("the fixture's rendering renders as %q (%s), want itself %q", again.rendering, again.err, rendering)
 	}
 	var shared, alone writeAnswers
-	if reads := engineReadsWith(t, freshSharedReads(), func() { shared = uploadReads(rendering) }); reads != 1 {
+	cache := freshSharedReads()
+	if reads := engineReadsWith(t, cache, func() { shared = uploadReads(rendering) }); reads != 1 {
 		t.Errorf("the parse, read-back and measure made %d engine reads, want 1", reads)
 	}
 	if reads := engineReadsWith(t, noSharedReads(), func() { alone = uploadReads(rendering) }); reads != 3 {
 		t.Errorf("without shared reads they made %d engine reads, want 3", reads)
 	}
-	if differ := shared.differences(alone); len(differ) > 0 || !shared.size.Counted || shared.size.Elements == 0 {
-		t.Errorf("shared reads answer otherwise in %v; measure %+v against %+v", differ, shared.size, alone.size)
+	if differ := shared.differences(alone); len(differ) > 0 || shared.syntax == nil || !shared.size.Counted || shared.size.Elements == 0 {
+		t.Errorf("shared reads answer otherwise in %v; syntax %t; measure %+v against %+v", differ, shared.syntax != nil, shared.size, alone.size)
+	}
+	if reads := engineReadsWith(t, cache, func() {
+		if _, syntax, err := ParseRenderingWithSyntax(rendering); err != nil || syntax == nil {
+			t.Errorf("ParseRenderingWithSyntax(%q): syntax %t, err %v", rendering, syntax != nil, err)
+		}
+	}); reads != 0 {
+		t.Errorf("ParseRenderingWithSyntax after the upload made %d engine reads, want 0", reads)
 	}
 }
 
@@ -171,5 +202,161 @@ func TestAReadUnderAnotherSchemaIsReadAgain(t *testing.T) {
 	back := engineReadsWith(t, cache, read)
 	if another != 1 || back != 1 {
 		t.Errorf("made %d engine reads under another manifest and %d after reinstalling the first, want 1 each", another, back)
+	}
+}
+
+// TestAStrictReadWithSyntaxAnswersTheSameTreeRefusalAndBudgetAsWithout: asking for the syntax
+// tree leaves the strict tree, the exact refusal string and the write budget's charges unchanged,
+// across every corpus document and each refusal class.
+func TestAStrictReadWithSyntaxAnswersTheSameTreeRefusalAndBudgetAsWithout(t *testing.T) {
+	withoutSharedReads(t)
+	cases := append([]namedMarkdown{}, corpusMarkdown(t)...)
+	cases = append(cases,
+		namedMarkdown{name: "raw html block", markdown: "<div>block html</div>\n"},
+		namedMarkdown{name: "unknown typed block", markdown: ":::no_such_block\nhi\n:::\n"},
+		namedMarkdown{name: "unclosed typed block", markdown: ":::decision{#d1 status=\"proposed\"}\nhi\n"},
+		namedMarkdown{name: "deep block nesting", markdown: strings.Repeat("> ", 40) + "deep\n"},
+		namedMarkdown{name: "wide table row", markdown: "| a |\n| - |\n| 1 | 2 |\n"},
+		namedMarkdown{name: "frontmatter", markdown: "---\ntitle: hi\n---\n\nbody\n"},
+		namedMarkdown{name: "lone CR", markdown: "a\rb\n"},
+		namedMarkdown{name: "table padding", markdown: sharedReadsText},
+	)
+	errText := func(err error) string {
+		if err == nil {
+			return ""
+		}
+		return err.Error()
+	}
+	for _, tc := range cases {
+		plainBudget, syntaxBudget := NewWriteBudget(), NewWriteBudget()
+		plainDoc, plainErr := parseForWriteHolding(tc.markdown, nil, nil, true, "", plainBudget, false)
+		syntaxDoc, syntaxErr := parseForWriteHolding(tc.markdown, nil, nil, true, "", syntaxBudget, true)
+		if errText(plainErr) != errText(syntaxErr) {
+			t.Errorf("%s: write parse error without syntax %q, with syntax %q", tc.name, errText(plainErr), errText(syntaxErr))
+		}
+		if (plainDoc == nil) != (syntaxDoc == nil) || plainDoc != nil && !plainDoc.Equal(syntaxDoc) {
+			t.Errorf("%s: write parse tree differs with syntax", tc.name)
+		}
+		if plainBudget.elements.made != syntaxBudget.elements.made || plainBudget.cells != syntaxBudget.cells {
+			t.Errorf("%s: budget without syntax (%d elements, %d cells) != with syntax (%d, %d)",
+				tc.name, plainBudget.elements.made, plainBudget.cells, syntaxBudget.elements.made, syntaxBudget.cells)
+		}
+		plainBack, plainBackErr := ParseRendering(tc.markdown)
+		syntaxBack, syntaxTree, syntaxBackErr := ParseRenderingWithSyntax(tc.markdown)
+		if errText(plainBackErr) != errText(syntaxBackErr) {
+			t.Errorf("%s: read-back error without syntax %q, with syntax %q", tc.name, errText(plainBackErr), errText(syntaxBackErr))
+		}
+		if (plainBack == nil) != (syntaxBack == nil) || plainBack != nil && !plainBack.Equal(syntaxBack) {
+			t.Errorf("%s: read-back tree differs with syntax", tc.name)
+		}
+		if syntaxBackErr == nil && syntaxTree == nil {
+			t.Errorf("%s: ParseRenderingWithSyntax returned no syntax tree", tc.name)
+		}
+	}
+	small := func() *WriteBudget {
+		return &WriteBudget{limit: maxTablePaddingCells, scope: "this write", elements: newElementCount(2)}
+	}
+	b1, b2 := small(), small()
+	_, e1 := parseForWriteHolding(sharedReadsText, nil, nil, true, "", b1, false)
+	_, e2 := parseForWriteHolding(sharedReadsText, nil, nil, true, "", b2, true)
+	if !errors.Is(e1, ErrTooManyElements) || errText(e1) != errText(e2) || b1.elements.made != b2.elements.made {
+		t.Errorf("element refusal without syntax %q (%d), with syntax %q (%d)", errText(e1), b1.elements.made, errText(e2), b2.elements.made)
+	}
+}
+
+// TestSharedReadsKeepSyntaxImmutableAcrossOffsetShifts: unshifting a front-matter-free read does
+// not move the offsets held in sharedReads, so a second read gets the same offsets.
+func TestSharedReadsKeepSyntaxImmutableAcrossOffsetShifts(t *testing.T) {
+	const text = "---\ntitle: hi\n---\n\nParagraph.\n"
+	cache := freshSharedReads()
+	var first, second *SyntaxNode
+	reads := engineReadsWith(t, cache, func() {
+		r1, err := readMarkdown(text, readOptions{frontmatter: false, budget: readBackBudget(), at: fromStart, syntax: true})
+		if err != nil {
+			t.Fatalf("first read: %v", err)
+		}
+		r2, err := readMarkdown(text, readOptions{frontmatter: false, budget: readBackBudget(), at: fromStart, syntax: true})
+		if err != nil {
+			t.Fatalf("second read: %v", err)
+		}
+		first, second = r1.syntax, r2.syntax
+	})
+	if reads != 1 {
+		t.Fatalf("two reads made %d engine reads, want 1", reads)
+	}
+	if first == nil || second == nil || first.From != second.From || first.To != second.To || len(first.Children) != len(second.Children) {
+		t.Fatalf("shifted syntax changed across reads: %+v vs %+v", first, second)
+	}
+	for index := range first.Children {
+		if first.Children[index].From != second.Children[index].From || first.Children[index].To != second.Children[index].To {
+			t.Errorf("child %d offsets changed across reads: [%d,%d) vs [%d,%d)", index,
+				first.Children[index].From, first.Children[index].To, second.Children[index].From, second.Children[index].To)
+		}
+	}
+}
+
+// TestSharedReadSizeCountsNestedSpansAndSyntaxStorage: the size charged to sharedReads includes
+// nested span paths, attributes and syntax tree storage, and eviction holds the cache within both
+// its byte and entry bounds.
+func TestSharedReadSizeCountsNestedSpansAndSyntaxStorage(t *testing.T) {
+	text := "hello"
+	raw := []byte(`{"type":"doc"}`)
+	value := "nested value payload"
+	result := mdengine.ReadResult{
+		Doc: raw,
+		Blocks: []mdengine.BlockSpan{{
+			Path:       []int{0, 1, 2, 3},
+			Attributes: []mdengine.WrittenAttribute{{Name: "status", Value: "proposed"}},
+		}},
+		Syntax: &mdengine.SyntaxNode{
+			Type: "root",
+			Children: []mdengine.SyntaxNode{{
+				Type:       "paragraph",
+				Value:      &value,
+				Attributes: map[string]*string{"urgency": &value},
+			}},
+		},
+	}
+	withoutSyntax := result
+	withoutSyntax.Syntax = nil
+	base := sharedReadSize(text, withoutSyntax)
+	withSyntax := sharedReadSize(text, result)
+	minNested := int64(len(text) + cap(raw) + 4*int(unsafe.Sizeof(int(0))) + len("status") + len("proposed"))
+	if base <= minNested {
+		t.Errorf("size without syntax = %d, want above nested payload floor %d", base, minNested)
+	}
+	minSyntax := int64(2*unsafe.Sizeof(mdengine.SyntaxNode{})) + int64(len("root")+len("paragraph")+len("urgency")+2*len(value))
+	if withSyntax-base < minSyntax {
+		t.Errorf("syntax delta = %d, want at least %d", withSyntax-base, minSyntax)
+	}
+	cache := newSharedReadCache(withSyntax+withSyntax/2, 2)
+	key1 := sharedReadKey{source: "one", syntax: true}
+	key2 := sharedReadKey{source: "two", syntax: true}
+	cache.put(key1, nil, result)
+	cache.put(key2, nil, result)
+	if cache.held > cache.maxBytes || cache.order.Len() != 1 {
+		t.Errorf("cache holds %d bytes (%d entries) past bound %d; want 1 entry within bound", cache.held, cache.order.Len(), cache.maxBytes)
+	}
+	if _, ok := cache.get(key1, nil); ok {
+		t.Errorf("older entry was not evicted when the byte bound was passed")
+	}
+	if _, ok := cache.get(key2, nil); !ok {
+		t.Errorf("newer entry was dropped")
+	}
+}
+
+// TestWithoutSharedReadsSendsEveryReadToTheEngine: a row that calls withoutSharedReads reaches
+// the engine on every parse, even after a warm call on the same Markdown.
+func TestWithoutSharedReadsSendsEveryReadToTheEngine(t *testing.T) {
+	withoutSharedReads(t)
+	if _, err := ParseRendering(sharedReadsText); err != nil {
+		t.Fatalf("warm read: %v", err)
+	}
+	before := engineReads(t)
+	if _, err := ParseRendering(sharedReadsText); err != nil {
+		t.Fatalf("measured read: %v", err)
+	}
+	if got := engineReads(t) - before; got != 1 {
+		t.Errorf("measured read after warm call made %d engine reads, want 1", got)
 	}
 }
