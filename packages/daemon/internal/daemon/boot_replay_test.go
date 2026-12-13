@@ -320,12 +320,10 @@ func (h *slowFactHandler) applied(fact intake.Fact) int {
 // 20 ms at the least); the replay still finishes, since the budget is each fact's own, and every
 // fact, replayed or live, is applied exactly once.
 //
-// One budget has to cover the longest single wait, which is the live burst: the 100 live facts
-// start first, and the first replayed fact takes its pool's turn behind all of them
-// (store.Pool.FactTurn), so its budget covers the whole burst, 100 facts one after another. The
-// read of which facts are applied waits for none of them: they wait for the turn outside the pool,
-// and the read takes a free connection. At 15 s a fact of the burst may cost 150 ms, more than
-// seven times its 20 ms, and the 900 facts still outlast the budget.
+// The 100 live facts start first, and the first replayed fact takes its pool's turn behind them
+// (store.Pool.FactTurn). Its turn allowance, not its transaction's write budget, covers that wait.
+// The read of which facts are applied waits for none of them: they wait for the turn outside the
+// pool, and the read takes a free connection.
 func TestAReplayOfHundredsOfUnappliedFactsBesideLiveFailuresOutlastsItsBudget(t *testing.T) {
 	t.Parallel()
 	const budget = 15 * time.Second

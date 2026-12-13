@@ -92,7 +92,7 @@ const (
 // reply.
 const CommitSettleBound = commitReplyBound + outcomeReadBound
 
-// afterAcquireKey is the context key a write bound counted from its connection (BoundAfterAcquire)
+// afterAcquireKey is the context key a write bound counted from its connection (BoundTransactions)
 // lives under, and afterAcquire is the bound; a nil *afterAcquire is no bound.
 type afterAcquireKey struct{}
 
@@ -120,17 +120,26 @@ type afterAcquire struct{ acquire, write time.Duration }
 // bound as well as the write's: a wave of transactions on a pool of a few connections cut the last
 // of them for the writes ahead of it, however quickly each would have run.
 func BoundAfterAcquire(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc) {
-	bounded, cancel := context.WithTimeout(ctx, acquire+write+CommitSettleBound)
-	return context.WithValue(bounded, afterAcquireKey{}, &afterAcquire{acquire: acquire, write: write}), cancel
+	return context.WithTimeout(BoundTransactions(ctx, acquire, write), acquire+write+CommitSettleBound)
 }
 
-// afterAcquireOf is the bound BoundAfterAcquire put on ctx, nil for none.
+// BoundTransactions is ctx with every transaction TransactWith opens under it bounded as
+// BoundAfterAcquire bounds it: at most acquire in the daemon's pool's queue for a connection, and
+// write from the moment the pool hands it one, its commit's settle aside (CommitSettleBound). It
+// puts no deadline on ctx itself, so a wait under it that opens no transaction, a fact's wait for
+// its pool's turn (Pool.FactTurn) among them, ends only where ctx ends; a caller that makes such a
+// wait gives ctx an end of its own (internal/daemon's replayBounds).
+func BoundTransactions(ctx context.Context, acquire, write time.Duration) context.Context {
+	return context.WithValue(ctx, afterAcquireKey{}, &afterAcquire{acquire: acquire, write: write})
+}
+
+// afterAcquireOf is the bound BoundTransactions put on ctx, nil for none.
 func afterAcquireOf(ctx context.Context) *afterAcquire {
 	bound, _ := ctx.Value(afterAcquireKey{}).(*afterAcquire)
 	return bound
 }
 
-// WithoutWriteBound is ctx with no bound of BoundAfterAcquire on it, whatever ctx carries: the
+// WithoutWriteBound is ctx with no bound of BoundTransactions on it, whatever ctx carries: the
 // bound is a value, so a context that drops its parent's deadline (context.WithoutCancel) keeps it
 // unless this takes it off. The read of a lost commit's outcome is one such context
 // (readOutcome), and so is a test's write that must run under no bound of its caller's.

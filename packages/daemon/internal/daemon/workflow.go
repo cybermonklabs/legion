@@ -3124,19 +3124,21 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 // would take the fact lock only to find so, so the replay reads which are applied in one query
 // (intake.Applied) and applies only the rest, one at a time as every fact applies.
 //
-// The read and each fact get budget of their own, on ctx, the daemon's lifetime, rather than one
+// The read and each fact get bounds of their own, on ctx, the daemon's lifetime, rather than one
 // budget shared by the whole replay. A fact may wait its turn on the lock behind a live one (a
 // restored claim's failure, a daemon of another project on the same database), so a replay of
 // hundreds of facts takes as long as they take, and the boot never exits on their count; a
-// Postgres that never answers still ends the boot within one wait for a connection and one budget
-// (below), and the daemon's stop ends the replay. supervision.start runs it before any hello is
-// admitted.
+// Postgres that never answers, or a live fact that holds the pool's turn on one, still ends the
+// boot within one fact's allowance for the turn, its wait for a connection, its write bound and its
+// commit's settle (replayBounds), and the daemon's stop ends the replay. supervision.start runs it
+// before any hello is admitted.
 //
-// Each budget counts from the moment its transaction holds a connection of the pool, and the wait
-// for that connection has replayAcquire of its own (store.BoundAfterAcquire). A budget counted
+// Each write bound counts from the moment its transaction holds a connection of the pool, and the
+// wait for that connection has replayAcquire of its own (store.BoundTransactions). A bound counted
 // before that wait would also bound the pool queue: live failures of restored claims apply beside
 // the replay on connections of their own, so the replay could spend its budget waiting for one of
-// the pool's few connections before its read began.
+// the pool's few connections before its read began. A fact's wait for the pool's turn has an
+// allowance of its own for the same reason (replayBounds): live facts queue there too.
 func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise.Claim, bounds replayBounds) error {
 	var terminal []supervise.Claim
 	var ids []string
@@ -3181,12 +3183,17 @@ const replayAcquire = 30 * time.Second
 
 // replayBounds are the bounds of each read and each fact of the boot's settle: the held catch-ups'
 // restore, replayLaunches and replayTerminal. Each gets a context of its own (context), never one
-// shared by a whole step, so a step of many facts is not ended by their count.
+// shared by a whole step, so a step of many facts is not ended by their count. Its transaction
+// waits at most acquire for a connection and runs at most write once it holds one
+// (store.BoundTransactions). turn is the handler limit of a durable consumer's fact
+// (intake.HandlerLimitFor): such facts take the same turn (store.Pool.FactTurn), so a replayed fact
+// may wait for it as long as one of them may hold it.
 type replayBounds struct{ acquire, write, turn time.Duration }
 
-// context is parent bounded for one read or one fact of the settle.
+// context is parent bounded for one read or one fact of the settle: it ends turn after the
+// transaction's own bounds and its commit's settle (store.CommitSettleBound).
 func (b replayBounds) context(parent context.Context) (context.Context, context.CancelFunc) {
-	return store.BoundAfterAcquire(parent, b.acquire, b.write)
+	return context.WithTimeout(store.BoundTransactions(parent, b.acquire, b.write), b.turn+b.acquire+b.write+store.CommitSettleBound)
 }
 
 // Each retry of the boot fact waits twice the last, from bootRetryFirst to at most bootRetryMax.
@@ -3376,9 +3383,10 @@ func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
 // (internal/store's idleBound, 30 s), so a holder of the serializer that sits in its transaction
 // with no statement running loses its connection, and the lock with it. A DSN can override or
 // disable that default (store.Open).
-// The boot's bound stays the boot's own:
-// replayTerminal gives each fact it replays a budget (bootTimeout, daemon.go), since a boot that
-// waits on a Postgres that never answers would hang with nothing logged.
+// The boot's bound stays the boot's own: replayTerminal gives each fact it replays an end of its
+// own (replayBounds, daemon.go), the consumers' handler limit for its wait for the pool's turn and
+// then bootTimeout for its transaction. Without it, a boot whose replayed fact waits on a Postgres
+// that never answers, or on a fact here that holds the turn on one, would hang with nothing logged.
 //
 // A bounded attempt retried until it lands, as runBooted applies the boot's fact, was the other
 // way, and a safe one: the fact's event id (terminalEventID) makes a retry whose first attempt

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A claim write queued behind the pool's other writers is bounded by its own time, not by the
@@ -193,10 +194,10 @@ func TestATransactionUnderBoundTransactionsIsBoundedAndItsTurnWaitIsNot(t *testi
 				holding()
 			}
 		}()
-		if err := <-cutTurn; !errors.Is(err, context.DeadlineExceeded) {
+		if err := testwait.Receive(t, "the turn wait under BoundAfterAcquire", cutTurn); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("a wait for the turn held %s under BoundAfterAcquire = %v, want its %s deadline: the turn is held past it", turnHeld, err, cut)
 		}
-		if err := <-uncutTurn; err != nil {
+		if err := testwait.Receive(t, "the turn wait under BoundTransactions", uncutTurn); err != nil {
 			t.Fatalf("a wait for the turn held %s under BoundTransactions = %v, want the turn: the context has no deadline", turnHeld, err)
 		}
 		if waited := time.Since(heldAt); waited < turnHeld {
@@ -213,7 +214,7 @@ func TestATransactionUnderBoundTransactionsIsBoundedAndItsTurnWaitIsNot(t *testi
 				return err
 			})
 		}()
-		<-holding
+		testwait.Receive(t, "the transaction holding the pool's one connection", holding)
 		err := Transact(bounded, one.Pool(), func(ctx context.Context, tx pgx.Tx) error { return nil })
 		if !errors.Is(err, errAcquireBound) || !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("a transaction that waited its whole %s for the pool's one connection = %v, want the acquire bound's error naming the deadline", acquire, err)
@@ -221,7 +222,7 @@ func TestATransactionUnderBoundTransactionsIsBoundedAndItsTurnWaitIsNot(t *testi
 		if began(err) {
 			t.Fatalf("a transaction the acquire bound ended = %v answers WriteBegun, want no mark: it never had a connection", err)
 		}
-		if err := <-ended; err != nil {
+		if err := testwait.Receive(t, "the transaction releasing the pool's one connection", ended); err != nil {
 			t.Fatalf("the transaction that held the connection: %v", err)
 		}
 	})
@@ -237,6 +238,30 @@ func TestATransactionUnderBoundTransactionsIsBoundedAndItsTurnWaitIsNot(t *testi
 		}
 		if took := time.Since(started); took > held {
 			t.Fatalf("the slow transaction was cut after %s, want at about its %s bound, before the database's %s", took, write, held)
+		}
+	})
+
+	t.Run("the same context gives the next transaction its own bound", func(t *testing.T) {
+		got, err := ReadOnly(bounded, one.Pool(), "read after the slow transaction", func(ctx context.Context, tx pgx.Tx) (int, error) {
+			var value int
+			err := tx.QueryRow(ctx, "select 42").Scan(&value)
+			return value, err
+		})
+		if err != nil || got != 42 {
+			t.Fatalf("a transaction after the wait and the slow transaction read %d, %v; want 42 and no error on the same context", got, err)
+		}
+	})
+
+	t.Run("the caller's cancellation still ends a transaction", func(t *testing.T) {
+		parent, cancel := context.WithCancel(ctx)
+		cancel()
+		called := false
+		err := Transact(BoundTransactions(parent, acquire, write), one.Pool(), func(context.Context, pgx.Tx) error {
+			called = true
+			return nil
+		})
+		if !errors.Is(err, context.Canceled) || called || began(err) {
+			t.Fatalf("a transaction on a canceled parent = %v, body called %t, WriteBegun %t; want context.Canceled before the transaction begins", err, called, began(err))
 		}
 	})
 }
