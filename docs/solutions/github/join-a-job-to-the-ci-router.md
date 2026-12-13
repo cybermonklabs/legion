@@ -54,7 +54,7 @@ Write every name only its gate uses in its gate file.
    `ci-router-outputs.test.sh` fails an output without it, since a dispatch of main then leaves its job off.
    A slow suite carries its own `lane:<filter>` label term (the section on the job's class below says why), and ends with the `'false'` that makes the skip `changes`' own:
    `<filter>: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:<filter>')) && steps.filter.outputs.<filter> || 'false' }}`.
-   Which jobs are slow suites is `.github/ci-notes/ci.md`'s rule ("Which lane a job runs in: the pull request or the merge queue"): a test job above 10 minutes at the 90th percentile of its pull-request runs. A build, vet, format, typecheck or lint check runs on every pull request whatever its time, so it never takes this term. No job runs in part: a job that mixes such checks with slow tests is split in two, the checks in a job of their own that a pull request runs and the tests in the job that keeps the old id and takes this term, so each runs all its steps wherever it runs (step 4 says where the second job's steps go).
+   A slow suite is a test job above 10 minutes at the 90th percentile of its pull-request runs. A build, vet, format, typecheck or lint check runs on every pull request whatever its time, so it never takes this term. No job runs in part: a job that mixes such checks with slow tests is split in two, the checks in a job of their own that a pull request runs and the tests in the job that keeps the old id and takes this term, so each runs all its steps wherever it runs (step 4 says where the second job's steps go).
 3. **`needs: changes`** on the job, and
    `if: needs.changes.outputs.<filter> == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')`.
    The second term holds the job back on a re-run attempt of a merge-group run, where the group is tested already.
@@ -80,8 +80,7 @@ Write every name only its gate uses in its gate file.
    first failure; a job without it leaves that group waiting for every other job of the run.
 
    `ci.yaml` calls 45 unique reusable workflows, as many as `check-workflow-files.sh` allows, so
-   a job split off another calls the file it was split from rather than a file of its own
-   (`.github/ci-notes/ci.md`, "Two jobs that call one file: the reusable-workflow limit"). The
+   a job split off another calls the file it was split from rather than a file of its own. The
    file takes a `job` input, each of its two jobs carries exactly
    `if: inputs.job == '<its id>'` and ends with the step under `job: <its id>`, and each caller
    passes `job: <its own id>`; `ci_filter_coverage.py` refuses any other shape for a file two
@@ -475,8 +474,7 @@ text is checked on the group by ci.yaml's `pr-title` job, which finds it with
 find-pr-payload.sh; pr-title.yaml runs on an edit alone, which a group never
 carries. The slow suites go the
 other way: the queue is where their result normally comes from, and a pull request runs one only
-under its `lane:<output>` label, for a need the pull request names. No label runs them all;
-`.github/ci-notes/ci.md` says what to do where every slow suite is wanted on a head. The
+under its `lane:<output>` label, for a need the pull request names. No label runs them all. The
 docs job runs on a group and on a pull request alike; docs-pages.yaml builds and publishes main's
 site on a push trigger of its own.
 
