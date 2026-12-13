@@ -457,10 +457,10 @@ Its last line is that build's directory, or empty where none is needed, and its 
 `DISPATCH_E2E_RETENTION_BUILD` names a directory the tool took, as CI's multiprocess job sets it; where it is unset, the retention rows run the tool themselves, into a directory of the run's own.
 
 The walk rows also check browser RUM where the run serves it.
-While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.
+Under dev sign-in the harness gives each server that is this tree's fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog: A always, and B while it runs this tree's server (no `DISPATCH_E2E_BINARY_B`).
 On each walk whose page build loads the RUM SDK (A's always, B's once its release holds the SDK's chunk), the walk waits for the real SDK to start the Inbox view, triggers a flush while the page is still open, and checks that its own Dispatch returned the receiver's acknowledgement for that view.
 The receiver refuses a direct browser POST.
-The harness does not enable RUM for the OIDC sign-in test or when B runs a release's server binary.
+The harness does not enable RUM for the OIDC sign-in test, or for B when it runs a release's server binary, which may refuse the intake override.
 
 `DISPATCH_E2E_SIGNIN=oidc` signs people in as a deployment does instead of through dev sign-in:
 the harness also starts `packages/envoy/cmd/dev-oidc-issuer` (`e2e/run-signin-issuer.sh`), and
