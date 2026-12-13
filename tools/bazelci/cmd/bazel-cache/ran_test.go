@@ -108,8 +108,8 @@ func TestRanReadsServedAndRan(t *testing.T) {
 }
 
 // A browser row that failed and passed on its Playwright retry, inside one Bazel try that exited
-// 0 and that Bazel records as PASSED, is a failure to ran, as to the upload and the daily
-// comparison: failed, which outranks ran and is no served target.
+// 0 and that Bazel records as PASSED, is a failure to ran: failed outranks ran and is no served
+// target.
 func TestRanTakesAPlaywrightRetryAsAFailure(t *testing.T) {
 	r := runRan(t, testdata("uploads", "browser-retry", "results"))
 	r.require(t, 0)
