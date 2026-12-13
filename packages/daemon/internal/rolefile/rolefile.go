@@ -288,7 +288,9 @@ func (notDirectory) Unwrap() error { return unix.ENOTDIR }
 //   - A path that is not there answers nil, and so does "", as os.RemoveAll answers. A path whose
 //     last element is "." or ".." answers EINVAL, and nothing above path is removed.
 //   - What the walk holds grows with a tree's size and not with the square of its depth: each level
-//     holds its own name, and an entry's whole path is built only for the error RemoveTree answers.
+//     holds its own name and the names of the batch it removes, every directory's names are read
+//     into the one buffer of the whole walk, and an entry's whole path is built only for the error
+//     RemoveTree answers.
 //
 // It is not os.RemoveAll because os.RemoveAll fails both rules where a role writes. When path is
 // no file it can unlink outright, os.RemoveAll opens path's parent with a plain open(2)
@@ -329,7 +331,8 @@ func RemoveTreeAt(dirfd int, dirPath, name string) error {
 	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, filepath.Separator) {
 		return &fs.PathError{Op: "RemoveTreeAt", Path: filepath.Join(dirPath, name), Err: unix.EINVAL}
 	}
-	if err := removeAt(dirfd, &node{name: dirPath}, name); err != nil {
+	var w walk
+	if err := w.removeAt(dirfd, &node{name: dirPath}, name); err != nil {
 		return &fs.PathError{Op: err.op, Path: err.at.path(), Err: err.err}
 	}
 	return nil
@@ -366,17 +369,70 @@ type walkError struct {
 	err error
 }
 
+// direntBuffer is the size of a walk's buffer, os's own for reading a directory (blockSize in
+// os/dir_unix.go), which is more than a block of any file system Go knows of: a smaller buffer
+// fails on some (golang.org/issue/24015).
+const direntBuffer = 8192
+
+// walk is one removal's walk. Every directory it walks reads its names into buf, the one buffer of
+// the whole walk, made at the first directory it walks. On Linux, reading each directory through an
+// os.File, as os.RemoveAll does, takes a buffer per directory from a pool and holds it while the
+// walk goes down from a directory it has not read to its end, and a -race build drops one return to
+// that pool in four: removing a chain 20,000 deep allocated 40 MB of those buffers under -race
+// (TestRemoveTreeOfADeepTreeHoldsItsMemoryBound). That cost is Linux's alone: on darwin os reads a
+// directory through one DIR stream with no pool, while x/sys's ReadDirent, which this walk calls,
+// reopens the directory at each read and skips the entries it returned before (Getdirentries in
+// x/sys's syscall_darwin.go), reads that grow with the square of a directory's size. Of the callers
+// the macOS `legion` CLI reaches, none removes a large tree: they remove a leak check's scratch copy
+// of a few files. The daemon and the pods' hidden `legion workspace-init` commands (provision, and
+// cache in cmd/legion's workspace_cache.go) remove clones this way, and no documented setup runs any
+// of them on darwin.
+type walk struct {
+	buf []byte
+}
+
+// names reads the next batch of the names of the directory fd: whole reads of its entries into
+// w.buf, until it holds a batch or more, or the directory has no entry left to read (end). It
+// leaves no read part unparsed, since the walk of a directory below overwrites w.buf before this
+// directory's next batch is read.
+func (w *walk) names(fd, batch int) (names []string, end bool, err error) {
+	if w.buf == nil {
+		w.buf = make([]byte, direntBuffer)
+	}
+	for len(names) < batch {
+		n, err := readDirent(fd, w.buf)
+		if err != nil {
+			return nil, false, err
+		}
+		if n <= 0 {
+			return names, true, nil
+		}
+		_, _, names = unix.ParseDirent(w.buf[:n], -1, names)
+	}
+	return names, false, nil
+}
+
+// readDirent is unix.ReadDirent, asked again when a signal interrupted it, as Openat asks.
+func readDirent(fd int, buf []byte) (int, error) {
+	for {
+		n, err := unix.ReadDirent(fd, buf)
+		if !errors.Is(err, unix.EINTR) {
+			return n, err
+		}
+	}
+}
+
 // removeAt removes name under the directory parent, dir being parent's node, as
 // os/removeall_at.go's removeAllFrom does, with openDirectory in place of its openDirAt: name is
 // unlinked outright when it can be, a link or anything else that is no directory among it, and is
 // opened and walked only when that fails and it is a directory. Each pass over the directory reads
-// at most a batch of names, removes them, and opens the directory again, since removing entries
-// can make a read already under way skip some. It answers the first failure it went on past, an
-// entry it could not remove or a directory it could not open, unless the directory's own removal
-// then succeeds (an empty directory it could not open), which answers nil; a failed read of a
-// directory's names ends that walk and is answered at once. The entry's own node is made only once
-// its unlink fails: most entries go at once.
-func removeAt(parent int, dir *node, name string) *walkError {
+// a batch of names or more (walk.names), removes them, and opens the directory again, since
+// removing entries can make a read already under way skip some. It answers the first failure it
+// went on past, an entry it could not remove or a directory it could not open, unless the
+// directory's own removal then succeeds (an empty directory it could not open), which answers nil;
+// a failed read of a directory's names ends that walk and is answered at once. The entry's own
+// node is made only once its unlink fails: most entries go at once.
+func (w *walk) removeAt(parent int, dir *node, name string) *walkError {
 	unlinkErr := Unlinkat(parent, name, 0)
 	if unlinkErr == nil || errors.Is(unlinkErr, unix.ENOENT) {
 		return nil
@@ -411,25 +467,20 @@ func removeAt(parent int, dir *node, name string) *walkError {
 			}
 			break
 		}
-		listing := os.NewFile(uintptr(fd), at.name)
-		read := 0
+		end := false
 		for {
-			names, readErr := listing.Readdirnames(batch)
-			if readErr != nil && readErr != io.EOF {
-				_ = listing.Close()
+			names, atEnd, readErr := w.names(fd, batch)
+			if readErr != nil {
+				_ = unix.Close(fd)
 				if errors.Is(readErr, fs.ErrNotExist) {
 					return nil
 				}
-				var named *fs.PathError
-				if errors.As(readErr, &named) {
-					readErr = named.Err
-				}
-				return &walkError{op: "readdirnames", at: at, err: readErr}
+				return &walkError{op: "getdents", at: at, err: readErr}
 			}
-			read = len(names)
+			end = atEnd
 			failed := 0
 			for _, entry := range names {
-				if err := removeAt(fd, at, entry); err != nil {
+				if err := w.removeAt(fd, at, entry); err != nil {
 					failed++
 					if walkErr == nil {
 						walkErr = err
@@ -437,12 +488,12 @@ func removeAt(parent int, dir *node, name string) *walkError {
 				}
 			}
 			// A batch of which any entry went: read afresh. One of which none went: read on past it.
-			if failed != batch {
+			if end || failed != len(names) {
 				break
 			}
 		}
-		_ = listing.Close()
-		if read < batch {
+		_ = unix.Close(fd)
+		if end {
 			break
 		}
 	}
