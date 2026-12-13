@@ -113,16 +113,18 @@ func TestSnapshotAuthorityModesAndExactBracketRange(t *testing.T) {
 		name   string
 		change func(*Bracket)
 		valid  bool
+		// retry is whether a refused bracket leaves a new create that can still certify.
+		retry bool
 	}{
-		{"stable_R3", func(*Bracket) {}, true},
-		{"higher_B0_and_B1", func(b *Bracket) { b.Before.LastSeq = 12; b.After.LastSeq = 14 }, true},
-		{"lower_B1", func(b *Bracket) { b.After.LastSeq = 9 }, false},
-		{"changed_identity", func(b *Bracket) { b.After.RaftGroup = "other" }, false},
-		{"follower_placement", func(b *Bracket) { b.Placement.Peer = "B" }, false},
-		{"leaderless", func(b *Bracket) { b.After.Leader = "" }, false},
-		{"R3_without_tenure", func(b *Bracket) { b.Before.LeaderSince = time.Time{}; b.After.LeaderSince = time.Time{} }, false},
-		{"same_name_restart", func(b *Bracket) { b.After.LeaderSince = at.Add(time.Second) }, false},
-		{"migration", func(b *Bracket) { b.After.Migrating = true }, false},
+		{"stable_R3", func(*Bracket) {}, true, false},
+		{"higher_B0_and_B1", func(b *Bracket) { b.Before.LastSeq = 12; b.After.LastSeq = 14 }, true, false},
+		{"lower_B1", func(b *Bracket) { b.After.LastSeq = 9 }, false, false},
+		{"changed_identity", func(b *Bracket) { b.After.RaftGroup = "other" }, false, false},
+		{"follower_placement", func(b *Bracket) { b.Placement.Peer = "B" }, false, true},
+		{"leaderless", func(b *Bracket) { b.After.Leader = "" }, false, true},
+		{"R3_without_tenure", func(b *Bracket) { b.Before.LeaderSince = time.Time{}; b.After.LeaderSince = time.Time{} }, false, true},
+		{"same_name_restart", func(b *Bracket) { b.After.LeaderSince = at.Add(time.Second) }, false, true},
+		{"migration", func(b *Bracket) { b.After.Migrating = true }, false, false},
 		{"clustered_R1_without_tenure", func(b *Bracket) {
 			b.Before.Replicas = 1
 			b.After.Replicas = 1
@@ -131,27 +133,27 @@ func TestSnapshotAuthorityModesAndExactBracketRange(t *testing.T) {
 			b.After.RaftGroup = ""
 			b.Before.LeaderSince = time.Time{}
 			b.After.LeaderSince = time.Time{}
-		}, true},
+		}, true, false},
 		{"standalone", func(b *Bracket) {
 			b.ConnectedCluster = ""
 			b.Setup.RaftGroup = ""
 			b.Before = StreamState{Created: at, LastSeq: 10, Replicas: 1}
 			b.After = b.Before
 			b.Placement.Peer = ""
-		}, true},
+		}, true, false},
 		{"cluster_connection_not_standalone", func(b *Bracket) {
 			b.Setup.RaftGroup = ""
 			b.Before = StreamState{Created: at, LastSeq: 10, Replicas: 1}
 			b.After = b.Before
 			b.Placement.Peer = ""
-		}, false},
+		}, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			b := base
 			row.change(&b)
-			certificate, reason := b.Certify()
-			if (reason == "") != row.valid {
-				t.Fatalf("certificate %+v reason %q", certificate, reason)
+			certificate, refusal := b.Certify()
+			if certificate.Valid() != row.valid || (refusal == Refusal{}) != row.valid || refusal.Retry != row.retry {
+				t.Fatalf("certificate %+v refusal %+v, want valid %v and retry %v", certificate, refusal, row.valid, row.retry)
 			}
 			if row.valid && (certificate.LastSeq != b.Before.LastSeq || !certificate.Sent.Equal(b.BeforeSent)) {
 				t.Fatalf("certificate postdates B0: %+v", certificate)
@@ -200,9 +202,9 @@ func TestSettledClusteredR1SnapshotCertifiesWithoutRaftTenure(t *testing.T) {
 	}
 	before, sent, observed := trace.Before()
 	placement, placed := trace.Placement()
-	cert, reason := (Bracket{Setup: setup, Before: before, BeforeSent: sent, After: after, Placement: placement, Placed: placed, ConnectedCluster: kv.ConnectedCluster()}).Certify()
-	if !observed || reason != "" || !cert.Covers(setup) {
-		t.Fatalf("settled R1 failed: %+v %+v %+v %+v certificate %+v reason %q", setup, before, after, placement, cert, reason)
+	cert, refusal := (Bracket{Setup: setup, Before: before, BeforeSent: sent, After: after, Placement: placement, Placed: placed, ConnectedCluster: kv.ConnectedCluster()}).Certify()
+	if !observed || refusal != (Refusal{}) || !cert.Covers(setup) {
+		t.Fatalf("settled R1 failed: %+v %+v %+v %+v certificate %+v refusal %q", setup, before, after, placement, cert, refusal.Reason)
 	}
 	for {
 		if e := testwait.Receive(t, "R1 snapshot completion", watcher.Updates()); e == nil {

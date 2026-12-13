@@ -26,9 +26,9 @@ import (
 
 // Waits stands in for time.AfterFunc in a watcher (kvwatch.WithAfterFunc). It keeps every wait
 // longer than a scan's idle timeout (kvwatch.ScanIdleTimeout) for the test to fire or leave
-// unfired - the missed change (kvwatch.WithMissedChangeRead), a scheduled read
-// (kvwatch.WithScheduledRead), a resumed read's deadline, and the minute a watcher stop nobody
-// asked for waits before its ERROR - and hands every shorter one (the stream probe, a re-read, a
+// unfired - the missed change (kvwatch.WithMissedChangeRead), a resumed read's deadline, and the
+// minute a watcher stop nobody asked for waits before its ERROR - and hands every shorter one (the
+// stream probe, a re-read, a
 // scan's idle wait) to time.AfterFunc, so the watcher reads and follows its bucket as it does in
 // production and starts no long-wait read the test did not fire. A kept wait records its delay,
 // so a test reads the interval the watcher armed rather than assuming it. The zero Waits keeps

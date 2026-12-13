@@ -248,13 +248,13 @@ func (w *Watcher) advanceApplied(epoch, seq uint64) {
 // bus's disconnect hook (bus.Client.AddDisconnectHook). The copy stops following, its stale episode
 // begins unless one is under way, a read under way completes nothing, no record the current read
 // hands on from then moves the revision the copy is complete through (advanceThroughLocked), a
-// barrier under way proves nothing (WaitCaughtUp, which it wakes), and the scheduled read is
-// disarmed, as are the answered probes the copy had not applied and the missed change they timed
-// (clearCandidatesLocked): what the stream holds is the reconnect's to read. The reconnect hook's
-// Rewatch then reads the bucket again from where the copy stood as the connection went down, and
-// that read's completion follows it once more and arms the next scheduled read. nats.go hands the
-// disconnect to its callback goroutine and redials without waiting for it, so the current read's
-// consume can find the reconnect first (readLife) and take this same step itself (lifeEnded). The
+// barrier under way proves nothing (WaitCaughtUp, which it wakes), and the answered probes the
+// copy had not applied are disarmed, as is the missed change they timed (clearCandidatesLocked):
+// what the stream holds is the reconnect's to read. The reconnect hook's Rewatch then reads the
+// bucket again from where the copy stood as the connection went down, and that read's completion
+// follows it once more. nats.go hands the disconnect to its callback goroutine and redials without
+// waiting for it, so the current read's consume can find the reconnect first (readLife) and take
+// this same step itself (lifeEnded). The
 // report that follows takes it again over a copy already stopped: only a read a Rewatch began
 // between the two completes nothing more, and the reconnect hook's Rewatch, which comes after the
 // report, reads again.
@@ -272,17 +272,14 @@ func (w *Watcher) disconnectedLocked() {
 	w.disconnects++
 	w.stopFollowing()
 	w.wakeApplied()
-	// The reconnect hook's Rewatch reads the bucket once the connection is back, and a scheduled
-	// read fired during the outage would only fail, and be armed again, until it is.
-	w.clearScheduledArm()
 	w.clearCandidatesLocked()
 }
 
 // lifeEnded is the disconnect generation's consume found: the first record, or the scan's nil, it
 // took in hand after the read's connection reconnected (readLife). The copy is then what a reported
 // disconnect leaves (disconnectedLocked): not following, a barrier under way woken with no proof,
-// the scheduled read and the answered probes disarmed, and, unless a re-read is already due, in
-// need of a read (NeedsRead) that a Rewatch makes. A watcher no disconnect hook reaches, as a
+// the answered probes disarmed, and, unless a re-read is already due, in need of a read
+// (NeedsRead) that a Rewatch makes. A watcher no disconnect hook reaches, as a
 // Dispatch process's CI verify watch, learns of the outage only so, and has its copy repaired
 // rather than left following while nothing proves it complete; one the listener's hook reaches
 // learns of it before the hook's own report. It does nothing once generation is no longer the

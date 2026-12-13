@@ -1586,6 +1586,11 @@ type StreamState struct {
 	Migrating   bool
 }
 
+// SameIdentity excludes leader changes: revisions belong to the creation time and Raft group.
+func (s StreamState) SameIdentity(other StreamState) bool {
+	return s.Created.Equal(other.Created) && s.RaftGroup == other.RaftGroup
+}
+
 // ReadStreamState reads the stream behind kv (one STREAM.INFO) through its jetstream context,
 // within RequestTimeout (WithBucketReadTimeout's bound where the owning client set one) and ctx,
 // fetching the stream afresh so no read shares state with another

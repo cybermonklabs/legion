@@ -29,7 +29,6 @@ func (w *Watcher) Stop() {
 	w.watcher = nil
 	w.clearRepairArm()
 	w.clearRereadArm()
-	w.clearScheduledArm()
 	w.clearProbeArm()
 	w.clearIdleArm()
 	w.clearDeadlineArm()
@@ -358,9 +357,9 @@ func drainAfterStop(updates <-chan jetstream.KeyValueEntry, done <-chan struct{}
 	}
 }
 
-// ScanStops joins the watcher stops of the scans a caller runs under its Context
-// (ScanExistingKeys, ScanExistingKeysOn, ScanWritesSince). A scan returns without waiting for its
-// watcher's stop, which deletes the ordered consumer nats.go created for the watch: its retirement
+// ScanStops joins watcher stops from ScanExistingKeys, ScanExistingKeysOn, ScanExistingRecords
+// and ScanWritesSince run under its Context. A scan returns without waiting for its watcher's
+// stop, which deletes the ordered consumer nats.go created for the watch: its retirement
 // stops the watcher on a goroutine of its own. A caller that must outlast that delete, such as a
 // loop whose end the listener waits for before it drains NATS, runs its scans under Context and
 // then calls Wait. A scan registers its stop before it returns, and Wait returns once the stop of
@@ -370,10 +369,11 @@ func drainAfterStop(updates <-chan jetstream.KeyValueEntry, done <-chan struct{}
 // idle clock. A scan that made no watch, or whose watch closed before the scan was done with it,
 // stops nothing and registers nothing.
 //
-// The context passed to a scan must not end before Wait returns. When it ends, nats.go
-// unsubscribes the watch itself, and the scan's Stop can then return before the delete is
-// answered. Use context.Background() or context.WithoutCancel for the context passed to the scan.
-// The caller may apply context.WithoutCancel before or after Context.
+// Except for certified ScanExistingRecords scans, the context passed to a scan must not end
+// before Wait returns. Otherwise nats.go can unsubscribe before Stop's consumer delete is
+// answered; use context.Background() or context.WithoutCancel, before or after Context.
+// A certified ScanExistingRecords scan keeps the caller's context as its request and delivery
+// budget but separates the watch's lifetime internally, so its caller may pass a deadline.
 //
 // Call Wait only after all associated scan calls return. Do not start another scan using this
 // owner until Wait returns. The zero value is ready to use, and a ScanStops must not be copied

@@ -111,15 +111,14 @@ func (c *Copy[V]) Remove(key string) {
 	delete(c.entries, key)
 }
 
-// Forget takes key out of the copy and out of its fence, for a key nothing can reach the copy for
-// again that the fence would have to drop. Two kinds: a key the bucket writes once and then
-// deletes, and never writes again - internal/kvchunk's chunks, each under a generation no other
-// write names: no write follows the delete, and a watcher delivers the delete after the put - and
-// a key whose record the bucket's MaxAge expired, for which the cache drops the entry it holds: the
-// server removed that record and every earlier revision of the key with it, so no older result is
-// still on its way. The fence entry guards nothing for either, and keeping it would hold one entry
-// for every such key until a completed read of the bucket swept them. Like Remove, it does not
-// call Rows.Removed.
+// Forget takes key out of the copy and out of its fence, for a key the cache knows needs no fence
+// entry: one whose record the bucket's MaxAge expired, for which the cache drops the entry it
+// holds (the server removed that record and every earlier revision of the key with it, so no
+// older result is still on its way), and a CI verify request its caller deleted, or found gone, at
+// the revision the copy holds (cistore.VerifyWatch). Keeping the entry would hold one for every
+// such key until a completed read of the bucket swept them. A key a delete or purge marker removed
+// is forgotten instead once the copy is complete through the marker (CleanupFences). Like Remove,
+// it does not call Rows.Removed.
 func (c *Copy[V]) Forget(key string) {
 	delete(c.entries, key)
 	delete(c.revisions, key)
@@ -128,7 +127,9 @@ func (c *Copy[V]) Forget(key string) {
 
 // FenceLen is how many keys the fence holds a revision for: each key the copy holds, and each key a
 // delete removed, until a completed read of the bucket sweeps it, the copy is complete through its
-// marker (CleanupFences), or Forget drops it.
+// marker (CleanupFences), or Forget drops it. No production path reads it. It is exported because
+// each store's cache adapter hands it to the fence-bound tests in other packages, which prove that
+// the fence does not grow with deleted keys.
 func (c *Copy[V]) FenceLen() int { return len(c.revisions) }
 
 // BeginRead starts a read of the bucket (Cache.BeginRead) in the read's epoch. The first read of a

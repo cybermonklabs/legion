@@ -15,9 +15,10 @@ import (
 //
 // A read completes when its watcher's first delivery ends, and the cache sweeps what a whole read
 // did not find, whether or not the read is certified: completion keeps the copy usable. A read is
-// certified only by its immutable C0 association and bracket (bus.SnapshotTrace, bus.Bracket).
-// The dedicated handle's open INFO is B0, immediately before C0; B1 follows its acknowledgement.
-// The earlier setup S remains separate. Completion dates its covered range at S's earlier send.
+// certified only by its immutable initial create association and the stream reads around that
+// create (bus.SnapshotTrace, bus.Bracket). The traced handle reads the stream immediately before
+// the create and again after its acknowledgement. The earlier setup read remains separate:
+// completion dates its covered range at that earlier send.
 //
 // The current view's lineage is what a certified whole read established and probes may extend: the
 // revision the copy is certified through (certifiedThrough) and the proof time (shownAt), named by a
@@ -49,11 +50,11 @@ type attempt struct {
 	sub         *subscription
 	trace       *bus.SnapshotTrace
 	certificate bus.Certificate
-	reason      string
+	refusal     bus.Refusal
 }
 
 // certified reports whether the reads around a's create certified it.
-func (a attempt) certified() bool { return a.reason == "" }
+func (a attempt) certified() bool { return a.certificate.Valid() }
 
 // tracedWatch creates one invocation under its own trace; budget never owns its subscription.
 func tracedWatch(ctx, budget context.Context, kv bus.KeyValue, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, *bus.SnapshotTrace, error) {
@@ -72,11 +73,11 @@ func tracedWatch(ctx, budget context.Context, kv bus.KeyValue, keys string, opts
 // attemptOf is watcher, which a traced create made under trace in the context cancel ends, as an
 // attempt no reads around its create have decided on yet.
 func attemptOf(watcher jetstream.KeyWatcher, cancel context.CancelFunc, trace *bus.SnapshotTrace) attempt {
-	return attempt{sub: &subscription{watcher: watcher, cancel: cancel}, trace: trace, reason: bus.NoTracedCreate}
+	return attempt{sub: &subscription{watcher: watcher, cancel: cancel}, trace: trace, refusal: bus.NoTracedCreate}
 }
 
 // certification shares one budget across all metadata and creates. Each candidate's dedicated
-// traced handle captures its own B0; read supplies B1 through the caller's existing metadata seam.
+// traced handle captures the pre-create stream read; read supplies the post-create read.
 type certification struct {
 	budget  context.Context
 	cluster string
@@ -89,28 +90,28 @@ type certification struct {
 
 func (c certification) bracket(a *attempt) {
 	if !a.trace.Alive() {
-		a.reason = "the subscription ended"
+		a.refusal = bus.Refusal{Reason: "the subscription ended"}
 		return
 	}
 	before, sent, observed := a.trace.Before()
 	if !observed {
-		a.reason = bus.NoTracedCreate
+		a.refusal = bus.NoTracedCreate
 		return
 	}
 	after, err := c.read(c.budget)
 	switch {
 	case err != nil:
-		a.reason = "the post-create metadata read failed: " + err.Error()
+		a.refusal = bus.Refusal{Reason: "the post-create metadata read failed: " + err.Error()}
 		return
 	case c.budget.Err() != nil:
-		a.reason = "the certification budget expired"
+		a.refusal = bus.Refusal{Reason: "the certification budget expired"}
 		return
 	case c.moved != nil && c.moved():
-		a.reason = "the connection reconnected"
+		a.refusal = bus.Refusal{Reason: "the connection reconnected"}
 		return
 	}
 	placement, placed := a.trace.Placement()
-	a.certificate, a.reason = (bus.Bracket{
+	a.certificate, a.refusal = (bus.Bracket{
 		Setup: c.setup, Before: before, BeforeSent: sent, After: after,
 		Placement: placement, Placed: placed, ConnectedCluster: c.cluster,
 	}).Certify()
@@ -119,16 +120,16 @@ func (c certification) bracket(a *attempt) {
 // Placement retries keep a usable candidate. A successful later metadata observation permits the
 // newer candidate to replace the fallback; a later create or metadata error preserves it.
 func (c certification) again(first attempt) (attempt, int) {
-	kept, creates, reason := first, 1, first.reason
-	for (reason == bus.LeaderUnsettled || !kept.trace.Alive()) && creates < maxCertifyCreates && c.budget.Err() == nil {
+	kept, creates, retry := first, 1, first.refusal.Retry
+	for (retry || !kept.trace.Alive()) && creates < maxCertifyCreates && c.budget.Err() == nil {
 		next, err := c.create()
 		creates++
 		if err != nil {
 			continue
 		}
 		c.bracket(&next)
-		reason = next.reason
-		if next.trace.Alive() && (next.certified() || reason == bus.LeaderUnsettled || !kept.trace.Alive()) {
+		retry = next.refusal.Retry
+		if next.trace.Alive() && (next.certified() || retry || !kept.trace.Alive()) {
 			c.retire(kept)
 			kept = next
 			if next.certified() {
@@ -168,11 +169,11 @@ func (w *Watcher) certify(run context.Context, kv bus.KeyValue, s *setup, first 
 	}
 	if s.budget.Err() != nil && kept.certified() {
 		kept.certificate = bus.Certificate{}
-		kept.reason = "the certification budget expired"
+		kept.refusal = bus.Refusal{Reason: "the certification budget expired"}
 	}
 	if !kept.certified() && !wentBack {
 		w.logger().Info(w.name+" installs an uncertified read; its completion remains usable",
-			slog.String("bucket", w.bucket), slog.String("reason", kept.reason), slog.Int("creates", creates))
+			slog.String("bucket", w.bucket), slog.String("reason", kept.refusal.Reason), slog.Int("creates", creates))
 	}
 	return kept, wentBack || s.rolledBack
 }
@@ -209,9 +210,9 @@ func (w *Watcher) observeBracket(point ReadPoint, state bus.StreamState) bool {
 	return wentBack
 }
 
-// snapshotContext captures a certifying watch's B0 observer at B0's actual send: any observed
-// same-identity rollback takes the shared transition before installation. A watcher with no
-// resume age traces nothing.
+// snapshotContext captures a certifying watch's pre-create stream observer at the actual send:
+// any observed same-identity rollback takes the shared transition before installation. A watcher
+// with no resume age traces nothing.
 func (w *Watcher) snapshotContext(ctx context.Context, s *setup) context.Context {
 	if w.resumeAge <= 0 {
 		return ctx
@@ -223,7 +224,7 @@ func (w *Watcher) snapshotContext(ctx context.Context, s *setup) context.Context
 }
 
 // Each retry has a subscription lifetime independent of the shared certification budget. The
-// bus ends an unacknowledged create at the budget, and disarms that guard on C0's successful ACK.
+// bus ends an unacknowledged create at the budget and disarms that guard on its acknowledgement.
 func (w *Watcher) createAttempt(run, budget context.Context, kv bus.KeyValue, s *setup) (attempt, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stop := context.AfterFunc(run, cancel)

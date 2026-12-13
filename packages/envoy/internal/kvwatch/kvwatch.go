@@ -27,15 +27,11 @@
 // watcher given a resume age (WithResumeAge) resumes instead after the revision its copy is
 // complete through, when the stream shows that nothing the copy needs is gone (resume.go): its
 // watcher delivers every record since, deletes included, and its completion removes nothing. A
-// cache that asks for it (WithScheduledRead) is also read whole again on a schedule, a set time
-// after each read that completed, beside the reads a watch, a timed-out scan, a recreated bucket,
-// a stream that went back and a stream that could not be confirmed cause: that read repairs a copy
-// that drifted from its bucket in either direction while it followed it. A cache that asks for it
-// (WithMissedChangeRead) is read whole instead once its copy has stayed behind the stream's last
-// sequence, as a probe found it, for a bound: records it was to be delivered went missing. The
-// watcher records whether its copy can be served (Servable): never before its first complete read,
-// and not once the copy has stopped following the bucket for longer than a bound (the stale
-// episode).
+// cache that asks for it (WithMissedChangeRead) is read whole once its copy has stayed behind the
+// stream's last sequence, as a probe found it, for a bound: records it was to be delivered went
+// missing. The watcher records whether its copy can be served (Servable): never before its first
+// complete read, and not once the copy has stopped following the bucket for longer than a bound
+// (the stale episode).
 //
 // The watcher also finds by itself a bucket deleted, or deleted and created again, under it.
 // nats.go's ordered consumer does not end on a recreate: once its idle heartbeats stop it moves
@@ -178,9 +174,6 @@ type Watcher struct {
 	// probeInterval is how often the watcher reads its bucket's stream (probe): StreamProbeInterval
 	// unless WithStreamProbeInterval replaced it, 0 for no periodic probe.
 	probeInterval time.Duration
-	// scheduledInterval is how long after a read that completed the watcher reads its bucket whole
-	// again (scheduledTimer): 0, for no scheduled read, unless WithScheduledRead set it.
-	scheduledInterval time.Duration
 	// missedChange is how long the copy may stay behind the last sequence a probe found before the
 	// watcher reads its bucket whole (WithMissedChangeRead, missedChangePassed): 0, for no such
 	// read, unless that option set it.
@@ -210,9 +203,9 @@ type Watcher struct {
 	first bus.KeyValue
 
 	// after arms the wait between a stop nobody asked for and the ERROR that says no repair came,
-	// the wait before a read is read again, the wait before a scheduled read, the wait before the
-	// next stream probe, the bound on draining a discarded watcher and the bound of a WaitCaughtUp
-	// barrier: time.AfterFunc unless WithAfterFunc replaced it, so a test fires those waits itself.
+	// the wait before a read is read again, the wait before the next stream probe, the bound on
+	// draining a discarded watcher and the bound of a WaitCaughtUp barrier: time.AfterFunc unless
+	// WithAfterFunc replaced it, so a test fires those waits itself.
 	// idleAfter arms the scan's idle wait: after, unless WithScanIdleAfterFunc replaced it.
 	after     AfterFunc
 	idleAfter AfterFunc
@@ -251,21 +244,11 @@ type Watcher struct {
 	repairTimer Timer
 	// rereadTimer is the armed wait before the current generation's bucket is read again (reread):
 	// after its scan timed out, after a read of its stream found the bucket recreated, or after a
-	// re-read, a scheduled one included, failed to start. It is the marker that such a read is due,
-	// so a probe that finds the same recreate again starts no second one. The two places the
+	// re-read failed to start. It is the marker that such a read is due, so a probe that finds the
+	// same recreate again starts no second one. The two places the
 	// generation moves (watch, Stop) clear it, and its callback carries the generation it was armed
 	// for, so one still running after that reads nothing.
 	rereadTimer Timer
-	// scheduledTimer is the armed wait before the current generation's scheduled read
-	// (WithScheduledRead), a re-read of its bucket (reread). The generation's read that completed
-	// arms it, and every watch that installs, the current watcher's own end, a disconnect and Stop
-	// clear it, so it is never armed while a read is under way. Its callback carries the generation
-	// it was armed for, so one still running after a watch moved the generation reads nothing, and a
-	// scheduled read whose watch a newer one overtook is discarded (watch). It is not rereadTimer,
-	// which says a re-read is due now: NeedsRead reads that one, and a probe that finds the bucket
-	// recreated starts its own re-read only while none is armed, so a scheduled read armed there
-	// would hold a recreated bucket's read back until its interval passed.
-	scheduledTimer Timer
 	// probeTimer is the armed wait before the current generation's next stream probe (probe). Each
 	// watch that installs arms it for its own generation and Stop clears it; its callback carries
 	// that generation, so one still running after either reads nothing.
@@ -366,14 +349,13 @@ type Watcher struct {
 	// while a certified whole read established it and no whole read has installed since, and
 	// certifiedThrough the revision it certifies the copy complete through, meaningful only while
 	// valid. readLineage is the lineage the current read installed under. snapshot is the trace of
-	// the current read's create (bus.SnapshotTrace) and snapshotEligible whether its bracket
-	// certified it (certify); the read's completion takes the trace's claim.
+	// the current read's create (bus.SnapshotTrace) and snapshotCertificate what its bracket
+	// certified (certify), zero for none; the read's completion takes the trace's claim.
 	lineage             uint64
 	lineageValid        bool
 	certifiedThrough    uint64
 	readLineage         uint64
 	snapshot            *bus.SnapshotTrace
-	snapshotEligible    bool
 	snapshotCertificate bus.Certificate
 	// read is the current generation's read, as its install handed it to the cache, and readSent
 	// its stream read's send on both clocks; readOpen is set from that install until the read
@@ -700,37 +682,32 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 	// The warm-up's cost as the caller waiting on readiness sees it: the stream read and the
 	// watcher's create request are part of it, not just the entries that follow.
 	started := time.Now()
-	metadataCtx := run
-	var metadataBound *setupBound
+	setupCtx := run
+	var bound *setupBound
 	if mayResume && w.resumeAge > 0 && w.resumeAge != NoMarkerPurge {
-		var cancelMetadata context.CancelFunc
-		metadataCtx, cancelMetadata = context.WithCancel(run)
-		defer cancelMetadata()
-		metadataBound = w.boundSetup(proofFrom, cancelMetadata)
-		defer metadataBound.end(w, proofFrom)
+		var cancelSetup context.CancelFunc
+		setupCtx, cancelSetup = context.WithCancel(run)
+		defer cancelSetup()
+		bound = w.boundSetup(proofFrom, cancelSetup)
+		defer bound.end(w, proofFrom)
 	}
 	var s setup
 	for attempt := 1; ; attempt++ {
 		s = w.beginSetupRead()
 		s.shownAt = proofFrom
-		state, err := kv.ReadStreamState(metadataCtx)
+		state, err := kv.ReadStreamState(setupCtx)
 		if err != nil {
-			if metadataBound == nil || !metadataBound.end(w, proofFrom) || run.Err() != nil {
+			if bound == nil || !bound.end(w, proofFrom) || run.Err() != nil {
 				return err
 			}
-			// The resumed attempt exhausted its fixed window before metadata answered. Its
-			// replacement starts with fresh metadata and no retention deadline. Only the first read
-			// gets here: a later one runs with no deadline (below).
 			w.mu.Lock()
-			if !w.pointHoldsLocked(attemptPoint) {
-				w.mu.Unlock()
+			current := w.setupExpiredLocked(attemptPoint)
+			w.mu.Unlock()
+			if !current {
 				return nil
 			}
-			w.invalidateLocked()
-			w.stopFollowing()
-			w.mu.Unlock()
 			w.logSetupLate()
-			decideMove, metadataCtx, metadataBound = false, run, nil
+			decideMove, setupCtx, bound = false, run, nil
 			continue
 		}
 		s.state = state
@@ -738,34 +715,37 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 			break
 		}
 		// decideSetup took the rollback transition, or found the proof this watch began on
-		// invalidated elsewhere: the resume its deadline was armed for cannot happen, so the reads
-		// left keep no deadline, and one that fails ends the watch with its error, never as a
-		// missed deadline judged against the point the watch began at, which the invalidation
-		// overtook. A resume they still decide on is held to its window by the check at its
-		// decision and by its create's own bound (createWatch).
-		if metadataBound != nil {
-			metadataBound.end(w, proofFrom)
-			metadataCtx, metadataBound = run, nil
+		// invalidated elsewhere: the resume the deadline was armed for cannot happen, so the reads
+		// left keep none, and one that fails ends the watch with its own error, never as a missed
+		// deadline judged against the point the invalidation overtook.
+		if bound != nil {
+			bound.end(w, proofFrom)
+			setupCtx, bound = run, nil
 		}
 	}
-	if metadataBound != nil {
-		metadataBound.end(w, proofFrom)
+	// One fixed deadline bounds a resumed setup from its first stream read through its create and
+	// certification (createWatch, certify): its wait cancels setupCtx, which the reads and the
+	// certification budget run under. A whole read keeps none.
+	if !s.resume && bound != nil {
+		bound.end(w, proofFrom)
+		setupCtx, bound = run, nil
 	}
+	if s.resume && bound == nil && w.resumeAge != NoMarkerPurge {
+		var cancelSetup context.CancelFunc
+		setupCtx, cancelSetup = context.WithCancel(run)
+		defer cancelSetup()
+		bound = w.boundSetup(proofFrom, cancelSetup)
+		defer bound.end(w, proofFrom)
+	}
+	s.deadline = bound
 	state := s.state
 	stream := state.Created
 	// Only a watcher with a resume age certifies its reads (certify); one with none keeps its
 	// ordinary untraced watch.
 	if w.resumeAge > 0 {
-		budget, endBudget := kv.CertificationBudget(run)
+		budget, endBudget := kv.CertificationBudget(setupCtx)
 		defer endBudget()
 		s.budget = budget
-		if s.resume && w.resumeAge != NoMarkerPurge {
-			var endResume context.CancelFunc
-			s.budget, endResume = context.WithCancel(budget)
-			defer endResume()
-			s.deadline = w.boundSetup(s.shownAt, endResume)
-			defer s.deadline.end(w, s.shownAt)
-		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	abandon := context.AfterFunc(run, cancel)
@@ -798,11 +778,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 	if s.resume && s.deadline != nil && s.deadline.end(w, s.shownAt) {
 		w.retireAttempt(chosen)
 		w.mu.Lock()
-		current := w.pointHoldsLocked(s.point)
-		if current {
-			w.invalidateLocked()
-			w.stopFollowing()
-		}
+		current := w.setupExpiredLocked(s.point)
 		w.mu.Unlock()
 		if !current {
 			return nil
@@ -903,7 +879,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 		w.invalidateLineageLocked()
 	}
 	w.readLineage = w.lineage
-	w.snapshot, w.snapshotEligible = chosen.trace, chosen.certified()
+	w.snapshot = chosen.trace
 	w.snapshotCertificate = chosen.certificate
 	w.applied = 0
 	if s.resume {
@@ -936,12 +912,10 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64, mov
 	w.reading = true
 	w.readDisconnects = disconnects
 	// The replacement runs, so the stop it repaired needs no ERROR, and the read a timed-out scan
-	// or a recreate was waiting to begin is this one. A scheduled read is armed again only once
-	// this read completes (completeRead), so none is armed while it is under way. The stream probe
-	// and the scan's idle wait follow the new generation, and so does a resumed read's deadline.
+	// or a recreate was waiting to begin is this one. The stream probe and the scan's idle wait
+	// follow the new generation, and so does a resumed read's deadline.
 	w.clearRepairArm()
 	w.clearRereadArm()
-	w.clearScheduledArm()
 	w.clearDeadlineArm()
 	w.armProbe(generation)
 	idle := make(chan struct{}, 1)
@@ -1124,10 +1098,6 @@ func (w *Watcher) reportEnd(err error) {
 func (w *Watcher) recordEnd(generation uint64, err error) {
 	w.watcher = nil
 	w.clearIdleArm()
-	// Only a Rewatch repairs a watcher that ended on its own, and a scheduled read would install
-	// over the terminal error recorded here, on the handle whose connection may be the one that
-	// closed.
-	w.clearScheduledArm()
 	w.clearDeadlineArm()
 	w.clearCandidatesLocked()
 	w.err = err
@@ -1217,9 +1187,8 @@ func (w *Watcher) clearIdleArm() {
 // following until the next read. A read an
 // invalidation took the right to complete from is replaced by one whole read, unless a re-read is
 // already due or a watch is starting that replaces it. A read that completes has the cache forget
-// the fences its completion proved (Cache.CleanupFences), arms the generation's scheduled read
-// (WithScheduledRead), so its wait counts from this completion, and starts the re-read backoff
-// again (WithRereadBackoff). Once both locks are let go it hands the read to the completion call
+// the fences its completion proved (Cache.CleanupFences) and starts the re-read backoff again
+// (WithRereadBackoff). Once both locks are let go it hands the read to the completion call
 // (WithCompleted), so a caller that takes the watcher's point then finds the copy following. When
 // ended says the scan's nil was the first thing in hand after the read's connection reconnected
 // (readLife), the read's stream is still read first, since that read can find a rollback or a
@@ -1250,7 +1219,7 @@ func (w *Watcher) completeRead(generation uint64, read Read, ended bool) {
 	var snapshot *bus.SnapshotTrace
 	eligible := false
 	if generation == w.generation {
-		snapshot, eligible = w.snapshot, w.snapshotEligible
+		snapshot, eligible = w.snapshot, w.snapshotCertificate.Valid()
 	}
 	w.mu.RUnlock()
 	// The trace's claim is held from the certification decision through CompleteRead and the proof
@@ -1308,7 +1277,6 @@ func (w *Watcher) completeRead(generation uint64, read Read, ended bool) {
 		w.advanceApplied(read.Epoch, through)
 		w.proveLocked(generation, read, through, read.Certified)
 		w.rereads = 0
-		w.armScheduledRead(generation)
 		// The copy can be served now, so a caller waiting for one (WaitComplete) is released.
 		w.wakeComplete()
 	}

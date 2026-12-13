@@ -176,13 +176,13 @@ func (w *Watcher) pointLocked() ReadPoint {
 func (w *Watcher) pointHoldsLocked(point ReadPoint) bool {
 	return !w.stopped && point.Generation == w.generation && point.ProofGeneration == w.proofGeneration &&
 		point.Epoch == w.epoch && point.disconnects == w.disconnects &&
-		point.Created.Equal(w.stream) && point.RaftGroup == w.raftGroup
+		w.sameStreamLocked(bus.StreamState{Created: point.Created, RaftGroup: point.RaftGroup})
 }
 
 // sameStreamLocked reports, under mu, whether state names the stream the watcher reads: the same
 // creation time and the same Raft group, a group that appeared or went away included.
 func (w *Watcher) sameStreamLocked(state bus.StreamState) bool {
-	return state.Created.Equal(w.stream) && state.RaftGroup == w.raftGroup
+	return state.SameIdentity(bus.StreamState{Created: w.stream, RaftGroup: w.raftGroup})
 }
 
 // wentBackLocked reports, under mu, whether state, what a stream read sent at point found, proves
@@ -739,29 +739,30 @@ var (
 )
 
 // createWatch creates the watcher s decided on, in ctx, the context the watcher's subscription
-// lives in (watch). A whole read's create is bounded as watch says. A resumed one is bounded by its
-// fixed deadline as well, the proof time it resumes on plus the resume age (boundSetup): a create
-// still in flight when that passes has its context cancelled, and one that returns after it is
-// discarded, since its consumer would replay from a revision past which a collector may have purged
-// a marker. Either way, and for a resumed create that failed for another reason, the watch falls
-// back, once, to the create of a whole read while run lasts. One past its deadline invalidates the
-// proof first, as a resumed read past its deadline does (expireLocked), so the whole read begins in
-// the new proof generation and the next Rewatch reads in full too. A failed create is no evidence
-// of a rollback, and leaves what the stream is known to hold. Each create is made under a trace of
-// its own (tracedWatch), and the trace of the create whose watcher it returns comes with it.
+// lives in (watch). A whole read's create is bounded as watch says. A resumed one is bounded as
+// well by the setup's fixed deadline (s.deadline, armed by watch), the proof time it resumes on
+// plus the resume age: while the create runs, the deadline's wait cancels its context too (guard),
+// and a create that returns after the deadline passed is discarded, since its consumer would
+// replay from a revision past which a collector may have purged a marker. That check (unguard)
+// leaves the deadline armed for the certification that follows. A resumed create that failed for
+// another reason falls back, once, to the create of a whole read while run lasts, with no
+// deadline. One past its deadline invalidates the proof first (setupExpiredLocked), so the whole
+// read the watch makes next begins in the new proof generation and the next Rewatch reads in full
+// too. A failed create is no evidence of a rollback, and leaves what the stream is known to hold.
+// Each create is made under a trace of its own (tracedWatch), and the trace of the create whose
+// watcher it returns comes with it.
 func (w *Watcher) createWatch(ctx, run context.Context, kv bus.KeyValue, s *setup) (jetstream.KeyWatcher, *bus.SnapshotTrace, error) {
 	if !s.resume {
 		return tracedWatch(w.snapshotContext(ctx, s), s.budget, kv, w.keys)
 	}
 	resumed := ctx
 	cancelResumed := context.CancelFunc(func() {})
-	var bound *setupBound
-	if w.resumeAge != NoMarkerPurge {
+	if s.deadline != nil {
 		resumed, cancelResumed = context.WithCancel(ctx)
-		bound = w.boundSetup(s.shownAt, cancelResumed)
+		s.deadline.guard(cancelResumed)
 	}
 	watcher, trace, err := tracedWatch(w.snapshotContext(resumed, s), s.budget, kv, w.keys, jetstream.ResumeFromRevision(s.from+1))
-	expired := bound != nil && bound.end(w, s.shownAt)
+	expired := s.deadline != nil && s.deadline.unguard(w, s.shownAt)
 	if err == nil && !expired {
 		return watcher, trace, nil
 	}
@@ -774,40 +775,39 @@ func (w *Watcher) createWatch(ctx, run context.Context, kv bus.KeyValue, s *setu
 		return nil, nil, err
 	}
 	s.resume = false
-	if s.deadline != nil && !expired {
+	if expired {
+		w.mu.Lock()
+		current := w.setupExpiredLocked(s.point)
+		w.mu.Unlock()
+		if !current {
+			return nil, nil, errResumeSetupMoot
+		}
+		w.logSetupLate()
+		return nil, nil, errResumeSetupExpired
+	}
+	if s.deadline != nil {
 		s.deadline.end(w, s.shownAt)
 	}
-	if !expired {
-		w.logger().Info(w.name+" could not create its resumed watch; it reads its bucket in full instead",
-			slog.String("bucket", w.bucket), slog.Uint64("from_revision", s.from+1), slog.String("error", err.Error()))
-		return tracedWatch(w.snapshotContext(ctx, s), s.budget, kv, w.keys)
-	}
-	w.mu.Lock()
-	if !w.pointHoldsLocked(s.point) {
-		w.mu.Unlock()
-		return nil, nil, errResumeSetupMoot
-	}
-	w.invalidateLocked()
-	w.stopFollowing()
-	w.mu.Unlock()
-	w.logger().Info(w.name+" could not create its resumed watch before its resume deadline; it reads its bucket in full instead",
-		slog.String("bucket", w.bucket), slog.String("cause", deadlineCause), slog.Uint64("from_revision", s.from+1),
-		slog.Duration("resume_age", w.resumeAge))
-	return nil, nil, errResumeSetupExpired
+	w.logger().Info(w.name+" could not create its resumed watch; it reads its bucket in full instead",
+		slog.String("bucket", w.bucket), slog.Uint64("from_revision", s.from+1), slog.String("error", err.Error()))
+	return tracedWatch(w.snapshotContext(ctx, s), s.budget, kv, w.keys)
 }
 
-// setupBound is the fixed deadline of one resumed watch's create (createWatch): when it passes
-// before the create returned (end), it cancels the create's context and records that it expired.
+// setupBound is the fixed deadline of one resumed setup (watch), from its first stream read through
+// its create and certification: when it passes before the setup ends (end), it cancels the context
+// the setup's stream reads and certification budget run under, and the context of a resumed
+// create still running (guard), and records that it expired.
 type setupBound struct {
 	mu      sync.Mutex
 	ended   bool
 	expired bool
 	cancel  context.CancelFunc
+	create  context.CancelFunc
 	timer   Timer
 }
 
-// boundSetup arms the deadline of a resumed create whose proof time is from, through the
-// watcher's own timers (WithAfterFunc), for what remains of the resume age. NoMarkerPurge arms none.
+// boundSetup arms the deadline of a resumed setup whose proof time is from, through the watcher's
+// own timers (WithAfterFunc), for what remains of the resume age. NoMarkerPurge arms none.
 func (w *Watcher) boundSetup(from instant, cancel context.CancelFunc) *setupBound {
 	b := &setupBound{cancel: cancel}
 	if w.resumeAge != NoMarkerPurge {
@@ -824,8 +824,8 @@ func (b *setupBound) armLocked(w *Watcher, from instant) {
 	b.timer = w.after(remaining, func() { b.passed(w, from) })
 }
 
-// passed is b's wait: once the deadline has passed on either clock it cancels a create still in
-// flight, and a wait that ran before it waits again for what remains.
+// passed is b's wait: once the deadline has passed on either clock it cancels what the setup still
+// runs under, and a wait that ran before it waits again for what remains.
 func (b *setupBound) passed(w *Watcher, from instant) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -836,24 +836,77 @@ func (b *setupBound) passed(w *Watcher, from instant) {
 		b.armLocked(w, from)
 		return
 	}
-	b.expired = true
-	b.cancel()
+	b.expireLocked()
 }
 
-// end disarms the setup wait and also checks the fixed boundary directly: a delayed timer cannot
-// make a late metadata answer or consumer create eligible.
+// expireLocked records, under b.mu, that the deadline passed, and cancels what the setup runs
+// under, a resumed create still running among it.
+func (b *setupBound) expireLocked() {
+	b.expired = true
+	b.cancel()
+	if b.create != nil {
+		b.create()
+	}
+}
+
+// guard has b's deadline cancel a resumed create's context, cancel, while the create runs. A
+// deadline already passed cancels it at once.
+func (b *setupBound) guard(cancel context.CancelFunc) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.create = cancel
+	if b.expired {
+		cancel()
+	}
+}
+
+// unguard ends guard's duty once the create returned, so the watcher it made keeps its context,
+// and reports whether the deadline passed (lapsedLocked), leaving b's wait armed for the
+// certification that follows.
+func (b *setupBound) unguard(w *Watcher, from instant) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	expired := b.lapsedLocked(w, from)
+	b.create = nil
+	return expired
+}
+
+// lapsedLocked reads the fixed boundary directly, under b.mu, so a delayed timer cannot make a late
+// metadata answer or consumer create eligible: a deadline the clocks show passed is recorded, and
+// what the setup runs under is cancelled, as its wait would.
+func (b *setupBound) lapsedLocked(w *Watcher, from instant) bool {
+	if !b.ended && w.resumeAge != NoMarkerPurge && from.elapsed(w.instantOf(w.now())) >= w.resumeAge {
+		b.expireLocked()
+	}
+	return b.expired
+}
+
+// end disarms b's wait once the setup no longer needs it, and reports whether the deadline passed
+// (lapsedLocked).
 func (b *setupBound) end(w *Watcher, from instant) (expired bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !b.ended && w.resumeAge != NoMarkerPurge && from.elapsed(w.instantOf(w.now())) >= w.resumeAge {
-		b.expired = true
-		b.cancel()
-	}
+	expired = b.lapsedLocked(w, from)
 	b.ended = true
 	if b.timer != nil {
 		b.timer.Stop()
 	}
-	return b.expired
+	return expired
+}
+
+// setupExpiredLocked takes, under mu, the step of a resumed setup whose fixed deadline passed,
+// before the whole read that replaces it: while point, the watcher's point when the setup read the
+// stream, still holds, it invalidates the proof, as a resumed read past its deadline does
+// (expireLocked), and stops the copy following, so that whole read begins in the new proof
+// generation and the next Rewatch reads in full too. It reports whether point held: an observer
+// that has overtaken it replaces the setup with a read of its own.
+func (w *Watcher) setupExpiredLocked(point ReadPoint) bool {
+	if !w.pointHoldsLocked(point) {
+		return false
+	}
+	w.invalidateLocked()
+	w.stopFollowing()
+	return true
 }
 
 // deadlinePassed is generation's resume deadline: a resumed read of generation that has not
@@ -902,7 +955,7 @@ func (w *Watcher) logLate() {
 		slog.String("bucket", w.bucket), slog.String("cause", deadlineCause), slog.Duration("resume_age", w.resumeAge))
 }
 
-// logSetupLate logs a resumed setup whose fixed boundary passed during metadata or certification.
+// logSetupLate logs a resumed setup whose fixed deadline passed before it installed its read.
 func (w *Watcher) logSetupLate() {
 	w.logger().Info(w.name+" resumed setup did not finish before its resume deadline; it reads its bucket in full instead",
 		slog.String("bucket", w.bucket), slog.String("cause", deadlineCause), slog.Duration("resume_age", w.resumeAge))

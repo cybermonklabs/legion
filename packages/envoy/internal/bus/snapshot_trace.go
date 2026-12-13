@@ -60,6 +60,9 @@ func snapshotTraceOf(ctx context.Context) *SnapshotTrace {
 
 // DisqualifySnapshot only removes eligibility. Wrappers that cannot preserve the real snapshot's
 // contents must call it before forwarding the watch; they cannot supply placement or a certificate.
+// No production path calls it. It is exported because tests in other packages need it: to make a
+// real watch's first delivery uncertified, and to keep a fixture that drops or injects records from
+// certifying a delivery the server never made.
 func DisqualifySnapshot(ctx context.Context) {
 	if t := snapshotTraceOf(ctx); t != nil {
 		t.mu.Lock()
@@ -70,8 +73,9 @@ func DisqualifySnapshot(ctx context.Context) {
 
 type snapshotObserverKey struct{}
 
-// WithSnapshotObserver captures an observation at the actual B0 send, not at an earlier setup.
-// The answer runs before the consumer is created and outside the trace's completion mutex.
+// WithSnapshotObserver captures an observation at the send of the traced handle's own stream read
+// just before its consumer create, not at an earlier setup read. The answer runs before the
+// consumer is created and outside the trace's completion mutex.
 func WithSnapshotObserver(ctx context.Context, capture func() func(StreamState)) context.Context {
 	return context.WithValue(ctx, snapshotObserverKey{}, capture)
 }
@@ -110,8 +114,12 @@ func (t *SnapshotTrace) Placement() (ConsumerPlacement, bool) {
 	return p, t.answered && !t.tainted && !t.disqualified
 }
 
-// Hold serializes the nil decision with the reset trace. The caller makes no NATS operation until
-// Settle releases the claim, and keeps the claim through cache completion and proof publication.
+// Hold takes the trace's mutex and keeps it held until Settle, whatever it reports, so the decision
+// on the initial delivery's end is serialized with the reset trace. The caller makes no NATS
+// operation until Settle releases the mutex, and holds it through cache completion and proof
+// publication. Hold reports whether the trace can still certify that delivery: the initial create
+// was answered, nothing tainted or disqualified it, and no completion was settled on it. A nil
+// trace takes nothing and reports false, and Settle on it does nothing.
 func (t *SnapshotTrace) Hold() bool {
 	if t == nil {
 		return false
@@ -190,8 +198,9 @@ func (t *SnapshotTrace) received(subject string, payload []byte, _ nats.Header) 
 }
 
 // snapshotWatch keeps the existing watch seam: fixtures can wrap this handle and forward ctx and
-// options unchanged. The innermost real Watch opens one isolated traced handle, whose open INFO
-// is B0. An untraced call follows the ordinary handle and acquires no certificate.
+// options unchanged. The innermost real Watch opens one isolated traced handle, whose opening
+// stream read is the pre-create read the bracket compares. An untraced call follows the ordinary
+// handle and acquires no certificate.
 type snapshotWatch struct {
 	jetstream.KeyValue
 	conn   *nats.Conn
@@ -283,8 +292,10 @@ func placementOf(payload []byte) (ConsumerPlacement, bool) {
 	return p, true
 }
 
-// Certificate covers B0's sequence at B0's send. B1 witnesses continuity; it never increases the
-// certified range or makes the timestamp later.
+// Certificate covers the stream's last sequence as the traced handle's pre-create stream read
+// found it, as of that read's send. The read after the create's acknowledgement witnesses
+// continuity; it never increases the certified range or makes the timestamp later. The zero
+// Certificate certifies nothing.
 type Certificate struct {
 	LastSeq   uint64
 	Sent      time.Time
@@ -292,8 +303,11 @@ type Certificate struct {
 	RaftGroup string
 }
 
+// Valid reports whether c certifies a range: Certify leaves it zero for a bracket it refuses.
+func (c Certificate) Valid() bool { return !c.Created.IsZero() }
+
 func (c Certificate) Covers(s StreamState) bool {
-	return !c.Created.IsZero() && c.Created.Equal(s.Created) && c.RaftGroup == s.RaftGroup && c.LastSeq >= s.LastSeq
+	return c.Valid() && s.SameIdentity(StreamState{Created: c.Created, RaftGroup: c.RaftGroup}) && c.LastSeq >= s.LastSeq
 }
 
 type Bracket struct {
@@ -306,22 +320,36 @@ type Bracket struct {
 	ConnectedCluster string
 }
 
-const (
-	NoTracedCreate       = "no eligible traced initial create"
-	OtherStream          = "the bracket names another stream"
-	SequenceWentBack     = "the bracket sequence went back"
-	StreamMigrating      = "the stream has a pending peer-set change"
-	LeaderUnsettled      = "the bracket has no stable leader tenure or the consumer is on another peer"
-	PlacementUnsettled   = "the bracket has no settled single-store placement"
-	ReplicasChangedAside = "the bracket replica count changed"
+// Refusal is why a bracket certified nothing (Bracket.Certify). Retry says a new create can still
+// certify the stream: the bracket did not see one leader tenure held across it, or the consumer
+// was placed on a peer other than that leader. Reason names the refusal for a log line; no policy
+// reads it.
+type Refusal struct {
+	Reason string
+	Retry  bool
+}
+
+var (
+	NoTracedCreate       = Refusal{Reason: "no eligible traced initial create"}
+	OtherStream          = Refusal{Reason: "the bracket names another stream"}
+	SequenceWentBack     = Refusal{Reason: "the bracket sequence went back"}
+	StreamMigrating      = Refusal{Reason: "the stream has a pending peer-set change"}
+	LeaderUnsettled      = Refusal{Reason: "the bracket has no stable leader tenure or the consumer is on another peer", Retry: true}
+	PlacementUnsettled   = Refusal{Reason: "the bracket has no settled single-store placement"}
+	ReplicasChangedAside = Refusal{Reason: "the bracket replica count changed"}
 )
 
-func (b Bracket) Certify() (Certificate, string) {
+// Certify returns the bracket's certificate, or the zero Certificate and why it refuses one. Both
+// stream reads around the create must be authoritative (StreamState.Authoritative). A replicated
+// stream also needs one leader tenure across them with the consumer placed on that leader; a
+// clustered single-replica stream needs one owner across them with the consumer placed on it; a
+// standalone stream needs a connection outside any cluster and a consumer with no peer.
+func (b Bracket) Certify() (Certificate, Refusal) {
 	a, z := b.Before, b.After
 	switch {
 	case !b.Placed || b.BeforeSent.IsZero():
 		return Certificate{}, NoTracedCreate
-	case !sameStream(b.Setup, a) || !sameStream(a, z):
+	case b.Setup.Created.IsZero() || !b.Setup.SameIdentity(a) || !a.SameIdentity(z):
 		return Certificate{}, OtherStream
 	case a.LastSeq < b.Setup.LastSeq || z.LastSeq < a.LastSeq:
 		return Certificate{}, SequenceWentBack
@@ -330,27 +358,24 @@ func (b Bracket) Certify() (Certificate, string) {
 	case a.Replicas != z.Replicas:
 		return Certificate{}, ReplicasChangedAside
 	}
+	authoritative := a.Authoritative() && z.Authoritative()
 	switch {
 	case a.Replicas > 1:
-		if a.Leader == "" || a.LeaderSince.IsZero() || z.Leader != a.Leader || !z.LeaderSince.Equal(a.LeaderSince) || b.Placement.Peer != a.Leader {
+		if !authoritative || z.Leader != a.Leader || !z.LeaderSince.Equal(a.LeaderSince) || b.Placement.Peer != a.Leader {
 			return Certificate{}, LeaderUnsettled
 		}
-	case a.Replicas != 1:
+	case !authoritative:
 		return Certificate{}, PlacementUnsettled
 	case a.ClusterName != "" || z.ClusterName != "":
-		if a.ClusterName == "" || a.ClusterName != z.ClusterName || a.Leader == "" || a.Leader != z.Leader || a.RaftGroup != "" || a.Peers != 0 || z.Peers != 0 || b.Placement.Peer != a.Leader {
+		if a.ClusterName != z.ClusterName || a.Leader != z.Leader || b.Placement.Peer != a.Leader {
 			return Certificate{}, PlacementUnsettled
 		}
 	default:
-		if b.ConnectedCluster != "" || a.RaftGroup != "" || a.Peers != 0 || z.Peers != 0 || b.Placement.Peer != "" {
+		if b.ConnectedCluster != "" || b.Placement.Peer != "" {
 			return Certificate{}, PlacementUnsettled
 		}
 	}
-	return Certificate{LastSeq: a.LastSeq, Sent: b.BeforeSent, Created: a.Created, RaftGroup: a.RaftGroup}, ""
-}
-
-func sameStream(a, b StreamState) bool {
-	return !a.Created.IsZero() && a.Created.Equal(b.Created) && a.RaftGroup == b.RaftGroup
+	return Certificate{LastSeq: a.LastSeq, Sent: b.BeforeSent, Created: a.Created, RaftGroup: a.RaftGroup}, Refusal{}
 }
 
 func (s StreamState) Authoritative() bool {

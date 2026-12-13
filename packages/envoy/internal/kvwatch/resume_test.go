@@ -768,7 +768,7 @@ func (r *rollbackRig) requireRolledBack(t *testing.T) {
 // valuesCache is a recording Cache, as seen is, whose copy keeps each record's value, so a row reads
 // which of a key's revisions the copy holds. It records every record it was handed (Apply), every
 // read that began and every read that completed, and the key of every entry its copy stored
-// (Rows.Stored, the hook a store's holder-change and relay code hangs on).
+// (Rows.Stored).
 type valuesCache struct {
 	mu        sync.Mutex
 	values    kvwatch.Copy[string]
@@ -2382,7 +2382,8 @@ func TestAPreInvalidationReadCannotReestablishProof(t *testing.T) {
 		before func(t *testing.T, r *resumeRig, end *heldEnd)
 	}{
 		{name: "a whole read", before: func(t *testing.T, r *resumeRig, end *heldEnd) {
-			r.timers.last(t, scheduledEvery).fire()
+			askRead(t, r.w)
+			r.timers.last(t, rereadNow).fire()
 		}},
 		{name: "a resumed read", before: func(t *testing.T, r *resumeRig, end *heldEnd) {
 			r.outage(time.Second)
@@ -2391,7 +2392,7 @@ func TestAPreInvalidationReadCannotReestablishProof(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			end := newHeldEnd(t)
-			r := newResumeRig(t, []string{"a"}, []kvwatch.Option{kvwatch.WithScheduledRead(scheduledEvery)}, nil, end.step())
+			r := newResumeRig(t, []string{"a"}, nil, nil, end.step())
 			tc.before(t, r, end)
 			wait(t, end.reached, "the earlier read to deliver every record")
 			completed := len(r.cache.completions())
@@ -2720,11 +2721,6 @@ func TestTheWatchersOwnReReadsStayFullReads(t *testing.T) {
 		wait(t, end.handled, "the read's end to be handled")
 		streams.refuse(nil)
 		requireWholeReRead(t, r, creates, r.timers.last(t, 5*time.Second).fire)
-	})
-	t.Run("a scheduled read", func(t *testing.T) {
-		r := newResumeRig(t, []string{"a"}, []kvwatch.Option{kvwatch.WithScheduledRead(scheduledEvery)})
-		creates := testnats.FollowConsumerCreates(t, r.admin, testStream)
-		requireWholeReRead(t, r, creates, r.timers.last(t, scheduledEvery).fire)
 	})
 	t.Run("a stream that went back", func(t *testing.T) {
 		r := newRollbackRigWith(t, rollbackSetup{options: []kvwatch.Option{kvwatch.WithResumeAge(time.Hour)}})
@@ -3175,16 +3171,18 @@ func TestAFullReadKeepsTheFenceOfADeletedKeyUntilItCompletes(t *testing.T) {
 }
 
 // A resume after an interrupted whole read ends that read's marks and forgets what they held back,
-// with no sweep: a scheduled whole read is cut short by a disconnect while a local delete lands in
-// it, and the rewatch resumes from the retained proof. The resumed replay delivers the delete's
-// marker and its fence is forgotten, later deletes are forgotten as they arrive, the fence ends at
+// with no sweep: a caller-requested whole read is cut short by a disconnect while a local delete
+// lands in it, and the rewatch resumes from the retained proof. The resumed replay delivers the
+// delete's marker and its fence is forgotten, later deletes are forgotten as they arrive, the fence
+// ends at
 // the live keys, and a key the bucket lost by a purge of its subject is still held.
 func TestAResumeAfterAnInterruptedFullReadDrainsDeferredFences(t *testing.T) {
 	end := newHeldEnd(t)
-	r := newResumeRig(t, []string{"live", "local", "later", "hidden"}, []kvwatch.Option{kvwatch.WithScheduledRead(scheduledEvery)}, nil, end.step())
+	r := newResumeRig(t, []string{"live", "local", "later", "hidden"}, nil, nil, end.step())
 	r.purge(t, &natsgo.StreamPurgeRequest{Subject: "$KV." + testBucketName + ".hidden"})
-	r.timers.last(t, scheduledEvery).fire()
-	wait(t, end.reached, "the scheduled whole read to deliver every record")
+	askRead(t, r.w)
+	r.timers.last(t, rereadNow).fire()
+	wait(t, end.reached, "the whole re-read to deliver every record")
 	if err := r.kv.Delete("local"); err != nil {
 		t.Fatalf("delete local: %v", err)
 	}

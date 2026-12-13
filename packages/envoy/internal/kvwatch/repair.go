@@ -25,8 +25,6 @@ const (
 	timedOutCause    = "a timed-out scan"
 	recreatedCause   = "a recreated bucket"
 	unconfirmedCause = "a read whose stream could not be confirmed"
-	// scheduledCause is the read a completed read arms (WithScheduledRead, armScheduledRead).
-	scheduledCause = "a scheduled read"
 	// wentBackCause is the read a stream found back at a lower sequence under the same identity
 	// arms (rollBackLocked): the first of a new revision space, not a recreated bucket.
 	wentBackCause = "a stream that went back"
@@ -68,9 +66,9 @@ func (w *Watcher) readAgainLater(generation uint64, cause string) {
 // any armed before. cause names it in the line a failed re-read logs. A watcher with a re-read
 // backoff (WithRereadBackoff) waits by it instead of delay, counts the re-read toward the next
 // one's wait until a read completes (completeRead), and retires the current watcher (retire) unless
-// its copy follows the bucket: a scheduled read that failed to start (WithScheduledRead) leaves a
-// copy following, which that watcher still feeds. Its callers have read generation as current under
-// the same lock.
+// its copy follows the bucket: a re-read a caller asked for that failed to start (ReadAgain) leaves
+// a copy following, which that watcher still feeds. Its callers have read generation as current
+// under the same lock.
 func (w *Watcher) armReread(generation uint64, delay time.Duration, cause string) {
 	w.clearRereadArm()
 	if w.rereadBackoff.Max > 0 {
@@ -136,9 +134,9 @@ func (w *Watcher) retire() {
 
 // reread reads the bucket whole again for generation, whose read timed out, could not be confirmed,
 // was found to be of a bucket since recreated or of a stream that went back, missed its resume
-// deadline or was invalidated, or whose scheduled read is due (armScheduledRead), a caller asked
-// for (ReadAgain) or a missed change is due (missedChangePassed): never a resumed read, since each
-// of those says the copy needs a whole one. It reads only while generation is still current and
+// deadline or was invalidated, a caller asked for (ReadAgain) or a missed change is due
+// (missedChangePassed): never a resumed read, since each of those says the copy needs a whole one.
+// It reads only while generation is still current and
 // the watcher not stopped, since whatever moved the generation began a read of its own, and through
 // watch's expect, so a Rewatch that installs first wins. A re-read whose setup fails (the stream
 // read or the watcher's create; a recreated bucket deleted again, say) logs a WARN naming cause and
@@ -209,32 +207,6 @@ func (w *Watcher) clearRereadArm() {
 	}
 	w.rereadTimer.Stop()
 	w.rereadTimer = nil
-}
-
-// armScheduledRead arms generation's scheduled read (WithScheduledRead), a re-read of its bucket
-// (reread) after the scheduled interval, under mu, in place of any armed before; with no interval
-// it arms nothing. Its one caller is generation's read that completed (completeRead), so the wait
-// counts from the copy's last complete read, and none is armed while a read is under way: the
-// watch that installs the next read clears it. It is armed apart from the re-read a timed-out scan
-// or a recreate arms (scheduledTimer says why).
-func (w *Watcher) armScheduledRead(generation uint64) {
-	w.clearScheduledArm()
-	if w.scheduledInterval <= 0 {
-		return
-	}
-	w.scheduledTimer = w.after(w.scheduledInterval, func() { w.reread(generation, scheduledCause) })
-}
-
-// clearScheduledArm drops the armed scheduled read, under mu: a watch that installs (its read is
-// the one the wait was for), the current watcher's own end, a disconnect and Stop call it. A
-// callback of the wait already running reads nothing once the generation has moved (reread), and
-// a watch it starts is discarded when a newer one installed first (watch).
-func (w *Watcher) clearScheduledArm() {
-	if w.scheduledTimer == nil {
-		return
-	}
-	w.scheduledTimer.Stop()
-	w.scheduledTimer = nil
 }
 
 // reportUnrepaired logs the one ERROR for the stop nobody asked for that the watcher of generation

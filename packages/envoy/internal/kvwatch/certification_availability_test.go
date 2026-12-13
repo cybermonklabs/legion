@@ -446,7 +446,8 @@ func TestLaterCandidateFailureRetainsEarlierUsableSnapshot(t *testing.T) {
 				}
 			}
 			streams := &lateProofMetadata{JetStream: kv.Streams(), failLater: failure == "metadata"}
-			handle := bus.NewKeyValue(kv.Legacy(), scripted(kv, steps...).handle().WatchHandle(), streams)
+			script := scripted(kv, steps...)
+			handle := bus.NewKeyValue(kv.Legacy(), script.handle().WatchHandle(), streams)
 			cache := newValuesCache()
 			w := kvwatch.New("retained fallback", handle, cache, kvwatch.WithResumeAge(resumeAge), kvwatch.WithStreamProbeInterval(0))
 			t.Cleanup(w.Stop)
@@ -458,8 +459,13 @@ func TestLaterCandidateFailureRetainsEarlierUsableSnapshot(t *testing.T) {
 			if value, _ := cache.value("a"); value != "a" {
 				t.Fatal("retained candidate lost its buffered value")
 			}
-			if failure == "metadata" {
+			switch failure {
+			case "metadata":
 				eventually(t, "the rejected later candidate to stop", func() bool { return laterStops.Load() == 1 })
+			case "create":
+				if got := script.watches(); got != 12 {
+					t.Fatalf("certification made %d watch calls, want the kept candidate and all 11 failing later creates", got)
+				}
 			}
 			w.Stop()
 			w.End(testwait.Context(t))
