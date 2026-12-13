@@ -237,9 +237,8 @@ const projectCopiesLock = `select pg_advisory_xact_lock($1, hashtext($2))`
 // locks (store.LockOwner, "OWNR"), the owner lock gate (store.OwnerLockGateNamespace, "OWNG"),
 // duty's leases (duty.leaseNamespace, "LOOP"), a conditional edit's admission
 // (conditionalEditQueueLockNamespace), the test hooks (the api package's
-// testHookLockNamespace, "HOOK", taken only under DISPATCH_TEST_HOOKS), a person's marks (the
-// api package's personMarksLockNamespace, "MARK") and the boot's repository rename pass
-// (store.repoRenameLockNamespace, "RNAM"), and with the hashtext of a name by the
+// testHookLockNamespace, "HOOK", taken only under DISPATCH_TEST_HOOKS) and a person's marks (the
+// api package's personMarksLockNamespace, "MARK"), and with the hashtext of a name by the
 // issue-dependency locks (api's lockProjectIssueDependencies and the deployment's own,
 // lockDeploymentIssueDependencies); no two of those first keys are equal.
 const copiedAsksLockNamespace int32 = 0x434F5059
@@ -272,11 +271,11 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // package's personMarksLockNamespace), under which one person's writes of several mark rows take
 // turns, a conditional edit's admission's (conditionalEditQueueLockNamespace), the issue
 // dependencies' (api's
-// lockProjectIssueDependencies, hashtext('dispatch-issue-dependencies')), the one dependency lock
-// that is no project's, which every dependency write takes last (api's
-// lockDeploymentIssueDependencies, hashtext('dispatch-issue-dependencies-deployment')), and the
-// boot's repository rename pass's (store.repoRenameLockNamespace), so a copy lock cannot collide
-// with any of those. hashtext is 32 bits wide, so two projects can still share the second key.
+// lockProjectIssueDependencies, hashtext('dispatch-issue-dependencies')) and the one dependency
+// lock that is no project's, which every dependency write takes last (api's
+// lockDeploymentIssueDependencies, hashtext('dispatch-issue-dependencies-deployment')), so a copy
+// lock cannot collide with any of those. hashtext is 32 bits wide, so two projects can still share
+// the second key.
 // They then take turns on their copy bookkeeping and on nothing else, and
 // cannot deadlock: a holder takes the copy lock before any doc_settlements_pending row and before
 // any event append (TestCopyLockComesBeforeEveryPendingRowAndEvent), and an append takes only its
@@ -621,24 +620,9 @@ func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
 	return nil
 }
 
-// CopiesOf answers, sorted and once each, every other document of ask's owner showing a copy of it
-// (lockedCopiesOf), read in the transaction ctx joined, and marks nothing: a route that settles the
-// copies later in the same transaction (SettleCopiesOf) reads them first, to check who may write
-// each copy before its first document call. It takes the copy lock as lockedCopiesOf does, before
-// any pending row or event, and SettleCopiesOf takes it again in the same session, where an advisory
-// lock is re-entrant. ask is a block ask, its BlockID and BlockArtifactID set, and the caller holds
-// its owner lock, under which it read the ask.
-func (s *Service) CopiesOf(ctx context.Context, ask model.Ask) ([]string, error) {
-	tx, document, err := blockAskDocument(ctx, ask)
-	if err != nil {
-		return nil, err
-	}
-	return lockedCopiesOf(ctx, tx, nil, document)
-}
-
 // blockAskDocument is the transaction ctx joined and the document of ask, a block ask, with the
-// owner read in that transaction without locking it (documentOwner): what CopiesOf and
-// SettleCopiesOf read the copies of ask over.
+// owner read in that transaction without locking it (documentOwner): what SettleCopiesOf reads
+// the copies of ask over.
 func blockAskDocument(ctx context.Context, ask model.Ask) (pgx.Tx, documentAsks, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {

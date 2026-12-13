@@ -85,6 +85,7 @@ type loadRun struct {
 	Launched        int               `json:"launched"`
 	RankFallbacks   int               `json:"rankFallbacks"`
 	Rates           []loadRateReading `json:"rates,omitempty"`
+	GitHubMix       *loadGitHubMix    `json:"githubMix,omitempty"`
 	Started         time.Time         `json:"started"`
 	Ended           time.Time         `json:"ended"`
 	SchemaVersion   []int64           `json:"schemaVersions"`
@@ -135,6 +136,7 @@ func newRun(t *testing.T, shape func(scale float64) loadShape) (*loadRig, *loadR
 	run := &loadRun{Arm: in.arm, Legion: in.legion, Commit: in.commit, DelayMs: in.delay.Milliseconds(),
 		LiveIssuesSleep: in.liveIssuesSleep.Seconds(), PassReadSleep: in.passReadSleep.Seconds(), SleepPatch: in.sleepPatch, TurnPatch: in.turnPatch,
 		RankPatch: in.rankPatch, Scale: in.scale, Started: time.Now(),
+		GitHubMix: in.githubMix,
 		Shape: map[string]int{"live": s.live, "line": s.line, "holders": s.holders, "p0Holders": s.p0Holders, "cap": s.cap, "free": s.free,
 			"completions": s.completions, "reviewers": s.reviewers}}
 	r.resetStatements()
@@ -734,7 +736,7 @@ func TestAdmissionPassLoadCoalesce(t *testing.T) {
 		r.resetRates()
 		report.SeriesStart = time.Now()
 		ctx, cancel := context.WithTimeout(t.Context(), window)
-		pace(ctx, loadDispatchRate, func(int) { r.publishIssue(r.drawIssue(r.drawClass(mix))) })
+		pace(ctx, r.in.dispatchRate, func(int) { r.publishIssue(r.drawIssue(r.drawClass(mix))) })
 		cancel()
 		report.SeriesEnd = time.Now()
 		run.Rates = r.rates(window)[:1]
@@ -1133,6 +1135,205 @@ func TestAdmissionPassLoadKeepsUp(t *testing.T) {
 	r.writeReport("c-keeps-up", report)
 }
 
+// loadNineXReport is what c-keeps-up-9x read of the head: each minute's JetStream readings of the
+// consumers and the daemon's minute lines, with the measured GitHub mix in loadRun.
+type loadNineXReport struct {
+	loadRun
+	Window      float64                 `json:"windowSeconds"`
+	LoadStarted time.Time               `json:"loadStarted"`
+	Readings    [][]loadConsumerReading `json:"readings"`
+	Minutes     []loadMinuteReading     `json:"minutes"`
+}
+
+// TestAdmissionPassLoadKeepsUp9x drives c-keeps-up-9x: 30 minutes of Dispatch events at 2/s,
+// GitHub envelopes at nine times the measured rate in the measured mix, and listener wakes at
+// 1.5/s, each consumer read every minute.
+func TestAdmissionPassLoadKeepsUp9x(t *testing.T) {
+	// Not parallel: this arm owns its PostgreSQL, JetStream and tmux server.
+	r, run := newRun(t, func(scale float64) loadShape { return infraShape(scale, 0) })
+	report := loadNineXReport{}
+	window := cmp.Or(r.in.window, 30*time.Minute)
+	report.Window = window.Seconds()
+	r.step("load", func() {
+		r.resetRates()
+		report.LoadStarted = time.Now()
+		r.load(window, loadMixOf(t), nil, time.Minute, func() {
+			report.Readings = append(report.Readings, r.jetStreamReadings())
+		})
+		report.Readings = append(report.Readings, r.jetStreamReadings())
+		run.Rates = r.rates(window)
+	})
+	// The line of the window's last whole minute is written at that minute's end, which can come a
+	// little after the window; a daemon that writes no minute line at all is not waited for.
+	lastMinute := report.LoadStarted.Add(window).Truncate(time.Minute).Add(-time.Minute)
+	log, _ := r.awaitLog(2*time.Minute, func(l loadLog) bool {
+		return len(l.Minutes) == 0 || !l.Minutes[len(l.Minutes)-1].Minute.Before(lastMinute)
+	})
+	report.Minutes = log.Minutes
+	r.finish(run)
+	report.loadRun = *run
+	r.writeReport("c-keeps-up-9x", report)
+}
+
+// headOnlyRefusal is why a head-only check's run is no measurement, or "": it names no measured
+// GitHub mix, its window is not want, it is not at the Verification's run line (loadMeasuredShapeRefusal), or
+// its stated GitHub rate is not factor times the mix's (loadMixRateRefusal).
+func headOnlyRefusal(check string, run loadRun, window float64, want time.Duration, factor float64) string {
+	if run.GitHubMix == nil {
+		return "no measured GitHub mix"
+	}
+	if window != want.Seconds() {
+		return fmt.Sprintf("%s requires a %s load", check, want)
+	}
+	if why := loadMeasuredShapeRefusal(run.Scale, run.LiveIssuesSleep, run.PassReadSleep); why != "" {
+		return why
+	}
+	for _, rate := range run.Rates {
+		if rate.Kind == "github" {
+			return loadMixRateRefusal(rate.Stated, run.GitHubMix.Rate, factor)
+		}
+	}
+	return "the run recorded no GitHub rate"
+}
+
+func judgeKeepsUp9x(t *testing.T, dir string) []loadResult {
+	report, ok := readReport[loadNineXReport](t, dir, "head", "c-keeps-up-9x")
+	if !ok {
+		return nil
+	}
+	var readings []loadPendingReading
+	var summary []string
+	for _, minute := range report.Readings {
+		for _, sample := range minute {
+			readings = append(readings, loadPendingReading{At: sample.At, Consumer: sample.Consumer, Pending: sample.Pending, Age: sample.NextAge, Error: sample.Error})
+		}
+	}
+	if len(report.Readings) > 0 {
+		for _, sample := range report.Readings[len(report.Readings)-1] {
+			summary = append(summary, fmt.Sprintf("%s age=%.3fs pending=%d error=%q", sample.Consumer, sample.NextAge, sample.Pending, sample.Error))
+		}
+	}
+	outcome, reason := judgeNineX(report.LoadStarted, report.LoadStarted.Add(time.Duration(report.Window*float64(time.Second))), report.Minutes, readings, loadConsumers)
+	if why := notRun(report.loadRun); why != "" {
+		outcome, reason = "not-run", why+"; "+reason
+	}
+	if why := headOnlyRefusal("c-keeps-up-9x", report.loadRun, report.Window, 30*time.Minute, 9); why != "" {
+		outcome, reason = "not-run", why+"; "+reason
+	}
+	return []loadResult{{"c-keeps-up-9x", "head", outcome, reason + "; JetStream at the end: " + strings.Join(summary, ", ")}}
+}
+
+type loadHotTreeReport struct {
+	loadRun
+	Window     float64             `json:"windowSeconds"`
+	BurstStart time.Time           `json:"burstStart"`
+	BurstEnd   time.Time           `json:"burstEnd"`
+	HotTree    string              `json:"hotTree"`
+	Events     []loadObservedEvent `json:"events"`
+	AckPatch   string              `json:"ackPatch"`
+	// StoppedAtBurstEnd is the stop-before-drain control (loadHotTreeStopEnv): the daemon stopped
+	// at the burst's end with no drain wait.
+	StoppedAtBurstEnd bool `json:"stoppedAtBurstEnd"`
+}
+
+func TestAdmissionPassLoadHotTree(t *testing.T) {
+	// Not parallel: this arm owns its PostgreSQL, JetStream and tmux server.
+	r, run := newRun(t, func(scale float64) loadShape { return infraShape(scale, 0) })
+	window := cmp.Or(r.in.window, 20*time.Minute)
+	hot := r.issue(r.seed.holders[0])
+	if hot == nil || hot.pr == 0 {
+		t.Fatal("the first seeded tree has no pull request")
+	}
+	stop := os.Getenv(loadHotTreeStopEnv) == "burst-end"
+	report := loadHotTreeReport{Window: window.Seconds(), HotTree: hot.tree, AckPatch: os.Getenv(loadAckPatchEnv), StoppedAtBurstEnd: stop}
+	r.step("load", func() {
+		r.resetRates()
+		start := time.Now()
+		report.BurstStart = start.Add(5 * time.Minute)
+		report.BurstEnd = report.BurstStart.Add(time.Minute)
+		// The burst's start, for a control's scratch commit to gate its hold on
+		// (loadBurstStartDaemonEnv): written before the burst begins.
+		if err := os.WriteFile(r.loadBurstStartFile(), []byte(report.BurstStart.UTC().Format(time.RFC3339Nano)+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		r.observer = &loadEventObserver{}
+		ctx, cancel := context.WithCancel(t.Context())
+		observed := make(chan struct{})
+		go func() { defer close(observed); r.observeEvents(ctx) }()
+		burstDone := make(chan struct{})
+		go func() {
+			defer close(burstDone)
+			for n := range 1000 {
+				due := report.BurstStart.Add(time.Duration(n) * time.Minute / 1000)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(time.Until(due)):
+				}
+				r.publishChecksID(hot, n+1, fmt.Sprintf("hot-%d", n), "hot")
+			}
+		}()
+		loaded := window
+		if stop {
+			// The control's publishers stop with the burst, and the daemon stops at once after:
+			// no drain wait, so whatever the burst left unfinished stays unfinished.
+			loaded = report.BurstEnd.Sub(start)
+		}
+		r.load(loaded, loadMixOf(t), nil, time.Minute, nil)
+		if stop {
+			<-burstDone
+			r.stop()
+		} else {
+			// The run ends when every envelope published by the window's end has completed, or
+			// loadHotTreeDrain after it: an envelope published in the window's last second has had
+			// no time to complete, and one still without a completion then counts as a failure.
+			testwait.Holds(loadHotTreeDrain, 100*time.Millisecond, func() bool { return r.observer.unfinished() == 0 })
+		}
+		cancel()
+		<-burstDone
+		<-observed
+		r.observeEventPoll(t.Context())
+		r.recordProcessedAt(t.Context())
+		report.Events = r.observer.snapshot()
+		run.Rates = r.rates(loaded)
+	})
+	r.finish(run)
+	report.loadRun = *run
+	r.writeReport("c-hot-tree", report)
+}
+
+func judgeHotTree(t *testing.T, dir string) []loadResult {
+	report, ok := readReport[loadHotTreeReport](t, dir, "head", "c-hot-tree")
+	if !ok {
+		return nil
+	}
+	failures, pooled := hotTreeFailures(report.Events, report.HotTree, report.BurstStart, report.BurstEnd)
+	hot := 0
+	for _, event := range report.Events {
+		if strings.HasPrefix(event.ID, "hot-") {
+			hot++
+		}
+	}
+	if hot != 1000 {
+		failures = append(failures, fmt.Sprintf("published %d of 1000 hot events", hot))
+	}
+	outcome, reason := "pass", fmt.Sprintf("%d events observed, %d hot", len(report.Events), hot)
+	if len(failures) != 0 {
+		outcome, reason = "fail", strings.Join(failures, "; ")
+	}
+	reason += "; context: " + pooled
+	if report.StoppedAtBurstEnd {
+		reason += "; the stop-before-drain control: the daemon stopped at the burst's end"
+	}
+	if why := notRun(report.loadRun); why != "" {
+		outcome, reason = "not-run", why+"; "+reason
+	}
+	if why := headOnlyRefusal("c-hot-tree", report.loadRun, report.Window, 20*time.Minute, 1); why != "" {
+		outcome, reason = "not-run", why+"; "+reason
+	}
+	return []loadResult{{"c-hot-tree", "head", outcome, reason}}
+}
+
 // medianOf is the median of of's durations over items, in seconds, 0 for none.
 func medianOf[T any](items []T, of func(T) time.Duration) float64 {
 	if len(items) == 0 {
@@ -1197,6 +1398,8 @@ func TestAdmissionPassLoadJudge(t *testing.T) {
 	results = append(results, judgeCoalesce(t, dir)...)
 	results = append(results, judgeSameDecisions(t, dir)...)
 	results = append(results, judgeKeepsUp(t, dir)...)
+	results = append(results, judgeKeepsUp9x(t, dir)...)
+	results = append(results, judgeHotTree(t, dir)...)
 	keepsUpBase, haveKeepsUpBase := readReport[loadRun](t, dir, "base", "c-keeps-up")
 	var keepsUpRef *loadRun
 	if haveKeepsUpBase && keepsUpBase.StageFacts > 0 {
@@ -1205,7 +1408,11 @@ func TestAdmissionPassLoadJudge(t *testing.T) {
 	for _, check := range strings.Fields(os.Getenv("ADMISSION_LOAD_CHECKS")) {
 		base, haveBase := readReport[loadRun](t, dir, "base", check)
 		head, haveHead := readReport[loadRun](t, dir, "head", check)
-		for _, arm := range []string{"base", "head"} {
+		arms := []string{"base", "head"}
+		if check == "c-keeps-up-9x" || check == "c-hot-tree" {
+			arms = []string{"head"}
+		}
+		for _, arm := range arms {
 			if !slices.ContainsFunc(results, func(r loadResult) bool { return r.check == check && r.arm == arm }) {
 				results = append(results, loadResult{check, arm, "not-run", "the driver produced no report"})
 			}
