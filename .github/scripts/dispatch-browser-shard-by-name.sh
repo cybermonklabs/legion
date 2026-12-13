@@ -79,7 +79,7 @@ if [ "${1:-}" = run ]; then
   out="$RUNNER_TEMP/bazel-test/$job-$unit-$leg"
   mkdir -p "$out"
   exec bazel test --config=ci "${flags[@]}" --nozip_undeclared_test_outputs \
-    --remote_download_outputs=all --build_event_json_file="$out/bep.json" \
+    --remote_download_outputs=all --nobuild_event_json_file_path_conversion --build_event_json_file="$out/bep.json" \
     "//packages/dispatch:e2e_${profile//-/_}"
 fi
 
@@ -94,5 +94,5 @@ bazel test --config=ci \
   "${legacy_flags[@]}" --test_env=DISPATCH_E2E_PG_CONNECTIONS \
   --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH \
   --test_env=LC_ALL --test_env=LANG --nozip_undeclared_test_outputs \
-  --remote_download_outputs=all --build_event_json_file="$out/bep.json" \
+  --remote_download_outputs=all --nobuild_event_json_file_path_conversion --build_event_json_file="$out/bep.json" \
   "//packages/dispatch:e2e_${lane//-/_}_shard_${shard}"

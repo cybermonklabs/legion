@@ -246,6 +246,7 @@ Prepared profiles retain those candidates and their negative lookup records with
 The four alone profiles keep the unchanged image's PostgreSQL 18 binaries and producer-selected `pg_config` support trees.
 Multiprocess, embedder and ask-card keep the native digest-pinned Docker provider, image defaults, Unix sockets and stall semantics.
 These targets use the shared Bun checkout publisher and tool executor and retain their reports through the existing BEP restorer.
+The report restorer requires local file references in the BEP, so direct and configured invocations disable JSON path conversion while keeping remote caching and complete output downloads.
 Ask-card's configured catalog entry now executes its sole public Bazel label; its empty-plan reusable-workflow route runs the same label directly.
 The configured action still does not consume prepared image/settings JSON, and the existing Chromium screenshot capture does not prove Firefox/WebKit dynamic-module completeness.
 Configured transport, per-selection native reads and scheduled-pair evidence remain separate prerequisites.
