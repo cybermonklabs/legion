@@ -44,7 +44,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"components_reason_tree. The Legion daemon uses exclude=artifacts for its IssueRow read. This route " +
 			"does not read at a past cut. A read-only token that carries a cut receives 403 " +
 			contracts.DispatchAsOfTokenNotServed + ". This route rejects undeclared query keys with 400 QUERY_KEY_UNKNOWN " +
-			"before any issue lookup. A server that predates exclude names that key in the refusal.",
+			"when named once or 400 INVALID_QUERY when named more than once, before any issue lookup. A server " +
+			"that predates exclude names that key in the refusal.",
 		Handler:  s.getIssueV2,
 		Resource: "issues", Kind: kindItem, Key: "{key}",
 		Query:    issueReadV2Query{},
