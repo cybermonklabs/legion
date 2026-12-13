@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -33,13 +32,15 @@ const noDockerForLeftSettings = "no docker on PATH, so the test cannot start the
 	"LEGION_TEST_* variable: CI's daemon-go job runs it in a step of its own, and elsewhere it runs where docker is on PATH, " +
 	"starting both servers itself."
 
-// The test's two waits, which give a left timeout of 50 ms time to act inside a transaction of the
+// The test's waits, which give a left timeout of 50 ms time to act inside a transaction of the
 // client, whose own statements end before one would. The admin holds the row of the case's session
 // FOR UPDATE while the client's Append waits for it, for leftRowHold from the moment the watcher
 // sees the Append wait (heldAppend), which a left statement_timeout or lock_timeout of 50 ms
-// cancels; and the tracer waits leftPause, sending nothing, before the second statement of the
-// case's first Read transaction, in which a left idle_in_transaction_session_timeout of 50 ms ends
-// the connection.
+// cancels; the tracer waits leftPause, sending nothing, before the second statement of the case's
+// first Read transaction, in which a left idle_in_transaction_session_timeout of 50 ms ends the
+// connection; and it waits leftPause again before the ROLLBACK of the case's first Written, whose
+// work the missing tables refused, in which a left idle_in_transaction_session_timeout of 50 ms
+// ends the connection where the refusal set the opening's value back.
 const (
 	leftRowHold = 150 * time.Millisecond
 	leftPause   = 150 * time.Millisecond
@@ -692,6 +693,21 @@ func pauseInNextTransaction(trace *tracer) {
 	})
 }
 
+// pauseBeforeRollback has trace wait leftPause, sending nothing, before the next ROLLBACK its
+// connection sends, which follows an error, so that a left idle_in_transaction_session_timeout acts
+// while the transaction the error aborted waits for it: under the client, after the opening's
+// SAVEPOINT, which keeps each value the opening set until that ROLLBACK; under the control, after
+// its BEGIN, where the left value holds.
+func pauseBeforeRollback(trace *tracer) {
+	paused := false
+	trace.hook(func(_ *pgx.Conn, sql string) {
+		if !paused && strings.EqualFold(sql, "rollback") {
+			paused = true
+			time.Sleep(leftPause)
+		}
+	})
+}
+
 // backendReads is the backend a statement on conn reaches and probe, an expression of one text
 // value, as it reads there ("" for no probe), in one statement of the test's own (ownRead).
 func backendReads(ctx context.Context, conn *pgx.Conn, probe string) (uint32, string, error) {
@@ -908,7 +924,10 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 	if _, err := r.admin.Exec(ctx, "DROP TABLE IF EXISTS public.omp_session_files, public.omp_session_files_parts"); err != nil {
 		t.Fatalf("drop the tables: %v", err)
 	}
-	if at, found, err := client.written(ctx, path); o.ran("Written with the tables missing", err) != nil || found {
+	pauseBeforeRollback(trace)
+	at, found, err := client.written(ctx, path)
+	trace.hook(nil)
+	if o.ran("Written with the tables missing", err) != nil || found {
 		o.fail(condOperations, "Written with the tables missing = %v, %t, %v; want no session", at, found, err)
 	}
 	if err := o.ran("CreateTables", client.createTables(ctx)); err != nil {
@@ -1041,42 +1060,20 @@ func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string
 	return shown, unseen
 }
 
-// leftTries is how many times entryCase tries a case whose backend the server ended by its left
-// idle_in_transaction_session_timeout while an error had aborted the client's transaction
-// (endedAborted).
-const leftTries = 3
-
 // entryCase runs c, a case of an entry (or the empty search_path, or the unrepairable server
-// connection), and answers the outcome of its last try (entryTry). A try whose backend the server
-// ended by its left idle_in_transaction_session_timeout while an error had aborted the client's
-// transaction (endedAborted) says nothing of the client: the rest of the case ran on the new
-// connection the client opened in its place, which holds nothing left, so the case runs again, up
-// to leftTries times. A backend that ended any other way fails the case at once.
+// connection): it leaves c on the server connection the client then gets, runs the operations on
+// the package's client, or, where control, on the control's, but for a case that names a query
+// mode, which a control runs the package's own client in, and computes the case's conditions. A
+// control records nothing for the log rule. Directly, the client's Conn is built around a
+// connection on which the test sent c's left statement, with a tracer in its configuration, which
+// each connection the client opens in its place keeps. Through PgBouncer, the test sends the
+// statement from a client of the pool leftset and closes it, and the client then connects through
+// the same pool, whose one server connection PgBouncer hands it. Either way the Conn sends in c's
+// query mode (tracedConnIn).
 func (r *leftRun) entryCase(t *testing.T, c leftCase, control bool) *leftOutcome {
 	t.Helper()
-	for try := 1; ; try++ {
-		o, ended := r.entryTry(t, c, control)
-		if !ended || try == leftTries {
-			return o
-		}
-		t.Logf("left-setting case %s %q: try %d of %d: %s; the case runs again", r.name, c.name, try, leftTries, o.failure(condPID))
-	}
-}
-
-// entryTry is one try of c: it leaves c on the server connection the client then gets, runs the
-// operations on the package's client, or, where control, on the control's, but for a case that
-// names a query mode, which a control runs the package's own client in, and computes the case's
-// conditions; ended reports whether the server ended the backend c was left on in an aborted
-// transaction (endedAborted). A control records nothing for the log rule. Directly, the client's
-// Conn is built around a connection on which the test sent c's left statement, with a tracer in
-// its configuration, which each connection the client opens in its place keeps. Through PgBouncer,
-// the test sends the statement from a client of the pool leftset and closes it, and the client then
-// connects through the same pool, whose one server connection PgBouncer hands it. Either way the
-// Conn sends in c's query mode (tracedConnIn).
-func (r *leftRun) entryTry(t *testing.T, c leftCase, control bool) (o *leftOutcome, ended bool) {
-	t.Helper()
 	ctx := context.Background()
-	o = newLeftOutcome(condOperations, condData, condTemp, condApp, condIsolation)
+	o := newLeftOutcome(condOperations, condData, condTemp, condApp, condIsolation)
 	trace := &tracer{}
 	var conn *Conn
 	var left uint32
@@ -1121,10 +1118,6 @@ func (r *leftRun) entryTry(t *testing.T, c leftCase, control bool) (o *leftOutco
 		switch {
 		case err != nil:
 			o.fail(condPID, "the read on the client's backend after the case failed: %v", err)
-		case pid != left && r.endedAborted(t, left):
-			ended = true
-			o.fail(condPID, "after the case the client's server connection is backend %d, not %d, the one the entry was left on: the server "+
-				"ended %d by its idle_in_transaction_session_timeout while an error had aborted the client's transaction", pid, left, left)
 		case pid != left:
 			o.fail(condPID, "after the case the client's server connection is backend %d, want %d, the one the entry was left on", pid, left)
 		case value != leftValue:
@@ -1153,7 +1146,7 @@ func (r *leftRun) entryTry(t *testing.T, c leftCase, control bool) (o *leftOutco
 			o.fail(condClosed, "backend %d, which the client cannot repair, is still in pg_stat_activity %s after the case", left, leftBound)
 		}
 	}
-	return o, ended
+	return o
 }
 
 // leaveOn sends c's left statement on conn, one of the test's own, and answers the backend it went
@@ -1583,7 +1576,19 @@ func (r *leftRun) run(t *testing.T, cases []leftCase, fixed []leftFixed, control
 // the client sent its lines before its answer, so by then the log holds them all.
 func (r *leftRun) holdLog(t *testing.T) {
 	t.Helper()
-	jsonlog := r.markedLog(t)
+	ctx := context.Background()
+	mark := fmt.Sprintf("left-setting log mark %s %d", r.name, time.Now().UnixNano())
+	if _, err := r.watcher.Exec(ctx, "SELECT '"+mark+"'"); err != nil {
+		t.Fatalf("write the log's mark: %v", err)
+	}
+	var jsonlog []byte
+	if !testwait.Holds(leftBound, 100*time.Millisecond, func() bool {
+		var err error
+		jsonlog, err = os.ReadFile(r.server.log)
+		return err == nil && bytes.Contains(jsonlog, []byte(mark))
+	}) {
+		t.Fatalf("the server's log %s holds no line of the statement %q %s after it ran", r.server.log, mark, leftBound)
+	}
 	statements, other, problems := clientStatementsInLog(jsonlog, r.pids)
 	r.statements, r.other = statements, len(other)
 	t.Logf("left-setting %s log rule: %d statements of the client on %d backends, %d under another name, %d problems",
@@ -1595,45 +1600,6 @@ func (r *leftRun) holdLog(t *testing.T) {
 		t.Errorf("the server's log holds %d statements of the client, fewer than the %d openings it sent, so it did not log each of its "+
 			"transactions on the backends the test read", statements, r.openings)
 	}
-}
-
-// markedLog is the server's log once a statement the watcher sends now is in it: the log collector
-// writes what each backend sent it in order, and a backend writes its lines before its answer or
-// its exit, so by then the log holds every line written before the statement ran.
-func (r *leftRun) markedLog(t *testing.T) []byte {
-	t.Helper()
-	mark := fmt.Sprintf("left-setting log mark %s %d", r.name, time.Now().UnixNano())
-	if _, err := r.watcher.Exec(context.Background(), "SELECT '"+mark+"'"); err != nil {
-		t.Fatalf("write the log's mark: %v", err)
-	}
-	var jsonlog []byte
-	if !testwait.Holds(leftBound, 100*time.Millisecond, func() bool {
-		var err error
-		jsonlog, err = os.ReadFile(r.server.log)
-		return err == nil && bytes.Contains(jsonlog, []byte(mark))
-	}) {
-		t.Fatalf("the server's log %s holds no line of the statement %q %s after it ran", r.server.log, mark, leftBound)
-	}
-	return jsonlog
-}
-
-// endedAborted reports whether the server's log shows backend pid ended by its
-// idle_in_transaction_session_timeout while an error had aborted its transaction: a FATAL line of
-// SQLSTATE 25P03 from that pid in the state "idle in transaction (aborted)". The abort sets each
-// SET LOCAL of the client's opening back (AtEOXact_GUC, from AbortTransaction in
-// src/backend/access/transam/xact.c at REL_16_16), so a left idle_in_transaction_session_timeout
-// of 50 ms is in force again until the client's ROLLBACK reaches the server, and a server or a
-// client slow for that long has the backend ended there.
-func (r *leftRun) endedAborted(t *testing.T, pid uint32) bool {
-	t.Helper()
-	for _, line := range bytes.Split(r.markedLog(t), []byte("\n")) {
-		var record logRecord
-		if json.Unmarshal(line, &record) == nil && record.PID != nil && *record.PID == pid && record.Severity == "FATAL" &&
-			record.Code == idleInTransactionEnd && record.State == "idle in transaction (aborted)" {
-			return true
-		}
-	}
-	return false
 }
 
 // pgBouncerAnswer is PgBouncer's answer to SHOW VERSION on its admin console: PgBouncer
@@ -1687,16 +1653,17 @@ func postgresVersion(t *testing.T, conn *pgx.Conn) string {
 // which the server's own parameters of context user must not outgrow (userSettings); the pooled run
 // leaves out the six parameters PgBouncer resets for each client (poolerResets). Each case leaves
 // its entry with the entry's session-level statement on the server connection the client then gets
-// and runs the client's operations on it (operate): Written with the tables missing, CreateTables,
-// Import, Written, FindByID, Read, an Import PostgreSQL refuses, an Append while the admin holds
-// the row, Replace and Read, each at a session of the case's own whose content holds a multi-byte
-// character. It wants each condition to hold, each named when it fails: operations, data, temp,
-// app, isolation and pid (leftConditions). Each run's fixed cases are an empty search_path, one
-// server connection the client cannot repair, four in a row directly or a pool of four with three
-// through PgBouncer, and the database's read-only default (fixedCases); and each run's count of
-// cases must be its entries plus its fixed cases. Its controls run the helper as it stood before the
-// openings (beforeOpenings) on the entries and the fixed cases it breaks, and, through PgBouncer,
-// the client in pgx's default query mode on one entry, and each must fail the condition it names
+// and runs the client's operations on it (operate): Written with the tables missing, whose
+// ROLLBACK the test holds back for leftPause, CreateTables, Import, Written, FindByID, Read, an
+// Import PostgreSQL refuses, an Append while the admin holds the row, Replace and Read, each at a
+// session of the case's own whose content holds a multi-byte character. It wants each condition
+// to hold, each named when it fails: operations, data, temp, app, isolation and pid
+// (leftConditions). Each run's fixed cases are an empty search_path, one server connection the
+// client cannot repair, four in a row directly or a pool of four with three through PgBouncer, and
+// the database's read-only default (fixedCases); and each run's count of cases must be its entries
+// plus its fixed cases. Its controls run the helper as it stood before the openings
+// (beforeOpenings) on the entries and the fixed cases it breaks, and, through PgBouncer, the client
+// in pgx's default query mode on one entry, and each must fail the condition it names
 // (leftControls).
 // At the end of each run the server's jsonlog shows legion-session-client on every statement of
 // every transaction of the client (holdLog). The test's last line is its summary, which CI's run
