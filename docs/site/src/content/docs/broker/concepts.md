@@ -10,6 +10,27 @@ the code that implements it, so you can check the page against the source. A `BR
 of the broker's settings; the [configuration reference](/legion/broker/reference/config/), generated
 from the loader, gives each one's default and accepted values.
 
+## Database migrations
+
+Serving boot applies pending transactional migrations and the closed numbered concurrent set:
+`0061_person_signin_tokens.up.sql` and `0062_person_signin_credentials.up.sql`, which provide the
+sign-in revoke lookups.
+It stops before the first pending timestamped concurrent file and leaves that file and every later
+pending file for `envoy-broker migrate`.
+That explicit command applies every pending file in version order; run it before rolling out a
+release with timestamped concurrent migrations, including on a database that still needs `0061`
+and `0062`.
+
+The canonical registry in `internal/cipher/store/advisory` preserves ten deployed lock classes.
+An explicit command holds `MigrationRunner()` for its whole run.
+It takes `MixedMigration()` (`8330002`) second, only through each closed numbered file's check,
+build and version record, then releases it before unrelated work.
+Serving boot takes only `MixedMigration()`, only while one of those two files is pending, and
+rechecks the version table under that key before building.
+Both runners poll without an open transaction, snapshot or advisory waiter, hold no `8330001`
+transaction lock during a poll or build, acknowledge each unlock before resetting the connection,
+and discard a backend when an acquisition or unlock answer is uncertain.
+
 ## Sessions and enrollment
 
 An **agent session** is one running agent and everything it starts. On a machine, it is the
@@ -62,10 +83,9 @@ neither (`<service account>==`): such a token acts as the account itself, names 
 service, and Dispatch records its writes under that account. An entry of that setting that names a
 project names its person. An entry of that setting whose fixed session is
 `legion-daemon:<its own project>` is a Legion daemon's own, and its token holds the OAuth scope
-`legion-status` too. Dispatch reads that scope (`DISPATCH_LEGION_STATUS_SCOPE`): where that setting
-is on, a write of a Legion issue's status needs it or the `person` scope, but for a status write of
-the architect of an issue above, which writes with its own broker token. No other token the exchange
-mints holds `legion-status`, whatever session it carries. A job entry, of
+`legion-status` too. Dispatch reads that scope as the proof of the daemon's own token for its step
+records, its plans and its role-holder publications. No other token the exchange mints holds
+`legion-status`, whatever session it carries. A job entry, of
 `BROKER_EXCHANGE_JOB_ACCOUNTS`, gives the pod's token its projects and no person: the token names
 the account as its service and holds no OAuth scope, so a route that needs one refuses it before
 Dispatch's project check runs. For an entry that names one project, that check judges the token as
@@ -92,7 +112,7 @@ for `read` is refused `invalid_request`: a job's token is minted whole, with no 
 the projects that the same trade would have named, and it writes nothing. Its project scope is
 the narrowed word of the one it would have had: `read-named`, `read-person` or `read-none`. It
 holds `read`, and `person` beside it when it acts for a person, never `approve` and never
-`legion-status`, so a Legion daemon's read token writes no status either. The trade may
+`legion-status`, so a Legion daemon's read token writes none of the daemon's records either. The trade may
 also name a cut (`as_of`), the past time the token reads at: an RFC 3339 time no later than the
 trade.
 Dispatch answers a token with a cut as of its cut on each `/api/v1` route that answers `as_of`.

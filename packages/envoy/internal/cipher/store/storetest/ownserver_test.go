@@ -170,11 +170,8 @@ var postgresLibraries = "/usr/lib/postgresql"
 // which fail on an older one. It looks first in the directory pg_config --bindir names where
 // pg_config is on the PATH, as on a Debian or Ubuntu machine, whose server programs are off the
 // PATH, and at the two the PATH gives where it is not; then in each postgresLibraries/<major>/bin,
-// newest major first, where Debian and Ubuntu install each server major, since the first place
-// can give an older major than another installed beside it: CI's runner image holds 16 there, and
-// the envoy-go job installs 18 beside it (.github/workflows/ci-job-envoy-go.yaml). It takes the
-// first place that gives both programs and whose postgres prints a major of the floor or later
-// for --version.
+// newest major first, where Debian and Ubuntu install each server major. It takes the first place
+// that gives both programs and whose postgres prints a major of the floor or later for --version.
 //
 // Where no place gives both programs, the answer is a serverUnavailable naming what each place
 // lacks. Where a place gives both but none prints such a major, it is an error naming the floor and

@@ -56,6 +56,7 @@ const (
 	migrationRunnerClass
 	onePasswordBudgetClass
 	auditMarkClass
+	mixedMigrationClass
 )
 
 // This is the only class list. The JSON expressions deliberately hash the bound
@@ -77,6 +78,9 @@ var classes = [...]lockClass{
 	// is neither store.Migrate's 8330001 nor enroll's serving lock 8330019.
 	onePasswordBudgetClass: class("onepassword-budget", Bigint, "8330042", ""),
 	auditMarkClass:         class("audit-mark", Text, "hashtextextended('cipher-audit-mark:', 0)", "cipher-audit-mark:"),
+	// An earlier release's boot holds this session key while it builds and records the numbered
+	// concurrent indexes, so the explicit runner holds the same key around those indexes alone.
+	mixedMigrationClass: class("mixed-migration", Bigint, "8330002", ""),
 }
 
 // Reserved for the observation consumers, which must join this registry rather
@@ -120,6 +124,7 @@ func ProjectStandingMissing() Key { return Key{class: &classes[projectStandingCl
 func StoretestTemplate() Key      { return Key{class: &classes[storetestTemplateClass]} }
 func MigrationRunner() Key        { return Key{class: &classes[migrationRunnerClass]} }
 func OnePasswordBudget() Key      { return Key{class: &classes[onePasswordBudgetClass]} }
+func MixedMigration() Key         { return Key{class: &classes[mixedMigrationClass]} }
 
 // AuditMark elects one marker transaction until that transaction ends.
 func AuditMark() Key { return Key{class: &classes[auditMarkClass]} }

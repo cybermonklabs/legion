@@ -2,7 +2,7 @@
 # must fail: migration-runner-exclusion
 --- a/packages/envoy/internal/cipher/store/migrate.go
 +++ b/packages/envoy/internal/cipher/store/migrate.go
-@@ -167,6 +167,9 @@
+@@ -216,6 +216,9 @@
  		if err != nil {
  			return runner, nil, fmt.Errorf("lock the migration runner: %w", err)
  		}
