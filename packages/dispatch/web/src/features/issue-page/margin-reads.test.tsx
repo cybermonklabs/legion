@@ -7,7 +7,6 @@ import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import type { Artifact } from "../../api/types";
-import { answerOpenAsks } from "../inbox/inbox-fixture";
 import { specArtifact } from "../margin/margin-fixture";
 import { type MarginOwner, type MarkPlacement, useMarginItems } from "../margin/useMarginItems";
 import { ReferencedBy } from "../refs/ReferencedBy";
@@ -37,13 +36,13 @@ afterEach(() => {
   restoreWindowFocus();
 });
 
-/** Every read the margin of an issue sends on its Comments tab with no pin: the open asks
- *  (`openAsksQuery`), the reader's state, the issue's comments and its asks (`useAnsweredAsks`). */
+/** Every read the margin of an issue sends on its Comments tab with no pin: the reader's state,
+ *  the issue's comments and its asks (`useAnsweredAsks`), whose open ones it shows. It reads no
+ *  Inbox: a read of `/api/v1/inbox` reaches the network, which fails the row. */
 interface MarginReads {
   readonly getMyState: Mock<typeof api.getMyState>;
   readonly listComments: Mock<typeof api.listComments>;
   readonly listIssueAsks: Mock<typeof api.listIssueAsks>;
-  readonly listOpenAsks: Mock<typeof api.listOpenAsks>;
 }
 
 /** Each of the margin's reads, answered empty. */
@@ -52,7 +51,6 @@ function stubMarginReads(): MarginReads {
     getMyState: spyOn(api, "getMyState").mockResolvedValue({}),
     listComments: spyOn(api, "listComments").mockResolvedValue([]),
     listIssueAsks: spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    listOpenAsks: answerOpenAsks([]),
   };
   restore = () => {
     for (const read of Object.values(reads)) read.mockRestore();
@@ -123,8 +121,8 @@ const BESIDE = [
 // them the same way: a window focus past the app's 30 s staleness reads neither again. Beside the
 // shown spec it reads the decisions too, which the outline also reads under this key and keeps
 // fresh by events, and the same focus reads them again no more than it reads the asks and the
-// comments. The open asks and the reader's state keep the app's defaults there too, so their
-// second read shows the focus was handled.
+// comments. The reader's state keeps the app's defaults there too, so its second read shows the
+// focus was handled.
 test.each(BESIDE)(
   "in Details beside %s, a focus past 30 s sends no read of the margin's asks, comments or decisions",
   async (_beside, spec) => {
@@ -135,10 +133,7 @@ test.each(BESIDE)(
     try {
       await firstAnswers(client, reads, decisions);
       await focusPastStaleness(client);
-      await waitFor(() => {
-        expect(reads.listOpenAsks).toHaveBeenCalledTimes(2);
-        expect(reads.getMyState).toHaveBeenCalledTimes(2);
-      });
+      await waitFor(() => expect(reads.getMyState).toHaveBeenCalledTimes(2));
       expect(reads.listIssueAsks).toHaveBeenCalledTimes(1);
       expect(reads.listComments).toHaveBeenCalledTimes(1);
       if (decisions !== undefined) expect(decisions).toHaveBeenCalledTimes(1);
@@ -161,7 +156,6 @@ test.each(BESIDE)(
       await firstAnswers(client, reads, decisions);
       await focusPastStaleness(client);
       await waitFor(() => {
-        expect(reads.listOpenAsks).toHaveBeenCalledTimes(2);
         expect(reads.getMyState).toHaveBeenCalledTimes(2);
         expect(reads.listIssueAsks).toHaveBeenCalledTimes(2);
         expect(reads.listComments).toHaveBeenCalledTimes(2);

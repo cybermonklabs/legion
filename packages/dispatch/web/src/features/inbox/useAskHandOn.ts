@@ -2,7 +2,7 @@ import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useMemo } from "react";
 
 import { askHandOnRequest, type WriteMethod } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import { myAsksKey, whoAmIQuery } from "../../api/queries";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import type { KeptNote } from "../writes/KeptWriteNotice";
@@ -98,6 +98,7 @@ const HAND_ON_METHOD: WriteMethod = "PUT";
  * thread - refetches once the hand-on settles. The reader's own asks are the one read's alone, so
  * an ask handed to the reader joins that read's Inbox answer as well, where it held no entry yet;
  * without it the row would leave the open asks' list and join no other.
+ * The reader's ask counts also refetch, since they hold no row to patch.
  *
  * What is patched is what the server will answer with: `waiting_on_person`, which is the person
  * named either way, and the three stored fields behind it - `asked_of`, empty when the ask was
@@ -171,6 +172,9 @@ function handOnWrite(
       // other caller - `useAskAnswerForm` - already refreshes that thread in each branch that
       // moves it, and whose own subject is the reads that carry an ask besides its own thread.
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+      // The ask counts hold no row the press could patch, so the reader's Inbox number moves on
+      // this read as well as on the `ask.asked_of` event's.
+      void queryClient.invalidateQueries({ queryKey: myAsksKey });
     },
     request: (press) => askHandOnRequest(press.ask.id, press.askedOf),
     subject: (press) => handOnSubject(press.ask.id),

@@ -352,9 +352,8 @@ const asOfStatementLength = 600
 //     of a post from public.comments and public.messages (decision 14).
 //
 // Each read must be served as the harness serves it at the cut (servedAtTheCut), so that no read
-// passes because it stopped before its statements ran. A document removed after the cut answers
-// 404 at the cut. And each row must send at least one statement that the store bound under the
-// cut, so that no row passes with nothing to hold.
+// passes because it stopped before its statements ran. And each row must send at least one
+// statement that the store bound under the cut, so that no row passes with nothing to hold.
 //
 // The world, the cut, the fill and what a statement may scan outside the shadows are the
 // parent's. Each row's reads then run as a subtest of its own, named by the row's route, one row
@@ -493,9 +492,7 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 					}
 					sent := asOfProbeRead{route: row.route, caller: caller.name, target: target}
 					answer := probeRead(t, rig, caller, target, sent)
-					served := read
-					served.missing = read.missing || read.removed
-					if problem := servedAtTheCut(row.route, served, caller, answer); problem != "" {
+					if problem := servedAtTheCut(row.route, read, caller, answer); problem != "" {
 						t.Errorf("%s: %s", sent, problem)
 					}
 				}
