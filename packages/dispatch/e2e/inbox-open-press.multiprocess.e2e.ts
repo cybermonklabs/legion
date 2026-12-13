@@ -151,9 +151,11 @@ declare global {
           painted: number | null;
           native: number | null;
           timeline: ResultSnapshot[];
+          entries: NonNullable<ProbeRecord["entries"]>[number][];
           stop: boolean;
         }
       | undefined;
+    __probeElements: (Element | null)[];
     DD_RUM?: {
       addAction: (name: string, context?: object) => void;
       getInternalContext: () => { session_id?: string } | undefined;
@@ -298,6 +300,7 @@ function instrument(measureJson: boolean): void {
 async function armProbe(page: Page, selector: string): Promise<void> {
   await page.evaluate((target: string) => {
     const probe = {
+      entries: [],
       found: null,
       native: null,
       painted: null,
@@ -306,12 +309,24 @@ async function armProbe(page: Page, selector: string): Promise<void> {
     } as NonNullable<Window["__probe"]>;
     window.__probe = probe;
     const marker = "inbox-open-press";
+    // The entries' elements, read again when the probe stops: an entry for an element the page
+    // has since replaced or detached cannot complete the result.
+    const probeElements: (Element | null)[] = [];
+    window.__probeElements = probeElements;
     new PerformanceObserver((list) => {
       for (const entry of list.getEntries() as (PerformanceEntry & {
+        element: Element | null;
         identifier: string;
         renderTime: number;
         loadTime: number;
       })[]) {
+        const element = entry.element;
+        probeElements.push(element);
+        probe.entries.push({
+          identifier: entry.identifier,
+          renderTime: entry.renderTime || entry.loadTime,
+          tag: element?.tagName ?? null,
+        });
         if (entry.identifier === marker && probe.native === null) {
           probe.native = entry.renderTime || entry.loadTime;
         }
@@ -521,7 +536,8 @@ async function keysTo(
   const listMode = session.layout !== "desktop" && !reading(session);
   // Nothing moves the focus between the last settled press and these keys, so one read holds.
   const focused = await page.evaluate(
-    () => document.activeElement?.closest("[data-inbox-row]")?.getAttribute("data-inbox-row") ?? null
+    () =>
+      document.activeElement?.closest("[data-inbox-row]")?.getAttribute("data-inbox-row") ?? null
   );
   const from = listMode ? focused : selectedRow(page);
   const at = from === null ? -1 : order.indexOf(from);
@@ -633,11 +649,65 @@ async function press(
     const { profile } = await cdp.send("Profiler.stop");
     const trace = await browser.stopTracing();
     // The probe's record is read once, at the moment this run stops the probe.
-    const seen = await page.evaluate(() => {
+    const seen = await page.evaluate((target: string) => {
       const value = window.__probe;
-      if (value !== undefined) value.stop = true;
-      return value;
-    });
+      if (value === undefined) return undefined;
+      value.stop = true;
+      const text = (element: Element) => (element.textContent ?? "").trim().slice(0, 80);
+      const layout = (element: Element | null) =>
+        element === null ? null : `${element.tagName}.${getComputedStyle(element).display}`;
+      const holders = (body: Element) => {
+        const found: string[] = [];
+        const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+        for (
+          let node = walker.nextNode();
+          node !== null && found.length < 5;
+          node = walker.nextNode()
+        ) {
+          if ((node.textContent ?? "").trim() === "") continue;
+          const holder = node.parentElement?.closest(
+            "p, li, pre, h1, h2, h3, h4, h5, h6, td, th, div, button, label"
+          );
+          found.push(`${layout(holder ?? null)}: ${(node.textContent ?? "").trim().slice(0, 30)}`);
+        }
+        return found;
+      };
+      const bodies = [...document.querySelectorAll(`${target} [data-inbox-open-body]`)].map(
+        (body) => ({
+          attributes: body
+            .getAttributeNames()
+            .filter((name) => name.startsWith("data-"))
+            .join(" "),
+          closed: body.closest('details:not([open]), [hidden], [aria-hidden="true"]') !== null,
+          holders: holders(body),
+          parent: layout(body.parentElement),
+          pending: body.closest("[data-markdown-pending]") !== null,
+          tag: body.tagName,
+          text: text(body),
+          visible: window.__visible(body),
+          witnesses: [...body.querySelectorAll('[elementtiming^="inbox-open:"]')].map(
+            (witness) => ({
+              display: getComputedStyle(witness).display,
+              identifier: witness.getAttribute("elementtiming") ?? "",
+              parent: layout(witness.parentElement),
+              rects: witness.getClientRects().length,
+              tag: witness.tagName,
+              text: text(witness),
+              visible: window.__visible(witness),
+            })
+          ),
+        })
+      );
+      const entries = value.entries.map((entry, index) => {
+        const element = window.__probeElements[index] ?? null;
+        return {
+          ...entry,
+          connected: element?.isConnected ?? false,
+          current: element !== null && element.getAttribute("elementtiming") === entry.identifier,
+        };
+      });
+      return { ...value, bodies, entries };
+    }, row.drawn);
     writeFileSync(`${base}.cpuprofile`, JSON.stringify(profile));
     writeFileSync(`${base}.trace.json`, trace);
     await cdp.detach();
@@ -645,6 +715,8 @@ async function press(
       seen === undefined
         ? null
         : {
+            bodies: seen.bodies,
+            entries: seen.entries,
             found: seen.found,
             jsonReads: state.jsonReads.filter((entry) => entry.start >= (found?.inputAt ?? 0)),
             native: seen.native,

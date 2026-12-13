@@ -149,6 +149,39 @@ export interface ProbeRecord {
     readonly parsed: number;
     readonly chars: number;
   }[];
+  /** Every element entry Chromium reported in the press: the application's own `inbox-open:`
+   *  identifiers and the probe's, each with its element's tag. */
+  readonly entries?: readonly {
+    readonly identifier: string;
+    readonly renderTime: number;
+    readonly tag: string | null;
+    /** Whether the entry's element is still in the page when the probe stops, and still carries
+     *  the entry's identifier: an entry of a replaced or retagged element completes nothing. */
+    readonly connected?: boolean;
+    readonly current?: boolean;
+  }[];
+  /** What the application offered Element Timing once the probe stopped: each body boundary of
+   *  the result (`data-inbox-open-body`) with its `inbox-open:` witnesses. */
+  readonly bodies?: readonly {
+    readonly tag: string;
+    readonly attributes: string;
+    readonly parent: string | null;
+    readonly closed: boolean;
+    readonly visible: boolean;
+    readonly pending: boolean;
+    readonly text: string;
+    /** Up to five of the body's text nodes, each with the tag and display of its nearest block. */
+    readonly holders: readonly string[];
+    readonly witnesses: readonly {
+      readonly tag: string;
+      readonly identifier: string;
+      readonly display: string;
+      readonly parent: string | null;
+      readonly rects: number;
+      readonly visible: boolean;
+      readonly text: string;
+    }[];
+  }[];
 }
 
 export interface PressRecord {
