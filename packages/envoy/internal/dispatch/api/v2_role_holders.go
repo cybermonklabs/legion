@@ -66,8 +66,7 @@ func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 // The body must equal the complete by-session set (putChangesNothing), and the stored legacy copy
 // must name the pairs in that set's fold (sameRoleHolders). Comparing the complete set ensures
 // that a publication of only the fold still removes a session the fold hides. Checking the copy
-// ensures that a republication repairs drift: the architect status-write exception
-// (owningArchitectSQL) and the daemon_proven probe still read it.
+// ensures that a republication repairs drift, since older servers still read the copy during a roll.
 //
 // Both reads run in one REPEATABLE READ read-only transaction, so they answer one snapshot. It is
 // rolled back, never committed: a commit runs the request's BeforeCommit step (store/pool.go),
