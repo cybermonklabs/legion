@@ -494,21 +494,25 @@ const copiedOwner = `when g.to_kind = 'issue' and g.to_id = t.issue_key then d.i
 // artifacts row; the store's nodes of the document and its blocks, which the rows of its blocks
 // and their links name, and its tuples about them (graph_nodes, graph_tuples), a block's tuple of
 // its link naming the copy's target; the version, with no render stamp, since a copy holds no
-// document state of its own (doc_updates) to have rendered it from, as a version an upload writes
-// without one does; the rows the version's triggers write, left as the template's write left them
-// (document_block_versions, refs_grammar_owed); document_indexed_versions; the blocks and their
-// texts, a block's node id being its document's ref_key, '#' and its block id; each block's links
-// (block_refs) and the document's mention of each target (refs); and the document's excerpt
-// freshness (reference_excerpt_freshness), the version its mentions were checked at, as the
-// template's record left it. Every row that names the template's owner names the copy's: the
-// artifacts row's issue_key and project_key, the project_key of the nodes, and the tuples
-// copiedOwner rewrites. It writes no event.
+// document state of its own (doc_updates) to have rendered it from; the block index's version
+// and indexed versions; the blocks and their texts, a block's node id being its document's
+// ref_key, '#' and its block id; each block's links (block_refs), the document's mentions (refs)
+// and its excerpt freshness (reference_excerpt_freshness). Every row that names the template's
+// owner names the copy's: the artifacts row's issue_key and project_key, the project_key of the
+// nodes, and the tuples copiedOwner rewrites.
+//
+// The template must hold one fully indexed version with no grammar or forms debt. The current
+// reference reader checks each copy's document and block mentions before their forms debts are
+// settled: those projections are already current, and a drain cannot reconstruct their block ids
+// without document state. The forms settle precedes the deletes of the debts its triggers relay,
+// as the server's own complete index does. It writes no event.
 func seedDocumentCopies(t *testing.T, database *store.Store, template model.Artifact, copies []seededDocument) {
 	t.Helper()
 	if len(copies) == 0 {
 		return
 	}
 	ctx := context.Background()
+	origins := text.NewOrigins(testServerURL)
 	documents := make([][]any, 0, len(copies))
 	var blocks [][]any
 	for _, document := range copies {
@@ -595,6 +599,30 @@ func seedDocumentCopies(t *testing.T, database *store.Store, template model.Arti
 			select d.id::uuid, f.version from seeded_documents d join reference_excerpt_freshness f on f.artifact_id = $1`, []any{template.ID}},
 	}
 	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		var current bool
+		if err := tx.QueryRow(ctx, `
+			select exists (
+				select from artifact_versions v
+				join document_block_versions b on b.artifact_id = v.artifact_id
+				join document_indexed_versions i on i.artifact_id = v.artifact_id and i.version = v.number
+				join reference_excerpt_freshness f on f.artifact_id = v.artifact_id and f.version = v.number
+				where v.artifact_id = $1 and v.number = 1 and v.markdown is not null
+				  and b.version = v.number and b.store_version = v.number and b.store_owed_at is null
+				  and not exists (select from artifact_versions other where other.artifact_id = v.artifact_id and other.number <> 1)
+			) and not exists (
+				select from refs_grammar_owed where kind = 'artifact' and id = $1
+				union all select from refs_forms_owed where kind = 'artifact' and id = $1
+				union all select from refs_decisions_forms_owed where kind = 'artifact' and id = $1
+				union all select from refs_decisions_forms_seed_owed where kind = 'artifact' and id = $1
+				union all select from refs_store_forms_owed where kind = 'artifact' and id = $1
+				union all select from refs_result_forms_owed where kind = 'artifact' and id = $1
+			)
+		`, template.ID).Scan(&current); err != nil {
+			return fmt.Errorf("read the template's index freshness: %w", err)
+		}
+		if !current {
+			return fmt.Errorf("the template must hold one fully indexed version with current excerpts and no grammar or forms debt")
+		}
 		if _, err := tx.Exec(ctx, `
 			create temp table seeded_documents (id text, slug text, name text, ref_key text, markdown text, issue_key text, project_key text) on commit drop;
 			create temp table seeded_blocks (document text, ref_key text, template_block text, block_id text, node_id text, text text, target text) on commit drop
@@ -610,6 +638,60 @@ func seedDocumentCopies(t *testing.T, database *store.Store, template model.Arti
 		for _, step := range steps {
 			if _, err := tx.Exec(ctx, step.sql, step.args...); err != nil {
 				return fmt.Errorf("copy %s: %w", step.what, err)
+			}
+		}
+		rows, err := tx.Query(ctx, `
+			select r.from_id, '', r.kind, r.to_kind, r.to_id
+			from refs r join seeded_documents d on d.id = r.from_id where r.from_kind = 'artifact'
+			union all
+			select r.artifact_id::text, r.block_id, r.kind, r.to_kind, r.to_id
+			from block_refs r join seeded_documents d on d.id::uuid = r.artifact_id
+		`)
+		if err != nil {
+			return fmt.Errorf("read the copies' mentions: %w", err)
+		}
+		held := make(map[[2]string][]refs.Target)
+		var documentID, blockID, kind string
+		var target refs.Target
+		if _, err := pgx.ForEachRow(rows, []any{&documentID, &blockID, &kind, &target.Kind, &target.ID}, func() error {
+			if kind != "mentions" {
+				return fmt.Errorf("copied %s reference of %s#%s is not a mention", kind, documentID, blockID)
+			}
+			key := [2]string{documentID, blockID}
+			held[key] = append(held[key], target)
+			return nil
+		}); err != nil {
+			return fmt.Errorf("read the copies' mentions: %w", err)
+		}
+		for _, document := range copies {
+			reader := refs.NewReader(ctx, tx, template.CreatedBy, "artifact", document.id, origins)
+			check := func(blockID, body string) error {
+				key := [2]string{document.id, blockID}
+				changed := refs.PlanReplaceFrom(held[key], "artifact", document.id, text.Refs(reader.Mentions(body)), nil).Changed()
+				if len(changed) != 0 {
+					return fmt.Errorf("copied mentions of %s#%s differ from the current grammar at %v", document.refKey, blockID, changed)
+				}
+				delete(held, key)
+				return nil
+			}
+			if err := check("", document.markdown); err != nil {
+				return err
+			}
+			for _, block := range document.blocks {
+				if err := check(block.id, block.text); err != nil {
+					return err
+				}
+			}
+		}
+		if len(held) != 0 {
+			return fmt.Errorf("the copies hold mentions of %d unexpected blocks", len(held))
+		}
+		for _, queue := range []refs.OwedQueue{
+			refs.RefsFormsOwed, refs.RefsDecisionsFormsOwed, refs.RefsDecisionsFormsSeedOwed,
+			refs.RefsStoreFormsOwed, refs.RefsResultFormsOwed,
+		} {
+			if _, err := tx.Exec(ctx, `delete from `+queue.Table()+` o using seeded_documents d where o.kind = 'artifact' and o.id = d.id::uuid`); err != nil {
+				return fmt.Errorf("settle the copies' %s debt: %w", queue.Table(), err)
 			}
 		}
 		return nil
