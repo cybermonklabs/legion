@@ -623,7 +623,7 @@ SQL deletion fixtures establish read parity, not live propagation.
 Run the document-stage check beside this driver for Verification v4's readiness, failed
 document/facts reads, missing blocks/anchors, placement and interaction continuity.
 
-Build and run in CI or a `builds-linux` Job, never in an issue pod. Run the same spec and
+Build and run in CI or a build Job, never in an issue pod. Run the same spec and
 fixture at the frozen base `d74020d5b382d8832dd4d0c84ea2475bffa7722f` and at the candidate.
 The branch carrying this check must be present in both checkouts; it changes no product code.
 From `packages/dispatch`, after installing dependencies:
