@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 
 import type { AskOptionWithTrees } from "../../api/types";
+import { InboxOpenInlinePaintOwner, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import {
   cardHoverBorder,
   pageHairBorder,
@@ -70,7 +72,11 @@ function OptionText({
 }): ReactNode {
   const tones = TONES[palette];
   return (
-    <span className="min-w-0">
+    <InboxOpenInlinePaintOwner
+      className="min-w-0"
+      contentKey={`${option.label}\0${option.description ?? ""}`}
+      parts={option.description === undefined ? 1 : 2}
+    >
       <span className={`font-medium ${tones.label}`}>
         {renderText({
           markdown: option.label,
@@ -91,7 +97,7 @@ function OptionText({
           })}
         </span>
       )}
-    </span>
+    </InboxOpenInlinePaintOwner>
   );
 }
 
@@ -127,10 +133,14 @@ export function AskChoiceRow({
   source?: TextSource;
 }): ReactNode {
   const tones = TONES[palette];
+  const identifier = useInboxOpenElementTiming();
   // A chosen option takes the same border and fill the recorded answer shows afterwards, so
   // choosing and having chosen read alike.
   return (
-    <label className={`${ROW_SHAPE} ${checked ? tones.chosen : tones.choice} ${className}`}>
+    <label
+      className={`${ROW_SHAPE} ${checked ? tones.chosen : tones.choice} ${className}`}
+      {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: identifier === undefined ? undefined : "" }}
+    >
       <input
         className="mt-0.5 size-4 shrink-0"
         checked={checked}
@@ -163,10 +173,12 @@ export function AskRecordRow({
   source?: TextSource;
 }): ReactNode {
   const tones = TONES[palette];
+  const identifier = useInboxOpenElementTiming();
   return (
     <li
       className={`${ROW_SHAPE} ${selected ? tones.recorded : `${tones.record} ${className}`}`}
       data-selected={selected}
+      {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: identifier === undefined ? undefined : "" }}
     >
       {selected ? (
         <span

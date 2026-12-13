@@ -2,11 +2,15 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { waitFor } from "@testing-library/react";
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
+import { MemoryRouter } from "react-router-dom";
 
 import { renderWithQueries } from "../../__tests__/query-provider";
+import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import { TextAskBlockCard } from "../doc/AskBlockCard";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { drawnSources } from "./drawn-sources";
 import { MarkdownBody } from "./MarkdownBody";
+import { TextAskCard } from "./markdown-cards";
 import { warmMarkdownRenderer } from "./markdown-engine";
 
 beforeAll(async () => {
@@ -340,3 +344,39 @@ for (const [name, [initial, final]] of mutatingCases) {
     }
   });
 }
+
+test("Inbox completion keeps the decision card's portal hosts and recorded options through a repaint", async () => {
+  const markdown = ':::ask{urgency="high"}\nWhich one?\n\n- A: first\n- B: second\n:::\n';
+  const draw = (source: string) => (
+    <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
+      <TextAskCard.Provider value={TextAskBlockCard}>
+        <InboxOpenPaintScope threadId="thread-1">
+          <MarkdownBody markdown={source} preservePaintedNodes />
+        </InboxOpenPaintScope>
+      </TextAskCard.Provider>
+    </MemoryRouter>
+  );
+  const view = renderWithQueries(draw(markdown));
+  try {
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-dispatch-ask-footer]")?.textContent).toContain(
+        "first"
+      )
+    );
+    const header = view.container.querySelector("[data-dispatch-ask-header]");
+    const footer = view.container.querySelector("[data-dispatch-ask-footer]");
+    expect(header?.textContent).toContain("Decision");
+    expect(footer?.textContent).toContain("second");
+    expect(
+      view.container.querySelector('p[elementtiming^="inbox-open:thread-1:"]')?.textContent
+    ).toBe("Which one?");
+    view.rerender(draw(`${markdown}\nAfter the card.`));
+    await waitFor(() => expect(view.container.textContent).toContain("After the card."));
+    expect(view.container.querySelector("[data-dispatch-ask-header]")).toBe(header);
+    expect(view.container.querySelector("[data-dispatch-ask-footer]")).toBe(footer);
+    expect(footer?.textContent).toContain("first");
+    expect(footer?.textContent).toContain("second");
+  } finally {
+    view.unmount();
+  }
+});

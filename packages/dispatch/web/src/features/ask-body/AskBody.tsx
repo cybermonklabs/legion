@@ -10,7 +10,8 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
-import { TIMING_ACTION } from "../../lib/timing-contract";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_BODY_ATTRIBUTE, TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
   askQuestionProse,
@@ -267,6 +268,15 @@ export function AskBody({
   rewrite,
   thread,
 }: AskBodyProps): ReactNode {
+  const identifier = useInboxOpenElementTiming();
+  const controlText = (text: string, control: string): ReactNode =>
+    identifier === undefined ? (
+      text
+    ) : (
+      <span key={`${identifier}:${control}`} {...{ elementtiming: `${identifier}:${control}` }}>
+        {text}
+      </span>
+    );
   // Every state the body draws is the form's, which lives as long as the form does: the card
   // draws one body for the form and another for its record, and each draws what the one before it
   // left. The body holds nothing of its own but its handles on the elements it draws.
@@ -495,7 +505,10 @@ export function AskBody({
           type="button"
           {...marks?.pageChrome}
         >
-          {questionBackOut ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back_instead}
+          {controlText(
+            questionBackOut ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back_instead,
+            "ask-back-instead"
+          )}
         </button>
         <RefusableButton
           busy={
@@ -517,7 +530,7 @@ export function AskBody({
             "data-timing-submit": "",
           }}
         >
-          {ASK_FORM_WORDS.answer_anyway}
+          {controlText(ASK_FORM_WORDS.answer_anyway, "answer-anyway")}
         </RefusableButton>
       </fieldset>
     ) : changing ? (
@@ -538,7 +551,7 @@ export function AskBody({
             "data-timing-submit": "",
           }}
         >
-          {ASK_FORM_WORDS.save_answer}
+          {controlText(ASK_FORM_WORDS.save_answer, "save")}
         </RefusableButton>
         <button
           aria-disabled={refusedWhileOut}
@@ -553,7 +566,7 @@ export function AskBody({
           type="button"
           {...marks?.pageChrome}
         >
-          {ASK_FORM_WORDS.cancel}
+          {controlText(ASK_FORM_WORDS.cancel, "cancel")}
         </button>
       </div>
     ) : (
@@ -760,6 +773,7 @@ export function AskBody({
       className="mt-3 space-y-3"
       data-ask-answer-at={displayedAsk.answer?.at}
       data-ask-answer-form={displayedAsk.id}
+      {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: identifier === undefined ? undefined : "" }}
       key="answer"
       onClickCapture={(event) => {
         if (inInbox) ARM_ON_PRESS.onClickCapture(event);
@@ -910,7 +924,11 @@ export function AskBody({
       >
         {inBlock ? (
           original === undefined ? null : (
-            <div className={`min-w-0 basis-full ${questionClass}`} data-ask-question="">
+            <div
+              className={`min-w-0 basis-full ${questionClass}`}
+              data-ask-question=""
+              {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: identifier === undefined ? undefined : "" }}
+            >
               {renderText({
                 markdown: original.body,
                 source,
@@ -924,6 +942,7 @@ export function AskBody({
             className={`min-w-0 basis-full ${questionClass}`}
             data-ask-card-words=""
             data-ask-question=""
+            {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: identifier === undefined ? undefined : "" }}
           >
             {renderText({
               markdown: original?.body ?? blockQuestion ?? displayedAsk.question,

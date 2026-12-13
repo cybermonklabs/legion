@@ -1,12 +1,12 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { architectureTree } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
-import type { ArchitectureComponentRead } from "../../api/types";
+import type { ArchitectureComponentRead, IssueReferenceSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { architectureQuery, useReferenceTarget } from "./reference-target";
 
@@ -81,4 +81,28 @@ test("a component's card is described by its prose, and one whose prose is blank
     descriptionTree: undefined,
     title: "Secrets broker",
   });
+});
+
+test("an artifact's metadata is pending until its existing summary read settles", async () => {
+  const answer = Promise.withResolvers<IssueReferenceSummary>();
+  const read = spyOn(api, "getIssueSummary").mockReturnValue(answer.promise);
+  restore = () => read.mockRestore();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const hook = renderTarget(queryClient, { key: "CORE-1", kind: "artifact", slug: "shot-png" });
+  try {
+    expect(hook.result.current.artifactPending).toBe(true);
+    await act(async () =>
+      answer.resolve({
+        documents: [],
+        key: "CORE-1",
+        project: "CORE",
+        status: "in_progress",
+        title: "Core one",
+      })
+    );
+    await waitFor(() => expect(hook.result.current.artifactPending).toBe(false));
+    expect(hook.result.current.missing).toBe(true);
+  } finally {
+    hook.unmount();
+  }
 });

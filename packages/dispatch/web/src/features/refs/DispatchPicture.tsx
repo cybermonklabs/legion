@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { artifactVersionPath } from "../../api/client";
 import { borderDefault } from "../../theme/shell-classes";
@@ -54,10 +54,12 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
  *  the page (a body re-rendered or gone, another page). */
 function BlockPicture({
   caption,
+  elementTiming,
   onError,
   src,
 }: {
   caption: string;
+  elementTiming?: string | undefined;
   onError: () => void;
   src: string;
 }): ReactNode {
@@ -86,6 +88,7 @@ function BlockPicture({
       onError={onError}
       ref={picture}
       src={src}
+      {...{ elementtiming: elementTiming }}
     />
   );
 }
@@ -104,10 +107,15 @@ function BlockPicture({
  */
 export function DispatchPicture({
   caption,
+  elementTiming,
+  onContentChange,
   route,
   variant,
 }: {
   caption: string;
+  elementTiming?: string | undefined;
+  /** Image/text transitions need a fresh text target without replacing other pictures. */
+  onContentChange?: (() => void) | undefined;
   route: DispatchReferenceRoute;
   variant: "block" | "inline";
 }): ReactNode {
@@ -117,32 +125,50 @@ export function DispatchPicture({
   const latest = useReferenceTarget(
     named !== undefined && pinned === undefined ? route : undefined,
     { text: false }
-  ).picture;
+  );
   const src =
     named === undefined
       ? undefined
       : pinned === undefined
-        ? latest
+        ? latest.picture
         : artifactVersionPath(named.owner, named.slug, pinned);
-  if (src === undefined || src === failedSrc) {
+  const fallback = src === undefined || src === failedSrc;
+  const metadataPending =
+    elementTiming !== undefined && pinned === undefined && latest.artifactPending;
+  const content = metadataPending ? "pending" : fallback ? "text" : "image";
+  const drawnContent = useRef(content);
+  useLayoutEffect(() => {
+    if (content !== drawnContent.current) onContentChange?.();
+    drawnContent.current = content;
+  }, [content, onContentChange]);
+  if (fallback) {
     // A picture names its artifact and nothing else - its caption is the alt text, not words
     // standing in for the artifact - so what is left when no picture can be drawn reads as the
     // artifact's own name, with the caption standing until that name resolves. A picture names
     // its artifact by its address.
-    return <RefLink address reads="name" route={route} text={caption} />;
+    const words = <RefLink address reads="name" route={route} text={caption} />;
+    return metadataPending ? <span data-markdown-pending="true">{words}</span> : words;
   }
   return variant === "inline" ? (
     <>
       <img
         alt=""
         className={pictureThumbnailClassName}
+        key={elementTiming}
         loading="lazy"
         onError={() => setFailedSrc(src)}
         src={src}
+        {...{ elementtiming: elementTiming }}
       />{" "}
       {caption}
     </>
   ) : (
-    <BlockPicture caption={caption} onError={() => setFailedSrc(src)} src={src} />
+    <BlockPicture
+      caption={caption}
+      elementTiming={elementTiming}
+      key={elementTiming}
+      onError={() => setFailedSrc(src)}
+      src={src}
+    />
   );
 }

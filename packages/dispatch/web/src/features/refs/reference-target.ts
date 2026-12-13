@@ -174,6 +174,8 @@ export interface ReferenceTarget {
   /** The bytes route of the picture a reference to an image artifact names - the version it pins,
    *  else the latest - for a thumbnail beside the title; undefined for anything else. */
   readonly picture: string | undefined;
+  /** A version-less picture's caption is intermediate while its existing metadata read is pending. */
+  readonly artifactPending: boolean;
   /** Whether Dispatch answered that the target does not exist (`ReferenceData.missing`): such a
    *  reference reads as the words its writer wrote, with no link (R8). */
   readonly missing: boolean;
@@ -188,11 +190,11 @@ export interface ReferenceTarget {
 }
 
 /** What a target shows of itself, which each kind reads its own way, without what the read
- *  answered of a post, the post's marks, `missing`, `known`, `refused` and `status`, which are
- *  answered once for every kind at the return (`useReferenceTarget`). */
+ *  answered of a post, the post's marks, the artifact metadata's pending state, `missing`, `known`,
+ *  `refused` and `status`, which are answered once for every kind at the return (`useReferenceTarget`). */
 type ShownTarget = Omit<
   ReferenceTarget,
-  "cited" | "deleted" | "edited" | "missing" | "known" | "refused" | "status"
+  "artifactPending" | "cited" | "deleted" | "edited" | "missing" | "known" | "refused" | "status"
 >;
 
 /** How a title reads the references in the text it is cut from: it reads none of them, so a
@@ -478,6 +480,7 @@ function blockReferenceOf(route: DispatchReferenceRoute | undefined): string | u
 export interface ReferenceData {
   readonly issue: IssueReferenceSummary | undefined;
   readonly artifact: ReferenceArtifact | undefined;
+  readonly artifactPending: boolean;
   readonly markdown: string | undefined;
   /** The reading Go made of `markdown`, which a card draws. */
   readonly markdownTree: DisplayTree | undefined;
@@ -885,6 +888,10 @@ export function useReferenceData(
   return {
     issue: issue?.data,
     artifact,
+    artifactPending:
+      (document !== undefined && projectDocument?.isPending === true) ||
+      (agentArtifact !== undefined && sessionArtifact?.isPending === true) ||
+      (route?.kind === "artifact" && issue?.isPending === true),
     markdown: textRead !== undefined && "markdown" in textRead ? textRead.markdown : undefined,
     markdownTree:
       textRead !== undefined && "markdown_tree" in textRead ? textRead.markdown_tree : undefined,
@@ -1002,6 +1009,7 @@ export function useReferenceTarget(
 ): ReferenceTarget {
   const {
     artifact,
+    artifactPending,
     ask,
     block,
     blockDeletion,
@@ -1128,6 +1136,7 @@ export function useReferenceTarget(
   // Only the issue itself, by its own address or a tab of its page, has a status of its own.
   return {
     ...shown,
+    artifactPending,
     cited,
     deleted,
     edited,

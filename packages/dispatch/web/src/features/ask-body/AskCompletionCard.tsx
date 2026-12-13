@@ -9,6 +9,8 @@ import type {
   AskResolution,
   AskWithTrees,
 } from "../../api/types";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import {
   badgeLow,
   calloutSuccessBg,
@@ -300,6 +302,7 @@ function AnsweredAsk({
   quoteRef?: QuoteRef;
   renderText: AskTextRenderer;
 }): ReactNode {
+  const identifier = useInboxOpenElementTiming();
   // The record is the read mark's element and the text Quote reply reads, one element for both.
   const recordRef = useCallback(
     (element: HTMLElement | null) => {
@@ -331,7 +334,10 @@ function AnsweredAsk({
       ref={recordRef}
     >
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
-      <div data-ask-body="">
+      <div
+        data-ask-body=""
+        {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: identifier === undefined ? undefined : "" }}
+      >
         {/* The one header every place draws an ask's fields through:
             its urgency, its anchor, and the record's line "Asked … · Answered by …", which the
             state label opens and the copy control ends. */}
@@ -429,7 +435,13 @@ function AnsweredAsk({
             onClick={onChangeAnswer}
             type="button"
           >
-            {ASK_RECORD_WORDS.change_answer}
+            {identifier === undefined ? (
+              ASK_RECORD_WORDS.change_answer
+            ) : (
+              <span key={identifier} {...{ elementtiming: `${identifier}:change` }}>
+                {ASK_RECORD_WORDS.change_answer}
+              </span>
+            )}
           </button>
         )}
       </div>
@@ -458,6 +470,7 @@ function ResolvedAsk({
   quoteRef?: QuoteRef;
   renderText: AskTextRenderer;
 }): ReactNode {
+  const identifier = useInboxOpenElementTiming();
   const { resolution } = ask;
   const inBlock = frame === "block";
   const notchRoom = useNotchRoom(ask, inBlock);
@@ -471,7 +484,10 @@ function ResolvedAsk({
       ref={quoteRef}
     >
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
-      <div data-ask-body="">
+      <div
+        data-ask-body=""
+        {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: identifier === undefined ? undefined : "" }}
+      >
         {/* The one header: the record's line "Asked … · <how it
             closed>", which the state label - the badge that names how it closed - opens. */}
         <AskHeader

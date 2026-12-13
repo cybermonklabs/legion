@@ -1,9 +1,11 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { type ReactNode, useCallback, useRef } from "react";
+import { type ReactNode, useCallback, useContext, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
+import { InboxOpenInlinePaintContext, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
@@ -292,10 +294,16 @@ function PaintedBody({
   wholeText = false,
 }: MarkdownBodyProps): ReactNode {
   const host = useReferenceHost();
+  const scopedTiming = useInboxOpenElementTiming();
   // One ref per tag, since a `<div>` and a `<span>` type their refs differently.
   const blockRoot = useRef<HTMLDivElement>(null);
   const inlineRoot = useRef<HTMLSpanElement>(null);
   const inline = variant === "inline";
+  const inboxOpenTiming = inline ? undefined : scopedTiming;
+  const inlinePaintOwner = useContext(InboxOpenInlinePaintContext);
+  const completeInlinePaint = useCallback(() => {
+    if (scopedTiming !== undefined) inlinePaintOwner?.(scopedTiming);
+  }, [inlinePaintOwner, scopedTiming]);
   // Preserving paints build off-page, without the live root's timing attribute. Mark the built
   // text block before reconciliation attaches it, on both the small and sliced build paths.
   const markPreservedBlock = useCallback(
@@ -317,6 +325,8 @@ function PaintedBody({
       decorate: !inline && preservePaintedNodes ? markPreservedBlock : undefined,
       pictures: variant,
       onRendered,
+      inboxOpenTiming,
+      onCompletedPaint: inline && inlinePaintOwner !== undefined ? completeInlinePaint : undefined,
       ...sliceOptions,
       rawHtml: "text",
       references,
@@ -336,7 +346,10 @@ function PaintedBody({
         className={markdownClassName}
         data-markdown-fallback={isFallback || undefined}
         data-markdown-pending={isPending || undefined}
-        {...{ elementtiming: elementTiming }}
+        {...{
+          [INBOX_OPEN_BODY_ATTRIBUTE]: inboxOpenTiming === undefined ? undefined : "",
+          elementtiming: inboxOpenTiming === undefined ? elementTiming : undefined,
+        }}
         ref={inlineRoot}
       >
         {links}
@@ -349,7 +362,10 @@ function PaintedBody({
         className={`${markdownClassName} max-w-none`}
         data-markdown-fallback={isFallback || undefined}
         data-markdown-pending={isPending || undefined}
-        {...{ elementtiming: elementTiming }}
+        {...{
+          [INBOX_OPEN_BODY_ATTRIBUTE]: inboxOpenTiming === undefined ? undefined : "",
+          elementtiming: inboxOpenTiming === undefined ? elementTiming : undefined,
+        }}
         ref={blockRoot}
       >
         {links}

@@ -94,6 +94,7 @@ const menuItems = () => [...document.querySelectorAll<HTMLElement>(MENU_ITEMS)];
 export function SplitButton({
   action,
   actionBusy,
+  actionElementTiming,
   actionHeld = false,
   actionMark,
   actionRefusal = null,
@@ -108,6 +109,7 @@ export function SplitButton({
   /** The label while a press is in flight, or while an upload holds it: `aria-disabled`, and a
    *  press that does nothing (`RefusableButton`'s `busy`). */
   actionBusy?: string;
+  actionElementTiming?: string | undefined;
   /** `aria-disabled`, with the focus and the button's own label kept: a press does not reach the
    *  form's submit, while a press of a refused action still calls `onActionRefusedPress`
    *  (`RefusableButton`'s `held`). */
@@ -219,7 +221,13 @@ export function SplitButton({
         {...wordsMark}
         {...actionMark}
       >
-        {actionBusy ?? action}
+        {actionElementTiming === undefined ? (
+          (actionBusy ?? action)
+        ) : (
+          <span key={actionElementTiming} {...{ elementtiming: actionElementTiming }}>
+            {actionBusy ?? action}
+          </span>
+        )}
       </button>
       {!isRefused || actionRefusalShownBy !== undefined ? null : (
         <span className="sr-only" id={ownActionReasonId} {...wordsMark}>

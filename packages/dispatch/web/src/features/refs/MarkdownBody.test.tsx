@@ -277,6 +277,7 @@ describe("Dispatch pictures", () => {
 
     try {
       const shot = await within(view.container).findByRole("img", { name: "shot.png" });
+      expect(shot).not.toHaveAttribute("elementtiming");
       const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
       shot.dispatchEvent(click);
       expect(click.defaultPrevented).toBe(true);

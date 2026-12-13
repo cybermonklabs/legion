@@ -273,3 +273,30 @@ test("the menu is placed under the whole split button rather than beside its che
     view.unmount();
   }
 });
+
+test("a new selected result renews only the timed action text and keeps the focused button", () => {
+  const draw = (actionElementTiming: string) => (
+    <SharedSplitButton
+      action="Answer"
+      actionElementTiming={actionElementTiming}
+      groups={[]}
+      menuOpen={false}
+      onMenuOpenChange={() => {}}
+    />
+  );
+  const view = render(draw("inbox-open:first:answer"));
+  try {
+    const button = view.getByRole("button", { name: "Answer" });
+    const first = button.firstElementChild;
+    expect(first).toHaveAttribute("elementtiming", "inbox-open:first:answer");
+    button.focus();
+    view.rerender(draw("inbox-open:second:answer"));
+    expect(view.getByRole("button", { name: "Answer" })).toBe(button);
+    expect(button).toHaveFocus();
+    expect(button.firstElementChild).not.toBe(first);
+    expect(button.firstElementChild).toHaveAttribute("elementtiming", "inbox-open:second:answer");
+    expect(button.textContent).toBe("Answer");
+  } finally {
+    view.unmount();
+  }
+});

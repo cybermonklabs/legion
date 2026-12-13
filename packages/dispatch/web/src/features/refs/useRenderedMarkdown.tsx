@@ -8,6 +8,7 @@ import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
+  useCallback,
   useContext,
   useLayoutEffect,
   useRef,
@@ -16,6 +17,7 @@ import {
 import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
+import { renewInboxOpenContent } from "../../lib/inbox-open-paint";
 import { keepTheReadersPlace } from "../doc/readers-place";
 import {
   type AskBlockHost,
@@ -26,6 +28,7 @@ import {
 import { drawCodeHighlights } from "./code-highlighting";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
+import { drawnSources } from "./drawn-sources";
 import { useHeldMarkdown } from "./held-markdown";
 import { TextAskCard } from "./markdown-cards";
 import {
@@ -260,6 +263,9 @@ export type RenderedMarkdownOptions = {
   decorate?: DecorateMarkdown;
   /** Called after each render lands; none by default. */
   onRendered?: () => void;
+  /** A selected Inbox body's native paint must follow its final attachment and portal commit. */
+  inboxOpenTiming?: string | undefined;
+  onCompletedPaint?: (() => void) | undefined;
   /** The soft-break parse policy (`SoftBreaks`): `space`, the default, or `line`. */
   softBreaks?: SoftBreaks;
   /** The raw-HTML parse policy (`RawHtml`): `refuse`, the default, which keeps an HTML comment
@@ -622,6 +628,8 @@ export function useRenderedMarkdown(
     pictures = "block",
     decorate,
     onRendered,
+    inboxOpenTiming,
+    onCompletedPaint,
     paintInSlices,
     buildInSlices,
     rawHtml = "refuse",
@@ -639,6 +647,13 @@ export function useRenderedMarkdown(
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
   const [isFallback, setIsFallback] = useState(false);
   const [isPending, setIsPending] = useState(false);
+  const [completedPaint, setCompletedPaint] = useState(0);
+  const [textRenewal, setTextRenewal] = useState(0);
+  const renewText = useCallback(() => setTextRenewal((version) => version + 1), []);
+  const completedTarget = useRef<HTMLElement | undefined>(undefined);
+  const completedIdentifier = useRef<string | undefined>(undefined);
+  const completedRender = useRef(0);
+  const notifiedPaint = useRef(0);
   /** The last complete formatted source in the element. */
   const painted = useRef<string | undefined>(undefined);
   /** The last complete display tree painted in the element. */
@@ -664,6 +679,7 @@ export function useRenderedMarkdown(
   /** A running preserving paint and the latest ready answer, if one arrived while it ran. */
   const preservingPaint = useRef<PreservingPaintRunner | undefined>(undefined);
   const drawing = useRef<(() => void) | undefined>(undefined);
+  const afterCompletion = useRef<(() => void) | undefined>(undefined);
   /** The watch of the element's table cells' one-line widths. It outlives a paint, since its own
    *  observer reads the cells a repaint changes and the tables it adds: started by the first
    *  paint that leaves a table in the element, and stopped once the element is gone or another
@@ -733,6 +749,7 @@ export function useRenderedMarkdown(
       drawing.current?.();
       drawing.current = undefined;
       const replacesPending = wasPending.current;
+      afterCompletion.current = undefined;
       if (runner === undefined) wasPending.current = owed();
       const first =
         painted.current !== markdown ||
@@ -754,6 +771,10 @@ export function useRenderedMarkdown(
         return pending;
       };
       const notifyRendered = (): void => {
+        if ((inboxOpenTiming !== undefined || onCompletedPaint !== undefined) && !owed()) {
+          completedRender.current = render;
+          setCompletedPaint((version) => version + 1);
+        }
         if (replacesPending) {
           for (const listener of [...latePaintListeners]) {
             if (runner !== undefined && preservingPaint.current !== runner) return;
@@ -781,22 +802,25 @@ export function useRenderedMarkdown(
             (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
         );
         setAnchors(prepared ?? portalAnchors(element, decorate, references, host));
-        const stopHighlighting = drawCodeHighlights(element);
-        const stopDiagrams = drawMermaidDiagrams(
-          element,
-          parsed,
-          markdown,
-          (source) => engine.parse(source, softBreaks, rawHtml),
-          openFence
-        );
-        if (cellLines.current === undefined && element.querySelector("table") !== null) {
-          // Each table cell's one-line width, which the table rules make its column's narrowest.
-          cellLines.current = { element, stop: drawCellLineWidths(element) };
-        }
-        drawing.current = () => {
-          stopHighlighting();
-          stopDiagrams();
+        const bindDrawing = (): void => {
+          const stopHighlighting = drawCodeHighlights(element);
+          const stopDiagrams = drawMermaidDiagrams(
+            element,
+            parsed,
+            markdown,
+            (source) => engine.parse(source, softBreaks, rawHtml),
+            openFence
+          );
+          if (cellLines.current === undefined && element.querySelector("table") !== null) {
+            cellLines.current = { element, stop: drawCellLineWidths(element) };
+          }
+          drawing.current = () => {
+            stopHighlighting();
+            stopDiagrams();
+          };
         };
+        if (inboxOpenTiming === undefined || owed()) bindDrawing();
+        else afterCompletion.current = bindDrawing;
         notifyRendered();
       };
       const layoutBatch = (): void => {
@@ -947,7 +971,9 @@ export function useRenderedMarkdown(
     buildInSlices,
     decorate,
     host,
+    inboxOpenTiming,
     markdown,
+    onCompletedPaint,
     paint,
     paintInSlices,
     rawHtml,
@@ -971,6 +997,51 @@ export function useRenderedMarkdown(
   }, [referenceAnchors, root]);
 
   const portals = useHeldMarkdown(referenceAnchors, pictureAnchors);
+  const completionIdentifier =
+    inboxOpenTiming === undefined ? undefined : `${inboxOpenTiming}:paint:${completedPaint}`;
+  const textIdentifier =
+    completionIdentifier === undefined ? undefined : `${completionIdentifier}:text:${textRenewal}`;
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (
+      element === null ||
+      isPending ||
+      completedPaint === 0 ||
+      completedRender.current !== renders.current
+    )
+      return;
+    if (notifiedPaint.current !== completedPaint) {
+      notifiedPaint.current = completedPaint;
+      onCompletedPaint?.();
+    }
+    if (textIdentifier === undefined || completedIdentifier.current === textIdentifier) return;
+    completedIdentifier.current = textIdentifier;
+    completedTarget.current?.removeAttribute("elementtiming");
+    completedTarget.current = renewInboxOpenContent(
+      element,
+      textIdentifier,
+      [
+        ...referenceAnchors.flatMap(({ anchor, host }) => [anchor, host]),
+        ...pictureAnchors.map(({ anchor }) => anchor),
+        ...askHosts.flatMap(({ header, footer }) => [header, footer]),
+      ],
+      (previous, current) => {
+        const source = previous === undefined ? undefined : drawnSources.get(previous);
+        if (source !== undefined) drawnSources.set(current, source);
+      }
+    );
+    afterCompletion.current?.();
+    afterCompletion.current = undefined;
+  }, [
+    askHosts,
+    completedPaint,
+    textIdentifier,
+    isPending,
+    onCompletedPaint,
+    pictureAnchors,
+    referenceAnchors,
+    root,
+  ]);
 
   return {
     isFallback,
@@ -994,7 +1065,15 @@ export function useRenderedMarkdown(
       ),
       ...portals.pictures.map(({ anchor, caption, key, route }) =>
         createPortal(
-          <DispatchPicture caption={caption} route={route} variant={pictures} />,
+          <DispatchPicture
+            caption={caption}
+            elementTiming={
+              completionIdentifier === undefined ? undefined : `${completionIdentifier}:${key}`
+            }
+            onContentChange={inboxOpenTiming === undefined ? undefined : renewText}
+            route={route}
+            variant={pictures}
+          />,
           anchor,
           preserving ? `picture-${portalKey(anchor)}` : key
         )
