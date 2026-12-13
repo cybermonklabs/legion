@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, test as bunTest, expect, spyOn } from "bun:test";
+import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -544,8 +545,8 @@ test("a selected Agent root out of the list again never draws an answer older th
 });
 
 // While a release rolls, a build from before `root` answers a read by root with its window. The
-// pane draws the root's row where that window holds it, and the not-offered-yet refusal where it
-// does not, never an absent conversation.
+// pane draws the root's row where that window holds it, and says the release is under way where
+// it does not, never an absent conversation and never the line of a failed read.
 for (const served of ["holds", "lacks"] as const) {
   test(`a selected Agent root out of the list, read from an old server's window that ${served} it, never draws absence`, async () => {
     spy("listAgents", [session]);
@@ -573,9 +574,8 @@ for (const served of ["holds", "lacks"] as const) {
     await screen.findByText("Listed words");
     evicted = true;
     await act(() => client.invalidateQueries({ queryKey: agentMessagesQuery("planner").queryKey }));
-    await screen.findByText(
-      served === "holds" ? "Window words" : "Could not load this conversation."
-    );
+    await screen.findByText(served === "holds" ? "Window words" : NO_ROUTE_ROLLING_RELEASE_MESSAGE);
+    expect(screen.queryByText("Could not load this conversation.")).toBeNull();
     expect(screen.queryByText("Listed words")).toBeNull();
     expect(requests).toContain("/api/v1/agents/planner/messages?root=message-1");
     expect(screen.queryByText("Other")).toBeNull();

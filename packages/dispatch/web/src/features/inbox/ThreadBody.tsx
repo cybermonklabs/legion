@@ -15,12 +15,15 @@
  * Nothing here marks anything read.
  */
 
-import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import {
+  inboxThreadRow,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+} from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, use, useEffect, useRef, useState } from "react";
 
-import { api } from "../../api/client";
+import { api, isNotOfferedYet } from "../../api/client";
 import { agentConversationQuery, agentMessagesQuery, issueQuery } from "../../api/queries";
 import type {
   Actor,
@@ -718,6 +721,15 @@ function AgentThreadBody({
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
   if (messages.isPending || (evicted && !answered && !refused && read === undefined)) {
     return <LoadingSkeleton label="Opening the conversation" />;
+  }
+  if (refused && isNotOfferedYet(focused.error)) {
+    // A build from before `root` answered its window without this conversation: say the release
+    // is under way, since a read again reaches the newer build once the roll ends.
+    return (
+      <p className={`mt-2 text-sm ${dangerText}`} role="status">
+        {NO_ROUTE_ROLLING_RELEASE_MESSAGE}
+      </p>
+    );
   }
   if (messages.isError || refused) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
