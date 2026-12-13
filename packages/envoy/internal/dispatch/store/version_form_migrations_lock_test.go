@@ -293,11 +293,13 @@ func (l relationLock) String() string {
 
 // migrationLocks runs migration's statements on store's database as the runner runs them
 // (Locking.Exec: its pin, its SHARE UPDATE EXCLUSIVE first lock on each existing table the
-// migration locks in a mode an autovacuum blocks, then the statements), reads every relation lock
-// that transaction's backend then holds from pg_locks, before any commit, and rolls the
-// transaction back, leaving the database as it found it. Each lock says whether its relation was in
-// pg_class before the transaction began. The read's own ACCESS SHARE lock on the pg_locks view is
-// left out: the migration does not take it.
+// migration locks in a mode an autovacuum blocks, then the statements), in a transaction begun on
+// a pooled connection, as inMigrationLockTx begins the runner's, since Exec reads the
+// transaction's connection, which a store transaction refuses. It reads every relation lock that
+// transaction's backend then holds from pg_locks, before any commit, and rolls the transaction
+// back, leaving the database as it found it. Each lock says whether its relation was in pg_class
+// before the transaction began. The read's own ACCESS SHARE lock on the pg_locks view is left
+// out: the migration does not take it.
 func migrationLocks(t *testing.T, store *Store, migration pgmigrate.Migration) []relationLock {
 	t.Helper()
 	ctx := context.Background()
@@ -313,7 +315,12 @@ func migrationLocks(t *testing.T, store *Store, migration pgmigrate.Migration) [
 	for _, oid := range oids {
 		existed[oid] = true
 	}
-	tx, err := store.Pool.Begin(ctx)
+	conn, err := store.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take a connection for %s: %v", migration.Name, err)
+	}
+	defer conn.Release()
+	tx, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin %s: %v", migration.Name, err)
 	}
