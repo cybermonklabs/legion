@@ -655,6 +655,7 @@ All five delivery-log parts and the Send estimate's whole and server parts count
 The accept's build is still checked independently.
 The "Database creation to attempt 1 accept" and "Accept to transcript user turn" parts count as unattributed because their journal and transcript rows name no pod.
 The browser-only press-to-request part counts for its browser asset.
+The display step also counts for its browser asset: its RUM mark names no Dispatch pod.
 Listener lines contribute times alone: they are never refused or attributed by their listener build.
 
 With two or more deployments, each row is followed by one row for each server build (`Server <commit>, asset <asset>`) and one `Unattributed server build` row.

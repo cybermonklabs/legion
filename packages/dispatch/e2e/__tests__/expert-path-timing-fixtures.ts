@@ -20,6 +20,7 @@ import type {
   Step,
 } from "../../scripts/expert-path/expert-path-schema";
 import { AGENT_LIVE_PATH, ISSUE_PATH } from "../../web/src/app-route-paths";
+import { runBounded } from "./bounded-subprocess";
 
 export const window = {
   from: Date.parse("2026-01-02T00:00:00Z"),
@@ -461,18 +462,13 @@ export async function cli(
   preload?: string
 ) {
   const argv = [process.execPath, ...(preload ? ["--preload", preload] : []), script, ...args];
-  const proc = Bun.spawn(argv, {
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
+  const { code, stdout, stderr } = await runBounded({
+    argv,
     env,
+    bound: "short",
+    from: import.meta.url,
   });
-  const [status, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-  return { status, stdout, stderr };
+  return { status: code, stdout, stderr };
 }
 
 export const scopeFlags = ["--login", login, "--issue-a", issues[0], "--issue-b", issues[1]];

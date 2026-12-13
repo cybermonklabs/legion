@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   DAY,
@@ -10,6 +11,7 @@ import {
 } from "../../scripts/expert-path/expert-path-inputs";
 import { checkRecord, renderReport } from "../../scripts/expert-path/expert-path-record";
 import { UNATTRIBUTED_BUILD } from "../../scripts/expert-path/expert-path-schema";
+import { rowLimit } from "./bounded-subprocess";
 import {
   allSteps,
   build,
@@ -36,6 +38,7 @@ import {
 import { makeReport } from "./expert-path-timing-report-fixture";
 
 const dirs = temporaryDirectories("expert-path-timing");
+const stubDirs = temporaryDirectories("expert-path-timing-stubs", { root: bunModuleRoot() });
 
 test("first screens, delivery and display give the hand-counted median, nearest-rank p90 and maximum", () => {
   const { rows } = makeReport(allSteps());
@@ -171,61 +174,77 @@ test("the current historical validator requires named press rows, enough events 
   }
 });
 
-test("the actual reader refuses a slow request p90 before it prints Markdown", async () => {
-  const local = join(dirs(), "slow.log");
-  const lines = Array.from({ length: 20 }, (_, i) =>
-    requestText(i + 1).replace(`elapsed_ms=${i + 1} `, `elapsed_ms=${2501 + i} `)
-  );
-  await Bun.write(local, lines.join("\n"));
-  const run = await cli([...readFlags, "--log-file", local]);
-  expect(run.status).toBe(2);
-  expect(run.stderr).toContain("Inbox first screen: p90 exceeds 2500 ms without a reviewed cause");
-  expect(run.stdout).toBe("");
-});
+test(
+  "the actual reader refuses a slow request p90 before it prints Markdown",
+  async () => {
+    const local = join(dirs(), "slow.log");
+    const lines = Array.from({ length: 20 }, (_, i) =>
+      requestText(i + 1).replace(`elapsed_ms=${i + 1} `, `elapsed_ms=${2501 + i} `)
+    );
+    await Bun.write(local, lines.join("\n"));
+    const run = await cli([...readFlags, "--log-file", local]);
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain(
+      "Inbox first screen: p90 exceeds 2500 ms without a reviewed cause"
+    );
+    expect(run.stdout).toBe("");
+  },
+  rowLimit("short")
+);
 
-test("format 4 and current records validate through the CLI, with split, below-20 and cause checks", async () => {
-  const input = allSteps();
-  const use = input.marks.filter((mark) => mark.id !== "inbox-open-20");
-  const summary = makeReport({ ...input, marks: use });
-  expect(figures(summary.rows, "inbox-open", "configured")).toEqual({
-    count: 19,
-    median: undefined,
-    p90: undefined,
-    max: undefined,
-  });
-  expect(figures(summary.rows, "inbox-open", "all").count).toBe(39);
-  const markdown = renderReport(summary, [], []);
-  const good = timingRow(markdown, "Inbox open row", "Whole step", "Configured login");
-  expect(good).toContain("| 19 | — | — | — |");
-  const numbered = markdown.replace(good, good.replace("| 19 | — | — | — |", "| 19 | 1 | 2 | 3 |"));
-  const slow = markdown.replace(good, good.replace("| 19 | — | — | — |", "| 20 | 1 | 201 | 202 |"));
-  const missing = markdown.replace(`${good}\n`, "");
-  const split = deliveryRow(markdown, deliveryParts[2], "All people");
-  const missingSplit = markdown.replace(`${split}\n`, "");
-  const directory = dirs();
-  const offline = join(directory, "no-external-io.js");
-  await Bun.write(offline, NO_EXTERNAL_IO);
-  const cases = [
-    [markdown.replace(/Timing report format: \d+\./, "Timing report format: 4."), ""],
-    [markdown, ""],
-    [missingSplit, "missing Stream store to estimated plugin receipt row for All people"],
-    [withoutDeliverySplits(markdown), "missing Send request entry to accept request entry row"],
-    [numbered, "Inbox open row: 19 events cannot give figures"],
-    [slow, "Inbox open row: p90 exceeds 200 ms without a reviewed cause"],
-    [missing, "Inbox open row: missing timing row"],
-    [markdown.replace(/Timing report format: \d+\.\n\n/, ""), "Timing table: invalid row."],
-  ] as const;
-  for (const [i, [content, error]] of cases.entries()) {
-    const path = join(directory, `record-${i}.md`);
-    await Bun.write(path, content);
-    const run = await cli(["--check-record", path], undefined, offline);
-    expect(run.status).toBe(error ? 2 : 0);
-    if (error) {
-      expect(run.stderr).toContain(error);
-      expect(run.stdout).toBe("");
-    } else expect(run.stdout).toContain("passes validation");
-  }
-});
+test(
+  "format 4 and current records validate through the CLI, with split, below-20 and cause checks",
+  async () => {
+    const input = allSteps();
+    const use = input.marks.filter((mark) => mark.id !== "inbox-open-20");
+    const summary = makeReport({ ...input, marks: use });
+    expect(figures(summary.rows, "inbox-open", "configured")).toEqual({
+      count: 19,
+      median: undefined,
+      p90: undefined,
+      max: undefined,
+    });
+    expect(figures(summary.rows, "inbox-open", "all").count).toBe(39);
+    const markdown = renderReport(summary, [], []);
+    const good = timingRow(markdown, "Inbox open row", "Whole step", "Configured login");
+    expect(good).toContain("| 19 | — | — | — |");
+    const numbered = markdown.replace(
+      good,
+      good.replace("| 19 | — | — | — |", "| 19 | 1 | 2 | 3 |")
+    );
+    const slow = markdown.replace(
+      good,
+      good.replace("| 19 | — | — | — |", "| 20 | 1 | 201 | 202 |")
+    );
+    const missing = markdown.replace(`${good}\n`, "");
+    const split = deliveryRow(markdown, deliveryParts[2], "All people");
+    const missingSplit = markdown.replace(`${split}\n`, "");
+    const directory = dirs();
+    const offline = join(stubDirs(), "no-external-io.js");
+    await Bun.write(offline, NO_EXTERNAL_IO);
+    const cases = [
+      [markdown.replace(/Timing report format: \d+\./, "Timing report format: 4."), ""],
+      [markdown, ""],
+      [missingSplit, "missing Stream store to estimated plugin receipt row for All people"],
+      [withoutDeliverySplits(markdown), "missing Send request entry to accept request entry row"],
+      [numbered, "Inbox open row: 19 events cannot give figures"],
+      [slow, "Inbox open row: p90 exceeds 200 ms without a reviewed cause"],
+      [missing, "Inbox open row: missing timing row"],
+      [markdown.replace(/Timing report format: \d+\.\n\n/, ""), "Timing table: invalid row."],
+    ] as const;
+    for (const [i, [content, error]] of cases.entries()) {
+      const path = join(directory, `record-${i}.md`);
+      await Bun.write(path, content);
+      const run = await cli(["--check-record", path], undefined, offline);
+      expect(run.status).toBe(error ? 2 : 0);
+      if (error) {
+        expect(run.stderr).toContain(error);
+        expect(run.stdout).toBe("");
+      } else expect(run.stdout).toContain("passes validation");
+    }
+  },
+  rowLimit("short", "short", "short", "short", "short", "short", "short", "short")
+);
 
 test("a step widens both cohorts and all parts together and rejects a differently cased asset", () => {
   const input = allSteps();

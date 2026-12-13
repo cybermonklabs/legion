@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { ROUTES, stamp } from "../../scripts/expert-path/expert-path-inputs";
 import { checkRecord } from "../../scripts/expert-path/expert-path-record";
 import { UNATTRIBUTED_BUILD } from "../../scripts/expert-path/expert-path-schema";
+import { rowLimit } from "./bounded-subprocess";
 import {
   count,
   deploymentExamples,
@@ -27,6 +29,9 @@ import {
 } from "./expert-path-timing-fixtures";
 
 const dirs = temporaryDirectories("expert-path-timing-admission");
+const stubDirs = temporaryDirectories("expert-path-timing-admission-stubs", {
+  root: bunModuleRoot(),
+});
 
 const stranger = "dispatch-77f9c8d7b-stranger";
 const foreign = "c".repeat(40);
@@ -81,7 +86,12 @@ async function read(
   lines: readonly unknown[] = []
 ) {
   const directory = dirs();
-  const { flags, env, preload, logFile } = await postRollFixture(directory, servers, examples);
+  const { flags, env, preload, logFile } = await postRollFixture(
+    directory,
+    stubDirs(),
+    servers,
+    examples
+  );
   const deployments = join(directory, "deployments.json");
   const log = [await Bun.file(logFile).text(), ...lines.map((line) => JSON.stringify(line))];
   const given = { ...twoDeployments, podBuilds: { ...twoDeployments.podBuilds, ...podBuilds } };
@@ -128,110 +138,122 @@ function shifted(text: string, ms: number): string {
 }
 
 for (const side of sides) {
-  test(`CLI refuses in-window requests from unmapped pods or unselected builds (${side.edge} millisecond)`, async () => {
-    const examples = moved(side.id, side.markAt, side.insideAt);
-    const [mapped, unmapped, foreignBuild] = await Promise.all([
-      read({ [stranger]: side.otherServer }, examples),
-      read({}, examples),
-      read({ [stranger]: foreign }, examples),
-    ]);
-    expect(mapped.stderr).toBe("");
-    expect(mapped.status).toBe(0);
-    expect(inboxOpen(mapped.stdout, "Whole step")).toEqual(full);
-    expect(inboxOpen(mapped.stdout, asks)).toEqual(side.toOtherServer);
-    checkRecord(mapped.stdout);
-    for (const run of [unmapped, foreignBuild]) {
-      expect(run.status).toBe(2);
-      expect(run.stdout).toBe("");
-      expect(run.stderr).toContain(stranger);
-      expect(run.stderr).toContain(stamp(side.insideAt));
-    }
-    expect(foreignBuild.stderr).toContain(foreign);
-  });
+  test(
+    `CLI refuses in-window requests from unmapped pods or unselected builds (${side.edge} millisecond)`,
+    async () => {
+      const examples = moved(side.id, side.markAt, side.insideAt);
+      const [mapped, unmapped, foreignBuild] = await Promise.all([
+        read({ [stranger]: side.otherServer }, examples),
+        read({}, examples),
+        read({ [stranger]: foreign }, examples),
+      ]);
+      expect(mapped.stderr).toBe("");
+      expect(mapped.status).toBe(0);
+      expect(inboxOpen(mapped.stdout, "Whole step")).toEqual(full);
+      expect(inboxOpen(mapped.stdout, asks)).toEqual(side.toOtherServer);
+      checkRecord(mapped.stdout);
+      for (const run of [unmapped, foreignBuild]) {
+        expect(run.status).toBe(2);
+        expect(run.stdout).toBe("");
+        expect(run.stderr).toContain(stranger);
+        expect(run.stderr).toContain(stamp(side.insideAt));
+      }
+      expect(foreignBuild.stderr).toContain(foreign);
+    },
+    rowLimit({ atOnce: ["short", "short", "short"] })
+  );
 
-  test(`CLI join-margin retention distinguishes unmapped pods from unselected builds (${side.name})`, async () => {
-    const examples = moved(side.id, side.markAt, side.outsideAt);
-    const [mapped, unmapped, foreignBuild] = await Promise.all([
-      read({ [stranger]: side.otherServer }, examples),
-      read({}, examples),
-      read({ [stranger]: foreign }, examples),
+  test(
+    `CLI join-margin retention distinguishes unmapped pods from unselected builds (${side.name})`,
+    async () => {
+      const examples = moved(side.id, side.markAt, side.outsideAt);
+      const [mapped, unmapped, foreignBuild] = await Promise.all([
+        read({ [stranger]: side.otherServer }, examples),
+        read({}, examples),
+        read({ [stranger]: foreign }, examples),
+      ]);
+      for (const run of [mapped, unmapped, foreignBuild]) {
+        expect(run.stderr).toBe("");
+        expect(run.status).toBe(0);
+        checkRecord(run.stdout);
+      }
+      expect(inboxOpen(mapped.stdout, "Whole step")).toEqual(full);
+      expect(inboxOpen(mapped.stdout, "Browser request")).toEqual(full);
+      expect(inboxOpen(mapped.stdout, asks)).toEqual(side.toOtherServer);
+      expect(pressCoverage(mapped.stdout)).toEqual({
+        marks: "40",
+        observed: "40",
+        excluded: "0",
+        withoutServer: "0",
+      });
+      expect(inboxOpen(unmapped.stdout, "Whole step")).toEqual(full);
+      expect(inboxOpen(unmapped.stdout, "Browser request")).toEqual(full);
+      expect(inboxOpen(unmapped.stdout, asks)).toEqual(side.oneFewer);
+      expect(pressCoverage(unmapped.stdout)).toEqual({
+        marks: "40",
+        observed: "40",
+        excluded: "0",
+        withoutServer: "1",
+      });
+      expect(inboxOpen(foreignBuild.stdout, "Whole step")).toEqual(side.oneFewer);
+      expect(inboxOpen(foreignBuild.stdout, "Browser request")).toEqual(side.oneFewer);
+      expect(inboxOpen(foreignBuild.stdout, asks)).toEqual(side.oneFewer);
+      expect(pressCoverage(foreignBuild.stdout)).toEqual({
+        marks: "40",
+        observed: "39",
+        excluded: "1",
+        withoutServer: "0",
+      });
+    },
+    rowLimit({ atOnce: ["short", "short", "short"] })
+  );
+}
+
+test(
+  "CLI pairs a Send with a post-window accept only from an admitted pod",
+  async () => {
+    const n = 100;
+    const [send, accept] = deliveryLogs(n, { send: { caller: login } });
+    const shift = window.to - 200 - (window.from + 5000 * n);
+    const sendLine = {
+      ...send,
+      timestamp: shifted(send.timestamp, shift),
+      resource: { labels: { pod_name: pods[0] } },
+    };
+    const acceptLine = {
+      ...accept,
+      timestamp: shifted(accept.timestamp, shift),
+      jsonPayload: {
+        ...accept.jsonPayload,
+        envoy_stored_at: shifted(accept.jsonPayload.envoy_stored_at, shift),
+      },
+      resource: { labels: { pod_name: stranger } },
+    };
+    expect(Date.parse(sendLine.timestamp)).toBeLessThan(window.to);
+    expect(Date.parse(acceptLine.timestamp)).toBeGreaterThanOrEqual(window.to);
+    const examples = deploymentExamples();
+    const lines = [sendLine, acceptLine];
+    const [admitted, unmapped, foreignBuild] = await Promise.all([
+      read({ [stranger]: servers[1] }, examples, lines),
+      read({}, examples, lines),
+      read({ [stranger]: foreign }, examples, lines),
     ]);
-    for (const run of [mapped, unmapped, foreignBuild]) {
+    for (const run of [admitted, unmapped, foreignBuild]) {
       expect(run.stderr).toBe("");
       expect(run.status).toBe(0);
       checkRecord(run.stdout);
     }
-    expect(inboxOpen(mapped.stdout, "Whole step")).toEqual(full);
-    expect(inboxOpen(mapped.stdout, "Browser request")).toEqual(full);
-    expect(inboxOpen(mapped.stdout, asks)).toEqual(side.toOtherServer);
-    expect(pressCoverage(mapped.stdout)).toEqual({
-      marks: "40",
-      observed: "40",
-      excluded: "0",
-      withoutServer: "0",
-    });
-    expect(inboxOpen(unmapped.stdout, "Whole step")).toEqual(full);
-    expect(inboxOpen(unmapped.stdout, "Browser request")).toEqual(full);
-    expect(inboxOpen(unmapped.stdout, asks)).toEqual(side.oneFewer);
-    expect(pressCoverage(unmapped.stdout)).toEqual({
-      marks: "40",
-      observed: "40",
-      excluded: "0",
-      withoutServer: "1",
-    });
-    expect(inboxOpen(foreignBuild.stdout, "Whole step")).toEqual(side.oneFewer);
-    expect(inboxOpen(foreignBuild.stdout, "Browser request")).toEqual(side.oneFewer);
-    expect(inboxOpen(foreignBuild.stdout, asks)).toEqual(side.oneFewer);
-    expect(pressCoverage(foreignBuild.stdout)).toEqual({
-      marks: "40",
-      observed: "39",
-      excluded: "1",
-      withoutServer: "0",
-    });
-  });
-}
-
-test("CLI pairs a Send with a post-window accept only from an admitted pod", async () => {
-  const n = 100;
-  const [send, accept] = deliveryLogs(n, { send: { caller: login } });
-  const shift = window.to - 200 - (window.from + 5000 * n);
-  const sendLine = {
-    ...send,
-    timestamp: shifted(send.timestamp, shift),
-    resource: { labels: { pod_name: pods[0] } },
-  };
-  const acceptLine = {
-    ...accept,
-    timestamp: shifted(accept.timestamp, shift),
-    jsonPayload: {
-      ...accept.jsonPayload,
-      envoy_stored_at: shifted(accept.jsonPayload.envoy_stored_at, shift),
-    },
-    resource: { labels: { pod_name: stranger } },
-  };
-  expect(Date.parse(sendLine.timestamp)).toBeLessThan(window.to);
-  expect(Date.parse(acceptLine.timestamp)).toBeGreaterThanOrEqual(window.to);
-  const examples = deploymentExamples();
-  const lines = [sendLine, acceptLine];
-  const [admitted, unmapped, foreignBuild] = await Promise.all([
-    read({ [stranger]: servers[1] }, examples, lines),
-    read({}, examples, lines),
-    read({ [stranger]: foreign }, examples, lines),
-  ]);
-  for (const run of [admitted, unmapped, foreignBuild]) {
-    expect(run.stderr).toBe("");
-    expect(run.status).toBe(0);
-    checkRecord(run.stdout);
-  }
-  expect(deliveryPairs(admitted.stdout)).toBe("1");
-  expect(deliveryPairs(unmapped.stdout)).toBe("0");
-  expect(deliveryPairs(foreignBuild.stdout)).toBe("0");
-  const paired = { configured: "1", all: ["1", "1", "0", "0"] };
-  const none = { configured: "0", all: ["0", "0", "0", "0"] };
-  // The fifth part times a listener line, which these runs leave out.
-  for (const part of deliveryParts.slice(0, 4)) {
-    expect(delivery(admitted.stdout, part)).toEqual(paired);
-    expect(delivery(unmapped.stdout, part)).toEqual(none);
-    expect(delivery(foreignBuild.stdout, part)).toEqual(none);
-  }
-});
+    expect(deliveryPairs(admitted.stdout)).toBe("1");
+    expect(deliveryPairs(unmapped.stdout)).toBe("0");
+    expect(deliveryPairs(foreignBuild.stdout)).toBe("0");
+    const paired = { configured: "1", all: ["1", "1", "0", "0"] };
+    const none = { configured: "0", all: ["0", "0", "0", "0"] };
+    // The fifth part times a listener line, which these runs leave out.
+    for (const part of deliveryParts.slice(0, 4)) {
+      expect(delivery(admitted.stdout, part)).toEqual(paired);
+      expect(delivery(unmapped.stdout, part)).toEqual(none);
+      expect(delivery(foreignBuild.stdout, part)).toEqual(none);
+    }
+  },
+  rowLimit({ atOnce: ["short", "short", "short"] })
+);
