@@ -456,7 +456,7 @@ test("the summary gives each case and order under its class and topology, with i
   const table = (heading: string, ...rows: string[]): string[] => [
     heading,
     "",
-    "| Case | Order | Verdict | Lost, duplicated, schema result or error | Document |",
+    "| Case | Order | Verdict | Lost, duplicated, blocks gone, landed, promoted, schema result or error | Document |",
     "| --- | --- | --- | --- | --- |",
     ...rows,
     "",
@@ -498,6 +498,70 @@ test("the summary gives each case and order under its class and topology, with i
   );
 });
 
+test("a summary row names each block a surface lacks, where an inserted word landed and the repair's promotion", () => {
+  const noLoss = (record: WitnessRecord, surfaces: string[]) => {
+    record.judgement = {
+      duplicated: [],
+      expected: record.fixture,
+      extra: [],
+      lost: [],
+      surfaces,
+      verdict: "no loss",
+    };
+  };
+  const rule = caseRecord("L-plain-rule-siblings", "a-first", 1);
+  noLoss(rule, ["stored", "live:a"]);
+  const alpha = { at: "1.1.0", block: "paragraph", deleted: true, words: ["ALPHA"] };
+  const item = { at: "1.1", block: "list_item", deleted: false, words: ["ALPHA", "BRAVO"] };
+  const hr = { at: "1.1.2", block: "hr", deleted: false, words: [] };
+  rule.blocks = [
+    { missing: [alpha], surface: "merged" },
+    { missing: [item, alpha, hr], surface: "stored" },
+    { missing: [item, alpha, hr], process: "a", surface: "live:a" },
+    { missing: [], process: "a", refused: "the socket closed", surface: "reader:a" },
+  ];
+  const insert = caseRecord("C-api-insert", "api-while-held", 1);
+  noLoss(insert, ["stored"]);
+  insert.producer.api = {
+    does: "inserts INSERTED",
+    fallback: false,
+    landed: [
+      {
+        after: { at: "1", block: "table" },
+        at: "2",
+        block: "paragraph",
+        within: [],
+        word: "INSERTED",
+      },
+    ],
+    producer: "api-anchored-insert",
+    programmatic: false,
+  };
+  const promoted = caseRecord("T-repair-promote-type", "a-first", 1);
+  noLoss(promoted, ["stored"]);
+  promoted.producer.A = {
+    does: "deletes the header row",
+    fallback: true,
+    producer: "programmatic-header-row-delete",
+    programmatic: true,
+    promotion: {
+      bodyRowText: "A1A2",
+      transactionFirstRow: "table_row",
+      viewFirstRow: "table_header_row",
+      viewFirstRowText: "A1A2",
+    },
+  };
+  const [summary] = witnessDocuments([rule, insert, promoted], header);
+  const rows = (summary?.text.split("\n") ?? []).filter((line) => / no loss \| [^|]/u.test(line));
+  expect(rows.map((line) => line.split(" | ")[3])).toEqual([
+    "api's INSERTED landed in the paragraph at 2 at the top level, after the table at 1",
+    "gone paragraph ALPHA at 1.1.0, deleted by a step (every surface); gone list_item ALPHA " +
+      "BRAVO at 1.1 (stored, live:a); gone hr (no word) at 1.1.2 (stored, live:a)",
+    "A's transaction left a table_row first and table repair made it a table_header_row " +
+      "reading A1A2",
+  ]);
+});
+
 test("a record document opens with its header, then a table of each of its records, then each record", () => {
   const lost = caseRecord("L-checked-bullet-list-only", "a-first", 1);
   lost.judgement = {
@@ -518,7 +582,7 @@ test("a record document opens with its header, then a table of each of its recor
     "# witness-list-items-one-process",
     "- Source commit: `the source`",
     [
-      "| Case | Topology | Order | Verdict | Lost, duplicated or schema result |",
+      "| Case | Topology | Order | Verdict | Lost, duplicated, blocks gone, landed, promoted or schema result |",
       "| --- | --- | --- | --- | --- |",
       "| L-checked-bullet-list-only | 1 process(es): A on a, B on a | a-first | loss | " +
         "lost word DELTA (stored); duplicated fragment DEL of DELTA (stored) |",

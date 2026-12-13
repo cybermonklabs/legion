@@ -45,6 +45,7 @@ import {
 } from "../harness-processes";
 import { liveWindowSeconds } from "../seed";
 import { type Browser, type BrowserContext, expect, type TestInfo } from "../test";
+import { placeOf, surfaceBlocks } from "./blocks";
 import { ordersOf, type WitnessStep, type Writer } from "./cases";
 import { type DocWire, updateOf, type WireFrame } from "./doc-wire";
 import { expectationOf, holdsWord, judge, judgeNotProducible, type SurfaceRead } from "./judge";
@@ -663,12 +664,16 @@ async function makeSteps(driving: Driving, baseline: Uint8Array): Promise<void> 
     if (writer === "api") continue;
     const page = driving.pages.get(writer);
     if (page === undefined) throw new Error(`no page stands for ${writer}`);
-    await prepared.run({
+    const observed = await prepared.run({
       artifactId: driving.artifactId,
       issueKey: driving.issueKey,
       page: page.page,
       process: page.process,
     });
+    const producer = record.producer[writer];
+    if (observed?.promotion !== undefined && producer !== undefined) {
+      record.producer[writer] = { ...producer, promotion: observed.promotion };
+    }
     await expect
       .poll(() => contentUpdates(baseline, page.wire.queued("out")).length > 0, {
         message: `${writer}'s step queued a content update on its held socket`,
@@ -743,6 +748,12 @@ async function observe(driving: Driving): Promise<void> {
 
   const final = await readStored(driving.artifactId);
   record.stored.final = storedForRecord(final);
+  for (const { step } of run.steps) {
+    const producer = record.producer[step.writer];
+    if (step.edit.kind !== "paragraph-inserted" || producer === undefined) continue;
+    const landed = step.adds.map((word) => placeOf(final.tree, word));
+    record.producer[step.writer] = { ...producer, landed };
+  }
   for (const target of driving.processes) {
     record.markdown[target] = {
       live: await readText(driving.artifactId, target),
@@ -778,6 +789,7 @@ async function observe(driving: Driving): Promise<void> {
     );
   }
   surfaces.push({ name: "stored", tree: final.tree });
+  const fromMarkdown = new Set<string>();
   for (const target of driving.processes) {
     const live = record.markdown[target]?.live;
     const newest = record.markdown[target]?.newest;
@@ -787,6 +799,7 @@ async function observe(driving: Driving): Promise<void> {
       await markdownSurface(driving, `live:${target}`, target, live?.markdown, liveRefusal),
       await markdownSurface(driving, `version:${target}`, target, newest?.markdown, versionRefusal)
     );
+    fromMarkdown.add(`live:${target}`).add(`version:${target}`);
   }
   for (const [writer, read] of Object.entries(record.reloaded.pages)) {
     if (read !== undefined) surfaces.push(pageSurface(`reloaded:${writer}`, read));
@@ -800,6 +813,21 @@ async function observe(driving: Driving): Promise<void> {
     fixture: run.case.fixture,
     surfaces,
   });
+
+  // A tree surface is held to the fixture as Dispatch stored its seed, and a surface parsed from
+  // Markdown to the fixture's Markdown parsed by the same engine, so a reader's own reading of a
+  // block is never taken for a block gone.
+  const seeded = driving.seed?.tree;
+  if (seeded === undefined) throw new Error("no seed was stored");
+  const parsed = await markdownTree(record.fixture.markdown, remaining(driving, 60_000));
+  const deleted = run.steps.flatMap((prepared) => prepared.step.deletes.words);
+  const merged: SurfaceRead =
+    record.merged.tree === null
+      ? { name: "merged", refused: "no merged tree was made" }
+      : { name: "merged", tree: record.merged.tree };
+  record.blocks = [merged, ...surfaces].map((surface) =>
+    surfaceBlocks(surface, fromMarkdown.has(surface.name) ? parsed : seeded, deleted)
+  );
 }
 
 /** Drives the run, filling `driving.record` as it observes. */

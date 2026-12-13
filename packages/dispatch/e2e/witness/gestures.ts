@@ -30,7 +30,13 @@ import {
 } from "./cases";
 import { cellCannotSplit } from "./judge";
 import type { ProducerTrial } from "./record";
-import { type PreparedStep, type StepPlace, type Topology, writerLogins } from "./run-plan";
+import {
+  type PreparedStep,
+  type StepMade,
+  type StepPlace,
+  type Topology,
+  writerLogins,
+} from "./run-plan";
 import { readStored } from "./shadow";
 import {
   apiEditShown,
@@ -48,11 +54,13 @@ import {
   pageTree,
 } from "./surfaces";
 
-/** A producer's input, including the writer's tree before it ran. */
+/** A producer's input, including the writer's tree before it ran, and where a producer that
+ *  observes more of its step than the writer's tree puts what it observed. */
 interface Input {
   readonly place: StepPlace;
   readonly step: WitnessStep;
   readonly before: DocumentJSON;
+  readonly observed: (made: StepMade) => void;
 }
 
 type Gesture = (input: Input) => Promise<void>;
@@ -266,6 +274,70 @@ async function transaction(input: Input): Promise<void> {
   }, input.step.edit);
 }
 
+/** Deletes the header row holding the step's cell with a transaction of its own, which promotes
+ *  no row, on the writer's live view: it puts in the table's place one of the table's type holding
+ *  its other rows. A delete of the row alone would not do: ProseMirror fits a delete to the
+ *  table's content expression, which asks for a header row first, and so fills one in. Observes
+ *  the first row that transaction left and the first row the view holds once it applied the
+ *  transaction with every transaction its plugins appended: only table repair
+ *  (`tableRepairPlugin`) makes a body row the header there. Throws where the transaction left a
+ *  header row first, or the view does not hold the body row promoted. */
+const headerRowDelete: Gesture = async ({ observed, place, step }) => {
+  const { text } = editOf(step, "header-row-left-to-repair");
+  const promotion = await pageOf(place).evaluate((cell) => {
+    const view = window.__unreadCaretView as unknown as EditorView | undefined;
+    if (view === undefined) throw new Error("the writer page holds no document view");
+    const found: { table?: ProseMirrorNode; pos: number } = { pos: -1 };
+    view.state.doc.descendants((node, pos) => {
+      if (found.table !== undefined) return false;
+      const header = node.type.name === "table" ? node.firstChild : null;
+      const holds =
+        header?.type.name === "table_header_row" &&
+        header.children.some((child) => child.textContent === cell);
+      if (holds) {
+        found.table = node;
+        found.pos = pos;
+      }
+      return node.type.name !== "table";
+    });
+    const { pos, table } = found;
+    const header = table?.firstChild;
+    const body = table?.maybeChild(1);
+    if (table === undefined || header == null || body == null) {
+      throw new Error(`no table has a header row with a cell reading ${cell} and a body row`);
+    }
+    const rows = table.content.cut(header.nodeSize);
+    const tr = view.state.tr.replaceWith(
+      pos,
+      pos + table.nodeSize,
+      table.type.create(table.attrs, rows, table.marks)
+    );
+    const left = tr.doc.nodeAt(pos)?.firstChild;
+    view.dispatch(tr);
+    const shown = view.state.doc.nodeAt(pos)?.firstChild;
+    return {
+      bodyRowText: body.textContent,
+      transactionFirstRow: left?.type.name ?? "no row",
+      viewFirstRow: shown?.type.name ?? "no row",
+      viewFirstRowText: shown?.textContent ?? "",
+    };
+  }, text);
+  if (promotion.transactionFirstRow !== "table_row") {
+    throw new Error(
+      `the transaction left a ${promotion.transactionFirstRow} first, not a body row for table repair to promote`
+    );
+  }
+  if (
+    promotion.viewFirstRow !== "table_header_row" ||
+    promotion.viewFirstRowText !== promotion.bodyRowText
+  ) {
+    throw new Error(
+      `table repair did not promote the first body row: ${JSON.stringify(promotion)}`
+    );
+  }
+  observed({ promotion });
+};
+
 /** The API addresses the stored seed's node id. Page frames are held, so no page's pending
  *  gesture can become the target of an agent's block lookup. */
 const apiBlockDelete: Gesture = async ({ before, place, step }) => {
@@ -422,6 +494,7 @@ const gestures: Readonly<Record<ProducerName, Gesture>> = {
     await page.keyboard.press("Delete");
   },
   "programmatic-delete": transaction,
+  "programmatic-header-row-delete": headerRowDelete,
   "programmatic-set-node-markup": transaction,
   "programmatic-two-paragraphs": async ({ place, step }) => {
     editOf(step, "cell-split");
@@ -457,13 +530,18 @@ function preparedStep(
       } else {
         before = await pageTree(place.page);
       }
-      await gestures[producer]({ before, place, step });
+      let made: StepMade | undefined;
+      const observed = (seen: StepMade) => {
+        made = seen;
+      };
+      await gestures[producer]({ before, observed, place, step });
       if (place.page === undefined) {
         const after = await readStored(place.artifactId);
         const why = apiEditShown(step, before, after.tree);
         after.doc.destroy();
         if (why !== undefined) throw new Error(`the API producer did not make its step: ${why}`);
       }
+      return made;
     },
     shows: (tree) =>
       before === undefined

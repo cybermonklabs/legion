@@ -151,6 +151,14 @@ test("line 3: a case for each header-row step on the table seed, beside KEPT typ
       orders: API_ORDERS,
       steps: [{ adds: [], deletes: header, producers: ["api-delete-row"], writer: "api" }, kept],
     },
+    {
+      id: "T-repair-promote-type",
+      orders: PAGE_ORDERS,
+      steps: [
+        { adds: [], deletes: header, producers: ["programmatic-header-row-delete"], writer: "A" },
+        kept,
+      ],
+    },
   ];
   expect(missing(expected.map(({ id }) => id))).toEqual([]);
   expect<unknown>(cases(expected.map(({ id }) => id)).map(shape)).toEqual(

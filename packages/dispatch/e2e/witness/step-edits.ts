@@ -375,6 +375,26 @@ function editShapeShown(
         ? undefined
         : `the table holds ${rows} rows where ${wanted} were wanted, so no row went`;
     }
+    case "header-row-left-to-repair": {
+      const was = tableHolding(before, edit.text);
+      if (was === undefined || was.row !== 0) {
+        return `the tree before holds no header row with a cell reading ${edit.text}`;
+      }
+      const table = tablesOf(after)[was.at];
+      if (table === undefined) return "the table is gone";
+      const [, body] = rowsOf(was.table);
+      const rows = rowsOf(table);
+      if (rows.length !== rowsOf(was.table).length - 1) {
+        return `the table holds ${rows.length} rows where ${rowsOf(was.table).length - 1} were wanted, so no row went`;
+      }
+      const [first] = rows;
+      if (first?.type !== "table_header_row") {
+        return `the table's first row is a ${first?.type ?? "missing row"}, so no repair promoted a body row`;
+      }
+      return textOf(first) === textOf(body)
+        ? undefined
+        : `the header row reads ${textOf(first)}, not ${textOf(body)}, the first body row's text`;
+    }
     case "typed": {
       const had = expectationOf(before).words;
       const at = had.findIndex((token) => token.includes(edit.quote));

@@ -1,7 +1,7 @@
-/** The cases whose one-process record on `main` at ecd20586 is a measured loss, each with the
- *  link to the record document and the heading of its record there (`report.ts`). A row of such
- *  a case is `test.fixme` outside witness mode; the fix that keeps a case's content takes its
- *  entry out. */
+/** The cases whose one-process record on `main` is a measured loss, each with the link to the
+ *  record document and the heading of its record there (`report.ts`): at ecd20586, and for
+ *  `T-repair-promote-type`, which the table gained later, at 47db6179. A row of such a case is
+ *  `test.fixme` outside witness mode; the fix that keeps a case's content takes its entry out. */
 export const knownLoss: ReadonlyMap<string, string> = new Map([
   [
     "A-checked-delete-p2",
@@ -206,5 +206,9 @@ export const knownLoss: ReadonlyMap<string, string> = new Map([
   [
     "T-menu-delete-type",
     "dispatch://LINUX-3300/artifact/witness-tables-one-process-md, under the heading `T-menu-delete-type a-first, 1 process(es)`",
+  ],
+  [
+    "T-repair-promote-type",
+    "dispatch://LINUX-3300/artifact/witness-repair-promotion-47db6179-one-process-md, under the heading `T-repair-promote-type a-first, 1 process(es) — programmatic (A: programmatic-header-row-delete)`",
   ],
 ]);

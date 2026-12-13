@@ -99,24 +99,24 @@ test("API paragraph deletion checks its target despite a peer typing in another 
   expect(apiEditShown(step, list, keptTarget)).toContain("still holds ALPHA");
 });
 
-test("a row deletion needs one fewer row; emptying its cells does not qualify", () => {
-  const step = caseStep("T-menu-delete-type");
-  const removed = rewrite(table, (node) => {
+/** `table` with its header row gone and, where `promoted`, its first body row made the header. */
+function withoutHeader(promoted: boolean): DocumentJSON {
+  return rewrite(table, (node) => {
     if (node.type !== "table") return node;
     const [, first, ...body] = node.content ?? [];
     if (first === undefined) throw new Error("the table has no first body row");
-    return {
-      ...node,
-      content: [
-        {
-          ...first,
-          content: first.content?.map((cell) => ({ ...cell, type: "table_header" })),
-          type: "table_header_row",
-        },
-        ...body,
-      ],
+    const header = {
+      ...first,
+      content: first.content?.map((cell) => ({ ...cell, type: "table_header" })),
+      type: "table_header_row",
     };
+    return { ...node, content: [promoted ? header : first, ...body] };
   });
+}
+
+test("a row deletion needs one fewer row; emptying its cells does not qualify", () => {
+  const step = caseStep("T-menu-delete-type");
+  const removed = withoutHeader(true);
   expect(editShown(step, table, removed)).toBeUndefined();
   const emptied = rewrite(table, (node) =>
     node.type === "paragraph" && ["H1", "H2"].includes(textOf(node))
@@ -125,6 +125,20 @@ test("a row deletion needs one fewer row; emptying its cells does not qualify", 
   );
   expect(editShown(step, table, emptied)).toContain("3 rows where 2 were wanted");
   expect(editShown(caseStep("T-drag-empty-type"), table, emptied)).toBeUndefined();
+});
+
+test("a header row left to repair qualifies only once the first body row is the header", () => {
+  const step = caseStep("T-repair-promote-type");
+  expect(editShown(step, table, withoutHeader(true))).toBeUndefined();
+  expect(editShown(step, table, withoutHeader(false))).toContain(
+    "first row is a table_row, so no repair promoted a body row"
+  );
+  const emptied = rewrite(table, (node) =>
+    node.type === "paragraph" && ["H1", "H2"].includes(textOf(node))
+      ? { ...node, content: [] }
+      : node
+  );
+  expect(editShown(step, table, emptied)).toContain("3 rows where 2 were wanted");
 });
 
 test("typing qualifies in its target block, not another block holding the added word", () => {
