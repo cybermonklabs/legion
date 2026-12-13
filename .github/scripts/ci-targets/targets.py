@@ -9,9 +9,11 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      wrappers, which only their wrapper runs, and without the tests tagged graph-audit, the graph
      audits that .github/scripts/graph-checks.sh runs itself, before any leg, on every route (the
      repository-cache fill still fetches them). The universe is the impacted targets
-     .github/scripts/ci-targets/impacted.sh wrote on the pull_request and group routes (all of
-     them, //..., where it wrote that pattern), and //... on every other route.
-     The one widening rule: on those two routes, a change between --base and HEAD to a file a run
+     .github/scripts/ci-targets/impacted.sh wrote on the pull_request route (all of them, //...,
+     where it wrote that pattern), and //... on every other route: group (a merge group or the
+     train) requests every required test, and Bazel's test cache answers the ones the change did
+     not touch (root R6), so bazel-diff serves pull requests alone.
+     The one widening rule: on the pull_request route, a change between --base and HEAD to a file a run
      of ci.yaml executes selects //..., every test the run can select, and Bazel's test cache then
      decides what executes. Those files are no input of any test, so the graph cannot reach the
      tests from them. --execution is the JSON that `bazel run //tools/bazelci/cmd/ci-executed`
@@ -330,7 +332,7 @@ def select(args):
         raise Refusal(f"route {args.route!r} is none of {', '.join(ROUTES)}")
     if args.route == "named" and args.job not in (*JOBS, *NATIVE_JOBS):
         raise Refusal(f"the named route names job {args.job!r}, which is no job a dispatch can name")
-    if args.route in ("pull_request", "group"):
+    if args.route == "pull_request":
         if not args.impacted or not args.base:
             raise Refusal(f"the {args.route} route selects the impacted tests: pass --impacted and --base")
         universe = read_impacted(args.impacted)
@@ -343,6 +345,8 @@ def select(args):
     elif args.route == "named" and args.job in NATIVE_JOBS:
         universe = []
     else:
+        # group (a merge group or the train) requests every required test, as full does, and
+        # Bazel's test cache answers the ones the change did not touch: root R6.
         universe = None
     tests = population(universe)
     table = read_table()
@@ -486,7 +490,7 @@ def main(argv):
     chooser.add_argument("--route", required=True)
     chooser.add_argument("--job", default="")
     chooser.add_argument("--impacted")
-    chooser.add_argument("--base", help="the change's base, on the pull_request and group routes")
+    chooser.add_argument("--base", help="the change's base, on the pull_request route")
     chooser.add_argument("--execution", required=True, help="the shared ci-executed command's JSON output")
     chooser.add_argument("--out", required=True)
     chooser.set_defaults(run=select)

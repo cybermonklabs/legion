@@ -24,7 +24,7 @@ Its `WORK_JOBS`, `TRAIN_PREFIX` and `TRAIN_ACTORS` declarations define the named
 | Route | Trigger | Selected population |
 | --- | --- | --- |
 | `pull_request` | Pull request | Impacted tests, except `slow` and `merge-group-placement` |
-| `group` | Merge group or authorized train dispatch | Impacted tests, including `slow` and `merge-group-placement`, except `merge-group-excluded` |
+| `group` | Merge group or authorized train dispatch | Every required test, including `slow` and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
 | `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
 | `named` | Dispatch naming a work job | That class's whole eligible population, including `slow` and `merge-group-placement`; a native caller selects no Bazel tests |
@@ -48,11 +48,12 @@ A dispatch that names a job or release comparison has no aggregate `ci-ok` verdi
 
 ## Graph selection and partitioning
 
-`.github/scripts/ci-targets/targets.py#select` queries tests in the impacted universe on pull requests and groups, and `//...` on other routes.
+`.github/scripts/ci-targets/targets.py#select` queries tests in the impacted universe on pull requests, and `//...` on every other route.
+A merge group and the train request every required test, and Bazel's test cache answers the tests the change did not touch (root R6), so bazel-diff serves pull requests alone.
 The impacted universe comes from bazel-diff over the base and head, each hashed in the current run.
 A base with no MODULE.bazel or a different .bazelversion uses `//...` instead.
 
-A change to a file that a run of ci.yaml executes also selects `//...` on pull requests and groups.
+A change to a file that a run of ci.yaml executes also selects `//...` on a pull request.
 Those files are not inputs of the individual tests, so ordinary graph reach cannot select from them.
 `bazel run //tools/bazelci/cmd/ci-executed` prints them from `tools/bazelci/repositoryinputs/executed.go#ExecutedByCI`: ci.yaml's local calls and the scripts those steps execute, transitively, the files those steps read, and the Bazel tools they run; comments, messages and step names do not count.
 `.github/scripts/ci-targets/targets.py#execution_inputs` adds the source and BUILD files of those tools, from the deps of their labels.

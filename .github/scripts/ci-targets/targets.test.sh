@@ -3,8 +3,9 @@
 # programs over a fixture graph a fake `bazel query` answers (and, for impacted.sh, a fake
 # bazel-diff over a real git repository), so no Bazel runs here.
 #
-# select: each route's population (a change to a file a run of ci.yaml executes selects every test
-# on pull_request and group, and no other file widens what the graph reaches; every route leaves out
+# select: each route's population (a merge group or the train selects every required test, whatever
+# the change reaches; a change to a file a run of ci.yaml executes selects every test on
+# pull_request, and no other file widens what the graph reaches; every route leaves out
 # native-envoy-go and graph-audit; the scheduled full run places every other test but the inners in
 # exactly one class population; pull_request leaves out
 # slow and merge-group-placement, which every other route keeps; merge-group, train and manual
@@ -379,19 +380,29 @@ class Routes(unittest.TestCase):
         self.assertEqual(sorted(placed), tests)
         self.assertEqual(len(placed), len(set(placed)))
 
+    def test_a_group_requests_every_required_test_the_change_does_not_reach(self):
+        # Root R6: a merge group and the train request every required test, and Bazel's test cache
+        # answers the ones the change did not touch. An impacted set that reaches one test narrows
+        # nothing, and the route needs none.
+        for event, ref in (("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc"),
+                           ("workflow_dispatch", "refs/heads/force-march/train")):
+            for impacted in (["//a:arm_test"], None):
+                graph = Graph()
+                self.assertEqual(graph.select("group", impacted=impacted, event=event, ref=ref).returncode, 0, graph.stderr)
+                self.assertIn("tests(//...)", graph.queries()[0], (event, impacted))
+                self.assertSelected(graph, ARM + ["//a:slow_test"],
+                                    [l for l in X86 if not l.endswith("e2e_ask_card")] + ["//x:x86_slow_test"], BROWSER)
+
     def test_a_change_to_what_the_run_executes_selects_every_test(self):
         # A change reaching only //a:arm_test through the graph selects every test the route can
-        # select when it touches a file a run of ci.yaml executes, on a pull request and in a group.
+        # select when it touches a file a run of ci.yaml executes, on a pull request.
         for path in [*EXECUTED, *EXECUTION_DATA]:
-            for route, kwargs in (("pull_request", {}),
-                                  ("group", {"event": "merge_group", "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"})):
-                graph = Graph()
-                graph.change(path)
-                self.assertEqual(graph.select(route, impacted=["//a:arm_test"], **kwargs).returncode, 0, graph.stderr)
-                self.assertIn("tests(//...)", graph.queries()[0], (path, route))
-                self.assertIn(path, graph.stderr, (path, route))
-                if route == "pull_request":
-                    self.assertSelected(graph, ARM, X86_PR, BROWSER)
+            graph = Graph()
+            graph.change(path)
+            self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
+            self.assertIn("tests(//...)", graph.queries()[0], path)
+            self.assertIn(path, graph.stderr, path)
+            self.assertSelected(graph, ARM, X86_PR, BROWSER)
         # Any other file reaches only the targets the graph says it reaches: a script named in a
         # comment alone, a script's test, and another workflow with its own script.
         for path in NOT_EXECUTED:

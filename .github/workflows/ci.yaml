@@ -163,7 +163,7 @@ jobs:
         run: |
           route=$(cat "$RUNNER_TEMP/route")
           impacted=()
-          if [ "$route" = pull_request ] || [ "$route" = group ]; then
+          if [ "$route" = pull_request ]; then
             base=$(cat "$RUNNER_TEMP/ci-targets/base.txt")
             .github/scripts/ci-targets/impacted.sh "$base" "$RUNNER_TEMP/ci-targets/impacted.txt"
             impacted=(--impacted "$RUNNER_TEMP/ci-targets/impacted.txt" --base "$base")

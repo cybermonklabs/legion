@@ -13,9 +13,10 @@
 #   pull_request  a pull_request event: the tests bazel-diff finds impacted against the base,
 #                 without the targets tagged slow or merge-group-placement. Every job starts.
 #   group         a merge_group event, or a workflow_dispatch of a refs/heads/force-march/ ref that
-#                 sjawhar or sjawhar-agent[bot] started (the train), first attempt or re-run: the
-#                 impacted tests, slow included, without the targets tagged merge-group-excluded.
-#                 Every job starts.
+#                 sjawhar or sjawhar-agent[bot] started (the train), first attempt or re-run: every
+#                 required test, slow included, without the targets tagged merge-group-excluded;
+#                 Bazel's test cache answers the tests the change did not touch (root R6). Every
+#                 job starts.
 #   full          a schedule event, or a workflow_dispatch of refs/heads/main naming neither a job
 #                 nor two-builds-previous (the dispatch main-bypass-check.yaml makes): every test.
 #                 Every job starts.
