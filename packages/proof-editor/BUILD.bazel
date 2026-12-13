@@ -94,6 +94,14 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
+# The builders of the first-line HTML grid, which packages/dispatch/e2e/engine-reading.ts imports
+# at run time to write each grid input in Chromium.
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["tests/html-first-line-grid.ts"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 # //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
     [

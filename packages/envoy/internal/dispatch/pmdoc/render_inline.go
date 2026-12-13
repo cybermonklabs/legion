@@ -143,7 +143,7 @@ func (r *renderer) keepFirstLineHTML() {
 	if !opensHTMLBlockAlone(firstLineOf(r.b.Bytes()[at:])) {
 		return
 	}
-	r.b.WriteString(emptyLink)
+	r.writeSyntax(emptyLink)
 	written := r.b.Bytes()
 	copy(written[at+len(emptyLink):], written[at:len(written)-len(emptyLink)])
 	copy(written[at:], emptyLink)
