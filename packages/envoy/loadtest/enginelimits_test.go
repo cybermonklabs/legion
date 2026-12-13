@@ -1,6 +1,14 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -80,5 +88,48 @@ func TestAGeneratedDocumentStaysWithinItsSize(t *testing.T) {
 		if _, ok := currentRevision(text); !ok {
 			t.Errorf("%d: the document holds no revision token", size)
 		}
+	}
+}
+
+// TestAControlReadsBackTheDocumentItsUploadNames: an upload answers its document under artifact,
+// as POST /api/v1/issues/{key}/artifacts does, and the control reads that document's text back
+// as the server stored it.
+func TestAControlReadsBackTheDocumentItsUploadNames(t *testing.T) {
+	stored := map[string]string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		const text = "/text"
+		switch {
+		case req.Method == http.MethodPost && req.URL.Path == "/api/v1/issues/ELM-1/artifacts":
+			var body struct {
+				Name    string `json:"name"`
+				Content string `json:"content"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			id := "a-" + body.Name
+			stored[id] = strings.ReplaceAll(body.Content, "*emphasis*", "_emphasis_")
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"artifact":{"id":%q,"issue_key":"ELM-1","project":"ELM"},"version":{"number":1}}`, id)
+		case req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/api/v1/artifacts/") && strings.HasSuffix(req.URL.Path, text):
+			markdown, ok := stored[strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/api/v1/artifacts/"), text)]
+			if !ok {
+				http.NotFound(w, req)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"markdown": markdown, "token": "t-1"})
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer server.Close()
+	r := &elRun{base: server.URL, client: server.Client(), pid: os.Getpid(), lg: log.New(io.Discard, "", 0)}
+	write, read, text := r.control(context.Background(), "ELM-1", "control-01.md", elDocument{Name: "links", Issue: "ELM-1"}, 1)
+	if write.Status != http.StatusCreated || read.Status != http.StatusOK {
+		t.Fatalf("control write %d, read %d; want 201 and 200", write.Status, read.Status)
+	}
+	if text != "Control: **strong** and _emphasis_.\n" {
+		t.Errorf("control read back %q; want the stored text", text)
 	}
 }
