@@ -249,10 +249,12 @@ var accountingRelations = []string{
 
 // Shared read fixtures also execute the selected baseline's migration-13 bridge.
 // Launcher credentials and replay keys are populated by the original enrollment
-// and signed-request path before BulkFixture. Keep accountingRelations unchanged:
-// its consumers describe the accounting corpus, not the prevention inventory.
+// and signed-request path before BulkFixture, and each request that path makes
+// appends its request.created row to audit, whose jsonb detail has TOAST. Keep
+// accountingRelations unchanged: its consumers describe the accounting corpus,
+// not the prevention inventory.
 var readFixtureRelations = append(slices.Clone(accountingRelations),
-	"broker_schema_migrations", "launcher_credentials", "proof_jtis")
+	"broker_schema_migrations", "launcher_credentials", "proof_jtis", "audit")
 
 // Only this fixture's disposable relations change. In particular, no server
 // setting or shared template is changed to keep the post-write collection stable.
@@ -1471,7 +1473,7 @@ func accountingSaveCapture(t testing.TB, name string, raw []byte) {
 }
 
 func TestPendingPageAccountingStaysWithinApprovedBounds(t *testing.T) {
-	t.Parallel()
+	// Not parallel: with t.Parallel() the whole one-times and tenfold matrix would wait for one of the package's parallel slots (`requestsTestParallelism`) while the package's one shared 20-minute deadline (`--timeout 20m`) already runs, so it runs in go test's sequential phase, before the package releases its parallel tests.
 	f := newAccountingFixture(t, true)
 	fixed := map[string]*accountingList{}
 	accountingConditions(t, f, fixed, "one-times", true)
