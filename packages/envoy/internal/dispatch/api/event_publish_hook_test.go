@@ -597,6 +597,41 @@ func TestTheEventPublishHook(t *testing.T) {
 		}
 	})
 
+	t.Run("role.undelivered publishes on either writer owner with its next sequence", func(t *testing.T) {
+		handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
+		issue := createPlainIssue(t, handler, "ACME")
+		payload := eventPayloadFixtures(t)["role.undelivered"]
+		ctx := context.Background()
+		for _, owner := range []map[string]string{{"issue": issue}, {"project": "ACME"}} {
+			for _, path := range publishHookPaths {
+				var previous int
+				if err := database.Pool.QueryRow(ctx, `
+					select last_seq from issues where key = $1
+					union all select last_seq from projects where key = $2
+				`, owner["issue"], owner["project"]).Scan(&previous); err != nil {
+					t.Fatalf("read the sequence of owner %v: %v", owner, err)
+				}
+				answer := requirePublished(t, path, publishHook(t, handler, path, publishBody("role.undelivered", owner, payload)))
+				var issueKey, artifactID, projectKey, eventType string
+				var seq int
+				if err := database.Pool.QueryRow(ctx, `
+					select coalesce(issue_key, ''), coalesce(artifact_id::text, ''), coalesce(project_key, ''), seq, type
+					from events where id = $1
+				`, answer.ID).Scan(&issueKey, &artifactID, &projectKey, &seq, &eventType); err != nil {
+					t.Fatalf("read the published role.undelivered event %d: %v", answer.ID, err)
+				}
+				if issueKey != owner["issue"] || projectKey != owner["project"] || artifactID != "" {
+					t.Errorf("POST %s stored role.undelivered event %d on issue=%q artifact=%q project=%q, want owner %v",
+						path, answer.ID, issueKey, artifactID, projectKey, owner)
+				}
+				if answer.Type != "role.undelivered" || eventType != "role.undelivered" || answer.Seq != previous+1 || seq != previous+1 {
+					t.Errorf("POST %s answered %+v and stored type=%s seq=%d, want role.undelivered at owner %v sequence %d",
+						path, answer, eventType, seq, owner, previous+1)
+				}
+			}
+		}
+	})
+
 	t.Run("a type outside the list is refused at both versions", func(t *testing.T) {
 		handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
 		issue := createPlainIssue(t, handler, "ACME")
@@ -692,6 +727,8 @@ func TestTheEventPublishHook(t *testing.T) {
 				publishBody("comment.created", nil, comment),
 				publishBody("artifact.removed", nil, fixtures["artifact.removed"]),
 				publishBody("artifact.restored", nil, fixtures["artifact.restored"]),
+				publishBody("project.created", map[string]string{"issue": issue}, fixtures["project.created"]),
+				publishBody("artifact.removed", map[string]string{"project": "ACME"}, fixtures["artifact.removed"]),
 			} {
 				requireHookRefusal(t, handler, path, body, http.StatusBadRequest, "EVENT_OWNER_INPUT", "")
 			}

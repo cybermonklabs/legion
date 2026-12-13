@@ -1,10 +1,12 @@
-import { hashKey, type MutationKey, useMutation, useMutationState } from "@tanstack/react-query";
+import { hashKey, type MutationKey, useMutation } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef } from "react";
 
+import { useKeyedMutationState } from "../../api/pending-writes";
 import { useReadBound } from "../../api/read-bound";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
+import { useStableMutationOptions } from "../writes/stable-mutation-options";
 import { type HeldDraft, type HeldSend, useHeldSend, useHeldSends } from "./held-sends";
 import type { Address, CarriedAddress, SentDraft, SentRequest } from "./send-request";
 
@@ -91,7 +93,7 @@ export function useComposerSend(
   const [unsettled, , readHeld] = useReadBound(key);
   const store = useHeldSends();
   const pending = useSending(preparationKey);
-  const preparation = useMutation({
+  const preparationOptions = useStableMutationOptions({
     mutationFn: async ({ focus, mutationKey, prepare, request, visibleDraft }: PreparingSend) => {
       const ready = await prepare(request);
       store.send(mutationKey, ready, visibleDraft, focus);
@@ -101,8 +103,9 @@ export function useComposerSend(
     networkMode: "always",
     retry: false,
   });
+  const preparation = useMutation(preparationOptions);
   const held = useHeldSend(key, composeAddress);
-  const preparingFocus = useMutationState({
+  const preparingFocus = useKeyedMutationState({
     filters: { mutationKey: preparationKey, status: "pending" },
     select: (mutation) => (mutation.state.variables as PreparingSend | undefined)?.focus,
   }).at(-1);

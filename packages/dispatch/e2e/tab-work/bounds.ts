@@ -727,7 +727,15 @@ export const LIST_FAMILIES: readonly {
   readonly family: string;
   readonly operationIds: readonly string[];
 }[] = [
-  { family: "the roster", operationIds: ["getApiV1Agents", "getApiV2Agents"] },
+  {
+    family: "the roster",
+    operationIds: [
+      "getApiV1Agents",
+      "getApiV2Agents",
+      "getApiV1AgentsStates",
+      "getApiV2AgentsStates",
+    ],
+  },
   {
     family: "the credential pending list",
     operationIds: ["getApiV1CredentialRequests", "getApiV2CredentialRequests"],

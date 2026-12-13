@@ -827,6 +827,12 @@ describe("polls", () => {
 });
 
 describe("lists", () => {
+  const ROSTER_READS = [
+    ROSTER,
+    "GET /api/v1/agents/states?id=sess-1&role=reviewer",
+    "GET /api/v2/agents/states?id=sess-1&role=reviewer",
+  ];
+
   test("each list family's and each conversation read's operation id is in the committed OpenAPI entries", () => {
     const ids = new Set(API_OPERATIONS.map((operation) => operation.operationId));
     const named = [
@@ -848,15 +854,28 @@ describe("lists", () => {
     expect(verdict.unknowns).toEqual([]);
   });
 
-  test("breach: no limit, and an answer of more than 200 items", () => {
-    const verdict = judgeLists([
-      { itemsAnswered: 1616, key: "GET /api/v1/agents", page: "agents" },
-    ]);
-    expect(verdict.breaches.map((item) => [item.why, item.count])).toEqual([
-      ["a read of the roster with no limit", 1],
-      ["the roster answered more than 200 items", 1616],
-    ]);
-  });
+  test.each(ROSTER_READS)(
+    "breach: no limit, and an answer of more than 200 items: %s",
+    (key) => {
+      const verdict = judgeLists([{ itemsAnswered: 1616, key, page: "agents" }]);
+      expect(verdict.breaches.map((item) => [item.why, item.count])).toEqual([
+        ["a read of the roster with no limit", 1],
+        ["the roster answered more than 200 items", 1616],
+      ]);
+      expect(verdict.unknowns).toEqual([]);
+      const within = judgeLists([
+        {
+          ...listAnswerOf('{"items":[],"total":0,"limit":100,"offset":0}'),
+          key,
+          page: "agents",
+        },
+      ]);
+      expect(within.breaches.map((item) => [item.why, item.count])).toEqual([
+        ["a read of the roster with no limit", 1],
+      ]);
+      expect(within.unknowns).toEqual([]);
+    }
+  );
 
   test("UNKNOWN: no page read any of the lists", () => {
     expect(
@@ -872,36 +891,77 @@ describe("lists", () => {
   /** A read of the roster under the bound's limit. */
   const ROSTER_200 = "GET /api/v1/agents?limit=200";
 
-  test("breach: 201 items answered under a limit of 200, and a limit of 201; 200 items pass", () => {
-    const verdict = judgeLists([
-      { itemsAnswered: 201, key: ROSTER_200, page: "agents" },
-      { itemsAnswered: 10, key: "GET /api/v1/agents?limit=201", page: "agents" },
-    ]);
-    expect(verdict.breaches.map((item) => [item.read, item.why, item.count])).toEqual([
-      [ROSTER_200, "the roster answered more than 200 items", 201],
-      ["GET /api/v1/agents?limit=201", "a read of the roster with limit 201", 1],
-    ]);
-    expect(verdict.unknowns).toEqual([]);
-    expect(judgeLists([{ itemsAnswered: 200, key: ROSTER_200, page: "agents" }])).toEqual({
-      breaches: [],
-      group: "lists",
-      listedApart: [],
-      unknowns: [],
-    });
-  });
-
-  test("UNKNOWN: an answer whose items went uncounted names its page and read, with no cause", () => {
-    const verdict = judgeLists([{ itemsAnswered: null, key: ROSTER_200, page: "agents" }]);
-    expect(verdict.breaches).toEqual([]);
-    expect(verdict.unknowns).toStrictEqual([
-      {
-        classType: null,
+  test.each(ROSTER_READS)(
+    "breach: 201 items answered under a limit of 200, and a limit of 201; 200 items pass: %s",
+    (key) => {
+      const separator = key.includes("?") ? "&" : "?";
+      const limit200 = `${key}${separator}limit=200`;
+      const limit201 = `${key}${separator}limit=201`;
+      const items = Array.from({ length: 201 }, (_, index) => ({
+        capabilities: [],
+        dir: "/workspace",
+        host: "test-host",
+        last_seen: null,
+        machine_id: "test-machine",
+        roles: [],
+        session_id: `sess-${index}`,
+        state: "live",
+        title: `Session ${index}`,
+      }));
+      const verdict = judgeLists([
+        {
+          ...listAnswerOf(JSON.stringify({ items, limit: 100, offset: 0, total: 999 })),
+          key: limit200,
+          page: "agents",
+        },
+        {
+          ...listAnswerOf(
+            JSON.stringify({ items: items.slice(0, 10), limit: 100, offset: 0, total: 999 })
+          ),
+          key: limit201,
+          page: "agents",
+        },
+      ]);
+      expect(verdict.breaches.map((item) => [item.read, item.why, item.count])).toEqual([
+        [limit200, "the roster answered more than 200 items", 201],
+        [limit201, "a read of the roster with limit 201", 1],
+      ]);
+      expect(verdict.unknowns).toEqual([]);
+      expect(
+        judgeLists([
+          {
+            ...listAnswerOf(
+              JSON.stringify({ items: items.slice(0, 200), limit: 100, offset: 0, total: 999 })
+            ),
+            key: limit200,
+            page: "agents",
+          },
+        ])
+      ).toEqual({
+        breaches: [],
         group: "lists",
-        page: "agents",
-        why: `the roster: 1 of 1 answers to ${ROSTER_200} went uncounted`,
-      },
-    ]);
-  });
+        listedApart: [],
+        unknowns: [],
+      });
+    }
+  );
+
+  test.each(ROSTER_READS)(
+    "UNKNOWN: an answer whose items went uncounted names its page and read, with no cause: %s",
+    (key) => {
+      const bounded = `${key}${key.includes("?") ? "&" : "?"}limit=200`;
+      const verdict = judgeLists([{ ...unreadAnswer(undefined), key: bounded, page: "agents" }]);
+      expect(verdict.breaches).toEqual([]);
+      expect(verdict.unknowns).toStrictEqual([
+        {
+          classType: null,
+          group: "lists",
+          page: "agents",
+          why: `the roster: 1 of 1 answers to ${bounded} went uncounted`,
+        },
+      ]);
+    }
+  );
 
   test("a counted answer to the same read hides no uncounted one, in either order, and 201 items still breach beside it", () => {
     const uncounted: ListRead = { itemsAnswered: null, key: ROSTER_200, page: "agents" };
