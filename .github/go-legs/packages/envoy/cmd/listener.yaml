@@ -183,6 +183,8 @@
   - TestARelaySocketsCloseGoesBetweenTheFragmentsOfAFrame  # 0.4 s
   - TestARelayThatFindsTheTermEndedByItsOwnLookupSettlesItsFramesBeforeItHandsThemOver
   - TestARelayWhoseFramePublishFailedOnItsConnectionBeforeItLostTheSessionStillSaysItsHandOver
+  - TestARelayWhoseFramePublishWaitedPastItsTermsEndSendsNothingAndTheNextHolderDeliversIt
+  - TestARelayWhoseFramePublishWaitedPastTheLossDeadlineSendsNothingAndTheNextHolderDeliversIt
   - TestARelayWhosePullEndedAtItsBoundWhileItsConnectionWasDownHandsOverWholeAfterTheReconnect
   - TestARelayWhosePullTheCloseEndedBeforeItLostTheSessionStillSaysItsHandOverFailed
   - TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer  # 8.8 s
