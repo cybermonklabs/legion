@@ -1,0 +1,10 @@
+{
+  "run": "",
+  "head": "",
+  "version": "",
+  "goModules": {
+    "github.com/pulumi/pulumi-aws/sdk/v7": "",
+    "github.com/pulumi/pulumi/sdk/v3": "",
+    "github.com/pulumi/pulumi-go-provider": ""
+  }
+}

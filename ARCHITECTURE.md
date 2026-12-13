@@ -45,7 +45,7 @@ Each package below belongs to one of them or is shared by several, and its line 
   Each tree has a root architect, and each child issue has its own architect.
   They run in tmux panes or Agent Sandbox pods: one pod per issue, and the controller has its own.
 
-- `packages/envoy/ARCHITECTURE.md`: the Go module of the Envoy listener, the Dispatch server and the secrets broker, with the Pulumi components in its separate `infra/` module.
+- `packages/envoy/ARCHITECTURE.md`: the Go module of the Envoy listener, the Dispatch server and the secrets broker, with the Pulumi components in its separate `infra/` module and its pinned AWS provider build.
 
 - `packages/dispatch/ARCHITECTURE.md`: Dispatch's web app, in React, which the Dispatch server serves.
 

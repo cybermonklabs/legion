@@ -880,6 +880,7 @@ filegroup(
         "//packages/envoy/httpoutage:all_files",
         "//packages/envoy/infra:all_files",
         "//packages/envoy/infra/aws:all_files",
+        "//packages/envoy/infra/aws-provider:all_files",
         "//packages/envoy/infra/aws/rendering:all_files",
         "//packages/envoy/infra/buckets:all_files",
         "//packages/envoy/infra/cmd/envoy-infra:all_files",
