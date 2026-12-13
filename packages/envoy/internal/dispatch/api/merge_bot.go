@@ -32,6 +32,7 @@ type MergeBotRecords interface {
 	mergeBotShadowReads
 	mergeBotStagingReads
 	mergeBotTreeCheckReads
+	mergeBotJournalReads
 }
 
 // mergeBotGroupsV2 is GET /api/v2/merge-bot/groups's answer: the groups the bot recorded for the

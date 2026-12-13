@@ -404,6 +404,8 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 }
 func (h *mergeBotRuntime) startServer() {
 	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s", "DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h"}
+	// This fixture has no Legion daemon to publish design gates.
+	env["DISPATCH_MERGE_BOT_GATE_ABSENT"] = "allow"
 	env["GOMAXPROCS"] = "4"
 	if strings.HasPrefix(h.scenario.Name, "dispatch-") {
 		env["DISPATCH_MERGE_BOT_CI"] = "dispatch"
@@ -743,7 +745,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	case path == "/graphql":
 		return h.graphQL(body)
 	case path == runtimeRepoPath+"/rules/branches/main":
-		return encode([]any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}}}}})
+		return encode([]any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}, map[string]any{"context": "pr-title"}, map[string]any{"context": "private-names"}}}}})
 	case strings.HasPrefix(path, runtimeRepoPath+"/git/commits/"):
 		sha := strings.TrimPrefix(path, runtimeRepoPath+"/git/commits/")
 		command := exec.Command("git", "--git-dir="+h.bare, "rev-parse", sha+"^{tree}")
@@ -981,15 +983,50 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 		if h.scenario.Stacked && (p.Number == 1 || p.Number == 2) {
 			stack = map[string]any{"number": 1, "baseRefName": "main"}
 		}
-		return map[string]any{"number": p.Number, "state": "OPEN", "updatedAt": h.day, "headRefOid": p.Head, "headRefName": fmt.Sprintf("feature-%d", p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}}
+		queued := slices.ContainsFunc(h.queue, func(e runtimeQueueEntry) bool { return e.Number == p.Number })
+		return map[string]any{"id": fmt.Sprintf("PR_%d", p.Number), "number": p.Number, "state": "OPEN", "merged": false, "updatedAt": h.day, "headRefOid": p.Head, "headRefName": fmt.Sprintf("feature-%d", p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": queued, "mergeable": "MERGEABLE", "stack": stack, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}}
 	}
 	switch {
 	case strings.Contains(request.Query, "enqueuePullRequest") || strings.Contains(request.Query, "dequeuePullRequest"):
-		data = map[string]any{"enqueuePullRequest": map[string]any{"mergeQueueEntry": map[string]any{"id": "entry"}}, "dequeuePullRequest": map[string]any{"clientMutationId": nil}}
+		node, _ := request.Variables["id"].(string)
+		intent, _ := request.Variables["intent"].(string)
+		number, err := strconv.Atoi(strings.TrimPrefix(node, "PR_"))
+		if err != nil || intent == "" {
+			return http.StatusOK, []byte(`{"errors":[{"message":"invalid queue mutation"}]}`)
+		}
+		for _, p := range h.pulls[:h.visible] {
+			if p.Number != number {
+				continue
+			}
+			if strings.Contains(request.Query, "enqueuePullRequest") {
+				if request.Variables["head"] != p.Head || p.BaseRef != "main" || slices.ContainsFunc(h.queue, func(e runtimeQueueEntry) bool { return e.Number == number }) {
+					return http.StatusOK, []byte(`{"errors":[{"message":"head, base or queue mismatch"}]}`)
+				}
+				h.queue = append(h.queue, runtimeQueueEntry{Number: number, Head: p.Head})
+				entry := map[string]any{"position": len(h.queue), "pullRequest": map[string]any{"number": number, "headRefOid": p.Head}}
+				data = map[string]any{"enqueuePullRequest": map[string]any{"clientMutationId": intent, "mergeQueueEntry": entry}}
+			} else {
+				index := slices.IndexFunc(h.queue, func(e runtimeQueueEntry) bool { return e.Number == number })
+				if index < 0 {
+					return http.StatusOK, []byte(`{"errors":[{"message":"not queued"}]}`)
+				}
+				entry := map[string]any{"position": index + 1, "pullRequest": map[string]any{"number": number, "headRefOid": h.queue[index].Head}}
+				h.queue = slices.Delete(h.queue, index, index+1)
+				data = map[string]any{"dequeuePullRequest": map[string]any{"clientMutationId": intent, "mergeQueueEntry": entry}}
+			}
+			encoded, _ := json.Marshal(map[string]any{"data": data})
+			return http.StatusOK, encoded
+		}
+		return http.StatusOK, []byte(`{"errors":[{"message":"pull request not found"}]}`)
 	case strings.Contains(request.Query, "mergeQueue"):
 		nodes := []any{}
 		for i, q := range h.queue {
-			nodes = append(nodes, map[string]any{"position": i + 1, "state": "AWAITING_CHECKS", "headCommit": map[string]any{"oid": q.Group}, "pullRequest": map[string]any{"number": q.Number, "headRefOid": q.Head}})
+			state := "QUEUED"
+			var commit any
+			if q.Group != "" {
+				state, commit = "AWAITING_CHECKS", map[string]any{"oid": q.Group}
+			}
+			nodes = append(nodes, map[string]any{"position": i + 1, "state": state, "headCommit": commit, "pullRequest": map[string]any{"number": q.Number, "headRefOid": q.Head}})
 		}
 		repository["defaultBranchRef"] = map[string]any{"name": "main", "target": map[string]any{"oid": h.base}}
 		repository["mergeQueue"] = map[string]any{"entries": map[string]any{"pageInfo": page, "nodes": nodes}}
