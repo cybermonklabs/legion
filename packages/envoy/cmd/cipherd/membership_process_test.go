@@ -233,7 +233,11 @@ var membershipWriterRows = []string{
 func membershipRows() []string {
 	rows := []string{"throughput/tenfold-projection", "deployment/actual-merged-contract", "runner/size-one-owned-connection", "checkpoint/seed", "checkpoint/backfill", "reconciliation/restarts-from-beginning", "reconciliation/refuses-corruption", "reconciliation/refuses-multiplicity", "cancellation/no-false-ready", "compatibility/insert-history", "compatibility/no-trigger-between-files-and-phase", "history/migration_0026", "anchor_rights_exact", "rights/compatibility-anchor-update-control", "serving/boot-no-backfill", "serving/unready-refused", "serving/unready-observability", "serving/no-unready-anchor-read", "serving/same-process-activation", "writers/old-during-backfill", "writers/head-during-backfill", "source_write_latency_and_lock_waits_during_backfill"}
 	rows = append(rows, membershipFreshBootRows()...)
-	rows = append(rows, membershipAfterGrantsRow, membershipAlreadyTrackingRow)
+	rows = append(rows, membershipAfterGrantsRow, membershipAlreadyTrackingRow, membershipPriorReadyRow,
+		"source_write_latency_and_lock_waits_during_backfill/tenfold")
+	for _, control := range membershipActiveCorruptions {
+		rows = append(rows, control.row)
+	}
 	for _, scale := range []string{"one_times", "tenfold"} {
 		rows = append(rows, "scale/"+scale+"/complete", "initialization_duration_and_derived_bytes_per_scale/"+scale)
 	}
@@ -247,7 +251,7 @@ func membershipRows() []string {
 		for _, table := range []string{"credential_requests", "requests", "credential_request_events", "credential_request_dismissals"} {
 			rows = append(rows, "cutover/"+iso+"/"+table)
 		}
-		rows = append(rows, "seed-trigger-contention/"+iso)
+		rows = append(rows, "seed-trigger-contention/"+iso, "rights/"+iso+"/"+membershipActiveDeleteRow)
 		for _, actor := range []string{"head", "compatibility"} {
 			for _, writer := range membershipWriterRows {
 				rows = append(rows, "rights/"+iso+"/"+actor+"/"+writer)
@@ -336,4 +340,89 @@ func (s *membershipSuite) headInputs() string {
 		return s.inputs
 	}
 	return filepath.Join(filepath.Dir(s.inputs), "head")
+}
+
+func TestMembershipWriterLatencyPreservesContextualJudgment(t *testing.T) {
+	t.Parallel()
+	const latencyRow = "source_write_latency_and_lock_waits_during_backfill"
+	progress := membershipProgress{Generation: 2, SeedInstalled: true, SeedComplete: true, Tracking: true, Reconciled: true, Ready: true, Anchors: 1, Records: 1}
+	attempt := membershipControlReport(progress, 0, 1, "", true)
+	check := func(t *testing.T, label, row string, change func(*membershipWriterLatencyObservation), wantControl, wantRow string) {
+		t.Helper()
+		o := membershipWriterLatencyObservation{Attempt: attempt, Overlap: true, ListsEqual: true, ImagesOK: true, ChurnOK: true, P95: 0.1, P99: 0.2, Cause: true}
+		if change != nil {
+			change(&o)
+		}
+		verdicts := []string{wantRow}
+		if label == "missing-old-trigger" {
+			verdicts = []string{"FAIL", "FAIL", wantRow}
+		}
+		membershipAssertLegacyResult(t, label, func(e *membershipEvidence) {
+			if label == "missing-old-trigger" {
+				for _, writerRow := range e.required {
+					e.judgeLegacy(t, writerRow, false, true, nil, map[string]any{})
+				}
+				e.required = append(e.required, row)
+			} else {
+				e.required = []string{row}
+			}
+			s := &membershipSuite{e: e}
+			s.judgeWriterLatency(t, row, o, map[string]any{})
+		}, wantControl, verdicts...)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*membershipWriterLatencyObservation)
+		want   string
+	}{
+		{"complete_ignores_unselected_additions", func(o *membershipWriterLatencyObservation) {
+			o.ImagesOK, o.ChurnOK = false, false
+			o.AddedQueryErrors = []string{"42501"}
+		}, "PASS"},
+		{"no_backfill_overlap", func(o *membershipWriterLatencyObservation) { o.Overlap = false }, "UNKNOWN"},
+		{"migrate_failure", func(o *membershipWriterLatencyObservation) {
+			p := progress
+			p.Ready, p.Reconciled, p.Stage = false, false, "backfill"
+			o.Attempt = membershipControlReport(p, 1, 1, "migrate: pending membership backfill: observation failure\n", false)
+		}, "UNKNOWN"},
+		{"invalid_migrate_readback", func(o *membershipWriterLatencyObservation) { o.Attempt.Readback = nil }, "UNKNOWN"},
+		{"unequal_lists", func(o *membershipWriterLatencyObservation) { o.ListsEqual = false }, "UNKNOWN"},
+		{"slow_p95", func(o *membershipWriterLatencyObservation) { o.P95 = 0.6 }, "UNKNOWN"},
+		{"slow_p99", func(o *membershipWriterLatencyObservation) { o.P99 = 3 }, "UNKNOWN"},
+		{"original_query_error", func(o *membershipWriterLatencyObservation) { o.QueryErrors = []string{"42501"} }, "UNKNOWN"},
+	} {
+		t.Run("contextual_"+tc.name, func(t *testing.T) {
+			control := "UNJUDGED"
+			if tc.want == "PASS" {
+				control = "CAUGHT"
+			}
+			check(t, "missing-old-trigger", latencyRow, tc.change, control, tc.want)
+		})
+	}
+	for _, row := range []string{latencyRow, latencyRow + "/tenfold"} {
+		for _, tc := range []struct {
+			name   string
+			change func(*membershipWriterLatencyObservation)
+			want   string
+		}{
+			{"complete", nil, "PASS"},
+			{"missing_image_facts", func(o *membershipWriterLatencyObservation) { o.ImagesOK = false }, "FAIL"},
+			{"incomplete_churn", func(o *membershipWriterLatencyObservation) { o.ChurnOK = false }, "FAIL"},
+			{"original_query_error", func(o *membershipWriterLatencyObservation) { o.QueryErrors = []string{"42501"} }, "FAIL"},
+			{"added_query_error", func(o *membershipWriterLatencyObservation) { o.AddedQueryErrors = []string{"42501"} }, "FAIL"},
+		} {
+			t.Run(row+"/"+tc.name, func(t *testing.T) {
+				check(t, "head", row, tc.change, "not-a-control", tc.want)
+			})
+		}
+	}
+	t.Run("selected_attributed_lock_cause", func(t *testing.T) {
+		check(t, "long-source-lock", latencyRow, func(o *membershipWriterLatencyObservation) { o.P95 = 0.7 }, "CAUGHT", "FAIL")
+	})
+	t.Run("selected_added_query_error", func(t *testing.T) {
+		check(t, "long-source-lock", latencyRow, func(o *membershipWriterLatencyObservation) {
+			o.P95 = 0.7
+			o.AddedQueryErrors = []string{"42501"}
+		}, "UNJUDGED", "UNKNOWN")
+	})
 }

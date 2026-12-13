@@ -113,9 +113,12 @@ The flag is a matrix object rather than `matrix.leg == 2` because `.github/scrip
 
 `hotReadFixtureOn` sets disposable heap and TOAST `autovacuum_enabled=false` before calling `newAppFixtureOn`, before even its launcher-credential and enrollment writes.
 This also suppresses automatic ANALYZE; it does not suppress explicit ANALYZE or anti-wraparound maintenance.
-The prevention inventory is `pending_memberships`, `pending_membership_entries`, `pending_membership_generations`, `credential_requests`, `requests`, `request_secrets`, `enrollments`, `credential_request_events`, `credential_request_dismissals`, `grants`, `broker_schema_migrations`, `launcher_credentials` and `proof_jtis`.
-The accounting evidence list remains separate and unchanged.
-The migration table belongs in prevention because the selected baseline's reuse statement reads its migration-13 compatibility timestamp.
+The prevention inventory (`readPreventionRelations`) is `readFixtureRelations` plus `audit`: `pending_memberships`, `pending_membership_entries`, `pending_membership_generations`, `credential_requests`, `requests`, `request_secrets`, `enrollments`, `credential_request_events`, `credential_request_dismissals`, `grants`, `broker_schema_migrations`, `launcher_credentials`, `proof_jtis` and `audit`.
+The 13 declared observer relations (`readFixtureRelations`) omit `audit`, keeping it outside permitted measured-read dependencies so `dependencyGap` still refuses any measured read of `audit`, while any maintenance on `audit` still invalidates the collection as an undeclared fixture relation.
+The accounting evidence list (`accountingRelations`) remains separate and unchanged.
+The migration table belongs in both lists because the selected baseline's reuse statement reads its migration-13 compatibility timestamp.
+`audit` belongs in `readPreventionRelations` alone because the fixture's own request writer appends to it: each request that `Create` makes writes its `request.created` row there before anything is measured.
+Its `jsonb` detail gives it a TOAST table, so prevention sets both the heap and the TOAST option, as it does for every other table that has TOAST.
 The comparison still obtains its actual baseline SQL from `BASELINE_SHA` through `baselineReadQueries` and records each executed statement's SQL, bindings and fingerprint.
 A conservative catalog-name audit includes referenced user SQL function and view definitions; an undeclared relation or unsupported function language is a prerequisite failure, not permission to omit a dependency.
 This audit does not replace review of the selected SQL and its function bodies.
@@ -131,6 +134,27 @@ Small `newAccountingFixture` fixtures open the store, apply the same prevention,
 Four callers share this change: `TestReuseReadsWithinTheWholeCallAllowance`, `TestPendingPageAccountingStaysWithinApprovedBounds`, `TestReuseColdEndingLargeCorpus` and `TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase`.
 The small logical-envelope control uses the same early-prevention recipe.
 No production or shared-template setting changes.
+
+`TestReadCollectionAuditPreventionPostgres18` checks the `audit` part on a disposable store with the same prevention call.
+It names its target by its own catalog lookup of `audit`, not by `readPreventionRelations`, so a prevention list without `audit` fails the control rather than dropping its check.
+It opens the read-only observer with `readFixtureRelations` and checks that `audit` stays absent from the declared relations and rejected by `dependencyGap`, while a declared relation such as `credential_requests` is accepted.
+Before `newAppFixtureOn` writes anything, the observer's startup inventory must show `autovacuum_enabled=false` on the `audit` heap and on its actual TOAST table.
+The control then makes a real request, finds its `request.created` row and checks both options again.
+Re-enabling the heap option, or the TOAST option, makes the same check refuse.
+The control checks options only and claims no absence of automatic maintenance: such a claim would need a real positive witness on a separate unprotected control, and missing activity earns no pass.
+
+## Why the full accounting matrix runs before the parallel tests
+
+`TestPendingPageAccountingStaysWithinApprovedBounds` does not call `t.Parallel()`, and its first line says why.
+go test runs every top-level test that does not call `t.Parallel()` before it releases the paused parallel tests, and the package's `TestMain` lets 4 of those run at once (`requestsTestParallelism`).
+As a parallel test, the whole one-times and tenfold matrix could wait for one of those slots while the package's one 20-minute deadline, the unit step's `--timeout 20m`, already ran.
+In the sequential phase it holds no slot and waits on no parallel test, though it need not be the first test the binary calls.
+Its body is unchanged: the one-times conditions, the explicit VACUUM among them, run first, then the same database is expanded tenfold and the tenfold conditions run.
+Every other test of the package still runs under the same package clock: an earlier sequential test before the matrix, and the parallel tests after it rather than beside it.
+So the whole package, not the matrix alone, must end within the 20-minute package deadline, the unit step's 30 minutes and leg 2's 48-minute job.
+Other packages of the leg still share the runner and the `postgres` service.
+This placement claims no time saved, no fit within the deadline and no physical preservation; backend reuse and physical outcomes are still observed and reported.
+The times of the `run`, `pause` and `cont` events that test2json records for a test are when that output was collected, not exact moments a parallel slot was taken or given back.
 
 ## What the fixture's setup stages log
 
@@ -173,7 +197,9 @@ This fixture method establishes no runtime, physical-preservation or full-corpus
 The main cases loop is one collection; each later measurement-control subtest is another.
 Each has one independently owned connection with no tracer or inherited connect hook, startup `default_transaction_read_only=on`, and a fixed recorded catalog/statistics-only query set in `read_collection_test.go`.
 It never executes a measured statement or reads or EXPLAINs a measured heap, index or TOAST relation.
-Inventory reads use `pg_class`, `pg_namespace`, `pg_database`, `pg_proc` and `pg_language`; samples use `pg_stat_activity`, `pg_stat_progress_vacuum`, the relation catalogs and runtime visibility settings.
+Inventory reads use `pg_class`, `pg_namespace`, `pg_database`, `pg_proc` and `pg_language`; samples use `pg_stat_activity`, `pg_stat_progress_vacuum`, `pg_stat_progress_analyze`, the relation catalogs and runtime visibility settings.
+The startup inventory also lists every ordinary and partitioned table of the connection's current schema, the fixture schema its `search_path` names, with each table's schema-qualified heap and TOAST names, OIDs and options.
+That list is metadata only: it stays apart from the declared relations, makes no table protected and permits no dependency in the catalog-name audit, and the 10 ms samples never read it again.
 Activity evidence includes PID, nullable `leader_pid`, database OID, backend type, state, waits, query ID and lifecycle timestamps, never activity query text or credentials.
 
 A completed sample precedes the first measured connection attempt.
@@ -202,7 +228,7 @@ SET, prepare, EXPLAIN, counters, deallocation, slot order, exact per-statement a
 
 The observer samples every 10 ms; a read or scheduling gap above 250 ms invalidates the collection.
 These are observer-liveness bounds, not read allowances or proof that no short event happened between samples.
-Every sample's request/return and server times, read failure, lost interval, actor and vacuum row is retained.
+Every sample's request/return and server times, read failure, lost interval, actor, vacuum and ANALYZE row is retained.
 Missing statistics privilege, disabled tracking and ambiguous activity invalidate the collection.
 So do any owned heap/TOAST vacuum, any fixture-database catalog vacuum, and any other active fixture-database backend.
 Idle visits are retained but not mislabeled active; no visitor, maintenance worker or pool connection gets a blanket exemption.
@@ -210,16 +236,33 @@ Execution-time catalog blocks remain charged in Root plus OutsideRoot, with plan
 No failed observation or measured slot is retried or replaced.
 Cancellation is bounded, the observer is joined and its connection closed before cleanup ends.
 
+ANALYZE progress only adds refusals.
+Each progress row keeps its PID, database, relation and phase, and the sample classifies the relation against this database's catalogs only for a row of this database.
+So a row of another database is never attributed to the fixture, even where a file-copy clone gives its relation a fixture relation's OID.
+A zero or NULL database is refused as `ambiguous_analyze_database`.
+In the fixture database, an owned relation is refused as `owned_relation_analyze`, a system catalog as `system_catalog_analyze`, a relation the sample cannot resolve as `unresolved_fixture_analyze`, and any other relation as `ambiguous_fixture_analyze`.
+No progress row, and no empty progress view, accepts an actor.
+The activity and progress views are not read atomically.
+So a backend whose state is NULL or unknown keeps its `ambiguous_backend_activity` refusal, and so does a NULL-state autovacuum worker that neither progress view shows.
+The worker-ownership assessment sorts these reasons as it sorts the vacuum reasons: on an unrelated PID a reason is independent and keeps the collection invalid, and on the measured leader or a measured worker it defeats ownership.
+ANALYZE evidence has the observer's limits: it cannot see an ANALYZE that began and ended between two samples, it attributes no past PID, and it makes no earlier collection valid.
+The observer captures no query text or row payload and proves no absence of maintenance.
+
 Both accounting physical-state readers match vacuum progress by fixture database OID and owned heap or TOAST OID, preserving their existing JSON fields.
 Focused real controls use separate disposable databases, a file-copy clone with the same relation OIDs, and cost-delayed real VACUUM of only their control heaps/TOAST.
 They assert own-relation vacuum reasons separately from active-client reasons and exclude the witnessed other-database vacuum.
 Other focused controls cover a real catalog vacuum, idle/active visits, metadata-confirmed startup and exit, lost or blocked observation, restricted statistics visibility, tracer separation and server-enforced read-only startup.
+The ANALYZE controls follow the vacuum pattern.
+A cost-delayed real ANALYZE of a disposable control relation, in the control database and in its file-copy clone with the same OID, must show progress with the exact PID, database and relation.
+The control database's ANALYZE must be refused as `owned_relation_analyze`, not only as an active backend, and the clone's must add no failure.
+A cost-delayed real ANALYZE of `pg_catalog.pg_attribute` must be refused as `system_catalog_analyze`.
 Parallel-worker controls force workers through settings on their own sessions and a small disposable control table, then assert actual sampled worker, leader PID and leader `backend_start` identities rather than plan text.
 The real measured-leader control assesses worker ownership separately from whole-collection validity.
 It verifies every witnessed measured worker's exact worker and leader incarnations, ordered observation bounds, active witness bound and observed server disappearance, and fails on any worker-specific, leader-lifetime or observer-premise failure.
 It logs any unrelated foreign-actor or vacuum failure with its original PID, relation and reason while keeping the collection invalid, and it never publishes a passing ownership control as valid performance data.
 The unmeasured-leader control requires rejection for each active worker's own PID.
-Deterministic sample controls cover startup NULL-to-active and never-active-NULL exits, shutdown missing-link continuity, other-leader NULL-state workers, gone leaders, PID reuse, startup link inconsistencies, invalid identities, database mismatch, changed leaders, lifecycle gates, ambiguous state, unresolved worker exits and mixed-observation regressions that fail if independent foreign-actor or catalog-vacuum guards are suppressed.
+Deterministic sample controls cover startup NULL-to-active and never-active-NULL exits, shutdown missing-link continuity, other-leader NULL-state workers, gone leaders, PID reuse, startup link inconsistencies, invalid identities, database mismatch, changed leaders, lifecycle gates, ambiguous state, unresolved worker exits and mixed-observation regressions that fail if independent foreign-actor, catalog-vacuum, undeclared-relation vacuum or ANALYZE guards are suppressed, or if an ANALYZE on the measured leader or a measured worker stops defeating ownership.
+Deterministic ANALYZE controls cover owned, catalog, unresolved, unattributed, zero-database, NULL-database and other-database rows, and three NULL-state autovacuum worker variants decoded from the sample's JSON shape: both progress views empty, another database's ANALYZE row only, and the worker's own owned-relation ANALYZE row beside `ambiguous_backend_activity`.
 These controls grant no full-corpus or performance result.
 No lower-selection or physical-preservation credit, whether attributed to SQL, the fixture or both, is available before a paired full-corpus physical-state/backend-history report and parent review.
 

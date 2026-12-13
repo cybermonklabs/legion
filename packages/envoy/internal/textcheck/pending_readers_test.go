@@ -166,6 +166,11 @@ var pendingReaderContracts = []callerRow{
 		why:   "tagged actual-process membership-migrate driver: compares explicit keyset pages against the same-database complete in-process reader and authoritative SQL order across all state filters; on a genuinely fresh serving boot it verifies the typed unready-generation refusal on both route paths, its guarded-selection trace with no legacy statement and zero active-entry scans, unready observability, same-PID bounded activation and the 409 above 100; the separately labelled fresh-boot entrypoint proves only that component, never whole M4",
 	},
 	{
+		files: []string{"packages/envoy/cmd/cipherd/membership_process_upgrade_test.go"},
+		tests: []namedTest{goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipMigrateProcess"), goTest("packages/envoy/cmd/cipherd", "TestMembershipPriorReadyDoesNotActivateIncomplete")},
+		why:   "tagged prior-ready readers over 125 signed machine-login records, more than one page, with generation 1 ready and the current generation incomplete: the membership-migrate driver requires authoritative SQL order to list exactly those records, then its explicit GET /v1/pending on a real head broker must answer HTTP 503 PENDING_GENERATION_NOT_READY with Retry-After and neither pending nor next_after; the focused in-process PendingPageForApprover, with those records' active entries removed, must return the typed PendingGenerationNotReady with no rows and an empty string continuation; each logs and counts one current-generation refusal and leaves that generation unready, never a legacy complete fallback",
+	},
+	{
 		files: []string{"packages/envoy/cmd/cipherd/membership_process_fixture_test.go"},
 		tests: []namedTest{goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipMigrateProcess"), goTest("packages/envoy/cmd/cipherd", "TestCipherdPageAccountingProcess")},
 		why:   "tagged shared in-process complete reader (brokerOracleMachine) that the membership-migrate and page-accounting process drivers compare their explicit pages with; it calls Machine.PendingForApprover on the scenario's own database and reads no route",

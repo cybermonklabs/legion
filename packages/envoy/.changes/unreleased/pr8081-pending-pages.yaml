@@ -15,10 +15,11 @@ body: |-
   activation. The permanent anchors' primary key serializes writers, and their uncomputed
   index drives initialization. The four anchor-family indexes remain in the schema;
   supported rollback binaries do not read them.
-  Until a run commits the current generation ready,
-  explicit pages answer the complete legacy list without next_after, log a WARN and count
-  broker_pending_generation_unready_total; the first request after the commit is served as
-  a page, with no restart. Unmarked and in-process reads remain complete. Dispatch follows
+  Until a run commits the generation the build reads ready, pending reads are
+  refused rather than answered from the legacy complete reader, and each refusal logs
+  a WARN and counts broker_pending_generation_unready_total; the first request after
+  the commit is served as a page, with no restart. The in-process approval-page read
+  remains complete. Dispatch follows
   every continuation and gives its clients one complete list, takes a complete answer from
   an older or unready broker in place of any pages already read, and fails the whole read
   when a later page fails. The approval page keeps its 100-decision bound and exact count of
@@ -33,3 +34,16 @@ body: |-
   stops the remaining controls in that mode. Completed evidence is retained; missing
   or unrun controls remain unproven, never passed. A passing head followed by caught
   controls still runs the full declared inventory.
+
+  The pending-page accounting fixture sets autovacuum_enabled=false on the audit
+  table's heap and TOAST before its first write without making audit a declared
+  measured-read dependency. Its read observer lists, once at start, every table of
+  the fixture schema with its heap and TOAST options, apart from the relations it
+  protects. The observer records ANALYZE progress beside VACUUM progress as
+  refusal evidence only: an ANALYZE in an unknown database invalidates the
+  collection with an ambiguous-database reason, while an ANALYZE in the fixture
+  database invalidates it with a reason for a protected relation, a system
+  catalog, an unresolved relation, or any other relation, and no progress row or
+  empty progress view accepts a backend. The full one-times and tenfold accounting
+  matrix runs before the package's parallel tests; the package's deadline is
+  unchanged.

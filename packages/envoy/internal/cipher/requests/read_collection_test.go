@@ -27,12 +27,22 @@ const (
 
 // All observer SQL is fixed here and logged once per collection. These reads
 // touch only catalogs/statistics, never the measured heaps, indexes or TOAST.
+// Only the startup inventory lists the current schema's tables; the samples
+// never read that list again.
 const readObserverInventorySQL = `select jsonb_build_object(
 	'database',(select oid::bigint from pg_database where datname=current_database()),
 	'relations',(select jsonb_agg(jsonb_build_object('name',n.name,'oid',c.oid::bigint,
 		'toast',c.reltoastrelid::bigint,'options',c.reloptions,'toast_options',tc.reloptions) order by n.name)
 		from unnest($1::text[]) n(name) left join pg_class c on c.oid=to_regclass(n.name)
 		left join pg_class tc on tc.oid=c.reltoastrelid),
+	'schema',current_schema(),
+	'tables',coalesce((select jsonb_agg(jsonb_build_object('name',format('%I.%I',n.nspname,c.relname),
+		'kind',c.relkind,'oid',c.oid::bigint,'toast',c.reltoastrelid::bigint,
+		'toast_name',case when tc.oid is not null then format('%I.%I',tn.nspname,tc.relname) end,
+		'options',c.reloptions,'toast_options',tc.reloptions) order by c.relname)
+		from pg_class c join pg_namespace n on n.oid=c.relnamespace
+		left join pg_class tc on tc.oid=c.reltoastrelid left join pg_namespace tn on tn.oid=tc.relnamespace
+		where n.nspname=current_schema() and c.relkind in ('r','p')), '[]'::jsonb),
 	'objects',coalesce((select jsonb_agg(jsonb_build_object('name',c.relname,
 		'kind','relation','definition',case when c.relkind in ('v','m') then pg_get_viewdef(c.oid) else '' end))
 		from pg_class c join pg_namespace n on n.oid=c.relnamespace
@@ -62,7 +72,15 @@ const readObserverSampleSQL = `select jsonb_build_object(
 		from pg_stat_progress_vacuum p left join pg_class c on c.oid=p.relid
 		left join pg_namespace n on n.oid=c.relnamespace
 		left join pg_class h on h.reltoastrelid=c.oid
-		left join pg_namespace hn on hn.oid=h.relnamespace), '[]'::jsonb))`
+		left join pg_namespace hn on hn.oid=h.relnamespace), '[]'::jsonb),
+	'analyzes',coalesce((select jsonb_agg(jsonb_build_object(
+		'pid',p.pid,'datid',p.datid::bigint,'relid',p.relid::bigint,'phase',p.phase,
+		'resolved',case when p.own_database then c.oid is not null end,
+		'catalog',case when p.own_database then coalesce(n.nspname='pg_catalog',false) end) order by p.pid)
+		from (select pid,datid,relid,phase,datid=(select oid from pg_database where datname=current_database()) as own_database
+			from pg_stat_progress_analyze) p
+		left join pg_class c on p.own_database and c.oid=p.relid
+		left join pg_namespace n on n.oid=c.relnamespace), '[]'::jsonb))`
 
 type readRelation struct {
 	Name         string
@@ -71,12 +89,26 @@ type readRelation struct {
 	ToastOptions []string `json:"toast_options"`
 }
 
+// readSchemaTable is startup metadata of one ordinary or partitioned table of
+// the observer connection's current schema, named with its schema, as its
+// TOAST is. It is evidence only: unlike a declared readRelation it is never
+// protected, never a permitted dependency and never read again by a sample.
+type readSchemaTable struct {
+	readRelation
+	Kind      string
+	ToastName *string `json:"toast_name"`
+}
+
 type readObject struct{ Name, Kind, Definition string }
 
 type readInventory struct {
 	Database           uint32
 	Relations          []readRelation
 	Objects, Functions []readObject
+
+	// The fixture schema's tables, apart from the declared Relations.
+	Schema string
+	Tables []readSchemaTable
 }
 
 type readActor struct {
@@ -100,6 +132,20 @@ type readVacuum struct {
 	Catalog           bool
 }
 
+// The sample classifies an ANALYZE row's relation against this database's
+// catalogs only for a row of this database. Another database's row, whose
+// relation OID can equal a fixture relation's, keeps Resolved and Catalog nil.
+// A SQL NULL database stays nil in the logged observation; both nil and 0 are
+// refused as ambiguous_analyze_database.
+type readAnalyze struct {
+	PID      uint32
+	Datid    *uint32
+	Relid    uint32
+	Phase    string
+	Resolved *bool
+	Catalog  *bool
+}
+
 type readObservation struct {
 	Sent, Returned  time.Time
 	At              time.Time
@@ -109,6 +155,7 @@ type readObservation struct {
 	TrackCounts     *bool `json:"track_counts"`
 	Actors          []readActor
 	Vacuums         []readVacuum
+	Analyzes        []readAnalyze
 	Failure         string
 }
 
@@ -161,6 +208,23 @@ type readCollection struct {
 	failures     []readFailure
 }
 
+// readPreventionGap names the parts of r that lack autovacuum_enabled=false:
+// "heap", "toast" (only where r has TOAST), "heap,toast", or "" for none.
+func readPreventionGap(r readRelation) string {
+	heapGap := !slices.Contains(r.Options, "autovacuum_enabled=false")
+	toastGap := r.Toast != 0 && !slices.Contains(r.ToastOptions, "autovacuum_enabled=false")
+	switch {
+	case heapGap && toastGap:
+		return "heap,toast"
+	case heapGap:
+		return "heap"
+	case toastGap:
+		return "toast"
+	default:
+		return ""
+	}
+}
+
 func startReadCollection(t testing.TB, config *pgx.ConnConfig, relations []string) *readCollection {
 	t.Helper()
 	c, err := openReadCollection(t, config, relations)
@@ -169,8 +233,7 @@ func startReadCollection(t testing.TB, config *pgx.ConnConfig, relations []strin
 	}
 	t.Cleanup(func() { c.finish(t) })
 	for _, r := range c.inventory.Relations {
-		if !slices.Contains(r.Options, "autovacuum_enabled=false") ||
-			r.Toast != 0 && !slices.Contains(r.ToastOptions, "autovacuum_enabled=false") {
+		if readPreventionGap(r) != "" {
 			t.Errorf("prerequisite gap: relation %s heap=%d toast=%d is not prevented before collection", r.Name, r.OID, r.Toast)
 		}
 		if (r.Name == "hot_enrollments" || r.Name == "hot_history") && r.Toast != 0 {
@@ -242,6 +305,13 @@ func openReadCollection(t testing.TB, config *pgx.ConnConfig, relations []string
 		panic(marshalErr)
 	}
 	t.Logf("collection observer pid=%d datid=%d tracer=none read_only=startup poll=%s lost_interval=%s inventory=%s catalog_relations=%d catalog_functions=%d; samples cannot exclude intervening short work", c.observerPID, c.inventory.Database, readObserverPoll, readObserverLost, inventory, len(c.inventory.Objects), len(c.inventory.Functions))
+	tables, marshalErr := json.Marshal(c.inventory.Tables)
+	if marshalErr != nil {
+		panic(marshalErr)
+	}
+	// A role without USAGE on the configured schema resolves no current schema
+	// and lists no table; the metadata records that and refuses nothing.
+	t.Logf("collection observer schema=%q schema_tables=%s; startup catalog metadata only: neither declared protected nor a permitted dependency, and never resampled", c.inventory.Schema, tables)
 	// A completed sample precedes even the first connection attempt.
 	first := c.sample()
 	go func() {
@@ -575,7 +645,7 @@ func (c *readCollection) judgeSamples() {
 			if v.Datid != c.inventory.Database {
 				continue
 			}
-			owned := slices.ContainsFunc(c.inventory.Relations, func(r readRelation) bool { return r.OID == v.Relid || r.Toast != 0 && r.Toast == v.Relid })
+			owned := c.ownsRelation(v.Relid)
 			if owned {
 				add("owned_relation_vacuum", v.PID, v.Datid, v.Relid)
 			}
@@ -584,6 +654,33 @@ func (c *readCollection) judgeSamples() {
 			}
 			if !owned && !v.Catalog {
 				add("ambiguous_fixture_vacuum", v.PID, v.Datid, v.Relid)
+			}
+		}
+		// ANALYZE progress only adds refusals; it never accepts an actor. Its
+		// database is judged before its relation: another database's relation
+		// OID names nothing here, even when it equals a fixture relation's.
+		for _, p := range s.Analyzes {
+			if p.Datid == nil || *p.Datid == 0 {
+				add("ambiguous_analyze_database", p.PID, 0, p.Relid)
+				continue
+			}
+			if *p.Datid != c.inventory.Database {
+				continue
+			}
+			owned := c.ownsRelation(p.Relid)
+			catalog := p.Catalog != nil && *p.Catalog
+			if owned {
+				add("owned_relation_analyze", p.PID, *p.Datid, p.Relid)
+			}
+			if catalog {
+				add("system_catalog_analyze", p.PID, *p.Datid, p.Relid)
+			}
+			switch {
+			case owned || catalog:
+			case p.Resolved == nil || !*p.Resolved:
+				add("unresolved_fixture_analyze", p.PID, *p.Datid, p.Relid)
+			default:
+				add("ambiguous_fixture_analyze", p.PID, *p.Datid, p.Relid)
 			}
 		}
 		observerSeen := false
@@ -626,6 +723,11 @@ func (c *readCollection) judgeSamples() {
 			}
 		}
 	}
+}
+
+// ownsRelation reports whether relid is a declared relation's heap or TOAST.
+func (c *readCollection) ownsRelation(relid uint32) bool {
+	return slices.ContainsFunc(c.inventory.Relations, func(r readRelation) bool { return r.OID == relid || r.Toast != 0 && r.Toast == relid })
 }
 
 func (c *readCollection) measuredActor(s readObservation, a readActor) bool {

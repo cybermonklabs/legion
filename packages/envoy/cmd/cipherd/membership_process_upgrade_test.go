@@ -4,17 +4,29 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const membershipAfterGrantsRow = "compatibility/active-maintenance-after-grants"
 const membershipAlreadyTrackingRow = "compatibility/already-tracking-active-maintenance"
+const membershipPriorReadyRow = "compatibility/prior-ready-does-not-activate-incomplete"
 
 // This is the package tracking-split history, reached through the retained native
 // serving entrypoint rather than a second implementation of migration maintenance.
@@ -335,4 +347,138 @@ func TestMembershipLegacyUpgradeRequiresNativeCause(t *testing.T) {
 			}, tc.want)
 		})
 	}
+}
+
+// Personal machine logins need no secret-visibility fixture. Their valid signed
+// bodies let both the real serving broker and the focused request machine read
+// the same nonempty legacy population, larger than an explicit page.
+func membershipPriorReadyRecords(t *testing.T, db *pgx.Conn, audience string) []string {
+	t.Helper()
+	var at time.Time
+	if err := db.QueryRow(t.Context(), `select date_trunc('second',clock_timestamp())`).Scan(&at); err != nil {
+		t.Fatal("read prior-ready fixture clock")
+	}
+	key := proofKey(t)
+	batch := &pgx.Batch{}
+	ids := make([]string, 0, 125)
+	for i := range 125 {
+		signed, err := record.Sign(key, audience, []record.AuthorizationDetail{{Type: record.KindLauncherCredential, Identifier: fmt.Sprintf("membership-prior-ready-%03d", i)}}, "", ada, nil, at)
+		if err != nil {
+			t.Fatal("sign prior-ready fixture record")
+		}
+		body := record.Body{Request: signed, Approver: ada, Enrollment: record.Enrollment{Kind: "-", RuntimeID: "-"},
+			RulesVersion: "membership-prior-ready", ExpiresAt: at.Add(24 * time.Hour)}
+		id := body.ID()
+		ids = append(ids, id)
+		batch.Queue(`insert into credential_requests(id,kind,approver,body,created_at,expires_at)
+ values($1,'launcher_credential',$2,$3,$4,$5)`, id, ada, body.Canonical(), at, body.ExpiresAt)
+	}
+	if err := db.SendBatch(t.Context(), batch).Close(); err != nil {
+		t.Fatalf("write prior-ready fixture records (SQLSTATE=%s)", membershipSQLState(err))
+	}
+	return ids
+}
+
+func (s *membershipSuite) priorReadyReader(t *testing.T) {
+	dsn, db, q := s.trackingDatabase(t, s.headInputs())
+	ids := membershipPriorReadyRecords(t, db, s.origin.URL)
+	inherited := q.holds(t.Context(), `select (select ready and tracking_active from pending_membership_generations where generation=1) and seed_trigger_installed and tracking_active and not seed_complete and not ready from pending_membership_generations where generation=pending_membership_version()`)
+	before := membershipRead(t, db)
+	expectedKeys := membershipExpectedPages(t, db, ada, nil)
+	expected, fixture := make([]string, len(expectedKeys)), slices.Clone(ids)
+	for i, key := range expectedKeys {
+		expected[i] = key.ID
+	}
+	slices.Sort(expected)
+	slices.Sort(fixture)
+	population := len(fixture) > 100 && slices.Equal(expected, fixture)
+	p := membershipStartBroker(t, s.fixture, filepath.Join(s.headInputs(), "bin/broker"), dsn, s.origin.URL)
+	s.origin.route(t, p)
+	const metricName = "broker_pending_generation_unready_total"
+	baseline, baselineErr := readMetric(t.Context(), p.MetricsAddr(t), metricName)
+	broker := &liveBroker{base: s.origin.URL}
+	status, header, raw := broker.sendWithHeader(t, brokerHTTP, brokerCall{
+		method: http.MethodGet,
+		path:   "/v1/pending?approver=" + ada + "&limit=100",
+		bearer: s.fixture.dispatchToken(t),
+	})
+	var body map[string]json.RawMessage
+	var decodeErr error
+	if len(raw) > 0 {
+		decodeErr = json.Unmarshal(raw, &body)
+	}
+	var code string
+	_ = json.Unmarshal(body["code"], &code)
+	_, pendingPresent := body["pending"]
+	_, cursorPresent := body["next_after"]
+	retryAfter := strings.TrimSpace(header.Get("Retry-After"))
+	refused := decodeErr == nil && status == http.StatusServiceUnavailable && code == "PENDING_GENERATION_NOT_READY" &&
+		retryAfter != "" && !pendingPresent && !cursorPresent
+	metric, metricErr := readMetric(t.Context(), p.MetricsAddr(t), metricName)
+	label := fmt.Sprintf(`generation="%d"`, before.Generation)
+	metricOK := baselineErr == nil && metricErr == nil && baseline.EstablishedCounter && metric.EstablishedCounter &&
+		metric.Samples[label] == baseline.Samples[label]+1
+	after := membershipRead(t, db)
+	membershipStopBroker(t, p)
+	warnings := recordsWith(p.Log(), requests.PendingGenerationUnreadyMessage, map[string]any{"generation": float64(before.Generation), "severity": "WARNING"})
+	s.e.judge(t, membershipPriorReadyRow, inherited && before.Generation == store.PendingMembershipGeneration && !before.Ready && !before.SeedComplete && before == after &&
+		population && refused && len(warnings) == 1 && metricOK,
+		map[string]any{"prior_ready_current_incomplete": inherited, "before": before, "after": after, "status": status, "code": code,
+			"retry_after": retryAfter, "pending_present": pendingPresent, "next_after_present": cursorPresent,
+			"population_rows": len(fixture), "expected_rows": len(expected), "population_matches": population,
+			"warnings": len(warnings), "metric_before": baseline, "metric_after": metric, "query_errors": append(q.errors, membershipQueryErrors(decodeErr, baselineErr, metricErr)...)})
+}
+
+func TestMembershipPriorReadyDoesNotActivateIncomplete(t *testing.T) {
+	t.Parallel()
+	dsn := storetest.URL(t)
+	db := membershipConnect(t, dsn)
+	const audience = "https://broker.example"
+	ids := membershipPriorReadyRecords(t, db, audience)
+	membershipSQL(t, db, `insert into pending_membership_generations(generation,seed_trigger_installed,seed_complete,tracking_active,reconciled,ready,completed_at)
+ values(1,true,true,true,true,true,now());
+ update pending_membership_generations set seed_trigger_installed=true,seed_complete=false,seed_cursor='',seeded_rows=0,
+ tracking_active=true,backfilled_rows=0,reconciled=false,reconciled_anchors=0,reconciled_records=0,ready=false,completed_at=null
+ where generation=pending_membership_version()`)
+	membershipSQL(t, db, `delete from pending_membership_entries where record_id=any($1::text[])`, ids)
+	q := &membershipHistoryQueries{Querier: db}
+	if !q.holds(t.Context(), `select (select ready from pending_membership_generations where generation=1)
+ and generation=2 and seed_trigger_installed and tracking_active and not seed_complete and not ready
+ from pending_membership_generations where generation=pending_membership_version()`) {
+		t.Fatal("prior-ready fixture did not preserve a ready prior and incomplete current generation")
+	}
+	st, err := store.Open(t.Context(), dsn)
+	if err != nil {
+		t.Fatal("open prior-ready reader store")
+	}
+	defer st.Close()
+	logged := &logtest.Recorder{}
+	registry := metrics.New()
+	m := &requests.Machine{Store: st, Audience: audience, Skew: time.Minute, Log: slog.New(logged), PendingGenerationUnready: requests.NewPendingGenerationUnready(registry)}
+	page, next, err := m.PendingPageForApprover(t.Context(), ada, requests.PendingStates{}, 100, "")
+	var unready requests.PendingGenerationNotReady
+	if !errors.As(err, &unready) || unready.Generation != store.PendingMembershipGeneration || page != nil || next != "" {
+		t.Fatalf("prior-ready read: rows=%d next=%q error=%v; want the typed refusal for generation %d with no rows or continuation", len(page), next, err, store.PendingMembershipGeneration)
+	}
+	// Other valid log records may be present; exactly one must be the current
+	// generation's refusal WARN.
+	refusals := 0
+	for _, entry := range logged.Records() {
+		if entry.Level != slog.LevelWarn || entry.Message != requests.PendingGenerationUnreadyMessage {
+			continue
+		}
+		entry.Attrs(func(a slog.Attr) bool {
+			if a.Key == "generation" && a.Value.Kind() == slog.KindInt64 && a.Value.Int64() == 2 {
+				refusals++
+			}
+			return true
+		})
+	}
+	if refusals != 1 || !strings.Contains(string(registry.Text("broker_pending_generation_unready_total")), `broker_pending_generation_unready_total{generation="2"} 1`+"\n") {
+		t.Fatalf("prior-ready refusal did not log and count the current generation once: generation-2 WARN records=%d", refusals)
+	}
+	if membershipRead(t, db).Ready {
+		t.Fatal("prior generation activated the incomplete current generation")
+	}
+	t.Logf("generation 1 ready, generation 2 incomplete: refused %d fixture records with PendingGenerationNotReady and no continuation", len(ids))
 }

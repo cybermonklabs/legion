@@ -714,8 +714,33 @@ func membershipJSONReader(t testing.TB, body any) io.Reader {
 func membershipIndexValidity(t *testing.T, db membershipQueryer) bool {
 	t.Helper()
 	var valid bool
-	err := db.QueryRow(t.Context(), `select count(*)=11 and bool_and(i.indisvalid and i.indisready)from unnest(array['pending_memberships_pkey','pending_memberships_stored_pending','pending_memberships_pending','pending_memberships_expired_stored','pending_memberships_expired_due','pending_memberships_uncomputed',
- 'pending_membership_entries_pkey','pending_membership_entries_stored_pending','pending_membership_entries_pending','pending_membership_entries_expired_stored','pending_membership_entries_expired_due'])n(name)join pg_index i on i.indexrelid=to_regclass(n.name)`).Scan(&valid)
+	// Match the production readiness check's five canonical active-index definitions.
+	// Both checks require all eleven indexes to be valid and ready on their required relations.
+	// This proof also pins PostgreSQL's canonical definitions for the six anchor indexes.
+	err := db.QueryRow(t.Context(), `with anchor_definitions(name,definition) as (values
+ ('pending_memberships_pkey','CREATE UNIQUE INDEX pending_memberships_pkey ON %s USING btree (record_id)'),
+ ('pending_memberships_stored_pending','CREATE INDEX pending_memberships_stored_pending ON %s USING btree (approver, created_at DESC, record_id DESC, stored_pending_from) WITH (deduplicate_items=off) WHERE (stored_pending IS NOT NULL)'),
+ ('pending_memberships_pending','CREATE INDEX pending_memberships_pending ON %s USING btree (approver, created_at DESC, record_id DESC, pending_from, pending_until) WITH (deduplicate_items=off) WHERE (pending IS NOT NULL)'),
+ ('pending_memberships_expired_stored','CREATE INDEX pending_memberships_expired_stored ON %s USING btree (approver, created_at DESC, record_id DESC) WHERE ((expired IS NOT NULL) AND lower_inf(expired))'),
+ ('pending_memberships_expired_due','CREATE INDEX pending_memberships_expired_due ON %s USING btree (approver, lower(expired)) INCLUDE (created_at, record_id) WHERE ((expired IS NOT NULL) AND (NOT lower_inf(expired)))'),
+ ('pending_memberships_uncomputed','CREATE INDEX pending_memberships_uncomputed ON %s USING btree (record_id) WHERE (NOT computed)')
+ ), anchors as (
+ select count(*)=6 and coalesce(bool_and(
+ i.indisvalid and i.indisready and i.indrelid='pending_memberships'::regclass
+ and pg_get_indexdef(i.indexrelid)=format(d.definition,format('%I.%I',n.nspname,t.relname))),false) as valid
+ from anchor_definitions d join pg_index i on i.indexrelid=to_regclass(d.name)
+ join pg_class t on t.oid=i.indrelid join pg_namespace n on n.oid=t.relnamespace
+ ), definitions(name,definition) as (values
+ ('pending_membership_entries_pkey','CREATE UNIQUE INDEX pending_membership_entries_pkey ON %s USING btree (record_id)'),
+ ('pending_membership_entries_stored_pending','CREATE INDEX pending_membership_entries_stored_pending ON %s USING btree (approver, created_at DESC, record_id DESC, stored_pending_from) WITH (deduplicate_items=off) WHERE (stored_pending IS NOT NULL)'),
+ ('pending_membership_entries_pending','CREATE INDEX pending_membership_entries_pending ON %s USING btree (approver, created_at DESC, record_id DESC, pending_from, pending_until) WITH (deduplicate_items=off) WHERE (pending IS NOT NULL)'),
+ ('pending_membership_entries_expired_stored','CREATE INDEX pending_membership_entries_expired_stored ON %s USING btree (approver, created_at DESC, record_id DESC) WHERE ((expired IS NOT NULL) AND lower_inf(expired))'),
+ ('pending_membership_entries_expired_due','CREATE INDEX pending_membership_entries_expired_due ON %s USING btree (approver, lower(expired)) INCLUDE (created_at, record_id) WHERE ((expired IS NOT NULL) AND (NOT lower_inf(expired)))')
+ ) select (select valid from anchors) and count(*)=5 and coalesce(bool_and(
+ i.indisvalid and i.indisready and i.indrelid='pending_membership_entries'::regclass
+ and pg_get_indexdef(i.indexrelid)=format(d.definition,format('%I.%I',n.nspname,t.relname))),false)
+ from definitions d join pg_index i on i.indexrelid=to_regclass(d.name)
+ join pg_class t on t.oid=i.indrelid join pg_namespace n on n.oid=t.relnamespace`).Scan(&valid)
 	return err == nil && valid
 }
 
@@ -1115,8 +1140,9 @@ func TestMembershipDriverSmoke(t *testing.T) {
 	role := membershipRestrictedRole(t, db, dsn)
 	membershipSQL(t, db, membershipGrantFile)
 	t.Run("restricted_psql_tcp_and_42501", func(t *testing.T) {
-		sql := `do $$ begin if current_user<> '` + role.name + `' or inet_client_addr() is null then raise exception 'wrong authenticated TCP actor'; end if; end $$;
-insert into credential_requests(id,kind,approver,body,expires_at)values('smoke-allowed','launcher_credential','ada@example.com','{}',now()+interval '1 hour');`
+		guard := `do $$ begin if current_user<> '` + role.name + `' or inet_client_addr() is null then raise exception 'wrong authenticated TCP actor'; end if; end $$;
+`
+		sql := guard + `insert into credential_requests(id,kind,approver,body,expires_at)values('smoke-allowed','launcher_credential','ada@example.com','{}',now()+interval '1 hour');`
 		exit, code := membershipPSQL(t, role.dsn, sql)
 		t.Logf("allowed current_user=%s tcp=true exit=%d sqlstate=%q", role.name, exit, code)
 		if exit != 0 || code != "" {
@@ -1133,6 +1159,135 @@ insert into credential_requests(id,kind,approver,body,expires_at)values('smoke-a
 			t.Fatal("revoked UPDATE did not produce exact insufficient_privilege")
 		}
 		membershipSQL(t, db, "grant update on pending_memberships to "+pgx.Identifier{role.name}.Sanitize())
+
+		// The event-only sequence sandwich: the inventoried machine terminal event INSERT, unchanged and
+		// leaving id to its serial default, on three separate launcher_credential records that have no
+		// event yet. It runs first with the fixture's USAGE on the sequence, then with that USAGE
+		// withheld, then with only USAGE granted back. No request UPDATE runs in it, so no refusal of
+		// another statement can stand for the sequence's.
+		quoted := pgx.Identifier{role.name}.Sanitize()
+		presentID, withheldID, restoredID := "smoke-event-present", "smoke-event-withheld", "smoke-event-restored"
+		prepare := guard
+		for _, id := range []string{presentID, withheldID, restoredID} {
+			prepare += `insert into credential_requests(id,kind,approver,body,expires_at)values('` + id + `','launcher_credential','ada@example.com','{}',now()+interval '1 hour');
+`
+		}
+		if exit, code := membershipPSQL(t, role.dsn, prepare); exit != 0 || code != "" {
+			t.Fatalf("UNKNOWN: the restricted login's event-target source inserts answered exit=%d sqlstate=%q", exit, code)
+		}
+		event := func(id string) string {
+			return guard + `insert into credential_request_events(record_id,event,actor)values('` + id + `','expired','broker');`
+		}
+		// rights reads the login's effective privileges, which count PUBLIC's and every inherited grant:
+		// USAGE, UPDATE and SELECT on the sequence, and whether it holds every other right the INSERT
+		// and its maintenance use: USAGE on the schema, INSERT on the events, SELECT on the four sources
+		// the derivation reads, and exactly the membership inventory. A failed read stops the test as
+		// UNKNOWN.
+		type sequenceRights struct{ Usage, Update, Select, Others bool }
+		rights := func() sequenceRights {
+			t.Helper()
+			var r sequenceRights
+			var source bool
+			if db.QueryRow(t.Context(), `select has_sequence_privilege($1,$2,'USAGE'),has_sequence_privilege($1,$2,'UPDATE'),has_sequence_privilege($1,$2,'SELECT'),
+ has_schema_privilege($1,current_schema(),'USAGE') and has_table_privilege($1,'credential_request_events','INSERT')
+ and has_table_privilege($1,'credential_requests','SELECT') and has_table_privilege($1,'requests','SELECT')
+ and has_table_privilege($1,'credential_request_events','SELECT') and has_table_privilege($1,'credential_request_dismissals','SELECT')`, role.name, role.eventSequence).Scan(&r.Usage, &r.Update, &r.Select, &source) != nil {
+				t.Fatal("UNKNOWN: read the restricted login's effective event rights")
+			}
+			reading, err := membershipAnchorRights(t, db, role.name)
+			r.Others = source && err == nil && reading.exact()
+			return r
+		}
+		// read is one event target as the owner reads it: its launcher_credential source and request
+		// counts, its events, the id of its expired broker event (0 for none), its anchor revision,
+		// whether the anchor is computed and agrees with a fresh derivation that finds no request and
+		// the given number of terminal events, and whether it has an active entry.
+		type eventTarget struct {
+			Sources, Requests, Events, EventID, Revision int64
+			Derived, Entry                               bool
+		}
+		read := func(id string, terminal int64) eventTarget {
+			t.Helper()
+			var r eventTarget
+			if db.QueryRow(t.Context(), `select (select count(*) from credential_requests where id=$1 and kind='launcher_credential'),
+ (select count(*) from requests where record_id=$1),(select count(*) from credential_request_events where record_id=$1),
+ coalesce((select max(id) from credential_request_events where record_id=$1 and event='expired' and actor='broker'),0),coalesce(a.revision,0),
+ coalesce((select a.computed and (a.stored_pending,a.pending,a.expired,a.dismissed) is not distinct from (d.stored_pending,d.pending,d.expired,d.dismissed)
+  and d.request_count=0 and d.terminal_event_count=$2 from pending_membership_derive(array[$1::text]) d),false),
+ exists(select 1 from pending_membership_entries where record_id=$1)
+ from (select 1) one left join pending_memberships a on a.record_id=$1`, id, terminal).Scan(&r.Sources, &r.Requests, &r.Events, &r.EventID, &r.Revision, &r.Derived, &r.Entry) != nil {
+				t.Fatal("UNKNOWN: read an event target")
+			}
+			return r
+		}
+		prepared := func(r eventTarget) bool {
+			return r.Sources == 1 && r.Requests == 0 && r.Events == 0 && r.EventID == 0 && r.Revision > 0 && r.Derived
+		}
+		// sequenceAt reads the largest committed event id and the sequence's last value.
+		sequenceAt := func() (maxEvent, last int64) {
+			t.Helper()
+			if db.QueryRow(t.Context(), `select coalesce((select max(id) from credential_request_events),0),(select last_value from `+role.eventSequence+`)`).Scan(&maxEvent, &last) != nil {
+				t.Fatal("UNKNOWN: read the event ids and the sequence's last value")
+			}
+			return maxEvent, last
+		}
+		// succeed sends the INSERT for id while the login holds exactly USAGE on the sequence. It must
+		// commit one event whose id the default drew from the sequence: above every id committed before
+		// it and at most the sequence's last value after it. The anchor must take a later revision and
+		// agree with the derivation over that one terminal event, and the lists must agree. The
+		// derivation, not this check, decides whether the active entry stays: an undismissed expired
+		// machine login keeps one.
+		succeed := func(leg, id string) {
+			t.Helper()
+			r, before := rights(), read(id, 0)
+			if !r.Usage || r.Update || r.Select || !r.Others || !prepared(before) {
+				t.Fatalf("UNKNOWN: %s leg: rights %+v or target %+v are not exactly sequence USAGE on a prepared record", leg, r, before)
+			}
+			maxBefore, _ := sequenceAt()
+			exit, code := membershipPSQL(t, role.dsn, event(id))
+			_, last := sequenceAt()
+			after := read(id, 1)
+			lists := membershipLists(t, db)
+			t.Logf("event sequence %s leg=%s record=%s usage=%t update=%t select=%t other_rights=%t exit=%d sqlstate=%q default_event_id=%d prior_max_id=%d last_value=%d revision=%d->%d derived=%t active_entry=%t lists=%t",
+				role.eventSequence, leg, id, r.Usage, r.Update, r.Select, r.Others, exit, code, after.EventID, maxBefore, last, before.Revision, after.Revision, after.Derived, after.Entry, lists)
+			if exit != 0 || code != "" || after.Sources != 1 || after.Requests != 0 || after.Events != 1 || after.EventID <= maxBefore || after.EventID > last ||
+				after.Revision <= before.Revision || !after.Derived || !lists {
+				t.Fatalf("%s leg: the default-id event INSERT did not commit a new event with its membership effect", leg)
+			}
+		}
+		succeed("present", presentID)
+		// A revoke alone proves nothing while PUBLIC or another grant still allows nextval. The withheld
+		// attempt runs only when the effective reading shows neither USAGE nor UPDATE on the sequence and
+		// every other right held; otherwise it stops as UNKNOWN. A deferred grant restores the USAGE if
+		// a failure stops this leg first.
+		membershipSQL(t, db, "revoke usage on sequence "+role.eventSequence+" from "+quoted)
+		regranted := false
+		defer func() {
+			if regranted {
+				return
+			}
+			ctx, cancel := testdb.DropContext(t)
+			defer cancel()
+			if _, err := db.Exec(ctx, "grant usage on sequence "+role.eventSequence+" to "+quoted); err != nil {
+				t.Errorf("restore the restricted login's event sequence USAGE (SQLSTATE=%s)", membershipSQLState(err))
+			}
+		}()
+		withheld, before := rights(), read(withheldID, 0)
+		if withheld.Usage || withheld.Update || !withheld.Others || !prepared(before) {
+			t.Fatalf("UNKNOWN: withheld leg: rights %+v or target %+v are not sequence USAGE and UPDATE effectively absent, every other right held, on a prepared record", withheld, before)
+		}
+		snapshot := membershipActiveDeleteSnapshot(t, db, withheldID)
+		exit, code = membershipPSQL(t, role.dsn, event(withheldID))
+		membershipSQL(t, db, "grant usage on sequence "+role.eventSequence+" to "+quoted)
+		regranted = true
+		unchanged := snapshot != "" && snapshot == membershipActiveDeleteSnapshot(t, db, withheldID)
+		after := read(withheldID, 0)
+		t.Logf("event sequence %s leg=withheld record=%s usage=%t update=%t select=%t other_rights=%t exit=%d sqlstate=%q rows_unchanged=%t events=%d revision=%d->%d active_entry=%t",
+			role.eventSequence, withheldID, withheld.Usage, withheld.Update, withheld.Select, withheld.Others, exit, code, unchanged, after.Events, before.Revision, after.Revision, after.Entry)
+		if exit != 3 || code != "42501" || !unchanged || after != before {
+			t.Fatal("withheld leg: the event INSERT without sequence USAGE did not end in a native 42501 with its record's rows unchanged")
+		}
+		succeed("restored", restoredID)
 	})
 	membershipSQL(t, db, `insert into credential_requests(id,kind,approver,body,created_at,expires_at)
 select lpad(to_hex(i),64,'0'),'launcher_credential','ada@example.com','{}',now()-interval '1 day',
@@ -1141,6 +1296,124 @@ create temporary table membership_smoke_anchors as table pending_memberships`)
 	if !membershipLists(t, db) {
 		t.Fatal("small source fixture disagrees before corruption")
 	}
+	t.Run("index_catalog", func(t *testing.T) {
+		if !membershipRead(t, db).complete() || !membershipIndexValidity(t, db) {
+			t.Fatal("ready smoke fixture does not have all 11 canonical indexes on their required relations")
+		}
+		t.Log("membershipIndexValidity accepted all 11 canonical indexes on the ready fixture")
+		for _, fault := range []struct {
+			name, index, relation, definition string
+		}{
+			{
+				name:       "anchor_wrong_table",
+				index:      "pending_memberships_expired_due",
+				relation:   "pending_membership_entries",
+				definition: "(approver, lower(expired)) include (created_at, record_id) where expired is not null and not lower_inf(expired)",
+			},
+			{
+				name:       "active_wrong_table",
+				index:      "pending_membership_entries_expired_due",
+				relation:   "pending_memberships",
+				definition: "(approver, lower(expired)) include (created_at, record_id) where expired is not null and not lower_inf(expired)",
+			},
+			{
+				name:       "anchor_wrong_predicate",
+				index:      "pending_memberships_uncomputed",
+				relation:   "pending_memberships",
+				definition: "(record_id) where computed",
+			},
+			{
+				name:       "active_wrong_keys",
+				index:      "pending_membership_entries_pending",
+				relation:   "pending_membership_entries",
+				definition: "(approver, created_at desc, record_id desc, pending_from) with (deduplicate_items = off) where pending is not null",
+			},
+			{
+				name:       "active_wrong_include",
+				index:      "pending_membership_entries_expired_due",
+				relation:   "pending_membership_entries",
+				definition: "(approver, lower(expired)) include (created_at) where expired is not null and not lower_inf(expired)",
+			},
+			{
+				name:       "active_wrong_expression",
+				index:      "pending_membership_entries_expired_due",
+				relation:   "pending_membership_entries",
+				definition: "(approver, upper(expired)) include (created_at, record_id) where expired is not null and not lower_inf(expired)",
+			},
+			{
+				name:       "active_wrong_predicate",
+				index:      "pending_membership_entries_expired_due",
+				relation:   "pending_membership_entries",
+				definition: "(approver, lower(expired)) include (created_at, record_id) where expired is not null and lower_inf(expired)",
+			},
+			{
+				name:       "active_wrong_order",
+				index:      "pending_membership_entries_expired_stored",
+				relation:   "pending_membership_entries",
+				definition: "(approver, created_at, record_id desc) where expired is not null and lower_inf(expired)",
+			},
+			{
+				name:       "active_wrong_dedup",
+				index:      "pending_membership_entries_stored_pending",
+				relation:   "pending_membership_entries",
+				definition: "(approver, created_at desc, record_id desc, stored_pending_from) where stored_pending is not null",
+			},
+			{
+				name:       "active_wrong_opclass",
+				index:      "pending_membership_entries_expired_stored",
+				relation:   "pending_membership_entries",
+				definition: "(approver pg_catalog.text_pattern_ops, created_at desc, record_id desc) where expired is not null and lower_inf(expired)",
+			},
+		} {
+			t.Run(fault.name, func(t *testing.T) {
+				var original, schema string
+				err := db.QueryRow(t.Context(), `select pg_get_indexdef(i.indexrelid),n.nspname
+ from pg_index i join pg_class t on t.oid=i.indrelid join pg_namespace n on n.oid=t.relnamespace
+ where i.indexrelid=to_regclass($1)`, fault.index).Scan(&original, &schema)
+				if err != nil || original == "" {
+					t.Fatalf("read smoke index restore definition (SQLSTATE=%s)", membershipSQLState(err))
+				}
+				index := pgx.Identifier{schema, fault.index}.Sanitize()
+				relation := pgx.Identifier{schema, fault.relation}.Sanitize()
+				// Only standalone indexes are replaced. The original definition comes
+				// from this database, and cleanup restores it even after a refusal.
+				restore := "drop index if exists " + index + ";" + original
+				restored := false
+				t.Cleanup(func() {
+					if restored {
+						return
+					}
+					ctx, cancel := testdb.DropContext(t)
+					defer cancel()
+					if _, err := db.Exec(ctx, restore); err != nil {
+						t.Errorf("restore smoke index %s (SQLSTATE=%s)", fault.index, membershipSQLState(err))
+					}
+				})
+				membershipSQL(t, db, "drop index "+index+";create index "+pgx.Identifier{fault.index}.Sanitize()+" on "+relation+" "+fault.definition)
+				var count int
+				var validReady, changed bool
+				err = db.QueryRow(t.Context(), `select count(*),coalesce(bool_and(i.indisvalid and i.indisready),false),
+ coalesce(bool_or(names.name=$1 and i.indrelid=to_regclass($2) and pg_get_indexdef(i.indexrelid)<>$3),false)
+ from unnest(array['pending_memberships_pkey','pending_memberships_stored_pending','pending_memberships_pending',
+ 'pending_memberships_expired_stored','pending_memberships_expired_due','pending_memberships_uncomputed',
+ 'pending_membership_entries_pkey','pending_membership_entries_stored_pending','pending_membership_entries_pending',
+ 'pending_membership_entries_expired_stored','pending_membership_entries_expired_due']) names(name)
+ join pg_index i on i.indexrelid=to_regclass(names.name)`, fault.index, relation, original).Scan(&count, &validReady, &changed)
+				if err != nil || count != 11 || !validReady || !changed {
+					t.Fatalf("index fault was not installed with all 11 names valid/ready: count=%d valid_ready=%t changed_on_target=%t (SQLSTATE=%s)", count, validReady, changed, membershipSQLState(err))
+				}
+				if membershipIndexValidity(t, db) {
+					t.Fatal("membershipIndexValidity accepted ", fault.name)
+				}
+				membershipSQL(t, db, restore)
+				restored = true
+				if !membershipIndexValidity(t, db) {
+					t.Fatal("membershipIndexValidity rejected the restored canonical indexes")
+				}
+				t.Logf("membershipIndexValidity rejected %s with count=%d valid_ready=%t changed_on_target=%t; canonical indexes restored", fault.name, count, validReady, changed)
+			})
+		}
+	})
 	for _, fault := range []string{"missing_anchor", "extra_row", "wrong_order_key"} {
 		t.Run("lists_"+fault, func(t *testing.T) {
 			t.Cleanup(func() {

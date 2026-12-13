@@ -22,26 +22,33 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// membershipDSN is dsn with the pair key=value in place of each pair of that key, and every other
+// raw query pair kept byte for byte and in its order (testdb.DatabaseURL). pgx, as libpq, decodes a
+// URI query's percent escapes and reads a plus as a plus, so url.Values.Encode's plus for a space
+// would send default_transaction_isolation as repeatable+read, which Postgres refuses. key and value
+// are percent-encoded instead: url.QueryEscape writes a literal plus as %2B, so every plus it leaves
+// is a space and is written %20.
 func membershipDSN(t testing.TB, dsn, key, value string) string {
 	t.Helper()
 	u, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal("invalid owned database URL")
 	}
-	q := u.Query()
-	q.Set(key, value)
-	u.RawQuery = q.Encode()
-	return u.String()
+	escape := func(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "+", "%20") }
+	return testdb.DatabaseURL(*u, strings.TrimPrefix(u.Path, "/"), escape(key)+"="+escape(value))
 }
 
-type membershipRestricted struct{ name, dsn string }
+// membershipRestricted is a restricted login: its name, its authenticated TCP URL, and the quoted,
+// schema-qualified name of the sequence behind credential_request_events.id that the fixture grants
+// it USAGE on.
+type membershipRestricted struct{ name, dsn, eventSequence string }
 
 func membershipRestrictedRole(t *testing.T, db *pgx.Conn, dsn string) membershipRestricted {
 	t.Helper()
 	name := "membership_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	password := uuid.NewString()
 	quoted := pgx.Identifier{name}.Sanitize()
-	var schema string
+	var schema, sequence string
 	if db.QueryRow(t.Context(), `select current_schema()`).Scan(&schema) != nil {
 		t.Fatal("read restricted writer schema")
 	}
@@ -53,6 +60,11 @@ func membershipRestrictedRole(t *testing.T, db *pgx.Conn, dsn string) membership
 		_, _ = db.Exec(ctx, "revoke all privileges on all tables in schema "+quotedSchema+" from "+quoted)
 		_, _ = db.Exec(ctx, "revoke all privileges on all functions in schema "+quotedSchema+" from "+quoted)
 		_, _ = db.Exec(ctx, "revoke all privileges on schema "+quotedSchema+" from "+quoted)
+		if sequence != "" {
+			if _, err := db.Exec(ctx, "revoke usage on sequence "+sequence+" from "+quoted); err != nil {
+				t.Errorf("revoke the restricted fixture's event sequence USAGE (SQLSTATE=%s)", membershipSQLState(err))
+			}
+		}
 		_, _ = db.Exec(ctx, "drop owned by "+quoted)
 		_, err := db.Exec(ctx, "drop role "+quoted)
 		if err != nil {
@@ -65,13 +77,23 @@ func membershipRestrictedRole(t *testing.T, db *pgx.Conn, dsn string) membership
 	membershipSQL(t, db, "grant select on credential_requests,requests,credential_request_events,credential_request_dismissals to "+quoted)
 	membershipSQL(t, db, "grant insert on credential_requests,requests,credential_request_events,credential_request_dismissals to "+quoted)
 	membershipSQL(t, db, "grant update on requests to "+quoted)
+	// The inventoried event INSERTs leave credential_request_events.id to its serial default, whose
+	// nextval needs USAGE or UPDATE on the sequence. USAGE is the smaller right: UPDATE would also
+	// allow setval, and nextval needs no SELECT. The sequence is the one pg_get_serial_sequence
+	// associates with that column, in the table's own schema and with its owner, never a guessed name.
+	var owned bool
+	if db.QueryRow(t.Context(), `select pg_get_serial_sequence($1,'id'),s.relkind='S' and s.relnamespace=e.relnamespace and s.relowner=e.relowner
+ from pg_class e join pg_class s on s.oid=to_regclass(pg_get_serial_sequence($1,'id')) where e.oid=to_regclass($1)`, quotedSchema+".credential_request_events").Scan(&sequence, &owned) != nil || !owned {
+		t.Fatal("resolve the fixture's credential_request_events.id sequence")
+	}
+	membershipSQL(t, db, "grant usage on sequence "+sequence+" to "+quoted)
 	membershipSQL(t, db, `insert into membership_process_roles(role_name)values($1)`, name)
 	u, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal("invalid owned URL")
 	}
 	u.User = url.UserPassword(name, password)
-	return membershipRestricted{name: name, dsn: u.String()}
+	return membershipRestricted{name: name, dsn: u.String(), eventSequence: sequence}
 }
 func membershipPSQL(t *testing.T, dsn, sql string) (int, string) {
 	t.Helper()
@@ -321,6 +343,12 @@ func (s *membershipSuite) rights(t *testing.T, iso string) {
 		_ = db.QueryRow(t.Context(), `select exists(select 1 from credential_requests where id=$1)`, id).Scan(&exists)
 		s.e.judge(t, "rights/compatibility-anchor-update-control", exit != 0 && code == "42501" && !exists, map[string]any{"exit": exit, "sqlstate": code, "source_committed": exists})
 	}
+	// Each isolation default gets its own row, after the read-committed anchor rows above.
+	id, request := membershipRaceRecord(t, db, "agent_secret")
+	control := membershipActiveDeleteStart(t, db, role, iso, id, request)
+	control.refuse(t, db, role)
+	control.end(t, db, role)
+	s.e.judge(t, "rights/"+iso+"/"+membershipActiveDeleteRow, control.ok(), control)
 	for _, actor := range []string{"head", "compatibility"} {
 		for _, writer := range membershipWriterRows {
 			t.Run(actor+"_"+writer, func(t *testing.T) { s.writerClass(t, dsn, db, role, iso, actor, writer) })
@@ -419,6 +447,251 @@ func TestMembershipAnchorRightsExact(t *testing.T) {
 	}
 	if reading := read("restored login"); !reading.exact() {
 		t.Fatalf("the restored restricted login failed anchor_rights_exact: %+v", reading)
+	}
+}
+
+// membershipActiveDeleteRow is the per-isolation rights row of the restricted active-DELETE control.
+const membershipActiveDeleteRow = "compatibility-active-delete-control"
+
+// membershipActiveDeleteRecord reads the control's record by its own keys: the agent_secret sources
+// with its id, the requests linked to it, the state of its request, and its anchor and active entry.
+// A failed read answers the zero record, which no check accepts.
+type membershipActiveDeleteRecord struct {
+	Sources  int64  `json:"agent_secret_sources"`
+	Requests int64  `json:"linked_requests"`
+	State    string `json:"request_state"`
+	Anchor   bool   `json:"anchor"`
+	Computed bool   `json:"anchor_computed"`
+	Revision int64  `json:"anchor_revision"`
+	Empty    bool   `json:"anchor_intervals_null"`
+	Entry    bool   `json:"active_entry"`
+}
+
+func membershipActiveDeleteRead(t *testing.T, db *pgx.Conn, id, request string) membershipActiveDeleteRecord {
+	t.Helper()
+	var r membershipActiveDeleteRecord
+	if db.QueryRow(t.Context(), `select (select count(*) from credential_requests where id=$1 and kind='agent_secret'),
+ (select count(*) from requests where record_id=$1),
+ coalesce((select state from requests where id=$2 and record_id=$1),''),
+ a.record_id is not null,coalesce(a.computed,false),coalesce(a.revision,0),
+ coalesce(a.stored_pending is null and a.pending is null and a.expired is null,false),
+ exists(select 1 from pending_membership_entries where record_id=$1)
+ from (select 1) one left join pending_memberships a on a.record_id=$1`, id, request).Scan(&r.Sources, &r.Requests, &r.State, &r.Anchor, &r.Computed, &r.Revision, &r.Empty, &r.Entry) != nil {
+		return membershipActiveDeleteRecord{}
+	}
+	return r
+}
+
+// membershipActiveDeleteSnapshot reads every row the control's ending can change, each relation
+// filtered on the record's own key: its source without the body and code, its requests without the
+// reason and decision detail, its events without the detail and credential id, its dismissal, its
+// anchor and active entry, and the current generation row by its primary key. It aggregates no whole
+// table, so it stays small on the million-row history clone, and it answers "" when the read fails.
+// The caller keeps the text in memory and puts only its digest in evidence.
+func membershipActiveDeleteSnapshot(t *testing.T, db *pgx.Conn, id string) string {
+	t.Helper()
+	var snapshot string
+	if db.QueryRow(t.Context(), `select jsonb_build_object(
+ 'source',(select to_jsonb(c)-'body'-'code' from credential_requests c where c.id=$1),
+ 'requests',(select jsonb_agg(to_jsonb(r)-'reason'-'decision_detail' order by r.id) from requests r where r.record_id=$1),
+ 'events',(select jsonb_agg(to_jsonb(e)-'detail'-'credential_id' order by e.id) from credential_request_events e where e.record_id=$1),
+ 'dismissal',(select to_jsonb(d) from credential_request_dismissals d where d.record_id=$1),
+ 'anchor',(select to_jsonb(a) from pending_memberships a where a.record_id=$1),
+ 'entry',(select to_jsonb(n) from pending_membership_entries n where n.record_id=$1),
+ 'generation',(select to_jsonb(g) from pending_membership_generations g where g.generation=pending_membership_version()))::text`, id).Scan(&snapshot) != nil {
+		return ""
+	}
+	return snapshot
+}
+
+// membershipActiveDeleteRights is anchor_rights_exact's reading of the login, and whether the login
+// holds the source rights the ending uses: SELECT on the four source relations, which the derivation
+// reads, and UPDATE on requests. A failed read answers the zero reading, which no check accepts.
+func membershipActiveDeleteRights(t *testing.T, db *pgx.Conn, role string) (membershipAnchorRightsReading, bool) {
+	t.Helper()
+	reading, err := membershipAnchorRights(t, db, role)
+	if err != nil {
+		return membershipAnchorRightsReading{}, false
+	}
+	var source bool
+	err = db.QueryRow(t.Context(), `select has_table_privilege($1,'credential_requests','SELECT') and has_table_privilege($1,'requests','SELECT')
+ and has_table_privilege($1,'requests','UPDATE') and has_table_privilege($1,'credential_request_events','SELECT')
+ and has_table_privilege($1,'credential_request_dismissals','SELECT')`, role).Scan(&source)
+	return reading, err == nil && source
+}
+
+// membershipActiveDelete is the observation of rights/<iso>/compatibility-active-delete-control: the
+// authenticated restricted TCP login ends a real pending agent_secret request through psql, first
+// without DELETE on pending_membership_entries, then with only that right restored. Its fields are
+// ids, record readings, rights readings, psql's exits and first-ERROR SQLSTATEs, and digests of the
+// snapshots; the snapshots themselves stay in memory.
+type membershipActiveDelete struct {
+	RecordID  string `json:"record_id"`
+	RequestID string `json:"request_id"`
+	Login     string `json:"restricted_login"`
+	Isolation string `json:"transaction_isolation"`
+
+	Before          membershipActiveDeleteRecord  `json:"before"`
+	Withheld        membershipAnchorRightsReading `json:"withheld_rights"`
+	WithheldSource  bool                          `json:"withheld_source_rights"`
+	RefusedExit     int                           `json:"refused_exit"`
+	RefusedSQLState string                        `json:"refused_sqlstate"`
+	Preserved       bool                          `json:"refusal_preserved_snapshot"`
+	BeforeSHA256    string                        `json:"before_snapshot_sha256"`
+	RefusedSHA256   string                        `json:"refused_snapshot_sha256"`
+	Refused         membershipActiveDeleteRecord  `json:"after_refusal"`
+
+	Restored       membershipAnchorRightsReading `json:"restored_rights"`
+	RestoredSource bool                          `json:"restored_source_rights"`
+	EndedExit      int                           `json:"ended_exit"`
+	EndedSQLState  string                        `json:"ended_sqlstate"`
+	Ended          membershipActiveDeleteRecord  `json:"after_ending"`
+	Derived        bool                          `json:"derivation_agrees"`
+	Lists          bool                          `json:"lists_agree"`
+
+	// ending is the one script both attempts send.
+	ending string
+}
+
+// membershipActiveDeleteStart requires the record to be one agent_secret source with its one pending
+// request, a computed anchor with at least one non-null interval and an active entry.
+// Otherwise it stops the test as UNKNOWN before any attempt.
+// It builds the ending both attempts send: in one transaction, a guard that the backend is the
+// restricted login, over TCP, at the transaction isolation iso names, then the request's real
+// terminal UPDATE. A failed guard stops the script with an unlisted SQLSTATE, never 42501.
+func membershipActiveDeleteStart(t *testing.T, db *pgx.Conn, role membershipRestricted, iso, id, request string) *membershipActiveDelete {
+	t.Helper()
+	level := "read committed"
+	if iso == "repeatable_read_by_default" {
+		level = "repeatable read"
+	}
+	c := &membershipActiveDelete{RecordID: id, RequestID: request, Login: role.name, Isolation: level, Before: membershipActiveDeleteRead(t, db, id, request)}
+	if b := c.Before; b.Sources != 1 || b.Requests != 1 || b.State != "pending" || !b.Anchor || !b.Computed || b.Empty || !b.Entry {
+		t.Fatalf("UNKNOWN: the active-delete record is not one pending agent_secret request with a computed anchor and an active entry: %+v", b)
+	}
+	c.ending = `begin;
+do $$ begin if current_user<>'` + role.name + `' or inet_client_addr() is null or current_setting('transaction_isolation')<>'` + level + `' then raise exception 'wrong restricted TCP writer or isolation'; end if; end $$;
+update requests set state='denied',decided_at=now(),decided_by='broker' where id='` + request + `';
+commit;
+`
+	return c
+}
+
+// refuse withholds only DELETE on pending_membership_entries, reads the login's rights, sends the
+// ending and grants the right back at once. A deferred grant restores it when a failure stops refuse
+// first, so no later writer runs without it.
+func (c *membershipActiveDelete) refuse(t *testing.T, db *pgx.Conn, role membershipRestricted) {
+	t.Helper()
+	quoted := pgx.Identifier{role.name}.Sanitize()
+	membershipSQL(t, db, "revoke delete on pending_membership_entries from "+quoted)
+	restored := false
+	defer func() {
+		if restored {
+			return
+		}
+		ctx, cancel := testdb.DropContext(t)
+		defer cancel()
+		if _, err := db.Exec(ctx, "grant delete on pending_membership_entries to "+quoted); err != nil {
+			t.Errorf("restore the restricted login's active-entry DELETE (SQLSTATE=%s)", membershipSQLState(err))
+		}
+	}()
+	c.Withheld, c.WithheldSource = membershipActiveDeleteRights(t, db, role.name)
+	before := membershipActiveDeleteSnapshot(t, db, c.RecordID)
+	c.RefusedExit, c.RefusedSQLState = membershipPSQL(t, role.dsn, c.ending)
+	membershipSQL(t, db, "grant delete on pending_membership_entries to "+quoted)
+	restored = true
+	after := membershipActiveDeleteSnapshot(t, db, c.RecordID)
+	c.Refused = membershipActiveDeleteRead(t, db, c.RecordID, c.RequestID)
+	c.Preserved = before != "" && before == after
+	c.BeforeSHA256, c.RefusedSHA256 = membershipTextDigest(before), membershipTextDigest(after)
+}
+
+// end reads the login's rights again and sends the same ending. It then reads the record, compares
+// its anchor with a fresh derivation, and compares the whole lists, whose legacy predicates cover
+// that record.
+func (c *membershipActiveDelete) end(t *testing.T, db *pgx.Conn, role membershipRestricted) {
+	t.Helper()
+	c.Restored, c.RestoredSource = membershipActiveDeleteRights(t, db, role.name)
+	c.EndedExit, c.EndedSQLState = membershipPSQL(t, role.dsn, c.ending)
+	c.Ended = membershipActiveDeleteRead(t, db, c.RecordID, c.RequestID)
+	_ = db.QueryRow(t.Context(), `select coalesce((select (a.stored_pending,a.pending,a.expired,a.dismissed) is not distinct from (d.stored_pending,d.pending,d.expired,d.dismissed) and d.request_count=1
+ from pending_memberships a cross join pending_membership_derive(array[$1::text]) d where a.record_id=$1),false)`, c.RecordID).Scan(&c.Derived)
+	c.Lists = membershipLists(t, db)
+}
+
+// ok is the row's verdict. The withheld reading must differ from the inventory in DELETE on the
+// active entries alone, so every other inventoried right is held and anchor DELETE and generation
+// writes stay absent. The refusal must be psql's ON_ERROR_STOP exit 3 with SQLSTATE 42501 and leave
+// every snapshot row, the pending request and the anchor's intervals, computed flag and revision as
+// they were. With exactly the inventory restored, the same ending must exit 0 with no error, deny the
+// request, keep the computed anchor with a later revision and all three intervals null, remove the
+// active entry, and agree with the derivation and with the lists, whose legacy predicates cover that
+// record. No other failure passes for the missing DELETE: a 42501 from another missing right also
+// fails the restored ending.
+func (c *membershipActiveDelete) ok() bool {
+	withheld := c.Withheld
+	onlyDelete := slices.Equal(withheld.RelationMismatches, []string{"pending_membership_entries:DELETE"})
+	withheld.RelationMismatches = nil
+	e := c.Ended
+	return onlyDelete && withheld.exact() && c.WithheldSource &&
+		c.RefusedExit == 3 && c.RefusedSQLState == "42501" && c.Preserved && c.Refused == c.Before &&
+		c.Restored.exact() && c.RestoredSource &&
+		c.EndedExit == 0 && c.EndedSQLState == "" && e.Sources == 1 && e.Requests == 1 && e.State == "denied" &&
+		e.Anchor && e.Computed && e.Revision > c.Before.Revision && e.Empty && !e.Entry &&
+		c.Derived && c.Lists
+}
+
+// TestMembershipActiveDeleteRightsRollback runs rights/<iso>/compatibility-active-delete-control's
+// control under each isolation default on a small disposable migrated database with the driver's
+// stand-in later grant, through membershipPSQL as an authenticated restricted TCP login. Its own
+// reads of the database show that the refused ending left the request pending with its anchor
+// revision and active entry, and that the login held its inventoried rights again before the second
+// attempt. They then show that the restored ending denied the request and removed only the active
+// entry, keeping the computed anchor with a later revision and null intervals. It starts no broker.
+func TestMembershipActiveDeleteRightsRollback(t *testing.T) {
+	t.Parallel()
+	for _, iso := range []string{"read_committed", "repeatable_read_by_default"} {
+		t.Run(iso, func(t *testing.T) {
+			dsn := membershipDefault(t, storetest.URL(t), iso)
+			db := membershipConnect(t, dsn)
+			membershipSQL(t, db, `create table membership_process_roles(role_name name primary key)`)
+			role := membershipRestrictedRole(t, db, dsn)
+			membershipSQL(t, db, membershipGrantFile)
+			// membershipRaceRecord links its request to an existing enrollment, and a fresh store has none.
+			ciphertest.InsertSession(t, db, ada)
+			id, request := membershipRaceRecord(t, db, "agent_secret")
+			var revision int64
+			if err := db.QueryRow(t.Context(), `select a.revision from pending_memberships a
+ join pending_membership_entries n on n.record_id=a.record_id join requests r on r.record_id=a.record_id
+ where a.record_id=$1 and a.computed and r.id=$2 and r.state='pending'`, id, request).Scan(&revision); err != nil {
+				t.Fatalf("the fixture record has no pending request with a computed anchor and an active entry (SQLSTATE=%s)", membershipSQLState(err))
+			}
+			c := membershipActiveDeleteStart(t, db, role, iso, id, request)
+			c.refuse(t, db, role)
+			var unchanged bool
+			err := db.QueryRow(t.Context(), `select exists(select 1 from requests where id=$2 and record_id=$1 and state='pending' and decided_at is null and decided_by is null)
+ and exists(select 1 from pending_memberships where record_id=$1 and computed and revision=$3)
+ and exists(select 1 from pending_membership_entries where record_id=$1)
+ and not exists(select 1 from credential_request_events where record_id=$1)`, id, request, revision).Scan(&unchanged)
+			if err != nil || !unchanged || c.RefusedExit != 3 || c.RefusedSQLState != "42501" {
+				t.Fatalf("ending without active-entry DELETE: exit=%d sqlstate=%q unchanged=%t (SQLSTATE=%s); want exit 3, 42501 and the request, anchor and entry unchanged", c.RefusedExit, c.RefusedSQLState, unchanged, membershipSQLState(err))
+			}
+			if reading, err := membershipAnchorRights(t, db, role.name); err != nil || !reading.exact() {
+				t.Fatalf("the refusal left the login without its inventoried rights: %+v (SQLSTATE=%s)", reading, membershipSQLState(err))
+			}
+			c.end(t, db, role)
+			var ended bool
+			err = db.QueryRow(t.Context(), `select exists(select 1 from requests where id=$2 and record_id=$1 and state='denied' and decided_by='broker' and decided_at is not null)
+ and exists(select 1 from pending_memberships where record_id=$1 and computed and revision>$3 and stored_pending is null and pending is null and expired is null)
+ and not exists(select 1 from pending_membership_entries where record_id=$1)`, id, request, revision).Scan(&ended)
+			if err != nil || !ended || c.EndedExit != 0 || c.EndedSQLState != "" || !membershipLists(t, db) {
+				t.Fatalf("ending with active-entry DELETE restored: exit=%d sqlstate=%q denied_with_retained_anchor=%t (SQLSTATE=%s); want exit 0, no error, the request denied, the computed anchor kept with a later revision and null intervals, no active entry and equal lists", c.EndedExit, c.EndedSQLState, ended, membershipSQLState(err))
+			}
+			if !c.ok() {
+				t.Fatalf("the control refused the run its database shows passing: %+v", c)
+			}
+			t.Logf("refused exit=%d sqlstate=%q; restored exit=%d; anchor revision %d -> %d", c.RefusedExit, c.RefusedSQLState, c.EndedExit, revision, c.Ended.Revision)
+		})
 	}
 }
 

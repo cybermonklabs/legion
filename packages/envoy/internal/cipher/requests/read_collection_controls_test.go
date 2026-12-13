@@ -87,6 +87,12 @@ func readHasFailure(failures []readFailure, reason string, pid, relid uint32) bo
 	})
 }
 
+func readIndependentRetained(c *readCollection, verdict readWorkerOwnershipVerdict, reason string, pid uint32) bool {
+	return readHasFailure(c.failures, reason, pid, 0) &&
+		readHasFailure(verdict.Independent, reason, pid, 0) &&
+		!readHasFailure(verdict.Defeating, reason, pid, 0)
+}
+
 func readAwaitSample(t testing.TB, c *readCollection, what string, matches func(readObservation) bool) readObservation {
 	t.Helper()
 	return testwait.Until(t, what, func() (readObservation, bool) {
@@ -268,6 +274,89 @@ func TestReadCollectionDependencyGapPostgres18(t *testing.T) {
 	}
 }
 
+// readAuditTable is the fixture schema's audit table as a new read-only
+// observer's startup inventory discovers it with the declared
+// readFixtureRelations list, checked against the heap and TOAST identities the
+// caller read from the catalog.
+func readAuditTable(t testing.TB, config *pgx.ConnConfig, heap, toast uint32) readSchemaTable {
+	t.Helper()
+	c := readControlObserver(t, config, readFixtureRelations)
+	failures := c.end()
+	i := slices.IndexFunc(c.inventory.Tables, func(r readSchemaTable) bool { return r.OID == heap })
+	if i < 0 {
+		t.Fatalf("schema %q discovery lacks the audit heap %d", c.inventory.Schema, heap)
+	}
+	table := c.inventory.Tables[i]
+	raw, err := json.Marshal(table)
+	if err != nil {
+		panic(err)
+	}
+	if table.Name != c.inventory.Schema+".audit" || table.Kind != "r" || table.Toast != toast ||
+		table.ToastName == nil || !strings.HasPrefix(*table.ToastName, "pg_toast.") {
+		t.Fatalf("discovered audit does not match heap=%d toast=%d: %s", heap, toast, raw)
+	}
+	auditDeclared := slices.ContainsFunc(c.inventory.Relations, func(r readRelation) bool {
+		return r.Name == "audit" || r.OID == heap
+	})
+	auditGap := c.dependencyGap(`select kind from audit`, map[string]bool{})
+	declaredGap := c.dependencyGap(`select id from credential_requests`, map[string]bool{})
+	if len(c.inventory.Relations) != len(readFixtureRelations) || auditDeclared ||
+		auditGap != "audit" || declaredGap != "" {
+		t.Fatalf("discovered audit became a declared relation or dependency audit drifted: relations=%d audit_declared=%t audit_gap=%q declared_gap=%q table=%s",
+			len(c.inventory.Relations), auditDeclared, auditGap, declaredGap, raw)
+	}
+	t.Logf("discovered audit=%s observer_failures=%+v", raw, failures)
+	return table
+}
+
+// The audit target is this control's own catalog lookup of the table the
+// request writer appends to, never an entry of readPreventionRelations, so a
+// prevention list without audit fails here rather than leaving its check out.
+// Only options are checked. Nothing here claims that automatic maintenance did
+// not run: that would need a real positive witness on a separate unprotected
+// control, and missing activity earns no pass.
+func TestReadCollectionAuditPreventionPostgres18(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	accountingDisableVacuum(t, st)
+	config := st.Pool.Config().ConnConfig
+	var heap, toast uint32
+	if err := st.Pool.QueryRow(t.Context(), `select oid,reltoastrelid from pg_class where oid='audit'::regclass`).Scan(&heap, &toast); err != nil || toast == 0 {
+		t.Fatal("missing actual audit heap/TOAST identities")
+	}
+	auditGap := func() string { return readPreventionGap(readAuditTable(t, config, heap, toast).readRelation) }
+	if gap := auditGap(); gap != "" {
+		t.Fatalf("audit %s lacks autovacuum_enabled=false before the first application write", gap)
+	}
+	m, holder, key, _ := newAppFixtureOn(t, st)
+	req, err := m.Create(t.Context(), holder, signRequest(t, m, key, "audit prevention", "DEEL_API_KEY"), "")
+	if err != nil || req.RecordID == nil {
+		t.Fatalf("request seed: %+v %v", req, err)
+	}
+	var written int
+	if err := st.Pool.QueryRow(t.Context(), `select count(*) from audit where kind='request.created' and request_id=$1::uuid`, req.ID).Scan(&written); err != nil || written != 1 {
+		t.Fatalf("request.created audit rows=%d for request %s: %v", written, req.ID, err)
+	}
+	if gap := auditGap(); gap != "" {
+		t.Fatalf("audit %s lacks autovacuum_enabled=false after the request write", gap)
+	}
+	for _, option := range []struct{ part, enable, restore string }{
+		{"heap", "autovacuum_enabled=true", "autovacuum_enabled=false"},
+		{"toast", "toast.autovacuum_enabled=true", "toast.autovacuum_enabled=false"},
+	} {
+		if _, err := st.Pool.Exec(t.Context(), "alter table audit set ("+option.enable+")"); err != nil {
+			t.Fatal(err)
+		}
+		if gap := auditGap(); gap != option.part {
+			t.Fatalf("re-enabled audit %s option was not refused: gap=%q", option.part, gap)
+		}
+		if _, err := st.Pool.Exec(t.Context(), "alter table audit set ("+option.restore+")"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("audit heap=%d toast=%d held autovacuum_enabled=false before and after the request.created write; options only, no claim that automatic maintenance did not run", heap, toast)
+}
+
 // The only populated relations vacuumed by these controls live in disposable
 // control databases. A file-copy clone preserves both heap and TOAST OIDs.
 // Cost delay/limit and disabled page skipping keep real progress observable;
@@ -377,6 +466,121 @@ func TestReadCollectionCatalogVacuumPostgres18(t *testing.T) {
 		t.Fatalf("catalog control VACUUM: %s", readObservationError(command.err))
 	}
 	t.Logf("real catalog VACUUM completed pid=%d datid=%d progress=%+v failures=%+v", pid, c.inventory.Database, witness.Vacuums, failures)
+}
+
+// The relation analyzed here lives in a disposable control database and in its
+// file-copy clone, which keeps the heap OID, so both progress rows name the
+// same relation OID. Cost delay/limit keep real progress observable; neither
+// progress rows nor completed ANALYZE are manufactured.
+func TestReadCollectionAnalyzeAttributionPostgres18(t *testing.T) {
+	t.Parallel()
+	config := readControlConfig(t)
+	setup := readControlConnect(t, config)
+	readControlExec(t, setup, `create table read_analyze_control(id int, pad text) with (autovacuum_enabled=false,toast.autovacuum_enabled=false);
+		alter table read_analyze_control alter pad set storage plain;
+		insert into read_analyze_control select i,repeat('a',6000) from generate_series(1,64)i`)
+	var heap uint32
+	if err := setup.QueryRow(t.Context(), `select oid from pg_class where oid='read_analyze_control'::regclass`).Scan(&heap); err != nil {
+		t.Fatal("missing actual heap identity")
+	}
+	if err := setup.Close(t.Context()); err != nil {
+		t.Fatal(readObservationError(err))
+	}
+	otherURL := testdb.DatabaseOn(t, os.Getenv(storetest.DatabaseURLEnv), config.Database, "read_analyze_other", "search_path="+config.RuntimeParams["search_path"])
+	other, err := pgx.ParseConfig(otherURL)
+	if err != nil {
+		t.Fatal("other control URL does not parse")
+	}
+	for _, target := range []struct {
+		name   string
+		config *pgx.ConnConfig
+		own    bool
+	}{{"own", config, true}, {"same_oid_other_database", other, false}} {
+		t.Run(target.name, func(t *testing.T) {
+			analyze := readControlConnect(t, target.config)
+			readControlExec(t, analyze, `set vacuum_cost_delay='10ms'; set vacuum_cost_limit=1`)
+			var gotHeap, datid uint32
+			if err := analyze.QueryRow(t.Context(), `select c.oid,d.oid from pg_class c cross join pg_database d where c.oid='read_analyze_control'::regclass and d.datname=current_database()`).Scan(&gotHeap, &datid); err != nil {
+				t.Fatalf("control clone identity: %s", readObservationError(err))
+			}
+			if gotHeap != heap {
+				t.Fatalf("control clone heap=%d, source heap=%d", gotHeap, heap)
+			}
+			pid := analyze.PgConn().PID()
+			command := readRunControl(t, analyze, `analyze read_analyze_control`)
+			c := readControlObserver(t, config, []string{"read_analyze_control"})
+			progress := func(p readAnalyze) bool {
+				return p.PID == pid && p.Datid != nil && *p.Datid == datid && p.Relid == heap
+			}
+			sample := readAwaitSample(t, c, "actual cost-delayed analyze progress", func(s readObservation) bool {
+				select {
+				case <-command.done:
+					t.Fatalf("analyze ended before progress witness: %s", readObservationError(command.err))
+				default:
+				}
+				return slices.ContainsFunc(s.Analyzes, progress)
+			})
+			witness := sample.Analyzes[slices.IndexFunc(sample.Analyzes, progress)]
+			failures := c.end()
+			if target.own {
+				if datid != c.inventory.Database || witness.Resolved == nil || !*witness.Resolved || witness.Catalog == nil || *witness.Catalog {
+					t.Fatalf("own-database analyze progress lacked its local classification: datid=%d observer_datid=%d", datid, c.inventory.Database)
+				}
+				if !readHasFailure(failures, "owned_relation_analyze", pid, heap) || readHasFailure(failures, "owned_relation_vacuum", pid, 0) {
+					t.Fatalf("own analyze lacked its ANALYZE-specific relation rejection: %+v", failures)
+				}
+			} else {
+				if datid == c.inventory.Database || witness.Resolved != nil || witness.Catalog != nil {
+					t.Fatalf("other-database analyze progress was classified against this database: datid=%d observer_datid=%d", datid, c.inventory.Database)
+				}
+				if len(failures) != 0 {
+					t.Fatalf("other-database same-OID analyze contaminated collection: %+v", failures)
+				}
+			}
+			<-command.done
+			if command.err != nil {
+				t.Fatalf("real analyze did not complete: %s", readObservationError(command.err))
+			}
+			t.Logf("real ANALYZE completed actor=%d datid=%d heap=%d own=%t phase=%q witness=%s failures=%+v", pid, datid, heap, target.own, witness.Phase, sample.At.Format(time.RFC3339Nano), failures)
+		})
+	}
+}
+
+func TestReadCollectionCatalogAnalyzePostgres18(t *testing.T) {
+	t.Parallel()
+	config := readControlConfig(t)
+	analyze := readControlConnect(t, config)
+	readControlExec(t, analyze, `set vacuum_cost_delay='10ms'; set vacuum_cost_limit=1`)
+	var attribute uint32
+	if err := analyze.QueryRow(t.Context(), `select 'pg_catalog.pg_attribute'::regclass::oid`).Scan(&attribute); err != nil {
+		t.Fatalf("catalog control identity: %s", readObservationError(err))
+	}
+	pid := analyze.PgConn().PID()
+	command := readRunControl(t, analyze, `analyze pg_catalog.pg_attribute`)
+	c := readControlObserver(t, config, nil)
+	witness := readAwaitSample(t, c, "real fixture-database system-catalog analyze", func(s readObservation) bool {
+		select {
+		case <-command.done:
+			t.Fatalf("catalog analyze ended before witness: %s", readObservationError(command.err))
+		default:
+		}
+		return slices.ContainsFunc(s.Analyzes, func(p readAnalyze) bool {
+			return p.PID == pid && p.Datid != nil && *p.Datid == c.inventory.Database && p.Relid == attribute && p.Catalog != nil && *p.Catalog
+		})
+	})
+	failures := c.end()
+	if !readHasFailure(failures, "system_catalog_analyze", pid, attribute) || readHasFailure(failures, "system_catalog_vacuum", pid, 0) {
+		t.Fatalf("catalog analyze lacked its ANALYZE-specific catalog rejection: %+v", failures)
+	}
+	<-command.done
+	if command.err != nil {
+		t.Fatalf("catalog control ANALYZE: %s", readObservationError(command.err))
+	}
+	progress, err := json.Marshal(witness.Analyzes)
+	if err != nil {
+		panic(err)
+	}
+	t.Logf("real catalog ANALYZE completed pid=%d datid=%d relid=%d progress=%s failures=%+v", pid, c.inventory.Database, attribute, progress, failures)
 }
 
 // Gate delivery of the real server's response, not the query or its result.
@@ -489,7 +693,10 @@ func readIsIndependentCollectionReason(reason string) bool {
 	switch reason {
 	case "other_active_backend", "ambiguous_backend_activity",
 		"system_catalog_vacuum", "owned_relation_vacuum",
-		"ambiguous_fixture_vacuum", "ambiguous_vacuum_database":
+		"ambiguous_fixture_vacuum", "ambiguous_vacuum_database",
+		"system_catalog_analyze", "owned_relation_analyze",
+		"ambiguous_fixture_analyze", "unresolved_fixture_analyze",
+		"ambiguous_analyze_database":
 		return true
 	default:
 		return false
@@ -497,9 +704,9 @@ func readIsIndependentCollectionReason(reason string) bool {
 }
 
 // readWorkerOwnershipVerdict separates measured-worker ownership from the full
-// collection's validity. Independent actor or vacuum failures stay recorded in
-// Independent and keep CollectionValid false; a passing ownership control never
-// publishes the collection as valid performance evidence.
+// collection's validity. Independent actor, vacuum or ANALYZE failures stay
+// recorded in Independent and keep CollectionValid false; a passing ownership
+// control never publishes the collection as valid performance evidence.
 type readWorkerOwnershipVerdict struct {
 	Witnessed       int
 	Problems        []string
@@ -795,6 +1002,17 @@ func readOtherLeaderActor(c *readCollection) readActor {
 	idle := "idle"
 	start := c.lifetimes[0].BackendStart.Add(2 * time.Second)
 	return readActor{PID: 40, Datid: 1, BackendType: "client backend", State: &idle, BackendStart: &start}
+}
+
+// readJudgeAnalyze is a plain judge input: ANALYZE progress of pid on relid in
+// datid. As the sample SQL does, it classifies the relation only for a row of
+// the collection's own database and leaves another database's unclassified.
+func readJudgeAnalyze(c *readCollection, pid, datid, relid uint32, resolved, catalog bool) readAnalyze {
+	p := readAnalyze{PID: pid, Datid: &datid, Relid: relid, Phase: "acquiring sample rows"}
+	if datid == c.inventory.Database {
+		p.Resolved, p.Catalog = &resolved, &catalog
+	}
+	return p
 }
 
 func TestReadCollectionParallelWorkerAttribution(t *testing.T) {
@@ -1100,6 +1318,9 @@ func TestReadCollectionParallelWorkerAttribution(t *testing.T) {
 		{name: "vacuum_failure_is_retained", reason: "system_catalog_vacuum", pid: 30, change: func(c *readCollection) {
 			c.observations[1].Vacuums = []readVacuum{{PID: 30, Datid: 1, Relid: 100, Catalog: true}}
 		}},
+		{name: "analyze_failure_is_retained", reason: "system_catalog_analyze", pid: 30, change: func(c *readCollection) {
+			c.observations[1].Analyzes = []readAnalyze{readJudgeAnalyze(c, 30, 1, 100, true, true)}
+		}},
 		{name: "failed_sample_is_not_exit", reason: "unobserved_measured_worker_exit", pid: 30, change: func(c *readCollection) {
 			c.observations[2].Failure = "control"
 			c.observations = c.observations[:3]
@@ -1144,9 +1365,10 @@ func TestReadCollectionParallelWorkerAttribution(t *testing.T) {
 }
 
 // Mixed-observation regressions verify that measured-worker ownership and full
-// collection validity stay separate verdicts. Suppressing the unrelated actor or
-// catalog-vacuum guard must fail these regressions, and any worker-specific or
-// premise failure must still defeat the ownership verdict.
+// collection validity stay separate verdicts. Suppressing the unrelated actor,
+// catalog-vacuum or ANALYZE guard must fail these regressions, and any
+// worker-specific or premise failure, or an ANALYZE on the measured leader or a
+// measured worker, must still defeat the ownership verdict.
 func TestReadCollectionParallelWorkerMixedCausality(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1156,6 +1378,7 @@ func TestReadCollectionParallelWorkerMixedCausality(t *testing.T) {
 		defeatReason   string
 		defeatPID      uint32
 		wantProblemSub string
+		independent    []readFailure
 	}{
 		{
 			name:      "active_worker_owned_while_foreign_actor_and_catalog_vacuum_invalidate_collection",
@@ -1264,6 +1487,69 @@ func TestReadCollectionParallelWorkerMixedCausality(t *testing.T) {
 				}
 			},
 		},
+		{
+			name:        "worker_owned_while_foreign_analyze_invalidates_collection",
+			wantOwned:   true,
+			independent: []readFailure{{Reason: "system_catalog_analyze", PID: 6752}, {Reason: "unresolved_fixture_analyze", PID: 6753}, {Reason: "ambiguous_analyze_database", PID: 6754}},
+			change: func(c *readCollection) {
+				c.observations[1].Analyzes = append(slices.Clone(c.observations[1].Analyzes),
+					readJudgeAnalyze(c, 6752, 1, 1259, true, true),
+					readJudgeAnalyze(c, 6753, 1, 16500, false, false),
+					readJudgeAnalyze(c, 6754, 0, 16500, false, false))
+			},
+		},
+		{
+			name:        "null_state_autovacuum_refusal_stays_independent",
+			wantOwned:   true,
+			independent: []readFailure{{Reason: "ambiguous_backend_activity", PID: 614}},
+			change: func(c *readCollection) {
+				start := c.lifetimes[0].BackendStart.Add(3 * time.Second)
+				c.observations[1].Actors = append(slices.Clone(c.observations[1].Actors), readActor{
+					PID: 614, Datid: 1, BackendType: "autovacuum worker", BackendStart: &start,
+				})
+			},
+		},
+		{
+			name:         "analyze_on_worker_own_pid_still_fails_ownership",
+			defeatReason: "system_catalog_analyze",
+			defeatPID:    30,
+			change: func(c *readCollection) {
+				c.observations[1].Analyzes = append(slices.Clone(c.observations[1].Analyzes), readJudgeAnalyze(c, 30, 1, 1259, true, true))
+			},
+		},
+		{
+			name:         "analyze_on_measured_leader_pid_still_fails_ownership",
+			defeatReason: "ambiguous_fixture_analyze",
+			defeatPID:    20,
+			change: func(c *readCollection) {
+				c.observations[1].Analyzes = append(slices.Clone(c.observations[1].Analyzes), readJudgeAnalyze(c, 20, 1, 16500, true, false))
+			},
+		},
+		{
+			name:         "worker_analyze_beside_foreign_analyze_retains_every_cause",
+			defeatReason: "unresolved_fixture_analyze",
+			defeatPID:    30,
+			independent:  []readFailure{{Reason: "owned_relation_analyze", PID: 6752}},
+			change: func(c *readCollection) {
+				c.inventory.Relations = []readRelation{{Name: "read_analyze_owned", OID: 16400, Toast: 16403}}
+				c.observations[1].Analyzes = append(slices.Clone(c.observations[1].Analyzes),
+					readJudgeAnalyze(c, 30, 1, 16500, false, false),
+					readJudgeAnalyze(c, 6752, 1, 16400, true, false))
+			},
+		},
+		{
+			name:        "worker_owned_while_undeclared_fixture_maintenance_invalidates_collection",
+			wantOwned:   true,
+			independent: []readFailure{{Reason: "ambiguous_fixture_vacuum", PID: 6755}, {Reason: "ambiguous_fixture_analyze", PID: 6756}},
+			change: func(c *readCollection) {
+				c.inventory.Relations = []readRelation{{Name: "read_owned", OID: 16400, Toast: 16403}}
+				c.observations[1].Vacuums = append(slices.Clone(c.observations[1].Vacuums), readVacuum{
+					PID: 6755, Datid: 1, Relid: 16501, Phase: "scanning heap", Catalog: false,
+				})
+				c.observations[1].Analyzes = append(slices.Clone(c.observations[1].Analyzes),
+					readJudgeAnalyze(c, 6756, 1, 16501, true, false))
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := readWorkerJudgeControl()
@@ -1303,6 +1589,12 @@ func TestReadCollectionParallelWorkerMixedCausality(t *testing.T) {
 			if tc.wantProblemSub != "" && !slices.ContainsFunc(verdict.Problems, func(p string) bool { return strings.Contains(p, tc.wantProblemSub) }) {
 				t.Fatalf("missing problem %q in %v", tc.wantProblemSub, verdict.Problems)
 			}
+			for _, f := range tc.independent {
+				if !readIndependentRetained(c, verdict, f.Reason, f.PID) {
+					t.Fatalf("independent cause %s pid=%d was not retained apart from ownership: failures=%+v independent=%+v defeating=%+v",
+						f.Reason, f.PID, c.failures, verdict.Independent, verdict.Defeating)
+				}
+			}
 		})
 	}
 }
@@ -1325,5 +1617,110 @@ func TestReadCollectionParallelWorkerEndpoint(t *testing.T) {
 	if !readHasFailure(c.failures, "parallel_worker_leader_not_visible", 30, 0) ||
 		readHasFailure(c.failures, "unobserved_measured_worker_exit", 30, 0) {
 		t.Fatalf("endpoint erased relationship failure or lost the worker's observed exit: %+v", c.failures)
+	}
+}
+
+// These are plain judge inputs, not claims that the real server produced them.
+// ANALYZE progress only adds refusals beside the measured worker's valid base:
+// another database's row adds none, even with a fixture relation's OID, and no
+// progress row, nor an empty progress view, accepts an actor.
+func TestReadCollectionAnalyzeClassification(t *testing.T) {
+	t.Parallel()
+	owned := []readRelation{{Name: "read_analyze_owned", OID: 16400, Toast: 16403}}
+	check := func(t *testing.T, c *readCollection, pid uint32, reasons []string) {
+		t.Helper()
+		for _, f := range c.failures {
+			if f.PID != pid || !slices.Contains(reasons, f.Reason) {
+				t.Fatalf("unexpected failure %+v; want only %v for pid=%d", f, reasons, pid)
+			}
+		}
+		verdict := readAssessMeasuredWorkerOwnership(c, c.lifetimes[0], c.failures)
+		for _, reason := range reasons {
+			if !readIndependentRetained(c, verdict, reason, pid) {
+				t.Fatalf("missing independent %s for pid=%d: failures=%+v independent=%+v defeating=%+v",
+					reason, pid, c.failures, verdict.Independent, verdict.Defeating)
+			}
+		}
+		if !verdict.Owned() || verdict.CollectionValid != (len(reasons) == 0) {
+			t.Fatalf("ANALYZE evidence changed the measured worker's ownership or the collection's validity: %+v", verdict)
+		}
+		t.Logf("judge control failures=%+v", c.failures)
+	}
+	own, other := uint32(1), uint32(2)
+	yes := true
+	for _, tc := range []struct {
+		name    string
+		change  func(*readCollection)
+		reasons []string
+	}{
+		{name: "owned_relation", reasons: []string{"owned_relation_analyze"}, change: func(c *readCollection) {
+			c.observations[1].Analyzes = []readAnalyze{readJudgeAnalyze(c, 70, 1, 16400, true, false)}
+		}},
+		{name: "system_catalog", reasons: []string{"system_catalog_analyze"}, change: func(c *readCollection) {
+			c.observations[1].Analyzes = []readAnalyze{readJudgeAnalyze(c, 70, 1, 1249, true, true)}
+		}},
+		{name: "unattributed_fixture_relation", reasons: []string{"ambiguous_fixture_analyze"}, change: func(c *readCollection) {
+			c.observations[1].Analyzes = []readAnalyze{readJudgeAnalyze(c, 70, 1, 16500, true, false)}
+		}},
+		{name: "unresolved_fixture_relation", reasons: []string{"unresolved_fixture_analyze"}, change: func(c *readCollection) {
+			c.observations[1].Analyzes = []readAnalyze{readJudgeAnalyze(c, 70, 1, 16500, false, false)}
+		}},
+		{name: "hidden_fixture_relation", reasons: []string{"unresolved_fixture_analyze"}, change: func(c *readCollection) {
+			c.observations[1].Analyzes = []readAnalyze{readJudgeAnalyze(c, 70, 1, 0, false, false)}
+		}},
+		{name: "unclassified_fixture_row", reasons: []string{"unresolved_fixture_analyze"}, change: func(c *readCollection) {
+			c.observations[1].Analyzes = []readAnalyze{{PID: 70, Datid: &own, Relid: 16500, Phase: "acquiring sample rows"}}
+		}},
+		{name: "zero_database", reasons: []string{"ambiguous_analyze_database"}, change: func(c *readCollection) {
+			c.observations[1].Analyzes = []readAnalyze{readJudgeAnalyze(c, 70, 0, 16400, true, true)}
+		}},
+		{name: "unknown_database", reasons: []string{"ambiguous_analyze_database"}, change: func(c *readCollection) {
+			c.observations[1].Analyzes = []readAnalyze{{PID: 70, Relid: 16400, Phase: "acquiring sample rows"}}
+		}},
+		{name: "same_oid_other_database", change: func(c *readCollection) {
+			c.observations[1].Analyzes = []readAnalyze{readJudgeAnalyze(c, 70, 2, 16400, true, true)}
+		}},
+		{name: "other_database_is_judged_before_a_local_classification", change: func(c *readCollection) {
+			c.observations[1].Analyzes = []readAnalyze{{PID: 70, Datid: &other, Relid: 16400, Phase: "acquiring sample rows", Resolved: &yes, Catalog: &yes}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := readWorkerJudgeControl()
+			c.inventory.Relations = owned
+			tc.change(c)
+			c.judge()
+			check(t, c, 70, tc.reasons)
+		})
+	}
+	// An autovacuum worker of the fixture database whose state is NULL, decoded
+	// from the sample's JSON shape. With both progress views empty, or with only
+	// another database's row, its refusal stays as it was; its own ANALYZE row
+	// adds a refusal beside it and replaces none.
+	const autovacuum = `{"pid":614,"leader_pid":null,"datid":1,"backend_type":"autovacuum worker","state":null,"wait_type":null,"wait":null,"query_id":null,"backend_start":"2001-01-01T00:00:05Z","xact_start":null,"query_start":null,"state_change":null}`
+	for _, tc := range []struct {
+		name, progress string
+		reasons        []string
+	}{
+		{"both_progress_views_empty", `{"vacuums":[],"analyzes":[]}`, []string{"ambiguous_backend_activity"}},
+		{"other_database_analyze_only", `{"vacuums":[],"analyzes":[{"pid":614,"datid":2,"relid":16400,"phase":"acquiring sample rows","resolved":null,"catalog":null}]}`, []string{"ambiguous_backend_activity"}},
+		{"own_relation_analyze_beside", `{"vacuums":[],"analyzes":[{"pid":614,"datid":1,"relid":16400,"phase":"acquiring sample rows","resolved":true,"catalog":false}]}`, []string{"ambiguous_backend_activity", "owned_relation_analyze"}},
+	} {
+		t.Run("null_state_autovacuum/"+tc.name, func(t *testing.T) {
+			c := readWorkerJudgeControl()
+			c.inventory.Relations = owned
+			var actor readActor
+			if err := json.Unmarshal([]byte(autovacuum), &actor); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(tc.progress), &c.observations[1]); err != nil {
+				t.Fatal(err)
+			}
+			if actor.State != nil || actor.BackendStart == nil || c.observations[1].Vacuums == nil || c.observations[1].Analyzes == nil {
+				t.Fatal("decoded control lost its NULL state, its backend_start or a progress view")
+			}
+			c.observations[1].Actors = append(slices.Clone(c.observations[1].Actors), actor)
+			c.judge()
+			check(t, c, 614, tc.reasons)
+		})
 	}
 }

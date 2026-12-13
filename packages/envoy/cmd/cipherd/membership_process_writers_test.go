@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -140,7 +141,119 @@ func membershipBodyPopulation(t testing.TB, e *membershipEvidence, f approvalFix
 }
 
 func (s *membershipSuite) onlineWriters(t *testing.T) {
-	dsn := s.clone(t, 1)
+	s.onlineWritersScale(t, "source_write_latency_and_lock_waits_during_backfill", 1)
+	if s.selected("source_write_latency_and_lock_waits_during_backfill/tenfold") {
+		s.onlineWritersScale(t, "source_write_latency_and_lock_waits_during_backfill/tenfold", 10)
+	}
+}
+
+type membershipRelationChurn struct {
+	Relation       string `json:"relation"`
+	Inserts        int64  `json:"n_tup_ins"`
+	Updates        int64  `json:"n_tup_upd"`
+	Deletes        int64  `json:"n_tup_del"`
+	StatLiveTuples int64  `json:"n_live_tup"`
+	StatDeadTuples int64  `json:"n_dead_tup"`
+	ExactRows      int64  `json:"exact_rows"`
+}
+
+// Statistics are asynchronous and include backfill, not just the measured writers.
+// Request the next flush only on the driver's reading db connection, not the separate
+// lock observer or writers. Committed per-record transitions supply exact churn counts.
+func membershipChurnSnapshot(t testing.TB, db *pgx.Conn) (map[string]membershipRelationChurn, error) {
+	t.Helper()
+	_, _ = db.Exec(t.Context(), `select pg_stat_force_next_flush()`)
+	if _, err := db.Exec(t.Context(), `select pg_stat_clear_snapshot()`); err != nil {
+		return nil, err
+	}
+	rows, err := db.Query(t.Context(), `with counts(relation,exact_rows) as (
+ select 'pending_memberships',count(*) from pending_memberships union all
+ select 'pending_membership_entries',count(*) from pending_membership_entries
+ ) select x.relation,s.n_tup_ins,s.n_tup_upd,s.n_tup_del,s.n_live_tup,s.n_dead_tup,x.exact_rows
+ from counts x join pg_stat_user_tables s on s.relid=to_regclass(x.relation) order by x.relation`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	snapshot := map[string]membershipRelationChurn{}
+	for rows.Next() {
+		var r membershipRelationChurn
+		if err := rows.Scan(&r.Relation, &r.Inserts, &r.Updates, &r.Deletes, &r.StatLiveTuples, &r.StatDeadTuples, &r.ExactRows); err != nil {
+			return nil, err
+		}
+		snapshot[r.Relation] = r
+	}
+	return snapshot, rows.Err()
+}
+
+// membershipChurnObservation is one online-writer scale's churn reading: both
+// statistics snapshots and the committed per-record active transitions of its
+// create/cancel pairs. Inserts counts a create whose record then held its active
+// entry; Deletes counts a cancel whose record then held none, after that create.
+type membershipChurnObservation struct {
+	Before, After       map[string]membershipRelationChurn
+	BeforeErr, AfterErr error
+	Pairs               int64
+	Inserts, Deletes    int64
+}
+
+// complete judges churn from the committed transitions and exact row counts alone.
+// The tuple counters are asynchronous: a baseline can read committed rows whose
+// writers have not published their counts, and a later backend exit can publish
+// work committed before that baseline, so they never decide completion.
+func (o membershipChurnObservation) complete() bool {
+	if o.BeforeErr != nil || o.AfterErr != nil || o.Pairs <= 0 || o.Inserts != o.Pairs || o.Deletes != o.Pairs {
+		return false
+	}
+	anchorsBefore, anchorsBeforeOK := o.Before["pending_memberships"]
+	entriesBefore, entriesBeforeOK := o.Before["pending_membership_entries"]
+	anchorsAfter, anchorsAfterOK := o.After["pending_memberships"]
+	entriesAfter, entriesAfterOK := o.After["pending_membership_entries"]
+	return anchorsBeforeOK && entriesBeforeOK && anchorsAfterOK && entriesAfterOK &&
+		entriesBefore.ExactRows <= anchorsBefore.ExactRows && entriesAfter.ExactRows <= anchorsAfter.ExactRows &&
+		anchorsAfter.ExactRows-anchorsBefore.ExactRows >= o.Pairs
+}
+
+// deltas is each relation's after-minus-before reading, for evidence only.
+func (o membershipChurnObservation) deltas() map[string]membershipRelationChurn {
+	deltas := make(map[string]membershipRelationChurn, len(o.After))
+	for relation, after := range o.After {
+		before := o.Before[relation]
+		deltas[relation] = membershipRelationChurn{Relation: relation, Inserts: after.Inserts - before.Inserts, Updates: after.Updates - before.Updates,
+			Deletes: after.Deletes - before.Deletes, StatLiveTuples: after.StatLiveTuples - before.StatLiveTuples,
+			StatDeadTuples: after.StatDeadTuples - before.StatDeadTuples, ExactRows: after.ExactRows - before.ExactRows}
+	}
+	return deltas
+}
+
+type membershipWriterLatencyObservation struct {
+	Attempt                       membershipAttempt
+	Overlap, ListsEqual           bool
+	ImagesOK, ChurnOK             bool
+	P95, P99                      float64
+	Cause                         bool
+	QueryErrors, AddedQueryErrors []string
+}
+
+// Contextual rows keep their original latency predicate and query-error behavior.
+// Only selected rows also require valid images and committed churn observations.
+func (s *membershipSuite) judgeWriterLatency(t testing.TB, row string, o membershipWriterLatencyObservation, evidence map[string]any) {
+	t.Helper()
+	ok := o.Overlap && o.Attempt.Exit == 0 && o.ListsEqual && o.P95 <= 0.5 && o.P99 <= 2
+	queryErrors := o.QueryErrors
+	if s.selected(row) {
+		queryErrors = append(queryErrors, o.AddedQueryErrors...)
+		ok = ok && o.ImagesOK && o.ChurnOK && len(queryErrors) == 0
+	}
+	if s.e.label != "head" && !membershipSucceeded(o.Attempt) {
+		s.e.unknown(t, row, evidence)
+	} else {
+		s.e.judgeLegacy(t, row, ok, o.Cause, queryErrors, evidence)
+	}
+}
+
+func (s *membershipSuite) onlineWritersScale(t *testing.T, row string, factor int) {
+	dsn := s.clone(t, factor)
 	db := membershipConnect(t, dsn)
 	observer := membershipConnect(t, dsn)
 	proxy := membershipDatabaseProxy(t, dsn)
@@ -148,10 +261,17 @@ func (s *membershipSuite) onlineWriters(t *testing.T) {
 	defer gate.open()
 	r := membershipStartMigrate(t, s.inputs, dsn, "membership-online-backfill", proxy)
 	marker := membershipAwaitGate(t, gate, r)
+	selected := s.selected(row)
+	var churnObserved membershipChurnObservation
+	if selected {
+		churnObserved.Before, churnObserved.BeforeErr = membershipChurnSnapshot(t, db)
+	}
+	imagesOK := true
 	var latencies []float64
 	var samples []map[string]any
 	var lockObservations []membershipSourceLock
 	var queryErrors []string
+	var addedQueryErrors []string
 	overlap := true
 	writersComplete := true
 	var overlapProgress []membershipProgress
@@ -177,6 +297,9 @@ func (s *membershipSuite) onlineWriters(t *testing.T) {
 		}
 		for range 100 {
 			pod := pods.Enroll(launch, "online-"+uuid.NewString(), approvalPodAccount)
+			if selected {
+				churnObserved.Pairs++
+			}
 			var reply podclient.RequestReply
 			create := membershipWatchSourceWrite(t, observer, writerProxy, app, marker.PID, func() { reply = pods.Ask(pod, approvalSecretName) })
 			latencies = append(latencies, create.Seconds)
@@ -187,6 +310,11 @@ func (s *membershipSuite) onlineWriters(t *testing.T) {
 			lockObservations = append(lockObservations, create.Locks...)
 			queryErrors = append(queryErrors, create.QueryErrors...)
 			before, beforeErr := membershipReadTarget(t.Context(), db, *reply.RecordID)
+			var activeAfterCreate int64
+			var createEntryErr error
+			if selected {
+				createEntryErr = db.QueryRow(t.Context(), `select count(*) from pending_membership_entries where record_id=$1`, *reply.RecordID).Scan(&activeAfterCreate)
+			}
 			cancel := membershipWatchSourceWrite(t, observer, writerProxy, app, marker.PID, func() { pods.Cancel(pod, reply.RequestID) })
 			latencies = append(latencies, cancel.Seconds)
 			cancelAssociated := cancel.associate("source_request_update", reply.RequestID)
@@ -196,6 +324,11 @@ func (s *membershipSuite) onlineWriters(t *testing.T) {
 				imageErrors = append(imageErrors, "source_operation_unattributed")
 			}
 			after, afterErr := membershipReadTarget(t.Context(), db, *reply.RecordID)
+			var activeAfterCancel int64
+			var cancelEntryErr error
+			if selected {
+				cancelEntryErr = db.QueryRow(t.Context(), `select count(*) from pending_membership_entries where record_id=$1`, *reply.RecordID).Scan(&activeAfterCancel)
+			}
 			imageErrors = append(imageErrors, membershipQueryErrors(beforeErr, afterErr)...)
 			valid := beforeErr == nil && afterErr == nil && before.Found && after.Found && before.Anchor && after.Anchor && before.Computed && after.Computed &&
 				before.SourceState == "pending" && before.RequestState == "pending" && before.SourceStored && !after.SourceStored && after.RequestState == "cancelled"
@@ -205,6 +338,21 @@ func (s *membershipSuite) onlineWriters(t *testing.T) {
 			}
 			ok = ok && before.Active && after.Revision > before.Revision
 			sample := map[string]any{"image": which, "create_seconds": create.Seconds, "decision_seconds": cancel.Seconds, "record_id": *reply.RecordID, "request_id": reply.RequestID, "revision_before": before.Revision, "revision_after": after.Revision, "before_cancel": before, "after_cancel": after, "create": create, "cancel": cancel, "create_associated": createAssociated, "cancel_associated": cancelAssociated}
+			if selected {
+				addedQueryErrors = append(addedQueryErrors, membershipQueryErrors(createEntryErr, cancelEntryErr)...)
+				created := createAssociated && beforeErr == nil && createEntryErr == nil && before.Found && before.Anchor && before.Computed &&
+					before.SourceState == "pending" && before.RequestState == "pending" && before.SourceStored && activeAfterCreate == 1
+				deleted := created && cancelAssociated && afterErr == nil && cancelEntryErr == nil && after.Found && after.Anchor && after.Computed &&
+					!after.SourceStored && after.RequestState == "cancelled" && after.Revision > before.Revision && activeAfterCancel == 0
+				if created {
+					churnObserved.Inserts++
+				}
+				if deleted {
+					churnObserved.Deletes++
+				}
+				sample["active_after_create"], sample["active_after_cancel"] = activeAfterCreate, activeAfterCancel
+				sample["committed_active_insert"], sample["committed_active_delete"] = created, deleted
+			}
 			samples = append(samples, sample)
 			imageSamples = append(imageSamples, sample)
 		}
@@ -217,22 +365,89 @@ func (s *membershipSuite) onlineWriters(t *testing.T) {
 			overlap = false
 		default:
 		}
-		s.e.judgeLegacy(t, "writers/"+which+"-during-backfill", ok, targetsValid && staleWrites > 0 && len(imageSamples) == 100, imageErrors,
-			map[string]any{"process_pid": p.Cmd.Process.Pid, "operations": 100, "source": binary, "stale_writes": staleWrites, "targets": imageSamples})
+		imagesOK = imagesOK && ok && targetsValid && len(imageErrors) == 0
+		if factor == 1 {
+			s.e.judgeLegacy(t, "writers/"+which+"-during-backfill", ok, targetsValid && staleWrites > 0 && len(imageSamples) == 100, imageErrors,
+				map[string]any{"process_pid": p.Cmd.Process.Pid, "operations": 100, "source": binary, "stale_writes": staleWrites, "targets": imageSamples})
+		}
 		queryErrors = append(queryErrors, imageErrors...)
 		membershipStopBroker(t, p)
 	}
 	a := r.finish(t, db)
+	var churn map[string]any
+	churnOK := false
+	if selected {
+		// Every writer broker and the migrate process have stopped. The relation
+		// statistics stay asynchronous diagnostics; exact transitions decide churn.
+		churnObserved.After, churnObserved.AfterErr = membershipChurnSnapshot(t, db)
+		churnOK = churnObserved.complete()
+		deltas := churnObserved.deltas()
+		entryDelta := deltas["pending_membership_entries"]
+		statisticsMatch := entryDelta.Inserts >= churnObserved.Inserts && entryDelta.Deletes >= churnObserved.Deletes && entryDelta.ExactRows == entryDelta.Inserts-entryDelta.Deletes
+		churn = map[string]any{"before": churnObserved.Before, "after": churnObserved.After, "relation_deltas": deltas,
+			"active_inserts": churnObserved.Inserts, "active_deletes": churnObserved.Deletes, "expected_create_cancel_pairs": churnObserved.Pairs,
+			"exact_entry_row_delta": entryDelta.ExactRows, "statistics_are_asynchronous": true,
+			"diagnostic_statistics_match": statisticsMatch, "diagnostic_only_not_completion_gate": true,
+			"count_source": "committed per-record entry presence after create and absence after cancel", "complete": churnOK}
+		addedQueryErrors = append(addedQueryErrors, membershipQueryErrors(churnObserved.BeforeErr, churnObserved.AfterErr)...)
+	}
 	slices.Sort(latencies)
 	p95, p99 := latencies[(len(latencies)*95-1)/100], latencies[(len(latencies)*99-1)/100]
 	queries := &membershipHistoryQueries{Querier: db}
 	equal := membershipLists(t, queries)
 	cause := overlap && writersComplete && membershipSucceeded(a) && equal && membershipSourceLockViolation(lockObservations, marker.PID, p95, p99, len(latencies))
-	evidence := map[string]any{"p95_seconds": p95, "p99_seconds": p99, "samples": samples, "source_lock_observations": lockObservations, "backfill_still_active_after_writes": overlap, "overlap_progress": overlapProgress, "attempt": a, "lists_equal": equal}
-	if s.e.label != "head" && !membershipSucceeded(a) {
-		s.e.unknown(t, "source_write_latency_and_lock_waits_during_backfill", evidence)
-	} else {
-		s.e.judgeLegacy(t, "source_write_latency_and_lock_waits_during_backfill", overlap && a.Exit == 0 && equal && p95 <= 0.5 && p99 <= 2, cause, append(queryErrors, queries.errors...), evidence)
+	evidence := map[string]any{"scale": factor, "p95_seconds": p95, "p99_seconds": p99, "samples": samples, "source_lock_observations": lockObservations, "backfill_still_active_after_writes": overlap, "overlap_progress": overlapProgress, "attempt": a, "lists_equal": equal}
+	if selected {
+		evidence["churn"] = churn
+	}
+	s.judgeWriterLatency(t, row, membershipWriterLatencyObservation{Attempt: a, Overlap: overlap, ListsEqual: equal, ImagesOK: imagesOK, ChurnOK: churnOK,
+		P95: p95, P99: p99, Cause: cause, QueryErrors: append(queryErrors, queries.errors...), AddedQueryErrors: addedQueryErrors}, evidence)
+}
+
+// TestMembershipChurnCompletionIgnoresAsynchronousStatistics drives the completion predicate
+// onlineWritersScale uses: lagging or early-published tuple counters cannot fail exact committed
+// transitions, while a missing transition, an incomplete pair, a failed or missing relation
+// reading and an impossible anchor or active count fail it.
+func TestMembershipChurnCompletionIgnoresAsynchronousStatistics(t *testing.T) {
+	t.Parallel()
+	reading := func(anchors, entries, inserts, deletes int64) map[string]membershipRelationChurn {
+		return map[string]membershipRelationChurn{
+			"pending_memberships":        {Relation: "pending_memberships", Inserts: anchors, ExactRows: anchors},
+			"pending_membership_entries": {Relation: "pending_membership_entries", Inserts: inserts, Deletes: deletes, ExactRows: entries},
+		}
+	}
+	valid := func() membershipChurnObservation {
+		return membershipChurnObservation{Before: reading(1000, 300, 900, 600), After: reading(1200, 310, 1110, 800), Pairs: 200, Inserts: 200, Deletes: 200}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*membershipChurnObservation)
+		want   bool
+	}{
+		{"exact_with_matching_statistics", func(*membershipChurnObservation) {}, true},
+		{"statistics_not_yet_published", func(o *membershipChurnObservation) { o.After = reading(1200, 310, 900, 600) }, true},
+		{"statistics_published_from_before_the_baseline", func(o *membershipChurnObservation) { o.After = reading(1200, 310, 5000, 3000) }, true},
+		{"statistics_lower_than_the_baseline", func(o *membershipChurnObservation) { o.After = reading(1200, 310, 0, 0) }, true},
+		{"missing_create_transition", func(o *membershipChurnObservation) { o.Inserts-- }, false},
+		{"missing_cancel_transition", func(o *membershipChurnObservation) { o.Deletes-- }, false},
+		{"no_pairs", func(o *membershipChurnObservation) { o.Pairs, o.Inserts, o.Deletes = 0, 0, 0 }, false},
+		{"pair_without_its_transitions", func(o *membershipChurnObservation) { o.Pairs++; o.After = reading(1201, 310, 1110, 800) }, false},
+		{"failed_baseline_read", func(o *membershipChurnObservation) { o.BeforeErr = errors.New("read failed") }, false},
+		{"failed_final_read", func(o *membershipChurnObservation) { o.AfterErr = errors.New("read failed") }, false},
+		{"missing_final_entries_relation", func(o *membershipChurnObservation) { delete(o.After, "pending_membership_entries") }, false},
+		{"missing_baseline_entries_relation", func(o *membershipChurnObservation) { delete(o.Before, "pending_membership_entries") }, false},
+		{"missing_baseline_anchor_relation", func(o *membershipChurnObservation) { delete(o.Before, "pending_memberships") }, false},
+		{"more_entries_than_anchors", func(o *membershipChurnObservation) { o.After = reading(1200, 1201, 1110, 800) }, false},
+		{"more_baseline_entries_than_anchors", func(o *membershipChurnObservation) { o.Before = reading(1000, 1001, 900, 600) }, false},
+		{"fewer_new_anchors_than_pairs", func(o *membershipChurnObservation) { o.After = reading(1199, 310, 1110, 800) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := valid()
+			tc.change(&o)
+			if got := o.complete(); got != tc.want {
+				t.Fatalf("complete()=%t, want %t for %+v", got, tc.want, o)
+			}
+		})
 	}
 }
 

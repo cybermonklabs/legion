@@ -350,6 +350,9 @@ Each attempt and its before/after progress are retained separately before anothe
 The final invocation must itself exit 0, reconcile and report ready within its own original end; the driver's later index and list checks must pass, and their time is recorded, not bounded.
 Durations are never added into a passing duration, and a second failure never permits a third invocation.
 An exhausted cap remains failed or incomplete evidence, not a proposal to retry until success.
+Each scale also records `relations` beside `derived_bytes` for `pending_memberships`, `pending_membership_entries` and `pending_membership_generations`.
+Each relation reports heap, index and total bytes, exact row counts, live/dead tuple statistics, `relpages` and `relallvisible`.
+Both membership relations must have rows and nonzero index/total storage, and active entries cannot outnumber anchors.
 These source bounds grant no larger proof envelope: the complete inventory still requires separate finite admission before a native run.
 The four unfinished-phase cases each spend that full allowance, and each requires its own
 `failing_stage`: `seed`, `cutover`, `backfill` or `reconciliation`.
@@ -367,6 +370,17 @@ least two SQLSTATE `55P03` refusals on the runner's backend, the first no earlie
 150 seconds before the original end.
 An early process exit is `UNKNOWN`; durations end when the process exits, not when
 the driver later reads its result.
+Head recovery from either checkpoint and from each deadline interruption preserves the generation and cannot regress seeded or backfilled counts, or clear a completed seed flag.
+The evidence records this comparison as `recovery_monotone`.
+
+`reconciliation/restarts-from-beginning` checks the interrupted anchor scan and the clean post-repair run.
+The clean run must start `reconcile_anchors` at the empty cursor and execute all three loops: `reconcile_anchors`, `reconcile_sources` and `reconcile_entries`, with each count retained in evidence.
+Three further rows use separate, initialized disposable clones: `reconciliation/refuses-active-missing`, `reconciliation/refuses-active-extra-empty` and `reconciliation/refuses-active-stale-intervals`.
+They respectively remove a live pending record's active entry, add an all-null entry for an empty anchor, and clear a live active entry's pending interval, without changing the anchor.
+Each control clears the current generation's ready flag before the native rerun, enabling reconciliation while the computed anchors and installed maintenance prevent backfill from repairing the staged entry.
+These cases do not show that an already-ready fast path revalidates active entries.
+Each violation must remain through a native nonzero migrate refusal at `failing_stage=reconciliation`, with readiness false.
+Repairing the entry must then allow native completion and equal authoritative lists.
 
 The size-one row requires one backend, whose PID the observer reads from BackendKeyData
 and `pg_stat_activity` confirms, to run the migration-runner lock, every version record,
@@ -427,6 +441,19 @@ validated target ID and its backend while the operation runs, then the independe
 committed source result.
 Missing or ambiguous provenance remains `UNKNOWN`; an unrelated background writer cannot
 qualify a delayed operation.
+
+`source_write_latency_and_lock_waits_during_backfill` measures both writer images on the one-times clone; its `/tenfold` row repeats the measurement on the tenfold clone.
+The original latency bounds and source-lock attribution apply at both scales.
+Selected latency rows also require each image's source attribution, successful source and anchor reads, and valid computed anchors with the expected states and advancing revisions.
+For those selected rows, outside the latency windows, each successful create must leave its record's active entry present and its successful cancel must remove that entry while keeping the anchor.
+These committed per-record transitions supply `active_inserts` and `active_deletes`; every counted create/cancel pair must have both, and the operation count alone supplies neither.
+Completion also needs both statistics reads to succeed with readings of both relations, no more active entries than anchors in either reading, and at least one new anchor for each pair.
+The `churn` evidence retains those transitions, both relations' exact before/after row counts and their asynchronous insert/update/delete/live/dead tuple statistics and deltas.
+Those statistics include backfill and are not per-writer counts: a baseline can see committed rows whose counts are not yet published, and a later backend exit can publish work committed before it.
+The driver requests the next statistics flush on its reading `db` connection, not the separate lock observer.
+That request does not flush the writers, so `diagnostic_statistics_match` is evidence only and never a completion gate.
+An unselected contextual latency row keeps its original overlap, migrate, list and latency predicate, query-error rejection and causal rules.
+It still emits its result, but the added image/churn requirements and churn-only queries do not apply.
 The shared metric fetch/parser preserves existing callers' label-text keys and absent-target
 behavior.
 Legacy absence evidence additionally requires a successful complete text exposition with
@@ -440,6 +467,15 @@ They do not establish any native legacy-control, whole-M4 or deployment result.
 The current serving identity remains the schema owner before the identity split.
 Each compatibility writer class executes its source INSERT/UPDATE statements over
 an independently authenticated restricted login, with only its inventoried grants.
+Its source grants are SELECT and INSERT on `credential_requests`, `requests`,
+`credential_request_events` and `credential_request_dismissals`, UPDATE on `requests`,
+and USAGE on the sequence behind `credential_request_events.id`.
+The event INSERTs leave `id` to its serial default, whose `nextval` needs USAGE or UPDATE
+on that sequence; USAGE is the smaller right, since UPDATE also allows `setval`.
+`membershipRestrictedRole` finds the sequence with `pg_get_serial_sequence`, never by a
+guessed name, and requires it in the table's schema with the table's owner.
+It grants no other sequence right and nothing to PUBLIC, and the membership masks that
+`anchor_rights_exact` reads stay as they were.
 The separate `psql` refusal check supplies TCP connection settings through libpq
 environment variables, never a credential-bearing argument or `SET ROLE`.
 It runs `psql` with `VERBOSITY=sqlstate`, which prints each server error and notice as its
@@ -454,6 +490,27 @@ exercises nonempty request, event and dismissal maintenance paths.
 For 0026 its evidence names `history/migration_0026`: 0026 never runs after the cutover,
 since the kind check it narrows refuses every `vm` row it retires.
 
+`rights/<iso>/compatibility-active-delete-control` runs once for each isolation default, after `anchor_rights_exact` and `rights/compatibility-anchor-update-control` where those run.
+It is not a `membershipWriterRows` row, so neither the writer classes nor M3's page-accounting reuse of `writerClass` runs it.
+`membershipRaceRecord` makes one pending `agent_secret` request on an existing enrollment.
+The control stops as `UNKNOWN` before any attempt unless that record has one source, one linked request, a computed anchor with at least one non-null interval and an active entry.
+The driver then revokes only DELETE on `pending_membership_entries` from the restricted login.
+`anchor_rights_exact`'s reading must differ from the inventory in that one privilege alone, so every other inventoried right is held and anchor DELETE and generation-marker writes stay absent.
+The login must also hold the source SELECTs and the request UPDATE that the ending uses.
+The login sends one `psql` script over TCP: in one transaction, a guard on `current_user`, a non-null `inet_client_addr()` and the `transaction_isolation` the isolation default names, then the request's real `UPDATE` to `denied`.
+That attempt must end with psql exit 3 and SQLSTATE `42501` from the first `ERROR` line.
+A failed guard stops the script with an unlisted SQLSTATE, so it cannot stand for the refusal.
+The record's source, requests, events, dismissal, anchor, active entry and current generation row must then read as they did before, with the request still pending.
+The driver grants the DELETE back at once; a deferred grant restores it if a failure stops the control first, so no later writer runs without it.
+With exactly the inventory restored, the same script must exit 0 with no error.
+The request is then denied, the anchor stays computed with a later revision and all three intervals null, and the active entry is gone.
+The anchor must agree with a fresh derivation, and `membershipLists` must find every anchor, this record's included, agreeing with the legacy predicates and every active entry with its anchor.
+A `42501` from any other missing right would also fail that restored ending, so only the missing DELETE passes the row.
+Each snapshot read filters every relation on the record's own key, and the generation row on its primary key; it aggregates no whole table, so it stays small on the million-row history clone.
+The snapshot stays in memory and leaves out the source body and code, the request reason and decision detail, and the event detail and credential id.
+The evidence keeps only ids, rights and record readings, revisions, psql exits, SQLSTATEs and SHA-256 digests of the snapshots, never psql's stderr.
+The row adds coverage to the existing rights inventory; it does not establish a full M4 pass.
+
 `history/migration_0026` runs 0026 where it ran, on a disposable database of its own.
 The retained source's real files through 0025 run there in one transaction, each recorded
 after it runs under the identity the runner records.
@@ -465,8 +522,9 @@ phase, as the login and under the 1,800-second end of every other migrate of the
 The row reads each of 0026's effects on its own: the retired `vm` enrollment, the revoked
 grant, the cancelled request's decision fields, its cancelled event and both audit rows, each
 with the broker as actor and 0026's reason, and the session's earlier fields unchanged.
-It then requires every file recorded, a valid ready readback, the eleven valid indexes, a
-computed anchor equal to its sources for every record, active entries exactly the nonempty
+It then requires every file recorded, a valid ready readback,
+the eleven valid/ready canonical indexes on their required relations,
+a computed anchor equal to its sources for every record, active entries exactly the nonempty
 anchors, and the cancelled record's computed, empty anchor: that request is on no list, so
 only its anchor shows that initialization reached it.
 Its evidence keeps the sources and recorded file identities before and after the command,
@@ -530,6 +588,12 @@ The same history then requires that label's native reconciliation refusal for mi
 A separate head-initialized ready database tests missing and disabled active triggers; every rerun must preserve generations, anchors and active data while restoring the trigger.
 Both controls require their exact causes through the shared causal judge; generic failed rows, readback errors, query failures and unrelated native errors remain `UNKNOWN`/`UNJUDGED`.
 
+`compatibility/prior-ready-does-not-activate-incomplete` uses its own disposable copy of the tracking-split history, created through the retained head serving binary.
+It adds 125 signed records and starts its own head broker, without changing the two active-maintenance rows' fixture or work sequence.
+With generation 1 ready and generation 2 incomplete, it sends an explicit `GET /v1/pending?approver=ada@example.com&limit=100`.
+The response must be HTTP 503 `PENDING_GENERATION_NOT_READY` with `Retry-After`, with neither `pending` nor `next_after` present.
+It must log the build generation's unready WARN and increment that generation's metric exactly once, without changing generation progress.
+
 `historical-0026-omission` changes only `initializePendingMembership`'s seed SELECT, which
 then skips every record linked to a cancelled request, and must fail `history/migration_0026`.
 Run a control with its own retained `bin/driver`, `MEMBERSHIP_LABEL` and `MEMBERSHIP_INPUTS`,
@@ -554,20 +618,62 @@ For the fast local privilege and evidence-verdict checks and driver smoke, on a 
 ```sh
 BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   go test -tags=hotreadsprocess -vet=off ./cmd/cipherd \
-  -run '^TestMembership(AnchorRightsExact|DriverSmoke|PSQLNativeSQLState|ObserverJudgesTheActualRunner|ObserverLabelsTransactions|ReadbackPreservesReadyOnActiveMaintenanceFailure|HistoryRequiresTheOmissionCause|HistoryRejectsIncompleteReports|HistoryNullablePredicatesRemainAssertions|HistoryNullableIdentitiesRemainAssertions|FreshBootTraceJudgment|FreshBootRequiresItsCause|FreshBootWitnessReadsServingPrefix|LegacyUpgradeRequiresNativeCause|ScaleFiniteResumption|CommandDeadlineAttribution)$' -count=1 -timeout=60s -v
+  -run '^TestMembership(ActiveCorruptionControls|PriorReadyDoesNotActivateIncomplete|DerivedStorageEvidence|ChurnCompletionIgnoresAsynchronousStatistics|WriterLatencyPreservesContextualJudgment|AnchorRightsExact|ActiveDeleteRightsRollback|DriverSmoke|PSQLNativeSQLState|ObserverJudgesTheActualRunner|ObserverLabelsTransactions|ReadbackPreservesReadyOnActiveMaintenanceFailure|HistoryRequiresTheOmissionCause|HistoryRejectsIncompleteReports|HistoryNullablePredicatesRemainAssertions|HistoryNullableIdentitiesRemainAssertions|FreshBootTraceJudgment|FreshBootRequiresItsCause|FreshBootWitnessReadsServingPrefix|LegacyUpgradeRequiresNativeCause|ScaleFiniteResumption|CommandDeadlineAttribution)$' -count=1 -timeout=60s -v
 ```
 
 These local tests start no brokers and load no historical corpus.
-`TestMembershipDriverSmoke` uses 206 source rows and checks TCP role identity,
-SQLSTATE `42501` with source rollback after revoking anchor UPDATE, every unique
-mutation anchor, missing/extra membership rows, ordering keys, per-page order and
-cursor corruption.
+`TestMembershipActiveCorruptionControls` runs the three corruption/refusal/repair sequences through the same SQL helper as M4, using the real `store.MigrateAll` runner without building another broker.
+`TestMembershipPriorReadyDoesNotActivateIncomplete` reads the same signed population through `requests.Machine.PendingPageForApprover` with generation 1 ready, generation 2 incomplete and its active population missing.
+It requires the typed `PendingGenerationNotReady` error for the build generation, no rows and an empty continuation rather than a partial page or a complete legacy answer.
+It also requires exactly one generation-2 refusal WARN among any other log records and that generation's complete unready counter sample of 1.
+`TestMembershipDerivedStorageEvidence` checks the three physical relation readings on a small migrated database with four anchors, two active entries and two generations, each count read under its relation's name.
+It also checks the churn snapshot's named exact counts for anchors and active entries.
+`TestMembershipChurnCompletionIgnoresAsynchronousStatistics` drives the online-writer churn completion predicate: lagging or early-published tuple counters cannot fail exact committed transitions, while a missing transition, an incomplete pair, a failed or missing relation reading or an impossible anchor or active count fails it.
+`TestMembershipWriterLatencyPreservesContextualJudgment` exercises the driver's latency-row judgment and terminal summaries.
+An unselected contextual latency or migrate failure, or an original query error, must keep the control `UNKNOWN`/`UNJUDGED`.
+Selected one-times and tenfold rows must also require the image and churn facts and successful observations.
+`TestMembershipDriverSmoke` uses 209 source rows and checks TCP role identity,
+SQLSTATE `42501` with source rollback after revoking anchor UPDATE, the event-id
+sequence control, every unique mutation anchor, missing/extra membership rows,
+ordering keys, per-page order and cursor corruption.
+Its separate index-catalog cases require all six anchor indexes on `pending_memberships`
+and all five active indexes on `pending_membership_entries`, valid and ready, with the
+creating migrations' canonical `pg_get_indexdef` definitions.
+The comparison preserves keys and their order, expressions, INCLUDE columns, predicates,
+declared deduplication options and operator classes as PostgreSQL prints them.
+Real index replacements test a same-name wrong table in each relation, an anchor predicate,
+and active keys, INCLUDE columns, expression, predicate, order, deduplication and a
+nondefault operator class.
+Each replacement must retain all 11 required names as valid and ready, but fail
+`membershipIndexValidity`; restoring the original must pass again.
+Each case reads its restore statement from `pg_get_indexdef` before replacing the index,
+restores it before returning and registers cleanup for failures.
+These cases replace only standalone indexes, keep primary-key constraints and membership
+rows unchanged, and run inside the smoke's existing 30-second bound.
+In the sequence control, the restricted login inserts three `launcher_credential` records
+with no event, then sends the machine terminal event INSERT, unchanged and with no `id`,
+once for each record: with the fixture's sequence USAGE, with that USAGE revoked, and with
+only USAGE granted back.
+Each successful INSERT must commit one new event whose id is above every earlier event id
+and at most the sequence's last value, give the anchor a later revision that agrees with a
+fresh derivation, and leave `membershipLists` equal.
+The derivation decides whether the active entry stays; an undismissed expired machine login keeps one.
+The revoked attempt runs only when the effective privilege functions, which count PUBLIC and
+inherited grants, show neither USAGE nor UPDATE on the sequence while schema USAGE, the events
+INSERT, the source SELECTs and the exact membership inventory are held; otherwise the control
+stops as `UNKNOWN`.
+That attempt must end with psql exit 3 and `42501`, and the record's source, requests, events,
+dismissal, anchor, active entry and current generation row must read as they did before.
+The control does not check that the sequence counter is gapless or rolled back.
 `TestMembershipAnchorRightsExact` checks the restricted login's exact privileges
 and rejects generation-marker UPDATE and PUBLIC function EXECUTE until each is revoked.
 `TestMembershipPSQLNativeSQLState` runs that `psql` check as a restricted TCP login and
 requires the stopping error's own SQLSTATE: `40001` for a `RAISE` whose message names `42501`,
 `42501` for an actual privilege refusal, and no code for an unlisted error or a script with no
 error, whatever allowlisted code a message, detail, hint, context, notice or result row holds.
+`TestMembershipActiveDeleteRightsRollback` runs the active-DELETE control under both isolation defaults on a small disposable migrated database with one seeded session enrollment, through the same `psql` helper.
+Its own reads of the database show that the refused ending left the request pending with an unchanged anchor revision and its active entry, and that the login held its inventoried rights again before the second attempt.
+They then show the request denied, the computed anchor kept with a later revision and null intervals, no active entry and equal lists.
 These privilege controls do not establish native M4 proof.
 `TestMembershipObserverJudgesTheActualRunner` runs `store.MigrateAll` with a size-one pool
 on an empty database through the observer.

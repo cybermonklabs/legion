@@ -250,16 +250,21 @@ var accountingRelations = []string{
 // Shared read fixtures also execute the selected baseline's migration-13 bridge.
 // Launcher credentials and replay keys are populated by the original enrollment
 // and signed-request path before BulkFixture. Keep accountingRelations unchanged:
-// its consumers describe the accounting corpus, not the prevention inventory.
+// its consumers describe the accounting corpus, not the observer's declared list.
 var readFixtureRelations = append(slices.Clone(accountingRelations),
 	"broker_schema_migrations", "launcher_credentials", "proof_jtis")
+
+// Each request that fixture Create makes appends a request.created row to audit,
+// whose jsonb detail has TOAST. Prevent heap and TOAST maintenance on audit
+// before writes without making it a declared measured-read dependency.
+var readPreventionRelations = append(slices.Clone(readFixtureRelations), "audit")
 
 // Only this fixture's disposable relations change. In particular, no server
 // setting or shared template is changed to keep the post-write collection stable.
 func accountingDisableVacuum(t testing.TB, st *store.Store) {
 	t.Helper()
-	t.Logf("disposable fixture prevention inventory=%v; autovacuum_enabled=false suppresses automatic VACUUM and ANALYZE, not explicit ANALYZE or anti-wraparound maintenance", readFixtureRelations)
-	for _, relation := range readFixtureRelations {
+	t.Logf("disposable fixture prevention inventory=%v; autovacuum_enabled=false suppresses automatic VACUUM and ANALYZE, not explicit ANALYZE or anti-wraparound maintenance", readPreventionRelations)
+	for _, relation := range readPreventionRelations {
 		var toast bool
 		if err := st.Pool.QueryRow(t.Context(), `select reltoastrelid<>0 from pg_class where oid=$1::regclass`, relation).Scan(&toast); err != nil {
 			t.Fatal(err)
@@ -1475,7 +1480,7 @@ func accountingSaveCapture(t testing.TB, name string, raw []byte) {
 }
 
 func TestPendingPageAccountingStaysWithinApprovedBounds(t *testing.T) {
-	t.Parallel()
+	// Not parallel: calling t.Parallel() would wait for a requestsTestParallelism slot while the 20-minute package deadline (--timeout 20m) already runs.
 	f := newAccountingFixture(t, true)
 	fixed := map[string]*accountingList{}
 	accountingConditions(t, f, fixed, "one-times", true)

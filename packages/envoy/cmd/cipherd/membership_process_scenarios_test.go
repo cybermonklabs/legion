@@ -16,8 +16,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -59,6 +61,9 @@ func (s *membershipSuite) run(t *testing.T) {
 	}
 	if s.selected(membershipAfterGrantsRow) || s.selected(membershipAlreadyTrackingRow) {
 		t.Run("already_tracking_later_grants", func(t *testing.T) { s.trackingUpgrade(t) })
+	}
+	if s.selected(membershipPriorReadyRow) {
+		t.Run("prior_ready_reader", func(t *testing.T) { s.priorReadyReader(t) })
 	}
 	if s.selected("history/migration_0026") {
 		t.Run("history_migration_0026", func(t *testing.T) { s.migrationTwentySixHistory(t) })
@@ -102,9 +107,20 @@ func (s *membershipSuite) completeScale(t *testing.T, scale int) {
 	}
 	valid := membershipScaleComplete(attempts)
 	s.e.judge(t, "scale/"+name+"/complete", valid, map[string]any{"attempts": attempts, "invocation_cap": 2, "complete": valid})
-	var bytes int64
-	err := db.QueryRow(t.Context(), `select pg_total_relation_size('pending_memberships')+pg_total_relation_size('pending_membership_entries')+pg_total_relation_size('pending_membership_generations')`).Scan(&bytes)
-	s.e.judge(t, "initialization_duration_and_derived_bytes_per_scale/"+name, err == nil && bytes > 0, map[string]any{"initialization_seconds": a.Attempt.DurationSeconds, "derived_bytes": bytes, "progress": a.After, "attempts": attempts})
+	relations, bytes, err := membershipDerivedStorage(t, db)
+	anchors, entries := membershipRelationStorage{}, membershipRelationStorage{}
+	for _, relation := range relations {
+		switch relation.Relation {
+		case "pending_memberships":
+			anchors = relation
+		case "pending_membership_entries":
+			entries = relation
+		}
+	}
+	storageOK := err == nil && bytes > 0 && len(relations) == 3 &&
+		anchors.TotalBytes > 0 && anchors.IndexBytes > 0 && anchors.ExactRows > 0 &&
+		entries.TotalBytes > 0 && entries.IndexBytes > 0 && entries.ExactRows > 0 && entries.ExactRows <= anchors.ExactRows
+	s.e.judge(t, "initialization_duration_and_derived_bytes_per_scale/"+name, storageOK, map[string]any{"initialization_seconds": a.Attempt.DurationSeconds, "derived_bytes": bytes, "relations": relations, "query_errors": membershipQueryErrors(err), "progress": a.After, "attempts": attempts})
 }
 func (s *membershipSuite) checkpoint(t *testing.T, stage string) {
 	dsn := s.clone(t, 1)
@@ -138,6 +154,10 @@ func (s *membershipSuite) checkpoint(t *testing.T, stage string) {
 	queries := &membershipHistoryQueries{Querier: db}
 	equal := membershipLists(t, queries)
 	ok = ok && rerun.Exit == 0 && rerun.Progress.complete() && equal
+	recoveryMonotone := membershipRecoveryMonotone(a.Progress, rerun.Progress)
+	if s.e.label == "head" {
+		ok = ok && recoveryMonotone
+	}
 	var resumedRows int64
 	resumeErr := db.QueryRow(t.Context(), `select count(*) from pending_memberships`).Scan(&resumedRows)
 	cause := stage == "seed" && statement.Class == "seed_select" && before.Cursor != "" && before.Seeded == 1000 &&
@@ -146,7 +166,7 @@ func (s *membershipSuite) checkpoint(t *testing.T, stage string) {
 		rerun.Progress.Generation == before.Generation &&
 		(membershipSucceeded(rerun) || membershipPhaseFailure(rerun, "reconciliation") && !rerun.Progress.Ready && resumedRows < rerun.Progress.Seeded)
 	errors := append(membershipQueryErrors(countErr, resumeErr), queries.errors...)
-	s.e.judgeLegacy(t, "checkpoint/"+stage, ok, cause, errors, map[string]any{"held_statement": statement, "before_interrupt": before, "committed_data_rows": committed, "resumed_data_rows": resumedRows, "interrupted_attempt": a, "resumed_attempt": rerun, "lists_equal": equal})
+	s.e.judgeLegacy(t, "checkpoint/"+stage, ok, cause, errors, map[string]any{"held_statement": statement, "before_interrupt": before, "committed_data_rows": committed, "resumed_data_rows": resumedRows, "interrupted_attempt": a, "resumed_attempt": rerun, "recovery_monotone": recoveryMonotone, "lists_equal": equal})
 }
 func (s *membershipSuite) singleConnection(t *testing.T) {
 	dsn := s.clone(t, 1)
@@ -387,7 +407,7 @@ func (s *membershipSuite) reconciliation(t *testing.T) {
 	fast := membershipPrematureReady(interrupted) && membershipPhaseFailure(interrupted, "reconciliation") &&
 		corrupt && retained && membershipReadyFastPath(next, nextProxy.snapshot()) && next.Progress.Generation == interrupted.Progress.Generation
 	observation := map[string]any{"interrupted": interrupted, "first_run_cursor": first.Cursor, "restart_cursor": startCursor, "restart_page_seen": seen, "restart": next, "corrupt_record": id, "corruption_staged": corrupt, "corruption_retained": retained, "restart_statements": nextProxy.snapshot()}
-	s.e.judgeLegacy(t, "reconciliation/restarts-from-beginning", first.Cursor != "" && interrupted.Exit != 0 && !interrupted.Progress.Ready && seen && startCursor == "" && next.Exit != 0 && !next.Progress.Ready, first.Cursor != "" && !seen && fast, queries.errors, observation)
+	restartOK := first.Cursor != "" && interrupted.Exit != 0 && !interrupted.Progress.Ready && seen && startCursor == "" && next.Exit != 0 && !next.Progress.Ready
 	s.e.judgeLegacy(t, "reconciliation/refuses-corruption", next.Exit != 0 && !next.Progress.Ready && strings.Contains(strings.Join(next.Readback, "\n"), "failing_stage=reconciliation"), fast, queries.errors, map[string]any{"attempt": next, "corrupt_record": id, "corruption_staged": corrupt, "corruption_retained": retained})
 	membershipSQL(t, db, `select pending_membership_refresh($1)`, id)
 	var record string
@@ -406,12 +426,55 @@ func (s *membershipSuite) reconciliation(t *testing.T) {
 	membershipSQL(t, db, `delete from requests where reason='membership-duplicate'`)
 	lastProxy := membershipDatabaseProxy(t, dsn)
 	last := membershipStartMigrate(t, s.inputs, dsn, "membership-reconcile-complete", lastProxy).finish(t, db)
-	s.e.write(t, map[string]any{"kind": "reconciliation-recovery", "attempt": last, "statements": lastProxy.snapshot()})
-	if s.e.label == "early-ready" && !membershipReadyFastPath(last, lastProxy.snapshot()) {
+	lastStatements := lastProxy.snapshot()
+	s.e.write(t, map[string]any{"kind": "reconciliation-recovery", "attempt": last, "statements": lastStatements})
+	if s.e.label == "early-ready" && !membershipReadyFastPath(last, lastStatements) {
 		t.Fatal("UNKNOWN: premature-ready recovery has unrelated native output or work")
 	}
 	if s.e.label != "early-ready" && (last.Exit != 0 || !last.Progress.complete() || !last.ReadbackValid) {
 		t.Fatal("repaired reconciliation did not complete")
+	}
+	classes := map[string]int{}
+	cleanStart := false
+	for _, stmt := range lastStatements {
+		if stmt.Class == "reconcile_anchors" && classes[stmt.Class] == 0 {
+			cleanStart = stmt.Cursor == ""
+		}
+		classes[stmt.Class]++
+	}
+	for _, class := range []string{"reconcile_anchors", "reconcile_sources", "reconcile_entries"} {
+		observation[class+"_count"] = classes[class]
+		if s.e.label == "head" {
+			restartOK = restartOK && classes[class] > 0
+		}
+	}
+	observation["clean_restart_from_beginning"] = cleanStart
+	observation["repaired_attempt"], observation["repaired_statements"] = last, lastStatements
+	if s.e.label == "head" {
+		restartOK = restartOK && cleanStart && membershipSucceeded(last)
+	}
+	s.e.judgeLegacy(t, "reconciliation/restarts-from-beginning", restartOK, first.Cursor != "" && !seen && fast, queries.errors, observation)
+	for _, control := range membershipActiveCorruptions {
+		if !s.selected(control.row) {
+			continue
+		}
+		t.Run(control.kind, func(t *testing.T) {
+			dsn := s.clone(t, 1)
+			db := membershipConnect(t, dsn)
+			initialized := membershipStartMigrate(t, s.headInputs(), dsn, "membership-active-initialize", nil).finish(t, db)
+			if !membershipSucceeded(initialized) {
+				t.Fatal("active corruption fixture initialization failed")
+			}
+			// Give this disposable control a fresh live request regardless of how
+			// much wall time earlier scenarios spent on the retained population.
+			_, request := membershipRaceRecord(t, db, "agent_secret")
+			membershipSQL(t, db, `update requests set pending_expires_at=now()+interval '1 day' where id=$1`, request)
+			refused, repaired, evidence := membershipRunActiveCorruptionControl(t, db, control.kind, func(t *testing.T) membershipAttempt {
+				return membershipStartMigrate(t, s.headInputs(), dsn, "membership-active-"+control.kind, nil).finish(t, db)
+			})
+			evidence["initialization"] = initialized
+			s.e.judge(t, control.row, refused && repaired, evidence)
+		})
 	}
 }
 func (s *membershipSuite) cancellation(t *testing.T) {
@@ -546,6 +609,11 @@ func (s *membershipSuite) deadline(t *testing.T, stage string) {
 	}
 	resumedProxy := membershipDatabaseProxy(t, dsn)
 	resumed := membershipStartMigrate(t, s.headInputs(), dsn, "membership-deadline-resume", resumedProxy).finish(t, db)
+	recoveryMonotone := membershipRecoveryMonotone(a.Progress, resumed.Progress)
+	if s.e.label == "head" {
+		ok = ok && recoveryMonotone
+	}
+	evidence["recovery_monotone"] = recoveryMonotone
 	cursorOK := true
 	if stage == "unfinished-reconciliation" {
 		cursorOK = false
@@ -764,4 +832,198 @@ func membershipUnreadyPlan(t *testing.T, db membershipQueryer, sql string, args 
 	}
 	visit(envelope[0].Plan)
 	return nodes > 0 && zero, raw
+}
+
+func membershipRecoveryMonotone(before, after membershipProgress) bool {
+	return before.Generation > 0 && after.Generation == before.Generation &&
+		after.Seeded >= before.Seeded && after.Backfilled >= before.Backfilled && (!before.SeedComplete || after.SeedComplete)
+}
+
+type membershipRelationStorage struct {
+	Relation       string `json:"relation"`
+	HeapBytes      int64  `json:"heap_bytes"`
+	IndexBytes     int64  `json:"index_bytes"`
+	TotalBytes     int64  `json:"total_bytes"`
+	ExactRows      int64  `json:"exact_rows"`
+	StatLiveTuples int64  `json:"stat_live_tuples"`
+	StatDeadTuples int64  `json:"stat_dead_tuples"`
+	Relpages       int64  `json:"relpages"`
+	Relallvisible  int64  `json:"relallvisible"`
+}
+
+func membershipDerivedStorage(t testing.TB, db *pgx.Conn) ([]membershipRelationStorage, int64, error) {
+	t.Helper()
+	rows, err := db.Query(t.Context(), `with counts(relation,exact_rows) as (
+ select 'pending_memberships',count(*) from pending_memberships union all
+ select 'pending_membership_entries',count(*) from pending_membership_entries union all
+ select 'pending_membership_generations',count(*) from pending_membership_generations
+ ) select c.relname,pg_relation_size(c.oid),pg_indexes_size(c.oid),pg_total_relation_size(c.oid),
+ x.exact_rows,coalesce(s.n_live_tup,0),coalesce(s.n_dead_tup,0),c.relpages::bigint,c.relallvisible::bigint
+ from counts x join pg_class c on c.oid=to_regclass(x.relation)
+ left join pg_stat_user_tables s on s.relid=c.oid order by c.relname`)
+	if err != nil {
+		return nil, 0, err
+	}
+	relations, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (membershipRelationStorage, error) {
+		var r membershipRelationStorage
+		err := row.Scan(&r.Relation, &r.HeapBytes, &r.IndexBytes, &r.TotalBytes, &r.ExactRows, &r.StatLiveTuples, &r.StatDeadTuples, &r.Relpages, &r.Relallvisible)
+		return r, err
+	})
+	var bytes int64
+	for _, relation := range relations {
+		bytes += relation.TotalBytes
+	}
+	return relations, bytes, err
+}
+
+var membershipActiveCorruptions = []struct{ kind, row string }{
+	{"missing_active_row", "reconciliation/refuses-active-missing"},
+	{"extra_all_empty_active_row", "reconciliation/refuses-active-extra-empty"},
+	{"stale_active_intervals", "reconciliation/refuses-active-stale-intervals"},
+}
+
+// The caller supplies the real runner: the retained native command in M4, or
+// Store.MigrateAll in the focused PostgreSQL test. Both use this corruption and repair.
+// Each control clears the current ready flag before rerunning, enabling reconciliation
+// without backfilling away the violation: every anchor is computed and maintenance installed.
+// This does not test whether an already-ready fast path revalidates active entries.
+func membershipRunActiveCorruptionControl(t *testing.T, db *pgx.Conn, kind string, execMigrate func(*testing.T) membershipAttempt) (refused, repaired bool, evidence map[string]any) {
+	t.Helper()
+	q := &membershipHistoryQueries{Querier: db}
+	if !membershipRead(t, db).complete() || !membershipUpgradeTrigger(t, q) {
+		t.Fatal("active corruption control requires completed initialization and installed active maintenance")
+	}
+	query := `select a.record_id from pending_memberships a
+ join pending_membership_entries e using(record_id) join credential_requests c on c.id=a.record_id
+ join requests r on r.record_id=a.record_id
+ where c.kind='agent_secret' and r.state='pending' and a.computed and a.pending @> now()
+ and e.pending is not null order by a.record_id limit 1`
+	if kind == "extra_all_empty_active_row" {
+		query = `select a.record_id from pending_memberships a where a.computed
+ and a.stored_pending is null and a.pending is null and a.expired is null
+ and not exists(select 1 from pending_membership_entries e where e.record_id=a.record_id) order by a.record_id limit 1`
+	} else if kind != "missing_active_row" && kind != "stale_active_intervals" {
+		t.Fatalf("unknown active corruption kind %q", kind)
+	}
+	var id string
+	if err := db.QueryRow(t.Context(), query).Scan(&id); err != nil {
+		t.Fatalf("active corruption fixture has no eligible %s record (SQLSTATE=%s)", kind, membershipSQLState(err))
+	}
+	anchor := func() string {
+		var raw string
+		if err := db.QueryRow(t.Context(), `select to_jsonb(a)::text from pending_memberships a where record_id=$1`, id).Scan(&raw); err != nil {
+			t.Fatal("read active corruption control anchor")
+		}
+		return raw
+	}
+	before := anchor()
+	var violation string
+	switch kind {
+	case "missing_active_row":
+		membershipSQL(t, db, `delete from pending_membership_entries where record_id=$1`, id)
+		violation = `select not exists(select 1 from pending_membership_entries where record_id=$1)`
+	case "extra_all_empty_active_row":
+		membershipSQL(t, db, `insert into pending_membership_entries(record_id,approver,created_at)
+ select record_id,approver,created_at from pending_memberships where record_id=$1`, id)
+		violation = `select exists(select 1 from pending_membership_entries where record_id=$1 and stored_pending is null and pending is null and expired is null)`
+	case "stale_active_intervals":
+		membershipSQL(t, db, `update pending_membership_entries set pending=null where record_id=$1`, id)
+		violation = `select exists(select 1 from pending_membership_entries e join pending_memberships a using(record_id)
+ where e.record_id=$1 and e.pending is null and a.pending is not null)`
+	}
+	staged := q.holds(t.Context(), violation, id) && anchor() == before
+	membershipSQL(t, db, `update pending_membership_generations set ready=false where generation=pending_membership_version()`)
+	failed := execMigrate(t)
+	retained := q.holds(t.Context(), violation, id) && anchor() == before
+	refused = staged && retained && failed.Exit != 0 && !failed.Progress.Ready && failed.ReadbackValid &&
+		strings.Contains(strings.Join(failed.Readback, "\n"), "failing_stage=reconciliation")
+	if kind == "extra_all_empty_active_row" {
+		membershipSQL(t, db, `delete from pending_membership_entries where record_id=$1`, id)
+	} else {
+		membershipSQL(t, db, `select pending_membership_refresh($1)`, id)
+	}
+	completed := execMigrate(t)
+	lists := membershipLists(t, q)
+	repaired = membershipSucceeded(completed) && lists && len(q.errors) == 0
+	evidence = map[string]any{"kind": kind, "record_id": id, "corruption_staged": staged, "corruption_retained": retained,
+		"refused": refused, "repaired": repaired, "refusal_attempt": failed, "repaired_attempt": completed, "lists_equal": lists, "query_errors": q.errors}
+	return refused, repaired, evidence
+}
+
+func TestMembershipActiveCorruptionControls(t *testing.T) {
+	t.Parallel()
+	for _, control := range membershipActiveCorruptions {
+		t.Run(control.kind, func(t *testing.T) {
+			dsn := storetest.URL(t)
+			db := membershipConnect(t, dsn)
+			ciphertest.InsertSession(t, db, ada)
+			_, pending := membershipRaceRecord(t, db, "agent_secret")
+			membershipSQL(t, db, `update requests set pending_expires_at=now()+interval '1 day' where id=$1`, pending)
+			_, decided := membershipRaceRecord(t, db, "agent_secret")
+			membershipSQL(t, db, `update requests set state='denied',decided_at=now() where id=$1`, decided)
+			st, err := store.Open(t.Context(), dsn)
+			if err != nil {
+				t.Fatal("open active corruption runner")
+			}
+			defer st.Close()
+			refused, repaired, evidence := membershipRunActiveCorruptionControl(t, db, control.kind, func(t *testing.T) membershipAttempt {
+				started := time.Now()
+				report, err := st.MigrateAll(t.Context())
+				a := membershipAttempt{DurationSeconds: time.Since(started).Seconds(), Progress: membershipRead(t, db)}
+				var output strings.Builder
+				if err != nil {
+					a.Exit = 1
+					report.Write(&output)
+					fmt.Fprintf(&output, "migrate: %v\n", err)
+				} else {
+					fmt.Fprintln(&output, "migrate: all migrations applied")
+					report.Write(&output)
+				}
+				a.Readback, a.NativeErrors = membershipCollectReadback(output.String())
+				a.ReadbackValid = membershipReadbackValid(a)
+				return a
+			})
+			t.Logf("active corruption control: %+v", evidence)
+			if !refused || !repaired {
+				t.Fatalf("%s did not refuse at reconciliation and complete after repair", control.kind)
+			}
+		})
+	}
+}
+
+func TestMembershipDerivedStorageEvidence(t *testing.T) {
+	t.Parallel()
+	db := membershipConnect(t, storetest.URL(t))
+	// Four anchors, two active entries and two generations give the anchor and
+	// active counts different values. Check each count under its relation name.
+	for i := range 4 {
+		id, _ := membershipRaceRecord(t, db, "launcher_credential")
+		if i < 2 {
+			membershipSQL(t, db, `insert into credential_request_events(record_id,event,actor)values($1,'denied','broker')`, id)
+		}
+	}
+	membershipSQL(t, db, `insert into pending_membership_generations(generation,seed_trigger_installed,seed_complete,tracking_active,reconciled,ready,completed_at)
+ values(1,true,true,true,true,true,now())`)
+	want := map[string]int64{"pending_memberships": 4, "pending_membership_entries": 2, "pending_membership_generations": 2}
+	relations, bytes, err := membershipDerivedStorage(t, db)
+	if err != nil || bytes <= 0 || len(relations) != len(want) {
+		t.Fatalf("derived storage: relations=%+v bytes=%d error=%v", relations, bytes, err)
+	}
+	seen := map[string]bool{}
+	for _, relation := range relations {
+		rows, named := want[relation.Relation]
+		if !named || seen[relation.Relation] || relation.ExactRows != rows {
+			t.Fatalf("derived relation %q exact_rows=%d, want one reading of each named relation with %v", relation.Relation, relation.ExactRows, want)
+		}
+		seen[relation.Relation] = true
+		if relation.HeapBytes <= 0 || relation.IndexBytes <= 0 || relation.TotalBytes < relation.HeapBytes+relation.IndexBytes {
+			t.Fatalf("derived relation has incomplete physical evidence: %+v", relation)
+		}
+	}
+	churn, err := membershipChurnSnapshot(t, db)
+	if err != nil || len(churn) != 2 || churn["pending_memberships"].ExactRows != want["pending_memberships"] ||
+		churn["pending_membership_entries"].ExactRows != want["pending_membership_entries"] {
+		t.Fatalf("churn snapshot exact counts: %+v error=%v", churn, err)
+	}
+	t.Logf("derived_bytes=%d relations=%+v", bytes, relations)
 }
