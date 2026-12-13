@@ -14,7 +14,7 @@ import (
 )
 
 // supportedProfiles are the profiles a manifest may name, as `profiles` prints them.
-var supportedProfiles = []string{"kept-go-v9", "race-api-976", "same-suite-v1", "runs-recorded-v1"}
+var supportedProfiles = []string{"kept-go-v9", "race-api-976", "same-suite-v1", "runs-recorded-v1", "ci-reading-v18", "ci-reading-v23"}
 
 type readerPin struct {
 	Profile  string `json:"profile"`

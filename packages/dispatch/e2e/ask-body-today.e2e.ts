@@ -1375,12 +1375,16 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const specArtifact = `${api}/artifacts/${data.specArtifactId}`;
   const picture = `${issue}/artifacts/${data.pictureSlug}/versions/1`;
   const askRead = (id: string) => `${api}/asks/${id}`;
+  // The shell's Inbox badge reads its count, and drawn agent names read their state chunks.
+  // The Agents page under the drawer still reads the full registry.
   const shell = new Set([
     `${api}/agents`,
+    `${api}/agents/states`,
     `${api}/credential-requests`,
     `${api}/inbox`,
     `${api}/issues`,
     `${api}/me/agents/state`,
+    `${api}/me/asks/waiting-count`,
     `${api}/priorities`,
     `${api}/projects`,
     `${issue}/subscribers`,
@@ -1454,6 +1458,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       }
       // Every row of the drawer holds its own card.
       if (surface === "Inbox drawer") {
+        // This drawer opens over Agents, whose groups read the sessions' ask counts.
+        if (path === `${api}/me/asks/by-session`) return true;
         return replyPaneReads.has(path) || askReads.has(path) || path === picture;
       }
       return false;
