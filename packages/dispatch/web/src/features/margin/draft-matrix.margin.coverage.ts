@@ -351,12 +351,6 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("useMarginSheet | - | form | (sheetThreadKey === undefined) ? …", {
     reason: REASONS[10],
   }),
-  ...answers("useMarginListeners | - | form | if (isCompactViewport && !sheetExpanded) return …", {
-    reason: REASONS[12],
-  }),
-  ...answers("useCardHold | - | form | if (isCompactViewport && !sheetExpanded) return …", {
-    reason: REASONS[12],
-  }),
   ...answers(
     "MarginComposerSlot | MarginComposerSlot <MentionComposer mutationKey={sendKey}> | lifetime | <MentionComposer mutationKey={sendKey}>",
     cells(`${HOST} · the page reloaded, then back (the margin's compose)`)
@@ -399,12 +393,14 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("Margin | DetailsDrawer | conditional | if (drawer !== undefined)", {
     reason: REASONS[16],
   }),
-  ...answers("Margin | DetailsDrawer | address prop | drawer={drawer}", { reason: REASONS[15] }),
   ...answers("Margin | DetailsDrawer | address prop | model={model}", { reason: REASONS[15] }),
   ...answers("DetailsDrawer | MarginSheet | conditional | <aside hidden={!open}>", {
     reason: REASONS[15],
   }),
   ...answers("DetailsDrawer | MarginSheet | address prop | model={model}", { reason: REASONS[15] }),
+  ...answers("DetailsDrawer | - | form | (maxWidth === undefined) ? …", {
+    reason: REASONS[15],
+  }),
   // On a phone a closed Details draws no thread view (`MarginSheet`'s `phoneThread`).
   ...answers(
     "DetailsDrawer | MarginSheet | address prop | drawer",
