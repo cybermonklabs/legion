@@ -4,6 +4,7 @@ package holddriver
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"sync/atomic"
@@ -14,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/infra/writerhold/internal/dialobserve"
 )
 
-func attributedWindow(kind string, connection uint64, replica string) authorizationWindow {
+func attributedWindow(kind dialobserve.DialKind, connection uint64, replica string) authorizationWindow {
 	return authorizationWindow{Attempt: dialobserve.Attempt{Connection: connection, Dial: 1, Kind: kind},
 		Complete: true, Replica: replica, Deltas: admittedBy(1, replica).Deltas, Result: dialobserve.Result{Answer: dialobserve.AnswerPONG}}
 }
@@ -70,6 +71,27 @@ func TestAuthorizationWindowVerdictIncludesReconnectsAndProbes(t *testing.T) {
 				t.Fatalf("exit zero=%s", got)
 			}
 		})
+	}
+}
+
+// A window's evidence keeps the attempt's own reason beside the window's attribution error. Under
+// one JSON name for both, encoding/json keeps only the window's field and drops the attempt's.
+func TestAuthorizationWindowEvidenceKeepsTheAttemptsReason(t *testing.T) {
+	t.Parallel()
+	w := authorizationWindow{
+		Attempt: dialobserve.Attempt{Connection: 1, Dial: 2, Kind: dialobserve.OperatorReconnect, Unattributed: dialobserve.ReasonReconnectURLOutside},
+		Error:   "after counters: did not observe both replicas",
+	}
+	raw, err := json.Marshal(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evidence map[string]any
+	if err := json.Unmarshal(raw, &evidence); err != nil {
+		t.Fatal(err)
+	}
+	if evidence["unattributed"] != string(dialobserve.ReasonReconnectURLOutside) || evidence["attribution_error"] != w.Error {
+		t.Fatalf("window evidence = %s; want the attempt's reason and the window's attribution error", raw)
 	}
 }
 

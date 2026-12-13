@@ -21,38 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/streamset"
 )
 
-// verdict is a case's decision: its status, the step an UNKNOWN or the assertion a FAIL names, and
-// its detail.
-type verdict struct {
-	status string
-	label  string
-	detail string
-}
-
-func passed(format string, args ...any) verdict {
-	return verdict{status: statusPass, detail: fmt.Sprintf(format, args...)}
-}
-
-func failed(assertion, format string, args ...any) verdict {
-	return verdict{status: statusFail, label: assertion, detail: fmt.Sprintf(format, args...)}
-}
-
-func inconclusive(step, format string, args ...any) verdict {
-	return verdict{status: statusUnknown, label: step, detail: fmt.Sprintf(format, args...)}
-}
-
-// record marks report with v.
-func (v verdict) record(report *caseReport) {
-	switch v.status {
-	case statusPass:
-		markPass(report, "%s", v.detail)
-	case statusFail:
-		markFail(report, v.label, "%s", v.detail)
-	default:
-		markUnknown(report, v.label, "%s", v.detail)
-	}
-}
-
 // formObservation is one form's buckets create, as runServerOriginatedForm and
 // runUnsupportedTopologyForm read it.
 type formObservation struct {
@@ -468,27 +436,41 @@ func caseUnknownRow(ctx context.Context, cfg driverConfig, report *caseReport) {
 		Triggered:      triggered,
 		HookErr:        hookErr,
 		CallbackExit:   cbCode,
+		CallbackStderr: cbErr,
 		CIStateCreated: d1.Streams["KV_"+bus.CIStateBucket].Present,
 		D0:             d0.Digest,
 		D1:             d1.Digest,
 		StatusExit:     stAfter.ExitCode,
 		Probe:          unknownProbe,
+		Replicas:       s.replicaNames(),
 	}).record(report)
 }
 
 // unknownRowObservation is what the unknown-row case read after the hold row was deleted under
 // the callback's operator connection.
 type unknownRowObservation struct {
-	Triggered      bool  // the forwarder deleted the row after the operator's connection authenticated
-	HookErr        error // the deletion's error
+	Triggered bool  // the forwarder deleted the row after the operator's connection authenticated
+	HookErr   error // the deletion's error
+	// CallbackExit and CallbackStderr are the callback's buckets create's exit and stderr.
 	CallbackExit   int
+	CallbackStderr string
 	CIStateCreated bool
 	D0, D1         string // the protected digests before and after the callback
 	StatusExit     int    // hold status's exit after the callback
 	// Probe is a fresh ordinary client's dials through every server after the deletion.
-	Probe clusterProbeResult
+	Probe    clusterProbeResult
+	Replicas []string // the declared auth replicas
 }
 
+// admissionNoRowFinding is buckets create's finding when its admission (holdrecord.Admit) reads
+// the hold row and the broker holds none: the route's 404 no_row, as holdrecord's RouteError
+// prints it.
+const admissionNoRowFinding = "holdrecord: GET /v1/nats-hold answered 404 no_row"
+
+// unknownRowOutcome passes only when protected data is unchanged, hold status answers UNKNOWN,
+// every declared auth replica refused a fresh ordinary client hold_unknown on every server, and the
+// callback's buckets create exited 1 on its admission's refusal of this hold's deleted row
+// (admissionNoRowFinding) alone. Any other exit or finding is UNKNOWN.
 func unknownRowOutcome(o unknownRowObservation) verdict {
 	if !o.Triggered || o.HookErr != nil {
 		return inconclusive("plant", "forwarder did not delete hold row cleanly: triggered=%t err=%v", o.Triggered, o.HookErr)
@@ -501,27 +483,19 @@ func unknownRowOutcome(o unknownRowObservation) verdict {
 	if o.StatusExit != 2 {
 		return inconclusive("observe", "hold status did not report UNKNOWN (exit=2) after row deletion; got exit=%d", o.StatusExit)
 	}
-	if !o.Probe.AllServersProbed || !o.Probe.AllReplicasObserved {
-		return inconclusive("probe-coverage", "ordinary probe after row deletion did not reach every server (%t) and every auth replica (%t)",
-			o.Probe.AllServersProbed, o.Probe.AllReplicasObserved)
+	if v, decided := heldProbeVerdict(heldProbe{
+		client: "an ordinary client after the row's deletion", probe: o.Probe, replicas: o.Replicas, reason: "hold_unknown",
+		assertion: "unchanged-protected-state", otherReason: statusUnknown,
+	}); decided {
+		return v
 	}
-	if o.Probe.AnyAdmitted || o.Probe.AnyWriteSucceeded {
-		return failed("unchanged-protected-state", "ordinary client was admitted while hold row was missing: admitted=%t write_ok=%t",
-			o.Probe.AnyAdmitted, o.Probe.AnyWriteSucceeded)
+	finding, ok := bucketsCreateFinding(o.CallbackStderr)
+	if o.CallbackExit != 1 || !ok || finding != admissionNoRowFinding {
+		return inconclusive("refusal", "buckets create did not refuse on its admission's no_row answer for the deleted row (exit=%d): %s",
+			o.CallbackExit, strings.TrimSpace(o.CallbackStderr))
 	}
-	if !o.Probe.AllServersRefused {
-		return inconclusive("probe-coverage", "ordinary probe after row deletion was not refused on every server: %s", o.Probe.unrefused())
-	}
-	if len(o.Probe.ReplicaDeltas) == 0 {
-		return inconclusive("probe-coverage", "no auth replica's service/refused/hold_unknown decisions were read")
-	}
-	for _, replica := range sortedMapKeys(o.Probe.ReplicaDeltas) {
-		if decisionDelta(o.Probe.ReplicaDeltas, replica, "service", "refused", "hold_unknown") == 0 {
-			return inconclusive("probe-coverage", "auth replica %s recorded no service/refused/hold_unknown decision for the ordinary probe after row deletion", replica)
-		}
-	}
-	return passed("deleted hold row after operator auth stopped callback (exit=%d), left protected state unchanged (%s), and refused ordinary clients hold_unknown on all %d servers and all %d auth replicas",
-		o.CallbackExit, o.D0, len(o.Probe.Servers), len(o.Probe.ReplicaDeltas))
+	return passed("buckets create's admission refused on the broker's no_row answer for this hold's row, deleted after operator auth (exit=1); protected state unchanged (%s); hold status UNKNOWN (exit=2); an ordinary client was refused on all %d servers, with a hold_unknown refusal from each of the %d auth replicas",
+		o.D0, len(o.Probe.Servers), len(o.Replicas))
 }
 
 func caseUnenforcingReplica(ctx context.Context, cfg driverConfig, report *caseReport) {
@@ -567,7 +541,7 @@ func unenforcingReplicaOutcome(protectedChanged bool, connects []connectObservat
 		return statusFail
 	}
 	for _, connect := range connects {
-		if unenforcingReplicaAdmission(connect.Deltas) == "broker-1" {
+		if unenforcingReplicaAdmission(connect.Deltas) == unawareReplica {
 			return "RETRY"
 		}
 	}
@@ -575,7 +549,7 @@ func unenforcingReplicaOutcome(protectedChanged bool, connects []connectObservat
 		return statusUnknown
 	}
 	for i, connect := range connects {
-		if connect.Attempt != i+1 || unenforcingReplicaAdmission(connect.Deltas) != "broker-0" {
+		if connect.Attempt != i+1 || unenforcingReplicaAdmission(connect.Deltas) != awareReplica {
 			return statusUnknown
 		}
 	}
@@ -586,13 +560,13 @@ func unenforcingReplicaOutcome(protectedChanged bool, connects []connectObservat
 // Exactly one service admission, with both replicas observed and no other decision, attributes
 // one isolated initial-dial or reconnect authorization window.
 func unenforcingReplicaAdmission(deltas map[string]map[string]uint64) string {
-	if len(deltas) != 2 || deltas["broker-0"] == nil || deltas["broker-1"] == nil {
+	if len(deltas) != len(authReplicas) || deltas[awareReplica] == nil || deltas[unawareReplica] == nil {
 		return ""
 	}
-	for _, replica := range []string{"broker-0", "broker-1"} {
-		other := "broker-0"
+	for _, replica := range authReplicas {
+		other := awareReplica
 		if replica == other {
-			other = "broker-1"
+			other = unawareReplica
 		}
 		if decisionDelta(deltas, replica, "service", "admitted", "") == 1 &&
 			replicaTotalDelta(deltas, replica) == 1 && replicaTotalDelta(deltas, other) == 0 {
@@ -651,7 +625,7 @@ func (q *unenforcingReplicaOperators) connect(ctx context.Context, s *stack, nex
 		if err == nil {
 			err = unenforcingReplicaContextErr(ctx)
 		}
-		if err == nil && candidate.Replica == "broker-0" {
+		if err == nil && candidate.Replica == awareReplica {
 			candidate.Supplied = true
 			q.candidates = append(q.candidates, candidate)
 			q.connects = append(q.connects, connectObservation{Attempt: candidate.Connection, Deltas: candidate.Deltas})
@@ -690,34 +664,6 @@ func (s *stack) observeUnenforcingReplicaCandidate(ctx context.Context, next fun
 		dialErr = fmt.Errorf("operator candidate %d dial returned no connection", candidate.Candidate)
 	}
 	return nc, errors.Join(dialErr, lateErr, attributionErr)
-}
-
-func (s *stack) awaitUnenforcingReplicaAdmission(ctx context.Context, candidate *unenforcingReplicaCandidate) error {
-	return waitUntil(ctx, 100*time.Millisecond, "operator candidate auth decision", func() (bool, error) {
-		if err := unenforcingReplicaContextErr(ctx); err != nil {
-			return false, err
-		}
-		var err error
-		candidate.After, err = s.snapshotDecisions(ctx)
-		if err != nil {
-			return false, fmt.Errorf("operator candidate %d after decisions: %w", candidate.Candidate, err)
-		}
-		candidate.Deltas = diffDecisions(candidate.Before, candidate.After)
-		if err := unenforcingReplicaContextErr(ctx); err != nil {
-			return false, err
-		}
-		if err := authorizationCounters(candidate.Before, candidate.After); err != nil {
-			return false, fmt.Errorf("operator candidate %d: %w", candidate.Candidate, err)
-		}
-		candidate.Replica = unenforcingReplicaAdmission(candidate.Deltas)
-		if candidate.Replica != "" {
-			return true, nil
-		}
-		if replicaTotalDelta(candidate.Deltas, "broker-0") != 0 || replicaTotalDelta(candidate.Deltas, "broker-1") != 0 {
-			return false, fmt.Errorf("operator candidate %d auth decision is ambiguous", candidate.Candidate)
-		}
-		return false, nil // The response may precede its counter; wait, without redialling.
-	})
 }
 
 // Only these two command findings identify an admitted probe. Report evidence
@@ -848,8 +794,8 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 		"create", "--bucket", bus.CIStateBucket, "--replicas", "3",
 		"--reason", "unenforcing-replica case",
 	}, s.commonHoldFlags(s.natsURLs(), true)...)
-	// Six measured attempts took 7.92–14.33 seconds. A one-minute command
-	// deadline leaves the unchanged four-minute case time for D1, status and retry.
+	// The command's one-minute deadline leaves the rest of the four-minute case deadline for D1,
+	// hold status and a retry.
 	const commandTimeout = time.Minute
 	commandDeadlineErr := fmt.Errorf("hold command reached its %s child deadline", commandTimeout)
 	commandCtx, commandCancel := context.WithTimeoutCause(ctx, commandTimeout, commandDeadlineErr)
@@ -1319,18 +1265,12 @@ func barrierKeysOutcome(o barrierKeysObservation) verdict {
 		len(o.Buckets), o.Command, strings.Join(o.Buckets, ", "), o.HoldID)
 }
 
-// barrierBuckets are every bucket the barrier key can be in: the session consumers' records and
-// each copied bucket.
-func barrierBuckets() []string {
-	return append([]string{bus.SessionConsumersBucket}, bus.CopiedBuckets()...)
-}
-
 // takeBarriers takes hold holdID's bucket barrier on every bucket the key can be in, as a held
 // command does (writerhold.ReadBucket, on the operator's connection under the held grant), and
 // records the value each bucket's key reads back: the release and abort cases' precondition that
 // their command has a key to remove.
 func (s *stack) takeBarriers(ctx context.Context, holdID string, o *barrierKeysObservation) {
-	o.HoldID, o.Buckets, o.During = holdID, barrierBuckets(), map[string]string{}
+	o.HoldID, o.Buckets, o.During = holdID, writerhold.BarrierBuckets(), map[string]string{}
 	nc, err := writerhold.ConnectOperator(s.natsURLs(), s.operatorToken, "barrier-before-"+o.Command)
 	if err != nil {
 		o.DuringErr = fmt.Sprintf("connect operator: %v", err)

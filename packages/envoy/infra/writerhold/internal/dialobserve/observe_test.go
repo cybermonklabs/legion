@@ -157,7 +157,7 @@ func TestAuthorizationWindowKeepsIncompleteAndFailedIOUnattributed(t *testing.T)
 			if closeErr != nil {
 				wantError = closeErr.Error()
 			}
-			if result.Error != wantError || result.Unattributed != "connection closed before authorization answer" || result.Answer != "" {
+			if result.Error != wantError || result.Unattributed != ReasonClosedBeforeAnswer || result.Answer != "" {
 				t.Fatalf("Close completion=%+v want error=%q and an unmatched authorization", result, wantError)
 			}
 		})

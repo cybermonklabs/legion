@@ -278,7 +278,7 @@ func TestUnenforcingReplicaReportRefusalRequiresPhysicalBinding(t *testing.T) {
 		{"probe row phase outside prepare and held", func(o *unenforcingReplicaDetectionObservation) { o.Windows[2].RowPhase = "released" }, statusUnknown},
 		{"unattributed probe dial", func(o *unenforcingReplicaDetectionObservation) {
 			o.Windows[2].Result = dialobserve.Result{Unattributed: dialobserve.ReasonCompletionTimeout}
-			o.Windows[2].Error = dialobserve.ReasonCompletionTimeout
+			o.Windows[2].Error = string(dialobserve.ReasonCompletionTimeout)
 			o.Windows[2].Replica = ""
 		}, statusUnknown},
 		{"unbracketed probe dial", func(o *unenforcingReplicaDetectionObservation) {

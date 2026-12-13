@@ -90,10 +90,10 @@ func reportProbesRefused(windows []authorizationWindow) bool {
 		case "held":
 			held++
 			if w.Result.Answer != dialobserve.AnswerError || w.Result.Error == "" ||
-				len(w.Deltas) != 2 || w.Deltas["broker-0"] == nil || w.Deltas["broker-1"] == nil ||
-				(w.Replica != "broker-0" && w.Replica != "broker-1") ||
+				len(w.Deltas) != len(authReplicas) || w.Deltas[awareReplica] == nil || w.Deltas[unawareReplica] == nil ||
+				(w.Replica != awareReplica && w.Replica != unawareReplica) ||
 				decisionDelta(w.Deltas, w.Replica, "service", "refused", "held") != 1 ||
-				replicaTotalDelta(w.Deltas, "broker-0")+replicaTotalDelta(w.Deltas, "broker-1") != 1 {
+				replicaTotalDelta(w.Deltas, awareReplica)+replicaTotalDelta(w.Deltas, unawareReplica) != 1 {
 				return false
 			}
 		default:

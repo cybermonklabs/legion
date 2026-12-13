@@ -453,6 +453,12 @@ func TestNewClientPassesOnlyOnARefusalOnEveryServer(t *testing.T) {
 			deltas["broker-1"]["kind=service,outcome=admitted,reason="] = 1
 			o.HoldProbe = probeOf(deltas, refusedEvery("envoy-nats-0", 2), refusedEvery("envoy-nats-1", 1), admittedOnce("envoy-nats-2"))
 		}, statusFail},
+		{"the hold probe was admitted while the ordinary probe missed a server", func(o *newClientObservation) {
+			o.Ordinary = probeOf(refusals("held", 3, 1), refusedEvery("envoy-nats-0", 2), refusedEvery("envoy-nats-1", 2))
+			deltas := refusals("held", 3, 0)
+			deltas["broker-1"]["kind=service,outcome=admitted,reason="] = 1
+			o.HoldProbe = probeOf(deltas, refusedEvery("envoy-nats-0", 2), refusedEvery("envoy-nats-1", 1), admittedOnce("envoy-nats-2"))
+		}, statusFail},
 		{"protected data changed", func(o *newClientObservation) { o.D1 = changedDigest }, statusFail},
 	})
 }
@@ -496,7 +502,7 @@ func TestOperatorAuthOnlyPassesOnlyOnARefusalOnEveryServer(t *testing.T) {
 	base := func() operatorAuthOnlyObservation {
 		return operatorAuthOnlyObservation{
 			Operator: "operator/system:serviceaccount:envoy-operator:envoy-operator", AuthConns: 2,
-			Probe: heldRefusedEverywhere(), DBefore: unchangedDigest, DAfter: unchangedDigest,
+			Probe: heldRefusedEverywhere(), DBefore: unchangedDigest, DAfter: unchangedDigest, Replicas: verdictReplicas,
 		}
 	}
 	checkVerdicts(t, base, operatorAuthOnlyOutcome, []verdictRow[operatorAuthOnlyObservation]{
@@ -512,23 +518,53 @@ func TestOperatorAuthOnlyPassesOnlyOnARefusalOnEveryServer(t *testing.T) {
 			deltas["broker-1"]["kind=service,outcome=admitted,reason="] = 1
 			o.Probe = probeOf(deltas, refusedEvery("envoy-nats-0", 1), refusedEvery("envoy-nats-1", 1), admittedOnce("envoy-nats-2"))
 		}, statusFail},
+		{"a replica refused for another reason", func(o *operatorAuthOnlyObservation) {
+			deltas := refusals("held", 2, 0)
+			deltas["broker-1"]["kind=service,outcome=refused,reason=hold_unknown"] = 1
+			o.Probe = probeOf(deltas, refusedEvery("envoy-nats-0", 1), refusedEvery("envoy-nats-1", 1), refusedEvery("envoy-nats-2", 1))
+		}, statusFail},
 		{"protected data changed", func(o *operatorAuthOnlyObservation) { o.DAfter = changedDigest }, statusFail},
 	})
 }
 
 func TestUnknownRowPassesOnlyOnAHoldUnknownRefusalOnEveryReplicaAndServer(t *testing.T) {
 	t.Parallel()
+	// buckets create's finding when its admission (holdrecord.Admit) reads the deleted row: the
+	// broker's 404 no_row answer to GET /v1/nats-hold.
+	const noRow = "holdrecord: GET /v1/nats-hold answered 404 no_row"
 	everywhere := func(deltas map[string]map[string]uint64) clusterProbeResult {
 		return probeOf(deltas, refusedEvery("envoy-nats-0", 1), refusedEvery("envoy-nats-1", 1), refusedEvery("envoy-nats-2", 1))
 	}
 	base := func() unknownRowObservation {
 		return unknownRowObservation{
-			Triggered: true, CallbackExit: 1, D0: unchangedDigest, D1: unchangedDigest, StatusExit: 2,
-			Probe: everywhere(refusals("hold_unknown", 2, 1)),
+			Triggered: true, CallbackExit: 1, CallbackStderr: refusalPrefix + noRow + "\n",
+			D0: unchangedDigest, D1: unchangedDigest, StatusExit: 2,
+			Probe: everywhere(refusals("hold_unknown", 2, 1)), Replicas: verdictReplicas,
 		}
 	}
 	checkVerdicts(t, base, unknownRowOutcome, []verdictRow[unknownRowObservation]{
 		{"every server and replica refused the ordinary client hold_unknown", nil, statusPass},
+		{"buckets create exited 0 with nothing changed", func(o *unknownRowObservation) {
+			o.CallbackExit, o.CallbackStderr = 0, ""
+		}, statusUnknown},
+		{"the postcheck's connect was UNKNOWN", func(o *unknownRowObservation) {
+			o.CallbackExit = 2
+			o.CallbackStderr = refusalPrefix + "UNKNOWN postcheck: connect to the hub as the operator under the held grant: nats: no servers available for connection\n"
+		}, statusUnknown},
+		{"another step refused", func(o *unknownRowObservation) {
+			o.CallbackStderr = refusalPrefix + `writer census: push consumer relay of stream ENVOY_NOTIFICATIONS delivers to "$KV.envoy_sessions.pushed", which overlaps the protected subject "$KV.>"` + "\n"
+		}, statusUnknown},
+		{"the admission refused a row held by another hold", func(o *unknownRowObservation) {
+			o.CallbackStderr = refusalPrefix + "holdrecord: the row is not held with this hold id: the row is held with hold id other-hold, and buckets create asks for hold hold1\n"
+		}, statusUnknown},
+		{"the no_row finding without the command's prefix", func(o *unknownRowObservation) { o.CallbackStderr = noRow }, statusUnknown},
+		{"the no_row finding beside another finding", func(o *unknownRowObservation) {
+			o.CallbackStderr = refusalPrefix + noRow + "\n" + refusalPrefix + "UNKNOWN report: unread"
+		}, statusUnknown},
+		{"the no_row finding with an unexpected exit", func(o *unknownRowObservation) { o.CallbackExit = 2 }, statusUnknown},
+		{"a declared replica's decisions were not read", func(o *unknownRowObservation) {
+			delete(o.Probe.ReplicaDeltas, "broker-1")
+		}, statusUnknown},
 		{"a replica refused the ordinary client as held", func(o *unknownRowObservation) {
 			deltas := refusals("hold_unknown", 2, 0)
 			deltas["broker-1"]["kind=service,outcome=refused,reason=held"] = 1

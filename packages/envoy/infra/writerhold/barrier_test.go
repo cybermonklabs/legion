@@ -301,12 +301,6 @@ func barrierRecords(t *testing.T, stream jetstream.Stream, bucket string) []stri
 	return values
 }
 
-// everyBarrierBucket is every bucket a hold's barrier key can be in: the session consumers'
-// records and each copied bucket.
-func everyBarrierBucket() []string {
-	return append([]string{bus.SessionConsumersBucket}, bus.CopiedBuckets()...)
-}
-
 // requireNoBarrierKey requires bucket's barrier key to be gone: its STREAM.MSG.GET (last_by_subj)
 // on nc answers `message not found` (err_code 10037), so no record of the key is left, a delete or
 // purge marker included.
@@ -331,12 +325,11 @@ func TestTheBarrierRemovalLeavesNoKeyInAnyBucket(t *testing.T) {
 	_, js, legacy := hub.admin(t)
 	seedProtected(t, legacy)
 	held := hub.operator(t, natsgrant.OperatorPhaseHeld)
-	require.ElementsMatch(t, everyBarrierBucket(), barrierBuckets())
-	for _, bucket := range everyBarrierBucket() {
+	for _, bucket := range BarrierBuckets() {
 		holdBarrier(t, held, bucket)
 	}
 	require.NoError(t, purgeBarriers(ctx, held))
-	for _, bucket := range everyBarrierBucket() {
+	for _, bucket := range BarrierBuckets() {
 		requireNoBarrierKey(t, held, bucket)
 	}
 	require.NoError(t, purgeBarriers(ctx, held), "a rerun of the removal, with no key left")
@@ -366,7 +359,7 @@ func TestTheBarrierRemovalSkipsAnAbsentBucket(t *testing.T) {
 			_, _, legacy := hub.admin(t)
 			seedProtected(t, legacy, kvStreamPrefix+absent)
 			held := hub.operator(t, natsgrant.OperatorPhaseHeld)
-			present := slices.DeleteFunc(everyBarrierBucket(), func(bucket string) bool { return bucket == absent })
+			present := slices.DeleteFunc(BarrierBuckets(), func(bucket string) bool { return bucket == absent })
 			for _, bucket := range present {
 				holdBarrier(t, held, bucket)
 			}
@@ -418,7 +411,7 @@ func (h *barrierHub) start(t *testing.T) *barrierHub {
 		require.NoError(t, err)
 	}
 	var listed []string
-	for _, bucket := range everyBarrierBucket() {
+	for _, bucket := range BarrierBuckets() {
 		stream := kvStreamPrefix + bucket
 		if !slices.Contains(h.unlisted, stream) {
 			listed = append(listed, stream)
@@ -435,7 +428,7 @@ func (h *barrierHub) start(t *testing.T) *barrierHub {
 		}
 		_ = msg.Respond([]byte(body))
 	})
-	for _, bucket := range everyBarrierBucket() {
+	for _, bucket := range BarrierBuckets() {
 		stream := kvStreamPrefix + bucket
 		replies, set := h.infos[stream]
 		if !set {
@@ -529,7 +522,7 @@ func TestTheBarrierRemovalIsUnknownUnlessEachBucketIsPurgedOrAbsent(t *testing.T
 		hub := (&barrierHub{}).start(t)
 		require.NoError(t, purgeBarriers(rowContext(t), hub.operator(t)))
 		var want []string
-		for _, bucket := range everyBarrierBucket() {
+		for _, bucket := range BarrierBuckets() {
 			want = append(want, kvStreamPrefix+bucket)
 		}
 		require.Equal(t, want, hub.purgedStreams(), "every listed bucket takes the purge")

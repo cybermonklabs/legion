@@ -412,9 +412,9 @@ func readBarrierKey(ctx context.Context, nc *nats.Conn, bucket string) (string, 
 	return value, err == nil, err
 }
 
-// barrierBuckets are the buckets a hold's barrier key can be in, the buckets the held grant names
+// BarrierBuckets are the buckets a hold's barrier key can be in, the buckets the held grant names
 // its put, its read back and its purge for: the session consumers' records and each copied bucket.
-func barrierBuckets() []string {
+func BarrierBuckets() []string {
 	return append([]string{bus.SessionConsumersBucket}, bus.CopiedBuckets()...)
 }
 
@@ -430,7 +430,7 @@ func removeBarriers(ctx context.Context, op *Operator) error {
 }
 
 // purgeBarriers removes the barrier key, $KV.<bucket>.hold.barrier, from every bucket it can be
-// in (barrierBuckets), on nc, the operator's connection under the held grant. STREAM.NAMES
+// in (BarrierBuckets), on nc, the operator's connection under the held grant. STREAM.NAMES
 // (streams.ListStreamNames) is read once, and must be whole. A bucket it lists takes the purge and
 // the read back (purgeBarrier), whatever its STREAM.INFO would answer: while a stream's group has
 // no leader, a member without a local copy answers that STREAM.INFO `stream not found`, so one
@@ -451,7 +451,7 @@ func purgeBarriers(ctx context.Context, nc *nats.Conn) error {
 		return unknownf(StepBarrier, err, "the stream names, read before the removal of the barrier key %s", kvrecords.HoldBarrierKey)
 	}
 	var listed, unlisted []string
-	for _, bucket := range barrierBuckets() {
+	for _, bucket := range BarrierBuckets() {
 		if slices.Contains(names, kvStreamPrefix+bucket) {
 			listed = append(listed, bucket)
 		} else {

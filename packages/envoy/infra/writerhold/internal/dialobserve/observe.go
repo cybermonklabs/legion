@@ -15,38 +15,65 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-const (
-	OperatorInitial   = "operator-initial"
-	OperatorReconnect = "operator-reconnect"
-	Probe             = "probe"
+// DialKind is the connection an authorization window's dial is for.
+type DialKind string
 
-	EventOutsideTopology    = "outside-topology"
-	ReasonCompletionTimeout = "authorization completion timeout"
-	ReasonNextDial          = "next dial before authorization completed"
-	AnswerPONG              = "PONG"
-	AnswerError             = "-ERR"
+const (
+	OperatorInitial   DialKind = "operator-initial"
+	OperatorReconnect DialKind = "operator-reconnect"
+	Probe             DialKind = "probe"
+)
+
+// EventKind is a connection's lifecycle event outside any authorization window.
+type EventKind string
+
+const (
+	EventConnectReturned EventKind = "connect-returned"
+	EventDisconnect      EventKind = "disconnect"
+	EventReconnect       EventKind = "reconnect"
+	EventOutsideTopology EventKind = "outside-topology"
+)
+
+// Reason is why a window cannot attribute its authorization; empty when it can.
+type Reason string
+
+const (
+	ReasonInitialURLsOutside   Reason = "initial URLs outside declared literal-IP topology"
+	ReasonConnectionUnobserved Reason = "connection unobserved"
+	ReasonDialOutside          Reason = "dial outside declared literal-IP topology"
+	ReasonReconnectURLOutside  Reason = "reconnect URL outside declared literal-IP topology"
+	ReasonDialFailed           Reason = "dial failed before CONNECT"
+	ReasonEndedBeforeConnect   Reason = "connection ended before CONNECT"
+	ReasonClosedBeforeAnswer   Reason = "connection closed before authorization answer"
+	ReasonCompletionTimeout    Reason = "authorization completion timeout"
+	ReasonNextDial             Reason = "next dial before authorization completed"
+)
+
+const (
+	AnswerPONG  = "PONG"
+	AnswerError = "-ERR"
 )
 
 // Provider is an optional, per-host capability. Production hosts cannot name Observer.
 type Provider interface{ DialObserver() *Observer }
 
 type Attempt struct {
-	Connection   uint64 `json:"connection"`
-	Dial         uint64 `json:"dial"`
-	Kind         string `json:"kind"`
-	Address      string `json:"address"`
-	Unattributed string `json:"unattributed,omitempty"`
+	Connection   uint64   `json:"connection"`
+	Dial         uint64   `json:"dial"`
+	Kind         DialKind `json:"kind"`
+	Address      string   `json:"address"`
+	Unattributed Reason   `json:"unattributed,omitempty"`
 }
 
 type Result struct {
 	Answer       string `json:"answer,omitempty"`
 	Error        string `json:"error,omitempty"`
-	Unattributed string `json:"unattributed,omitempty"`
+	Unattributed Reason `json:"unattributed,omitempty"`
 }
 
 type Event struct {
 	Connection uint64
-	Kind       string
+	Kind       EventKind
 	Error      error
 }
 
@@ -93,22 +120,22 @@ func (o *Observer) URLs(urls []string) bool {
 
 // Options adds observation only when every initial URL is declared plain TCP.
 // Otherwise the caller retains its original options and actual nats.Connect call.
-func (o *Observer) Options(kind string, urls []string, timeout time.Duration) (*Dialer, []nats.Option) {
+func (o *Observer) Options(kind DialKind, urls []string, timeout time.Duration) (*Dialer, []nats.Option) {
 	if o == nil {
 		return nil, nil
 	}
 	id := o.next.Add(1)
 	if !o.URLs(urls) {
 		if o.Start != nil {
-			end := o.Start(Attempt{Connection: id, Kind: kind, Unattributed: "initial URLs outside declared literal-IP topology"})
-			end(Result{Unattributed: "connection unobserved"})
+			end := o.Start(Attempt{Connection: id, Kind: kind, Unattributed: ReasonInitialURLsOutside})
+			end(Result{Unattributed: ReasonConnectionUnobserved})
 		}
 		return nil, nil
 	}
 	d := &Dialer{observer: o, id: id, kind: kind, timeout: timeout}
 	opts := []nats.Option{nats.SetCustomDialer(d), nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
-		d.notify("disconnect", err)
-	}), nats.ReconnectHandler(func(_ *nats.Conn) { d.notify("reconnect", nil) })}
+		d.notify(EventDisconnect, err)
+	}), nats.ReconnectHandler(func(_ *nats.Conn) { d.notify(EventReconnect, nil) })}
 	if kind == OperatorInitial {
 		// Only this call site's MaxReconnects(-1) avoids nats.go's callback
 		// prefilter. Returning nil leaves server selection and backoff unchanged.
@@ -132,7 +159,7 @@ func (o *Observer) Options(kind string, urls []string, timeout time.Duration) (*
 type Dialer struct {
 	observer  *Observer
 	id        uint64
-	kind      string
+	kind      DialKind
 	timeout   time.Duration
 	connected atomic.Bool
 	outside   atomic.Bool
@@ -141,7 +168,7 @@ type Dialer struct {
 	pending   *window
 }
 
-func (d *Dialer) notify(kind string, err error) {
+func (d *Dialer) notify(kind EventKind, err error) {
 	if d.observer.Notify != nil {
 		d.observer.Notify(Event{Connection: d.id, Kind: kind, Error: err})
 	}
@@ -155,7 +182,7 @@ func (d *Dialer) Connected(err error) {
 	if err == nil {
 		d.connected.Store(true)
 	}
-	d.notify("connect-returned", err)
+	d.notify(EventConnectReturned, err)
 }
 
 func (d *Dialer) Dial(network, addr string) (net.Conn, error) {
@@ -173,10 +200,10 @@ func (d *Dialer) Dial(network, addr string) (net.Conn, error) {
 	}
 	// Check before dialing, not after a hostname has already been resolved.
 	if !d.observer.Declared(addr) {
-		a.Unattributed = "dial outside declared literal-IP topology"
+		a.Unattributed = ReasonDialOutside
 	}
 	if d.outside.Load() {
-		a.Unattributed = "reconnect URL outside declared literal-IP topology"
+		a.Unattributed = ReasonReconnectURLOutside
 	}
 	// Start is optional. Without it the window still bounds the dial and ends
 	// with no result to deliver.
@@ -193,7 +220,7 @@ func (d *Dialer) Dial(network, addr string) (net.Conn, error) {
 	// has exactly one host, and uses this same zero-value dialer with timeout T.
 	conn, err := (&net.Dialer{Timeout: d.timeout}).Dial(network, addr)
 	if err != nil {
-		w.finish(Result{Error: err.Error(), Unattributed: "dial failed before CONNECT"})
+		w.finish(Result{Error: err.Error(), Unattributed: ReasonDialFailed})
 		return conn, err
 	}
 	return &observedConn{Conn: conn, window: w}, nil
@@ -309,14 +336,14 @@ func (c *observedConn) Read(p []byte) (int, error) {
 func (c *observedConn) failed(err error, connected bool) {
 	r := Result{Error: err.Error()}
 	if !connected {
-		r.Unattributed = "connection ended before CONNECT"
+		r.Unattributed = ReasonEndedBeforeConnect
 	}
 	c.window.finish(r)
 }
 
 func (c *observedConn) Close() error {
 	err := c.Conn.Close()
-	result := Result{Unattributed: "connection closed before authorization answer"}
+	result := Result{Unattributed: ReasonClosedBeforeAnswer}
 	if err != nil {
 		result.Error = err.Error()
 	}

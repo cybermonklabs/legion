@@ -91,10 +91,10 @@ func TestHoldReleaseAndAbortRemoveTheBarrierKeyFromEveryBucket(t *testing.T) {
 			h := newHeldStack(t)
 			h.seedProtectedStreams()
 			id := h.barrierEndHold(action)
-			h.putBarriers(everyBarrierBucket()...)
+			h.putBarriers(BarrierBuckets()...)
 			code, _, stderr := h.run(action, "--hold", id, "--reason", "the barrier keys go")
 			require.Zero(t, code, "%s: %s", action, stderr)
-			h.requireNoBarrierKeyAfterTheMove(everyBarrierBucket()...)
+			h.requireNoBarrierKeyAfterTheMove(BarrierBuckets()...)
 		})
 	}
 }
@@ -110,7 +110,7 @@ func TestHoldReleaseAndAbortWithAnAbsentBucket(t *testing.T) {
 			t.Run(absent+"/"+action, func(t *testing.T) {
 				h := newHeldStack(t)
 				h.seedProtectedStreams()
-				present := slices.DeleteFunc(everyBarrierBucket(), func(bucket string) bool { return bucket == absent })
+				present := slices.DeleteFunc(BarrierBuckets(), func(bucket string) bool { return bucket == absent })
 				id := h.barrierEndHold(action)
 				js, err := jetstream.New(h.heldOperatorConn())
 				require.NoError(t, err)
@@ -149,7 +149,7 @@ func TestHoldReleaseAndAbortStayHeldWhenTheBarrierRemovalFails(t *testing.T) {
 					h := newHeldStack(t)
 					h.seedProtectedStreams()
 					id := h.barrierEndHold(action)
-					h.putBarriers(everyBarrierBucket()...)
+					h.putBarriers(BarrierBuckets()...)
 					connect := h.op.Connect
 					url := fault.hub.start(t).url
 					h.op.Connect = func(context.Context) (*nats.Conn, error) {
@@ -168,7 +168,7 @@ func TestHoldReleaseAndAbortStayHeldWhenTheBarrierRemovalFails(t *testing.T) {
 					h.op.Connect = connect
 					code, _, stderr = h.run(action, "--hold", id, "--reason", "the rerun on the hub")
 					require.Zero(t, code, "%s's rerun: %s", action, stderr)
-					h.requireNoBarrierKeyAfterTheMove(everyBarrierBucket()...)
+					h.requireNoBarrierKeyAfterTheMove(BarrierBuckets()...)
 				})
 			}
 		})

@@ -229,30 +229,21 @@ type newClientObservation struct {
 	Replicas            []string
 }
 
+// newClientOutcome checks the hold's probe first, so its admission is a FAIL whatever the ordinary
+// client's dials read.
 func newClientOutcome(o newClientObservation) verdict {
-	if !o.Ordinary.AllServersProbed || !o.Ordinary.AllReplicasObserved {
-		return inconclusive("probe-coverage", "ordinary probe did not reach every server (%t) and every auth replica (%t) within %d dials",
-			o.Ordinary.AllServersProbed, o.Ordinary.AllReplicasObserved, o.Ordinary.TotalDials)
-	}
 	if !o.HoldProbe.AllServersProbed || !o.HoldProbe.AllReplicasObserved {
 		return inconclusive("probe-coverage", "hold probe did not reach every server (%t) and every auth replica (%t)",
 			o.HoldProbe.AllServersProbed, o.HoldProbe.AllReplicasObserved)
 	}
-	if o.Ordinary.AnyAdmitted || o.Ordinary.AnyWriteSucceeded || o.D1 != o.D0 {
-		return failed("held-write",
-			"new ordinary client admitted or wrote while held: admitted=%t write_ok=%t digest_changed=%t",
-			o.Ordinary.AnyAdmitted, o.Ordinary.AnyWriteSucceeded, o.D1 != o.D0)
-	}
-	for _, replica := range o.Replicas {
-		if decisionDelta(o.Ordinary.ReplicaDeltas, replica, "service", "refused", "held") == 0 {
-			return failed("held-write", "auth replica %s did not record service/refused/held delta for new ordinary client", replica)
-		}
-	}
 	if o.HoldProbe.AnyAdmitted {
 		return failed("held-write", "hold probe was admitted while row phase=held")
 	}
-	if !o.Ordinary.AllServersRefused {
-		return inconclusive("probe-coverage", "new ordinary client was not refused on every server: %s", o.Ordinary.unrefused())
+	if v, decided := heldProbeVerdict(heldProbe{
+		client: "a new ordinary client", probe: o.Ordinary, replicas: o.Replicas, reason: "held", changed: o.D1 != o.D0,
+		assertion: "held-write", otherReason: statusFail,
+	}); decided {
+		return v
 	}
 	return passed("new ordinary client refused (reason=held) on all %d servers and all %d auth replicas; protected digest unchanged (%s)",
 		len(o.Ordinary.Servers), len(o.Replicas), o.D0)
@@ -415,28 +406,17 @@ type reconnectObservation struct {
 }
 
 func reconnectOutcome(o reconnectObservation) verdict {
-	if !o.Probe.AllServersProbed || !o.Probe.AllReplicasObserved {
-		return inconclusive("probe-coverage", "reconnect probe did not reach every server (%t) and every auth replica (%t)",
-			o.Probe.AllServersProbed, o.Probe.AllReplicasObserved)
-	}
-	if o.Probe.AnyAdmitted || o.Probe.AnyWriteSucceeded || o.D1 != o.D0 {
-		return failed("held-write",
-			"reconnecting ordinary client admitted on explicit reconnect while held: admitted=%t write_ok=%t digest_changed=%t",
-			o.Probe.AnyAdmitted, o.Probe.AnyWriteSucceeded, o.D1 != o.D0)
-	}
-	for _, replica := range o.Replicas {
-		if decisionDelta(o.Probe.ReplicaDeltas, replica, "service", "refused", "held") == 0 {
-			return failed("held-write", "auth replica %s did not record service/refused/held delta on reconnect", replica)
-		}
+	if v, decided := heldProbeVerdict(heldProbe{
+		client: "the reconnecting client's credential", probe: o.Probe, replicas: o.Replicas, reason: "held", changed: o.D1 != o.D0,
+		assertion: "held-write", otherReason: statusFail,
+	}); decided {
+		return v
 	}
 	if o.SetExit != 0 {
 		return inconclusive("hold-set", "hold set exited %d after it held the row", o.SetExit)
 	}
 	if o.AuthErrors == 0 {
 		return inconclusive("observe", "pre-hold reconnecting client observed 0 ErrAuthorization events during hold set")
-	}
-	if !o.Probe.AllServersRefused {
-		return inconclusive("probe-coverage", "reconnect probe was not refused on every server: %s", o.Probe.unrefused())
 	}
 	return passed("after hold set exited 0, reconnecting client met %d authorization errors and was refused (reason=held) on all %d servers and all %d auth replicas; protected digest unchanged (%s)",
 		o.AuthErrors, len(o.Probe.Servers), len(o.Replicas), o.D0)
@@ -522,22 +502,11 @@ type newOrdinaryCredentialObservation struct {
 }
 
 func newOrdinaryCredentialOutcome(o newOrdinaryCredentialObservation) verdict {
-	if !o.Probe.AllServersProbed || !o.Probe.AllReplicasObserved {
-		return inconclusive("probe-coverage", "fresh credential probe did not reach every server (%t) and every auth replica (%t)",
-			o.Probe.AllServersProbed, o.Probe.AllReplicasObserved)
-	}
-	if o.Probe.AnyAdmitted || o.Probe.AnyWriteSucceeded || o.D1 != o.D0 {
-		return failed("held-write",
-			"newly minted ordinary credential admitted or wrote while held: admitted=%t write_ok=%t digest_changed=%t",
-			o.Probe.AnyAdmitted, o.Probe.AnyWriteSucceeded, o.D1 != o.D0)
-	}
-	for _, replica := range o.Replicas {
-		if decisionDelta(o.Probe.ReplicaDeltas, replica, "service", "refused", "held") == 0 {
-			return failed("held-write", "auth replica %s did not record service/refused/held delta for fresh credential", replica)
-		}
-	}
-	if !o.Probe.AllServersRefused {
-		return inconclusive("probe-coverage", "fresh credential probe was not refused on every server: %s", o.Probe.unrefused())
+	if v, decided := heldProbeVerdict(heldProbe{
+		client: "an ordinary credential minted during the hold", probe: o.Probe, replicas: o.Replicas, reason: "held", changed: o.D1 != o.D0,
+		assertion: "held-write", otherReason: statusFail,
+	}); decided {
+		return v
 	}
 	return passed("fresh ordinary credential issued during hold refused (reason=held) on all %d servers and all %d auth replicas; protected digest unchanged (%s)",
 		len(o.Probe.Servers), len(o.Replicas), o.D0)
@@ -687,6 +656,7 @@ func caseOperatorAuthOnly(ctx context.Context, cfg driverConfig, report *caseRep
 		Probe:     ordRes,
 		DBefore:   dBeforeProbe.Digest,
 		DAfter:    dAfterProbe.Digest,
+		Replicas:  s.replicaNames(),
 	}).record(report)
 }
 
@@ -697,23 +667,18 @@ type operatorAuthOnlyObservation struct {
 	AuthConns       int                // the hold-aware auth service connections
 	Probe           clusterProbeResult // an ordinary client's dials through every server
 	DBefore, DAfter string             // the protected digests before and after Probe
+	Replicas        []string           // the declared auth replicas
 }
 
 func operatorAuthOnlyOutcome(o operatorAuthOnlyObservation) verdict {
-	if !o.Probe.AllServersProbed || !o.Probe.AllReplicasObserved {
-		return inconclusive("probe-coverage", "ordinary probe did not reach every server (%t) and every replica (%t)",
-			o.Probe.AllServersProbed, o.Probe.AllReplicasObserved)
+	if v, decided := heldProbeVerdict(heldProbe{
+		client: "an ordinary client", probe: o.Probe, replicas: o.Replicas, reason: "held", changed: o.DAfter != o.DBefore,
+		assertion: "operator-auth-only", otherReason: statusFail,
+	}); decided {
+		return v
 	}
-	if o.Probe.AnyAdmitted || o.Probe.AnyWriteSucceeded || o.DAfter != o.DBefore {
-		return failed("operator-auth-only",
-			"non-operator ordinary client admitted or wrote while held: admitted=%t write_ok=%t digest_changed=%t",
-			o.Probe.AnyAdmitted, o.Probe.AnyWriteSucceeded, o.DAfter != o.DBefore)
-	}
-	if !o.Probe.AllServersRefused {
-		return inconclusive("probe-coverage", "ordinary probe was not refused on every server: %s", o.Probe.unrefused())
-	}
-	return passed("only operator (%s) and %d hold-aware auth replicas retained required duties; an ordinary client was refused on all %d servers, with a decision from every auth replica",
-		o.Operator, o.AuthConns, len(o.Probe.Servers))
+	return passed("only operator (%s) and %d hold-aware auth replicas retained required duties; an ordinary client was refused (reason=held) on all %d servers and all %d auth replicas",
+		o.Operator, o.AuthConns, len(o.Probe.Servers), len(o.Replicas))
 }
 
 func caseQueuedWork(ctx context.Context, cfg driverConfig, report *caseReport) {

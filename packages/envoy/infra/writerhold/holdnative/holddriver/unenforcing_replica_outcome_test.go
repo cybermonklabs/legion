@@ -298,7 +298,7 @@ func TestUnenforcingReplicaAttributionWaitsForAPositiveDecision(t *testing.T) {
 			t.Fatal(err)
 		}
 		candidate := unenforcingReplicaCandidate{Candidate: 1, Connection: 1, Before: before}
-		if err := s.awaitUnenforcingReplicaAdmission(ctx, &candidate); err != nil {
+		if err := s.awaitAttribution(ctx, &candidate, unenforcingReplicaAdmission); err != nil {
 			t.Fatal(err)
 		}
 		if candidate.Replica != "broker-0" || decisionDelta(candidate.Deltas, "broker-0", "service", "admitted", "") != 1 ||
@@ -334,7 +334,7 @@ func TestUnenforcingReplicaAttributionKeepsMissingOrLateEvidenceUnknown(t *testi
 					Candidate: 1, Connection: 1,
 					Before: map[string]map[string]uint64{"broker-0": {}, "broker-1": {}},
 				}
-				err := s.awaitUnenforcingReplicaAdmission(ctx, &candidate)
+				err := s.awaitAttribution(ctx, &candidate, unenforcingReplicaAdmission)
 				if !errors.Is(err, context.DeadlineExceeded) || candidate.Replica != "" || candidate.Supplied {
 					t.Fatalf("attribution = %+v, %v; want inconclusive deadline, never supplied", candidate, err)
 				}
@@ -375,7 +375,7 @@ func TestUnenforcingReplicaAttributionDoesNotWaitAwayAmbiguityOrCounterLoss(t *t
 					return unenforcingReplicaAdmissionMetric(count), nil
 				})
 				candidate := unenforcingReplicaCandidate{Candidate: 1, Connection: 1, Before: row.before}
-				err := s.awaitUnenforcingReplicaAdmission(t.Context(), &candidate)
+				err := s.awaitAttribution(t.Context(), &candidate, unenforcingReplicaAdmission)
 				if err == nil || candidate.Replica != "" || candidate.After == nil || candidate.Deltas == nil ||
 					reads != 2 || !time.Now().Equal(started) {
 					t.Fatalf("attribution = %+v, %v after %d reads and %s; want one preserved ambiguous reading and no retry", candidate, err, reads, time.Since(started))
@@ -397,7 +397,7 @@ func TestUnenforcingReplicaCandidateErrorsConsumeTheSharedAllowanceWithoutRetry(
 	s.authorization, _ = newAuthorizationObserver(t.Context(), s, nil)
 	next := func(context.Context) (*nats.Conn, error) {
 		end := s.authorization.start(dialobserve.Attempt{Connection: 1, Kind: dialobserve.OperatorInitial})
-		defer end(dialobserve.Result{Unattributed: "dial failed before CONNECT"})
+		defer end(dialobserve.Result{Unattributed: dialobserve.ReasonDialFailed})
 		dials++
 		return nil, nats.ErrDisconnected
 	}

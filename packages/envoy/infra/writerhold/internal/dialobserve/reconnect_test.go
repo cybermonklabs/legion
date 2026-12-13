@@ -12,9 +12,9 @@ import (
 // a hostname before DNS, or installing this callback on NoReconnect probes breaks
 // one of these controls. No callback calls a *nats.Conn method.
 func TestReconnectObserverChecksPoolBeforeHostLookupWithoutSelecting(t *testing.T) {
-	for _, kind := range []string{OperatorInitial, Probe} {
+	for _, kind := range []DialKind{OperatorInitial, Probe} {
 		for _, address := range []string{"127.0.0.1:4222", "localhost:4222", "127.0.0.2:4222"} {
-			t.Run(kind+"/"+address, func(t *testing.T) {
+			t.Run(string(kind)+"/"+address, func(t *testing.T) {
 				var events []Event
 				o := &Observer{Addresses: map[string]struct{}{"127.0.0.1:4222": {}}, Notify: func(e Event) { events = append(events, e) }}
 				d, options := o.Options(kind, []string{"nats://127.0.0.1:4222"}, 10*time.Second)

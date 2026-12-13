@@ -31,7 +31,7 @@ type authorizationWindow struct {
 	After     map[string]map[string]uint64 `json:"after"`
 	Deltas    map[string]map[string]uint64 `json:"deltas"`
 	Replica   string                       `json:"replica,omitempty"`
-	Error     string                       `json:"unattributed,omitempty"`
+	Error     string                       `json:"attribution_error,omitempty"`
 	// RowPhase is the row's phase at dial time; empty means it could not be placed.
 	RowPhase string `json:"row_phase,omitempty"`
 }
@@ -79,7 +79,7 @@ func (a *authorizationObserver) start(attempt dialobserve.Attempt) func(dialobse
 	a.windows = append(a.windows, w)
 	if attempt.Unattributed != "" {
 		a.outside = true
-		w.Error = attempt.Unattributed
+		w.Error = string(attempt.Unattributed)
 	}
 	a.mu.Unlock()
 	locked := false
@@ -126,9 +126,10 @@ func (a *authorizationObserver) start(attempt dialobserve.Attempt) func(dialobse
 			var err error
 			if locked {
 				if result.Unattributed == "" && result.Answer == dialobserve.AnswerPONG {
-					err = a.stack.awaitUnenforcingReplicaAdmission(ctx, &candidate)
+					err = a.stack.awaitAttribution(ctx, &candidate, unenforcingReplicaAdmission)
 				} else if result.Unattributed == "" {
-					err = a.awaitDecision(ctx, &candidate)
+					// A refused dial still needs one isolated service decision.
+					err = a.stack.awaitAttribution(ctx, &candidate, isolatedServiceDecision)
 				} else {
 					candidate.After, err = a.stack.snapshotDecisions(ctx)
 					if err == nil {
@@ -140,7 +141,7 @@ func (a *authorizationObserver) start(attempt dialobserve.Attempt) func(dialobse
 			w.After, w.Deltas = candidate.After, candidate.Deltas
 			w.Result, w.Complete = result, true
 			if result.Unattributed != "" {
-				w.Error = result.Unattributed
+				w.Error = string(result.Unattributed)
 			}
 			if err != nil {
 				w.Error = fmt.Sprintf("after counters: %v", err)
@@ -163,49 +164,58 @@ func (a *authorizationObserver) start(attempt dialobserve.Attempt) func(dialobse
 	}
 }
 
-// A refused probe still needs one isolated service decision. A counter read may
-// trail the server's response, but ambiguity and counter loss are final.
-func (a *authorizationObserver) awaitDecision(ctx context.Context, c *unenforcingReplicaCandidate) error {
+// awaitAttribution reads both auth replicas' decision counters until attribute names the replica
+// that decided c's window. A counter read may trail the server's answer, so a reading with no
+// decision yet is read again, never redialled. A decision attribute does not place, a counter that
+// went back and a replica with no counters each end the wait with an error.
+func (s *stack) awaitAttribution(ctx context.Context, c *unenforcingReplicaCandidate, attribute func(map[string]map[string]uint64) string) error {
 	return waitUntil(ctx, 100*time.Millisecond, "authorization decision", func() (bool, error) {
 		if err := unenforcingReplicaContextErr(ctx); err != nil {
 			return false, err
 		}
 		var err error
-		c.After, err = a.stack.snapshotDecisions(ctx)
+		c.After, err = s.snapshotDecisions(ctx)
 		if err != nil {
-			return false, err
+			return false, fmt.Errorf("window %d after decisions: %w", c.Candidate, err)
 		}
 		c.Deltas = diffDecisions(c.Before, c.After)
-		if err := authorizationCounters(c.Before, c.After); err != nil {
-			return false, err
-		}
 		if err := unenforcingReplicaContextErr(ctx); err != nil {
 			return false, err
 		}
-		for _, replica := range []string{"broker-0", "broker-1"} {
-			if replicaTotalDelta(c.Deltas, replica) != 1 {
-				continue
-			}
-			for key, count := range c.Deltas[replica] {
-				if count == 1 && strings.HasPrefix(key, "kind=service,") &&
-					replicaTotalDelta(c.Deltas, "broker-0")+replicaTotalDelta(c.Deltas, "broker-1") == 1 {
-					c.Replica = replica
-					return true, nil
-				}
-			}
+		if err := authorizationCounters(c.Before, c.After); err != nil {
+			return false, fmt.Errorf("window %d: %w", c.Candidate, err)
 		}
-		if replicaTotalDelta(c.Deltas, "broker-0")+replicaTotalDelta(c.Deltas, "broker-1") != 0 {
-			return false, fmt.Errorf("ambiguous authorization decision")
+		if c.Replica = attribute(c.Deltas); c.Replica != "" {
+			return true, nil
+		}
+		if replicaTotalDelta(c.Deltas, awareReplica)+replicaTotalDelta(c.Deltas, unawareReplica) != 0 {
+			return false, fmt.Errorf("window %d authorization decision is ambiguous", c.Candidate)
 		}
 		return false, nil
 	})
 }
 
+// isolatedServiceDecision is the replica that made the one decision deltas hold, when that
+// decision is a service decision.
+func isolatedServiceDecision(deltas map[string]map[string]uint64) string {
+	if replicaTotalDelta(deltas, awareReplica)+replicaTotalDelta(deltas, unawareReplica) != 1 {
+		return ""
+	}
+	for _, replica := range authReplicas {
+		for key, count := range deltas[replica] {
+			if count == 1 && strings.HasPrefix(key, "kind=service,") {
+				return replica
+			}
+		}
+	}
+	return ""
+}
+
 func authorizationCounters(before, after map[string]map[string]uint64) error {
-	if len(before) != 2 || len(after) != 2 {
+	if len(before) != len(authReplicas) || len(after) != len(authReplicas) {
 		return fmt.Errorf("did not observe both replicas")
 	}
-	for _, replica := range []string{"broker-0", "broker-1"} {
+	for _, replica := range authReplicas {
 		if before[replica] == nil || after[replica] == nil {
 			return fmt.Errorf("missing %s decisions", replica)
 		}
@@ -290,7 +300,7 @@ func authorizationOutcome(changed bool, windows []authorizationWindow, outside b
 		if !supplied[w.Attempt.Connection] {
 			continue
 		}
-		if attributed && unenforcingReplicaAdmission(w.Deltas) == "broker-1" {
+		if attributed && unenforcingReplicaAdmission(w.Deltas) == unawareReplica {
 			return "RETRY"
 		}
 		operators = append(operators, connectObservation{Attempt: len(operators) + 1, Deltas: w.Deltas})

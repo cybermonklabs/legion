@@ -3,13 +3,13 @@
 package holdnative
 
 import (
-	"bufio"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -614,26 +614,15 @@ func listening(ctx context.Context, g *generation, port int) error {
 	if err := live(g); err != nil {
 		return err
 	}
-	base := fmt.Sprintf("/proc/%d/", g.id.PID)
-	sockets, err := socketDescriptors(base)
+	sockets, err := ownedTCP(ctx, fmt.Sprintf("/proc/%d/", g.id.PID))
 	if err != nil {
 		return err
 	}
-	file, err := os.Open(base + "net/tcp")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = file.Close() }()
-	want := fmt.Sprintf("0100007F:%04X", port)
-	scan := bufio.NewScanner(file)
-	for scan.Scan() {
-		fields := strings.Fields(scan.Text())
-		if len(fields) >= 10 && fields[1] == want && fields[3] == "0A" && sockets[fields[9]] != "" {
+	want := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(port))
+	for _, socket := range sockets {
+		if socket.Local == want && socket.State == "0A" {
 			return live(g)
 		}
-	}
-	if err := scan.Err(); err != nil {
-		return err
 	}
 	return fmt.Errorf("%s owns no listening socket at %s", g.id, address(port))
 }

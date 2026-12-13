@@ -96,7 +96,7 @@ func TestUnobservedOperatorAndProbeOptionsStayUnchanged(t *testing.T) {
 		t.Fatalf("probe options: %+v", probe)
 	}
 	var observer *dialobserve.Observer
-	for _, kind := range []string{dialobserve.OperatorInitial, dialobserve.Probe} {
+	for _, kind := range []dialobserve.DialKind{dialobserve.OperatorInitial, dialobserve.Probe} {
 		dialer, added := observer.Options(kind, []string{"nats://127.0.0.1:4222"}, 10*time.Second)
 		if dialer != nil || len(added) != 0 {
 			t.Fatal("nil observer added options")
@@ -208,10 +208,10 @@ waitReconnect:
 	for {
 		select {
 		case e := <-events:
-			if e.Kind == "disconnect" {
+			if e.Kind == dialobserve.EventDisconnect {
 				disconnected = true
 			}
-			if e.Kind == "reconnect" {
+			if e.Kind == dialobserve.EventReconnect {
 				if !disconnected {
 					t.Fatal("reconnect callback had no preceding disconnect")
 				}

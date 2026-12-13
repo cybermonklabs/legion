@@ -15,6 +15,7 @@ go_library(
         "report_binding.go",
         "report_observation.go",
         "stack.go",
+        "verdicts.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/writerhold/holdnative/holddriver",
     visibility = ["//visibility:private"],

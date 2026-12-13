@@ -81,6 +81,15 @@ type brokerReplica struct {
 	holdRead    bool
 }
 
+// The stack's two auth replicas, started in authReplicas' order. Only unawareReplica can run
+// without reading the hold row (stackOptions.replica1NoHoldRead).
+const (
+	awareReplica   = "broker-0"
+	unawareReplica = "broker-1"
+)
+
+var authReplicas = [...]string{awareReplica, unawareReplica}
+
 type stackOptions struct {
 	omitCIState        bool
 	replica1NoHoldRead bool
@@ -1042,7 +1051,7 @@ func (s *stack) startBrokers(ctx context.Context) error {
 	nativeBrokers := make([]holdnative.Broker, 0, len(holdReads))
 
 	for i, holdRead := range holdReads {
-		name := fmt.Sprintf("broker-%d", i)
+		name := authReplicas[i]
 		env := []string{
 			"PATH=/usr/bin:/bin",
 			"BROKER_DATABASE_URL=" + s.brokerPoolURL,
