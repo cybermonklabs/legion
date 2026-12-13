@@ -1,0 +1,2287 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/go-jose/go-jose/v4"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	personEmail    = "alice@example.test"
+	personGroup    = "dispatch-members"
+	signInClientID = "dispatch-client"
+	brokerSession  = "cap-bc-broker-sess"
+	preferenceHdr  = `return=representation; include="dispatch-recipients"`
+	oidcAudience   = "envoy-listener-e2e"
+	oidcPrincipal  = "system:serviceaccount:e2e:dispatch"
+	deliveryMode   = "aside"
+)
+
+type config struct {
+	outDir        string
+	pgURL         string
+	wCommit       string
+	bCommit       string
+	wCheckoutHead string
+	bCheckoutHead string
+	checkoutHead  string
+	natsdBin      string
+	bucketsBin    string
+	issuerBin     string
+	wListenerBin  string
+	wDispatchBin  string
+	bListenerBin  string
+	bDispatchBin  string
+	buildTimings  string
+	rtStoreKey    string
+}
+
+type buildTiming struct {
+	Label    string `json:"label"`
+	Artifact string `json:"artifact"`
+	SHA256   string `json:"sha256"`
+	Reused   bool   `json:"reused"`
+	BuildMS  int64  `json:"build_ms"`
+}
+
+type binaryIdentity struct {
+	Build           string `json:"build"`
+	Phase           string `json:"phase"`
+	Program         string `json:"program"`
+	SourceCommit    string `json:"source_commit"`
+	ExecutableSHA   string `json:"executable_sha256"`
+	ProcExeSHA      string `json:"proc_exe_sha256"`
+	HealthCommit    string `json:"health_commit,omitempty"`
+	GoVersionMFile  string `json:"go_version_m_file"`
+	GoVersionMSHA   string `json:"go_version_m_sha256"`
+	StartupMS       int64  `json:"startup_ms"`
+	IdentityBinding string `json:"identity_binding"`
+}
+
+type writeRecipientsSummary struct {
+	Present    bool    `json:"present"`
+	IsFinalKey bool    `json:"is_final_top_level_key"`
+	Known      *bool   `json:"known,omitempty"`
+	ItemCount  int     `json:"item_count"`
+	EventCount int     `json:"event_count"`
+	EventIDs   []int64 `json:"event_ids,omitempty"`
+	RawSHA256  string  `json:"raw_sha256,omitempty"`
+}
+
+type exchangeRecord struct {
+	Seq                     int                    `json:"seq"`
+	Label                   string                 `json:"label"`
+	Build                   string                 `json:"build"`
+	SourceCommit            string                 `json:"source_commit"`
+	Version                 string                 `json:"version"`
+	Variant                 string                 `json:"variant"`
+	RecipientState          string                 `json:"recipient_state"`
+	DeliveryMode            string                 `json:"delivery_mode"`
+	Caller                  string                 `json:"caller"`
+	KeyState                string                 `json:"key_state"`
+	FreshPrefer             bool                   `json:"fresh_prefer"`
+	Prefer                  bool                   `json:"prefer"`
+	PreferHeader            string                 `json:"prefer_header"`
+	Keyed                   bool                   `json:"keyed"`
+	KeySHA256               string                 `json:"key_sha256,omitempty"`
+	Method                  string                 `json:"method"`
+	Path                    string                 `json:"path"`
+	Directory               string                 `json:"directory"`
+	Status                  int                    `json:"status"`
+	Code                    string                 `json:"code,omitempty"`
+	RequestSHA256           string                 `json:"request_sha256"`
+	RequestRedactedSHA256   string                 `json:"request_redacted_sha256"`
+	RequestBytes            int                    `json:"request_bytes"`
+	ResponseSHA256          string                 `json:"response_sha256"`
+	ResponseBytes           int                    `json:"response_bytes"`
+	BodySHA256              string                 `json:"body_sha256"`
+	BodyBytes               int                    `json:"body_bytes"`
+	SafeHeaders             map[string]string      `json:"safe_headers,omitempty"`
+	HeaderNames             []string               `json:"header_names,omitempty"`
+	WriteRecipients         writeRecipientsSummary `json:"write_recipients"`
+	BroadcastIDSHA256       string                 `json:"broadcast_id_sha256,omitempty"`
+	BroadcastCreatedAt      string                 `json:"broadcast_created_at,omitempty"`
+	RequestStartDBClock     string                 `json:"request_start_db_clock"`
+	RequestEndDBClock       string                 `json:"request_end_db_clock"`
+	AnswerReadDBClock       string                 `json:"answer_read_db_clock"`
+	SettledReadDBClock      string                 `json:"settled_read_db_clock"`
+	CountsBefore            map[string]int64       `json:"counts_before"`
+	CountsAfter             map[string]int64       `json:"counts_after"`
+	CountsSettled           map[string]int64       `json:"counts_settled"`
+	ExchangeCountsDelta     map[string]int64       `json:"exchange_counts_delta"`
+	SettleCountsDelta       map[string]int64       `json:"settle_counts_delta"`
+	ListenerBefore          map[string]int64       `json:"listener_before"`
+	ListenerAfter           map[string]int64       `json:"listener_after"`
+	ListenerSettled         map[string]int64       `json:"listener_settled"`
+	ListenerExchangeDelta   map[string]int64       `json:"listener_exchange_delta"`
+	ListenerSettleDelta     map[string]int64       `json:"listener_settle_delta"`
+	KeyBeforeFound          bool                   `json:"key_before_found"`
+	KeyBeforeStatus         *int                   `json:"key_before_status,omitempty"`
+	KeyBeforeResponseNull   bool                   `json:"key_before_response_null"`
+	KeyBeforeResponseSHA    string                 `json:"key_before_response_sha256,omitempty"`
+	KeyBeforeHeadersSHA     string                 `json:"key_before_headers_sha256,omitempty"`
+	KeyBeforeRecoverySHA    string                 `json:"key_before_recovery_sha256,omitempty"`
+	KeyAfterFound           bool                   `json:"key_after_found"`
+	KeyAfterStatus          *int                   `json:"key_after_status,omitempty"`
+	KeyAfterResponseBytes   int                    `json:"key_after_response_bytes"`
+	KeyAfterResponseNull    bool                   `json:"key_after_response_null"`
+	KeyAfterResponseSHA     string                 `json:"key_after_response_sha256,omitempty"`
+	KeyAfterHeadersSHA      string                 `json:"key_after_headers_sha256,omitempty"`
+	KeyAfterRecoveryNull    bool                   `json:"key_after_recovery_null"`
+	KeyAfterRecoverySHA     string                 `json:"key_after_recovery_sha256,omitempty"`
+	KeyRowUnchanged         bool                   `json:"key_row_unchanged"`
+	DurationMS              int64                  `json:"duration_ms"`
+	RecoveryEligible        bool                   `json:"recovery_eligible"`
+	MutationDirectory       string                 `json:"mutation_directory,omitempty"`
+	ExchangeEventIDs        []int64                `json:"exchange_event_ids,omitempty"`
+	SettleEventIDs          []int64                `json:"settle_event_ids,omitempty"`
+	ExchangeEventCount      int                    `json:"exchange_event_count"`
+	SettleEventCount        int                    `json:"settle_event_count"`
+	ListenerExchangeCallNum int                    `json:"listener_exchange_call_count"`
+	ListenerSettleCallNum   int                    `json:"listener_settle_call_count"`
+}
+
+type manifest struct {
+	Kind                  string            `json:"kind"`
+	BaseEqualsHeadDevMode bool              `json:"base_equals_head_dev_mode"`
+	GeneratedAt           string            `json:"generated_at"`
+	WCommit               string            `json:"w_commit"`
+	BCommit               string            `json:"b_commit"`
+	WCheckoutHead         string            `json:"w_checkout_head"`
+	BCheckoutHead         string            `json:"b_checkout_head"`
+	DriverCheckoutHead    string            `json:"driver_checkout_head"`
+	RTStoreKey            string            `json:"rt_store_key,omitempty"`
+	BuildTimings          []buildTiming     `json:"build_timings"`
+	Binaries              []binaryIdentity  `json:"binaries"`
+	Identifiers           map[string]string `json:"identifier_sha256"`
+	Exchanges             []exchangeRecord  `json:"exchanges"`
+	Error                 string            `json:"error,omitempty"`
+}
+
+type recorder struct {
+	outDir   string
+	seq      int
+	manifest manifest
+}
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func sha256Hex(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+func envPair(name, value string) string {
+	return name + "=" + value
+}
+
+func bearerHeader(value string) http.Header {
+	return http.Header{"Authorization": {"Bearer " + value}}
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, err := rand.Read(b)
+	must(err)
+	return hex.EncodeToString(b)
+}
+
+func writeFile(path string, b []byte) {
+	must(os.MkdirAll(filepath.Dir(path), 0o700))
+	must(os.WriteFile(path, b, 0o600))
+}
+
+func writeJSON(path string, v any) {
+	b, err := json.MarshalIndent(v, "", "  ")
+	must(err)
+	writeFile(path, append(b, '\n'))
+}
+
+func (r *recorder) nextDir(label string) (int, string) {
+	r.seq++
+	clean := strings.NewReplacer("/", "__", " ", "_", ":", "_", "?", "-", "=", "-").Replace(label)
+	return r.seq, fmt.Sprintf("raw/%04d-%s", r.seq, clean)
+}
+
+func readBuildTimings(path string) ([]buildTiming, error) {
+	if path == "" {
+		return nil, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var out []buildTiming
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var bt buildTiming
+		if err := json.Unmarshal([]byte(line), &bt); err != nil {
+			return nil, err
+		}
+		out = append(out, bt)
+	}
+	return out, sc.Err()
+}
+
+func main() {
+	var cfg config
+	flag.StringVar(&cfg.outDir, "out", "", "private output directory")
+	flag.StringVar(&cfg.pgURL, "pg-url", "", "Postgres server URL")
+	flag.StringVar(&cfg.wCommit, "w-commit", "", "exact W commit")
+	flag.StringVar(&cfg.bCommit, "b-commit", "", "exact B commit")
+	flag.StringVar(&cfg.wCheckoutHead, "w-checkout-head", "", "actual W checkout HEAD")
+	flag.StringVar(&cfg.bCheckoutHead, "b-checkout-head", "", "actual B checkout HEAD")
+	flag.StringVar(&cfg.checkoutHead, "checkout-head", "", "capture driver checkout HEAD")
+	flag.StringVar(&cfg.natsdBin, "natsd", "", "natsd binary")
+	flag.StringVar(&cfg.bucketsBin, "fixturebuckets", "", "fixturebuckets binary")
+	flag.StringVar(&cfg.issuerBin, "issuer", "", "dev-oidc-issuer binary")
+	flag.StringVar(&cfg.wListenerBin, "w-listener", "", "W listener binary")
+	flag.StringVar(&cfg.wDispatchBin, "w-dispatch", "", "W dispatch binary")
+	flag.StringVar(&cfg.bListenerBin, "b-listener", "", "B listener binary")
+	flag.StringVar(&cfg.bDispatchBin, "b-dispatch", "", "B dispatch binary")
+	flag.StringVar(&cfg.buildTimings, "build-timings", "", "build timings jsonl")
+	flag.StringVar(&cfg.rtStoreKey, "rt-store-key", "", "RT_STORE_KEY")
+	flag.Parse()
+
+	if cfg.outDir == "" || cfg.pgURL == "" {
+		fmt.Fprintln(os.Stderr, "capture-broadcast-paths: -out and -pg-url are required")
+		os.Exit(2)
+	}
+	timings, err := readBuildTimings(cfg.buildTimings)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "capture-broadcast-paths: read build timings: %v\n", err)
+		os.Exit(1)
+	}
+	rec := &recorder{
+		outDir: cfg.outDir,
+		manifest: manifest{
+			Kind:                  "new-native-w6ce-b9e78-broadcast-evidence",
+			BaseEqualsHeadDevMode: false,
+			GeneratedAt:           time.Now().UTC().Format(time.RFC3339),
+			WCommit:               cfg.wCommit,
+			BCommit:               cfg.bCommit,
+			WCheckoutHead:         cfg.wCheckoutHead,
+			BCheckoutHead:         cfg.bCheckoutHead,
+			DriverCheckoutHead:    cfg.checkoutHead,
+			RTStoreKey:            cfg.rtStoreKey,
+			BuildTimings:          timings,
+			Identifiers:           map[string]string{},
+		},
+	}
+
+	var runErr error
+	func() {
+		defer func() {
+			if v := recover(); v != nil {
+				runErr = fmt.Errorf("panic: %v", v)
+			}
+		}()
+		for _, b := range []struct {
+			role, commit, listenerBin, dispatchBin string
+		}{
+			{"W", cfg.wCommit, cfg.wListenerBin, cfg.wDispatchBin},
+			{"B", cfg.bCommit, cfg.bListenerBin, cfg.bDispatchBin},
+		} {
+			if err := runStandaloneBuild(cfg, rec, b.role, b.commit, b.listenerBin, b.dispatchBin); err != nil {
+				runErr = fmt.Errorf("%s: %w", b.role, err)
+				return
+			}
+		}
+		if err := runLegacyWtoB(cfg, rec); err != nil {
+			runErr = fmt.Errorf("W-to-B legacy: %w", err)
+			return
+		}
+	}()
+
+	if runErr != nil {
+		rec.manifest.Error = runErr.Error()
+	}
+	manifestPath := filepath.Join(cfg.outDir, "manifest-broadcast-paths.json")
+	writeJSON(manifestPath, rec.manifest)
+	mSHA, _ := fileSHA256(manifestPath)
+	fmt.Printf("capture-broadcast-paths: exchanges=%d manifest_sha256=%s success=%t\n", len(rec.manifest.Exchanges), mSHA, runErr == nil)
+	if runErr != nil {
+		fmt.Fprintf(os.Stderr, "capture-broadcast-paths: failed error_sha256=%s\n", sha256Hex([]byte(runErr.Error())))
+		os.Exit(1)
+	}
+}
+
+type runningProc struct {
+	cmd  *exec.Cmd
+	logF *os.File
+	done chan error
+}
+
+func startProc(binary string, args []string, logPath string, env []string, extraFiles []*os.File, dir string) (*runningProc, error) {
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(binary, args...)
+	cmd.Stdout, cmd.Stderr = f, f
+	cmd.Env = env
+	cmd.ExtraFiles = extraFiles
+	cmd.Dir = dir
+	if err := cmd.Start(); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	p := &runningProc{cmd: cmd, logF: f, done: make(chan error, 1)}
+	go func() {
+		p.done <- cmd.Wait()
+		close(p.done)
+	}()
+	return p, nil
+}
+
+func (p *runningProc) stop() {
+	if p == nil || p.cmd == nil || p.cmd.Process == nil {
+		return
+	}
+	_ = p.cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-p.done:
+	case <-time.After(15 * time.Second):
+		_ = p.cmd.Process.Kill()
+		<-p.done
+	}
+	_ = p.logF.Close()
+}
+
+func holdLoopbackPort() (net.Listener, *os.File, int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	tcpLn := ln.(*net.TCPListener)
+	f, err := tcpLn.File()
+	if err != nil {
+		_ = ln.Close()
+		return nil, nil, 0, err
+	}
+	return ln, f, tcpLn.Addr().(*net.TCPAddr).Port, nil
+}
+
+func awaitUntil(what string, limit time.Duration, fn func() bool) error {
+	deadline := time.Now().Add(limit)
+	for {
+		if fn() {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out waiting for %s", what)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func createIsolatedDB(adminURL, prefix string) (string, func(), error) {
+	u, err := url.Parse(adminURL)
+	if err != nil {
+		return "", nil, err
+	}
+	name := prefix + "_" + randomHex(6)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, adminURL)
+	if err != nil {
+		return "", nil, err
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+" template template1 strategy file_copy"); err != nil {
+		return "", nil, err
+	}
+	if _, err := conn.Exec(ctx, "alter database "+pgx.Identifier{name}.Sanitize()+" set jit = off"); err != nil {
+		_, _ = conn.Exec(ctx, "drop database if exists "+pgx.Identifier{name}.Sanitize()+" with (force)")
+		return "", nil, err
+	}
+	u.Path = "/" + name
+	drop := func() {
+		dctx, dcancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer dcancel()
+		c, err := pgx.Connect(dctx, adminURL)
+		if err != nil {
+			return
+		}
+		defer c.Close(dctx)
+		_, _ = c.Exec(dctx, "drop database if exists "+pgx.Identifier{name}.Sanitize()+" with (force)")
+	}
+	return u.String(), drop, nil
+}
+
+func doJSON(method, target string, hdr http.Header, body any) (int, []byte, http.Header, error) {
+	var raw []byte
+	if body != nil {
+		var err error
+		raw, err = json.Marshal(body)
+		if err != nil {
+			return 0, nil, nil, err
+		}
+	}
+	req, err := http.NewRequest(method, target, bytes.NewReader(raw))
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	if hdr != nil {
+		req.Header = hdr.Clone()
+	}
+	if body != nil && req.Header.Get("Content-Type") == "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	defer resp.Body.Close()
+	out, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, out, resp.Header, err
+}
+
+func recordBinaryIdentity(rec *recorder, proc *runningProc, role, phase, program, commit, binary, healthCommit string, startupMS int64, binding string) error {
+	binSHA, err := fileSHA256(binary)
+	if err != nil {
+		return err
+	}
+	procSHA, err := fileSHA256(fmt.Sprintf("/proc/%d/exe", proc.cmd.Process.Pid))
+	if err != nil {
+		return err
+	}
+	if procSHA != binSHA {
+		return fmt.Errorf("%s %s /proc/exe sha=%s != binary sha=%s", role, program, procSHA, binSHA)
+	}
+	info, err := exec.Command("go", "version", "-m", binary).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("go version -m %s: %w", binary, err)
+	}
+	rel := filepath.Join("provenance", strings.ToLower(phase)+"-"+program+".go-version-m.txt")
+	writeFile(filepath.Join(rec.outDir, rel), info)
+	rec.manifest.Binaries = append(rec.manifest.Binaries, binaryIdentity{
+		Build:           role,
+		Phase:           phase,
+		Program:         program,
+		SourceCommit:    commit,
+		ExecutableSHA:   binSHA,
+		ProcExeSHA:      procSHA,
+		HealthCommit:    healthCommit,
+		GoVersionMFile:  rel,
+		GoVersionMSHA:   sha256Hex(info),
+		StartupMS:       startupMS,
+		IdentityBinding: binding,
+	})
+	fmt.Printf("capture-broadcast-paths: started phase=%s build=%s program=%s commit=%s sha256=%s\n", phase, role, program, commit, binSHA)
+	return nil
+}
+
+type listenerCall struct {
+	Index           int    `json:"index"`
+	Method          string `json:"method"`
+	Path            string `json:"path"`
+	RawQuery        string `json:"raw_query,omitempty"`
+	Status          int    `json:"status"`
+	SendEventID     string `json:"send_event_id,omitempty"`
+	SendKept        *bool  `json:"send_kept,omitempty"`
+	ResponseBodySHA string `json:"response_body_sha256,omitempty"`
+	StartedAt       string `json:"started_at"`
+	EndedAt         string `json:"ended_at"`
+}
+
+type listenerProxy struct {
+	mu       sync.Mutex
+	counts   map[string]int64
+	calls    []listenerCall
+	sendGate chan struct{}
+	server   *httptest.Server
+}
+
+type captureWriter struct {
+	http.ResponseWriter
+	status int
+	body   bytes.Buffer
+}
+
+func (c *captureWriter) WriteHeader(code int) {
+	c.status = code
+	c.ResponseWriter.WriteHeader(code)
+}
+
+func (c *captureWriter) Write(p []byte) (int, error) {
+	if c.body.Len() < 64<<10 {
+		c.body.Write(p)
+	}
+	return c.ResponseWriter.Write(p)
+}
+
+func (c *captureWriter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
+
+func newListenerProxy(target string) (*listenerProxy, error) {
+	u, err := url.Parse(target)
+	if err != nil {
+		return nil, err
+	}
+	lp := &listenerProxy{counts: map[string]int64{
+		"requests":          0,
+		"in_flight":         0,
+		"destination_reads": 0,
+		"interests_reads":   0,
+		"registry_reads":    0,
+		"role_reads":        0,
+		"successors_reads":  0,
+		"sessions_reads":    0,
+		"sends":             0,
+	}}
+	rp := httputil.NewSingleHostReverseProxy(u)
+	lp.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now().UTC()
+		lp.mu.Lock()
+		lp.counts["requests"]++
+		lp.counts["in_flight"]++
+		if r.Method == http.MethodGet {
+			switch {
+			case strings.HasPrefix(r.URL.Path, "/v1/interests"):
+				lp.counts["interests_reads"]++
+				lp.counts["destination_reads"]++
+			case strings.HasPrefix(r.URL.Path, "/v1/registry/"):
+				lp.counts["registry_reads"]++
+				lp.counts["destination_reads"]++
+			case strings.HasPrefix(r.URL.Path, "/v1/roles/"):
+				lp.counts["role_reads"]++
+				lp.counts["destination_reads"]++
+			case strings.HasPrefix(r.URL.Path, "/v1/sessions/") && strings.HasSuffix(r.URL.Path, "/successors"):
+				lp.counts["successors_reads"]++
+				lp.counts["destination_reads"]++
+			case r.URL.Path == "/v1/sessions":
+				lp.counts["sessions_reads"]++
+				lp.counts["destination_reads"]++
+			}
+		}
+		isSend := r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/messages/")
+		var gate chan struct{}
+		if isSend {
+			lp.counts["sends"]++
+			gate = lp.sendGate
+		}
+		lp.mu.Unlock()
+
+		if gate != nil {
+			select {
+			case <-gate:
+			case <-r.Context().Done():
+			}
+		}
+
+		cw := &captureWriter{ResponseWriter: w, status: http.StatusOK}
+		rp.ServeHTTP(cw, r)
+
+		call := listenerCall{
+			Method:          r.Method,
+			Path:            r.URL.Path,
+			RawQuery:        r.URL.RawQuery,
+			Status:          cw.status,
+			ResponseBodySHA: sha256Hex(cw.body.Bytes()),
+			StartedAt:       started.Format(time.RFC3339Nano),
+			EndedAt:         time.Now().UTC().Format(time.RFC3339Nano),
+		}
+		if isSend {
+			var sendAns struct {
+				EventID string `json:"event_id"`
+				Kept    *bool  `json:"kept"`
+			}
+			if json.Unmarshal(cw.body.Bytes(), &sendAns) == nil {
+				call.SendEventID = sendAns.EventID
+				call.SendKept = sendAns.Kept
+			}
+		}
+
+		lp.mu.Lock()
+		lp.counts["in_flight"]--
+		call.Index = len(lp.calls)
+		lp.calls = append(lp.calls, call)
+		lp.mu.Unlock()
+	}))
+	return lp, nil
+}
+
+func (lp *listenerProxy) snapshot() (map[string]int64, int) {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	out := make(map[string]int64, len(lp.counts))
+	for k, v := range lp.counts {
+		out[k] = v
+	}
+	return out, len(lp.calls)
+}
+
+func (lp *listenerProxy) callsBetween(start, end int) []listenerCall {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	if start < 0 {
+		start = 0
+	}
+	if end > len(lp.calls) {
+		end = len(lp.calls)
+	}
+	if start >= end {
+		return []listenerCall{}
+	}
+	out := make([]listenerCall, end-start)
+	copy(out, lp.calls[start:end])
+	return out
+}
+
+func (lp *listenerProxy) holdSends() {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	if lp.sendGate == nil {
+		lp.sendGate = make(chan struct{})
+	}
+}
+
+func (lp *listenerProxy) releaseSends() {
+	lp.mu.Lock()
+	gate := lp.sendGate
+	lp.sendGate = nil
+	lp.mu.Unlock()
+	if gate != nil {
+		close(gate)
+	}
+}
+
+func (lp *listenerProxy) saveAll(path string) {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	writeJSON(path, map[string]any{"counts": lp.counts, "calls": lp.calls})
+}
+
+type brokerIntrospection struct {
+	Active       bool   `json:"active"`
+	Session      string `json:"session,omitempty"`
+	Person       string `json:"person,omitempty"`
+	ProjectScope string `json:"project_scope,omitempty"`
+	Scope        string `json:"scope,omitempty"`
+	ExpiresAt    int64  `json:"exp,omitempty"`
+	ClientID     string `json:"client_id,omitempty"`
+	Thumbprint   string `json:"jkt,omitempty"`
+}
+
+type dpopSigner struct {
+	key   *ecdsa.PrivateKey
+	jkt   string
+	token string
+	ath   string
+}
+
+func newDPoPSigner() (*dpopSigner, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	thumb, err := (&jose.JSONWebKey{Key: &key.PublicKey}).Thumbprint(crypto.SHA256)
+	if err != nil {
+		return nil, err
+	}
+	token := randomHex(24)
+	sum := sha256.Sum256([]byte(token))
+	return &dpopSigner{
+		key:   key,
+		jkt:   base64.RawURLEncoding.EncodeToString(thumb),
+		token: token,
+		ath:   base64.RawURLEncoding.EncodeToString(sum[:]),
+	}, nil
+}
+
+func (d *dpopSigner) headers(method, fullURL string) (http.Header, error) {
+	u, err := url.Parse(fullURL)
+	if err != nil {
+		return nil, err
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: d.key},
+		(&jose.SignerOptions{EmbedJWK: true}).WithType("dpop+jwt"))
+	if err != nil {
+		return nil, err
+	}
+	payload, err := json.Marshal(map[string]any{
+		"jti": uuid.NewString(),
+		"htm": strings.ToUpper(method),
+		"htu": u.Scheme + "://" + u.Host + u.Path,
+		"iat": time.Now().Unix(),
+		"ath": d.ath,
+	})
+	if err != nil {
+		return nil, err
+	}
+	signed, err := signer.Sign(payload)
+	if err != nil {
+		return nil, err
+	}
+	proof, err := signed.CompactSerialize()
+	if err != nil {
+		return nil, err
+	}
+	h := http.Header{}
+	h.Set("Authorization", "DPoP "+d.token)
+	h.Set("DPoP", proof)
+	return h, nil
+}
+
+func startBrokerStub(signer *dpopSigner) *httptest.Server {
+	answer := brokerIntrospection{
+		Active:       true,
+		Session:      brokerSession,
+		Person:       personEmail,
+		ProjectScope: "person",
+		Scope:        "dispatch.write",
+		ExpiresAt:    time.Now().Add(2 * time.Hour).Unix(),
+		ClientID:     "dispatch-token-exchange",
+		Thumbprint:   signer.jkt,
+	}
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/oauth/introspect" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.PostForm.Get("token") != signer.token {
+			_ = json.NewEncoder(w).Encode(brokerIntrospection{Active: false})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(answer)
+	}))
+}
+
+type callerSpec struct {
+	name     string
+	accepted bool
+	headers  func(method, fullURL string) (http.Header, error)
+}
+
+type stackInfra struct {
+	workDir        string
+	logsDir        string
+	dbURL          string
+	natsURL        string
+	issuerURL      string
+	oidcTokenFile  string
+	clientSecret   string
+	apiToken       string
+	agentToken     string
+	signingKey     string
+	brokerURL      string
+	brokerAcctFile string
+	dpop           *dpopSigner
+	cleanups       []func()
+}
+
+func (s *stackInfra) close() {
+	for i := len(s.cleanups) - 1; i >= 0; i-- {
+		s.cleanups[i]()
+	}
+}
+
+func startInfra(cfg config, tag string) (*stackInfra, error) {
+	s := &stackInfra{
+		logsDir:      filepath.Join(cfg.outDir, "logs"),
+		clientSecret: randomHex(20),
+		apiToken:     randomHex(24),
+		agentToken:   randomHex(24),
+		signingKey:   randomHex(32),
+	}
+	must(os.MkdirAll(s.logsDir, 0o700))
+
+	workDir, err := os.MkdirTemp("", "l3242-capbc-"+tag+"-*")
+	if err != nil {
+		return nil, err
+	}
+	s.workDir = workDir
+	s.cleanups = append(s.cleanups, func() { _ = os.RemoveAll(workDir) })
+
+	dbURL, dropDB, err := createIsolatedDB(cfg.pgURL, "l3242_capbc_"+tag)
+	if err != nil {
+		s.close()
+		return nil, fmt.Errorf("create db: %w", err)
+	}
+	s.dbURL = dbURL
+	s.cleanups = append(s.cleanups, dropDB)
+
+	natsStore := filepath.Join(workDir, "nats-store")
+	must(os.MkdirAll(natsStore, 0o700))
+	natsLog := filepath.Join(s.logsDir, tag+"-nats.log")
+	natsProc, err := startProc(cfg.natsdBin, []string{"-a", "127.0.0.1", "-p", "-1", "-store_dir", natsStore, "-envoy-stream"}, natsLog, os.Environ(), nil, workDir)
+	if err != nil {
+		s.close()
+		return nil, fmt.Errorf("start natsd: %w", err)
+	}
+	s.cleanups = append(s.cleanups, natsProc.stop)
+
+	natsRe := regexp.MustCompile(`Listening for client connections on (127\.0\.0\.1:[0-9]+)`)
+	if err := awaitUntil("natsd ENVOY_NOTIFICATIONS", 60*time.Second, func() bool {
+		b, _ := os.ReadFile(natsLog)
+		if !bytes.Contains(b, []byte("natsd: provisioned ENVOY_NOTIFICATIONS")) {
+			return false
+		}
+		if m := natsRe.FindSubmatch(b); len(m) == 2 {
+			s.natsURL = "nats://" + string(m[1])
+			return true
+		}
+		return false
+	}); err != nil {
+		s.close()
+		return nil, err
+	}
+
+	fbOut, err := exec.Command(cfg.bucketsBin, "-url", s.natsURL, "-replicas", "1").CombinedOutput()
+	writeFile(filepath.Join(s.logsDir, tag+"-fixturebuckets.log"), fbOut)
+	if err != nil {
+		s.close()
+		return nil, fmt.Errorf("fixturebuckets: %w", err)
+	}
+
+	secretFile := filepath.Join(workDir, "oidc-client-cred")
+	writeFile(secretFile, []byte(s.clientSecret+"\n"))
+	s.oidcTokenFile = filepath.Join(workDir, "dispatch-oidc-cred")
+	issuerLog := filepath.Join(s.logsDir, tag+"-issuer.log")
+	issuerArgs := []string{
+		"--token", oidcAudience + "=" + oidcPrincipal + "=" + s.oidcTokenFile,
+		"--code-flow", signInClientID + "=" + secretFile + "=http://127.0.0.1/auth/callback",
+		"--sign-in-as", personEmail,
+		"--sign-in-group", personGroup,
+	}
+	issuerProc, err := startProc(cfg.issuerBin, issuerArgs, issuerLog, os.Environ(), nil, workDir)
+	if err != nil {
+		s.close()
+		return nil, fmt.Errorf("start issuer: %w", err)
+	}
+	s.cleanups = append(s.cleanups, issuerProc.stop)
+
+	issuerRe := regexp.MustCompile(`issuer listening url=([^ \n]+)`)
+	if err := awaitUntil("dev-oidc-issuer", 30*time.Second, func() bool {
+		b, _ := os.ReadFile(issuerLog)
+		m := issuerRe.FindSubmatch(b)
+		if len(m) != 2 {
+			return false
+		}
+		st, err := os.Stat(s.oidcTokenFile)
+		if err == nil && st.Size() > 0 {
+			s.issuerURL = string(m[1])
+			return true
+		}
+		return false
+	}); err != nil {
+		s.close()
+		return nil, err
+	}
+
+	signer, err := newDPoPSigner()
+	if err != nil {
+		s.close()
+		return nil, err
+	}
+	s.dpop = signer
+	broker := startBrokerStub(signer)
+	s.brokerURL = broker.URL
+	s.cleanups = append(s.cleanups, broker.Close)
+	s.brokerAcctFile = filepath.Join(workDir, "broker-account-cred")
+	writeFile(s.brokerAcctFile, []byte(randomHex(24)+"\n"))
+	return s, nil
+}
+
+type runningPair struct {
+	listenerProc *runningProc
+	listenerURL  string
+	proxy        *listenerProxy
+	dispatchProc *runningProc
+	dispatchURL  string
+}
+
+func (p *runningPair) stop() {
+	if p.dispatchProc != nil {
+		p.dispatchProc.stop()
+	}
+	if p.proxy != nil {
+		p.proxy.server.Close()
+	}
+	if p.listenerProc != nil {
+		p.listenerProc.stop()
+	}
+}
+
+func startPair(rec *recorder, infra *stackInfra, role, phase, commit, listenerBin, dispatchBin string) (*runningPair, error) {
+	tag := strings.ToLower(phase)
+	ln, fd, lstPort, err := holdLoopbackPort()
+	if err != nil {
+		return nil, err
+	}
+	lstBase := fmt.Sprintf("http://127.0.0.1:%d", lstPort)
+	machineTag, _, _ := strings.Cut(tag, "-")
+	lstEnv := []string{
+		envPair("PATH", os.Getenv("PATH")),
+		envPair("HOME", "/nonexistent"),
+		envPair("PORT", strconv.Itoa(lstPort)),
+		envPair("ENVOY_LISTEN_FD", "3"),
+		envPair("ENVOY_LISTEN_HOST", "127.0.0.1"),
+		envPair("ENVOY_MACHINE_ID", "cap-bc-"+machineTag),
+		envPair("NATS_URLS", infra.natsURL),
+		envPair("ENVOY_API_TOKEN", infra.apiToken),
+		envPair("ENVOY_OIDC_ISSUER", infra.issuerURL),
+		envPair("ENVOY_OIDC_AUDIENCE", oidcAudience),
+		envPair("ENVOY_DISPATCH_PRINCIPAL", oidcPrincipal),
+	}
+	t0 := time.Now()
+	lstProc, err := startProc(listenerBin, nil, filepath.Join(infra.logsDir, tag+"-listener.log"), lstEnv, []*os.File{fd}, infra.workDir)
+	_ = fd.Close()
+	_ = ln.Close()
+	if err != nil {
+		return nil, fmt.Errorf("start listener: %w", err)
+	}
+	pair := &runningPair{listenerProc: lstProc, listenerURL: lstBase}
+	if err := awaitUntil("listener /v1/sessions", 60*time.Second, func() bool {
+		st, _, _, err := doJSON(http.MethodGet, lstBase+"/v1/sessions", bearerHeader(infra.apiToken), nil)
+		return err == nil && st == http.StatusOK
+	}); err != nil {
+		pair.stop()
+		return nil, err
+	}
+	if err := recordBinaryIdentity(rec, lstProc, role, phase, "envoy-listener", commit, listenerBin, "", time.Since(t0).Milliseconds(),
+		"listener /healthz serves no commit; bound by /proc/<pid>/exe sha256 and go version -m"); err != nil {
+		pair.stop()
+		return nil, err
+	}
+
+	proxy, err := newListenerProxy(lstBase)
+	if err != nil {
+		pair.stop()
+		return nil, err
+	}
+	pair.proxy = proxy
+
+	dln, dfd, dispPort, err := holdLoopbackPort()
+	if err != nil {
+		pair.stop()
+		return nil, err
+	}
+	dispBase := fmt.Sprintf("http://127.0.0.1:%d", dispPort)
+	dispHome := filepath.Join(infra.workDir, "disp-home-"+tag)
+	must(os.MkdirAll(dispHome, 0o700))
+	dispEnv := []string{
+		envPair("PATH", os.Getenv("PATH")),
+		envPair("HOME", dispHome),
+		envPair("XDG_CONFIG_HOME", dispHome),
+		envPair("XDG_DATA_HOME", dispHome),
+		envPair("TMPDIR", infra.workDir),
+		envPair("DATABASE_URL", infra.dbURL),
+		envPair("DISPATCH_LISTEN_HOST", "127.0.0.1"),
+		envPair("DISPATCH_PORT", strconv.Itoa(dispPort)),
+		envPair("DISPATCH_LISTEN_FD", "3"),
+		envPair("DISPATCH_SERVER_URL", dispBase),
+		envPair("DISPATCH_WEB_DIST", dispHome),
+		envPair("DISPATCH_SIGNING_KEY", infra.signingKey),
+		envPair("DISPATCH_IDENTITY", "cookie"),
+		envPair("DISPATCH_INSECURE_COOKIE", "1"),
+		envPair("DISPATCH_SIGNIN_ISSUER", infra.issuerURL),
+		envPair("DISPATCH_SIGNIN_CLIENT_ID", signInClientID),
+		envPair("DISPATCH_SIGNIN_CLIENT_SECRET", infra.clientSecret),
+		envPair("DISPATCH_SIGNIN_GROUP", personGroup),
+		envPair("DISPATCH_AGENT_TOKEN", infra.agentToken),
+		envPair("DISPATCH_AGENT_SECRETS_URL", infra.brokerURL),
+		envPair("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", infra.brokerAcctFile),
+		envPair("NATS_URLS", infra.natsURL),
+		envPair("ENVOY_URL", proxy.server.URL),
+		envPair("ENVOY_TOKEN", infra.apiToken),
+		envPair("ENVOY_ACCOUNT_TOKEN_FILE", infra.oidcTokenFile),
+	}
+	t0 = time.Now()
+	dispProc, err := startProc(dispatchBin, nil, filepath.Join(infra.logsDir, tag+"-dispatch.log"), dispEnv, []*os.File{dfd}, dispHome)
+	_ = dfd.Close()
+	_ = dln.Close()
+	if err != nil {
+		pair.stop()
+		return nil, fmt.Errorf("start dispatch: %w", err)
+	}
+	pair.dispatchProc = dispProc
+	pair.dispatchURL = dispBase
+
+	var healthCommit string
+	if err := awaitUntil("dispatch /healthz", 120*time.Second, func() bool {
+		select {
+		case <-dispProc.done:
+			return false
+		default:
+		}
+		st, body, _, err := doJSON(http.MethodGet, dispBase+"/healthz", nil, nil)
+		if err != nil || st != http.StatusOK {
+			return false
+		}
+		var h struct {
+			OK     bool    `json:"ok"`
+			Commit *string `json:"commit"`
+		}
+		if json.Unmarshal(body, &h) == nil && h.OK && h.Commit != nil {
+			healthCommit = *h.Commit
+			return true
+		}
+		return false
+	}); err != nil {
+		pair.stop()
+		return nil, err
+	}
+	if healthCommit != commit {
+		pair.stop()
+		return nil, fmt.Errorf("dispatch %s /healthz commit=%q want %q", role, healthCommit, commit)
+	}
+	if err := recordBinaryIdentity(rec, dispProc, role, phase, "envoy-dispatch", commit, dispatchBin, healthCommit, time.Since(t0).Milliseconds(),
+		"bound by /proc/<pid>/exe sha256, /healthz commit, and go version -m"); err != nil {
+		pair.stop()
+		return nil, err
+	}
+	return pair, nil
+}
+
+type buildEnv struct {
+	rec           *recorder
+	role          string
+	commit        string
+	listenerURL   string
+	dispatchURL   string
+	apiToken      string
+	agentToken    string
+	cookie        *http.Cookie
+	personalToken string
+	readToken     string
+	dpop          *dpopSigner
+	conn          *pgx.Conn
+	proxy         *listenerProxy
+}
+
+func runStandaloneBuild(cfg config, rec *recorder, role, commit, listenerBin, dispatchBin string) error {
+	tag := strings.ToLower(role)
+	infra, err := startInfra(cfg, tag)
+	if err != nil {
+		return err
+	}
+	defer infra.close()
+
+	pair, err := startPair(rec, infra, role, tag, commit, listenerBin, dispatchBin)
+	if err != nil {
+		return err
+	}
+	defer pair.stop()
+	defer pair.proxy.saveAll(filepath.Join(cfg.outDir, "raw", tag+"-all-listener-calls.json"))
+
+	conn, err := pgx.Connect(context.Background(), infra.dbURL)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(context.Background())
+
+	e := &buildEnv{
+		rec:         rec,
+		role:        role,
+		commit:      commit,
+		listenerURL: pair.listenerURL,
+		dispatchURL: pair.dispatchURL,
+		apiToken:    infra.apiToken,
+		agentToken:  infra.agentToken,
+		dpop:        infra.dpop,
+		conn:        conn,
+		proxy:       pair.proxy,
+	}
+	return e.suite()
+}
+
+type legacySeed struct {
+	version       string
+	callerName    string
+	state         string
+	variantName   string
+	excludedTitle string
+	preferred     bool
+	sessionIDs    []string
+	storedKey     string
+	storedBcastID string
+	lostKey       string
+	lostBcastID   string
+	lostMutDir    string
+}
+
+func runLegacyWtoB(cfg config, rec *recorder) error {
+	infra, err := startInfra(cfg, "w2b")
+	if err != nil {
+		return err
+	}
+	defer infra.close()
+
+	wPair, err := startPair(rec, infra, "W", "w2b-w", cfg.wCommit, cfg.wListenerBin, cfg.wDispatchBin)
+	if err != nil {
+		return err
+	}
+	conn, err := pgx.Connect(context.Background(), infra.dbURL)
+	if err != nil {
+		wPair.stop()
+		return err
+	}
+	defer conn.Close(context.Background())
+
+	wEnv := &buildEnv{
+		rec:         rec,
+		role:        "W-seed",
+		commit:      cfg.wCommit,
+		listenerURL: wPair.listenerURL,
+		dispatchURL: wPair.dispatchURL,
+		apiToken:    infra.apiToken,
+		agentToken:  infra.agentToken,
+		dpop:        infra.dpop,
+		conn:        conn,
+		proxy:       wPair.proxy,
+	}
+	if err := wEnv.initCredentials(); err != nil {
+		wPair.stop()
+		return err
+	}
+	const (
+		sidRecipient = "cap-bc-recipient"
+		sidExcluded  = "cap-bc-excluded"
+	)
+	if err := wEnv.registerSession(sidRecipient, "Capture recipient session", []string{"aside", "btw", "steer"}); err != nil {
+		wPair.stop()
+		return err
+	}
+
+	wCallers := wEnv.acceptedCallers()
+	var seeds []legacySeed
+	for _, version := range []string{"v1", "v2"} {
+		for _, caller := range wCallers {
+			for _, preferred := range []bool{false, true} {
+				for _, spec := range []struct {
+					state, variant, title string
+					sids                  []string
+				}{
+					{"one-subscribed", "ordinary", "", []string{sidRecipient}},
+					{"one-subscribed-plus-excluded", "ordinary", "CAPTITLEPLAIN", []string{sidRecipient, sidExcluded}},
+					{"one-subscribed-plus-excluded", "lone-cr", "CAPTITLEA\rCAPTITLEB", []string{sidRecipient, sidExcluded}},
+				} {
+					if spec.title != "" {
+						if err := wEnv.registerSession(sidExcluded, spec.title, []string{"btw"}); err != nil {
+							wPair.stop()
+							return err
+						}
+					}
+					path := "/api/" + version + "/broadcasts"
+					body := map[string]any{"body": "Synthetic legacy broadcast capture.", "delivery": deliveryMode, "session_ids": spec.sids}
+					prefTag := "prefer-absent"
+					if preferred {
+						prefTag = "prefer-present"
+					}
+					baseLabel := fmt.Sprintf("legacy-w-to-b/%s/%s/%s/%s/%s", version, caller.name, spec.state, spec.variant, prefTag)
+
+					storedKey := "cap-bc-w2b-kept-" + randomHex(10)
+					sMeta := exchangeRecord{
+						Label: baseLabel + "/w-seed-stored-key", Version: version, Variant: spec.variant,
+						RecipientState: spec.state, DeliveryMode: deliveryMode, Caller: caller.name,
+						KeyState: "legacy-w-seed-kept", FreshPrefer: preferred, Prefer: preferred,
+					}
+					sRec, sBcastID, err := wEnv.runExchange(sMeta, path, storedKey, "", caller, body)
+					if err != nil || sRec.Status != http.StatusCreated {
+						wPair.stop()
+						return fmt.Errorf("w-seed stored %s: status=%d err=%v", baseLabel, sRec.Status, err)
+					}
+
+					lostKey := "cap-bc-w2b-lost-" + randomHex(10)
+					lMeta := exchangeRecord{
+						Label: baseLabel + "/w-seed-lost-key", Version: version, Variant: spec.variant,
+						RecipientState: spec.state, DeliveryMode: deliveryMode, Caller: caller.name,
+						KeyState: "legacy-w-seed-lost", FreshPrefer: preferred, Prefer: preferred,
+					}
+					lRec, lBcastID, err := wEnv.runExchange(lMeta, path, lostKey, "", caller, body)
+					if err != nil || lRec.Status != http.StatusCreated {
+						wPair.stop()
+						return fmt.Errorf("w-seed lost %s: status=%d err=%v", baseLabel, lRec.Status, err)
+					}
+					mutDir, err := wEnv.mutateLostAnswer(lRec.Directory+"/lost-answer-mutation", lostKey, lBcastID)
+					if err != nil {
+						wPair.stop()
+						return err
+					}
+					seeds = append(seeds, legacySeed{
+						version: version, callerName: caller.name, state: spec.state, variantName: spec.variant,
+						excludedTitle: spec.title, preferred: preferred, sessionIDs: spec.sids,
+						storedKey: storedKey, storedBcastID: sBcastID,
+						lostKey: lostKey, lostBcastID: lBcastID, lostMutDir: mutDir,
+					})
+				}
+			}
+		}
+	}
+	wPair.proxy.saveAll(filepath.Join(cfg.outDir, "raw", "w2b-w-all-listener-calls.json"))
+	wPair.stop()
+
+	// Keeping the same DB migrates W's schema forward so B replays W's request_keys rows under the same credentials.
+	bPair, err := startPair(rec, infra, "B", "w2b-b", cfg.bCommit, cfg.bListenerBin, cfg.bDispatchBin)
+	if err != nil {
+		return err
+	}
+	defer bPair.stop()
+	defer bPair.proxy.saveAll(filepath.Join(cfg.outDir, "raw", "w2b-b-all-listener-calls.json"))
+
+	bEnv := &buildEnv{
+		rec:           rec,
+		role:          "B-on-W-db",
+		commit:        cfg.bCommit,
+		listenerURL:   bPair.listenerURL,
+		dispatchURL:   bPair.dispatchURL,
+		apiToken:      infra.apiToken,
+		agentToken:    infra.agentToken,
+		personalToken: wEnv.personalToken,
+		readToken:     wEnv.readToken,
+		dpop:          infra.dpop,
+		conn:          conn,
+		proxy:         bPair.proxy,
+	}
+	bEnv.cookie, err = bEnv.signInCookie()
+	if err != nil {
+		return fmt.Errorf("b-on-w sign in cookie: %w", err)
+	}
+	if err := bEnv.registerSession(sidRecipient, "Capture recipient session", []string{"aside", "btw", "steer"}); err != nil {
+		return err
+	}
+	if err := bEnv.registerSession(sidExcluded, "Replacement title must not be read on legacy recovery", []string{"btw"}); err != nil {
+		return err
+	}
+
+	callerByName := map[string]callerSpec{}
+	for _, c := range bEnv.acceptedCallers() {
+		callerByName[c.name] = c
+	}
+	for _, seed := range seeds {
+		caller := callerByName[seed.callerName]
+		path := "/api/" + seed.version + "/broadcasts"
+		body := map[string]any{"body": "Synthetic legacy broadcast capture.", "delivery": deliveryMode, "session_ids": seed.sessionIDs}
+		prefTag := "prefer-absent"
+		if seed.preferred {
+			prefTag = "prefer-present"
+		}
+		baseLabel := fmt.Sprintf("legacy-w-to-b/%s/%s/%s/%s/%s", seed.version, seed.callerName, seed.state, seed.variantName, prefTag)
+
+		for _, rep := range []struct {
+			keyState string
+			prefer   bool
+		}{
+			{"legacy-w-stored-replay", seed.preferred},
+			{"legacy-w-stored-replay-cross-prefer", !seed.preferred},
+		} {
+			meta := exchangeRecord{
+				Label: baseLabel + "/" + rep.keyState, Version: seed.version, Variant: seed.variantName,
+				RecipientState: seed.state, DeliveryMode: deliveryMode, Caller: seed.callerName,
+				KeyState: rep.keyState, FreshPrefer: seed.preferred, Prefer: rep.prefer,
+			}
+			ans, _, err := bEnv.runExchange(meta, path, seed.storedKey, seed.storedBcastID, caller, body)
+			if err != nil || ans.Status != http.StatusCreated {
+				return fmt.Errorf("b-on-w stored replay %s: status=%d err=%v", meta.Label, ans.Status, err)
+			}
+		}
+
+		for _, rep := range []struct {
+			keyState string
+			prefer   bool
+		}{
+			{"legacy-w-lost-answer-recovery", seed.preferred},
+			{"legacy-w-lost-answer-recovery-cross-prefer", !seed.preferred},
+		} {
+			meta := exchangeRecord{
+				Label: baseLabel + "/" + rep.keyState, Version: seed.version, Variant: seed.variantName,
+				RecipientState: seed.state, DeliveryMode: deliveryMode, Caller: seed.callerName,
+				KeyState: rep.keyState, FreshPrefer: seed.preferred, Prefer: rep.prefer,
+				MutationDirectory: seed.lostMutDir,
+			}
+			ans, _, err := bEnv.runExchange(meta, path, seed.lostKey, seed.lostBcastID, caller, body)
+			if err != nil || ans.Status != http.StatusCreated {
+				return fmt.Errorf("b-on-w lost recovery %s: status=%d err=%v", meta.Label, ans.Status, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (e *buildEnv) initCredentials() error {
+	var err error
+	e.cookie, err = e.signInCookie()
+	if err != nil {
+		return fmt.Errorf("sign in cookie: %w", err)
+	}
+	e.personalToken, err = e.mintPersonalToken("person")
+	if err != nil {
+		return err
+	}
+	e.readToken, err = e.mintPersonalToken("read")
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func (e *buildEnv) acceptedCallers() []callerSpec {
+	return []callerSpec{
+		{name: "person-cookie", accepted: true, headers: func(_, _ string) (http.Header, error) { return e.cookieHeaders(), nil }},
+		{name: "personal-person", accepted: true, headers: func(_, _ string) (http.Header, error) {
+			return bearerHeader(e.personalToken), nil
+		}},
+		{name: "broker-person", accepted: true, headers: func(method, fullURL string) (http.Header, error) { return e.dpop.headers(method, fullURL) }},
+	}
+}
+
+func (e *buildEnv) signInCookie() (*http.Cookie, error) {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return nil, err
+	}
+	client := &http.Client{
+		Jar:     jar,
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	var startResp *http.Response
+	if err := awaitUntil("dispatch /auth/start discovery", 30*time.Second, func() bool {
+		resp, err := client.Get(e.dispatchURL + "/auth/start")
+		if err != nil {
+			return false
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusServiceUnavailable {
+			return false
+		}
+		startResp = resp
+		return true
+	}); err != nil {
+		return nil, err
+	}
+	if startResp.StatusCode != http.StatusFound {
+		return nil, fmt.Errorf("/auth/start status=%d", startResp.StatusCode)
+	}
+	authzResp, err := client.Get(startResp.Header.Get("Location"))
+	if err != nil {
+		return nil, err
+	}
+	_, _ = io.ReadAll(authzResp.Body)
+	_ = authzResp.Body.Close()
+	if authzResp.StatusCode != http.StatusFound {
+		return nil, fmt.Errorf("issuer authorize status=%d", authzResp.StatusCode)
+	}
+	cbResp, err := client.Get(authzResp.Header.Get("Location"))
+	if err != nil {
+		return nil, err
+	}
+	_, _ = io.ReadAll(cbResp.Body)
+	_ = cbResp.Body.Close()
+	for _, c := range cbResp.Cookies() {
+		if c.Name == "dsession" && c.Value != "" && c.MaxAge >= 0 {
+			return c, nil
+		}
+	}
+	return nil, fmt.Errorf("/auth/callback produced no dsession cookie (status=%d)", cbResp.StatusCode)
+}
+
+func (e *buildEnv) cookieHeaders() http.Header {
+	h := http.Header{}
+	h.Set("Cookie", e.cookie.Name+"="+e.cookie.Value)
+	h.Set("Origin", e.dispatchURL)
+	return h
+}
+
+func (e *buildEnv) mintPersonalToken(scope string) (string, error) {
+	st, body, _, err := doJSON(http.MethodPost, e.dispatchURL+"/api/v1/me/agent-tokens", e.cookieHeaders(), map[string]any{
+		"name":   "cap-bc-" + scope,
+		"scopes": []string{scope},
+	})
+	if err != nil {
+		return "", err
+	}
+	if st != http.StatusCreated {
+		return "", fmt.Errorf("mint %s token: status=%d", scope, st)
+	}
+	var out struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil || out.Token == "" {
+		return "", fmt.Errorf("decode minted %s token: err=%v", scope, err)
+	}
+	return out.Token, nil
+}
+
+func (e *buildEnv) registerSession(sid, title string, caps []string) error {
+	st, _, _, err := doJSON(http.MethodPost, e.listenerURL+"/v1/interests/subscribe",
+		bearerHeader(e.apiToken),
+		map[string]any{
+			"session_id":   sid,
+			"dir":          "/work/capture-broadcast",
+			"host":         "cap-bc-host",
+			"title":        title,
+			"topics":       []string{"notifications.dispatch.>"},
+			"capabilities": caps,
+			"delivery":     map[string]any{"consumer": true, "epoch": "ep-" + sha256Hex([]byte(sid))[:12]},
+		})
+	if err != nil {
+		return err
+	}
+	if st != http.StatusOK {
+		return fmt.Errorf("register session: status=%d", st)
+	}
+	return nil
+}
+
+func (e *buildEnv) dbClock() string {
+	var now time.Time
+	if err := e.conn.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&now); err != nil {
+		return ""
+	}
+	return now.UTC().Format(time.RFC3339Nano)
+}
+
+func (e *buildEnv) settleDeliveries(_ string) error {
+	return awaitUntil("broadcast deliveries and proxy idle", 30*time.Second, func() bool {
+		var pending int
+		if err := e.conn.QueryRow(context.Background(), `select count(*) from message_deliveries where state = 'pending'`).Scan(&pending); err != nil || pending != 0 {
+			return false
+		}
+		counts, _ := e.proxy.snapshot()
+		return counts["in_flight"] == 0
+	})
+}
+
+func (e *buildEnv) mutateLostAnswer(mutDir, key, broadcastID string) (string, error) {
+	beforeSnap, err := e.captureDBSnapshot(mutDir, "before", key, broadcastID, -1)
+	if err != nil {
+		return "", err
+	}
+	const mutSQL = `update request_keys set status = null, headers = null, response = null, leased_at = now() - interval '1 hour' where idempotency_key = $1 returning leased_at, clock_timestamp()`
+	var rewoundTo, dbNow time.Time
+	if err := e.conn.QueryRow(context.Background(), mutSQL, key).Scan(&rewoundTo, &dbNow); err != nil {
+		return "", fmt.Errorf("lost-answer mutation: %w", err)
+	}
+	writeJSON(filepath.Join(e.rec.outDir, mutDir, "mutation.json"), map[string]any{
+		"sql":                    mutSQL,
+		"key_sha256":             sha256Hex([]byte(key)),
+		"before_status":          beforeSnap.Key.Status,
+		"before_response_bytes":  beforeSnap.Key.ResponseBytes,
+		"before_response_sha256": beforeSnap.Key.ResponseSHA,
+		"before_headers_sha256":  beforeSnap.Key.HeadersSHA,
+		"before_recovery_sha256": beforeSnap.Key.RecoverySHA,
+		"leased_at_rewound_to":   rewoundTo.UTC().Format(time.RFC3339Nano),
+		"database_clock":         dbNow.UTC().Format(time.RFC3339Nano),
+		"rows_affected":          1,
+	})
+	if _, err := e.captureDBSnapshot(mutDir, "after", key, broadcastID, -1); err != nil {
+		return "", err
+	}
+	return mutDir, nil
+}
+
+func redactHeaderValue(name, value string) string {
+	switch http.CanonicalHeaderKey(name) {
+	case "Authorization":
+		scheme, rest, found := strings.Cut(value, " ")
+		if found {
+			return scheme + " <sha256:" + sha256Hex([]byte(rest))[:16] + ">"
+		}
+		return "<sha256:" + sha256Hex([]byte(value))[:16] + ">"
+	case "Cookie", "Dpop":
+		return "<sha256:" + sha256Hex([]byte(value))[:16] + ">"
+	default:
+		return value
+	}
+}
+
+func wireExchange(method, target string, hdr http.Header, body []byte) (rawReq, redactedReq, rawResp []byte, status int, respHdr http.Header, decodedBody []byte, err error) {
+	u, err := url.Parse(target)
+	if err != nil {
+		return nil, nil, nil, 0, nil, nil, err
+	}
+	var reqBuf, redBuf bytes.Buffer
+	head := fmt.Sprintf("%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nContent-Length: %d\r\n", method, u.RequestURI(), u.Host, len(body))
+	reqBuf.WriteString(head)
+	redBuf.WriteString(head)
+	names := make([]string, 0, len(hdr))
+	for k := range hdr {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		for _, v := range hdr[k] {
+			fmt.Fprintf(&reqBuf, "%s: %s\r\n", k, v)
+			fmt.Fprintf(&redBuf, "%s: %s\r\n", k, redactHeaderValue(k, v))
+		}
+	}
+	reqBuf.WriteString("\r\n")
+	reqBuf.Write(body)
+	redBuf.WriteString("\r\n")
+	redBuf.Write(body)
+	rawReq, redactedReq = reqBuf.Bytes(), redBuf.Bytes()
+
+	conn, err := net.DialTimeout("tcp", u.Host, 10*time.Second)
+	if err != nil {
+		return rawReq, redactedReq, nil, 0, nil, nil, err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(60 * time.Second)); err != nil {
+		return rawReq, redactedReq, nil, 0, nil, nil, err
+	}
+	if _, err := conn.Write(rawReq); err != nil {
+		return rawReq, redactedReq, nil, 0, nil, nil, err
+	}
+	rawResp, err = io.ReadAll(conn)
+	if err != nil {
+		return rawReq, redactedReq, rawResp, 0, nil, nil, err
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(rawResp)), &http.Request{Method: method})
+	if err != nil {
+		return rawReq, redactedReq, rawResp, 0, nil, nil, err
+	}
+	defer resp.Body.Close()
+	decodedBody, err = io.ReadAll(resp.Body)
+	return rawReq, redactedReq, rawResp, resp.StatusCode, resp.Header, decodedBody, err
+}
+
+func safeHeaderView(h http.Header) (map[string]string, []string) {
+	safe := map[string]string{}
+	names := make([]string, 0, len(h))
+	for k, vals := range h {
+		names = append(names, k)
+		switch http.CanonicalHeaderKey(k) {
+		case "Content-Type", "Content-Length", "Idempotency-Key", "Idempotency-Replayed", "Vary", "Preference-Applied", "Deprecation", "Sunset", "Link", "Retry-After":
+			safe[k] = strings.Join(vals, ", ")
+		}
+	}
+	sort.Strings(names)
+	return safe, names
+}
+
+func inspectWriteRecipients(body []byte) writeRecipientsSummary {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return writeRecipientsSummary{}
+	}
+	var lastKey string
+	var wrRaw json.RawMessage
+	var found bool
+	for dec.More() {
+		kTok, err := dec.Token()
+		if err != nil {
+			return writeRecipientsSummary{}
+		}
+		key, ok := kTok.(string)
+		if !ok {
+			return writeRecipientsSummary{}
+		}
+		var val json.RawMessage
+		if err := dec.Decode(&val); err != nil {
+			return writeRecipientsSummary{}
+		}
+		lastKey = key
+		if key == "write_recipients" {
+			wrRaw = val
+			found = true
+		}
+	}
+	if !found {
+		return writeRecipientsSummary{}
+	}
+	out := writeRecipientsSummary{
+		Present:    true,
+		IsFinalKey: lastKey == "write_recipients",
+		RawSHA256:  sha256Hex(wrRaw),
+	}
+	var parsed struct {
+		Known    *bool             `json:"known"`
+		Items    []json.RawMessage `json:"items"`
+		EventIDs []int64           `json:"event_ids"`
+	}
+	if json.Unmarshal(wrRaw, &parsed) == nil {
+		out.Known = parsed.Known
+		out.ItemCount = len(parsed.Items)
+		out.EventCount = len(parsed.EventIDs)
+		out.EventIDs = parsed.EventIDs
+	}
+	return out
+}
+
+type keySnapshot struct {
+	Found         bool
+	Status        *int
+	ResponseBytes int
+	ResponseNull  bool
+	ResponseSHA   string
+	HeadersSHA    string
+	RecoveryNull  bool
+	RecoverySHA   string
+	RowSHA        string
+}
+
+type dbSnapshot struct {
+	DBClock            string
+	Counts             map[string]int64
+	MaxEventID         int64
+	EventIDs           []int64
+	EventCount         int
+	BroadcastCreatedAt string
+	Key                keySnapshot
+}
+
+var trackedTables = []string{"broadcasts", "messages", "message_deliveries", "events", "request_keys", "request_key_steps"}
+
+func (e *buildEnv) captureDBSnapshot(dir, phase, key, broadcastID string, eventsAfterID int64) (dbSnapshot, error) {
+	abs := filepath.Join(e.rec.outDir, dir, phase)
+	must(os.MkdirAll(abs, 0o700))
+
+	tx, err := e.conn.BeginTx(context.Background(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return dbSnapshot{}, err
+	}
+	defer tx.Rollback(context.Background())
+
+	var dbClock time.Time
+	if err := tx.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&dbClock); err != nil {
+		return dbSnapshot{}, err
+	}
+	clockStr := dbClock.UTC().Format(time.RFC3339Nano)
+	counts := make(map[string]int64, len(trackedTables))
+	for _, table := range trackedTables {
+		var n int64
+		if err := tx.QueryRow(context.Background(), "select count(*) from "+pgx.Identifier{table}.Sanitize()).Scan(&n); err != nil {
+			return dbSnapshot{}, fmt.Errorf("count %s: %w", table, err)
+		}
+		counts[table] = n
+	}
+	var maxEventID int64
+	if err := tx.QueryRow(context.Background(), `select coalesce(max(id), 0) from events`).Scan(&maxEventID); err != nil {
+		return dbSnapshot{}, err
+	}
+	writeJSON(filepath.Join(abs, "counts.json"), map[string]any{
+		"database_clock": clockStr,
+		"max_event_id":   maxEventID,
+		"counts":         counts,
+	})
+
+	var broadcastsJSON, messagesJSON, deliveriesJSON string
+	var bcastCreatedAt string
+	if broadcastID != "" {
+		if err := tx.QueryRow(context.Background(), `select coalesce(jsonb_agg(to_jsonb(b) order by b.id), '[]'::jsonb)::text from broadcasts b where b.id::text = $1`, broadcastID).Scan(&broadcastsJSON); err != nil {
+			return dbSnapshot{}, err
+		}
+		var createdAt time.Time
+		if err := tx.QueryRow(context.Background(), `select created_at from broadcasts where id::text = $1`, broadcastID).Scan(&createdAt); err == nil {
+			bcastCreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
+		}
+		if err := tx.QueryRow(context.Background(), `select coalesce(jsonb_agg(to_jsonb(m) order by m.broadcast_position, m.id), '[]'::jsonb)::text from messages m where m.broadcast_id::text = $1`, broadcastID).Scan(&messagesJSON); err != nil {
+			return dbSnapshot{}, err
+		}
+		if err := tx.QueryRow(context.Background(), `
+			select coalesce(jsonb_agg(to_jsonb(d) order by d.message_id, d.attempt), '[]'::jsonb)::text
+			from message_deliveries d
+			where d.message_id in (select id from messages where broadcast_id::text = $1)
+		`, broadcastID).Scan(&deliveriesJSON); err != nil {
+			return dbSnapshot{}, err
+		}
+	} else {
+		broadcastsJSON, messagesJSON, deliveriesJSON = "[]", "[]", "[]"
+	}
+	writeFile(filepath.Join(abs, "broadcasts.json"), []byte(broadcastsJSON+"\n"))
+	writeFile(filepath.Join(abs, "messages.json"), []byte(messagesJSON+"\n"))
+	writeFile(filepath.Join(abs, "message_deliveries.json"), []byte(deliveriesJSON+"\n"))
+
+	eventsJSON := "[]"
+	var eventIDs []int64
+	if eventsAfterID >= 0 {
+		if err := tx.QueryRow(context.Background(), `
+			select coalesce(array_agg(ev.id order by ev.id), '{}'::bigint[]),
+			       coalesce(jsonb_agg(to_jsonb(ev) order by ev.id), '[]'::jsonb)::text
+			from events ev where ev.id > $1
+		`, eventsAfterID).Scan(&eventIDs, &eventsJSON); err != nil {
+			return dbSnapshot{}, err
+		}
+	}
+	writeFile(filepath.Join(abs, "events.json"), []byte(eventsJSON+"\n"))
+
+	var ks keySnapshot
+	if key != "" {
+		var rowJSON, headersText, recoveryText *string
+		var login, method, path string
+		var attempt int
+		var status *int
+		var response []byte
+		var createdAt time.Time
+		var committedAt, leasedAt *time.Time
+		err := tx.QueryRow(context.Background(), `
+			select row_to_json(k)::text, login, method, path, attempt, status, headers::text, response, recovery::text, created_at, committed_at, leased_at
+			from request_keys k where idempotency_key = $1
+		`, key).Scan(&rowJSON, &login, &method, &path, &attempt, &status, &headersText, &response, &recoveryText, &createdAt, &committedAt, &leasedAt)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return dbSnapshot{}, err
+		}
+		view := map[string]any{"found": err == nil}
+		if err == nil {
+			ks.Found = true
+			ks.Status = status
+			ks.ResponseNull = response == nil
+			ks.ResponseBytes = len(response)
+			ks.RecoveryNull = recoveryText == nil
+			view["login"] = login
+			view["method"] = method
+			view["path"] = path
+			view["attempt"] = attempt
+			view["status"] = status
+			view["created_at"] = createdAt.UTC().Format(time.RFC3339Nano)
+			if committedAt != nil {
+				view["committed_at"] = committedAt.UTC().Format(time.RFC3339Nano)
+			}
+			if leasedAt != nil {
+				view["leased_at"] = leasedAt.UTC().Format(time.RFC3339Nano)
+			}
+			view["response_null"] = response == nil
+			view["response_bytes"] = len(response)
+			view["recovery_null"] = recoveryText == nil
+			if rowJSON != nil {
+				ks.RowSHA = sha256Hex([]byte(*rowJSON))
+				view["row_sha256"] = ks.RowSHA
+				writeFile(filepath.Join(abs, "selected-key.row.json"), []byte(*rowJSON+"\n"))
+			}
+			if headersText != nil {
+				ks.HeadersSHA = sha256Hex([]byte(*headersText))
+				view["headers_sha256"] = ks.HeadersSHA
+				var parsedHeaders any
+				if json.Unmarshal([]byte(*headersText), &parsedHeaders) == nil {
+					view["headers_parsed"] = parsedHeaders
+				}
+				writeFile(filepath.Join(abs, "selected-key.headers.json"), []byte(*headersText+"\n"))
+			}
+			if response != nil {
+				ks.ResponseSHA = sha256Hex(response)
+				view["response_sha256"] = ks.ResponseSHA
+				writeFile(filepath.Join(abs, "selected-key.response.bin"), response)
+				var parsedResp any
+				if json.Unmarshal(response, &parsedResp) == nil {
+					view["response_parsed"] = parsedResp
+				}
+			}
+			if recoveryText != nil {
+				ks.RecoverySHA = sha256Hex([]byte(*recoveryText))
+				view["recovery_sha256"] = ks.RecoverySHA
+				var parsedRec any
+				if json.Unmarshal([]byte(*recoveryText), &parsedRec) == nil {
+					view["recovery_parsed"] = parsedRec
+				}
+				writeFile(filepath.Join(abs, "selected-key.recovery.json"), []byte(*recoveryText+"\n"))
+			}
+		}
+		writeJSON(filepath.Join(abs, "selected-key.view.json"), view)
+	}
+
+	if err := tx.Commit(context.Background()); err != nil {
+		return dbSnapshot{}, err
+	}
+	return dbSnapshot{
+		DBClock:            clockStr,
+		Counts:             counts,
+		MaxEventID:         maxEventID,
+		EventIDs:           eventIDs,
+		EventCount:         len(eventIDs),
+		BroadcastCreatedAt: bcastCreatedAt,
+		Key:                ks,
+	}, nil
+}
+
+func mapDelta(before, after map[string]int64) map[string]int64 {
+	out := make(map[string]int64, len(after))
+	for k, v := range after {
+		out[k] = v - before[k]
+	}
+	return out
+}
+
+func (e *buildEnv) runExchange(meta exchangeRecord, path, key, knownBroadcastID string, caller callerSpec, body any) (exchangeRecord, string, error) {
+	if err := e.settleDeliveries(""); err != nil {
+		return meta, "", err
+	}
+	seq, dir := e.rec.nextDir(e.role + "/" + meta.Label)
+	abs := filepath.Join(e.rec.outDir, dir)
+	meta.Seq = seq
+	meta.Build = e.role
+	meta.SourceCommit = e.commit
+	meta.DeliveryMode = deliveryMode
+	meta.Method = http.MethodPost
+	meta.Path = path
+	meta.Directory = dir
+	meta.Keyed = key != ""
+	if key != "" {
+		meta.KeySHA256 = sha256Hex([]byte(key))
+	}
+	if meta.Prefer {
+		meta.PreferHeader = preferenceHdr
+	} else {
+		meta.PreferHeader = "absent"
+	}
+
+	beforeDB, err := e.captureDBSnapshot(dir, "before", key, knownBroadcastID, -1)
+	if err != nil {
+		return meta, "", err
+	}
+	beforeListener, beforeCallsIdx := e.proxy.snapshot()
+
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return meta, "", err
+	}
+	hdr, err := caller.headers(http.MethodPost, e.dispatchURL+path)
+	if err != nil {
+		return meta, "", err
+	}
+	hdr.Set("Content-Type", "application/json")
+	if key != "" {
+		hdr.Set("Idempotency-Key", key)
+	}
+	if meta.Prefer {
+		hdr.Set("Prefer", preferenceHdr)
+	}
+
+	// Holding /v1/messages/send until afterDB is read prevents detached delivery workers from racing the answer-time attempt snapshot.
+	e.proxy.holdSends()
+	defer e.proxy.releaseSends()
+
+	meta.RequestStartDBClock = e.dbClock()
+	t0 := time.Now()
+	rawReq, redactedReq, rawResp, status, respHdr, decodedBody, err := wireExchange(http.MethodPost, e.dispatchURL+path, hdr, payload)
+	meta.DurationMS = time.Since(t0).Milliseconds()
+	meta.RequestEndDBClock = e.dbClock()
+	writeFile(filepath.Join(abs, "request.http"), redactedReq)
+	writeFile(filepath.Join(abs, "response.http"), rawResp)
+	writeFile(filepath.Join(abs, "response.body"), decodedBody)
+	if err != nil {
+		return meta, "", err
+	}
+	writeJSON(filepath.Join(abs, "response.headers.json"), map[string]any{
+		"status":  status,
+		"headers": respHdr,
+	})
+
+	afterListener, afterCallsIdx := e.proxy.snapshot()
+
+	var respMeta struct {
+		ID   string `json:"id"`
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(decodedBody, &respMeta)
+	broadcastID := knownBroadcastID
+	if broadcastID == "" && status == http.StatusCreated && respMeta.ID != "" {
+		broadcastID = respMeta.ID
+	}
+
+	afterDB, err := e.captureDBSnapshot(dir, "after", key, broadcastID, beforeDB.MaxEventID)
+	if err != nil {
+		return meta, "", err
+	}
+	e.proxy.releaseSends()
+	if err := e.settleDeliveries(broadcastID); err != nil {
+		return meta, "", err
+	}
+	settledListener, settledCallsIdx := e.proxy.snapshot()
+	settledDB, err := e.captureDBSnapshot(dir, "settled", key, broadcastID, beforeDB.MaxEventID)
+	if err != nil {
+		return meta, "", err
+	}
+	exchangeCalls := e.proxy.callsBetween(beforeCallsIdx, afterCallsIdx)
+	settleCalls := e.proxy.callsBetween(afterCallsIdx, settledCallsIdx)
+	exListenerDelta := mapDelta(beforeListener, afterListener)
+	settleListenerDelta := mapDelta(afterListener, settledListener)
+	writeJSON(filepath.Join(abs, "listener.json"), map[string]any{
+		"before_counts":  beforeListener,
+		"after_counts":   afterListener,
+		"settled_counts": settledListener,
+		"exchange_delta": exListenerDelta,
+		"settle_delta":   settleListenerDelta,
+		"total_delta":    mapDelta(beforeListener, settledListener),
+		"exchange_calls": exchangeCalls,
+		"settle_calls":   settleCalls,
+	})
+
+	meta.Status = status
+	meta.Code = respMeta.Code
+	meta.RequestSHA256 = sha256Hex(rawReq)
+	meta.RequestRedactedSHA256 = sha256Hex(redactedReq)
+	meta.RequestBytes = len(rawReq)
+	meta.ResponseSHA256 = sha256Hex(rawResp)
+	meta.ResponseBytes = len(rawResp)
+	meta.BodySHA256 = sha256Hex(decodedBody)
+	meta.BodyBytes = len(decodedBody)
+	meta.SafeHeaders, meta.HeaderNames = safeHeaderView(respHdr)
+	meta.WriteRecipients = inspectWriteRecipients(decodedBody)
+	if broadcastID != "" {
+		meta.BroadcastIDSHA256 = sha256Hex([]byte(broadcastID))
+	}
+	meta.BroadcastCreatedAt = settledDB.BroadcastCreatedAt
+	meta.AnswerReadDBClock = afterDB.DBClock
+	meta.SettledReadDBClock = settledDB.DBClock
+	meta.CountsBefore = beforeDB.Counts
+	meta.CountsAfter = afterDB.Counts
+	meta.CountsSettled = settledDB.Counts
+	meta.ExchangeCountsDelta = mapDelta(beforeDB.Counts, afterDB.Counts)
+	meta.SettleCountsDelta = mapDelta(afterDB.Counts, settledDB.Counts)
+	meta.ListenerBefore = beforeListener
+	meta.ListenerAfter = afterListener
+	meta.ListenerSettled = settledListener
+	meta.ListenerExchangeDelta = exListenerDelta
+	meta.ListenerSettleDelta = settleListenerDelta
+	meta.KeyBeforeFound = beforeDB.Key.Found
+	meta.KeyBeforeStatus = beforeDB.Key.Status
+	meta.KeyBeforeResponseNull = beforeDB.Key.ResponseNull
+	meta.KeyBeforeResponseSHA = beforeDB.Key.ResponseSHA
+	meta.KeyBeforeHeadersSHA = beforeDB.Key.HeadersSHA
+	meta.KeyBeforeRecoverySHA = beforeDB.Key.RecoverySHA
+	meta.KeyAfterFound = afterDB.Key.Found
+	meta.KeyAfterStatus = afterDB.Key.Status
+	meta.KeyAfterResponseBytes = afterDB.Key.ResponseBytes
+	meta.KeyAfterResponseNull = afterDB.Key.ResponseNull
+	meta.KeyAfterResponseSHA = afterDB.Key.ResponseSHA
+	meta.KeyAfterHeadersSHA = afterDB.Key.HeadersSHA
+	meta.KeyAfterRecoveryNull = afterDB.Key.RecoveryNull
+	meta.KeyAfterRecoverySHA = afterDB.Key.RecoverySHA
+	meta.KeyRowUnchanged = beforeDB.Key.Found && afterDB.Key.Found && beforeDB.Key.RowSHA == afterDB.Key.RowSHA
+	meta.RecoveryEligible = afterDB.Key.Found && !afterDB.Key.RecoveryNull
+	meta.ExchangeEventIDs = afterDB.EventIDs
+	if len(settledDB.EventIDs) > len(afterDB.EventIDs) {
+		meta.SettleEventIDs = settledDB.EventIDs[len(afterDB.EventIDs):]
+	}
+	meta.ExchangeEventCount = afterDB.EventCount
+	meta.SettleEventCount = settledDB.EventCount - afterDB.EventCount
+	meta.ListenerExchangeCallNum = len(exchangeCalls)
+	meta.ListenerSettleCallNum = len(settleCalls)
+
+	writeJSON(filepath.Join(abs, "exchange.json"), meta)
+	e.rec.manifest.Exchanges = append(e.rec.manifest.Exchanges, meta)
+	fmt.Printf("exchange seq=%d build=%s label=%s status=%d code=%s body_bytes=%d body_sha256=%s wr_present=%t wr_final=%t listener_reads=%d listener_interests=%d key_unchanged=%t\n",
+		meta.Seq, meta.Build, meta.Label, meta.Status, meta.Code, meta.BodyBytes, meta.BodySHA256,
+		meta.WriteRecipients.Present, meta.WriteRecipients.IsFinalKey,
+		meta.ListenerExchangeDelta["destination_reads"], meta.ListenerExchangeDelta["interests_reads"], meta.KeyRowUnchanged)
+	return meta, broadcastID, nil
+}
+
+func (e *buildEnv) suite() error {
+	if err := e.initCredentials(); err != nil {
+		return err
+	}
+
+	const (
+		sidRecipient  = "cap-bc-recipient"
+		sidRecipientZ = "cap-bc-recipient-z"
+		sidRecipientA = "cap-bc-recipient-a"
+		sidExcluded   = "cap-bc-excluded"
+		sidUnknown    = "cap-bc-unknown"
+	)
+	for label, val := range map[string]string{
+		"person_email":    personEmail,
+		"broker_session":  brokerSession,
+		"sid_recipient":   sidRecipient,
+		"sid_recipient_z": sidRecipientZ,
+		"sid_recipient_a": sidRecipientA,
+		"sid_excluded":    sidExcluded,
+		"sid_unknown":     sidUnknown,
+	} {
+		e.rec.manifest.Identifiers[label] = sha256Hex([]byte(val))
+	}
+	for _, sid := range []string{sidRecipient, sidRecipientZ, sidRecipientA} {
+		if err := e.registerSession(sid, "Capture recipient session "+sid, []string{"aside", "btw", "steer"}); err != nil {
+			return err
+		}
+	}
+
+	acceptedCallers := e.acceptedCallers()
+	refusedCallers := []callerSpec{
+		{name: "personal-read", accepted: false, headers: func(_, _ string) (http.Header, error) {
+			return bearerHeader(e.readToken), nil
+		}},
+		{name: "shared-agent", accepted: false, headers: func(_, _ string) (http.Header, error) {
+			return bearerHeader(e.agentToken), nil
+		}},
+		{name: "unauthenticated", accepted: false, headers: func(_, _ string) (http.Header, error) { return http.Header{}, nil }},
+	}
+
+	type titleVariant struct {
+		name  string
+		title string
+	}
+	allTitleVariants := []titleVariant{
+		{"ordinary", "CAPTITLEPLAIN"},
+		{"lone-cr", "CAPTITLEA\rCAPTITLEB"},
+		{"lf", "CAPTITLEA\nCAPTITLEB"},
+		{"crlf", "CAPTITLEA\r\nCAPTITLEB"},
+		{"mixed", "CAPTITLEA\r\r\nCAPTITLEB"},
+		{"literal", `CAPTITLEA\rCAPTITLEB`},
+	}
+	for _, tv := range allTitleVariants {
+		e.rec.manifest.Identifiers["title/"+tv.name] = sha256Hex([]byte(tv.title))
+	}
+
+	runCell := func(version string, caller callerSpec, preferred bool, state, variantName, excludedTitle string, sessionIDs []string) error {
+		if excludedTitle != "" {
+			if err := e.registerSession(sidExcluded, excludedTitle, []string{"btw"}); err != nil {
+				return err
+			}
+		}
+		path := "/api/" + version + "/broadcasts"
+		body := map[string]any{
+			"body":        "Synthetic broadcast capture.",
+			"delivery":    deliveryMode,
+			"session_ids": sessionIDs,
+		}
+		prefTag := "prefer-absent"
+		if preferred {
+			prefTag = "prefer-present"
+		}
+		cellLabel := fmt.Sprintf("%s/%s/%s/%s/%s", version, caller.name, state, variantName, prefTag)
+
+		unkeyedMeta := exchangeRecord{
+			Label:          cellLabel + "/fresh-unkeyed",
+			Version:        version,
+			Variant:        variantName,
+			RecipientState: state,
+			Caller:         caller.name,
+			KeyState:       "fresh-unkeyed",
+			FreshPrefer:    preferred,
+			Prefer:         preferred,
+		}
+		unkeyed, _, err := e.runExchange(unkeyedMeta, path, "", "", caller, body)
+		if err != nil {
+			return err
+		}
+		if state == "no-recipient" {
+			if unkeyed.Status != http.StatusBadRequest || unkeyed.Code != "BROADCAST_EMPTY" {
+				return fmt.Errorf("%s: expected 400 BROADCAST_EMPTY, got %d %s", unkeyed.Label, unkeyed.Status, unkeyed.Code)
+			}
+		} else if unkeyed.Status != http.StatusCreated {
+			return fmt.Errorf("%s: expected 201, got %d %s", unkeyed.Label, unkeyed.Status, unkeyed.Code)
+		}
+
+		key := "cap-bc-" + strings.ToLower(e.role) + "-" + randomHex(12)
+		keyedMeta := exchangeRecord{
+			Label:          cellLabel + "/fresh-keyed",
+			Version:        version,
+			Variant:        variantName,
+			RecipientState: state,
+			Caller:         caller.name,
+			KeyState:       "fresh-keyed",
+			FreshPrefer:    preferred,
+			Prefer:         preferred,
+		}
+		freshKeyed, broadcastID, err := e.runExchange(keyedMeta, path, key, "", caller, body)
+		if err != nil {
+			return err
+		}
+		if state == "no-recipient" {
+			if freshKeyed.Status != http.StatusBadRequest || freshKeyed.Code != "BROADCAST_EMPTY" {
+				return fmt.Errorf("%s: expected 400 BROADCAST_EMPTY, got %d %s", freshKeyed.Label, freshKeyed.Status, freshKeyed.Code)
+			}
+			replayRefusalMeta := exchangeRecord{
+				Label:          cellLabel + "/stored-refusal-replay",
+				Version:        version,
+				Variant:        variantName,
+				RecipientState: state,
+				Caller:         caller.name,
+				KeyState:       "stored-refusal-replay",
+				FreshPrefer:    preferred,
+				Prefer:         preferred,
+			}
+			refReplay, _, err := e.runExchange(replayRefusalMeta, path, key, "", caller, body)
+			if err != nil {
+				return err
+			}
+			if refReplay.Status != http.StatusBadRequest || refReplay.Code != "BROADCAST_EMPTY" {
+				return fmt.Errorf("%s: expected 400 BROADCAST_EMPTY on replay, got %d %s", refReplay.Label, refReplay.Status, refReplay.Code)
+			}
+			return nil
+		}
+		if freshKeyed.Status != http.StatusCreated || !freshKeyed.RecoveryEligible {
+			return fmt.Errorf("%s: expected 201 with recovery, got status=%d recovery=%t", freshKeyed.Label, freshKeyed.Status, freshKeyed.RecoveryEligible)
+		}
+
+		normalReplayMeta := exchangeRecord{
+			Label:          cellLabel + "/normal-keyed-replay",
+			Version:        version,
+			Variant:        variantName,
+			RecipientState: state,
+			Caller:         caller.name,
+			KeyState:       "normal-keyed-replay",
+			FreshPrefer:    preferred,
+			Prefer:         preferred,
+		}
+		normalReplay, _, err := e.runExchange(normalReplayMeta, path, key, broadcastID, caller, body)
+		if err != nil {
+			return err
+		}
+		if normalReplay.Status != http.StatusCreated {
+			return fmt.Errorf("%s: expected 201 on normal replay, got %d", normalReplay.Label, normalReplay.Status)
+		}
+
+		mutDir, err := e.mutateLostAnswer(freshKeyed.Directory+"/lost-answer-mutation", key, broadcastID)
+		if err != nil {
+			return err
+		}
+
+		// Re-register with a distinct title before recovery so the capture proves recovery uses the stored point without re-reading the listener.
+		if excludedTitle != "" {
+			if err := e.registerSession(sidExcluded, "Replacement title must not be read on recovery", []string{"btw"}); err != nil {
+				return err
+			}
+		}
+
+		for _, recPref := range []struct {
+			keyState string
+			prefer   bool
+		}{
+			{"lost-answer-recovery", preferred},
+			{"lost-answer-recovery-cross-prefer", !preferred},
+		} {
+			recMeta := exchangeRecord{
+				Label:             cellLabel + "/" + recPref.keyState,
+				Version:           version,
+				Variant:           variantName,
+				RecipientState:    state,
+				Caller:            caller.name,
+				KeyState:          recPref.keyState,
+				FreshPrefer:       preferred,
+				Prefer:            recPref.prefer,
+				MutationDirectory: mutDir,
+			}
+			replay, _, err := e.runExchange(recMeta, path, key, broadcastID, caller, body)
+			if err != nil {
+				return err
+			}
+			if replay.Status != http.StatusCreated {
+				return fmt.Errorf("%s: expected 201 on lost-answer recovery, got %d", replay.Label, replay.Status)
+			}
+		}
+
+		if excludedTitle != "" {
+			if err := e.registerSession(sidExcluded, excludedTitle, []string{"btw"}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	for _, version := range []string{"v1", "v2"} {
+		for _, caller := range acceptedCallers {
+			for _, preferred := range []bool{false, true} {
+				if err := runCell(version, caller, preferred, "one-subscribed", "ordinary", "", []string{sidRecipient}); err != nil {
+					return err
+				}
+				variants := allTitleVariants[:2]
+				if caller.name == "personal-person" {
+					variants = allTitleVariants
+				}
+				for _, tv := range variants {
+					if err := runCell(version, caller, preferred, "one-subscribed-plus-excluded", tv.name, tv.title, []string{sidRecipient, sidExcluded}); err != nil {
+						return err
+					}
+					if tv.name == "ordinary" || tv.name == "lone-cr" {
+						if err := runCell(version, caller, preferred, "no-recipient", tv.name, tv.title, []string{sidExcluded}); err != nil {
+							return err
+						}
+					}
+				}
+				if caller.name == "personal-person" {
+					if err := runCell(version, caller, preferred, "one-subscribed-plus-unknown", "unknown-session", "", []string{sidRecipient, sidUnknown}); err != nil {
+						return err
+					}
+					if err := runCell(version, caller, preferred, "two-subscribed", "non-alpha-order", "", []string{sidRecipientZ, sidRecipientA}); err != nil {
+						return err
+					}
+				}
+			}
+		}
+
+		for _, caller := range refusedCallers {
+			path := "/api/" + version + "/broadcasts"
+			body := map[string]any{
+				"body":        "Synthetic broadcast refusal capture.",
+				"delivery":    deliveryMode,
+				"session_ids": []string{sidRecipient},
+			}
+			key := "cap-bc-neg-" + strings.ToLower(e.role) + "-" + randomHex(10)
+			negMeta := exchangeRecord{
+				Label:          fmt.Sprintf("%s/%s/one-subscribed/ordinary/prefer-absent/refused-keyed", version, caller.name),
+				Version:        version,
+				Variant:        "ordinary",
+				RecipientState: "one-subscribed",
+				Caller:         caller.name,
+				KeyState:       "refused-keyed",
+				FreshPrefer:    false,
+				Prefer:         false,
+			}
+			ans, _, err := e.runExchange(negMeta, path, key, "", caller, body)
+			if err != nil {
+				return err
+			}
+			if ans.Status < 400 {
+				return fmt.Errorf("%s: expected 4xx refusal, got %d", ans.Label, ans.Status)
+			}
+		}
+	}
+	return nil
+}
