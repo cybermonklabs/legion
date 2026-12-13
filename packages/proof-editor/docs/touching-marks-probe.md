@@ -125,3 +125,14 @@ The exceptions:
 - For the live and headless writers only, a reading whose one difference is a U+0020 at a mark's start or end that the reading leaves outside the mark, where Milkdown's serializer puts it.
   Go's writer keeps each mark's exact range.
 
+
+## Literal noncharacter junctions
+
+A noncharacter such as U+FDD0 or U+1FFFE must remain literal: its numeric character reference reads as U+FFFD.
+Where that prevents a joined delimiter run from turning between two marks, the writer can separate the runs with the other marker instead.
+The fixed inventory above stays unchanged so that its digest and baseline comparisons remain usable.
+
+`tests/writer-readback-repairs.test.ts`, in `touching marks keep a noncharacter's range without a replacement reference`, and Go's `TestTouchingMarksKeepANoncharacterWithoutExtendingItsMark` cover these junctions separately.
+They check both strong/emphasis orders in a paragraph, a list item and a quote, including the literal character, each mark's exact range and a stable second write.
+Run them with the before/after probe comparison: the targeted rows prove the repair, while the fixed inventory detects a loss of any earlier exact reading.
+

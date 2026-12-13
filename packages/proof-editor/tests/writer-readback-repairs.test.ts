@@ -388,3 +388,34 @@ test("a typed block's fence outgrows a tab-indented colon line past its containe
     roundTrip(markdown);
   }
 });
+
+test("touching marks keep a noncharacter's range without a replacement reference", () => {
+  for (const character of ["\uFDD0", "\u{1FFFE}"]) {
+    for (const [outer, inner, outsideRun, insideRun] of [
+      ["strong", "emphasis", "**", "_"],
+      ["emphasis", "strong", "*", "__"],
+    ] as const) {
+      const source = `${outsideRun}.${outsideRun}${insideRun}${character}${insideRun}${outsideRun}.${outsideRun}`;
+      for (const prefix of ["", "* ", "> "]) {
+        const tree = read(`${prefix}${source}\n`);
+        let paragraph = tree.content?.[0];
+        while (paragraph !== undefined && paragraph.type !== "paragraph") {
+          paragraph = paragraph.content?.[0];
+        }
+        expect(readingOf(paragraph?.content ?? [])).toEqual([
+          `.${character}.`,
+          [
+            `${outer} 0 1`,
+            `${inner} 1 ${1 + character.length}`,
+            `${outer} ${1 + character.length} ${2 + character.length}`,
+          ].sort(),
+        ]);
+        const written = write(tree);
+        expect(written).toContain(character);
+        const back = read(written);
+        expect(back, JSON.stringify(written)).toEqual(tree);
+        expect(write(back)).toBe(written);
+      }
+    }
+  }
+});

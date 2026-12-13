@@ -44,7 +44,8 @@ readonly dispatch_dir="$fx/packages/envoy/internal/dispatch"
 mkdir -p "$fx/packages/envoy/scripts" "$fx/packages/contracts" "$fx/packages/dispatch" \
   "$fx/packages/envoy-client/scripts" "$dispatch_dir/pmdoc/testdata/corpus" \
   "$dispatch_dir/pmdoc/schema" "$dispatch_dir/text/testdata"
-cp "$here/build-dispatch-build.sh" "$fx/packages/envoy/scripts/build-dispatch-build.sh"
+cp "$here/build-dispatch-build.sh" "$here/markdown-engine.sh" "$fx/packages/envoy/scripts/"
+printf 'module fixture.invalid/envoy\n' >"$fx/packages/envoy/go.mod"
 printf '{}\n' >"$fx/packages/contracts/package.json"
 printf '{}\n' >"$fx/packages/dispatch/package.json"
 printf '# A corpus document\n' >"$dispatch_dir/pmdoc/testdata/corpus/one.md"

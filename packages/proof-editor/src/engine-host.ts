@@ -36,7 +36,7 @@ import { closeUnchecked, type ParserStackLike, readRefusal, setWithin } from "./
 import { refusesTypedNesting } from "./strict-typed-refusals.js";
 import { type TableCodePipe, tableCodePipes } from "./table-code-pipes.js";
 import { closingFenceOf, markdownSource, openingLineOf } from "./typed-block-drawing.js";
-import { PastTheCeiling, underTheCap } from "./writing-ceiling.js";
+import { PastTheCeiling, underTheLimits, writingCeiling } from "./writing-ceiling.js";
 
 /** What the host throws to end a syntax-only read once the remark steps have left their tree. */
 const SYNTAX_READ = Symbol("syntax read");
@@ -388,7 +388,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     tracer.write = trace;
     let markdown: string;
     try {
-      markdown = underTheCap(cap, () => engine.serializeMarkdown(doc));
+      markdown = underTheLimits(cap, json, () => engine.serializeMarkdown(doc));
     } catch (error) {
       if (error instanceof PastTheCeiling) {
         return { refusal: { message: error.message, kind: "ceiling" } };
@@ -1159,7 +1159,8 @@ class WriteTrace {
   watch(state: State): void {
     const handlers: Record<string, Handle> = state.handlers;
     for (const [type, handle] of Object.entries(handlers)) handlers[type] = this.#placing(handle);
-    const bound = this.ceiling === undefined ? undefined : new WritingBound(this.ceiling);
+    const ceiling = writingCeiling(this.ceiling);
+    const bound = ceiling === undefined ? undefined : new WritingBound(ceiling);
     bound?.install(state);
     const phrasing = state.containerPhrasing;
     state.containerPhrasing = (parent, info) => {

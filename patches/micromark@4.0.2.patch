@@ -1,23 +1,30 @@
 diff --git a/dev/lib/create-tokenizer.js b/dev/lib/create-tokenizer.js
 --- a/dev/lib/create-tokenizer.js
 +++ b/dev/lib/create-tokenizer.js
-@@ -152,6 +152,8 @@
+@@ -151,6 +151,8 @@
+ 
      // Otherwise, resolve, and exit.
      context.events = resolveAll(resolveAllConstructs, context.events, context)
- 
-+    finish(context, chunks, now(), initialize)
 +
++    finish(context, chunks, now(), initialize)
+ 
      return context.events
    }
- 
-@@ -600,6 +602,83 @@
+@@ -600,6 +602,111 @@
  }
  
  /**
++ * @typedef {object} FinishedStream
++ * @property {ReadonlyArray<Chunk>} chunks
++ * @property {TokenizeContext['sliceStream']} sliceStream
++ * @property {TokenizeContext['sliceSerialize']} sliceSerialize
++ */
++
++/**
 + * A completed stream cannot change. Keep only the last such stream per initializer in one
 + * parse: repeated paragraphs can share it without retaining a table of every paragraph.
 + *
-+ * @type {WeakMap<ParseContext, WeakMap<InitialConstruct, ReadonlyArray<Chunk>>>}
++ * @type {WeakMap<ParseContext, WeakMap<InitialConstruct, FinishedStream>>}
 + */
 +const lastFinishedChunks = new WeakMap()
 +
@@ -45,33 +52,14 @@ diff --git a/dev/lib/create-tokenizer.js b/dev/lib/create-tokenizer.js
 +    lastFinishedChunks.set(context.parser, byKind)
 +  }
 +
-+  const previous = byKind.get(initialize)
-+  let same = previous !== undefined && previous.length === chunks.length
-+  if (same) {
-+    let index = -1
-+    while (++index < chunks.length) {
-+      if (previous[index] !== chunks[index]) {
-+        same = false
-+        break
-+      }
-+    }
++  let stream = byKind.get(initialize)
++  if (!stream || !sameChunks(stream.chunks, chunks)) {
++    stream = createFinishedStream(chunks)
++    byKind.set(initialize, stream)
 +  }
 +
-+  if (same) {
-+    chunks = previous
-+  } else {
-+    // A short stream's growable array otherwise keeps capacity for many more chunks.
-+    chunks = chunks.slice()
-+    byKind.set(initialize, chunks)
-+  }
-+
-+  context.sliceStream = function (token) {
-+    return sliceChunks(chunks, token)
-+  }
-+
-+  context.sliceSerialize = function (token, expandTabs) {
-+    return serializeChunks(sliceChunks(chunks, token), expandTabs)
-+  }
++  context.sliceStream = stream.sliceStream
++  context.sliceSerialize = stream.sliceSerialize
 +
 +  context.now = function () {
 +    const {_bufferIndex, _index, line, column, offset} = end
@@ -80,6 +68,46 @@ diff --git a/dev/lib/create-tokenizer.js b/dev/lib/create-tokenizer.js
 +
 +  context.write = finished
 +  context.defineSkip = finished
++}
++
++/**
++ * Equal completed streams need only one pair of pure slicing closures; `now` still belongs to
++ * each tokenizer's own point.
++ *
++ * @param {ReadonlyArray<Chunk>} chunks
++ *   Chunks.
++ * @returns {FinishedStream}
++ *   Shared readers and their immutable chunks.
++ */
++function createFinishedStream(chunks) {
++  // A short stream's growable array otherwise keeps capacity for many more chunks.
++  const held = chunks.slice()
++  return {
++    chunks: held,
++    sliceStream: function (token) {
++      return sliceChunks(held, token)
++    },
++    sliceSerialize: function (token, expandTabs) {
++      return serializeChunks(sliceChunks(held, token), expandTabs)
++    }
++  }
++}
++
++/**
++ * @param {ReadonlyArray<Chunk>} left
++ *   Chunks.
++ * @param {ReadonlyArray<Chunk>} right
++ *   Other chunks.
++ * @returns {boolean}
++ *   Whether their values are identical.
++ */
++function sameChunks(left, right) {
++  if (left.length !== right.length) return false
++  let index = -1
++  while (++index < left.length) {
++    if (left[index] !== right[index]) return false
++  }
++  return true
 +}
 +
 +/**
@@ -412,14 +440,21 @@ diff --git a/lib/create-tokenizer.js b/lib/create-tokenizer.js
      return context.events;
    }
  
-@@ -511,6 +512,89 @@
+@@ -511,6 +512,119 @@
  }
  
  /**
++ * @typedef {object} FinishedStream
++ * @property {ReadonlyArray<Chunk>} chunks
++ * @property {TokenizeContext['sliceStream']} sliceStream
++ * @property {TokenizeContext['sliceSerialize']} sliceSerialize
++ */
++
++/**
 + * A completed stream cannot change. Keep only the last such stream per initializer in one
 + * parse: repeated paragraphs can share it without retaining a table of every paragraph.
 + *
-+ * @type {WeakMap<ParseContext, WeakMap<InitialConstruct, ReadonlyArray<Chunk>>>}
++ * @type {WeakMap<ParseContext, WeakMap<InitialConstruct, FinishedStream>>}
 + */
 +const lastFinishedChunks = new WeakMap();
 +
@@ -446,30 +481,13 @@ diff --git a/lib/create-tokenizer.js b/lib/create-tokenizer.js
 +    byKind = new WeakMap();
 +    lastFinishedChunks.set(context.parser, byKind);
 +  }
-+  const previous = byKind.get(initialize);
-+  let same = previous !== undefined && previous.length === chunks.length;
-+  if (same) {
-+    let index = -1;
-+    while (++index < chunks.length) {
-+      if (previous[index] !== chunks[index]) {
-+        same = false;
-+        break;
-+      }
-+    }
++  let stream = byKind.get(initialize);
++  if (!stream || !sameChunks(stream.chunks, chunks)) {
++    stream = createFinishedStream(chunks);
++    byKind.set(initialize, stream);
 +  }
-+  if (same) {
-+    chunks = previous;
-+  } else {
-+    // A short stream's growable array otherwise keeps capacity for many more chunks.
-+    chunks = chunks.slice();
-+    byKind.set(initialize, chunks);
-+  }
-+  context.sliceStream = function (token) {
-+    return sliceChunks(chunks, token);
-+  };
-+  context.sliceSerialize = function (token, expandTabs) {
-+    return serializeChunks(sliceChunks(chunks, token), expandTabs);
-+  };
++  context.sliceStream = stream.sliceStream;
++  context.sliceSerialize = stream.sliceSerialize;
 +  context.now = function () {
 +    const {
 +      _bufferIndex,
@@ -488,6 +506,46 @@ diff --git a/lib/create-tokenizer.js b/lib/create-tokenizer.js
 +  };
 +  context.write = finished;
 +  context.defineSkip = finished;
++}
++
++/**
++ * Equal completed streams need only one pair of pure slicing closures; `now` still belongs to
++ * each tokenizer's own point.
++ *
++ * @param {ReadonlyArray<Chunk>} chunks
++ *   Chunks.
++ * @returns {FinishedStream}
++ *   Shared readers and their immutable chunks.
++ */
++function createFinishedStream(chunks) {
++  // A short stream's growable array otherwise keeps capacity for many more chunks.
++  const held = chunks.slice();
++  return {
++    chunks: held,
++    sliceStream: function (token) {
++      return sliceChunks(held, token);
++    },
++    sliceSerialize: function (token, expandTabs) {
++      return serializeChunks(sliceChunks(held, token), expandTabs);
++    }
++  };
++}
++
++/**
++ * @param {ReadonlyArray<Chunk>} left
++ *   Chunks.
++ * @param {ReadonlyArray<Chunk>} right
++ *   Other chunks.
++ * @returns {boolean}
++ *   Whether their values are identical.
++ */
++function sameChunks(left, right) {
++  if (left.length !== right.length) return false;
++  let index = -1;
++  while (++index < left.length) {
++    if (left[index] !== right[index]) return false;
++  }
++  return true;
 +}
 +
 +/**
