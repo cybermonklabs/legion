@@ -17,8 +17,8 @@ The connector's own probe stays on in every mode.
 - The same credentials read the instance (`cloudsql.instances.get`) and its project's logs (`logging.logEntries.list`).
   The test reads the instance's `settings.connectionPoolConfig.poolerCount` and stops before `Start` unless it is 4.
 
-- The instance logs connections (`log_connections`) with a `log_line_prefix` that puts the backend's PID in brackets, such as `%m [%p]: [%l-1] db=%d,user=%u,app=%a `.
-  The test refuses a `connection authorized` line of the login that it cannot read.
+- The instance logs connections (`log_connections`) in UTC with a `log_line_prefix` that starts with the line's own time and the backend's PID, `%m [%p]: `, as `%m [%p]: [%l-1] db=%d,user=%u,app=%a ` does.
+  The test dates each record by that time, which precedes the client's answer where Cloud Logging's entry timestamp can come after it, and refuses a line of the login that it cannot read.
 
 The PostgreSQL user is the service account email without `.gserviceaccount.com`.
 No database password or session-store URL is accepted.
@@ -37,7 +37,7 @@ sha256sum "$RUN_DIR/sessionproxy.test"
 Keep the revision and the binary's checksum with the result, and use the one binary for every run of the check.
 The ordinary package tests skip the live test.
 The opt-in below requires selecting exactly `^TestSessionProxyLive$`; an opted-in whole-package run exits with an error rather than removing the ordinary tests' network boundary.
-The binary streams every line as it happens.
+Each opening, transaction, round and `login_token` line prints as it happens; the backend report comes after the end.
 
 ## Inputs
 
@@ -50,11 +50,12 @@ export LEGION_SESSIONPROXY_LIVE=1
 
 `LEGION_SESSIONPROXY_MODE` is `preflight`, `control` or `rounds`.
 The control and the run with rounds also take `LEGION_SESSIONPROXY_QUIET_SINCE`, an RFC 3339 time: the end of the previous run from its own `closed` line, or the recorded start of the first quiet interval when there is none.
-Before `Start`, each of them refuses to run unless that time and the instance log's last `connection authorized` record of the login are both at least 15 minutes old.
-Record the pod and its Kubernetes service account:
+Before `Start`, each of them refuses to run unless that time and the instance log's last `connection authorized` record of the login, on any database, are both at least 15 minutes old; it prints that record.
+Record the pod, its Kubernetes service account and the instance's pooler count:
 
 ```sh
 kubectl -n '<namespace>' get pod '<pod>' -o jsonpath='{.spec.serviceAccountName}'
+gcloud sql instances describe '<instance>' --project='<project>' --format='value(settings.connectionPoolConfig.poolerCount)'
 ```
 
 ## The schedule
@@ -80,15 +81,17 @@ The `start=` line gives that moment and the token's expiry, and each later `logi
 
   A client whose connection closed is asked again on it each minute.
 
-- In minute 15 the run reads the instance's log for setup.
-  Each backend the clients run on at the end of setup needs a `connection authorized` record of the login, with its PID, inside setup.
-  Otherwise the run prints `outcome=setup-stop` with the missing PIDs and exits.
+- In minute 15 the run reads the instance's log for setup and prints each setup backend's record.
+  Each backend the clients run on at the end of setup needs a `connection authorized` record of the login, with its PID, inside setup; a record up to 2 seconds after the transaction that it served ended counts, since the instance's clock is not the pod's.
+  Otherwise the run prints `outcome=setup-stop` with the missing PIDs and why, and exits.
+  A log that the run cannot read in minute 15 shows no record, so it stops the run the same way.
 
 - The boundary windows are minutes 70 to 80 and 130 to 140 after `Start`.
   The control's last transaction is at minute 82 and the run with rounds' at minute 142.
 
-At its end the run closes its clients and the proxy, prints `closed` and `run_end`, then reads the instance's log over `Start` to the end.
-It prints every `connection authorized` and `Credentials authentication failed` line of the login, the count of the second, each backend each client ran on with its birth set against setup and the windows, each client's first backend after each window, and the distinct backends at the end of setup, which gate nothing.
+At its end the run closes its clients and the proxy, prints `closed` and `run_end`, waits 2 minutes, then reads the instance's log over `Start` to the end.
+It prints every `connection authorized` and `Credentials authentication failed` line of the login, the count of the second, each backend each client ran on with its birth set against setup and the windows, each client's first backend after each window, the distinct backends at the end of setup, which gate nothing, and the largest gap between a transaction's end and its backend's later record.
+A log that the run cannot read after its end prints `outcome=log-unreadable`: the run ended normally, and its log conditions are decided from the independent read below by the same rules.
 
 ## The procedure
 
@@ -104,22 +107,23 @@ LEGION_SESSIONPROXY_MODE=rounds LEGION_SESSIONPROXY_QUIET_SINCE='<time>' \
 ```
 
 1. The preflight opens 2 clients at minute 1, checks setup in minute 2 and ends at minute 3.
-   It proves the harness, its log reads and its report, gates only on its clients answering, and is not a run of the check.
+   It proves the harness, its log reads and its report, and is not a run of the check.
+   It passes when its clients answer every transaction, open on schedule, and each backend they ran on has its record, those at the end of setup inside setup.
    Record its `closed` line: it starts the control's quiet interval.
 
 2. The control runs with the rounds turned off.
-   It is valid when a client is refused with SQLSTATE 28000 from minute 70 to minute 80 and the instance's log holds at least one `Credentials authentication failed` for the login.
+   It is valid when every setup backend has its record inside setup, no round runs, a client is refused with SQLSTATE 28000 from minute 70 to minute 80, and the instance's log holds a `Credentials authentication failed` for the login from minute 70 to minute 80.
    A control that refuses no client fails the check.
 
 3. At least 15 minutes after the control's `closed` line, the run with rounds runs.
-   It passes when all 64 clients answer every transaction as the login to minute 142; after minute 80 each client runs on a backend born after setup, and after minute 140 on one born after minute 80; at least three rounds each log 32 completed sign-ins with at least 50 minutes of token life at their start and end before the token they replace expires; and the log holds no `Credentials authentication failed` for the login.
+   It passes when all 64 clients open on schedule with every setup backend's record inside setup and answer every transaction as the login to minute 142; after minute 80 each client runs on a backend born after setup, and after minute 140 on one born after minute 80; at least three rounds each log 32 completed sign-ins with at least 50 minutes of token life at their start and end before the token they replace expires; and the log holds no `Credentials authentication failed` for the login.
 
 Each run runs once, whatever its outcome.
-A setup stop may start that run again once, after another 15 quiet minutes; a second stop ends the attempt.
+A setup stop may start that run again once, after another 15 quiet minutes; a second stop ends the attempt, which goes to the check's owner.
 
 An external interruption voids a run: an operation on the instance of the kind restart, failover, maintenance, or flag or tier change that overlaps the run and that neither the runner nor an agent of the issue started (the `user` field of `gcloud sql operations list`), or the end of the pod or process by an outside cause with a record of its own, such as an eviction, the loss of the node or a kill by another actor.
 Decide it from the operations list and the pod's records alone, never from a sample, a client error or a round line.
-Keep its partial output and report the cause before another attempt.
+Keep its partial output and report the cause to the check's owner before another attempt.
 Any other end before the run's last minute, the runner's own or the test binary's panic, exit or timeout, ends the run with its outcome so far and fails the check.
 
 The routing of a startup to a pooler is not observable.
@@ -129,7 +133,7 @@ No log names the pooler that serves a connection.
 ## The independent log read
 
 The binary's last line says only that its own checks passed.
-The check also takes an independent read of the instance's log for each run's whole interval:
+The check also takes an independent read of the instance's log for each run's whole interval, from the `start=` line's time to a minute after the `closed` line's, at least 2 minutes after the end:
 
 ```sh
 : "${LOG_PROJECT:?}" "${LOG_DATABASE_ID:?}" "${LOG_LOGIN:?}" "${RUN_START:?}" "${RUN_END:?}"
@@ -139,6 +143,7 @@ gcloud logging read \
 ```
 
 Keep the query, its whole result and the count of lines that hold `Credentials authentication failed` for the login.
+Where its count and the binary's differ, the higher count stands.
 An unavailable or truncated read is not a pass.
 
 Keep every attempt's whole output, the revision, the binary's checksum, the pod and its Kubernetes service account, and `gcloud sql operations list` for each run's interval.

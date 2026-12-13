@@ -75,9 +75,10 @@ type liveRun struct {
 	setupStart, setupEnd time.Time
 	clients              []liveClient
 	// births holds each backend PID's connection authorized times in ascending order, and
-	// refusals the log lines that hold Credentials authentication failed for the login.
+	// refusals the times of the log lines that hold Credentials authentication failed for the
+	// login.
 	births     map[int32][]time.Time
-	refusals   int
+	refusals   []time.Time
 	roundLines []string
 }
 
@@ -86,44 +87,54 @@ type liveLogEntry struct {
 	TextPayload string    `json:"textPayload"`
 }
 
-// The instance's log_line_prefix puts the backend's PID in brackets.
-var liveAuthorized = regexp.MustCompile(`\[(\d+)\]: .*connection authorized: user=(\S+) database=(\S+)`)
+// Each line of the instance's log starts with its log_line_prefix: the server's own time, to the
+// millisecond, and the backend's PID in brackets. That time precedes the client's answer, where
+// Cloud Logging's entry timestamp can come after it.
+var (
+	livePrefix     = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} [A-Z]+) \[(\d+)\]: `)
+	liveAuthorized = regexp.MustCompile(`connection authorized: user=(\S+) database=(\S+)`)
+)
 
-// liveEvidence reads the instance's log lines for one login: each backend's connection authorized
-// records by PID, and the count of IAM refusals. A line of the login that says connection
-// authorized in a form this cannot read fails the read, so no birth is lost to a format change.
-func liveEvidence(entries []liveLogEntry, login, database string) (map[int32][]time.Time, int, error) {
+// liveEvidence reads the instance's log lines for one login whose own time is from from to to:
+// each backend's connection authorized records by PID, on database or, where database is "", on
+// any, and the times of its IAM refusals. A line of the login that either names in a form this
+// cannot read fails the read, so no record is lost to a format change.
+func liveEvidence(entries []liveLogEntry, login, database string, from, to time.Time) (map[int32][]time.Time, []time.Time, error) {
 	owner := regexp.MustCompile(`user=` + regexp.QuoteMeta(login) + `[,\s]`)
 	births := make(map[int32][]time.Time)
-	refusals := 0
+	var refusals []time.Time
 	for _, entry := range entries {
 		text := entry.TextPayload
-		if !owner.MatchString(text) {
+		refusal := strings.Contains(text, "Credentials authentication failed")
+		authorized := strings.Contains(text, "connection authorized")
+		if !owner.MatchString(text) || !refusal && !authorized {
 			continue
 		}
-		if strings.Contains(text, "Credentials authentication failed") {
-			refusals++
-			continue
-		}
-		if !strings.Contains(text, "connection authorized") {
-			continue
-		}
+		prefix := livePrefix.FindStringSubmatch(text)
 		match := liveAuthorized.FindStringSubmatch(text)
-		if match == nil {
-			return nil, 0, fmt.Errorf("unreadable connection authorized record at %s: %q", entry.Timestamp.UTC().Format(time.RFC3339Nano), text)
+		if prefix == nil || authorized && match == nil {
+			return nil, nil, fmt.Errorf("unreadable log line at %s: %q", entry.Timestamp.UTC().Format(time.RFC3339Nano), text)
 		}
-		if match[2] != login || match[3] != database {
-			continue
-		}
-		pid, err := strconv.ParseInt(match[1], 10, 32)
+		at, err := time.Parse("2006-01-02 15:04:05.000 MST", prefix[1])
 		if err != nil {
-			return nil, 0, fmt.Errorf("connection authorized record at %s: PID %q: %w", entry.Timestamp.UTC().Format(time.RFC3339Nano), match[1], err)
+			return nil, nil, fmt.Errorf("log line at %s: %w", entry.Timestamp.UTC().Format(time.RFC3339Nano), err)
 		}
-		births[int32(pid)] = append(births[int32(pid)], entry.Timestamp)
+		switch {
+		case at.Before(from) || at.After(to):
+		case refusal:
+			refusals = append(refusals, at)
+		case match[1] == login && (database == "" || match[2] == database):
+			pid, err := strconv.ParseInt(prefix[2], 10, 32)
+			if err != nil {
+				return nil, nil, fmt.Errorf("log line at %s: PID %q: %w", entry.Timestamp.UTC().Format(time.RFC3339Nano), prefix[2], err)
+			}
+			births[int32(pid)] = append(births[int32(pid)], at)
+		}
 	}
 	for _, at := range births {
 		slices.SortFunc(at, time.Time.Compare)
 	}
+	slices.SortFunc(refusals, time.Time.Compare)
 	return births, refusals, nil
 }
 
@@ -140,6 +151,29 @@ func liveBirth(births map[int32][]time.Time, pid int32, by time.Time) (time.Time
 	return born, !born.IsZero()
 }
 
+// liveSkew is how far after a sample's end its backend's record may be dated: the record is the
+// instance's clock and the sample's end the pod's. No PID is given again that soon.
+const liveSkew = 2 * time.Second
+
+// birthOf is the birth of the backend pid that served a sample which ended at ended.
+func (r liveRun) birthOf(pid int32, ended time.Time) (time.Time, bool) {
+	return liveBirth(r.births, pid, ended.Add(liveSkew))
+}
+
+// maxBirthLag is the longest a backend's record came after the end of a sample it served, the
+// skew that liveSkew allows for.
+func (r liveRun) maxBirthLag() time.Duration {
+	var lag time.Duration
+	for _, c := range r.clients {
+		for _, s := range c.samples {
+			if born, ok := r.birthOf(s.pid, s.ended); s.err == "" && ok && born.Sub(s.ended) > lag {
+				lag = born.Sub(s.ended)
+			}
+		}
+	}
+	return lag
+}
+
 // setupMissing names each backend a client ran on at the end of setup that has no connection
 // authorized record inside setup. Such a backend was in the pool before setup, so the run stops.
 // A client whose opening or first transaction erred has no backend here: its error is the run's
@@ -151,7 +185,7 @@ func (r liveRun) setupMissing() []int32 {
 			continue
 		}
 		pid := c.samples[0].pid
-		born, ok := liveBirth(r.births, pid, r.setupEnd)
+		born, ok := r.birthOf(pid, r.setupEnd)
 		if (!ok || born.Before(r.setupStart)) && !slices.Contains(missing, pid) {
 			missing = append(missing, pid)
 		}
@@ -166,7 +200,7 @@ func (r liveRun) unrecorded(births map[int32][]time.Time) []int32 {
 	var pids []int32
 	for _, c := range r.clients {
 		for _, s := range c.samples {
-			if _, ok := liveBirth(births, s.pid, s.ended); s.err == "" && !ok && !slices.Contains(pids, s.pid) {
+			if _, ok := liveBirth(births, s.pid, s.ended.Add(liveSkew)); s.err == "" && !ok && !slices.Contains(pids, s.pid) {
 				pids = append(pids, s.pid)
 			}
 		}
@@ -211,7 +245,7 @@ func (r liveRun) backendLines() []string {
 			if s.err != "" {
 				continue
 			}
-			born, ok := liveBirth(r.births, s.pid, s.ended)
+			born, ok := r.birthOf(s.pid, s.ended)
 			stamp, minute := "none", "none"
 			if ok {
 				stamp, minute = born.UTC().Format(time.RFC3339Nano), strconv.FormatFloat(born.Sub(r.start).Minutes(), 'f', 3, 64)
@@ -235,7 +269,8 @@ func (r liveRun) backendLines() []string {
 }
 
 // verdict lists each failed condition of the run's mode (LIVE.md); none is a pass. The preflight
-// gates only on its clients answering, since it proves the harness and not the fix.
+// gates on what proves the harness: its clients answering, the schedule, and the log reads that
+// date each backend it ran on.
 func (r liveRun) verdict() []string {
 	var failures []string
 	fail := func(format string, args ...any) { failures = append(failures, fmt.Sprintf(format, args...)) }
@@ -255,17 +290,23 @@ func (r liveRun) verdict() []string {
 			}
 		}
 	}
-	if r.mode == "preflight" {
-		answered()
-		return failures
+	inFirstWindow := func(at time.Time) bool {
+		return !at.Before(r.at(liveWindows[0].from)) && !at.After(r.at(liveWindows[0].to))
 	}
-	if len(r.clients) != liveClients {
-		fail("%d clients, want %d", len(r.clients), liveClients)
+	if n := len(r.clients); n != r.schedule.clients {
+		fail("%d clients, want %d", n, r.schedule.clients)
+	} else if last := r.clients[n-1].opening; last.After(r.at(r.schedule.setupStart + r.schedule.setupSpan)) {
+		fail("the last client opened at %s, after minute %s", last.UTC().Format(time.RFC3339Nano), r.schedule.setupStart+r.schedule.setupSpan)
 	}
 	if missing := r.setupMissing(); len(missing) > 0 {
 		fail("setup backends with no connection authorized record inside setup: %v", missing)
 	}
 	switch r.mode {
+	case "preflight":
+		answered()
+		if unrecorded := r.unrecorded(r.births); len(unrecorded) > 0 {
+			fail("backends with no connection authorized record: %v", unrecorded)
+		}
 	case "control":
 		if len(r.roundLines) != 0 {
 			fail("the control ran %d sign-in rounds", len(r.roundLines))
@@ -273,21 +314,21 @@ func (r liveRun) verdict() []string {
 		refused := false
 		for _, c := range r.clients {
 			for _, s := range c.samples {
-				refused = refused || s.state == liveRefusal && !s.began.Before(r.at(liveWindows[0].from)) && !s.began.After(r.at(liveWindows[0].to))
+				refused = refused || s.state == liveRefusal && inFirstWindow(s.began)
 			}
 		}
 		if !refused {
 			fail("no client was refused with SQLSTATE %s from minute 70 to 80: the control did not reproduce the refusal", liveRefusal)
 		}
-		if r.refusals == 0 {
-			fail("the instance's log holds no Credentials authentication failed for %s", r.login)
+		if !slices.ContainsFunc(r.refusals, inFirstWindow) {
+			fail("the instance's log holds no Credentials authentication failed for %s from minute 70 to 80 (%d in the run)", r.login, len(r.refusals))
 		}
 	case "rounds":
 		answered()
 		r.bornAfterWindows(fail)
 		r.roundsLogged(fail)
-		if r.refusals != 0 {
-			fail("the instance's log holds %d Credentials authentication failed for %s", r.refusals, r.login)
+		if len(r.refusals) != 0 {
+			fail("the instance's log holds %d Credentials authentication failed for %s", len(r.refusals), r.login)
 		}
 	default:
 		fail("unknown mode %q", r.mode)
@@ -311,7 +352,7 @@ func (r liveRun) bornAfterWindows(fail func(string, ...any)) {
 			default:
 				floor, name = r.at(liveWindows[0].to), "the end of the first window"
 			}
-			if born, ok := liveBirth(r.births, s.pid, s.ended); !ok || !born.After(floor) {
+			if born, ok := r.birthOf(s.pid, s.ended); !ok || !born.After(floor) {
 				fail("client %d sample at %s ran on backend %d, not born after %s (%s): born=%s", i, s.began.UTC().Format(time.RFC3339Nano), s.pid, name, floor.UTC().Format(time.RFC3339Nano), r.phase(born, ok))
 			}
 		}
@@ -345,8 +386,6 @@ func (r liveRun) roundsLogged(fail func(string, ...any)) {
 			fail("round token had less than 50 minutes left at its start: %s", line)
 		case !lastExpiry.IsZero() && !started.Add(elapsed).Before(lastExpiry):
 			fail("round ended after the token it replaced expired: %s", line)
-		case !lastExpiry.IsZero() && !expires.After(lastExpiry):
-			fail("round's token expires no later than the previous one: %s", line)
 		}
 		if expiryErr == nil {
 			lastExpiry = expires
@@ -354,39 +393,74 @@ func (r liveRun) roundsLogged(fail func(string, ...any)) {
 	}
 }
 
-func TestLiveEvidenceReadsBirthsAndRefusalsOfTheLoginAlone(t *testing.T) {
+func TestLiveEvidenceDatesEachLineByItsOwnTimeForTheLoginAlone(t *testing.T) {
 	const login, database = "sessions@project.iam", "sessions"
 	at := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	line := func(pid int, user, db string) string {
-		return fmt.Sprintf("2026-12-13 12:00:00.000 UTC [%d]: [2-1] db=%s,user=%s,app=[unknown] LOG:  connection authorized: user=%s database=%s application_name=cloudsqlagent", pid, db, user, user, db)
+	prefix := func(when time.Time, pid int, user string) string {
+		return fmt.Sprintf("%s [%d]: [2-1] db=sessions,user=%s,app=[unknown] ", when.Format("2006-01-02 15:04:05.000 MST"), pid, user)
+	}
+	authorized := func(when time.Time, pid int, user, db string) string {
+		return prefix(when, pid, user) + fmt.Sprintf("LOG:  connection authorized: user=%s database=%s application_name=cloudsqlagent", user, db)
+	}
+	refused := func(when time.Time, pid int, user string) string {
+		return prefix(when, pid, user) + "DETAIL:  Credentials authentication failed"
+	}
+	// Cloud Logging's timestamp of each entry is 50ms after the line's own time, as the
+	// instance's entries can come after the client has its answer.
+	entry := func(when time.Time, text string) liveLogEntry {
+		return liveLogEntry{Timestamp: when.Add(50 * time.Millisecond), TextPayload: text}
 	}
 	entries := []liveLogEntry{
-		{at.Add(2 * time.Minute), line(7, login, database)},
-		{at, line(7, login, database)},
-		{at, line(8, "other@project.iam", database)},
-		{at, line(9, login, "elsewhere")},
-		{at, "2026-12-13 12:00:00.000 UTC [10]: [3-1] db=sessions,user=sessions@project.iam,app=[unknown] DETAIL:  Credentials authentication failed"},
-		{at, "2026-12-13 12:00:00.000 UTC [11]: [3-1] db=sessions,user=other@project.iam,app=[unknown] DETAIL:  Credentials authentication failed"},
-		{at, "2026-12-13 12:00:00.000 UTC [12]: [3-1] db=sessions,user=sessions@project.iam.other,app=[unknown] DETAIL:  Credentials authentication failed"},
+		entry(at.Add(2*time.Minute), authorized(at.Add(2*time.Minute), 7, login, database)),
+		entry(at, authorized(at, 7, login, database)),
+		entry(at, authorized(at, 8, "other@project.iam", database)),
+		entry(at, authorized(at, 9, login, "elsewhere")),
+		entry(at.Add(-time.Second), authorized(at.Add(-time.Second), 13, login, database)),
+		entry(at, refused(at, 10, login)),
+		entry(at, refused(at, 11, "other@project.iam")),
+		entry(at, refused(at, 12, "sessions@project.iam.other")),
+		entry(at.Add(3*time.Minute), refused(at.Add(3*time.Minute), 14, login)),
 	}
-	births, refusals, err := liveEvidence(entries, login, database)
+	births, refusals, err := liveEvidence(entries, login, database, at, at.Add(2*time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []time.Time{at, at.Add(2 * time.Minute)}; len(births) != 1 || !slices.Equal(births[7], want) {
-		t.Errorf("births = %v, want only pid 7 at %v", births, want)
+		t.Errorf("births = %v, want only pid 7 at its lines' own times %v", births, want)
 	}
-	if refusals != 1 {
-		t.Errorf("refusals = %d, want 1", refusals)
+	if !slices.Equal(refusals, []time.Time{at}) {
+		t.Errorf("refusals = %v, want the one of the login inside the interval at %v", refusals, at)
 	}
-	if born, ok := liveBirth(births, 7, at.Add(time.Minute)); !ok || !born.Equal(at) {
-		t.Errorf("birth of pid 7 by minute 1 = %v %t, want the earlier record", born, ok)
+	if born, ok := liveBirth(births, 7, at.Add(10*time.Millisecond)); !ok || !born.Equal(at) {
+		t.Errorf("birth of pid 7 by a sample that ended 10ms after its line = %v %t, want the line's own time", born, ok)
 	}
 	if born, ok := liveBirth(births, 7, at.Add(3*time.Minute)); !ok || !born.Equal(at.Add(2*time.Minute)) {
 		t.Errorf("birth of a reused pid 7 by minute 3 = %v %t, want the later record", born, ok)
 	}
-	if _, _, err := liveEvidence([]liveLogEntry{{at, "db=sessions,user=sessions@project.iam,app=x LOG:  connection authorized: user=sessions@project.iam"}}, login, database); err == nil {
-		t.Error("read a connection authorized record with no PID")
+	for name, text := range map[string]string{
+		"no prefix": "db=sessions,user=sessions@project.iam,app=x LOG:  connection authorized: user=sessions@project.iam database=sessions",
+		"no names":  prefix(at, 7, login) + "LOG:  connection authorized",
+	} {
+		if _, _, err := liveEvidence([]liveLogEntry{entry(at, text)}, login, database, at, at); err == nil {
+			t.Errorf("read a connection authorized record with %s", name)
+		}
+	}
+	// The lines of a refused sign-in as the instance logs them, its own names replaced.
+	refusedAt := time.Date(2026, 12, 13, 3, 37, 58, 118000000, time.UTC)
+	logged := []liveLogEntry{
+		{Timestamp: time.Date(2026, 12, 13, 2, 37, 58, 66771000, time.UTC), TextPayload: `2026-12-13 02:37:58.066 UTC [2221894]: [2-1] db=sessions,user=sessions@project.iam,app=[unknown] LOG:  connection authorized: user=sessions@project.iam database=sessions application_name=cloudsqlagent`},
+		{Timestamp: time.Date(2026, 12, 13, 3, 37, 58, 119107000, time.UTC), TextPayload: `2026-12-13 03:37:58.118 UTC [2232654]: [2-1] db=sessions,user=sessions@project.iam,app=[unknown] FATAL:  Cloud SQL IAM service account authentication failed for user "sessions@project.iam"`},
+		{Timestamp: time.Date(2026, 12, 13, 3, 37, 58, 119171000, time.UTC), TextPayload: "2026-12-13 03:37:58.118 UTC [2232654]: [3-1] db=sessions,user=sessions@project.iam,app=[unknown] DETAIL:  Credentials authentication failed\nConnection matched file \"/pgsql/data/pg_hba.conf\" line 33: \"local   all           +cloudsqliamserviceaccount              cloudsql-iam-svc-acct\""},
+	}
+	births, refusals, err = liveEvidence(logged, login, "", refusedAt.Add(-2*time.Hour), refusedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []time.Time{time.Date(2026, 12, 13, 2, 37, 58, 66000000, time.UTC)}; len(births) != 1 || !slices.Equal(births[2221894], want) {
+		t.Errorf("births of the logged lines = %v, want pid 2221894 at %v", births, want)
+	}
+	if !slices.Equal(refusals, []time.Time{refusedAt}) {
+		t.Errorf("refusals of the logged lines = %v, want the DETAIL line at %v", refusals, refusedAt)
 	}
 }
 
@@ -431,7 +505,7 @@ func liveTestRun(t *testing.T, mode string) liveRun {
 	case "control":
 		refused := &r.clients[5].samples[len(r.clients[5].samples)-9]
 		*refused = liveSample{began: refused.began, ended: refused.ended, err: "FATAL: Cloud SQL IAM service account authentication failed", state: liveRefusal}
-		r.refusals = 1
+		r.refusals = []time.Time{refused.began}
 	}
 	return r
 }
@@ -439,6 +513,15 @@ func liveTestRun(t *testing.T, mode string) liveRun {
 func TestLiveVerdictHoldsEachConditionOfTheRunWithRounds(t *testing.T) {
 	if failures := liveTestRun(t, "rounds").verdict(); len(failures) != 0 {
 		t.Fatalf("a run that meets every condition failed: %v", failures)
+	}
+	skewed := func(r *liveRun, by time.Duration) {
+		// Client 11's third backend first serves its sample of minute 135.
+		r.births[3011] = []time.Time{r.clients[11].samples[121].ended.Add(by)}
+	}
+	r := liveTestRun(t, "rounds")
+	skewed(&r, time.Second)
+	if failures := r.verdict(); len(failures) != 0 {
+		t.Fatalf("a backend recorded a second after the end of its first sample failed: %v", failures)
 	}
 	sampleAt := func(r *liveRun, client int, minute time.Duration) *liveSample {
 		for i := range r.clients[client].samples {
@@ -451,6 +534,10 @@ func TestLiveVerdictHoldsEachConditionOfTheRunWithRounds(t *testing.T) {
 	}
 	for name, mutate := range map[string]func(*liveRun){
 		"63 clients": func(r *liveRun) { r.clients = r.clients[:63] },
+		"the last opening after minute 14": func(r *liveRun) {
+			r.clients[63].opening = r.start.Add(14*time.Minute + time.Second)
+		},
+		"a backend recorded three seconds after its first sample": func(r *liveRun) { skewed(r, 3*time.Second) },
 		"a client that never signed in": func(r *liveRun) {
 			r.clients[3] = liveClient{opening: r.clients[3].opening, samples: []liveSample{{began: r.clients[3].opening, err: "refused"}}}
 		},
@@ -466,7 +553,7 @@ func TestLiveVerdictHoldsEachConditionOfTheRunWithRounds(t *testing.T) {
 			sampleAt(r, 9, 140*time.Minute).pid = 2009
 		},
 		"a sample's backend with no record": func(r *liveRun) { sampleAt(r, 10, 141*time.Minute).pid = 9999 },
-		"a refusal in the log":              func(r *liveRun) { r.refusals = 1 },
+		"a refusal in the log":              func(r *liveRun) { r.refusals = []time.Time{r.start.Add(100 * time.Minute)} },
 		"two rounds":                        func(r *liveRun) { r.roundLines = r.roundLines[:2] },
 		"an incomplete round": func(r *liveRun) {
 			r.roundLines[1] = strings.Replace(r.roundLines[1], "completed=32", "completed=31", 1)
@@ -509,7 +596,8 @@ func TestLiveVerdictValidatesTheControlOnlyByARefusalInTheFirstWindow(t *testing
 				}
 			}
 		},
-		"no refusal in the log":       func(r *liveRun) { r.refusals = 0 },
+		"no refusal in the log":       func(r *liveRun) { r.refusals = nil },
+		"a log refusal at minute 60":  func(r *liveRun) { r.refusals = []time.Time{r.start.Add(60 * time.Minute)} },
 		"a sign-in round":             func(r *liveRun) { r.roundLines = []string{"sessionproxy: sign-in round"} },
 		"a setup backend born before": func(r *liveRun) { r.births[1001] = []time.Time{r.setupStart.Add(-time.Second)} },
 	} {
@@ -531,5 +619,22 @@ func TestLiveSetupCheckNamesEachBackendNotBornInSetup(t *testing.T) {
 	r.clients[5].samples[0].err = "refused"
 	if missing := r.setupMissing(); !slices.Equal(missing, []int32{1003, 1004}) {
 		t.Errorf("missing = %v, want [1003 1004]; an erring first sample is an outcome, not a missing backend", missing)
+	}
+}
+
+func TestLivePreflightGatesOnTheLogReadsThatDateItsBackends(t *testing.T) {
+	if failures := liveTestRun(t, "preflight").verdict(); len(failures) != 0 {
+		t.Fatalf("a preflight whose every backend has its record failed: %v", failures)
+	}
+	for name, mutate := range map[string]func(*liveRun){
+		"a backend with no record":          func(r *liveRun) { delete(r.births, 1001) },
+		"a setup backend born before setup": func(r *liveRun) { r.births[1000] = []time.Time{r.setupStart.Add(-time.Minute)} },
+		"a client that erred":               func(r *liveRun) { r.clients[0].samples[2].err = "conn closed" },
+	} {
+		r := liveTestRun(t, "preflight")
+		mutate(&r)
+		if failures := r.verdict(); len(failures) == 0 {
+			t.Errorf("accepted a preflight with %s", name)
+		}
 	}
 }

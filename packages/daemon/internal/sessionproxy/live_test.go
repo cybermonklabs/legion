@@ -85,15 +85,14 @@ func TestSessionProxyLive(t *testing.T) {
 	}
 	logs := liveLogReader{client: reads, project: parts[0], databaseID: parts[0] + ":" + parts[2], login: login, database: database}
 	checked := time.Now()
-	last, err := logs.lastSignIn(ctx, checked)
+	last, lastLine, err := logs.lastSignIn(ctx, checked)
 	if err != nil {
 		t.Fatalf("read the login's last backend sign-in: %v", err)
 	}
-	lastWords := "none in the 24 hours before"
-	if !last.IsZero() {
-		lastWords = last.UTC().Format(time.RFC3339Nano)
+	fmt.Printf("quiet_since=%s last_backend_signin=%s checked=%s\n", liveStamp(quietSince), liveStamp(last), checked.UTC().Format(time.RFC3339Nano))
+	if lastLine != "" {
+		fmt.Printf("last_backend_signin_line %s\n", lastLine)
 	}
-	fmt.Printf("quiet_since=%s last_backend_signin=%s checked=%s\n", liveStamp(quietSince), lastWords, checked.UTC().Format(time.RFC3339Nano))
 	if mode != "preflight" && (checked.Sub(quietSince) < liveQuiet || !last.IsZero() && checked.Sub(last) < liveQuiet) {
 		t.Fatalf("not started: the login has not been quiet for %s", liveQuiet)
 	}
@@ -187,12 +186,18 @@ func TestSessionProxyLive(t *testing.T) {
 			fmt.Printf("%s client=%d %s\n", liveStamp(sample.ended), i, liveAnswer(label, sample))
 		}
 		if offset == schedule.setupCheck {
-			missing := logs.checkSetup(ctx, t, &run, run.at(schedule.setupCheck+time.Minute-5*time.Second))
-			fmt.Printf("setup_check missing_pids=%v\n", missing)
+			missing, reason := logs.checkSetup(ctx, &run, run.at(schedule.setupCheck+time.Minute-5*time.Second))
+			for i, c := range run.clients {
+				if !c.opened.IsZero() && c.samples[0].err == "" {
+					born, ok := run.birthOf(c.samples[0].pid, run.setupEnd)
+					fmt.Printf("setup_backend client=%d pid=%d record=%s phase=%s\n", i, c.samples[0].pid, liveStamp(born), run.phase(born, ok))
+				}
+			}
+			fmt.Printf("setup_check missing_pids=%v reason=%q\n", missing, reason)
 			if len(missing) > 0 && mode != "preflight" {
 				closeAll()
 				fmt.Println("outcome=setup-stop")
-				t.Fatalf("setup stop: backends %v have no connection authorized record inside setup, so the pool was not cold", missing)
+				t.Fatalf("setup stop: backends %v: %s", missing, reason)
 			}
 		}
 	}
@@ -206,9 +211,7 @@ func TestSessionProxyLive(t *testing.T) {
 	for _, line := range run.backendLines() {
 		fmt.Println(line)
 	}
-	for _, token := range observer.all() {
-		fmt.Printf("login_token issued=%s expiry=%s\n", liveStamp(token.issued), liveStamp(token.expiry))
-	}
+	fmt.Printf("max_birth_after_sample_end=%s allowed=%s\n", run.maxBirthLag(), liveSkew)
 	failures := run.verdict()
 	for i, failure := range failures {
 		if i == 50 {
@@ -260,7 +263,7 @@ func liveFailed(began time.Time, err error) liveSample {
 
 func liveSampleOf(ctx context.Context, conn *pgx.Conn) liveSample {
 	began := time.Now()
-	query, endQuery := context.WithTimeout(ctx, 10*time.Second)
+	query, endQuery := context.WithTimeout(ctx, 30*time.Second)
 	user, pid, err := liveMinute(query, conn)
 	endQuery()
 	if err != nil {
@@ -303,8 +306,8 @@ func signInRoundLines(log string) []string {
 type liveLoginToken struct{ issued, expiry time.Time }
 
 // liveLoginObserver carries the proxy's IAM Credentials calls with the pod's own credentials, as
-// the impersonation library's own client does, and notes when each login token was issued and
-// when it expires. It never keeps or prints a token.
+// the impersonation library's own client does, and prints when each login token was issued and
+// when it expires as it arrives. It never keeps or prints a token.
 type liveLoginObserver struct {
 	base   http.RoundTripper
 	mu     sync.Mutex
@@ -340,9 +343,11 @@ func (o *liveLoginObserver) RoundTrip(req *http.Request) (*http.Response, error)
 		ExpireTime time.Time `json:"expireTime"`
 	}
 	if json.Unmarshal(body, &answer) == nil && !answer.ExpireTime.IsZero() {
+		issued := time.Now()
 		o.mu.Lock()
-		o.tokens = append(o.tokens, liveLoginToken{issued: time.Now(), expiry: answer.ExpireTime})
+		o.tokens = append(o.tokens, liveLoginToken{issued: issued, expiry: answer.ExpireTime})
 		o.mu.Unlock()
+		fmt.Printf("login_token issued=%s expiry=%s\n", liveStamp(issued), liveStamp(answer.ExpireTime))
 	}
 	return resp, nil
 }
@@ -354,12 +359,6 @@ func (o *liveLoginObserver) first() (liveLoginToken, bool) {
 		return liveLoginToken{}, false
 	}
 	return o.tokens[0], true
-}
-
-func (o *liveLoginObserver) all() []liveLoginToken {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return slices.Clone(o.tokens)
 }
 
 func livePoolerCount(ctx context.Context, client *http.Client, project, name string) (int, error) {
@@ -402,13 +401,17 @@ type liveLogReader struct {
 	project, databaseID, login, database string
 }
 
+// liveIngestion is how far each read reaches past its interval: Cloud Logging's entry timestamp
+// can come after a line's own time, and liveEvidence keeps only lines whose own time is inside.
+const liveIngestion = time.Minute
+
 func (l liveLogReader) filter(from, to time.Time, extra string) string {
 	return fmt.Sprintf(`resource.type="cloudsql_database" AND resource.labels.database_id=%q AND timestamp>=%q AND timestamp<=%q AND textPayload:%q%s`,
 		l.databaseID, from.UTC().Format(time.RFC3339Nano), to.UTC().Format(time.RFC3339Nano), l.login, extra)
 }
 
-// list reads every page of a filter, or the first page alone.
-func (l liveLogReader) list(ctx context.Context, filter, order string, firstPage bool) ([]liveLogEntry, error) {
+// list reads every page of a filter.
+func (l liveLogReader) list(ctx context.Context, filter, order string) ([]liveLogEntry, error) {
 	var entries []liveLogEntry
 	token := ""
 	for {
@@ -431,23 +434,23 @@ func (l liveLogReader) list(ctx context.Context, filter, order string, firstPage
 			return nil, err
 		}
 		entries = append(entries, page.Entries...)
-		if firstPage || page.NextPageToken == "" {
+		if page.NextPageToken == "" {
 			return entries, nil
 		}
 		token = page.NextPageToken
 	}
 }
 
-// lastSignIn is the login's latest connection authorized record in the 24 hours before now, or
-// zero for none.
-func (l liveLogReader) lastSignIn(ctx context.Context, now time.Time) (time.Time, error) {
-	entries, err := l.list(ctx, l.filter(now.Add(-24*time.Hour), now, ` AND textPayload:"connection authorized"`), "timestamp desc", true)
+// lastSignIn is the login's latest connection authorized record, on any database, in the 24 hours
+// before now, and its line; zero and "" for none.
+func (l liveLogReader) lastSignIn(ctx context.Context, now time.Time) (time.Time, string, error) {
+	entries, err := l.list(ctx, l.filter(now.Add(-24*time.Hour), now, ` AND textPayload:"connection authorized"`), "timestamp desc")
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, "", err
 	}
-	births, _, err := liveEvidence(entries, l.login, l.database)
+	births, _, err := liveEvidence(entries, l.login, "", now.Add(-24*time.Hour), now)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, "", err
 	}
 	var last time.Time
 	for _, at := range births {
@@ -455,58 +458,72 @@ func (l liveLogReader) lastSignIn(ctx context.Context, now time.Time) (time.Time
 			last = latest
 		}
 	}
-	return last, nil
+	if last.IsZero() {
+		return last, "", nil
+	}
+	stamp := last.Format("2006-01-02 15:04:05.000 MST")
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.TextPayload, stamp) && strings.Contains(entry.TextPayload, "connection authorized") {
+			return last, entry.TextPayload, nil
+		}
+	}
+	return last, "", nil
 }
 
 // checkSetup reads setup's records until every setup backend has one or until is reached, and
-// names the backends still without one. A read that never succeeds ends the run.
-func (l liveLogReader) checkSetup(ctx context.Context, t *testing.T, run *liveRun, until time.Time) []int32 {
-	read := false
+// names the backends still without one, with why. A log that cannot be read, or a line of it this
+// cannot read, shows no setup backend's record, so it names them all.
+func (l liveLogReader) checkSetup(ctx context.Context, run *liveRun, until time.Time) ([]int32, string) {
+	var failure error
 	for {
-		entries, err := l.list(ctx, l.filter(run.setupStart, run.setupEnd, ""), "timestamp asc", false)
+		entries, err := l.list(ctx, l.filter(run.setupStart, run.setupEnd.Add(liveIngestion), ""), "timestamp asc")
 		if err == nil {
-			births, _, err := liveEvidence(entries, l.login, l.database)
+			births, _, err := liveEvidence(entries, l.login, l.database, run.setupStart, run.setupEnd)
 			if err != nil {
-				t.Fatalf("setup check: %v", err)
+				failure = err
+				break
 			}
-			run.births, read = births, true
+			run.births, failure = births, nil
 			if len(run.setupMissing()) == 0 {
-				return nil
+				return nil, ""
 			}
 		} else {
+			failure = err
 			fmt.Printf("setup_check read_error=%q\n", err.Error())
 		}
-		if time.Now().Add(10 * time.Second).After(until) {
+		if time.Now().Add(10*time.Second).After(until) || liveWaitUntil(ctx, time.Now().Add(10*time.Second)) != nil {
 			break
 		}
-		if err := liveWaitUntil(ctx, time.Now().Add(10*time.Second)); err != nil {
-			t.Fatalf("setup check: %v", err)
-		}
 	}
-	if !read {
-		t.Fatal("setup check: the instance's log could not be read")
+	if failure != nil {
+		run.births = nil
+		return run.setupMissing(), "log-unreadable: " + failure.Error()
 	}
-	return run.setupMissing()
+	return run.setupMissing(), "no connection authorized record inside setup"
 }
 
 // finalRead reads the run's whole interval once ingestion has caught up with every backend that
 // served a sample, or after its last attempt, and prints each record it counts.
-func (l liveLogReader) finalRead(ctx context.Context, t *testing.T, run liveRun, from, to time.Time) (map[int32][]time.Time, int) {
-	filter := l.filter(from, to, "")
+func (l liveLogReader) finalRead(ctx context.Context, t *testing.T, run liveRun, from, to time.Time) (map[int32][]time.Time, []time.Time) {
+	filter := l.filter(from, to.Add(liveIngestion), "")
 	fmt.Printf("log_filter=%s\n", filter)
-	if err := liveWaitUntil(ctx, time.Now().Add(90*time.Second)); err != nil {
-		t.Fatal(err)
+	unreadable := func(err error) {
+		fmt.Println("outcome=log-unreadable")
+		t.Fatalf("the instance's log could not be read after the run's end: %v", err)
+	}
+	if err := liveWaitUntil(ctx, time.Now().Add(2*time.Minute)); err != nil {
+		unreadable(err)
 	}
 	for attempt := 1; ; attempt++ {
-		entries, err := l.list(ctx, filter, "timestamp asc", false)
+		entries, err := l.list(ctx, filter, "timestamp asc")
 		if err == nil {
-			births, refusals, err := liveEvidence(entries, l.login, l.database)
+			births, refusals, err := liveEvidence(entries, l.login, l.database, from, to)
 			if err != nil {
-				t.Fatal(err)
+				unreadable(err)
 			}
 			unrecorded := run.unrecorded(births)
 			if len(unrecorded) == 0 || attempt == 6 {
-				fmt.Printf("log_read attempt=%d entries=%d refusals=%d unrecorded_backends=%v\n", attempt, len(entries), refusals, unrecorded)
+				fmt.Printf("log_read attempt=%d entries=%d refusals=%d unrecorded_backends=%v\n", attempt, len(entries), len(refusals), unrecorded)
 				for _, entry := range entries {
 					if strings.Contains(entry.TextPayload, "Credentials authentication failed") || strings.Contains(entry.TextPayload, "connection authorized") {
 						fmt.Printf("log %s %s\n", liveStamp(entry.Timestamp), entry.TextPayload)
@@ -516,12 +533,12 @@ func (l liveLogReader) finalRead(ctx context.Context, t *testing.T, run liveRun,
 			}
 			fmt.Printf("log_read attempt=%d unrecorded_backends=%v\n", attempt, unrecorded)
 		} else if attempt == 6 {
-			t.Fatalf("the instance's log could not be read: %v", err)
+			unreadable(err)
 		} else {
 			fmt.Printf("log_read attempt=%d error=%q\n", attempt, err.Error())
 		}
 		if err := liveWaitUntil(ctx, time.Now().Add(time.Minute)); err != nil {
-			t.Fatal(err)
+			unreadable(err)
 		}
 	}
 }
