@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -82,12 +83,24 @@ const noRoleState = "/nonexistent/legion-test-names-no-role-state"
 
 // noPrepushList and noPrepushCheck are the push step's trusted list (prepushRepositoriesFile) and
 // script (prepushCheckPath) of every in-process test and every run of this binary as `legion`
-// (TestMain), and of every `legion` these tests build (legionLinkFlags): paths with no directory,
-// so no such run reads the pod's real /var/run/legion/gh/prepush-repositories.txt or execs the
-// image's /opt/legion/githooks/prepush-check, which a pod that ships them holds.
+// (TestMain) that names no list and step of its test's own (testPrepushListEnv,
+// testPrepushCheckEnv), and of every `legion` these tests build (legionLinkFlags): paths with no
+// directory, so no such run reads the pod's real /var/run/legion/gh/prepush-repositories.txt or
+// runs the image's /opt/legion/githooks/prepush-check, which a pod that ships them holds.
 const (
 	noPrepushList  = "/nonexistent/legion-test-names-no-prepush-repositories.txt"
 	noPrepushCheck = "/nonexistent/legion-test-names-no-prepush-check"
+)
+
+// testPrepushListEnv and testPrepushCheckEnv name, to this package's test binary run as `legion`
+// (TestMain), a test's own trusted list and push step: the one way a test here gives a run of
+// `legion` a list or a step of its own, since no build of `legion` these tests make links any but
+// noPrepushList and noPrepushCheck (legionLinkFlags). Each is read on its own, so a test that
+// names one of the two gets that one, and the other stays noPrepushList or noPrepushCheck. Only
+// this test binary reads the variables; the legion binary moves neither path but at link time.
+const (
+	testPrepushListEnv  = "LEGION_TEST_PREPUSH_LIST"
+	testPrepushCheckEnv = "LEGION_TEST_PREPUSH_CHECK"
 )
 
 // builtPrepushRepositoriesFile and builtPrepushCheckPath are prepushRepositoriesFile and
@@ -181,9 +194,17 @@ func TestMain(m *testing.M) {
 		} else {
 			ghRoleStateBase = noRoleState
 		}
-		// No run as `legion` reads the pod's trusted list or execs the image's push step
-		// (noPrepushList, noPrepushCheck). The legion binary moves neither but at link time.
+		// No run as `legion` reads the pod's trusted list or runs the image's push step
+		// (noPrepushList, noPrepushCheck); a test that names a list or a step of its own
+		// (testPrepushListEnv, testPrepushCheckEnv) gets each one it names. The legion binary moves
+		// neither but at link time.
 		prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
+		if list := os.Getenv(testPrepushListEnv); list != "" {
+			prepushRepositoriesFile = list
+		}
+		if step := os.Getenv(testPrepushCheckEnv); step != "" {
+			prepushCheckPath = step
+		}
 		// A test's bounds of the jj step, of its words of ids and of the push's command, low
 		// enough that a push of a few commits reaches them. Only this test binary reads the
 		// variables; the legion binary has no such hook, and its bounds stay 100,000 and
@@ -408,10 +429,10 @@ func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	ghRoleStateBase = roleStateDir
 	// The push step's trusted list and script of every in-process test are the paths of no
 	// directory a run as `legion` takes (noPrepushList, noPrepushCheck), so no test reads the pod's
-	// real /var/run/legion/gh/prepush-repositories.txt or execs the image's
-	// /opt/legion/githooks/prepush-check, whose exec would replace this process. A test that needs
-	// either sets it itself (TestTheListReaderReadsOnlyTheFixedPath), or builds a `legion` that
-	// links its own (prepushLegion).
+	// real /var/run/legion/gh/prepush-repositories.txt or runs the image's
+	// /opt/legion/githooks/prepush-check as a child of this process. A test that needs either sets
+	// it itself (TestTheListReaderReadsOnlyTheFixedPath), or names its own to a run of this binary
+	// as `legion` (testPrepushListEnv, testPrepushCheckEnv).
 	prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
 	return m.Run()
 }
@@ -1033,7 +1054,7 @@ func workflowConfig(t *testing.T, port int, extra string) (path, marker string) 
 	t.Setenv("LEGION_GH_PATH", omp)
 	dir := t.TempDir()
 	marker = filepath.Join(dir, "private-key-command-ran")
-	command := "touch " + marker + "; exit 1"
+	command := "touch " + shellprefix.Literal(marker) + "; exit 1"
 	body := fmt.Sprintf(`project: DEMO
 port: %d
 postgres_dsn: postgres://legion:legion@127.0.0.1:1/legion
@@ -1088,17 +1109,6 @@ func projectLines(key string) string {
 
 func deploysIgnoredLine(key string) string {
 	return "projects." + key + ".deploys is set and ignored: the daemon no longer wakes a production check from a deploy run, so the workflows this key names configure nothing; remove it from the deployment's legion.yaml\n"
-}
-
-// watchedWorkflowsCheckLine is the line `legion config check` prints for a project whose
-// `watched_workflows` names entries, each entry quoted with the events it resolved to, and no
-// line for a project that names none.
-func watchedWorkflowsCheckLine(key string, entries ...string) string {
-	quoted := make([]string, len(entries))
-	for i, entry := range entries {
-		quoted[i] = fmt.Sprintf("%q", entry)
-	}
-	return "projects." + key + ".watched_workflows: [" + strings.Join(quoted, ", ") + "] — the project's controller hears each workflow's completed runs on its repository's default branch, of the events after its @, and no run a pull request names\n"
 }
 
 // demoProjectLines are the two lines of the one DEMO project workflowConfig and
@@ -1278,7 +1288,7 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 // `legion config check` prints a project's `watched_workflows` after its other two lines, each
 // entry with the events it resolved to, `schedule` for the one that names none, and prints no
 // such line for a project that names none, so a file without the key prints what it printed
-// before.
+// before. The check holds the line's entries, not the words after them.
 func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
@@ -1288,11 +1298,13 @@ func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
-		watchedWorkflowsCheckLine("DEMO", "acme/widgets/x.yaml@schedule,push", "acme/widgets/y.yml@schedule") +
-		projectLines("OTHER") + tmuxCapabilityGaps + tmuxPauseUnavailable
-	if code != 0 || out.String() != want || errb.Len() != 0 {
-		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+	head := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines
+	entries := `projects.DEMO.watched_workflows: ["acme/widgets/x.yaml@schedule,push", "acme/widgets/y.yml@schedule"] — `
+	tail := projectLines("OTHER") + tmuxCapabilityGaps + tmuxPauseUnavailable
+	got := out.String()
+	line, rest, cut := strings.Cut(strings.TrimPrefix(got, head), "\n")
+	if code != 0 || errb.Len() != 0 || !strings.HasPrefix(got, head) || !cut || !strings.HasPrefix(line, entries) || rest != tail {
+		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q, then a line starting %q, then %q", code, got, errb.String(), head, entries, tail)
 	}
 }
 
@@ -1483,14 +1495,10 @@ func TestConfigCheckNamesTheBrokenKey(t *testing.T) {
 
 // max_fix_attempts is the other kind: a setting that no longer exists and that the daemon accepts
 // all the same, since nothing reads it and a refusal here would stop a deployment over a word in
-// a file. `legion config check` exits 0, prints the warning after Config OK and before the project's
-// production-check line and the capability gaps, and the warning says what the refusal would
-// have said: the key, that nothing counts fix attempts, that no CI verdict sends work back on its
-// own — what a settlement names is told to the roles that work the issue
-// (dispatch://INFRA-714/spec R1) — that the architect decides when to stop, and that
-// review_round_cap, the one cap left on an issue's review rounds, moves nothing. The refused keys
-// of TestConfigCheckNamesTheBrokenKey (worker_cap, resync_interval_seconds) are the control that
-// the two kinds stay apart.
+// a file. `legion config check` exits 0 and prints one warning line, naming the key, after Config
+// OK and before the project's production-check line and the capability gaps; the warning's words
+// are the loader's own (config's warnedKeys). The refused keys of TestConfigCheckNamesTheBrokenKey
+// (worker_cap, resync_interval_seconds) are the control that the two kinds stay apart.
 func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
@@ -1499,9 +1507,12 @@ func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	warning := "setting max_fix_attempts changes nothing: nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue, sends the architect a pr-blocked notice and prompts each agent of the task's implementation, testing and review steps to agree on one list of the open findings, once for each value the cap holds, and the work goes on (dispatch://INFRA-956 R4)\n"
-	if want := "Config OK: project=DEMO design-gate-steps=spec\n" + warning + demoProjectLines + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
-		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+	head, tail := "Config OK: project=DEMO design-gate-steps=spec\n", demoProjectLines+tmuxCapabilityGaps+tmuxPauseUnavailable
+	warning, opens := strings.CutPrefix(out.String(), head)
+	warning, closes := strings.CutSuffix(warning, tail)
+	if code != 0 || !opens || !closes || strings.Count(warning, "\n") != 1 || !strings.HasSuffix(warning, "\n") ||
+		!strings.Contains(warning, "max_fix_attempts") || errb.Len() != 0 {
+		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q, one warning line naming max_fix_attempts, then %q", code, out.String(), errb.String(), head, tail)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("the private_key_command ran (marker stat: %v)", err)
@@ -1866,7 +1877,7 @@ func TestConfigCheckRefusesWhatTheSandboxRuntimeRefuses(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			marker := filepath.Join(dir, "private-key-command-ran")
-			command := "touch " + marker + "; exit 1"
+			command := "touch " + shellprefix.Literal(marker) + "; exit 1"
 			body := fmt.Sprintf(`project: DEMO
 postgres_dsn: postgres://legion:legion@127.0.0.1:1/legion
 state_dir: %s

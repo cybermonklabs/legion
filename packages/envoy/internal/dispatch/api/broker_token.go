@@ -275,9 +275,6 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// none either, whatever scope the broker answered: there is no person for it to act as, and a
 	// scope that said otherwise would let it act as the session's own id on the routes that read
 	// what belongs to a person. A job's token, named or public, is one of those.
-	// A Dispatch sign-in carries its consentable, possibly empty, scope set instead of
-	// brokerPersonScopes: person and p0 each where its person ticked it, so it is the one
-	// broker-issued token that may hold p0, and never approve.
 	//
 	// A read-only token is read by its base word (ciphertoken.Caller.ProjectScope) as the same
 	// token without read would be: one narrowed from a token that acts as its person still acts
@@ -306,7 +303,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		scopes = brokerSignInApproveScopes
 	case caller.Person != "" && caller.ProjectScope == ciphertoken.ProjectScopePerson && caller.Consented != nil:
 		// The consented token's scope set as callerOf copied it for this request: each word
-		// consentable (ciphertoken's shapeOf), and non-nil and empty for an approval of none,
+		// supported by the reader (ciphertoken's shapeOf), and non-nil and empty for an approval of none,
 		// which holds no scope. It is the caller's own copy, so the actor holds it as it is.
 		scopes = caller.Consented
 	case caller.Person != "" && caller.ProjectScope == ciphertoken.ProjectScopePerson:
