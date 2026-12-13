@@ -29,6 +29,16 @@
 // A write's answer is compared once. A read is compared until the two corpora answer it alike or
 // rolloutReadPatience passes, since a projection a background pass writes reaches each corpus at
 // its own moment; its last answers are the ones kept.
+//
+// Cost is read apart from the chain, whose corpora have each lived through four lifecycles, on a
+// matched stage (rolloutCostStage): one database for the head and one for the reference build,
+// each migrated by its own build, with JIT off, seeded by the same requests through each build's
+// own API, so each pair of readings is taken at one declared logical state of both. A read the
+// parent's no-regression requirement (R22) lists is held to the rule R22 gives its family, against
+// the same read on the reference build; every other read and every write is measured and reported
+// with no numeric rule, and a read slower than its old side is reported as a finding, never as a
+// pass. Each read and write takes rolloutR22Runs series of its own on each side, every reading of
+// each kept under the evidence directory.
 
 package main
 
@@ -77,17 +87,22 @@ const (
 	// rolloutSettleDelay is each process's settle delay (DISPATCH_TEST_SETTLE_DELAY), so the
 	// document reads a comparison makes after an edit find it settled within their patience.
 	rolloutSettleDelay = 200 * time.Millisecond
-	// rolloutCostRuns is how many runs a cost reading takes of each path, whose medians its bounds
-	// read.
-	rolloutCostRuns = 3
-	// The bounds of a cost reading, the parent requirement's rules for a read: the median of the
-	// chain's p50s at most rolloutLatencyRatio times the reference's, and the median of the
-	// chain's database time per reading at most rolloutDatabaseRatio times the reference's, or,
-	// where the chain's is under rolloutDatabaseFloor, at most rolloutDatabaseSlack more.
-	rolloutLatencyRatio  = 2.0
-	rolloutDatabaseRatio = 2.0
-	rolloutDatabaseFloor = 2 * time.Millisecond
-	rolloutDatabaseSlack = time.Millisecond
+)
+
+// The rules of the parent's no-regression requirement (R22) for a read it lists. Each run's p90
+// is at most rolloutR22P90. The median of rolloutR22Runs runs' p50s is at most rolloutR22P50Ratio
+// times the old side's, but for the coverage read where its p90 is under rolloutR22CoverageFree.
+// The median of the runs' database time per reading is at most rolloutR22DatabaseRatio times the
+// old side's, or, where it is under rolloutR22DatabaseFloor, at most rolloutR22DatabaseSlack more.
+// p99 is recorded and binds nothing.
+const (
+	rolloutR22Runs          = 3
+	rolloutR22P90           = 200 * time.Millisecond
+	rolloutR22P50Ratio      = 2.0
+	rolloutR22CoverageFree  = 10 * time.Millisecond
+	rolloutR22DatabaseRatio = 2.0
+	rolloutR22DatabaseFloor = 2 * time.Millisecond
+	rolloutR22DatabaseSlack = time.Millisecond
 )
 
 // rolloutIdentifierMembers are the members whose string values a corpus assigns: the ids of the
@@ -125,14 +140,15 @@ type rolloutPhase struct {
 
 // rolloutGroup is one group of cases a rollout run drives through its phases: what it seeds while
 // the reference build serves both corpora, what it does in each phase (rolloutRun.phase names
-// which), the requests its cost readings time, and the controls that show its comparisons fail on
-// a deliberate break. A run drives any number of groups over one chain.
+// which), the controls that show its comparisons fail on a deliberate break, and what it reads of
+// cost on the matched stage, with that stage's controls. A run drives any number of groups over one
+// chain and one stage.
 type rolloutGroup interface {
 	name() string
 	seed(t *testing.T, r *rolloutRun)
 	phase(t *testing.T, r *rolloutRun)
-	costPaths() []rolloutCostPath
 	controls(t *testing.T, r *rolloutRun)
+	costs(t *testing.T, stage *rolloutCostStage)
 }
 
 // rolloutCase is one case of a group, as every comparison of it names it: its group, its name and
@@ -156,12 +172,10 @@ type rolloutRequest struct {
 type rolloutArm struct {
 	name        string
 	databaseURL string
-	database    string
 	natsURL     string
 	listener    *rolloutListener
 	pool        *pgxpool.Pool
 	values      map[string]string
-	costCount   int
 	serving     *namedProcess
 	registered  map[string]any
 }
@@ -183,7 +197,8 @@ type rolloutRun struct {
 	comparisons   []rolloutComparison
 	facts         []rolloutFact
 	schemas       []rolloutSchema
-	costs         []rolloutCostResult
+	costs         []rolloutCost
+	bounds        []rolloutBound
 	controls      []rolloutControl
 }
 
@@ -228,14 +243,25 @@ type rolloutSchema struct {
 }
 
 // rolloutControl is one control of a group: the comparison it breaks, how, and whether the
-// comparison failed as it must.
+// comparison failed as it must ("caught"), held ("not caught"), or is not reached by this run
+// ("not run"), whose detail then names where it runs.
 type rolloutControl struct {
 	Phase  string `json:"phase"`
 	Group  string `json:"group"`
 	Name   string `json:"name"`
 	Break  string `json:"break"`
-	Caught bool   `json:"caught"`
+	Status string `json:"status"`
 	Detail string `json:"detail"`
+}
+
+// rolloutBound is one structural bound a group's surfaces meet, kept in its own mode and at its
+// own placement, as the evidence keeps it: whether this run held it, or why it does not.
+type rolloutBound struct {
+	Group     string `json:"group"`
+	Bound     string `json:"bound"`
+	Mode      string `json:"mode"`
+	Placement string `json:"placement"`
+	Status    string `json:"status"`
 }
 
 // newRolloutRun readies both corpora for builds, the reference served by referenceRole's build,
@@ -264,7 +290,7 @@ func newRolloutArm(t *testing.T, name string) *rolloutArm {
 	t.Cleanup(pool.Close)
 	_, natsURL := testnats.Start(t)
 	return &rolloutArm{
-		name: name, databaseURL: databaseURL, database: pool.Config().ConnConfig.Database, natsURL: natsURL,
+		name: name, databaseURL: databaseURL, natsURL: natsURL,
 		listener: newRolloutListener(t), pool: pool, values: map[string]string{},
 	}
 }
@@ -987,14 +1013,18 @@ func (l *rolloutListener) setClosed(closed bool) {
 	l.closed = closed
 }
 
-// ───── controls ─────────────────────────────────────────────────────────────
+// ───── controls and bounds ──────────────────────────────────────────────────
 
 // control runs one control of group: caught breaks a comparison and answers whether it failed, and
 // what it saw. A control whose comparison still holds fails the test.
 func (r *rolloutRun) control(t *testing.T, group, name, breakage string, caught func() (bool, string)) {
 	t.Helper()
 	held, detail := caught()
-	r.controls = append(r.controls, rolloutControl{Phase: r.phase.name, Group: group, Name: name, Break: breakage, Caught: held, Detail: detail})
+	status := "caught"
+	if !held {
+		status = "not caught"
+	}
+	r.controls = append(r.controls, rolloutControl{Phase: r.phase.name, Group: group, Name: name, Break: breakage, Status: status, Detail: detail})
 	if !held {
 		t.Errorf("control %s (%s): the comparison did not fail: %s", name, breakage, detail)
 		return
@@ -1002,136 +1032,153 @@ func (r *rolloutRun) control(t *testing.T, group, name, breakage string, caught 
 	t.Logf("control %s (%s): the comparison failed as it must: %s", name, breakage, detail)
 }
 
-// ───── cost ─────────────────────────────────────────────────────────────────
-
-// rolloutCostPath is one request a cost reading times on each corpus: its name, how many readings a
-// run takes, the status each must answer, and the request for the next reading on a corpus, which
-// may write what that reading needs first, off the clock. Each reading is sent as the test's person.
-type rolloutCostPath struct {
-	name     string
-	readings int
-	want     int
-	request  func(t *testing.T, arm *rolloutArm) rolloutRequest
-}
-
-// rolloutCostSide is one corpus's readings of a path: each run's p50 and p99 and its median
-// database time per reading.
-type rolloutCostSide struct {
-	p50s, p99s, databases []time.Duration
-}
-
-// rolloutCostResult is one cost reading of a path, as the evidence keeps it, in milliseconds: the
-// medians over its runs on each corpus, their ratios and the bounds it breached.
-type rolloutCostResult struct {
-	Phase          string   `json:"phase"`
-	Path           string   `json:"path"`
-	Runs           int      `json:"runs"`
-	Readings       int      `json:"readings_per_run"`
-	ChainP50       float64  `json:"chain_p50_ms"`
-	ReferenceP50   float64  `json:"reference_p50_ms"`
-	LatencyRatio   float64  `json:"latency_ratio"`
-	ChainP99       float64  `json:"chain_p99_ms"`
-	ReferenceP99   float64  `json:"reference_p99_ms"`
-	ChainDB        float64  `json:"chain_database_ms"`
-	ReferenceDB    float64  `json:"reference_database_ms"`
-	DatabaseRatio  float64  `json:"database_ratio"`
-	Breaches       []string `json:"breaches,omitempty"`
-	chain, against rolloutCostSide
-}
-
-// databaseTime is the time pg_stat_statements has counted for every statement on arm's database.
-func (r *rolloutRun) databaseTime(t *testing.T, arm *rolloutArm) time.Duration {
+// controlNotRun keeps a control of group this run does not reach, with where it runs instead: a
+// registered control is never dropped from the record, and here it binds nothing.
+func (r *rolloutRun) controlNotRun(t *testing.T, group, name, breakage, placement string) {
 	t.Helper()
-	var milliseconds float64
-	if err := r.statements.QueryRow(context.Background(), `
-		select coalesce(sum(total_exec_time + total_plan_time), 0)::float8 from pg_stat_statements
-		where dbid = (select oid from pg_database where datname = $1)`, arm.database).Scan(&milliseconds); err != nil {
-		t.Fatalf("read the %s corpus's database time from pg_stat_statements: %v", arm.name, err)
+	r.controls = append(r.controls, rolloutControl{Phase: r.phase.name, Group: group, Name: name, Break: breakage, Status: "not run", Detail: placement})
+	t.Logf("control %s (%s): not run here: %s", name, breakage, placement)
+}
+
+// bound keeps one structural bound of a group, as bound states its status.
+func (r *rolloutRun) bound(t *testing.T, bound rolloutBound) {
+	t.Helper()
+	r.bounds = append(r.bounds, bound)
+	t.Logf("structural bound %q (%s), held at %s: %s", bound.Bound, bound.Mode, bound.Placement, bound.Status)
+}
+
+// ───── the matched cost stage ───────────────────────────────────────────────
+
+// rolloutReadRule is what holds a read on the matched stage: the family R22 puts it in, the
+// readings each run takes, and which of R22's rules bind it (rolloutR22P90 and the others). A rule
+// that binds none is a read R22 does not list, which still owes R22's "no read gets slower": it is
+// measured and reported, and a head slower than its old side is a finding, never a pass.
+type rolloutReadRule struct {
+	family   string
+	samples  int
+	p50      bool
+	p50Free  time.Duration
+	p90      bool
+	database bool
+}
+
+func (rule rolloutReadRule) numeric() bool { return rule.p50 || rule.p90 || rule.database }
+
+// rolloutRead is one read the stage measures: its name, the corpus shape it reads, its rule and
+// its path on each build, whose ids are that build's own.
+type rolloutRead struct {
+	name, shape string
+	rule        rolloutReadRule
+	path        func(arm *costArm) string
+}
+
+// rolloutWrite is one write the stage measures, which no numeric rule binds: its name, the readings
+// each run takes, the status each must answer, and the request for the next reading on a build,
+// which may write what that reading needs first, off the clock. Each reading is the test's
+// person's.
+type rolloutWrite struct {
+	name    string
+	samples int
+	want    int
+	request func(t *testing.T, arm *costArm) rolloutRequest
+}
+
+// rolloutSide is one build's runs of a read or a write, in milliseconds: each run's p50, p90 and
+// p99, and its database time per reading, what pg_stat_statements counted across the run's
+// requests over their count.
+type rolloutSide struct {
+	P50s      []float64 `json:"p50_ms"`
+	P90s      []float64 `json:"p90_ms"`
+	P99s      []float64 `json:"p99_ms"`
+	Databases []float64 `json:"database_ms_per_reading"`
+}
+
+func (s *rolloutSide) add(series rolloutSeries) {
+	s.P50s = append(s.P50s, costMilliseconds(series.readings.p50()))
+	s.P90s = append(s.P90s, costMilliseconds(series.readings.percentile(0.90)))
+	s.P99s = append(s.P99s, costMilliseconds(series.readings.p99()))
+	var total time.Duration
+	for _, spent := range series.databases {
+		total += spent
 	}
-	return time.Duration(milliseconds * float64(time.Millisecond))
+	perReading := 0.0
+	if len(series.databases) > 0 {
+		perReading = costMilliseconds(total) / float64(len(series.databases))
+	}
+	s.Databases = append(s.Databases, perReading)
 }
 
-// measure reads path on both corpora, runs runs of path.readings readings each, the two corpora
-// interleaved (costInterleaved): each reading's time is its request's, from the test's own
-// goroutine, and its database time is what pg_stat_statements counted on that corpus's database
-// across the request. It prints every reading and answers the medians and the bounds breached.
-func (r *rolloutRun) measure(t *testing.T, path rolloutCostPath, runs int) rolloutCostResult {
-	t.Helper()
-	chain := &costArm{name: r.chain.name + " (" + r.chain.serving.build.Role + ")", head: true, server: r.chain.serving.process, databaseURL: r.chain.databaseURL, pool: r.chain.pool}
-	reference := &costArm{name: r.reference.name + " (" + r.reference.serving.build.Role + ")", server: r.reference.serving.process, databaseURL: r.reference.databaseURL, pool: r.reference.pool}
-	corpus := map[*costArm]*rolloutArm{chain: r.chain, reference: r.reference}
-	var chainSide, referenceSide rolloutCostSide
-	for range runs {
-		databaseTimes := map[*costArm][]time.Duration{}
-		readings := costInterleaved(t, path.name, r.phase.name, path.readings, []*costArm{chain, reference}, func(arm *costArm, reading int) time.Duration {
-			request := path.request(t, corpus[arm])
-			before := r.databaseTime(t, corpus[arm])
-			taken, answer := arm.timedAnswer(t, request.method, request.path, request.body)
-			after := r.databaseTime(t, corpus[arm])
-			if answer.status != path.want {
-				t.Fatalf("%s: %s %s: %s, want %d", arm.name, request.method, request.path, answer, path.want)
+// rolloutCost is one read's or write's cost on the stage, as the evidence keeps it: its rule's
+// family, its samples and runs, each side's runs, the ratios of the head's medians to the old
+// side's, and its status, with each bound it breached, each finding and each exception R22 gave it.
+type rolloutCost struct {
+	Kind          string      `json:"kind"`
+	Name          string      `json:"name"`
+	Shape         string      `json:"shape,omitempty"`
+	Family        string      `json:"family"`
+	Samples       int         `json:"samples_per_run"`
+	Runs          int         `json:"runs"`
+	Head          rolloutSide `json:"head"`
+	OldSide       rolloutSide `json:"old_side"`
+	P50Ratio      float64     `json:"median_p50_ratio"`
+	DatabaseRatio float64     `json:"median_database_ratio"`
+	Status        string      `json:"status"`
+	Breaches      []string    `json:"breaches,omitempty"`
+	Findings      []string    `json:"findings,omitempty"`
+	Notes         []string    `json:"notes,omitempty"`
+	rule          rolloutReadRule
+}
+
+// judge sets the cost's ratios and status from its sides under rule.
+func (c *rolloutCost) judge(rule rolloutReadRule) {
+	c.rule = rule
+	headP50, oldP50 := medianOf(c.Head.P50s), medianOf(c.OldSide.P50s)
+	headDB, oldDB := medianOf(c.Head.Databases), medianOf(c.OldSide.Databases)
+	c.P50Ratio, c.DatabaseRatio = ratioOf(headP50, oldP50), ratioOf(headDB, oldDB)
+	if !rule.numeric() {
+		c.Status = "measurement-only: no numeric rule"
+		if c.Kind == "read" {
+			if headP50 > oldP50 {
+				c.Findings = append(c.Findings, fmt.Sprintf("the head's median p50 %.1f ms is above the old side's %.1f ms", headP50, oldP50))
 			}
-			if reading >= 0 {
-				databaseTimes[arm] = append(databaseTimes[arm], after-before)
+			if headDB > oldDB {
+				c.Findings = append(c.Findings, fmt.Sprintf("the head's median database time %.2f ms per reading is above the old side's %.2f ms", headDB, oldDB))
 			}
-			return taken
-		})
-		costTableOf(t, []costReading{readings[chain], readings[reference]})
-		chainSide.add(readings[chain], databaseTimes[chain])
-		referenceSide.add(readings[reference], databaseTimes[reference])
+			if len(c.Findings) > 0 {
+				c.Status += "; slower than its old side: an unresolved no-read-slower finding, not a pass"
+			}
+		}
+		return
 	}
-	result := rolloutCostResult{Phase: r.phase.name, Path: path.name, Runs: runs, Readings: path.readings, chain: chainSide, against: referenceSide}
-	result.fill()
-	t.Logf("%s, cost of %s: p50 %.1f ms against %.1f ms (%.2f), p99 %.1f ms against %.1f ms, database %.2f ms against %.2f ms (%.2f) per reading; breaches: %q",
-		r.phase.name, path.name, result.ChainP50, result.ReferenceP50, result.LatencyRatio, result.ChainP99, result.ReferenceP99,
-		result.ChainDB, result.ReferenceDB, result.DatabaseRatio, result.Breaches)
-	return result
-}
-
-// recordCost keeps result and fails the test on each bound it breached.
-func (r *rolloutRun) recordCost(t *testing.T, result rolloutCostResult) {
-	t.Helper()
-	r.costs = append(r.costs, result)
-	for _, breach := range result.Breaches {
-		t.Errorf("%s, cost of %s: %s", result.Phase, result.Path, breach)
+	if rule.p90 {
+		for run, p90 := range c.Head.P90s {
+			if p90 > costMilliseconds(rolloutR22P90) {
+				c.Breaches = append(c.Breaches, fmt.Sprintf("run %d: the head's p90 %.1f ms is over %v", run+1, p90, rolloutR22P90))
+			}
+		}
+	}
+	if rule.p50 {
+		if headP90 := medianOf(c.Head.P90s); rule.p50Free > 0 && headP90 < costMilliseconds(rule.p50Free) {
+			c.Notes = append(c.Notes, fmt.Sprintf("no p50 ratio: the head's median p90 %.1f ms is under %v", headP90, rule.p50Free))
+		} else if headP50 > rolloutR22P50Ratio*oldP50 {
+			c.Breaches = append(c.Breaches, fmt.Sprintf("the head's median p50 %.1f ms is more than %.0f times the old side's %.1f ms", headP50, rolloutR22P50Ratio, oldP50))
+		}
+	}
+	if rule.database {
+		floor, slack := costMilliseconds(rolloutR22DatabaseFloor), costMilliseconds(rolloutR22DatabaseSlack)
+		if headDB > rolloutR22DatabaseRatio*oldDB && (headDB >= floor || headDB > oldDB+slack) {
+			c.Breaches = append(c.Breaches, fmt.Sprintf("the head's median database time %.2f ms per reading is more than %.0f times the old side's %.2f ms, and not within %v of it under %v",
+				headDB, rolloutR22DatabaseRatio, oldDB, rolloutR22DatabaseSlack, rolloutR22DatabaseFloor))
+		}
+	}
+	c.Status = "held"
+	if len(c.Breaches) > 0 {
+		c.Status = "breached"
 	}
 }
 
-func (s *rolloutCostSide) add(reading costReading, databases []time.Duration) {
-	s.p50s = append(s.p50s, reading.p50())
-	s.p99s = append(s.p99s, reading.p99())
-	s.databases = append(s.databases, medianDuration(databases))
-}
-
-// fill computes the result's medians, ratios and breaches from its two sides.
-func (c *rolloutCostResult) fill() {
-	chainP50, referenceP50 := medianDuration(c.chain.p50s), medianDuration(c.against.p50s)
-	chainDB, referenceDB := medianDuration(c.chain.databases), medianDuration(c.against.databases)
-	c.ChainP50, c.ReferenceP50 = costMilliseconds(chainP50), costMilliseconds(referenceP50)
-	c.ChainP99, c.ReferenceP99 = costMilliseconds(medianDuration(c.chain.p99s)), costMilliseconds(medianDuration(c.against.p99s))
-	c.ChainDB, c.ReferenceDB = costMilliseconds(chainDB), costMilliseconds(referenceDB)
-	c.LatencyRatio, c.DatabaseRatio = ratio(chainP50, referenceP50), ratio(chainDB, referenceDB)
-	c.Breaches = rolloutCostBreaches(chainP50, referenceP50, chainDB, referenceDB)
-}
-
-// rolloutCostBreaches is each bound the chain's medians breach against the reference's.
-func rolloutCostBreaches(chainP50, referenceP50, chainDB, referenceDB time.Duration) []string {
-	var breaches []string
-	if float64(chainP50) > rolloutLatencyRatio*float64(referenceP50) {
-		breaches = append(breaches, fmt.Sprintf("the median p50 %.1f ms is more than %.0f times the reference's %.1f ms",
-			costMilliseconds(chainP50), rolloutLatencyRatio, costMilliseconds(referenceP50)))
-	}
-	held := float64(chainDB) <= rolloutDatabaseRatio*float64(referenceDB) ||
-		(chainDB < rolloutDatabaseFloor && chainDB <= referenceDB+rolloutDatabaseSlack)
-	if !held {
-		breaches = append(breaches, fmt.Sprintf("the median database time %.2f ms per reading is more than %.0f times the reference's %.2f ms, and not within %v of it under %v",
-			costMilliseconds(chainDB), rolloutDatabaseRatio, costMilliseconds(referenceDB), rolloutDatabaseSlack, rolloutDatabaseFloor))
-	}
-	return breaches
-}
-
-// medianDuration is the lower median of values, the one in the middle of three; zero for none.
-func medianDuration(values []time.Duration) time.Duration {
+// medianOf is the lower median of values, the one in the middle of three; zero for none.
+func medianOf(values []float64) float64 {
 	if len(values) == 0 {
 		return 0
 	}
@@ -1140,23 +1187,269 @@ func medianDuration(values []time.Duration) time.Duration {
 	return sorted[(len(sorted)-1)/2]
 }
 
-// ratio is chain over reference, and 0 where the reference read zero: JSON holds no infinity, and
-// the bounds read the two durations themselves (rolloutCostBreaches).
-func ratio(chain, reference time.Duration) float64 {
-	if reference == 0 {
+// ratioOf is head over old, and 0 where the old side read zero: JSON holds no infinity, and the
+// rules read the two values themselves.
+func ratioOf(head, old float64) float64 {
+	if old == 0 {
 		return 0
 	}
-	return float64(chain) / float64(reference)
+	return head / old
+}
+
+// rolloutSeries is one measured series on one build: its readings and each reading's database
+// time.
+type rolloutSeries struct {
+	readings  costReading
+	databases []time.Duration
+}
+
+// rolloutCostStage is the matched stage: the head's process and the reference build's, each on a
+// database of its own, the fixture's values as each build assigned them, how many requests a write
+// reading has made on each, and how many series the stage has kept.
+type rolloutCostStage struct {
+	run        *rolloutRun
+	head, base *costArm
+	roles      map[*costArm]buildRole
+	processes  map[*costArm]*namedProcess
+	options    dispatchOptions
+	values     map[*costArm]map[string]string
+	counts     map[*costArm]int
+	series     int
+}
+
+// newCostStage starts a process of headRole's build and one of the reference build's, each on an
+// empty database of its own that holds jit = off from before its server starts (setCostDatabase,
+// predicateCostJITOff) and that its build migrates at boot, both sending to one stub listener
+// (costEnvoy), as the parent's read-cost arms run. A database whose session does not read JIT off
+// is an input the run lacks.
+func (r *rolloutRun) newCostStage(t *testing.T, headRole buildRole) *rolloutCostStage {
+	t.Helper()
+	r.previous, r.phase = r.phase, rolloutPhase{name: "cost", role: headRole}
+	listener := costEnvoy(t)
+	listener.Accept(true)
+	stage := &rolloutCostStage{
+		run: r, roles: map[*costArm]buildRole{}, processes: map[*costArm]*namedProcess{},
+		options: dispatchOptions{SigningKey: costSigningKey, Env: map[string]string{"ENVOY_URL": listener.URL}},
+		values:  map[*costArm]map[string]string{}, counts: map[*costArm]int{},
+	}
+	stage.head = stage.start(t, headRole, true)
+	stage.base = stage.start(t, r.referenceRole, false)
+	for _, arm := range stage.arms() {
+		var jit string
+		var held []string
+		if err := arm.pool.QueryRow(context.Background(), predicateCostSessionJIT).Scan(&jit, &held); err != nil {
+			t.Fatalf("%s: read jit and its database's settings: %v", arm.name, err)
+		}
+		if jit != "off" || !slices.Contains(held, "jit=off") {
+			couldNotRun(t, fmt.Sprintf("%s: jit reads %q and its database holds %q: every cost reading is taken with JIT off", arm.name, jit, held))
+		}
+	}
+	return stage
+}
+
+func (s *rolloutCostStage) start(t *testing.T, role buildRole, head bool) *costArm {
+	t.Helper()
+	databaseURL := storetest.Empty(t)
+	setCostDatabase(t, role.name, databaseURL, predicateCostJITOff)
+	pool, err := testpool.NewPool(context.Background(), databaseURL)
+	if err != nil {
+		t.Fatalf("open the %s build's cost database's connections: %v", role.name, err)
+	}
+	t.Cleanup(pool.Close)
+	arm := &costArm{name: "the " + role.name + " build", head: head, databaseURL: databaseURL, pool: pool}
+	s.roles[arm] = role
+	s.values[arm] = map[string]string{}
+	s.serve(t, arm)
+	return arm
+}
+
+// serve starts a process of arm's build on its database and makes it the one arm reads.
+func (s *rolloutCostStage) serve(t *testing.T, arm *costArm) {
+	t.Helper()
+	process := s.run.builds.startProcess(t, s.roles[arm], "cost/"+s.roles[arm].name, arm.databaseURL, s.options)
+	s.processes[arm] = process
+	arm.server = process.process
+}
+
+// restart stops arm's process as a deploy does and starts another of its build on its database,
+// whose sessions take the settings the database holds now.
+func (s *rolloutCostStage) restart(t *testing.T, arm *costArm) {
+	t.Helper()
+	s.processes[arm].stop(t)
+	s.serve(t, arm)
+}
+
+// arms is both builds, the head first.
+func (s *rolloutCostStage) arms() []*costArm { return []*costArm{s.head, s.base} }
+
+// next counts one more write request on arm and answers its number.
+func (s *rolloutCostStage) next(arm *costArm) int {
+	s.counts[arm]++
+	return s.counts[arm]
+}
+
+// finish stops both processes as a deploy does.
+func (s *rolloutCostStage) finish(t *testing.T) {
+	t.Helper()
+	for _, arm := range s.arms() {
+		s.processes[arm].stop(t)
+	}
+}
+
+// requireEqualCorpora requires both builds' databases to hold as many rows of each declared table,
+// the logical state a pair of readings is taken at, and logs the counts of each recorded table,
+// which each build's own code may write otherwise: the changes this head carries stay in what it
+// writes.
+func (s *rolloutCostStage) requireEqualCorpora(t *testing.T, kase rolloutCase, when string, declared, recorded []string) {
+	t.Helper()
+	for _, table := range slices.Concat(declared, recorded) {
+		statement := "select count(*) from " + pgx.Identifier{table}.Sanitize()
+		head, base := s.head.count(t, statement), s.base.count(t, statement)
+		observed := fmt.Sprintf("%s %d, %s %d", s.head.name, head, s.base.name, base)
+		if slices.Contains(declared, table) {
+			s.run.requireFact(t, kase, fmt.Sprintf("%s, both builds' databases hold as many %s rows", when, table), head == base, observed)
+			continue
+		}
+		t.Logf("%s, %s rows: %s", when, table, observed)
+	}
+}
+
+// databaseTime is the time pg_stat_statements has counted for every statement on arm's database.
+func (r *rolloutRun) databaseTime(t *testing.T, arm *costArm) time.Duration {
+	t.Helper()
+	var milliseconds float64
+	if err := r.statements.QueryRow(context.Background(), `
+		select coalesce(sum(total_exec_time + total_plan_time), 0)::float8 from pg_stat_statements
+		where dbid = (select oid from pg_database where datname = $1)`, costDatabaseName(arm.databaseURL)).Scan(&milliseconds); err != nil {
+		t.Fatalf("read %s's database time from pg_stat_statements: %v", arm.name, err)
+	}
+	return time.Duration(milliseconds * float64(time.Millisecond))
+}
+
+// measure takes one series of samples readings of request on both builds, interleaved
+// (costInterleaved): each reading's time is its request's, from the test's own goroutine, and its
+// database time is what pg_stat_statements counted on that build's database across the request. It
+// prints the series (costTableOf) and keeps every reading of it under the evidence directory.
+func (s *rolloutCostStage) measure(t *testing.T, kind, name, shape string, samples, want int, request func(arm *costArm) rolloutRequest) map[*costArm]rolloutSeries {
+	t.Helper()
+	databases := map[*costArm][]time.Duration{}
+	readings := costInterleaved(t, name, shape, samples, s.arms(), func(arm *costArm, reading int) time.Duration {
+		next := request(arm)
+		before := s.run.databaseTime(t, arm)
+		taken, answer := arm.timedAnswer(t, next.method, next.path, next.body)
+		after := s.run.databaseTime(t, arm)
+		if answer.status != want {
+			t.Fatalf("%s: %s %s: %s, want %d", arm.name, next.method, next.path, answer, want)
+		}
+		if reading >= 0 {
+			databases[arm] = append(databases[arm], after-before)
+		}
+		return taken
+	})
+	costTableOf(t, []costReading{readings[s.head], readings[s.base]})
+	series := map[*costArm]rolloutSeries{}
+	for _, arm := range s.arms() {
+		series[arm] = rolloutSeries{readings: readings[arm], databases: databases[arm]}
+	}
+	s.keepSeries(t, kind, name, shape, series)
+	return series
+}
+
+// keepSeries writes every reading of one series, and its database time, to a file of its own under
+// the evidence directory's cost-series.
+func (s *rolloutCostStage) keepSeries(t *testing.T, kind, name, shape string, series map[*costArm]rolloutSeries) {
+	t.Helper()
+	s.series++
+	if s.run.builds.evidence == "" {
+		return
+	}
+	sides := map[string]any{}
+	for _, arm := range s.arms() {
+		taken := make([]float64, len(series[arm].readings.runs))
+		for index, reading := range series[arm].readings.runs {
+			taken[index] = costMilliseconds(reading)
+		}
+		database := make([]float64, len(series[arm].databases))
+		for index, spent := range series[arm].databases {
+			database[index] = costMilliseconds(spent)
+		}
+		sides[arm.name] = map[string]any{"readings_ms": taken, "database_ms": database}
+	}
+	encoded, err := json.MarshalIndent(map[string]any{"series": s.series, "kind": kind, "name": name, "shape": shape, "sides": sides}, "", "  ")
+	dir := filepath.Join(s.run.builds.evidence, "cost-series")
+	if err == nil {
+		err = os.MkdirAll(dir, 0o755)
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, fmt.Sprintf("%04d.json", s.series)), append(encoded, '\n'), 0o644)
+	}
+	if err != nil {
+		t.Fatalf("keep series %d of %s %q: %v", s.series, kind, name, err)
+	}
+}
+
+// measureRead takes rolloutR22Runs series of read, each of read.rule.samples readings on each build,
+// and judges them under its rule. kind names the series in the evidence.
+func (s *rolloutCostStage) measureRead(t *testing.T, read rolloutRead, kind string) rolloutCost {
+	t.Helper()
+	cost := rolloutCost{Kind: "read", Name: read.name, Shape: read.shape, Family: read.rule.family, Samples: read.rule.samples, Runs: rolloutR22Runs}
+	for range rolloutR22Runs {
+		series := s.measure(t, kind, read.name, read.shape, read.rule.samples, http.StatusOK, func(arm *costArm) rolloutRequest {
+			return rolloutRequest{method: http.MethodGet, path: read.path(arm)}
+		})
+		cost.Head.add(series[s.head])
+		cost.OldSide.add(series[s.base])
+	}
+	cost.judge(read.rule)
+	return cost
+}
+
+// measureWrite takes rolloutR22Runs series of write, in which both builds make the same requests in
+// the same order, and reports them with no numeric rule.
+func (s *rolloutCostStage) measureWrite(t *testing.T, write rolloutWrite) rolloutCost {
+	t.Helper()
+	cost := rolloutCost{Kind: "write", Name: write.name, Family: "no numeric rule: R22 bounds reads alone", Samples: write.samples, Runs: rolloutR22Runs}
+	for range rolloutR22Runs {
+		series := s.measure(t, "write", write.name, "", write.samples, write.want, func(arm *costArm) rolloutRequest {
+			return write.request(t, arm)
+		})
+		cost.Head.add(series[s.head])
+		cost.OldSide.add(series[s.base])
+	}
+	cost.judge(rolloutReadRule{family: cost.Family})
+	return cost
+}
+
+// recordCost keeps cost, logs it, fails the test on each bound it breached, and logs each finding:
+// a finding is no pass and no failure, and the evidence keeps its status.
+func (s *rolloutCostStage) recordCost(t *testing.T, cost rolloutCost) rolloutCost {
+	t.Helper()
+	s.run.costs = append(s.run.costs, cost)
+	subject := "the " + cost.Kind + " " + cost.Name
+	if cost.Shape != "" {
+		subject += fmt.Sprintf(" over %q", cost.Shape)
+	}
+	t.Logf("cost of %s (%s): p50 %v against %v ms, p90 %v against %v ms, p99 %v against %v ms, database %v against %v ms per reading; median ratios p50 %.2f, database %.2f; %s",
+		subject, cost.Family, cost.Head.P50s, cost.OldSide.P50s, cost.Head.P90s, cost.OldSide.P90s,
+		cost.Head.P99s, cost.OldSide.P99s, cost.Head.Databases, cost.OldSide.Databases, cost.P50Ratio, cost.DatabaseRatio, cost.Status)
+	for _, breach := range cost.Breaches {
+		t.Errorf("cost of %s: %s", subject, breach)
+	}
+	for _, finding := range cost.Findings {
+		t.Logf("finding, unresolved: %s: %s", subject, finding)
+	}
+	return cost
 }
 
 // ───── the run ──────────────────────────────────────────────────────────────
 
-// driveRollout drives groups through phases. The first phase serves the chain from the reference's
-// build, and its groups seed both corpora; every phase then stops the process of each corpus,
-// starts the process of its build on it (enter) and runs every group's cases, and each phase
-// measured reads every group's cost paths. The last phase then runs every group's controls, and
-// both processes stop as a deploy stops them.
-func driveRollout(t *testing.T, r *rolloutRun, phases []rolloutPhase, measured map[string]bool, groups ...rolloutGroup) {
+// driveRollout drives groups through phases, then through the matched cost stage. The first phase
+// serves the chain from the reference's build, and its groups seed both corpora; every phase then
+// stops the process of each corpus, starts the process of its build on it (enter) and runs every
+// group's cases. The last phase runs every group's controls, and both processes stop as a deploy
+// stops them. The stage then serves headRole's build and the reference's, and every group reads its
+// cost there.
+func driveRollout(t *testing.T, r *rolloutRun, phases []rolloutPhase, headRole buildRole, groups ...rolloutGroup) {
 	t.Helper()
 	if len(phases) == 0 || phases[0].role != r.referenceRole {
 		t.Fatalf("a rollout's first phase serves the chain from the reference's build, %s", r.referenceRole.name)
@@ -1171,18 +1464,16 @@ func driveRollout(t *testing.T, r *rolloutRun, phases []rolloutPhase, measured m
 		for _, group := range groups {
 			group.phase(t, r)
 		}
-		if measured[phase.name] {
-			for _, group := range groups {
-				for _, path := range group.costPaths() {
-					r.recordCost(t, r.measure(t, path, rolloutCostRuns))
-				}
-			}
-		}
 	}
 	for _, group := range groups {
 		group.controls(t, r)
 	}
 	r.finish(t)
+	stage := r.newCostStage(t, headRole)
+	for _, group := range groups {
+		group.costs(t, stage)
+	}
+	stage.finish(t)
 }
 
 // keep logs what the run observed and, under the evidence directory, writes each list of it to a
@@ -1200,20 +1491,24 @@ func (r *rolloutRun) keep(t *testing.T) {
 			held++
 		}
 	}
-	caught := 0
+	controls := map[string]int{}
 	for _, control := range r.controls {
-		if control.Caught {
-			caught++
-		}
+		controls[control.Status]++
 	}
-	t.Logf("the rollout: %d comparison(s), %d equal; %d fact(s), %d held; %d cost reading(s); %d control(s), %d caught",
-		len(r.comparisons), equal, len(r.facts), held, len(r.costs), len(r.controls), caught)
+	costs := map[string]int{}
+	findings := 0
+	for _, cost := range r.costs {
+		costs[cost.Kind+": "+cost.Status]++
+		findings += len(cost.Findings)
+	}
+	t.Logf("the rollout: %d comparison(s), %d equal; %d fact(s), %d held; costs by status %v, with %d unresolved finding(s); controls by status %v; %d structural bound(s)",
+		len(r.comparisons), equal, len(r.facts), held, costs, findings, controls, len(r.bounds))
 	if r.builds.evidence == "" {
 		return
 	}
 	for name, value := range map[string]any{
 		"comparisons.json": r.comparisons, "facts.json": r.facts, "schemas.json": r.schemas,
-		"costs.json": r.costs, "controls.json": r.controls,
+		"costs.json": r.costs, "bounds.json": r.bounds, "controls.json": r.controls,
 	} {
 		encoded, err := json.MarshalIndent(value, "", "  ")
 		if err == nil {

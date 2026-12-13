@@ -14,7 +14,8 @@
 // whose commit may be INCORPORATED_MAIN_SHA's, and then it runs that build's binary, built once,
 // in a process lifecycle of its own. Each commit is the input the run names and is checked to be
 // an ancestor of HEAD_SHA; none is read from a branch. The server DISPATCH_TEST_DATABASE_URL names
-// must preload pg_stat_statements. From packages/envoy:
+// must preload pg_stat_statements, and LEGION_READ_COST_SCALE must be unset: the cost stage reads
+// the parent read-cost check's shapes at their stated sizes. From packages/envoy:
 //
 //	export HEAD_SHA=$(git rev-parse HEAD) INCORPORATED_MAIN_SHA=<full id> INCORPORATED_MAIN_ROLLBACK_SHA=<full id>
 //	build() { source=$(mktemp -d) && git -C ../.. archive "$1" | tar -x -C "$source" && (cd "$source/packages/envoy" && go build -ldflags "-X main.buildCommit=$1" -o "$2" ./cmd/dispatch); }
@@ -23,7 +24,7 @@
 //	test=TestGraphTransactionWritesAnswerAsTheIncorporatedMainBuildAcrossRollback log="$TMPDIR/$test.log"
 //	(
 //		set -o pipefail
-//		DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" EVIDENCE_DIR="$TMPDIR/evidence" go test -tags basebuild -timeout 60m ./cmd/dispatch -run "^$test\$" -count=1 -v 2>&1 | tee "$log" &&
+//		DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" EVIDENCE_DIR="$TMPDIR/evidence" go test -tags basebuild -timeout 180m ./cmd/dispatch -run "^$test\$" -count=1 -v 2>&1 | tee "$log" &&
 //			grep -q "^--- PASS: $test " "$log" &&
 //			! grep -q -- '--- SKIP' "$log"
 //	)
@@ -36,8 +37,8 @@
 //     before its seal: the mention (comment_deliveries' and comments' deferred watermarks, the
 //     delivery attempts and the outbox's destinations, which a pool transaction now records), the
 //     issue create (the deferred priority, resolution and session-title groups), the ask answer and
-//     its replacement (the outbox's destinations), each process's registration (its arrival, and
-//     protocol 0 advertised), and the cost readings;
+//     its replacement (the outbox's destinations), and each process's registration (its arrival,
+//     and protocol 0 advertised);
 //   - the savepoint boundary: the named edit, whose superseded-approval advice rolls its savepoint
 //     back before the document ledger opens the graph transaction, the session's edit, whose write
 //     advice runs behind a savepoint of its own, and the search, whose meaning statement reads
@@ -54,6 +55,25 @@
 // coverage and results, its spec's text, each of its versions on both APIs and with its blocks,
 // its change set, each ask and the search. The controls, run in the last phase, are listed at
 // controls.
+//
+// Cost is read on the harness's matched stage, not on the chain (costs): the head and the
+// incorporated main build each serve a database of their own, JIT off, holding the three shapes of
+// the parent read-cost check that both builds write (seedPredicateCost) and the cost readings'
+// issue, written by the same requests through each build's API. Each read is measured in
+// rolloutR22Runs series of its own on each side, with the parent's sampling (costInterleaved):
+//
+//   - the search, the issue read and the coverage read, which R22 lists (c-read-cost's reads, the
+//     issue read also among the reads R32 moves), are held to R22's rule against the same read on
+//     the incorporated main, at costReadReadings readings to a series (graphCostListedReads);
+//   - every other read the visibility cases make is measured and reported with no numeric rule, at
+//     costWriteRuns readings to a series: it owes R22's "no read gets slower", and a head slower
+//     than its old side is reported as an unresolved finding, never as a pass;
+//   - the comment create, the named edit, the ask answer and the issue create are measured after the
+//     reads and reported with no numeric rule, R22 bounding reads alone.
+//
+// The structural bounds these surfaces meet stay in their own modes and placements, each recorded
+// with whether this run holds it (costBounds), and so does the background-scan control this group
+// does not reach (costControls).
 
 package main
 
@@ -84,17 +104,13 @@ var (
 	}
 )
 
-// graphRolloutPhases are the chain's four lifecycles, and graphRolloutMeasured the phases whose
-// cost the run reads: those the head serves.
-var (
-	graphRolloutPhases = []rolloutPhase{
-		{name: "baseline", role: incorporatedMainBuild},
-		{name: "upgrade", role: headBuild},
-		{name: "rollback", role: incorporatedMainRollbackBuild},
-		{name: "reupgrade", role: headBuild},
-	}
-	graphRolloutMeasured = map[string]bool{"upgrade": true, "reupgrade": true}
-)
+// graphRolloutPhases are the chain's four lifecycles.
+var graphRolloutPhases = []rolloutPhase{
+	{name: "baseline", role: incorporatedMainBuild},
+	{name: "upgrade", role: headBuild},
+	{name: "rollback", role: incorporatedMainRollbackBuild},
+	{name: "reupgrade", role: headBuild},
+}
 
 // The surfaces each case names.
 const (
@@ -127,7 +143,7 @@ func TestGraphTransactionWritesAnswerAsTheIncorporatedMainBuildAcrossRollback(t 
 	builds := prepareBuilds(t, headBuild, incorporatedMainBuild, incorporatedMainRollbackBuild)
 	requireIncorporatedMain(t, builds)
 	run := newRolloutRun(t, builds, incorporatedMainBuild)
-	driveRollout(t, run, graphRolloutPhases, graphRolloutMeasured, &graphTransactionGroup{})
+	driveRollout(t, run, graphRolloutPhases, headBuild, &graphTransactionGroup{})
 }
 
 // requireIncorporatedMain fails the run as one that could not run unless each incorporated main
@@ -179,19 +195,14 @@ func graphRolloutSpec(title string) string {
 	return spec.String()
 }
 
-// seed writes, through the incorporated main build on both corpora, the two projects, the
-// long-lived issue every phase edits, the controls' issue and comment, and the cost readings'
-// issue.
+// seed writes, through the incorporated main build on both corpora, the project, the long-lived
+// issue every phase edits, and the controls' issue and comment.
 func (g *graphTransactionGroup) seed(t *testing.T, r *rolloutRun) {
 	t.Helper()
 	kase := g.kase("seed", surfaceLedger, surfaceDeclaration)
-	for _, project := range []struct{ key, name string }{
-		{graphRolloutProject, "Graph transaction rollout"}, {graphCostProject, "Graph transaction cost readings"},
-	} {
-		r.exchange(t, kase, "the project "+project.key, func(*rolloutArm) rolloutRequest {
-			return rolloutRequest{method: http.MethodPost, path: "/api/v1/projects", body: encodeJSON(t, map[string]string{"key": project.key, "name": project.name})}
-		})
-	}
+	r.exchange(t, kase, "the project "+graphRolloutProject, func(*rolloutArm) rolloutRequest {
+		return rolloutRequest{method: http.MethodPost, path: "/api/v1/projects", body: encodeJSON(t, map[string]string{"key": graphRolloutProject, "name": "Graph transaction rollout"})}
+	})
 	g.createIssue(t, r, kase, "main", graphRolloutProject, "The rollout's long-lived issue", graphRolloutSpec("The rollout's long-lived issue"))
 	g.createIssue(t, r, kase, "control", graphRolloutProject, "The rollout's controls", graphControlSpec)
 	g.issues = append(g.issues, "main", "control")
@@ -199,10 +210,6 @@ func (g *graphTransactionGroup) seed(t *testing.T, r *rolloutRun) {
 		return rolloutRequest{method: http.MethodPost, path: "/api/v1/issues/" + arm.values["control:issue"] + "/comments", body: encodeJSON(t, map[string]string{"body": graphControlComment})}
 	})
 	registerValue(t, r, "control:comment", chain, reference, http.StatusCreated, "id")
-	g.createIssue(t, r, kase, "cost", graphCostProject, "The cost readings' issue", graphCostSpec)
-	for _, arm := range r.arms() {
-		arm.values["cost:word"] = "even"
-	}
 }
 
 // phase runs the group's cases in the phase the run is in: the reads of what the builds before
@@ -300,18 +307,18 @@ func (g *graphTransactionGroup) conflicts(t *testing.T, r *rolloutRun) {
 	phase, previous := r.phase.name, r.previous.name
 	kase := g.kase("conflicting writes", surfaceDeclaration, surfaceLedger)
 	stale, staleReference := r.exchange(t, kase, "an edit of the long-lived spec under the token the "+previous+" build's edit made stale", func(arm *rolloutArm) rolloutRequest {
-		return graphEdit(t, arm, "main:spec", "The "+phase+" line.", "The "+phase+" line, edited under a stale token.",
+		return graphEdit(t, arm.values, "main:spec", "The "+phase+" line.", "The "+phase+" line, edited under a stale token.",
 			"The "+phase+" build's stale edit", arm.values["token:"+previous], false)
 	})
 	r.requireConflict(t, kase, "the edit under a stale token", stale, staleReference)
 	ask := "ask:" + previous
 	closed, closedReference := r.exchange(t, kase, "an answer to the "+previous+" build's answered ask naming no answer it replaces", func(arm *rolloutArm) rolloutRequest {
-		return graphAnswer(t, arm, ask, "Drop", nil)
+		return graphAnswer(t, arm.values, ask, "Drop", nil)
 	})
 	r.requireConflict(t, kase, "the answer naming no answer it replaces", closed, closedReference)
 	never := "2000-01-01T00:00:00Z"
 	changed, changedReference := r.exchange(t, kase, "an answer to that ask naming an answer it never held", func(arm *rolloutArm) rolloutRequest {
-		return graphAnswer(t, arm, ask, "Drop", &never)
+		return graphAnswer(t, arm.values, ask, "Drop", &never)
 	})
 	r.requireConflict(t, kase, "the answer naming an answer the ask never held", changed, changedReference)
 	replacement := g.kase("answer replacement", surfaceLedger, surfaceWrapper)
@@ -322,7 +329,7 @@ func (g *graphTransactionGroup) conflicts(t *testing.T, r *rolloutRun) {
 	r.reference.values["at:"+previous] = answerField(t, currentReference, "the answer of "+ask, "ask", "answer", "at")
 	r.exchange(t, replacement, "a person's replacement of the answer the "+previous+" build recorded", func(arm *rolloutArm) rolloutRequest {
 		at := arm.values["at:"+previous]
-		return graphAnswer(t, arm, ask, "Drop", &at)
+		return graphAnswer(t, arm.values, ask, "Drop", &at)
 	})
 	r.requireSameRecipients(t, replacement, "ask.answered", ask)
 }
@@ -337,11 +344,11 @@ func (g *graphTransactionGroup) edits(t *testing.T, r *rolloutRun) {
 	r.chain.values["token:"+phase] = answerField(t, chain, "the long-lived spec's text", "token")
 	r.reference.values["token:"+phase] = answerField(t, reference, "the long-lived spec's text", "token")
 	r.exchange(t, named, "a person's named edit of the long-lived spec under its document token", func(arm *rolloutArm) rolloutRequest {
-		return graphEdit(t, arm, "main:spec", "The "+phase+" line.", "The "+phase+" line, edited by a person.",
+		return graphEdit(t, arm.values, "main:spec", "The "+phase+" line.", "The "+phase+" line, edited by a person.",
 			"The "+phase+" build's person edit", arm.values["token:"+phase], false)
 	})
 	r.exchange(t, g.kase("session edit", surfaceSavepoint, surfaceLedger), "a session's named edit of the long-lived spec", func(arm *rolloutArm) rolloutRequest {
-		return graphEdit(t, arm, "main:spec", "The "+phase+" session line.", "The "+phase+" session line, edited by a session.",
+		return graphEdit(t, arm.values, "main:spec", "The "+phase+" session line.", "The "+phase+" session line, edited by a session.",
 			"The "+phase+" build's session edit", "", true)
 	})
 }
@@ -383,13 +390,13 @@ func (g *graphTransactionGroup) ask(t *testing.T, r *rolloutRun) {
 	phase := r.phase.name
 	key := "ask:" + phase
 	opened, openedReference := r.exchange(t, g.kase("ask open", surfaceLedger), "a session's ask on the "+phase+" build's issue", func(arm *rolloutArm) rolloutRequest {
-		return graphOpenAsk(t, arm, "issue:"+phase+":issue", "Does the "+phase+" build keep every answer?")
+		return graphOpenAsk(t, arm.values, "issue:"+phase+":issue", "Does the "+phase+" build keep every answer?")
 	})
 	registerValue(t, r, key, opened, openedReference, http.StatusCreated, "id")
 	g.asks = append(g.asks, key)
 	answer := g.kase("ask answer", surfaceLedger, surfaceWrapper)
 	r.exchange(t, answer, "a person's answer to that ask", func(arm *rolloutArm) rolloutRequest {
-		return graphAnswer(t, arm, key, "Keep", nil)
+		return graphAnswer(t, arm.values, key, "Keep", nil)
 	})
 	r.requireSameRecipients(t, answer, "ask.answered", key)
 }
@@ -406,7 +413,7 @@ func (g *graphTransactionGroup) race(t *testing.T, r *rolloutRun) {
 		r.reference: answerField(t, reference, "the long-lived spec's text", "token"),
 	}
 	answers := r.requireSameRace(t, kase, "two edits of the long-lived spec under one document token", func(arm *rolloutArm) [2]rolloutRequest {
-		edit := graphEdit(t, arm, "main:spec", "The "+phase+" race line.", "The "+phase+" race line, won once.", "The "+phase+" build's race", tokens[arm], false)
+		edit := graphEdit(t, arm.values, "main:spec", "The "+phase+" race line.", "The "+phase+" race line, won once.", "The "+phase+" build's race", tokens[arm], false)
 		return [2]rolloutRequest{edit, edit}
 	})
 	for _, arm := range r.arms() {
@@ -500,57 +507,292 @@ func (g *graphTransactionGroup) protocolFacts(t *testing.T, r *rolloutRun, mark 
 	r.requireFact(t, kase, "the serving process advertises graph protocol 0", protocol == 0, fmt.Sprintf("instance %s advertises %d", instance, protocol))
 }
 
-// costPaths are the writes whose transaction the protocol wraps, each the head's against the
-// incorporated main's on the cost readings' issue, and the search, whose meaning statement reads
-// behind a savepoint.
-func (g *graphTransactionGroup) costPaths() []rolloutCostPath {
-	return []rolloutCostPath{
-		{name: "comment create", readings: costWriteRuns, want: http.StatusCreated, request: func(t *testing.T, arm *rolloutArm) rolloutRequest {
-			arm.costCount++
-			return rolloutRequest{method: http.MethodPost, path: "/api/v1/issues/" + arm.values["cost:issue"] + "/comments",
-				body: encodeJSON(t, map[string]string{"body": fmt.Sprintf("Cost comment %d.", arm.costCount)})}
+// The names, in the parent read-cost check (predicateCostReads), of the issue read and the search.
+const (
+	graphCostIssueRead  = "the backlink counts (GET /api/v1/issues/{key})"
+	graphCostSearchRead = "search (GET /api/v1/search)"
+)
+
+// graphCostListedReads are the reads of the visibility cases that R22 lists, by their names in the
+// parent read-cost check, each with the rule R22 gives its family, at costReadReadings readings to
+// a series. The issue read is both among c-read-cost's reads and among the reads R32 moves, whose
+// rules are one rule.
+var graphCostListedReads = map[string]rolloutReadRule{
+	graphCostSearchRead: {
+		family: "R22: c-read-cost (search)", samples: costReadReadings, p50: true, p90: true, database: true,
+	},
+	graphCostIssueRead: {
+		family:  "R22: c-read-cost (the backlink counts) and the reads R32 moves (GET /api/v1/issues/{key})",
+		samples: costReadReadings, p50: true, p90: true, database: true,
+	},
+	"the coverage read (GET /api/v1/issues/{key}/coverage)": {
+		family: "R22: c-read-cost (the coverage read)", samples: costReadReadings, p50: true, p50Free: rolloutR22CoverageFree, p90: true, database: true,
+	},
+}
+
+// graphCostUnlisted is the rule of every other read the visibility cases make: R22's "no read gets
+// slower", which sets no numeric rule.
+var graphCostUnlisted = rolloutReadRule{family: "R22: no read gets slower (not listed, no numeric rule)", samples: costWriteRuns}
+
+// graphCostShapeReads are the unlisted reads of the visibility cases, read over each shape.
+var graphCostShapeReads = []struct {
+	name string
+	path func(shape *predicateCostShape) string
+}{
+	{"the issue's comments (GET /api/v1/issues/{key}/comments)", func(shape *predicateCostShape) string {
+		return "/api/v1/issues/" + shape.issue + "/comments"
+	}},
+	{"the issue's asks (GET /api/v1/issues/{key}/asks?state=all)", func(shape *predicateCostShape) string {
+		return "/api/v1/issues/" + shape.issue + "/asks?state=all"
+	}},
+	{"the issue's decisions (GET /api/v1/issues/{key}/decisions)", func(shape *predicateCostShape) string {
+		return "/api/v1/issues/" + shape.issue + "/decisions"
+	}},
+	{"the issue's results (GET /api/v1/issues/{key}/results)", func(shape *predicateCostShape) string {
+		return "/api/v1/issues/" + shape.issue + "/results"
+	}},
+	{"the document's text (GET /api/v1/artifacts/{id}/text)", func(shape *predicateCostShape) string {
+		return "/api/v1/artifacts/" + shape.document + "/text"
+	}},
+	{"the document's version 1 (GET /api/v1/artifacts/{id}/versions/1)", func(shape *predicateCostShape) string {
+		return versionPath("/api/v1", shape.document, 1)
+	}},
+	{"the document's version 1 with its blocks (GET /api/v1/artifacts/{id}/versions/1?blocks=true)", func(shape *predicateCostShape) string {
+		return versionPath("/api/v1", shape.document, 1) + "?blocks=true"
+	}},
+	{"the document's version 1 on /api/v2 (GET /api/v2/artifacts/{id}/versions/1)", func(shape *predicateCostShape) string {
+		return versionPath("/api/v2", shape.document, 1)
+	}},
+	{"the document's versions on /api/v2 (GET /api/v2/artifacts/{id}/versions)", func(shape *predicateCostShape) string {
+		return "/api/v2/artifacts/" + shape.document + "/versions"
+	}},
+}
+
+// graphCostDeclaredTables are the tables whose counts declare the stage's logical state, equal on
+// both builds before the readings and after the writes; graphCostRecordedTables are counted and
+// logged, since each build's own code writes them.
+var (
+	graphCostDeclaredTables = []string{"issues", "comments", "artifacts", "asks"}
+	graphCostRecordedTables = []string{"artifact_versions", "document_blocks", "block_refs", "graph_nodes", "graph_tuples"}
+)
+
+// costs reads the group's cost on the matched stage. Both builds' databases are seeded by the same
+// requests through each build's own API: the parent read-cost check's three shapes, at their stated
+// sizes (seedPredicateCost), and the cost readings' issue (seedCost); each is indexed, vacuumed and
+// analysed, and its shapes held to their statements (settlePredicateCost). With the block index's
+// lease held on both, each read is measured and judged under its rule, then each write is measured
+// and reported. The stage's controls and the group's structural bounds follow.
+func (g *graphTransactionGroup) costs(t *testing.T, stage *rolloutCostStage) {
+	t.Helper()
+	sizes := predicateCostSizesOf(t)
+	if sizes.scale != 1 {
+		couldNotRun(t, fmt.Sprintf("%s=%g: the cost stage reads the parent read-cost check's shapes at their stated sizes; unset it", predicateCostScaleEnv, sizes.scale))
+	}
+	kase := g.kase("matched corpora", surfaceWrapper, surfaceLedger)
+	shapes := map[*costArm][]*predicateCostShape{}
+	for _, arm := range stage.arms() {
+		shapes[arm] = seedPredicateCost(t, arm, sizes)
+		g.seedCost(t, stage, arm)
+	}
+	for _, arm := range stage.arms() {
+		costBlockIndexDrained(t, arm, predicateCostIndexWait)
+		arm.vacuumAnalyze(t)
+		settlePredicateCost(t, arm, shapes[arm])
+	}
+	stage.requireEqualCorpora(t, kase, "before the readings", graphCostDeclaredTables, graphCostRecordedTables)
+	for _, arm := range stage.arms() {
+		defer costHoldBlockIndex(t, arm)()
+	}
+	reads := g.costReads(t, stage, shapes)
+	measured := make([]rolloutCost, 0, len(reads))
+	for _, read := range reads {
+		measured = append(measured, stage.recordCost(t, stage.measureRead(t, read, "read")))
+	}
+	for _, write := range g.costWrites(stage) {
+		stage.recordCost(t, stage.measureWrite(t, write))
+	}
+	stage.requireEqualCorpora(t, kase, "after the writes", graphCostDeclaredTables, graphCostRecordedTables)
+	g.costControls(t, stage, reads, measured)
+	g.costBounds(t, stage.run)
+}
+
+// seedCost writes the cost readings' issue on arm through its own API, the same requests on each
+// build: its project, the issue with its spec, a second version of the spec, and an ask a session
+// opens and the person answers, which the reads of an ask and of a change set read.
+func (g *graphTransactionGroup) seedCost(t *testing.T, stage *rolloutCostStage, arm *costArm) {
+	t.Helper()
+	values := stage.values[arm]
+	arm.server.call(t, http.MethodPost, "/api/v1/projects", encodeJSON(t, map[string]string{"key": graphCostProject, "name": "Graph transaction cost readings"}), http.StatusCreated)
+	values["cost:issue"], values["cost:spec"] = createCensusIssue(t, arm.server, graphCostProject, "The cost readings' issue", graphCostSpec)
+	edit := graphEdit(t, values, "cost:spec", "The cost word is even.", "The cost word is odd.", "The cost readings' second version", "", false)
+	arm.server.call(t, edit.method, edit.path, edit.body, http.StatusOK)
+	values["cost:word"] = "odd"
+	opening := graphOpenAsk(t, values, "cost:issue", "Does the cost stage read an answered ask?")
+	opened := arm.server.send(t, opening.method, opening.path, opening.body, opening.header)
+	if opened.status != http.StatusCreated {
+		t.Fatalf("%s: open the cost readings' ask: %s", arm.name, opened)
+	}
+	values["cost:read-ask"] = answerField(t, opened, "the cost readings' ask", "id")
+	answer := graphAnswer(t, values, "cost:read-ask", "Keep", nil)
+	arm.server.call(t, answer.method, answer.path, answer.body, http.StatusOK)
+}
+
+// costReads are the reads the stage measures: each read R22 lists, by the path the parent
+// read-cost check reads it through, over each shape; each unlisted read of the visibility cases
+// over each shape; and the read of an ask and of a change set, over the cost readings' issue.
+func (g *graphTransactionGroup) costReads(t *testing.T, stage *rolloutCostStage, shapes map[*costArm][]*predicateCostShape) []rolloutRead {
+	t.Helper()
+	var reads []rolloutRead
+	found := map[string]bool{}
+	for _, canonical := range predicateCostReads() {
+		rule, listed := graphCostListedReads[canonical.name]
+		if !listed {
+			continue
+		}
+		found[canonical.name] = true
+		for index, shape := range shapes[stage.head] {
+			reads = append(reads, rolloutRead{name: canonical.name, shape: shape.name, rule: rule, path: func(arm *costArm) string {
+				return canonical.path(shapes[arm][index])
+			}})
+		}
+	}
+	for name := range graphCostListedReads {
+		if !found[name] {
+			t.Fatalf("the parent read-cost check reads nothing named %q (predicateCostReads)", name)
+		}
+	}
+	for _, unlisted := range graphCostShapeReads {
+		for index, shape := range shapes[stage.head] {
+			reads = append(reads, rolloutRead{name: unlisted.name, shape: shape.name, rule: graphCostUnlisted, path: func(arm *costArm) string {
+				return unlisted.path(shapes[arm][index])
+			}})
+		}
+	}
+	issue := "the cost readings' issue"
+	return append(reads,
+		rolloutRead{name: "an answered ask (GET /api/v1/asks/{id})", shape: issue, rule: graphCostUnlisted, path: func(arm *costArm) string {
+			return "/api/v1/asks/" + stage.values[arm]["cost:read-ask"]
 		}},
-		{name: "named edit", readings: costWriteRuns, want: http.StatusOK, request: func(t *testing.T, arm *rolloutArm) rolloutRequest {
-			arm.costCount++
-			word, next := arm.values["cost:word"], "odd"
+		rolloutRead{name: "a change set (GET /api/v1/artifacts/{id}/changes)", shape: issue, rule: graphCostUnlisted, path: func(arm *costArm) string {
+			return "/api/v1/artifacts/" + stage.values[arm]["cost:spec"] + "/changes?from=1&to=2"
+		}},
+	)
+}
+
+// costWrites are the writes whose transaction the protocol wraps, each made on the cost readings'
+// issue by the same requests in the same order on both builds.
+func (g *graphTransactionGroup) costWrites(stage *rolloutCostStage) []rolloutWrite {
+	return []rolloutWrite{
+		{name: "comment create (POST /api/v1/issues/{key}/comments)", samples: costWriteRuns, want: http.StatusCreated, request: func(t *testing.T, arm *costArm) rolloutRequest {
+			return rolloutRequest{method: http.MethodPost, path: "/api/v1/issues/" + stage.values[arm]["cost:issue"] + "/comments",
+				body: encodeJSON(t, map[string]string{"body": fmt.Sprintf("Cost comment %d.", stage.next(arm))})}
+		}},
+		{name: "named edit (POST /api/v1/artifacts/{id}/edits)", samples: costWriteRuns, want: http.StatusOK, request: func(t *testing.T, arm *costArm) rolloutRequest {
+			values := stage.values[arm]
+			word, next := values["cost:word"], "odd"
 			if word == "odd" {
 				next = "even"
 			}
-			arm.values["cost:word"] = next
-			return graphEdit(t, arm, "cost:spec", "The cost word is "+word+".", "The cost word is "+next+".", fmt.Sprintf("Cost edit %d", arm.costCount), "", false)
+			values["cost:word"] = next
+			return graphEdit(t, values, "cost:spec", "The cost word is "+word+".", "The cost word is "+next+".", fmt.Sprintf("Cost edit %d", stage.next(arm)), "", false)
 		}},
-		{name: "ask answer", readings: costWriteRuns, want: http.StatusOK, request: func(t *testing.T, arm *rolloutArm) rolloutRequest {
-			arm.costCount++
-			opening := graphOpenAsk(t, arm, "cost:issue", fmt.Sprintf("Cost question %d?", arm.costCount))
-			opened := arm.serving.process.send(t, opening.method, opening.path, opening.body, opening.header)
+		{name: "ask answer (POST /api/v1/asks/{id}/answer)", samples: costWriteRuns, want: http.StatusOK, request: func(t *testing.T, arm *costArm) rolloutRequest {
+			values := stage.values[arm]
+			opening := graphOpenAsk(t, values, "cost:issue", fmt.Sprintf("Cost question %d?", stage.next(arm)))
+			opened := arm.server.send(t, opening.method, opening.path, opening.body, opening.header)
 			if opened.status != http.StatusCreated {
-				t.Fatalf("the %s corpus: open the cost reading's ask: %s", arm.name, opened)
+				t.Fatalf("%s: open the cost reading's ask: %s", arm.name, opened)
 			}
-			arm.values["cost:ask"] = answerField(t, opened, "the cost reading's ask", "id")
-			return graphAnswer(t, arm, "cost:ask", "Keep", nil)
+			values["cost:ask"] = answerField(t, opened, "the cost reading's ask", "id")
+			return graphAnswer(t, values, "cost:ask", "Keep", nil)
 		}},
-		{name: "issue create", readings: costWriteRuns, want: http.StatusCreated, request: func(t *testing.T, arm *rolloutArm) rolloutRequest {
-			arm.costCount++
+		{name: "issue create (POST /api/v1/issues)", samples: costWriteRuns, want: http.StatusCreated, request: func(t *testing.T, arm *costArm) rolloutRequest {
 			return rolloutRequest{method: http.MethodPost, path: "/api/v1/issues", body: encodeJSON(t, map[string]any{
-				"project": graphCostProject, "title": fmt.Sprintf("Cost issue %d", arm.costCount), "spec": graphCostIssueSpec, "force": true,
+				"project": graphCostProject, "title": fmt.Sprintf("Cost issue %d", stage.next(arm)), "spec": graphCostIssueSpec, "force": true,
 			})}
-		}},
-		{name: "search", readings: costReadReadings, want: http.StatusOK, request: func(*testing.T, *rolloutArm) rolloutRequest {
-			return rolloutRequest{method: http.MethodGet, path: "/api/v1/search?q=" + graphRolloutWord}
 		}},
 	}
 }
 
-// costPath is the cost path name.
-func (g *graphTransactionGroup) costPath(t *testing.T, name string) rolloutCostPath {
+// costControls are the stage's controls:
+//
+//   - search tripled: the head's recorded p50s of the search over the first shape tripled, every
+//     other reading as read, which the p50 rule must refuse (the rule's arithmetic);
+//   - repeated background full scan: kept, not run, where its run is placed, since no drain of
+//     appended tuples runs at this head for this group to reach;
+//   - planner denied its indexes: the head's database denying the planner every index and bitmap
+//     scan, taken by a restart of its process, during three series of the issue read over the
+//     first shape: repeated real database work with the answer unchanged, which the database-time
+//     rule must refuse.
+func (g *graphTransactionGroup) costControls(t *testing.T, stage *rolloutCostStage, reads []rolloutRead, measured []rolloutCost) {
 	t.Helper()
-	for _, path := range g.costPaths() {
-		if path.name == name {
-			return path
+	group := g.name()
+	search := slices.IndexFunc(measured, func(cost rolloutCost) bool { return cost.Name == graphCostSearchRead })
+	stage.run.control(t, group, "search tripled", "the head's recorded p50s of the search over the first shape tripled, every other reading as read", func() (bool, string) {
+		if search < 0 {
+			return false, "the stage measured no search"
 		}
+		slower := measured[search]
+		slower.Head.P50s = make([]float64, len(measured[search].Head.P50s))
+		for run, p50 := range measured[search].Head.P50s {
+			slower.Head.P50s[run] = 3 * p50
+		}
+		slower.Breaches, slower.Findings, slower.Notes = nil, nil, nil
+		slower.judge(measured[search].rule)
+		named := slices.ContainsFunc(slower.Breaches, func(breach string) bool { return strings.Contains(breach, "p50") })
+		return named, fmt.Sprintf("%s over %q: %s: %q", slower.Name, slower.Shape, slower.Status, slower.Breaches)
+	})
+	stage.run.controlNotRun(t, group, "repeated background full scan",
+		"a repeated full graph scan in the background path, which must fail the applicable database-cost or latency comparison and the drain's rows read in one pass, at most twice the tuples appended since the previous pass plus 10,000",
+		"not reached: the graph close is inert at this head and runs no drain of appended tuples for this group's writes to reach; the control runs with c-unchanged's complete producer (TestClientsSeeNoChangeAcrossRolloutAndRollback), where that drain runs")
+	issue := slices.IndexFunc(reads, func(read rolloutRead) bool { return read.name == graphCostIssueRead })
+	stage.run.control(t, group, "planner denied its indexes", "the head's database denying the planner every index and bitmap scan, which a restart of its process takes, during three series of the issue read over the first shape", func() (bool, string) {
+		if issue < 0 {
+			return false, "the stage measured no issue read"
+		}
+		setCostDatabase(t, stage.head.name, stage.head.databaseURL, map[string]string{"enable_indexscan": "off", "enable_indexonlyscan": "off", "enable_bitmapscan": "off"})
+		stage.restart(t, stage.head)
+		read := reads[issue]
+		read.rule.samples = costWriteRuns
+		cost := stage.measureRead(t, read, "control")
+		named := slices.ContainsFunc(cost.Breaches, func(breach string) bool { return strings.Contains(breach, "database time") })
+		return named, fmt.Sprintf("%s over %q: %s: %q", cost.Name, cost.Shape, cost.Status, cost.Breaches)
+	})
+}
+
+// costBounds keeps each structural bound the group's surfaces meet, in its own mode and at its own
+// placement, with whether this run holds it.
+func (g *graphTransactionGroup) costBounds(t *testing.T, r *rolloutRun) {
+	t.Helper()
+	for _, bound := range []rolloutBound{
+		{
+			Bound:     "an unswitched owner's document write holds its transaction id for two statements, the write phase's one batch and its COMMIT",
+			Mode:      "unswitched owners: every owner this group writes, since none switches",
+			Placement: "the transaction-id window rows of internal/dispatch/api (storetest.XidBatchedWindow), which trace a write's statements inside its process",
+			Status:    "not observed here: a process's transaction ids and statements are not visible from outside it, so the bound is held at its own placement alone",
+		},
+		{
+			Bound:     "a switched owner's write grows its count of statements with the nodes it changes, not with the size of its document",
+			Mode:      "switched owners",
+			Placement: "the node mode's statement-growth checks",
+			Status:    "not reached: no owner switches in this group, the node mode staying off",
+		},
+		{
+			Bound:     "typing into a document in node mode adds no more versions than the same script into the room path",
+			Mode:      "an owner in node mode, against the room path",
+			Placement: "c-unchanged's typing case, through the test-only fixture loader, in its complete producer",
+			Status:    "not reached: this group sets no owner in node mode and types through no live document socket",
+		},
+		{
+			Bound:     "a drain pass reads at most twice the tuples appended since the previous pass, plus 10,000",
+			Mode:      "the drain of appended tuples",
+			Placement: "c-unchanged's complete producer",
+			Status:    "not reached: the graph close is inert at this head and runs no drain",
+		},
+	} {
+		bound.Group = g.name()
+		r.bound(t, bound)
 	}
-	t.Fatalf("the group reads no cost path %q", name)
-	return rolloutCostPath{}
 }
 
 // controls breaks each comparison of the group once, in the last phase, and requires it to fail:
@@ -566,10 +808,9 @@ func (g *graphTransactionGroup) costPath(t *testing.T, name string) rolloutCostP
 //     comparison);
 //   - graph open refused: the chain's database refusing every graph identity as the open refuses
 //     one inside a savepoint, GX004, during a named edit (the savepoint boundary's and the
-//     ledger's write comparison, through the head's real write);
-//   - repeated full graph scan: the chain's database scanning graph_tuples 5,000 times on each
-//     event insert during a cost reading (the cost bounds, through real readings);
-//   - search slowed: the recorded search readings of the chain tripled (the latency bound's rule).
+//     ledger's write comparison, through the head's real write).
+//
+// The cost controls are the stage's (costControls).
 func (g *graphTransactionGroup) controls(t *testing.T, r *rolloutRun) {
 	t.Helper()
 	group := g.name()
@@ -610,7 +851,7 @@ func (g *graphTransactionGroup) controls(t *testing.T, r *rolloutRun) {
 			if arm == r.chain {
 				used = token
 			}
-			return graphEdit(t, arm, "main:spec", line, strings.TrimSuffix(line, ".")+" in a control.", "The refusal control's edit", used, false)
+			return graphEdit(t, arm.values, "main:spec", line, strings.TrimSuffix(line, ".")+" in a control.", "The refusal control's edit", used, false)
 		})
 		differences := r.controlDifferences(chain, reference)
 		named := slices.ContainsFunc(differences, func(difference string) bool { return strings.HasPrefix(difference, "status:") })
@@ -664,70 +905,34 @@ func (g *graphTransactionGroup) controls(t *testing.T, r *rolloutRun) {
 			r.chain.exec(t, "remove the control's refusal of every graph identity", `drop function public.rollout_control_refuse_open()`)
 		}()
 		chain, reference := r.sendOnce(t, func(arm *rolloutArm) rolloutRequest {
-			return graphEdit(t, arm, "control:spec", "The control savepoint line.", "The control savepoint line, edited.", "The open control's edit", "", false)
+			return graphEdit(t, arm.values, "control:spec", "The control savepoint line.", "The control savepoint line, edited.", "The open control's edit", "", false)
 		})
 		differences := r.controlDifferences(chain, reference)
 		return chain.status/100 != 2 && reference.status == http.StatusOK && len(differences) > 0,
 			fmt.Sprintf("chain %s, reference %s: %q", answerSummary(chain), answerSummary(reference), differences)
 	})
-	r.control(t, group, "repeated full graph scan", "the chain's database reading graph_tuples whole 5,000 times on each event insert, during a cost reading of the comment create", func() (bool, string) {
-		r.chain.exec(t, "install the control's scan", `
-			create function public.rollout_control_scan() returns trigger language plpgsql as $$
-			begin
-				for i in 1..5000 loop
-					perform count(*) from public.graph_tuples;
-				end loop;
-				return null;
-			end $$`)
-		r.chain.exec(t, "install the control's scan",
-			`create trigger rollout_control_scan after insert on public.events for each row execute function public.rollout_control_scan()`)
-		defer func() {
-			r.chain.exec(t, "remove the control's scan", `drop trigger rollout_control_scan on public.events`)
-			r.chain.exec(t, "remove the control's scan", `drop function public.rollout_control_scan()`)
-		}()
-		path := g.costPath(t, "comment create")
-		path.readings = 5
-		result := r.measure(t, path, 1)
-		return len(result.Breaches) > 0, fmt.Sprintf("p50 %.1f ms against %.1f ms, database %.2f ms against %.2f ms: %q",
-			result.ChainP50, result.ReferenceP50, result.ChainDB, result.ReferenceDB, result.Breaches)
-	})
-	r.control(t, group, "search slowed", "the chain's recorded search readings tripled", func() (bool, string) {
-		for _, result := range slices.Backward(r.costs) {
-			if result.Path != "search" {
-				continue
-			}
-			slower := make([]time.Duration, len(result.chain.p50s))
-			for index, p50 := range result.chain.p50s {
-				slower[index] = 3 * p50
-			}
-			breaches := rolloutCostBreaches(medianDuration(slower), medianDuration(result.against.p50s),
-				medianDuration(result.chain.databases), medianDuration(result.against.databases))
-			return len(breaches) > 0, fmt.Sprintf("%s's search: %q", result.Phase, breaches)
-		}
-		return false, "no search cost reading was recorded"
-	})
 }
 
-// issuePath is the path of the issue the corpus holds under prefix, with suffix.
-func issuePath(prefix, suffix string) func(arm *rolloutArm) string {
-	return func(arm *rolloutArm) string { return "/api/v1/issues/" + arm.values[prefix+":issue"] + suffix }
+// issuePath is the path of the issue the run keeps under name, with suffix.
+func issuePath(name, suffix string) func(arm *rolloutArm) string {
+	return func(arm *rolloutArm) string { return "/api/v1/issues/" + arm.values[name+":issue"] + suffix }
 }
 
-// artifactPath is the path of the document the corpus holds under key, with suffix.
+// artifactPath is the path of the document the run keeps under key, with suffix.
 func artifactPath(key, suffix string) func(arm *rolloutArm) string {
 	return func(arm *rolloutArm) string { return "/api/v1/artifacts/" + arm.values[key] + suffix }
 }
 
-// graphEdit is a named edit of the document arm holds under spec replacing find with with, under
+// graphEdit is a named edit of the document values holds under spec replacing find with with, under
 // the document token token where it names one, as graphRolloutAsker on the agent bearer where
 // asSession, and as the test's person otherwise.
-func graphEdit(t *testing.T, arm *rolloutArm, spec, find, with, summary, token string, asSession bool) rolloutRequest {
+func graphEdit(t *testing.T, values map[string]string, spec, find, with, summary, token string, asSession bool) rolloutRequest {
 	t.Helper()
 	body := map[string]any{"ops": []map[string]string{{"op": "replace", "find": find, "with": with}}, "summary": summary}
 	if token != "" {
 		body["precondition"] = map[string]string{"document": token}
 	}
-	request := rolloutRequest{method: http.MethodPost, path: "/api/v1/artifacts/" + arm.values[spec] + "/edits"}
+	request := rolloutRequest{method: http.MethodPost, path: "/api/v1/artifacts/" + values[spec] + "/edits"}
 	if asSession {
 		body["actor"] = map[string]string{"kind": "session", "id": graphRolloutAsker}
 		request.header = graphSessionHeader()
@@ -736,25 +941,25 @@ func graphEdit(t *testing.T, arm *rolloutArm, spec, find, with, summary, token s
 	return request
 }
 
-// graphOpenAsk opens question, with the options Keep and Drop, on the issue arm holds under issue,
-// as graphRolloutAsker on the agent bearer.
-func graphOpenAsk(t *testing.T, arm *rolloutArm, issue, question string) rolloutRequest {
+// graphOpenAsk opens question, with the options Keep and Drop, on the issue values holds under
+// issue, as graphRolloutAsker on the agent bearer.
+func graphOpenAsk(t *testing.T, values map[string]string, issue, question string) rolloutRequest {
 	t.Helper()
-	return rolloutRequest{method: http.MethodPost, path: "/api/v1/issues/" + arm.values[issue] + "/asks", header: graphSessionHeader(), body: encodeJSON(t, map[string]any{
+	return rolloutRequest{method: http.MethodPost, path: "/api/v1/issues/" + values[issue] + "/asks", header: graphSessionHeader(), body: encodeJSON(t, map[string]any{
 		"question": question, "options": []map[string]string{{"label": "Keep"}, {"label": "Drop"}},
 		"actor": map[string]string{"kind": "session", "id": graphRolloutAsker},
 	})}
 }
 
-// graphAnswer is the test's person's answer selecting selected on the ask arm holds under ask,
+// graphAnswer is the test's person's answer selecting selected on the ask values holds under ask,
 // replacing the answer at replaces where it names one.
-func graphAnswer(t *testing.T, arm *rolloutArm, ask, selected string, replaces *string) rolloutRequest {
+func graphAnswer(t *testing.T, values map[string]string, ask, selected string, replaces *string) rolloutRequest {
 	t.Helper()
 	body := map[string]any{"selected": []string{selected}, "text": selected + " every answer.", "expected_edited_at": nil}
 	if replaces != nil {
 		body["expected_answer_at"] = *replaces
 	}
-	return rolloutRequest{method: http.MethodPost, path: "/api/v1/asks/" + arm.values[ask] + "/answer", body: encodeJSON(t, body)}
+	return rolloutRequest{method: http.MethodPost, path: "/api/v1/asks/" + values[ask] + "/answer", body: encodeJSON(t, body)}
 }
 
 // graphSessionHeader is the shared agent bearer, which writes as the session its body names.

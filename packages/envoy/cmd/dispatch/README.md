@@ -8072,6 +8072,8 @@ It is a supporting comparison of those surfaces; no pass of it is a pass of the 
 One chain corpus moves through four process lifecycles: the incorporated main build, the head, the incorporated main build again as a rollback serving the schema and rows the head left, and the head again.
 A reference corpus, served by the incorporated main build in every phase, gets the same requests in the same order, and each answer of the chain is held to the reference's.
 The run names three commits: `HEAD_SHA`, `INCORPORATED_MAIN_SHA` for the baseline and the reference, and `INCORPORATED_MAIN_ROLLBACK_SHA` for the rollback, a role of its own whose commit may be the baseline's, in which case it runs the baseline's binary.
+Cost is read apart from the chain, on a matched stage: the head and the incorporated main build each serve a database of their own with JIT off, seeded by the same requests through each build's API with the parent read-cost check's three shapes at their stated sizes, so `LEGION_READ_COST_SCALE` must be unset.
+Each read the parent's no-regression requirement lists is held to that requirement's rule against the incorporated main; every other read and every write is measured and reported with no numeric rule, and a read slower than its old side is reported as an unresolved finding, not a pass.
 Its server must preload `pg_stat_statements`, from which each cost reading takes its database time, and `EVIDENCE_DIR` must be set.
 The file's header has the build and run commands, the cases of each surface and the controls; `rollout_harness_test.go` is the harness another group of cases composes into the same chain.
 
