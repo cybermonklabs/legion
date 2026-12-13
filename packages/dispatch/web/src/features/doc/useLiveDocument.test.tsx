@@ -144,25 +144,29 @@ test("H2: settling a read and transport after unmount opens no connection or edi
   expect(f.fake.editors).toHaveLength(0);
 });
 
-test("H3: the socket waits for both reads and uses the compiled schema", async () => {
-  const f = fixture();
-  const open = await f.fake.runtime.loadTransport();
-  const transport = Promise.withResolvers<typeof open>();
-  const text = Promise.withResolvers<ArtifactText>();
-  f.loadTransport.mockReturnValue(transport.promise);
-  f.readText.mockReturnValue(text.promise);
-  const hook = f.render();
-  await act(async () => text.resolve(TEXT));
-  expect(hook.result.current.phase).toBe("admitting");
-  expect(f.fake.connections).toHaveLength(0);
-  await act(async () => transport.resolve(open));
-  expect(hook.result.current.phase).toBe("connecting");
-  expect(f.fake.connections).toHaveLength(1);
-  expect(f.fake.callbacks[0]).toMatchObject({
-    schemaCreatable: compiledSchemaCreatable,
-    schemaVersion: compiledBlockSchema.version,
-  });
-});
+test.each([undefined, 0, 3])(
+  "H3: the socket waits for both reads and sends the compiled schema and the read's delete count %s",
+  async (deleteCount) => {
+    const f = fixture();
+    const open = await f.fake.runtime.loadTransport();
+    const transport = Promise.withResolvers<typeof open>();
+    const text = Promise.withResolvers<ArtifactText>();
+    f.loadTransport.mockReturnValue(transport.promise);
+    f.readText.mockReturnValue(text.promise);
+    const hook = f.render();
+    await act(async () => text.resolve({ ...TEXT, delete_count: deleteCount }));
+    expect(hook.result.current.phase).toBe("admitting");
+    expect(f.fake.connections).toHaveLength(0);
+    await act(async () => transport.resolve(open));
+    expect(hook.result.current.phase).toBe("connecting");
+    expect(f.fake.connections).toHaveLength(1);
+    expect(f.fake.callbacks[0]).toMatchObject({
+      deleteCount,
+      schemaCreatable: compiledSchemaCreatable,
+      schemaVersion: compiledBlockSchema.version,
+    });
+  }
+);
 
 test("H4: an outside-schema text read blocks the connection and offers repair", async () => {
   const f = fixture();
@@ -236,16 +240,18 @@ test("H7: another failed read reports its error without connecting", async () =>
 });
 
 test.each([
-  ["ARTIFACT_NOT_FOUND", 0],
-  ["PROXY_NOT_FOUND", 1],
-] as const)("H8: a 404 with %s leaves %d saved edits", async (code, kept) => {
-  const artifactId = `${ID}-${code}`;
+  [404, "ARTIFACT_NOT_FOUND", 0],
+  [404, "PROXY_NOT_FOUND", 1],
+  [410, "ARTIFACT_DELETED", 0],
+  [410, "PROXY_NOT_FOUND", 1],
+] as const)("H8: a %d with %s leaves %d saved edits", async (status, code, kept) => {
+  const artifactId = `${ID}-${status}-${code}`;
   const store = await openPendingEdits(artifactId, 1);
   if (store === undefined) throw new Error("Could not open pending edits");
   await store.record(Uint8Array.of(0)).written;
   store.close();
   const f = fixture();
-  f.readText.mockRejectedValue(new ApiError(404, { code, error: "Not found" }));
+  f.readText.mockRejectedValue(new ApiError(status, { code, error: "Not found" }));
   const hook = f.render(artifactId);
   try {
     await waitFor(() => expect(hook.result.current.admission?.kind).toBe("failed"));
@@ -426,38 +432,151 @@ test("H22: the header gets a connected document's kept edits, their clearing by 
   expect(result.current.pending).toEqual(typed);
 });
 
-test("H16: consecutive refusals back off and the sixth stops with a reload message", async () => {
+test.each(["onOutsideSchema", "onDeletedSinceOpened"] as const)(
+  "H16: consecutive %s closes back off and the sixth stops with a reload message",
+  async (refusal) => {
+    await onFakeClock(async () => {
+      const f = fixture();
+      const hook = f.render();
+      try {
+        await flush();
+        for (const [i, delay] of [0, 1_000, 2_000, 4_000, 8_000].entries()) {
+          expect(hook.result.current.phase).toBe("connecting");
+          act(() => f.fake.callbacks.at(-1)?.[refusal]());
+          expect(hook.result.current).toMatchObject({ phase: "refused", connection: "connecting" });
+          expect(f.fake.connections[i]?.destroyed).toBe(true);
+          if (delay > 0) {
+            await advance(delay - 1);
+            expect(f.fake.connections).toHaveLength(i + 1);
+          }
+          await advance(delay === 0 ? 0 : 1);
+          expect(f.fake.connections).toHaveLength(i + 2);
+        }
+        act(() => f.fake.callbacks.at(-1)?.[refusal]());
+        expect(f.fake.connections[5]?.destroyed).toBe(true);
+        expect(hook.result.current).toMatchObject({
+          phase: "failed",
+          connection: "failed",
+          loadError: "the server keeps refusing its connection; reload the page to try again",
+        });
+        await advance(60_000);
+        expect(f.fake.connections).toHaveLength(6);
+        expect(f.readText).toHaveBeenCalledTimes(6);
+      } finally {
+        hook.unmount();
+      }
+    });
+  }
+);
+
+// A socket closed as opened before a delete and one refused as outside the schema end in the same
+// read of the text, so one run of refusals counts both.
+test("H16: a delete close and a schema refusal count in one run of refusals", async () => {
   await onFakeClock(async () => {
     const f = fixture();
     const hook = f.render();
     try {
       await flush();
-      for (const [i, delay] of [0, 1_000, 2_000, 4_000, 8_000].entries()) {
-        expect(hook.result.current.phase).toBe("connecting");
-        act(() => f.fake.refuse());
-        expect(hook.result.current).toMatchObject({ phase: "refused", connection: "connecting" });
-        expect(f.fake.connections[i]?.destroyed).toBe(true);
-        if (delay > 0) {
-          await advance(delay - 1);
-          expect(f.fake.connections).toHaveLength(i + 1);
-        }
-        await advance(delay === 0 ? 0 : 1);
-        expect(f.fake.connections).toHaveLength(i + 2);
-      }
+      act(() => f.fake.callbacks.at(-1)?.onDeletedSinceOpened());
+      await advance(0);
+      expect(f.fake.connections).toHaveLength(2);
       act(() => f.fake.refuse());
-      expect(f.fake.connections[5]?.destroyed).toBe(true);
-      expect(hook.result.current).toMatchObject({
-        phase: "failed",
-        connection: "failed",
-        loadError: "the server keeps refusing its connection; reload the page to try again",
-      });
-      await advance(60_000);
-      expect(f.fake.connections).toHaveLength(6);
-      expect(f.readText).toHaveBeenCalledTimes(6);
+      await advance(999);
+      expect(f.fake.connections).toHaveLength(2);
+      await advance(1);
+      expect(f.fake.connections).toHaveLength(3);
     } finally {
       hook.unmount();
     }
   });
+});
+
+// The close itself drops no saved edit: the read after it answers the count the next connection
+// sends, and that connection's sweep drops the rows written at a lower count
+// (`deleteStalePendingEdits`).
+test("H23: a delete close reads the document again and connects with the new count, keeping every saved edit", async () => {
+  const artifactId = `${ID}-delete-close`;
+  for (const [client, count] of [
+    [1, 0],
+    [2, 1],
+  ] as const) {
+    const store = await openPendingEdits(artifactId, client, count);
+    if (store === undefined) throw new Error("Could not open pending edits");
+    await store.record(Uint8Array.of(0)).written;
+    store.close();
+  }
+  const f = fixture();
+  f.readText
+    .mockResolvedValueOnce({ ...TEXT, delete_count: 0 })
+    .mockResolvedValue({ ...TEXT, delete_count: 1 });
+  const hook = f.render(artifactId);
+  try {
+    await flush();
+    await act(async () => f.fake.sync());
+    expect(hook.result.current.phase).toBe("built");
+    act(() => f.fake.callbacks[0]?.onDeletedSinceOpened());
+    await waitFor(() => expect(f.fake.connections).toHaveLength(2));
+    expect(f.fake.connections[0]?.destroyed).toBe(true);
+    expect(f.fake.editors[0]?.destroyed).toBe(true);
+    expect(f.onTorndown).toHaveBeenCalledTimes(1);
+    expect(f.fake.callbacks[1]?.deleteCount).toBe(1);
+    const reopened = await openPendingEdits(artifactId, 3);
+    if (reopened === undefined) throw new Error("Could not reopen pending edits");
+    try {
+      expect(await reopened.count()).toBe(2);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    hook.unmount();
+    await deletePendingEdits(artifactId);
+  }
+});
+
+// A read that finds the document deleted drops the rows written at the count this tab last read,
+// in this mount or an earlier one, or lower: a row at a higher count is a tab's that read the
+// document after a restore this tab has not heard of.
+test("H24: a 410 ARTIFACT_DELETED drops the saved edits through the count an earlier mount read", async () => {
+  const artifactId = `${ID}-deleted-through-count`;
+  for (const [client, count] of [
+    [1, 0],
+    [2, 1],
+    [3, 2],
+  ] as const) {
+    const store = await openPendingEdits(artifactId, client, count);
+    if (store === undefined) throw new Error("Could not open pending edits");
+    await store.record(Uint8Array.of(0)).written;
+    store.close();
+  }
+  const f = fixture();
+  f.readText.mockResolvedValue({ ...TEXT, delete_count: 1 });
+  const first = f.render(artifactId);
+  try {
+    await flush();
+    expect(f.fake.callbacks[0]?.deleteCount).toBe(1);
+  } finally {
+    first.unmount();
+  }
+  f.readText.mockRejectedValue(
+    new ApiError(410, { code: "ARTIFACT_DELETED", error: "artifact spec.md was deleted" })
+  );
+  const second = f.render(artifactId);
+  try {
+    await waitFor(() => expect(second.result.current.admission?.kind).toBe("failed"));
+    const higher = await openPendingEdits(artifactId, 9, 2);
+    if (higher === undefined) throw new Error("Could not reopen pending edits");
+    try {
+      await waitFor(async () =>
+        expect((await higher.restoreRows()).map((row) => row.key[1])).toEqual([3])
+      );
+    } finally {
+      higher.close();
+    }
+    expect(f.fake.connections).toHaveLength(1);
+  } finally {
+    second.unmount();
+    await deletePendingEdits(artifactId);
+  }
 });
 
 test("H16: a sync resets the refusal count and refusing a built editor destroys its bindings", async () => {

@@ -11,6 +11,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "artifact.human_edited": true,
   "artifact.removed": true,
   "artifact.renamed": true,
+  "artifact.restored": true,
   "artifact.version": true,
   "ask.anchor_refreshed": true,
   "ask.answered": true,

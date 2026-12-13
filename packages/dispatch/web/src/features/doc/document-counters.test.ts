@@ -92,7 +92,9 @@ async function withDocumentConnection(
     const connect = await loadDocumentTransport();
     let synced = false;
     connection = connect(artifact, {
+      deleteCount: undefined,
       onAdmission() {},
+      onDeletedSinceOpened() {},
       onOutsideSchema() {},
       onPending() {},
       onStatus() {},
