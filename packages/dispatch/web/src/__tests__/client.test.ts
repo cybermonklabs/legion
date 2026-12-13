@@ -1975,7 +1975,9 @@ test("every write method of the client goes through the one keyed path", async (
             ? [anything, anything, new AbortController().signal]
             : name === "blockReadiness"
               ? [anything, anything, 1, 1, new AbortController().signal]
-              : Array.from({ length: Math.max(call.length, 4) }, () => anything);
+              : name === "artifactRetired"
+                ? [anything, new AbortController().signal]
+                : Array.from({ length: Math.max(call.length, 4) }, () => anything);
       await call.apply(api, args);
     } catch {
       // A read the census's answer does not fit; only the requests it made are judged.
