@@ -842,7 +842,7 @@ refused: another registrar holds the session name`, naming the registrar, the ho
 the session.
 
 An applied registration also records the pod token's verified account in the nullable
-`verified_account` column of that permanent binding (migration 0063).
+`verified_account` column of that permanent binding (migration 0064).
 The broker updates it in the same read-committed transaction, after the generation/key write
 applies.
 Ignored lower generations and refused or failed registrations preserve the previous evidence.
@@ -1647,7 +1647,7 @@ subject only when it is a valid non-daemon session name; otherwise it records `i
 `unavailable` when the form has not been read.
 It never records token, proof or key bytes.
 
-A permanent binding written before migration 0063 has a NULL verified account.
+A permanent binding written before migration 0064 has a NULL verified account.
 `DELEGATION_SUBJECT_EVIDENCE_MISSING` tells the daemon to register the session again with a pod
 token the existing offline verifier verifies.
 Only a successful applied registration fills that evidence; an ignored lower-generation renewal

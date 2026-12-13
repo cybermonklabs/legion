@@ -16,6 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -33,6 +34,7 @@ type delegationBaseListener struct {
 
 func startDelegationBaseListener(t *testing.T, binary, natsURL, brokerURL, accountFile string) *delegationBaseListener {
 	t.Helper()
+	bustest.ProvisionURL(t, natsURL, 1)
 	held := cmdtest.HoldPort(t)
 	home := t.TempDir()
 	cmd := exec.Command(binary)

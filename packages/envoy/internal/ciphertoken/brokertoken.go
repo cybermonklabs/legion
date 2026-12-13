@@ -183,9 +183,10 @@ var proofAlgorithmNames = func() []string {
 	return names
 }()
 
-// Caller retains the authenticated subject and the token's operation limits so a service can
-// enforce those limits even when its project visibility is the same as an ordinary token's.
-// It never carries the token.
+// Caller retains the authenticated subject and the token's operation limits, including read-only,
+// results-only, approve-only and delegated authority, so a service can enforce those limits.
+// It also carries the legion-status and issue-create scopes and a Dispatch sign-in's Consented
+// scope set. It never carries the token.
 type Caller struct {
 	// Session is the session the writes are recorded as, which a Caller always names: an answer
 	// naming none is ErrNotASession and never reaches one.
@@ -275,6 +276,12 @@ type Caller struct {
 	// word and decides nothing with it: the reader decides what it allows (Dispatch,
 	// brokerTokenActor). A reader that ignores it reads the token as it reads one without it.
 	LegionStatus bool
+	// IssueCreate is true when the broker's answer's Scope holds the word ScopeIssueCreate on an
+	// ordinary (non-consented) token. The broker grants that scope to a marked project
+	// controller's own account entry alone. This package reads the word and decides nothing with
+	// it: the reader decides what it allows (Dispatch, brokerTokenActor). A Dispatch sign-in's
+	// consented token carries its approved scopes in Consented instead.
+	IssueCreate bool
 }
 
 // Options is what a Verifier needs. BrokerURL, Account, Origins, Replay and Address are required.

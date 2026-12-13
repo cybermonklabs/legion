@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	delegationBaseCommit         = "49c6a355c8d3758573cd917e23fd7599fdb0198b"
+	delegationBaseCommit         = "9e78cb990a2efe948a5a6f99921e11fcb0d1f243"
 	delegationBaseDispatchOrigin = "https://dispatch-under-test.example"
 	delegationBaseListenerOrigin = "https://listener-under-test.example"
 )

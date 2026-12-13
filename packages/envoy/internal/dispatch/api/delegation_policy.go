@@ -285,7 +285,7 @@ func (s *server) delegationTargets(r *http.Request, route apiRoute, data []byte)
 			} else {
 				owner.ArtifactID = new(r.PathValue("id"))
 			}
-			artifact, err := s.loadAnchorArtifact(r.Context(), s.deps.Store.Pool, owner, strings.TrimSpace(input.Anchor.Artifact))
+			artifact, err := s.readAnchorArtifact(r.Context(), s.deps.Store.Pool, owner, strings.TrimSpace(input.Anchor.Artifact))
 			if unaddressed(err) {
 				return delegationRefusal("the anchor does not resolve within this write's project")
 			}

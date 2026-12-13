@@ -94,13 +94,23 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 	return &anchor, artifact.Name, nil, nil
 }
 
-// An artifact's owner is immutable, so the delegation gate can check this same lookup before
-// the write takes its owner's lock.
-func (s *server) loadAnchorArtifact(ctx context.Context, q queryer, owner owner, artifactRef string) (model.Artifact, error) {
+// loadAnchorArtifact reads the document an anchor targets, which must be one of owner's, and
+// refuses a document its delete marked, 410 ARTIFACT_DELETED (artifactDeletedError): the anchor
+// writes its mark into the document. The caller holds owner's lock, which a delete and a restore
+// of the document take too (deleteArtifactAs), so the mark read here is the one the anchor's
+// write would land beside; the read takes no row lock, since no write changes the document's key,
+// and the only other update an artifact row takes, its event sequence, moves nothing read here.
+func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner, artifactRef string) (model.Artifact, error) {
+	return liveArtifact(s.readAnchorArtifact(ctx, tx, owner, artifactRef))
+}
+
+// The document's owner is immutable, so delegation can check its project without the owner's
+// lock. The write checks deletion again under that lock in loadAnchorArtifact.
+func (s *server) readAnchorArtifact(ctx context.Context, q queryer, owner owner, artifactRef string) (model.Artifact, error) {
 	if owner.IssueKey != nil {
 		return docs.ScanArtifact(q.QueryRow(ctx, `
 			select `+docs.ArtifactColumns+`
-			from artifacts
+			from artifacts`+docs.ArtifactDeletionJoin+`
 			where issue_key = $1 and (id::text = $2 or slug = $2)
 		`, *owner.IssueKey, artifactRef))
 	}
@@ -109,7 +119,7 @@ func (s *server) loadAnchorArtifact(ctx context.Context, q queryer, owner owner,
 	}
 	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts
+		from artifacts`+docs.ArtifactDeletionJoin+`
 		where id = $1 and issue_key is null
 	`, *owner.ArtifactID))
 	if err != nil {
