@@ -22,6 +22,17 @@
   ],
   "hosted": [
     {
+      "script": "fallback-census-judge-fixtures.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "",
+      "timeout_minutes": 5,
+      "why_hosted": "A Linux runner with bash and jq runs this proof. It runs scripts/e2e/fallback-census-judge.sh over the committed census fixtures of scripts/e2e/testdata/fallback-census/ and reaches no service.",
+      "jj": false
+    },
+    {
       "script": "look-names-its-check.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -626,6 +637,14 @@
     {
       "script": "admission-pass-load.sh",
       "needs": "what its Job (scripts/e2e/admission-pass-load.yaml) gives it, one pod of 8 CPUs and 32 GiB in the build farm's builds namespace: PostgreSQL 18's server programs with pg_stat_statements, psql, tmux, jj, git, Go, tar and jq, and gcloud where LOAD_OUT_URL is set"
+    },
+    {
+      "script": "fallback-census.sh",
+      "needs": "what scripts/e2e/daemon-go-job.sh needs (git with origin/main, jq, python3, kubectl, gcloud, a manager kubeconfig and the build bucket of LEGION_BUILD_JOB_SETTINGS, and OMP_SESSION_ID), and the go of packages/daemon/go.mod to list the tests at the ref; its packages run in build Jobs of the build farm, never on a hosted runner"
+    },
+    {
+      "script": "fallback-census-judge.sh",
+      "needs": "the census lines fallback-census.sh wrote (census.tsv) on its standard input, its results file (results.tsv) named by --results, and jq"
     },
     {
       "script": "approved-version-news.sh",
