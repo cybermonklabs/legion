@@ -608,6 +608,7 @@ go_test(
         "outbox_close_wait_test.go",
         "outbox_entry_test.go",
         "outbox_failed_start_test.go",
+        "outbox_first_publish_test.go",
         "outbox_fresh_session_test.go",
         "outbox_integration_test.go",
         "outbox_issue_branch_test.go",
