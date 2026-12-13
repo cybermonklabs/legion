@@ -1122,9 +1122,10 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 // while holding one, and every connection of the pool sat idle in a transaction of that shape once
 // the stream answered slowly (INFRA-3169). It holds heardMu for both steps, the lock every write of
 // the held set takes (hearRepository), so a recording whose repository the snapshot missed adds it
-// after this publication and is never narrowed away by it. It clears heardPending once the
-// publication applies, and a failure is logged and left pending, for the refresher to run it again
-// on reads().retry.
+// after this publication and is never narrowed away by it. It asks GitHub intake to apply what the
+// durable passed of the repositories it adds from the least moment their refused additions asked
+// for (heardAfter). It clears heardPending once the publication applies, and a failure is logged
+// and left pending, for the refresher to run it again on reads().retry.
 func (w *workflowRuntime) republishHeard(ctx context.Context) error {
 	w.heardMu.Lock()
 	defer w.heardMu.Unlock()
@@ -1138,13 +1139,18 @@ func (w *workflowRuntime) republishHeard(ctx context.Context) error {
 	})
 	var heard []ghrepo.Repository
 	if err == nil {
+		current := w.heard.Load()
 		named := map[string]ghrepo.Repository{}
-		if held := w.heard.Load(); held != nil {
-			for _, repo := range *held {
+		if current != nil {
+			for _, repo := range *current {
 				named[strings.ToLower(repo.String())] = repo
 			}
 		}
-		for _, repo := range slices.Concat(w.heardMissed, recorded) {
+		missed := make([]ghrepo.Repository, len(w.heardMissed))
+		for at, hearing := range w.heardMissed {
+			missed[at] = hearing.repo
+		}
+		for _, repo := range slices.Concat(missed, recorded) {
 			// A spelling with no capital says nothing GitHub's own spelling, held already, does not
 			// (a link's, lowercased), so it replaces none.
 			if _, held := named[strings.ToLower(repo.String())]; held && repo.String() == strings.ToLower(repo.String()) {
@@ -1153,7 +1159,7 @@ func (w *workflowRuntime) republishHeard(ctx context.Context) error {
 			named[strings.ToLower(repo.String())] = repo
 		}
 		heard = sortedRepositories(named)
-		err = w.updateSubscription(publish, heard)
+		err = w.updateSubscription(publish, heard, w.heardAfter(current, heard))
 	}
 	if err != nil {
 		if ctx.Err() == nil {
@@ -1167,6 +1173,28 @@ func (w *workflowRuntime) republishHeard(ctx context.Context) error {
 	w.heardPending.Store(false)
 	w.log.Info("legion workflow published again the repositories GitHub intake hears", "heard", repositoryNames(heard))
 	return nil
+}
+
+// heardAfter is the after (intake.Consumers.SetRepositories) a publication of heard asks for, under
+// heardMu: the least of those its repositories that held does not name in that spelling asked
+// for, each its first refused addition's (heardMissed), or 0, every retained message, for one no
+// addition here asked for.
+func (w *workflowRuntime) heardAfter(held *[]ghrepo.Repository, heard []ghrepo.Repository) uint64 {
+	var after uint64
+	first := true
+	for _, repo := range heard {
+		if held != nil && slices.Contains(*held, repo) {
+			continue
+		}
+		var asked uint64
+		if at := slices.IndexFunc(w.heardMissed, func(missed missedHearing) bool { return missed.repo == repo }); at >= 0 {
+			asked = w.heardMissed[at].after
+		}
+		if first || asked < after {
+			after, first = asked, false
+		}
+	}
+	return after
 }
 
 // heldDue is when the first default branch held through a rate limit is to be read again
@@ -2154,6 +2182,10 @@ func (w *workflowRuntime) heardAtBoot(ctx context.Context) ([]ghrepo.Repository,
 // holding neither. A write outside any commit scope — a test applying a record of its own —
 // changes nothing here; the boot's own set covers it (heardAtBoot).
 //
+// It reads GitHub intake's SeenThrough here, inside the transaction, before the commit: every
+// event of the repository stored after the commit is above it, so the hearing asks intake to
+// apply what its durable passes from there on (hearOrPend), whenever the filter takes it in.
+//
 // A consumer update JetStream refuses leaves the record as it is, marks the heard set pending
 // (heardPending) and wakes the refresher's fourth job, which publishes the set whole
 // (republishHeard): nothing inside the transaction can fail on it, so no JetStream trouble rolls
@@ -2167,20 +2199,38 @@ func (w *workflowRuntime) hearRecorded(ctx context.Context, recorded string) {
 		w.log.Warn("workflow: a record names a repository GitHub intake cannot hear", "repo", recorded, "error", err)
 		return
 	}
+	after := w.seenThrough()
 	store.OnCommit(ctx, func() {
 		w.repositories.addLive(repo)
 		w.cacheRepository(repo)
-		w.hearOrPend(ctx, repo)
+		w.hearOrPend(ctx, repo, after)
 	})
 }
 
-// hearOrPend has GitHub intake hear repo (hearRepository), and where JetStream refuses the update,
-// keeps repo for the next publication of the whole set (heardMissed), marks the set pending
-// (heardPending) and wakes the refresher's fourth job, which publishes it (republishHeard).
-func (w *workflowRuntime) hearOrPend(ctx context.Context, repo ghrepo.Repository) {
-	if err := w.hearRepository(ctx, repo); err != nil {
+// seenThrough is GitHub intake's SeenThrough (intake.Consumers.SeenThrough), and 0, every retained
+// message, before the boot has opened the consumers.
+func (w *workflowRuntime) seenThrough() uint64 {
+	if w.consumers == nil {
+		return 0
+	}
+	return w.consumers.SeenThrough()
+}
+
+// missedHearing is a repository whose addition JetStream refused (hearOrPend), with the after its
+// hearing asked for (intake.Consumers.SetRepositories).
+type missedHearing struct {
+	repo  ghrepo.Repository
+	after uint64
+}
+
+// hearOrPend has GitHub intake hear repo (hearRepository), applying what its durable passed of
+// repo after after, and where JetStream refuses the update, keeps repo and after for the next
+// publication of the whole set (heardMissed), marks the set pending (heardPending) and wakes the
+// refresher's fourth job, which publishes it (republishHeard).
+func (w *workflowRuntime) hearOrPend(ctx context.Context, repo ghrepo.Repository, after uint64) {
+	if err := w.hearRepository(ctx, repo, after); err != nil {
 		w.heardMu.Lock()
-		w.heardMissed = append(w.heardMissed, repo)
+		w.heardMissed = append(w.heardMissed, missedHearing{repo: repo, after: after})
 		w.heardMu.Unlock()
 		w.heardPending.Store(true)
 		wake(w.heardWake)
@@ -2206,7 +2256,7 @@ func (w *workflowRuntime) hearOrPend(ctx context.Context, repo ghrepo.Repository
 // may hold the repository by then, and a publication whose read of the records missed a record
 // committed meanwhile is followed by that record's own call here, which finds its repository
 // missing and adds it.
-func (w *workflowRuntime) hearRepository(ctx context.Context, repo ghrepo.Repository) error {
+func (w *workflowRuntime) hearRepository(ctx context.Context, repo ghrepo.Repository, after uint64) error {
 	if heardNames(w.heard.Load(), repo) {
 		return nil
 	}
@@ -2226,7 +2276,7 @@ func (w *workflowRuntime) hearRepository(ctx context.Context, repo ghrepo.Reposi
 	})
 	update, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.callBounds().attempt)
 	defer cancel()
-	if err := w.updateSubscription(update, heard); err != nil {
+	if err := w.updateSubscription(update, heard, after); err != nil {
 		return err
 	}
 	w.heard.Store(&heard)
@@ -2239,8 +2289,9 @@ func (w *workflowRuntime) hearRepository(ctx context.Context, repo ghrepo.Reposi
 // added (hearRepository) both publish through it — so no caller escapes the stand-in a test puts in
 // its place (setRepositories, which the boot leaves nil because the daemon's own answer is the
 // consumers it opened). It is called under no transaction of the pool: the call reaches JetStream
-// and, for a durable consumer that is missing, the pool itself (INFRA-3169).
-func (w *workflowRuntime) updateSubscription(ctx context.Context, repositories []ghrepo.Repository) error {
+// and, for a durable consumer that is missing, the pool itself (INFRA-3169). after is the stream
+// sequence from which intake applies what its durable passed of a repository the update adds.
+func (w *workflowRuntime) updateSubscription(ctx context.Context, repositories []ghrepo.Repository, after uint64) error {
 	if w.beforeSubscriptionUpdate != nil {
 		if err := w.beforeSubscriptionUpdate(ctx, repositories); err != nil {
 			return err
@@ -2249,7 +2300,7 @@ func (w *workflowRuntime) updateSubscription(ctx context.Context, repositories [
 	if w.setRepositories != nil {
 		return w.setRepositories(ctx, repositories)
 	}
-	return w.consumers.SetRepositories(ctx, repositories)
+	return w.consumers.SetRepositories(ctx, repositories, after)
 }
 
 // heardNames is whether held, a set the daemon publishes to its readers — the one GitHub intake
@@ -2620,7 +2671,7 @@ func (w *workflowRuntime) dropLaunchedRepository(issue string) {
 // live records replaces the cache set (refreshLive).
 func (w *workflowRuntime) workLaunched(ctx context.Context, repo ghrepo.Repository) {
 	w.cacheRepository(repo)
-	w.hearOrPend(ctx, repo)
+	w.hearOrPend(ctx, repo, w.seenThrough())
 }
 
 // recordOf is key's issue record, nil when the workflow does not record it.

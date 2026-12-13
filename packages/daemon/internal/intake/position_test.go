@@ -226,7 +226,7 @@ func TestAMissingGitHubConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 				t.Fatalf("OpenConsumers: %v", err)
 			}
 			missing()
-			if err := consumers.SetRepositories(context.Background(), capturedRepositories); err != nil {
+			if err := consumers.SetRepositories(context.Background(), capturedRepositories, 0); err != nil {
 				t.Fatalf("SetRepositories: %v", err)
 			}
 			return runConsumers(t, consumers, factMarks())
@@ -343,7 +343,7 @@ func TestEachReadOfTheStreamsInfoBesideALagReadGoesThroughAHandleOfItsOwn(t *tes
 			if err := stream.DeleteConsumer(ctx, github); err != nil {
 				return fmt.Errorf("delete the GitHub consumer: %w", err)
 			}
-			if err := consumers.SetRepositories(ctx, capturedRepositories); err != nil {
+			if err := consumers.SetRepositories(ctx, capturedRepositories, 0); err != nil {
 				return fmt.Errorf("SetRepositories: %w", err)
 			}
 		}

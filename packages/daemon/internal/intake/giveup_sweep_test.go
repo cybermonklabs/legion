@@ -215,7 +215,7 @@ func TestAFilterChangeDeliversAPendingMessageAgainAndLeavesNoOpenFailure(t *test
 	sent := publish(t, js, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
 	github := githubConsumerName(spec.Project)
 	waitOpenFailures(t, pool, github, sent.Sequence)
-	if err := consumers.SetRepositories(context.Background(), []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}); err != nil {
+	if err := consumers.SetRepositories(context.Background(), []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, 0); err != nil {
 		t.Fatalf("SetRepositories: %v", err)
 	}
 	assertAcknowledgedThrough(t, stream, github, sent)

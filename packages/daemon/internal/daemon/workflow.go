@@ -345,7 +345,8 @@ type workflowRuntime struct {
 	// reads it with no lock at all, so one whose repository it names waits on nothing
 	// (hearRepository, which says why reading it without the lock is sound).
 	// heardPending marks a consumer update JetStream refused, and heardMissed is each repository
-	// whose own addition it refused, under heardMu, which the refresher's next publication adds.
+	// whose own addition it refused, with the after it asked for, under heardMu, which the
+	// refresher's next publication adds.
 	// unread is each repository whose GitHub reads a preparation could not make (leaveUnread) or
 	// the boot's listing did not make (leaveForRecovery), lowercased, with why, under
 	// recoveringMu: while any is, the refresher recovers again of its own and so reads GitHub again
@@ -361,7 +362,7 @@ type workflowRuntime struct {
 	heardMu      sync.Mutex
 	heard        atomic.Pointer[[]ghrepo.Repository]
 	heardPending atomic.Bool
-	heardMissed  []ghrepo.Repository
+	heardMissed  []missedHearing
 	unread       map[string]string
 	unreadMarks  map[string]uint64
 	unreadMarked uint64

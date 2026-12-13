@@ -349,7 +349,7 @@ func TestTheGitHubConsumerFiltersAWatchedSubjectOnlyWhereItHearsNoOtherSubjectOf
 			[]string{"notifications.github.acme.x_y.>", schedule, dispatched}},
 	} {
 		if row.heard != nil {
-			if err := consumers.SetRepositories(context.Background(), row.heard); err != nil {
+			if err := consumers.SetRepositories(context.Background(), row.heard, 0); err != nil {
 				t.Fatalf("%s: SetRepositories: %v", row.name, err)
 			}
 		}

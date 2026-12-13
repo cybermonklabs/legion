@@ -29,7 +29,7 @@ func (h *eachHeldSubscription) set(ctx context.Context, repositories []ghrepo.Re
 	release := make(chan struct{})
 	h.calls <- release
 	<-release
-	return h.w.consumers.SetRepositories(ctx, repositories)
+	return h.w.consumers.SetRepositories(ctx, repositories, 0)
 }
 
 // hearsNothing stands in for the runtime's subscription update (workflowRuntime's

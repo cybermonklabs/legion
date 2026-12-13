@@ -938,7 +938,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	defer stop()
 
 	widgets := []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
-	if err := consumers.SetRepositories(context.Background(), widgets); err != nil {
+	if err := consumers.SetRepositories(context.Background(), widgets, 0); err != nil {
 		t.Fatalf("SetRepositories: %v", err)
 	}
 	if got, want := consumerInfo(t, stream, githubConsumerName(spec.Project)).Config.FilterSubjects, githubFilters(widgets); !slices.Equal(got, want) {
@@ -948,7 +948,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	publish(t, js, "notifications.github.acme.widgets.pr.42", []byte(opened))
 	testwait.Eventually(t, "the newly listed repository's event applied", func() bool { return writeCount(t, pool) == 1 })
 
-	if err := consumers.SetRepositories(context.Background(), capturedRepositories); err != nil {
+	if err := consumers.SetRepositories(context.Background(), capturedRepositories, 0); err != nil {
 		t.Fatalf("SetRepositories: %v", err)
 	}
 	if decoded, err := decodeMessage("notifications.github.acme.widgets.pr.42", spec.Project, consumers.repositories(), nil, []byte(opened), nil); err != nil || decoded.Fact != nil {
@@ -956,7 +956,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	}
 	// A daemon serving no repository hears none: the consumer filters on a subject no repository's
 	// events are published on, never on none, which would hear every subject of the stream.
-	if err := consumers.SetRepositories(context.Background(), nil); err != nil {
+	if err := consumers.SetRepositories(context.Background(), nil, 0); err != nil {
 		t.Fatalf("SetRepositories of none: %v", err)
 	}
 	if got := consumerInfo(t, stream, githubConsumerName(spec.Project)).Config.FilterSubjects; !slices.Equal(got, []string{"notifications.github.-.-"}) {
@@ -981,7 +981,7 @@ func TestAFailedSetRepositoriesChangesNothing(t *testing.T) {
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 	widgets := []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
-	if err := consumers.SetRepositories(canceled, widgets); err == nil {
+	if err := consumers.SetRepositories(canceled, widgets, 0); err == nil {
 		t.Fatal("SetRepositories with a failed consumer update reported no failure")
 	}
 	if got := consumers.repositories(); !slices.Equal(got, capturedRepositories) {

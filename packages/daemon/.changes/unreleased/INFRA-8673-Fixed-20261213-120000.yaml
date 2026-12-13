@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+    The daemon now applies the GitHub events of a repository that its GitHub consumer read past
+    before the consumer's filter held that repository. Before, an event of a repository an issue
+    had just been recorded on was lost when it was published while the filter update was refused
+    or slow and the consumer then delivered a later event of another repository: JetStream moves
+    no consumer back when its filter grows, and no later read recovers a person's
+    changes-requested review, a checks settlement or a dequeue. The update that adds a repository
+    to the filter now also writes, in the consumer's metadata (`legion.read_past`), the stream
+    sequence the repository was recorded at, and the daemon applies each stored event of the
+    repository from there to the consumer's own position, once each, through the handling a
+    delivery takes. A daemon that restarts before the update finds the repository missing from
+    the consumer's filter and applies every event of it the stream still holds. The daemon logs
+    `intake: the GitHub durable applied what it read past on subjects its filter took in` with
+    the count when it has. There is no migration and no change to the daemon's API.
+time: 2026-12-13T12:00:00Z
+custom:
+    Issue: INFRA-8673

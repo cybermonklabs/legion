@@ -113,6 +113,7 @@ func (w *workflowRuntime) readLink(ctx context.Context, issue, repo string, numb
 // JetStream refuses leaves the set as it was, keeps repo for the next one (heardMissed) and wakes
 // the refresher's job that publishes it (republishHeard).
 func (w *workflowRuntime) hearGitHubSpelling(ctx context.Context, repo ghrepo.Repository) {
+	after := w.seenThrough()
 	spelledAs := func(held *[]ghrepo.Repository) bool {
 		return held != nil && slices.Contains(*held, repo)
 	}
@@ -135,8 +136,8 @@ func (w *workflowRuntime) hearGitHubSpelling(ctx context.Context, repo ghrepo.Re
 	heard := sortedRepositories(named)
 	update, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.callBounds().attempt)
 	defer cancel()
-	if err := w.updateSubscription(update, heard); err != nil {
-		w.heardMissed = append(w.heardMissed, repo)
+	if err := w.updateSubscription(update, heard, after); err != nil {
+		w.heardMissed = append(w.heardMissed, missedHearing{repo: repo, after: after})
 		w.heardPending.Store(true)
 		wake(w.heardWake)
 		w.log.Warn("workflow: GitHub intake was not told GitHub's spelling of a linked repository, so the refresher publishes the whole heard set again",
@@ -277,6 +278,7 @@ func (w *workflowRuntime) linksTaken(ctx context.Context, issue string, links []
 	for at, link := range links {
 		named[at] = intake.PullRequestLink{Repo: link.Repo, Number: link.Number}
 	}
+	after := w.seenThrough()
 	store.OnCommit(ctx, func() {
 		if w.consumers != nil {
 			w.consumers.ReplaceLinks(issue, named)
@@ -289,7 +291,7 @@ func (w *workflowRuntime) linksTaken(ctx context.Context, issue string, links []
 			}
 			w.repositories.addLive(repo)
 			w.cacheRepository(repo)
-			w.hearOrPend(ctx, repo)
+			w.hearOrPend(ctx, repo, after)
 		}
 	})
 }

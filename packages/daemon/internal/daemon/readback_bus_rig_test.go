@@ -97,7 +97,7 @@ func (r *busRig) bootOverrides() overrides {
 // restart stops the daemon and boots it again on the same configuration and store, with a fresh
 // runtime, as the package's other second boots do (personHandoverRig.restart): the durable
 // consumer hands the new daemon every event published while none ran, and the boot's catch-up
-// reads each root it holds again.
+// reads each root it holds again. tune sets only the new boot's overrides, as boot's does.
 func (r *busRig) restart(between func(), tune ...func(*overrides)) {
 	r.t.Helper()
 	r.d.stop()

@@ -2431,7 +2431,7 @@ func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
 				if !refused.Swap(true) {
 					return errors.New("JetStream refused the consumer update")
 				}
-				return w.consumers.SetRepositories(ctx, repositories)
+				return w.consumers.SetRepositories(ctx, repositories, 0)
 			}
 		})
 		deliver(t, w, client, issue("LEGION-1470", "orbit/gadgets", "todo", true, "", 1))

@@ -327,10 +327,11 @@ func (w *workflowRuntime) hearBackfilled(ctx context.Context, spelled string) er
 	if err != nil {
 		return err
 	}
+	after := w.seenThrough()
 	store.OnCommit(ctx, func() {
-		w.hearOrPend(ctx, repo)
+		w.hearOrPend(ctx, repo, after)
 		if partner, paired := w.repositories.renames.Partner(repo.String()); paired {
-			w.hearOrPend(ctx, partner)
+			w.hearOrPend(ctx, partner, after)
 		}
 		w.wakeLive()
 	})
