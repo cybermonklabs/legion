@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -39,14 +39,14 @@ func TestRepositoryRequiredChecksAreWorkflowPathsRequiredChecks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := requiredCheckDifference(string(data), mergebot.RepositoryRequiredChecks("cybermonklabs/legion")); err != nil {
+	if err := requiredCheckDifference(string(data), mergewindow.RepositoryRequiredChecks("cybermonklabs/legion")); err != nil {
 		t.Fatal(err)
 	}
 	changed := strings.Replace(string(data), `BOT_READINESS_CHECKS = ("ci-ok", "pr-title", "private-names")`, `BOT_READINESS_CHECKS = ("ci-ok", "pr-title", "private-names", "legion-verdict")`, 1)
-	if err := requiredCheckDifference(changed, mergebot.RepositoryRequiredChecks("cybermonklabs/legion")); err == nil || !strings.Contains(err.Error(), "legion-verdict") {
+	if err := requiredCheckDifference(changed, mergewindow.RepositoryRequiredChecks("cybermonklabs/legion")); err == nil || !strings.Contains(err.Error(), "legion-verdict") {
 		t.Fatalf("extra check control: %v", err)
 	}
-	if err := requiredCheckDifference("not a list", mergebot.RepositoryRequiredChecks("cybermonklabs/legion")); err == nil || !strings.Contains(err.Error(), "workflow_paths.py holds no BOT_READINESS_CHECKS line") {
+	if err := requiredCheckDifference("not a list", mergewindow.RepositoryRequiredChecks("cybermonklabs/legion")); err == nil || !strings.Contains(err.Error(), "workflow_paths.py holds no BOT_READINESS_CHECKS line") {
 		t.Fatalf("missing line control: %v", err)
 	}
 }

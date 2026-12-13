@@ -57,10 +57,10 @@ func (r gateRig) readinessAt(t *testing.T, head string) (mergebot.IssueResults, 
 	}
 	priority := 1
 	pr := mergewindow.PullRequest{Number: 70, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",
-		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head, Proof: mergewindow.Readiness{Ready: true}}}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
+		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head, Proof: mergewindow.Readiness{Ready: true}}}, PassedChecks: []string{mergebot.CIOKCheck}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
 		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: r.issue,
 			Project: "GATE", Priority: &priority, BoardRank: "a"}}
-	return results, mergebot.Ready(pr, mergewindow.Admission{Number: 70, Head: head, Kind: mergewindow.Free}, results, nil, "main", "cybermonklabs/legion", mergewindow.ApprovalCheck{})
+	return results, mergebot.Ready(r.repo, pr, mergewindow.Admission{Number: 70, Head: head, Kind: mergewindow.Free}, results, nil, "main", mergewindow.ApprovalCheck{})
 }
 
 func TestTheGateAnswerAtAHead(t *testing.T) {

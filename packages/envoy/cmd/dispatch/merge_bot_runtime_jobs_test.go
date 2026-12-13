@@ -10,13 +10,14 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 func TestRuntimeRepositoryHasPrivateNamesPolicy(t *testing.T) {
-	if !slices.Contains(mergebot.RepositoryRequiredChecks(runtimeRepo), mergebot.PrivateNamesCheck) {
+	if !slices.Contains(mergewindow.RepositoryRequiredChecks(runtimeRepo), mergebot.PrivateNamesCheck) {
 		t.Fatalf("runtime repository %q does not require private-names", runtimeRepo)
 	}
-	if slices.Contains(mergebot.RepositoryRequiredChecks("acme/widgets"), mergebot.PrivateNamesCheck) {
+	if slices.Contains(mergewindow.RepositoryRequiredChecks("acme/widgets"), mergebot.PrivateNamesCheck) {
 		t.Fatal("another repository unexpectedly requires private-names")
 	}
 }

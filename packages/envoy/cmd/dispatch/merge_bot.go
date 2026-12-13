@@ -32,7 +32,9 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 		QueueCaps: boot.MergeWindowQueueCaps,
 		Log:       slog.Default(),
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-			return attributor.LoadWindowSnapshot(ctx, pool, repo, now)
+			snapshot, err := attributor.LoadWindowSnapshot(ctx, pool, repo, now)
+			snapshot.BotHeadChecks = boot.MergeBotModes.HeadChecksEnabled(repo)
+			return snapshot, err
 		},
 		OnEvaluation:   bot.OnEvaluation,
 		OnPass:         bot.OnPass,
