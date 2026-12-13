@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    Fresh evaluations of one installed plugin release share its temporary role and repository
+    skill directories and one host-exit cleanup. A session or subagent can stop without removing
+    another consumer's skills, and repeated loads no longer add exit listeners for those files.
+time: 2026-12-12T23:55:00Z
+custom:
+    Issue: INFRA-7923

@@ -18,6 +18,9 @@ claude-envoy's bundles inline it too.
 
 - `src/agent-stream.ts`: the session's side of Dispatch's live view of an agent.
 
+- `src/process-resources.ts`: temporary skill resources shared by fresh evaluations of one installed plugin release.
+  Their one host-exit cleanup keeps another session's discovery paths valid when a consumer stops.
+
 - `test/`: the harness for each plugin's real Oh My Pi tests, the mock host's agent registry, and the skills guard.
 
 - `src/daemon-client.ts` owns the plugin's reader of the daemon's answers.

@@ -5,6 +5,10 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
+    "./process-resources": {
+      "types": "./src/process-resources.ts",
+      "bun": "./src/process-resources.ts"
+    },
     "./interface": {
       "types": "./src/interface.ts",
       "bun": "./src/interface.ts"

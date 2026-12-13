@@ -22,6 +22,7 @@ the Envoy tools, delivery of the session's messages from the Envoy listener, the
 - The published tarball ships `dist/envoy.js`, which inlines every dependency but the Oh My Pi host packages: `@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined (`README.md`, "Published package").
 
 - The skills it ships are staged from the repository's `skills/`; `scripts/pi-plugin-prepack.sh` puts each skill in exactly one of the two Oh My Pi plugins (the root `ARCHITECTURE.md`, "Components", the item "Skills, in `skills/`").
+  A checkout's filtered skill directory is shared by fresh evaluations of the same installation and release, with one host-exit cleanup through `@legion/pi-shared/process-resources`.
 
 - Every tool schema field is built through the injected `pi.zod`:
   Oh My Pi's converter reads internals only its own Zod produces, and one field from another Zod fails the whole extension load.
@@ -30,6 +31,8 @@ the Envoy tools, delivery of the session's messages from the Envoy listener, the
 
 - A Legion pane also loads `@sjawhar/pi-legion`, which reaches this plugin only through the interface in `@legion/pi-shared` (`packages/pi-shared/ARCHITECTURE.md`).
   This plugin publishes that interface from its factory (`publishEnvoyPluginInterface`).
+  Successful factories publish weak role-claim routes; completed stops replace them with session-id-only refusals.
+  This preserves stopped-session rejection without making the process-wide bridge own finished factories.
 
 - Read role lookups and role records through `roleHeldBy` and `mayActOnRoleRecord` (`@legion/envoy-client/transport`), shared with claude-envoy.
 

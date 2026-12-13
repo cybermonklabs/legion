@@ -34,6 +34,8 @@ outside a Legion pane or the operator's controller its entry gives the session o
   The controller also gets its default repository's skills through registration because it works no checkout.
   `src/repository-skills.ts` writes those files, including references, into a private directory.
   `resources_discover` returns that directory beside the role's row.
+  The installed plugin release shares the row collections and repository skill files across fresh module evaluations.
+  `@legion/pi-shared/process-resources` owns their cleanup at host exit, so a session's shutdown removes no surviving consumer's skills.
   Both controller launch forms enable the inbound filter and notice read-back.
 
 - Legion's role prompts name the task agents of `agents/` and the Legion skills; `skills/AGENTS.md`, "Links and names", says how a prompt names them, which the daemon's boot gate checks.

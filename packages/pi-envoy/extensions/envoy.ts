@@ -251,13 +251,16 @@ import type {
   SideTurn,
   ToolResult,
 } from "@legion/pi-shared/pi-types";
+import { processResources } from "@legion/pi-shared/process-resources";
 import {
   type ControllerNoticeReading,
+  claimEnvoyRole,
   type LegionNoticeSubscription,
   type LegionRoleClaim,
   type LegionRoleClaimInstance,
   legionRoleClaimBridge,
   RoleNotHeldError,
+  subscribeLegionNotice,
 } from "@legion/pi-shared/role-claim-bridge";
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
 import { everyRowSkills } from "@legion/pi-shared/role-skills";
@@ -819,12 +822,16 @@ function resolveSkillsDirectory(): string {
   return found;
 }
 const SKILLS_DIRECTORY = resolveSkillsDirectory();
-let checkoutEnvoySkills: string | undefined;
 
 function envoySkillsDirectory(): string {
   if (SKILLS_DIRECTORY === PACKED_SKILLS_DIRECTORY) return PACKED_SKILLS_DIRECTORY;
-  if (checkoutEnvoySkills !== undefined) return checkoutEnvoySkills;
+  return processResources(
+    `legion.pi-envoy.skills.v1:${resolve(MODULE_DIRECTORY, "..")}:${packageVersion}`,
+    createCheckoutEnvoySkills
+  ).directory;
+}
 
+function createCheckoutEnvoySkills() {
   // Exclude Legion's partition: every skill a row of the role skill table names.
   const legion = new Set(everyRowSkills().legion);
   const directory = mkdtempSync(join(tmpdir(), "envoy-skills-"));
@@ -839,9 +846,10 @@ function envoySkillsDirectory(): string {
     rmSync(directory, { recursive: true, force: true });
     throw error;
   }
-  process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
-  checkoutEnvoySkills = directory;
-  return directory;
+  return {
+    directory,
+    dispose: () => rmSync(directory, { recursive: true, force: true }),
+  };
 }
 
 // Read once at load, so a plugin packed without the skill fails to load naming the file. A throw
@@ -1017,6 +1025,57 @@ function stopReplyCutoff(
   return (
     reply.expiresAt + (stop.withdrawn.length === 0 ? 0 : AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS)
   );
+}
+
+function removeClaimBinding(
+  instances: LegionRoleClaimInstance[],
+  binding: LegionRoleClaimInstance
+): void {
+  const index = instances.indexOf(binding);
+  if (index !== -1) instances.splice(index, 1);
+  claimBindingFinalizer.unregister(binding);
+}
+
+const claimBindingFinalizer = new FinalizationRegistry<{
+  readonly instances: LegionRoleClaimInstance[];
+  readonly binding: LegionRoleClaimInstance;
+}>(({ instances, binding }) => removeClaimBinding(instances, binding));
+
+// Declaration-only loads have no shutdown event; only the host's hooks own their live factory.
+function weakClaimBinding(
+  weak: WeakRef<LegionRoleClaimInstance>,
+  instances: LegionRoleClaimInstance[]
+): LegionRoleClaimInstance {
+  const binding: LegionRoleClaimInstance = {
+    sessionID: () => weak.deref()?.sessionID() ?? "",
+    claim: async (...args) => {
+      const live = weak.deref();
+      if (live !== undefined) return live.claim(...args);
+      removeClaimBinding(instances, binding);
+      return claimEnvoyRole(...args);
+    },
+    subscribe: async (...args) => {
+      const live = weak.deref();
+      if (live !== undefined) return live.subscribe(...args);
+      removeClaimBinding(instances, binding);
+      return subscribeLegionNotice(...args);
+    },
+  };
+  return binding;
+}
+
+// A stopped route must remember its refusal without reaching the factory or its host manager.
+function stoppedClaimBinding(sessionID: string): LegionRoleClaimInstance {
+  const refuse = (target: string, role: string, call: string): never => {
+    if (target === sessionID) throw new RoleClaimStoppingError(role);
+    throw new Error(`Envoy has no active session for Legion ${call}: ${target}`);
+  };
+  return {
+    sessionID: () => sessionID,
+    claim: async (target, role) => refuse(target, role, "role claim"),
+    subscribe: async (target, _topic, _context, role) =>
+      refuse(target, role, "notice subscription"),
+  };
 }
 
 export default async function envoyExtension(hostApi: PiApi): Promise<void> {
@@ -5653,14 +5712,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (shuttingDown) throw new RoleClaimStoppingError(role);
   };
 
-  // The start of the plugin bridge's claim and of its role-bound notice subscription once this
-  // instance's stop has begun. The instance stays on the bridge after its stop
-  // (`shutDownSession`), so this answers for as long as the process lives. A call for the session
-  // this instance serves, which the bridge routes to it by that id, is refused naming the stop
-  // (`RoleClaimStoppingError`), and no other instance gets it. A call for a session this instance
-  // does not serve reached it through the bridge's fallback (`instances.at(-1)`), and this stop is
-  // not that session's: it is refused as an instance that serves no such session refuses it, so
-  // the Legion entry does not take it for its own session's stop.
+  // During the stop the live instance still owns in-flight claims; once it ends, an id-only
+  // entry keeps the same refusal without retaining that state (`stoppedClaimBinding`).
   const refuseBridgeWhileStopping = (targetSessionID: string, role: string, call: string): void => {
     if (!shuttingDown) return;
     if (targetSessionID === hostSessionID()) throw new RoleClaimStoppingError(role);
@@ -7225,7 +7278,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // `sessionID` follows only once this instance's own rebind has run.
     sessionID: hostSessionID,
   };
-  if (publishedInterface !== undefined) publishedInterface.roleClaim.instances.push(claimInstance);
+  let bridgeInstance: LegionRoleClaimInstance | undefined;
 
   // A `task` subagent loads its own instance of this module in the parent's process and fires
   // its own session_start. It shares the parent's Envoy identity: registering it would list an
@@ -7495,6 +7548,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     cancelStopAtExit?.();
     cancelStopAtExit = undefined;
     shuttingDown = true;
+    const stoppedSessionID = claimInstance.sessionID();
     settleAgentStreamTurn();
     // A reading still away answers nobody from here on: the DELETE below is what the session
     // leaves behind, and a place written after it would be a registration the heartbeat has
@@ -7508,15 +7562,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // `!` that arrives from here on is refused saying so (`runShellCommandTurn`).
     for (const key of returnedShells.keys()) cancelReturnedShell(key);
     for (const running of runningShellCommands.values()) running.stop();
-    // The instance stays on the role-claim bridge, stopped, after this stop too: a claim or a
-    // role-bound notice subscription the bridge routes to this session from here on is refused
-    // naming the stop (`refuseBridgeWhileStopping`). The bridge never answers that it has no
-    // instance for this session, and never hands its claim to another instance. The instance moves
-    // to the front of the bridge's list, so the bridge's fallback for a session no instance serves
-    // (`instances.at(-1)`) reaches a live instance where one is bound.
-    if (publishedInterface !== undefined) {
+    // Keep stopped routes ahead of live ones, so the bridge's last-entry fallback stays live.
+    if (publishedInterface !== undefined && bridgeInstance !== undefined) {
       const { instances } = publishedInterface.roleClaim;
-      const bound = instances.indexOf(claimInstance);
+      const bound = instances.indexOf(bridgeInstance);
       if (bound !== -1) instances.unshift(...instances.splice(bound, 1));
     }
     // This session is about to deregister with the listener, so it stops being an address a
@@ -7604,13 +7653,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       restoredAgentStreams.clear();
       forgetShownPictures(sessionID);
       if (liveSessionID !== sessionID) forgetShownPictures(liveSessionID);
-      // An instance that served no session (a `task` subagent's, whose `sessionID` stayed empty)
-      // leaves the role-claim bridge now: the bridge routes nothing to it by id, and kept there
-      // it would hold this instance's state for the life of the process. An instance that served
-      // a session stays on it, stopped (above).
-      if (publishedInterface !== undefined && hostSessionID() === "") {
-        const bound = publishedInterface.roleClaim.instances.indexOf(claimInstance);
-        if (bound !== -1) publishedInterface.roleClaim.instances.splice(bound, 1);
+      if (publishedInterface !== undefined && bridgeInstance !== undefined) {
+        const { instances } = publishedInterface.roleClaim;
+        const bound = instances.indexOf(bridgeInstance);
+        claimBindingFinalizer.unregister(bridgeInstance);
+        if (bound !== -1) {
+          if (stoppedSessionID === "") instances.splice(bound, 1);
+          else instances[bound] = stoppedClaimBinding(stoppedSessionID);
+        }
       }
     }
   };
@@ -8764,6 +8814,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     } catch (error) {
       return toolFailure(error);
     }
+  }
+  if (publishedInterface !== undefined) {
+    const { instances } = publishedInterface.roleClaim;
+    bridgeInstance = weakClaimBinding(new WeakRef(claimInstance), instances);
+    claimBindingFinalizer.register(
+      claimInstance,
+      { instances, binding: bridgeInstance },
+      bridgeInstance
+    );
+    instances.push(bridgeInstance);
   }
 }
 

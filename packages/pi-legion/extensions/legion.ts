@@ -46,6 +46,7 @@ import type {
   SessionContext,
   SessionStopEventResult,
 } from "@legion/pi-shared/pi-types";
+import { processResources } from "@legion/pi-shared/process-resources";
 import { legionRoleClaimBridge } from "@legion/pi-shared/role-claim-bridge";
 import { everyRowSkills } from "@legion/pi-shared/role-skills";
 import {
@@ -125,18 +126,21 @@ const PI_LEGION_USER_AGENT = `pi-legion/${pkg.version}`;
 // neither refuses to load here rather than speak a number it guessed.
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 
-// The skills this plugin gives each session (src/role-skills.ts): its row, as links collected in
-// one private directory per row, made the first time a session of the process asks and removed as
-// the process exits. The plugin's root is one directory above this module in both layouts
-// (`<pkg>/dist/legion.js` packed, `<pkg>/extensions/legion.ts` in the repository).
-const skillCollections = new SkillCollections(path.resolve(import.meta.dir, ".."));
-process.once("exit", () => skillCollections.dispose());
-
-// The skills of the project's default repository the daemon's own controller is given at its
-// registration (src/repository-skills.ts), which the controller's session offers beside its row,
-// since it works no checkout where Oh My Pi would find them; removed as the process exits.
-const repositorySkills = new RepositorySkills();
-process.once("exit", () => repositorySkills.dispose());
+function legionSkillResources() {
+  const root = path.resolve(import.meta.dir, "..");
+  return processResources(`legion.pi-legion.skills.v1:${root}:${pkg.version}`, () => {
+    const collections = new SkillCollections(root);
+    const repository = new RepositorySkills();
+    return {
+      collections,
+      repository,
+      dispose() {
+        collections.dispose();
+        repository.dispose();
+      },
+    };
+  });
+}
 
 // Fatal bootstrap failures call this instead of `process.exit` directly, so a
 // test can substitute a throwing stand-in without killing the test runner. The stall watch's
@@ -237,7 +241,7 @@ export default function legionExtension(pi: PiApi): void {
     from: import.meta.url,
     envoyInterface: ENVOY_PLUGIN_INTERFACE_VERSION,
     agentCatalogs: [path.resolve(import.meta.dir, "..")],
-    everyRowSkills: () => skillCollections.collection("every", everyRowSkills()),
+    everyRowSkills: () => legionSkillResources().collections.collection("every", everyRowSkills()),
   };
   // The skills of the session's row (src/role-skills.ts), which Oh My Pi asks for after
   // session_start and on every reload, for a `task` subagent's session too. A session whose
@@ -247,8 +251,9 @@ export default function legionExtension(pi: PiApi): void {
     try {
       const kind = classifySession(process.env);
       const { key, skills } = sessionSkills(kind);
-      const repository = kind.kind === "controller" ? repositorySkills.paths() : [];
-      return { skillPaths: [skillCollections.collection(key, skills), ...repository] };
+      const { collections, repository } = legionSkillResources();
+      const repositoryPaths = kind.kind === "controller" ? repository.paths() : [];
+      return { skillPaths: [collections.collection(key, skills), ...repositoryPaths] };
     } catch (error) {
       logger.error("Legion gives this session none of its role's skills", {
         error: messageFor(error),
@@ -572,7 +577,7 @@ export default function legionExtension(pi: PiApi): void {
     // goes on with none of its repository's skills, and the log says why.
     repositorySkills: (registration) => {
       try {
-        repositorySkills.write(registration);
+        legionSkillResources().repository.write(registration);
       } catch (error) {
         logger.error("Legion gives the controller none of its repository's skills", {
           error: messageFor(error),
