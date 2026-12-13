@@ -112,7 +112,9 @@ func TestRuleProjectReindexComparisons(t *testing.T) {
 					go func() {
 						var err error
 						if mode == "base API write" {
-							err = writeBlockedBy(ctx, writer, "PX-1", "PX", "", []string{"PX-2"})
+							err = writeBlockedBy(ctx, writer, "PX-1", "PX", "", issueWaitsInput{
+								targets: []string{"PX-2"}, provided: true, field: blockedByMember,
+							})
 						} else {
 							_, err = writer.Exec(ctx, `insert into issue_links (issue_key, kind, target_key)
 								values ('PX-1', 'blocked_by', 'PX-2')`)
