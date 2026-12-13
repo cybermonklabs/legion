@@ -80,6 +80,7 @@ func fieldRowEnsureProject(t *testing.T, stack *identifierRoleStack, key string)
 		return
 	}
 	stack.ensureSeedProject(t, key)
+	fieldRowAwaitOutboxDrained(t, stack)
 	c.projects[key] = true
 }
 
@@ -237,6 +238,7 @@ func fieldRowCreateIssue(t *testing.T, stack *identifierRoleStack, project, titl
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.Key == "" {
 		t.Fatalf("%s decode created issue: err=%v body=%s", stack.Role, err, string(ans.body))
 	}
+	fieldRowAwaitOutboxDrained(t, stack)
 	return out.Key, out.PrimaryArtifactID
 }
 
@@ -259,6 +261,7 @@ func fieldRowCreateAsk(t *testing.T, stack *identifierRoleStack, issueKey, quest
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" {
 		t.Fatalf("%s decode created ask: err=%v body=%s", stack.Role, err, string(ans.body))
 	}
+	fieldRowAwaitOutboxDrained(t, stack)
 	return out.ID
 }
 
@@ -281,6 +284,7 @@ func fieldRowCreateComment(t *testing.T, stack *identifierRoleStack, issueKey, b
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" {
 		t.Fatalf("%s decode created comment: err=%v body=%s", stack.Role, err, string(ans.body))
 	}
+	fieldRowAwaitOutboxDrained(t, stack)
 	return out.ID
 }
 
@@ -307,6 +311,7 @@ func fieldRowUploadDocument(t *testing.T, stack *identifierRoleStack, issueKey, 
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.Artifact.ID == "" {
 		t.Fatalf("%s decode uploaded doc: err=%v body=%s", stack.Role, err, string(ans.body))
 	}
+	fieldRowAwaitOutboxDrained(t, stack)
 	return out.Artifact.ID, out.Artifact.Slug
 }
 
@@ -342,6 +347,7 @@ func fieldRowUploadImage(t *testing.T, stack *identifierRoleStack, issueKey, nam
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.Artifact.ID == "" {
 		t.Fatalf("%s decode uploaded image: err=%v body=%s", stack.Role, err, string(ans.body))
 	}
+	fieldRowAwaitOutboxDrained(t, stack)
 	return out.Artifact.ID, out.Artifact.Slug
 }
 
@@ -498,7 +504,7 @@ func fieldRowEnsureInterruptResponder(t *testing.T, stack *identifierRoleStack, 
 	if c.interruptResponders[sessionID] {
 		return
 	}
-	sub, err := stack.Probes.NATSConn.Subscribe(contracts.AgentStreamControlSubject(sessionID), func(msg *natsgo.Msg) {
+	if _, err := stack.Probes.NATSConn.Subscribe(contracts.AgentStreamControlSubject(sessionID), func(msg *natsgo.Msg) {
 		var frame struct {
 			Type string `json:"type"`
 		}
@@ -508,17 +514,26 @@ func fieldRowEnsureInterruptResponder(t *testing.T, stack *identifierRoleStack, 
 				_ = msg.Respond([]byte(`{"v":1,"outcome":"stopped","withdrawn":[]}`))
 			}
 		}
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("%s subscribe agent stream control for %s: %v", stack.Role, sessionID, err)
 	}
 	if err := stack.Probes.NATSConn.Flush(); err != nil {
 		t.Fatalf("%s flush agent stream subscription: %v", stack.Role, err)
 	}
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
 	c.interruptResponders[sessionID] = true
 }
 
+func fieldRowAwaitOutboxDrained(t *testing.T, stack *identifierRoleStack) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var pending int
+		if err := stack.Pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM events WHERE published_at IS NULL`).Scan(&pending); err == nil && pending == 0 {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
 func fieldRowAwaitBroadcastDeliveries(t *testing.T, stack *identifierRoleStack, broadcastID string) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
@@ -658,6 +673,10 @@ func fieldRowTimestampSource(t *testing.T, stack *identifierRoleStack, built *id
 		query = `SELECT created_at FROM artifact_versions WHERE artifact_id = $1::uuid AND number = $2`
 		args = []any{res.Value, obj["number"].(json.Number).String()}
 		table = "artifact_versions"
+	case res.Table == "messages" && key == "created_at" && obj["attempt"] != nil && obj["delivery"] != nil:
+		query = `SELECT created_at FROM message_deliveries WHERE message_id = $1::uuid AND attempt = $2`
+		args = []any{res.Value, obj["attempt"].(json.Number).String()}
+		table = "message_deliveries"
 	case res.Table != "" && fieldRowIsTimestampKey(key):
 		if res.Key == "" {
 			query = fmt.Sprintf(`SELECT %s FROM %s`, column, table)
@@ -666,7 +685,7 @@ func fieldRowTimestampSource(t *testing.T, stack *identifierRoleStack, built *id
 			args = []any{fmt.Sprint(res.Value)}
 		}
 	case key == "since" && strings.Contains(built.Path, "/followers/"):
-		query = `SELECT since FROM ask_followers WHERE session_id = $1`
+		query = `SELECT since FROM ask_followers WHERE session_id = $1 ORDER BY since DESC LIMIT 1`
 		args = []any{obj["session_id"]}
 		table = "ask_followers"
 	case key == "written_at" && strings.Contains(built.Path, "/controller"):
@@ -744,7 +763,12 @@ func fieldRowBindValues(t *testing.T, path, key string, lVal, rVal any, lObj, rO
 			lt, source, lOK := fieldRowTimestampSource(t, leftStack, built, lObj, lRes, key)
 			rt, rSource, rOK := fieldRowTimestampSource(t, rightStack, built, rObj, rRes, key)
 			if lOK && rOK && source == rSource {
-				built.TimestampPaths[path] = identifierTimestampBinding{SourceColumn: source, LeftExpected: lt, RightExpected: rt}
+				built.TimestampPaths[path] = identifierTimestampBinding{
+					SourceColumn:  source,
+					LeftExpected:  lt,
+					RightExpected: rt,
+					Preexisting:   fieldRowIsPreexistingTimestamp(built.Method, source),
+				}
 			}
 			return
 		}
@@ -755,8 +779,14 @@ func fieldRowBindValues(t *testing.T, path, key string, lVal, rVal any, lObj, rO
 		switch key {
 		case "primary_artifact_id", "verification_artifact_id", "plan_artifact_id", "check_artifact_id", "artifact_id":
 			table = "artifacts"
+		case "broadcast_id":
+			table = "broadcasts"
 		case "message_id":
 			table = "messages"
+		case "item_id":
+			if lObj["delivery"] != nil {
+				table = "messages"
+			}
 		case "token_id":
 			table = "agent_tokens"
 		}
@@ -794,6 +824,19 @@ func fieldRowBindValues(t *testing.T, path, key string, lVal, rVal any, lObj, rO
 
 func fieldRowIsTimestampKey(key string) bool {
 	return key == "since" || key == "at" || strings.HasSuffix(key, "_at")
+}
+
+func fieldRowIsPreexistingTimestamp(method, source string) bool {
+	if method == http.MethodGet || method == http.MethodHead {
+		return true
+	}
+	if method == http.MethodPatch {
+		switch source {
+		case "issues.created_at", "artifacts.created_at", "artifact_versions.created_at", "delivery_session_groups.created_at":
+			return true
+		}
+	}
+	return false
 }
 
 func fieldRowBindRequestPath(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, binder *identifierIDBinder) {
@@ -868,9 +911,34 @@ func fieldRowBindIssueAfterComparison(t *testing.T, built *identifierBuiltReques
 		var lCreated, lUpdated, rCreated, rUpdated time.Time
 		if err := leftStack.Pool.QueryRow(context.Background(), `SELECT created_at, updated_at FROM issues WHERE key = $1`, l.Key).Scan(&lCreated, &lUpdated); err == nil {
 			if err := rightStack.Pool.QueryRow(context.Background(), `SELECT created_at, updated_at FROM issues WHERE key = $1`, r.Key).Scan(&rCreated, &rUpdated); err == nil {
-				built.TimestampPaths["$.created_at"] = identifierTimestampBinding{SourceColumn: "issues.created_at", LeftExpected: lCreated, RightExpected: rCreated}
-				built.TimestampPaths["$.updated_at"] = identifierTimestampBinding{SourceColumn: "issues.updated_at", LeftExpected: lUpdated, RightExpected: rUpdated}
+				built.TimestampPaths["$.created_at"] = identifierTimestampBinding{
+					SourceColumn:  "issues.created_at",
+					LeftExpected:  lCreated,
+					RightExpected: rCreated,
+					Preexisting:   fieldRowIsPreexistingTimestamp(built.Method, "issues.created_at"),
+				}
+				built.TimestampPaths["$.updated_at"] = identifierTimestampBinding{
+					SourceColumn:  "issues.updated_at",
+					LeftExpected:  lUpdated,
+					RightExpected: rUpdated,
+					Preexisting:   fieldRowIsPreexistingTimestamp(built.Method, "issues.updated_at"),
+				}
 			}
+		}
+	}
+}
+
+func fieldRowBindExternalLinksIssueAfterComparison(t *testing.T, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
+	t.Helper()
+	fieldRowBindIssueAfterComparison(t, built, leftStack, rightStack, leftAns, rightAns, binder)
+	// An external_links-only PATCH reads the returned issue before events.Append bumps
+	// issues.updated_at, so the response's updated_at equals the preexisting issues.created_at.
+	if created, ok := built.TimestampPaths["$.created_at"]; ok {
+		built.TimestampPaths["$.updated_at"] = identifierTimestampBinding{
+			SourceColumn:  "issues.created_at",
+			LeftExpected:  created.LeftExpected,
+			RightExpected: created.RightExpected,
+			Preexisting:   true,
 		}
 	}
 }

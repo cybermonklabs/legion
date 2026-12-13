@@ -420,6 +420,11 @@ func famLegacySeedDirectSQL(t *testing.T, stack *identifierRoleStack) {
 	if _, err := stack.Pool.Exec(ctx, `UPDATE delivery_session_group_members SET session_id = $2 WHERE group_id = $1::uuid`, groupID, famLegacyGrpMem); err != nil {
 		t.Fatal(err)
 	}
+	var settingsCount int
+	if err := stack.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM delivery_settings`).Scan(&settingsCount); err == nil && settingsCount == 0 {
+		famWholeSetMustStatus(t, stack, credPersonalPerson, http.MethodPut, "/api/v1/settings/delivery",
+			fieldRowDeliverySettingsPayload("deploy_workflow_path", ".github/workflows/lg-seed.yml"), http.StatusOK)
+	}
 
 	const deployProg = "lg-legacy-prog"
 	famWholeSetMustStatus(t, stack, credPersonalPerson, http.MethodPost, "/api/v1/deploys", map[string]any{
@@ -722,21 +727,21 @@ func famLegacyRun(t *testing.T, h *identifierRefusalsHarness) {
 	t.Run("session-group", func(t *testing.T) {
 		readGroup := func(t *testing.T) (string, []string) {
 			t.Helper()
-			ans := getJSON(t, "/api/v2/session-groups")
+			ans := getJSON(t, "/api/v2/delivery/timeline")
 			if ans.status != http.StatusOK {
-				t.Fatalf("GET v2 session-groups: status=%d", ans.status)
+				t.Fatalf("GET v2 delivery timeline: status=%d body=%s", ans.status, string(ans.body))
 			}
 			var out struct {
-				Items []struct {
+				SessionGroups []struct {
 					ID       string   `json:"id"`
 					Name     string   `json:"name"`
 					Sessions []string `json:"sessions"`
-				} `json:"items"`
+				} `json:"session_groups"`
 			}
 			if err := json.Unmarshal(ans.body, &out); err != nil {
 				t.Fatal(err)
 			}
-			for _, g := range out.Items {
+			for _, g := range out.SessionGroups {
 				if g.ID == st.groupID {
 					return g.Name, g.Sessions
 				}
@@ -827,20 +832,20 @@ func famLegacyRun(t *testing.T, h *identifierRefusalsHarness) {
 	t.Run("design-gate", func(t *testing.T) {
 		readGate := func(t *testing.T) string {
 			t.Helper()
-			ans := getJSON(t, "/api/v1/issues/"+st.gateIssue+"/design-gates")
+			ans := getJSON(t, "/api/v1/issues/"+st.gateIssue)
 			if ans.status != http.StatusOK {
-				t.Fatalf("GET design gates: status=%d", ans.status)
+				t.Fatalf("GET issue for design gates: status=%d body=%s", ans.status, string(ans.body))
 			}
 			var out struct {
-				Gates []struct {
+				DesignGates []struct {
 					Step       string `json:"step"`
 					ArtifactID string `json:"artifact_id"`
-				} `json:"gates"`
+				} `json:"design_gates"`
 			}
 			if err := json.Unmarshal(ans.body, &out); err != nil {
 				t.Fatal(err)
 			}
-			for _, g := range out.Gates {
+			for _, g := range out.DesignGates {
 				if g.Step == "spec" {
 					return g.ArtifactID
 				}

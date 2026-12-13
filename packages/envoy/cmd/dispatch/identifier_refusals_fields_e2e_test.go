@@ -391,7 +391,7 @@ func fieldRowBuildExternalLinksURL(t *testing.T, env *identifierCaseEnv, entry i
 		ExpectWarning:        fieldRowIsLoneCRForm(form),
 		ExpectedWarningRoute: "PATCH " + entry.Pattern,
 		ExpectedWarningField: "external_links.url",
-		AfterComparison:      fieldRowBindIssueAfterComparison,
+		AfterComparison:      fieldRowBindExternalLinksIssueAfterComparison,
 	}
 	if form == "leading" || form == "trailing" {
 		req.AfterWarningWrite = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {

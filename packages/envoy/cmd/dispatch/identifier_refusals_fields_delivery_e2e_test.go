@@ -652,7 +652,7 @@ func fieldRowBuildProjectController(t *testing.T, env *identifierCaseEnv, entry 
 		t.Fatal(err)
 	}
 
-	cred := credPersonalPerson
+	cred := credPersonCookie
 	var headers http.Header
 	if entry.Branch == "daemon" {
 		cred = credUnauthenticated
