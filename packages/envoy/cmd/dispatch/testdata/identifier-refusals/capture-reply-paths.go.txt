@@ -1,0 +1,1763 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	dispatchAudience = "envoy-listener-e2e"
+	dispatchSubject  = "system:serviceaccount:e2e:dispatch"
+	personLogin      = "alice@example.test"
+)
+
+type config struct {
+	outDir       string
+	wCommit      string
+	bCommit      string
+	checkoutHead string
+	natsdBin     string
+	fixtureBin   string
+	issuerBin    string
+	wListenerBin string
+	wDispatchBin string
+	bListenerBin string
+	bDispatchBin string
+	buildTimings string
+	pgURL        string
+	rtStoreKey   string
+}
+
+type buildTiming struct {
+	Label    string `json:"label"`
+	Artifact string `json:"artifact"`
+	SHA256   string `json:"sha256"`
+	Reused   bool   `json:"reused"`
+	BuildMS  int64  `json:"build_ms"`
+}
+
+type binaryIdentity struct {
+	Role          string `json:"role"`
+	Program       string `json:"program"`
+	SourceCommit  string `json:"source_commit"`
+	BinarySHA256  string `json:"binary_sha256"`
+	ProcExeSHA256 string `json:"proc_exe_sha256"`
+	HealthCommit  string `json:"health_commit,omitempty"`
+	StartupMS     int64  `json:"startup_ms"`
+	Notes         string `json:"notes,omitempty"`
+}
+
+type keyRow struct {
+	Found          bool   `json:"found"`
+	Login          string `json:"login,omitempty"`
+	Method         string `json:"method,omitempty"`
+	PathSHA256     string `json:"path_sha256,omitempty"`
+	StoredStatus   int    `json:"stored_status"`
+	StoredCode     string `json:"stored_code,omitempty"`
+	StoredBytes    int    `json:"stored_bytes"`
+	StoredSHA256   string `json:"stored_sha256,omitempty"`
+	HeadersSHA256  string `json:"headers_sha256,omitempty"`
+	HeadersJSON    string `json:"headers_json,omitempty"`
+	HasRecovery    bool   `json:"has_recovery"`
+	Committed      bool   `json:"committed"`
+	InFlight       bool   `json:"in_flight"`
+	StoredResponse string `json:"stored_response,omitempty"`
+}
+
+type fixture struct {
+	Seq            int               `json:"seq"`
+	CaseID         string            `json:"case_id"`
+	Build          string            `json:"build"`
+	Commit         string            `json:"commit"`
+	Route          string            `json:"route,omitempty"`
+	Path           string            `json:"path,omitempty"`
+	Form           string            `json:"form,omitempty"`
+	Step           string            `json:"step"`
+	Target         string            `json:"target"`
+	Method         string            `json:"method"`
+	URLTemplate    string            `json:"url_template"`
+	Keyed          bool              `json:"keyed"`
+	RequestFile    string            `json:"request_file,omitempty"`
+	RequestSHA256  string            `json:"request_sha256,omitempty"`
+	Status         int               `json:"status"`
+	Code           string            `json:"code,omitempty"`
+	ResponseFile   string            `json:"response_file,omitempty"`
+	ResponseSHA256 string            `json:"response_sha256,omitempty"`
+	BodySHA256     string            `json:"body_sha256,omitempty"`
+	BodyBytes      int               `json:"body_bytes"`
+	HeaderNames    []string          `json:"header_names,omitempty"`
+	SafeHeaders    map[string]string `json:"safe_headers,omitempty"`
+	HeaderDigests  map[string]string `json:"header_digests,omitempty"`
+	KeyRow         *keyRow           `json:"key_row,omitempty"`
+	CountsBefore   map[string]int64  `json:"counts_before,omitempty"`
+	CountsAfter    map[string]int64  `json:"counts_after,omitempty"`
+	CountsDelta    map[string]int64  `json:"counts_delta,omitempty"`
+	RowBefore      map[string]any    `json:"row_before,omitempty"`
+	RowAfter       map[string]any    `json:"row_after,omitempty"`
+	Extra          map[string]any    `json:"extra,omitempty"`
+	DurationMS     int64             `json:"duration_ms"`
+	Notes          string            `json:"notes,omitempty"`
+}
+
+type manifest struct {
+	GeneratedAt  string            `json:"generated_at"`
+	WCommit      string            `json:"w_commit"`
+	BCommit      string            `json:"b_commit"`
+	CheckoutHead string            `json:"checkout_head"`
+	RTStoreKey   string            `json:"rt_store_key,omitempty"`
+	BuildTimings []buildTiming     `json:"build_timings"`
+	Binaries     []binaryIdentity  `json:"binaries"`
+	Identifiers  map[string]string `json:"identifier_sha256"`
+	Fixtures     []fixture         `json:"fixtures"`
+	Notes        []string          `json:"notes,omitempty"`
+}
+
+type recorder struct {
+	mu       sync.Mutex
+	outDir   string
+	seq      int
+	manifest manifest
+	cleanup  []func()
+}
+
+func (r *recorder) deferCleanup(fn func()) {
+	r.mu.Lock()
+	r.cleanup = append(r.cleanup, fn)
+	r.mu.Unlock()
+}
+
+func (r *recorder) runCleanups() {
+	r.mu.Lock()
+	fns := slices.Clone(r.cleanup)
+	r.cleanup = nil
+	r.mu.Unlock()
+	for i := len(fns) - 1; i >= 0; i-- {
+		fns[i]()
+	}
+}
+
+func (r *recorder) addBinary(id binaryIdentity) {
+	r.mu.Lock()
+	r.manifest.Binaries = append(r.manifest.Binaries, id)
+	r.mu.Unlock()
+}
+
+func (r *recorder) note(format string, args ...any) {
+	line := fmt.Sprintf(format, args...)
+	r.mu.Lock()
+	r.manifest.Notes = append(r.manifest.Notes, line)
+	r.mu.Unlock()
+	fmt.Println("note " + line)
+}
+
+// name records which synthetic identifier a digest stands for, so the log names digests only.
+func (r *recorder) name(label, value string) {
+	r.mu.Lock()
+	r.manifest.Identifiers[label] = sha256Hex([]byte(value))
+	r.mu.Unlock()
+}
+
+func (r *recorder) add(f fixture, request, response []byte) {
+	r.mu.Lock()
+	r.seq++
+	f.Seq = r.seq
+	r.mu.Unlock()
+	base := fmt.Sprintf("%04d-%s", f.Seq, sanitizeFile(f.CaseID+"-"+f.Step))
+	if request != nil {
+		rel := filepath.Join("raw", base+".request")
+		_ = os.WriteFile(filepath.Join(r.outDir, rel), request, 0o600)
+		f.RequestFile, f.RequestSHA256 = rel, sha256Hex(request)
+	}
+	if response != nil {
+		rel := filepath.Join("raw", base+".response")
+		_ = os.WriteFile(filepath.Join(r.outDir, rel), response, 0o600)
+		f.ResponseFile, f.ResponseSHA256 = rel, sha256Hex(response)
+	}
+	if f.CountsBefore != nil && f.CountsAfter != nil {
+		f.CountsDelta = map[string]int64{}
+		for k, after := range f.CountsAfter {
+			if d := after - f.CountsBefore[k]; d != 0 {
+				f.CountsDelta[k] = d
+			}
+		}
+	}
+	r.mu.Lock()
+	r.manifest.Fixtures = append(r.manifest.Fixtures, f)
+	r.mu.Unlock()
+	line, _ := json.Marshal(struct {
+		Seq     int               `json:"seq"`
+		Case    string            `json:"case"`
+		Build   string            `json:"build"`
+		Form    string            `json:"form,omitempty"`
+		Step    string            `json:"step"`
+		Method  string            `json:"method"`
+		URL     string            `json:"url"`
+		Status  int               `json:"status"`
+		Code    string            `json:"code,omitempty"`
+		ReqSHA  string            `json:"req_sha256,omitempty"`
+		BodySHA string            `json:"body_sha256,omitempty"`
+		RespSHA string            `json:"resp_sha256,omitempty"`
+		Safe    map[string]string `json:"safe_headers,omitempty"`
+		HDig    map[string]string `json:"header_digests,omitempty"`
+		Key     *keyRow           `json:"key,omitempty"`
+		Delta   map[string]int64  `json:"delta,omitempty"`
+		Before  map[string]any    `json:"row_before,omitempty"`
+		After   map[string]any    `json:"row_after,omitempty"`
+		Extra   map[string]any    `json:"extra,omitempty"`
+		Notes   string            `json:"notes,omitempty"`
+	}{f.Seq, f.CaseID, f.Build, f.Form, f.Step, f.Method, f.URLTemplate, f.Status, f.Code, f.RequestSHA256, f.BodySHA256, f.ResponseSHA256, f.SafeHeaders, f.HeaderDigests, keyRowForLog(f.KeyRow), f.CountsDelta, f.RowBefore, f.RowAfter, f.Extra, f.Notes})
+	fmt.Println("fixture " + string(line))
+}
+
+func keyRowForLog(k *keyRow) *keyRow {
+	if k == nil {
+		return nil
+	}
+	c := *k
+	c.StoredResponse = ""
+	return &c
+}
+
+func (r *recorder) writeManifest() error {
+	encoded, err := json.MarshalIndent(r.manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(r.outDir, "manifest-reply-paths.json"), append(encoded, '\n'), 0o600)
+}
+
+func main() {
+	var cfg config
+	flag.StringVar(&cfg.outDir, "out", "", "output directory")
+	flag.StringVar(&cfg.wCommit, "w-commit", "", "exact W commit")
+	flag.StringVar(&cfg.bCommit, "b-commit", "", "exact B commit")
+	flag.StringVar(&cfg.checkoutHead, "checkout-head", "", "capture checkout HEAD")
+	flag.StringVar(&cfg.natsdBin, "natsd", "", "natsd binary")
+	flag.StringVar(&cfg.fixtureBin, "fixturebuckets", "", "fixturebuckets binary")
+	flag.StringVar(&cfg.issuerBin, "issuer", "", "dev-oidc-issuer binary")
+	flag.StringVar(&cfg.wListenerBin, "w-listener", "", "W listener binary")
+	flag.StringVar(&cfg.wDispatchBin, "w-dispatch", "", "W dispatch binary")
+	flag.StringVar(&cfg.bListenerBin, "b-listener", "", "B listener binary")
+	flag.StringVar(&cfg.bDispatchBin, "b-dispatch", "", "B dispatch binary")
+	flag.StringVar(&cfg.buildTimings, "build-timings", "", "build timings jsonl")
+	flag.StringVar(&cfg.pgURL, "pg-url", "", "postgres server URL")
+	flag.StringVar(&cfg.rtStoreKey, "rt-store-key", "", "RT_STORE_KEY")
+	flag.Parse()
+
+	timings, err := readBuildTimings(cfg.buildTimings)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "capture-reply-paths: read build timings: %v\n", err)
+		os.Exit(1)
+	}
+	rec := &recorder{outDir: cfg.outDir, manifest: manifest{
+		GeneratedAt: time.Now().UTC().Format(time.RFC3339), WCommit: cfg.wCommit, BCommit: cfg.bCommit,
+		CheckoutHead: cfg.checkoutHead, RTStoreKey: cfg.rtStoreKey, BuildTimings: timings,
+		Identifiers: map[string]string{},
+	}}
+	defer rec.runCleanups()
+	runErr := run(cfg, rec)
+	if err := rec.writeManifest(); err != nil {
+		fmt.Fprintf(os.Stderr, "capture-reply-paths: write manifest: %v\n", err)
+		os.Exit(1)
+	}
+	if runErr != nil {
+		fmt.Fprintf(os.Stderr, "capture-reply-paths: %v\n", runErr)
+		os.Exit(1)
+	}
+}
+
+func run(cfg config, rec *recorder) error {
+	if cfg.pgURL == "" {
+		return fmt.Errorf("-pg-url (DISPATCH_TEST_DATABASE_URL) is required")
+	}
+	workDir, err := os.MkdirTemp("", "l3242-reply-run-*")
+	if err != nil {
+		return err
+	}
+	rec.deferCleanup(func() { _ = os.RemoveAll(workDir) })
+	for _, b := range []struct {
+		role, commit, listenerBin, dispatchBin string
+	}{
+		{"W", cfg.wCommit, cfg.wListenerBin, cfg.wDispatchBin},
+		{"B", cfg.bCommit, cfg.bListenerBin, cfg.bDispatchBin},
+	} {
+		if err := runBuild(cfg, rec, workDir, b.role, b.commit, b.listenerBin, b.dispatchBin); err != nil {
+			return fmt.Errorf("%s: %w", b.role, err)
+		}
+	}
+	return nil
+}
+
+func runBuild(cfg config, rec *recorder, workDir, role, commit, listenerBin, dispatchBin string) error {
+	prefix := strings.ToLower(role)
+	logsDir := filepath.Join(cfg.outDir, "logs")
+	dbURL, dropDB, err := createIsolatedDB(cfg.pgURL, "l3242_reply_"+prefix)
+	if err != nil {
+		return fmt.Errorf("create database: %w", err)
+	}
+	defer dropDB()
+
+	natsURL, stopNATS, err := startNATS(cfg.natsdBin, cfg.fixtureBin, workDir, logsDir, "reply-"+prefix)
+	if err != nil {
+		return err
+	}
+	defer stopNATS()
+
+	issuerURL, tokenFile, stopIssuer, err := startIssuer(cfg.issuerBin, workDir, logsDir, "reply-"+prefix)
+	if err != nil {
+		return err
+	}
+	defer stopIssuer()
+
+	apiToken := randomHex(24)
+	lst, err := startListener(listenerStart{
+		role: role, commit: commit, binary: listenerBin, natsURL: natsURL, machineID: "cap-reply-" + prefix,
+		apiToken: apiToken, issuerURL: issuerURL, logPath: filepath.Join(logsDir, prefix+"-listener-reply.log"), rec: rec,
+	})
+	if err != nil {
+		return err
+	}
+	defer lst.stop()
+
+	keyFile := filepath.Join(workDir, "model-key-"+prefix)
+	if err := os.WriteFile(keyFile, []byte("cap-unused-model-key\n"), 0o600); err != nil {
+		return err
+	}
+	// The model endpoint is a loopback port nothing listens on: Define's model call fails as the
+	// provider failing (reviewer.ModelError), and createDefinition still records the definition,
+	// its writer and its side question, which is the path under test. No model is faked.
+	modelEnv := []string{
+		"DISPATCH_REWRITE_DEFINE_MODEL_KIND=anthropic",
+		"DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT=http://127.0.0.1:1",
+		"DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT=cap-define-model",
+		"DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE=" + keyFile,
+		"DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE=50000000",
+	}
+	start := dispatchStart{
+		role: role, commit: commit, binary: dispatchBin, databaseURL: dbURL, natsURL: natsURL,
+		envoyURL: lst.baseURL, envoyToken: apiToken, accountFile: tokenFile, signingKey: randomHex(32),
+		agentToken: randomHex(20), workDir: workDir, logPath: filepath.Join(logsDir, prefix+"-dispatch-reply.log"),
+		extraEnv: modelEnv, rec: rec,
+	}
+	disp, err := startDispatch(start)
+	modelOn := true
+	if err != nil {
+		rec.note("%s: dispatch did not start with the Define model group (%v); starting it without, so the definition path is not observed", role, err)
+		start.extraEnv = nil
+		start.logPath = filepath.Join(logsDir, prefix+"-dispatch-reply-nomodel.log")
+		disp, err = startDispatch(start)
+		modelOn = false
+		if err != nil {
+			return err
+		}
+	}
+	defer disp.stop()
+
+	dispatchBearer, err := readTokenFile(tokenFile)
+	if err != nil {
+		return err
+	}
+	e := &env{role: role, commit: commit, lst: lst, disp: disp, dbURL: dbURL, apiToken: apiToken, dispatchBearer: dispatchBearer, rec: rec, modelOn: modelOn}
+	defer e.closeDB()
+	return e.suite()
+}
+
+type env struct {
+	role, commit   string
+	lst            *runningListener
+	disp           *runningDispatch
+	dbURL          string
+	apiToken       string
+	dispatchBearer string
+	rec            *recorder
+	modelOn        bool
+	projectKey     string
+	issueKey       string
+	conn           *pgx.Conn
+}
+
+// Synthetic session ids. Each lone-CR form is the ordinary id with a carriage return at its
+// start, inside it or at its end, so a trim or a CR strip anywhere would turn it into the owner.
+const (
+	sidOwner     = "cap-rp-owner"
+	sidRoleOld   = "cap-rp-rhold"
+	sidRoleNew   = "cap-rp-rnew"
+	sidSuccOld   = "cap-rp-sold"
+	sidSuccNew   = "cap-rp-snew"
+	sidKeptNew   = "cap-rp-knew"
+	sidWriter    = "cap-rp-writer"
+	sidCRBase    = "cap-rp-crs"
+	legionProj   = "rpkeep"
+	keptRoleBase = "legion-rpkeep-rpk-"
+)
+
+type crForm struct{ name, value string }
+
+func crForms(id string) []crForm {
+	mid := len(id) / 2
+	return []crForm{
+		{"leading", "\r" + id},
+		{"interior", id[:mid] + "\r" + id[mid:]},
+		{"trailing", id + "\r"},
+	}
+}
+
+func (e *env) suite() error {
+	for _, sid := range []string{sidOwner, sidRoleOld, sidRoleNew, sidSuccOld, sidSuccNew, sidKeptNew, sidWriter, sidCRBase} {
+		e.rec.name(sid, sid)
+		for _, f := range crForms(sid) {
+			e.rec.name(sid+"/"+f.name, f.value)
+		}
+	}
+	if err := e.captureCall(callSpec{caseID: "setup", step: "listener-healthz", target: "listener", method: "GET", tmpl: "/healthz", url: e.lst.url("/healthz")}); err != nil {
+		return err
+	}
+	if err := e.captureCall(callSpec{caseID: "setup", step: "dispatch-healthz", target: "dispatch", method: "GET", tmpl: "/healthz", url: e.disp.url("/healthz")}); err != nil {
+		return err
+	}
+	if _, _, _, err := doJSON("GET", e.disp.url("/api/v1/whoami"), personHeaders(), nil); err != nil {
+		return fmt.Errorf("whoami: %w", err)
+	}
+	e.projectKey = "RP" + e.role
+	if st, body, _, err := doJSON("POST", e.disp.url("/api/v1/projects"), personHeaders(), map[string]any{
+		"key": e.projectKey, "name": "Reply paths " + e.role, "default_assignee": personLogin,
+	}); err != nil || st != http.StatusCreated {
+		return fmt.Errorf("create project: status=%d err=%v body=%dB", st, err, len(body))
+	}
+	key, err := e.createIssue("Reply paths base issue")
+	if err != nil {
+		return err
+	}
+	e.issueKey = key
+
+	for _, sid := range []string{sidOwner, sidRoleOld, sidRoleNew, sidSuccOld, sidSuccNew, sidKeptNew, sidWriter} {
+		if err := e.register(sid, "register-"+sid); err != nil {
+			return err
+		}
+	}
+
+	e.listenerWriters()
+	e.dispatchWriters()
+
+	routes := []routeSpec{acceptV1, acceptV2, replyMessageV1, replyMessageV2, replyCommentV1, replyCommentV2}
+	for _, rt := range routes {
+		e.ownerPath(rt)
+	}
+	for _, rt := range []routeSpec{replyMessageV1, replyMessageV2, replyCommentV1, replyCommentV2} {
+		e.rolePath(rt)
+		e.successorPath(rt)
+		e.keptPath(rt)
+	}
+	e.definitionPath()
+	return nil
+}
+
+type routeSpec struct {
+	name    string
+	method  string
+	tmpl    string
+	comment bool
+	accept  bool
+	v2State bool
+	path    func(item string) string
+}
+
+var (
+	acceptV1 = routeSpec{name: "accept-v1", method: "POST", tmpl: "/api/v1/messages/{id}/deliveries/{attempt}/accept", accept: true,
+		path: func(id string) string { return "/api/v1/messages/" + id + "/deliveries/1/accept" }}
+	acceptV2 = routeSpec{name: "accept-v2-state", method: "PUT", tmpl: "/api/v2/messages/{id}/deliveries/{attempt}/state", accept: true, v2State: true,
+		path: func(id string) string { return "/api/v2/messages/" + id + "/deliveries/1/state" }}
+	replyMessageV1 = routeSpec{name: "reply-message-v1", method: "POST", tmpl: "/api/v1/messages/{id}/reply",
+		path: func(id string) string { return "/api/v1/messages/" + id + "/reply" }}
+	replyMessageV2 = routeSpec{name: "reply-message-v2", method: "POST", tmpl: "/api/v2/messages/{id}/replies",
+		path: func(id string) string { return "/api/v2/messages/" + id + "/replies" }}
+	replyCommentV1 = routeSpec{name: "reply-comment-v1", method: "POST", tmpl: "/api/v1/comments/{id}/reply", comment: true,
+		path: func(id string) string { return "/api/v1/comments/" + id + "/reply" }}
+	replyCommentV2 = routeSpec{name: "reply-comment-v2", method: "POST", tmpl: "/api/v2/comments/{id}/replies", comment: true,
+		path: func(id string) string { return "/api/v2/comments/" + id + "/replies" }}
+)
+
+func (rt routeSpec) body(actorID string) map[string]any {
+	actor := map[string]any{"kind": "session", "id": actorID}
+	switch {
+	case rt.v2State:
+		return map[string]any{"state": "accepted", "actor": actor}
+	case rt.accept:
+		return map[string]any{"actor": actor}
+	}
+	return map[string]any{"actor": actor, "attempt": 1, "body": "Synthetic reply from the capture driver."}
+}
+
+type item struct {
+	id      string
+	comment bool
+}
+
+func (e *env) sequence(rt routeSpec, pathName string, it item, owner string, ownerFirst bool) {
+	caseID := fmt.Sprintf("%s/%s/%s", rt.name, pathName, map[bool]string{true: "owner-first", false: "cr-first"}[ownerFirst])
+	target := rt.path(it.id)
+	keyOf := func(step string) string { return "rp-" + strings.ToLower(e.role) + "-" + randomHex(6) + "-" + step }
+	send := func(form, step, actorID, idem string) {
+		e.keyedRequest(caseID, rt, pathName, form, step, target, it, actorID, idem)
+	}
+	e.rowRead(caseID, "state-before", it)
+	if ownerFirst {
+		send("ordinary", "owner-1", owner, keyOf("o1"))
+	}
+	for _, f := range crForms(owner) {
+		send(f.name, "lone-cr-"+f.name, f.value, keyOf(f.name))
+	}
+	e.rowRead(caseID, "state-after-lone-cr", it)
+	ownerKey := keyOf("o2")
+	send("ordinary", "owner-2", owner, ownerKey)
+	send("ordinary", "owner-2-same-key", owner, ownerKey)
+	send("ordinary", "owner-3-new-key", owner, keyOf("o3"))
+	if !ownerFirst {
+		f := crForms(owner)[1]
+		send(f.name, "lone-cr-after-owner-"+f.name, f.value, keyOf("after"))
+	}
+	e.rowRead(caseID, "state-final", it)
+}
+
+func (e *env) keyedRequest(caseID string, rt routeSpec, pathName, form, step, target string, it item, actorID, idem string) {
+	before := e.counts()
+	rowBefore := e.itemRow(it)
+	body := rt.body(actorID)
+	hdr := agentHeaders(e.disp.agentToken, idem)
+	f, req, resp, err := e.do(e.disp.url(target), rt.method, hdr, body)
+	if err != nil {
+		e.rec.note("%s %s %s: request failed: %v", e.role, caseID, step, err)
+		return
+	}
+	f.CaseID, f.Build, f.Commit, f.Route, f.Path, f.Form, f.Step, f.Target = caseID, e.role, e.commit, rt.name, pathName, form, step, "dispatch"
+	f.URLTemplate, f.Keyed = rt.tmpl, true
+	f.CountsBefore, f.CountsAfter = before, e.counts()
+	f.RowBefore, f.RowAfter = rowBefore, e.itemRow(it)
+	f.KeyRow = e.readKeyRow(idem)
+	f.Extra = map[string]any{"actor_id_sha256": sha256Hex([]byte(actorID)), "actor_has_cr": strings.ContainsRune(actorID, '\r')}
+	e.rec.add(f, req, resp)
+}
+
+func (e *env) rowRead(caseID, step string, it item) {
+	e.rec.add(fixture{CaseID: caseID, Build: e.role, Commit: e.commit, Step: step, Target: "sql", Method: "SQL",
+		URLTemplate: map[bool]string{true: "comment_deliveries", false: "message_deliveries"}[it.comment],
+		RowAfter:    e.itemRow(it), CountsAfter: e.counts()}, nil, nil)
+}
+
+// ownerPath is the attempt's own session: a person's direct message, or a person's comment that
+// mentions the session, whose first attempt names that session.
+func (e *env) ownerPath(rt routeSpec) {
+	for _, ownerFirst := range []bool{true, false} {
+		var it item
+		var err error
+		if rt.comment {
+			it, err = e.mentionComment("session:"+sidOwner, rt.name+"/owner")
+		} else {
+			delivery := "aside"
+			if !rt.accept {
+				delivery = "btw"
+			}
+			it, err = e.directMessage(sidOwner, delivery, rt.name+"/owner")
+		}
+		if err != nil {
+			e.rec.note("%s %s owner setup: %v", e.role, rt.name, err)
+			continue
+		}
+		e.sequence(rt, "owner", it, sidOwner, ownerFirst)
+	}
+}
+
+// rolePath: the attempt names the role's holder when it was sent; a session that took the role
+// since answers it while the listener names it the live holder. The new holder claims the role in
+// each lone-CR form of its id, so the claim route's own handling of a lone CR is on the record.
+func (e *env) rolePath(rt routeSpec) {
+	role := "rprole-" + strings.TrimPrefix(rt.name, "reply-")
+	caseID := rt.name + "/role"
+	if st := e.roleSet(caseID, "claim-old-holder", sidRoleOld, role, ""); st != http.StatusOK {
+		e.rec.note("%s %s: old holder claim answered %d", e.role, caseID, st)
+	}
+	it, err := e.roleItem(rt, role, caseID)
+	if err != nil {
+		e.rec.note("%s %s setup: %v", e.role, caseID, err)
+		return
+	}
+	for _, f := range crForms(sidRoleNew) {
+		e.roleSet(caseID, "claim-new-holder-"+f.name, f.value, role, "")
+	}
+	e.roleGet(caseID, "role-holder-after-claims", role)
+	e.sequence(rt, "role", it, sidRoleNew, false)
+}
+
+func (e *env) roleItem(rt routeSpec, role, caseID string) (item, error) {
+	if rt.comment {
+		return e.mentionComment("role:"+role, caseID)
+	}
+	return e.issueMessage("role:"+role, caseID)
+}
+
+// successorPath: a session that replaced the attempt's session (a claim naming it as
+// previous_session_id, both ids also sent in lone-CR forms) answers it while the listener's
+// successor read names it.
+func (e *env) successorPath(rt routeSpec) {
+	caseID := rt.name + "/successor"
+	role := "rpsucc-" + strings.TrimPrefix(rt.name, "reply-")
+	var it item
+	var err error
+	if rt.comment {
+		it, err = e.mentionComment("session:"+sidSuccOld, caseID)
+	} else {
+		it, err = e.directMessage(sidSuccOld, "btw", caseID)
+	}
+	if err != nil {
+		e.rec.note("%s %s setup: %v", e.role, caseID, err)
+		return
+	}
+	for _, f := range crForms(sidSuccNew) {
+		e.roleSet(caseID, "claim-successor-"+f.name, f.value, role, sidSuccOld)
+	}
+	for _, f := range crForms(sidSuccOld) {
+		e.roleSet(caseID, "claim-previous-"+f.name, sidSuccNew, role, f.value)
+	}
+	e.successorsGet(caseID, "successors-of-old", sidSuccOld)
+	e.sequence(rt, "successor", it, sidSuccNew, false)
+}
+
+// keptPath is a route to a Legion role no live session holds whose project answers: B keeps the
+// delivery for the role's next holder (publishForRole) and its holder's reply pins the attempt
+// (keptRoleReplier); W has no keep, so its attempt fails and the role-holder rule takes the reply.
+func (e *env) keptPath(rt routeSpec) {
+	caseID := rt.name + "/kept"
+	issueNo := map[string]string{replyMessageV1.name: "1", replyMessageV2.name: "2", replyCommentV1.name: "3", replyCommentV2.name: "4"}[rt.name]
+	role := keptRoleBase + issueNo + "-planner"
+	e.captureCall(callSpec{caseID: caseID, step: "legion-project-answering", target: "listener", method: "PUT", tmpl: "/v1/legion/projects/{legion_project}",
+		url: e.lst.url("/v1/legion/projects/" + legionProj), hdr: bearerHeaders(e.apiToken),
+		body: map[string]any{"answering": true, "updated_at": time.Now().UTC().Format("2006-01-02T15:04:05Z")}})
+	e.roleGet(caseID, "role-before-item", role)
+	it, err := e.roleItem(rt, role, caseID)
+	if err != nil {
+		e.rec.note("%s %s setup: %v", e.role, caseID, err)
+		return
+	}
+	for _, f := range crForms(sidKeptNew) {
+		e.roleSet(caseID, "claim-kept-holder-"+f.name, f.value, role, "")
+	}
+	e.roleGet(caseID, "role-after-claims", role)
+	e.sequence(rt, "kept", it, sidKeptNew, false)
+}
+
+// definitionPath: the side question goes to the ask's writer only when the listener reads that
+// session live with btw (sideQuestionSession), and only that writer may answer it.
+func (e *env) definitionPath() {
+	caseID := "reply-message-v1/definition"
+	if !e.modelOn {
+		e.rec.note("%s %s: not observed, Define has no model group in this process", e.role, caseID)
+		return
+	}
+	run := func(label, askActor string) (string, bool) {
+		ask, err := e.createAsk(caseID, "ask-"+label, askActor)
+		if err != nil {
+			e.rec.note("%s %s ask %s: %v", e.role, caseID, label, err)
+			return "", false
+		}
+		def, err := e.define(caseID, "define-"+label, ask)
+		if err != nil {
+			e.rec.note("%s %s define %s: %v", e.role, caseID, label, err)
+			return "", false
+		}
+		e.definitionRow(caseID, "definition-row-"+label, def)
+		return def, true
+	}
+	if def, ok := run("ordinary", sidWriter); ok {
+		e.definitionSequence(caseID, def, sidWriter)
+		f, req, resp, err := e.do(e.disp.url(replyMessageV2.path(def)), "POST", agentHeaders(e.disp.agentToken, "rp-"+randomHex(6)+"-v2def"), replyMessageV2.body(sidWriter))
+		if err == nil {
+			f.CaseID, f.Build, f.Commit, f.Step, f.Target, f.URLTemplate, f.Keyed = "reply-message-v2/definition", e.role, e.commit, "definition-id-on-v2", "dispatch", replyMessageV2.tmpl, true
+			e.rec.add(f, req, resp)
+		}
+	}
+	for _, form := range crForms(sidWriter) {
+		if def, ok := run("cr-"+form.name, form.value); ok {
+			for _, actor := range []crForm{form, {"ordinary", sidWriter}} {
+				e.definitionReply(caseID+"/cr-writer-"+form.name, actor.name, "reply-as-"+actor.name, def, actor.value, "rp-"+randomHex(6))
+			}
+		}
+		e.captureCall(callSpec{caseID: caseID, step: "listener-registry-" + form.name, target: "listener", method: "GET", tmpl: "/v1/registry/{session_id}?include=unresponsive",
+			url: e.lst.url("/v1/registry/" + url.PathEscape(form.value) + "?include=unresponsive"), hdr: bearerHeaders(e.apiToken)})
+	}
+}
+
+func (e *env) definitionSequence(caseID, def, writer string) {
+	for _, f := range crForms(writer) {
+		e.definitionReply(caseID, f.name, "lone-cr-"+f.name, def, f.value, "rp-"+randomHex(6))
+	}
+	key := "rp-" + randomHex(6)
+	e.definitionReply(caseID, "ordinary", "owner-2", def, writer, key)
+	e.definitionReply(caseID, "ordinary", "owner-2-same-key", def, writer, key)
+	e.definitionReply(caseID, "ordinary", "owner-3-new-key", def, writer, "rp-"+randomHex(6))
+	f := crForms(writer)[1]
+	e.definitionReply(caseID, f.name, "lone-cr-after-owner-"+f.name, def, f.value, "rp-"+randomHex(6))
+	e.definitionRow(caseID, "definition-row-final", def)
+}
+
+func (e *env) definitionReply(caseID, form, step, def, actorID, idem string) {
+	before := e.counts()
+	rowBefore := e.definitionState(def)
+	f, req, resp, err := e.do(e.disp.url(replyMessageV1.path(def)), "POST", agentHeaders(e.disp.agentToken, idem), replyMessageV1.body(actorID))
+	if err != nil {
+		e.rec.note("%s %s %s: %v", e.role, caseID, step, err)
+		return
+	}
+	f.CaseID, f.Build, f.Commit, f.Route, f.Path, f.Form, f.Step, f.Target = caseID, e.role, e.commit, replyMessageV1.name, "definition", form, step, "dispatch"
+	f.URLTemplate, f.Keyed = replyMessageV1.tmpl, true
+	f.CountsBefore, f.CountsAfter = before, e.counts()
+	f.RowBefore, f.RowAfter = rowBefore, e.definitionState(def)
+	f.KeyRow = e.readKeyRow(idem)
+	f.Extra = map[string]any{"actor_id_sha256": sha256Hex([]byte(actorID)), "actor_has_cr": strings.ContainsRune(actorID, '\r')}
+	e.rec.add(f, req, resp)
+}
+
+// listenerWriters sends lone-CR ids to every listener writer and reader of a session id the
+// reply routes depend on: registration, registry read, role claim, role read, successor read.
+func (e *env) listenerWriters() {
+	caseID := "listener-writers"
+	for _, f := range crForms(sidCRBase) {
+		e.captureCall(callSpec{caseID: caseID, step: "register-" + f.name, target: "listener", method: "POST", tmpl: "/v1/interests/subscribe",
+			url: e.lst.url("/v1/interests/subscribe"), hdr: bearerHeaders(e.apiToken), body: subscribeBody(f.value), form: f.name})
+	}
+	for _, f := range crForms(sidCRBase) {
+		e.captureCall(callSpec{caseID: caseID, step: "registry-" + f.name, target: "listener", method: "GET", tmpl: "/v1/registry/{session_id}?include=unresponsive",
+			url: e.lst.url("/v1/registry/" + url.PathEscape(f.value) + "?include=unresponsive"), hdr: bearerHeaders(e.apiToken), form: f.name})
+	}
+	e.captureCall(callSpec{caseID: caseID, step: "registry-ordinary", target: "listener", method: "GET", tmpl: "/v1/registry/{session_id}?include=unresponsive",
+		url: e.lst.url("/v1/registry/" + sidCRBase + "?include=unresponsive"), hdr: bearerHeaders(e.apiToken), form: "ordinary"})
+	for _, f := range crForms(sidCRBase) {
+		e.roleSet(caseID, "role-claim-"+f.name, f.value, "rprole-crclaim", "")
+		e.roleGet(caseID, "role-holder-after-"+f.name, "rprole-crclaim")
+	}
+	for _, f := range crForms(sidCRBase) {
+		e.successorsGet(caseID, "successors-"+f.name, f.value)
+	}
+}
+
+// dispatchWriters sends lone-CR ids to every Dispatch writer of a message target or an attempt's
+// session that a person reaches: direct message, issue message, comment mention, broadcast.
+func (e *env) dispatchWriters() {
+	caseID := "dispatch-writers"
+	for _, f := range crForms(sidOwner) {
+		e.captureCall(callSpec{caseID: caseID, step: "direct-message-" + f.name, target: "dispatch", method: "POST", tmpl: "/api/v1/agents/{session_id}/messages",
+			url: e.disp.url("/api/v1/agents/" + url.PathEscape(f.value) + "/messages"), hdr: personHeaders(),
+			body: map[string]any{"body": "Synthetic direct message.", "delivery": "aside"}, form: f.name, counts: true})
+		e.captureCall(callSpec{caseID: caseID, step: "issue-message-target-" + f.name, target: "dispatch", method: "POST", tmpl: "/api/v1/issues/{key}/messages",
+			url: e.disp.url("/api/v1/issues/" + e.issueKey + "/messages"), hdr: personHeaders(),
+			body: map[string]any{"body": "Synthetic issue message.", "target": "session:" + f.value, "delivery": "btw"}, form: f.name, counts: true})
+		e.captureCall(callSpec{caseID: caseID, step: "comment-mention-" + f.name, target: "dispatch", method: "POST", tmpl: "/api/v1/issues/{key}/comments",
+			url: e.disp.url("/api/v1/issues/" + e.issueKey + "/comments"), hdr: personHeaders(),
+			body: map[string]any{"body": "Synthetic comment.", "mentions": []map[string]any{{"target": "session:" + f.value}}, "delivery": "btw"}, form: f.name, counts: true})
+		before := e.counts()
+		f2, req, resp, err := e.do(e.disp.url("/api/v1/broadcasts"), "POST", personHeaders(), map[string]any{
+			"body": "Synthetic broadcast.", "delivery": "btw", "session_ids": []string{f.value},
+		})
+		if err != nil {
+			e.rec.note("%s %s broadcast %s: %v", e.role, caseID, f.name, err)
+			continue
+		}
+		f2.CaseID, f2.Build, f2.Commit, f2.Form, f2.Step, f2.Target, f2.URLTemplate = caseID, e.role, e.commit, f.name, "broadcast-"+f.name, "dispatch", "/api/v1/broadcasts"
+		f2.CountsBefore, f2.CountsAfter = before, e.counts()
+		f2.Extra = map[string]any{"broadcast_attempt_sessions": e.broadcastSessions(resp)}
+		e.rec.add(f2, req, resp)
+	}
+}
+
+func (e *env) broadcastSessions(resp []byte) []map[string]any {
+	_, body, _ := splitResponse(resp)
+	var parsed struct {
+		Recipients []struct {
+			Message struct {
+				ID string `json:"id"`
+			} `json:"message"`
+		} `json:"recipients"`
+	}
+	if json.Unmarshal(body, &parsed) != nil {
+		return nil
+	}
+	out := []map[string]any{}
+	for _, r := range parsed.Recipients {
+		out = append(out, e.itemRow(item{id: r.Message.ID}))
+	}
+	return out
+}
+
+func subscribeBody(sid string) map[string]any {
+	return map[string]any{
+		"session_id":   sid,
+		"dir":          "/work/reply-paths",
+		"title":        "reply paths session",
+		"host":         "cap-host-reply",
+		"topics":       []string{"notifications.team.capture"},
+		"capabilities": []string{"aside", "btw", "steer"},
+		"delivery":     map[string]any{"consumer": true, "epoch": "ep-" + sha256Hex([]byte(sid))[:12]},
+	}
+}
+
+func (e *env) register(sid, step string) error {
+	st, body, _, err := doJSON("POST", e.lst.url("/v1/interests/subscribe"), bearerHeaders(e.apiToken), subscribeBody(sid))
+	if err != nil || st != http.StatusOK {
+		return fmt.Errorf("%s: status=%d err=%v body=%dB", step, st, err, len(body))
+	}
+	return nil
+}
+
+func (e *env) roleSet(caseID, step, sid, role, previous string) int {
+	body := map[string]any{"session_id": sid, "role": role}
+	if previous != "" {
+		body["previous_session_id"] = previous
+	}
+	f, req, resp, err := e.do(e.lst.url("/v1/roles/set"), "POST", bearerHeaders(e.apiToken), body)
+	if err != nil {
+		e.rec.note("%s %s %s: %v", e.role, caseID, step, err)
+		return 0
+	}
+	f.CaseID, f.Build, f.Commit, f.Step, f.Target, f.URLTemplate = caseID, e.role, e.commit, step, "listener", "/v1/roles/set"
+	f.Extra = map[string]any{"session_id_sha256": sha256Hex([]byte(sid)), "previous_sha256": sha256Hex([]byte(previous)), "role": role}
+	e.rec.add(f, req, resp)
+	return f.Status
+}
+
+func (e *env) roleGet(caseID, step, role string) {
+	f, req, resp, err := e.do(e.lst.url("/v1/roles/"+role+"?include=unresponsive"), "GET", bearerHeaders(e.dispatchBearer), nil)
+	if err != nil {
+		e.rec.note("%s %s %s: %v", e.role, caseID, step, err)
+		return
+	}
+	f.CaseID, f.Build, f.Commit, f.Step, f.Target, f.URLTemplate = caseID, e.role, e.commit, step, "listener", "/v1/roles/{role}"
+	_, body, _ := splitResponse(resp)
+	var parsed struct {
+		Holder      string `json:"holder"`
+		HolderState string `json:"holder_state"`
+	}
+	_ = json.Unmarshal(body, &parsed)
+	f.Extra = map[string]any{"role": role, "holder_sha256": sha256Hex([]byte(parsed.Holder)), "holder_state": parsed.HolderState, "holder_has_cr": strings.ContainsRune(parsed.Holder, '\r')}
+	e.rec.add(f, req, resp)
+}
+
+func (e *env) successorsGet(caseID, step, sid string) {
+	f, req, resp, err := e.do(e.lst.url("/v1/sessions/"+url.PathEscape(sid)+"/successors"), "GET", bearerHeaders(e.dispatchBearer), nil)
+	if err != nil {
+		e.rec.note("%s %s %s: %v", e.role, caseID, step, err)
+		return
+	}
+	f.CaseID, f.Build, f.Commit, f.Step, f.Target, f.URLTemplate = caseID, e.role, e.commit, step, "listener", "/v1/sessions/{session}/successors"
+	_, body, _ := splitResponse(resp)
+	var parsed struct {
+		Successors []string `json:"successors"`
+	}
+	_ = json.Unmarshal(body, &parsed)
+	digests := []string{}
+	for _, s := range parsed.Successors {
+		digests = append(digests, sha256Hex([]byte(s)))
+	}
+	f.Extra = map[string]any{"session_sha256": sha256Hex([]byte(sid)), "successor_sha256": digests}
+	e.rec.add(f, req, resp)
+}
+
+func (e *env) createIssue(title string) (string, error) {
+	st, body, _, err := doJSON("POST", e.disp.url("/api/v1/issues"), personHeaders(), map[string]any{"project": e.projectKey, "title": title, "force": true})
+	if err != nil || st != http.StatusCreated {
+		return "", fmt.Errorf("create issue: status=%d err=%v", st, err)
+	}
+	return idOf(body, "key")
+}
+
+func (e *env) directMessage(sid, delivery, caseID string) (item, error) {
+	f, req, resp, err := e.do(e.disp.url("/api/v1/agents/"+sid+"/messages"), "POST", personHeaders(), map[string]any{"body": "Synthetic direct message for " + caseID + ".", "delivery": delivery})
+	if err != nil {
+		return item{}, err
+	}
+	f.CaseID, f.Build, f.Commit, f.Step, f.Target, f.URLTemplate = caseID, e.role, e.commit, "setup-direct-message", "dispatch", "/api/v1/agents/{session_id}/messages"
+	_, body, _ := splitResponse(resp)
+	id, idErr := idOf(body, "id")
+	it := item{id: id}
+	f.RowAfter = e.itemRow(it)
+	e.rec.add(f, req, resp)
+	if f.Status != http.StatusCreated || idErr != nil {
+		return item{}, fmt.Errorf("direct message: status=%d", f.Status)
+	}
+	return it, nil
+}
+
+func (e *env) issueMessage(target, caseID string) (item, error) {
+	f, req, resp, err := e.do(e.disp.url("/api/v1/issues/"+e.issueKey+"/messages"), "POST", personHeaders(), map[string]any{"body": "Synthetic issue message for " + caseID + ".", "target": target, "delivery": "btw"})
+	if err != nil {
+		return item{}, err
+	}
+	f.CaseID, f.Build, f.Commit, f.Step, f.Target, f.URLTemplate = caseID, e.role, e.commit, "setup-issue-message", "dispatch", "/api/v1/issues/{key}/messages"
+	_, body, _ := splitResponse(resp)
+	id, idErr := idOf(body, "id")
+	it := item{id: id}
+	f.RowAfter = e.itemRow(it)
+	e.rec.add(f, req, resp)
+	if f.Status != http.StatusCreated || idErr != nil {
+		return item{}, fmt.Errorf("issue message: status=%d", f.Status)
+	}
+	return it, nil
+}
+
+func (e *env) mentionComment(target, caseID string) (item, error) {
+	f, req, resp, err := e.do(e.disp.url("/api/v1/issues/"+e.issueKey+"/comments"), "POST", personHeaders(), map[string]any{
+		"body": "Synthetic comment for " + caseID + ".", "mentions": []map[string]any{{"target": target}}, "delivery": "btw",
+	})
+	if err != nil {
+		return item{}, err
+	}
+	f.CaseID, f.Build, f.Commit, f.Step, f.Target, f.URLTemplate = caseID, e.role, e.commit, "setup-comment", "dispatch", "/api/v1/issues/{key}/comments"
+	_, body, _ := splitResponse(resp)
+	id, idErr := idOf(body, "id")
+	it := item{id: id, comment: true}
+	f.RowAfter = e.itemRow(it)
+	e.rec.add(f, req, resp)
+	if f.Status != http.StatusCreated || idErr != nil {
+		return item{}, fmt.Errorf("comment: status=%d", f.Status)
+	}
+	return it, nil
+}
+
+func (e *env) createAsk(caseID, step, actorID string) (string, error) {
+	f, req, resp, err := e.do(e.disp.url("/api/v1/issues/"+e.issueKey+"/asks"), "POST", agentHeaders(e.disp.agentToken, ""), map[string]any{
+		"question": "Should the capture driver frobnicate the widget store today?",
+		"options":  []map[string]any{{"label": "Yes"}, {"label": "No"}},
+		"actor":    map[string]any{"kind": "session", "id": actorID},
+	})
+	if err != nil {
+		return "", err
+	}
+	f.CaseID, f.Build, f.Commit, f.Step, f.Target, f.URLTemplate = caseID, e.role, e.commit, step, "dispatch", "/api/v1/issues/{key}/asks"
+	_, body, _ := splitResponse(resp)
+	id, idErr := idOf(body, "id")
+	if idErr != nil {
+		id, idErr = idOf(body, "ask.id")
+	}
+	if idErr == nil {
+		f.RowAfter = e.askAuthor(id)
+	}
+	f.Extra = map[string]any{"actor_id_sha256": sha256Hex([]byte(actorID)), "actor_has_cr": strings.ContainsRune(actorID, '\r')}
+	e.rec.add(f, req, resp)
+	if f.Status != http.StatusCreated || idErr != nil {
+		return "", fmt.Errorf("ask: status=%d", f.Status)
+	}
+	return id, nil
+}
+
+func (e *env) define(caseID, step, ask string) (string, error) {
+	f, req, resp, err := e.doTimeout(e.disp.url("/api/v2/definitions"), "POST", personHeaders(), map[string]any{"ask_id": ask, "words": []string{"frobnicate"}}, 200*time.Second)
+	if err != nil {
+		return "", err
+	}
+	f.CaseID, f.Build, f.Commit, f.Step, f.Target, f.URLTemplate = caseID, e.role, e.commit, step, "dispatch", "/api/v2/definitions"
+	_, body, _ := splitResponse(resp)
+	id, idErr := idOf(body, "id")
+	e.rec.add(f, req, resp)
+	if f.Status != http.StatusCreated || idErr != nil {
+		return "", fmt.Errorf("define: status=%d", f.Status)
+	}
+	return id, nil
+}
+
+func (e *env) definitionRow(caseID, step, def string) {
+	e.rec.add(fixture{CaseID: caseID, Build: e.role, Commit: e.commit, Step: step, Target: "sql", Method: "SQL", URLTemplate: "definitions",
+		RowAfter: e.definitionState(def), CountsAfter: e.counts()}, nil, nil)
+}
+
+type callSpec struct {
+	caseID, step, target, method, tmpl, url, form string
+	hdr                                           http.Header
+	body                                          any
+	counts                                        bool
+}
+
+func (e *env) captureCall(c callSpec) error {
+	var before map[string]int64
+	if c.counts {
+		before = e.counts()
+	}
+	f, req, resp, err := e.do(c.url, c.method, c.hdr, c.body)
+	if err != nil {
+		e.rec.note("%s %s %s: %v", e.role, c.caseID, c.step, err)
+		return err
+	}
+	f.CaseID, f.Build, f.Commit, f.Step, f.Target, f.URLTemplate, f.Form = c.caseID, e.role, e.commit, c.step, c.target, c.tmpl, c.form
+	if c.counts {
+		f.CountsBefore, f.CountsAfter = before, e.counts()
+	}
+	e.rec.add(f, req, resp)
+	return nil
+}
+
+func (e *env) do(target, method string, hdr http.Header, body any) (fixture, []byte, []byte, error) {
+	return e.doTimeout(target, method, hdr, body, 60*time.Second)
+}
+
+// doTimeout keeps the bearer token out of the recorded request: its value is replaced by a digest.
+func (e *env) doTimeout(target, method string, hdr http.Header, body any, timeout time.Duration) (fixture, []byte, []byte, error) {
+	var payload []byte
+	if body != nil {
+		var err error
+		if payload, err = json.Marshal(body); err != nil {
+			return fixture{}, nil, nil, err
+		}
+	}
+	req, err := http.NewRequest(method, target, bytes.NewReader(payload))
+	if err != nil {
+		return fixture{}, nil, nil, err
+	}
+	for k, vals := range hdr {
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	var reqBuf bytes.Buffer
+	fmt.Fprintf(&reqBuf, "%s %s HTTP/1.1\r\n", method, req.URL.RequestURI())
+	names := make([]string, 0, len(req.Header))
+	for k := range req.Header {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		for _, v := range req.Header[k] {
+			if strings.EqualFold(k, "Authorization") {
+				v = "Bearer <sha256:" + sha256Hex([]byte(strings.TrimPrefix(v, "Bearer ")))[:16] + ">"
+			}
+			fmt.Fprintf(&reqBuf, "%s: %s\r\n", k, v)
+		}
+	}
+	reqBuf.WriteString("\r\n")
+	reqBuf.Write(payload)
+
+	t0 := time.Now()
+	resp, err := (&http.Client{Timeout: timeout}).Do(req)
+	if err != nil {
+		return fixture{}, reqBuf.Bytes(), nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fixture{}, reqBuf.Bytes(), nil, err
+	}
+	var respBuf bytes.Buffer
+	fmt.Fprintf(&respBuf, "HTTP/1.1 %s\r\n", resp.Status)
+	rnames := make([]string, 0, len(resp.Header))
+	for k := range resp.Header {
+		rnames = append(rnames, k)
+	}
+	sort.Strings(rnames)
+	for _, k := range rnames {
+		for _, v := range resp.Header[k] {
+			fmt.Fprintf(&respBuf, "%s: %s\r\n", k, v)
+		}
+	}
+	respBuf.WriteString("\r\n")
+	respBuf.Write(raw)
+	f := fixture{
+		Method: method, Status: resp.StatusCode, Code: codeOf(raw), BodySHA256: sha256Hex(raw), BodyBytes: len(raw),
+		DurationMS: time.Since(t0).Milliseconds(), HeaderNames: rnames,
+	}
+	f.SafeHeaders, f.HeaderDigests = headerViews(resp.Header)
+	return f, reqBuf.Bytes(), respBuf.Bytes(), nil
+}
+
+func headerViews(h http.Header) (map[string]string, map[string]string) {
+	safe, digests := map[string]string{}, map[string]string{}
+	for k, vals := range h {
+		joined := strings.Join(vals, ", ")
+		switch http.CanonicalHeaderKey(k) {
+		case "Content-Type", "Idempotency-Key", "Idempotency-Replayed", "Retry-After", "Vary", "Preference-Applied", "Deprecation", "Sunset", "Content-Length":
+			safe[k] = joined
+		default:
+			digests[k] = sha256Hex([]byte(joined))
+		}
+	}
+	return safe, digests
+}
+
+func splitResponse(resp []byte) (string, []byte, bool) {
+	head, body, ok := bytes.Cut(resp, []byte("\r\n\r\n"))
+	return string(head), body, ok
+}
+
+var countedTables = []string{
+	"messages", "message_deliveries", "comments", "comment_deliveries", "events", "request_keys",
+	"request_key_steps", "message_send_request_keys", "definitions", "asks", "broadcasts",
+}
+
+func (e *env) query(fn func(ctx context.Context, conn *pgx.Conn) error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if e.conn == nil || e.conn.IsClosed() {
+		conn, err := pgx.Connect(ctx, e.dbURL)
+		if err != nil {
+			return err
+		}
+		e.conn = conn
+	}
+	return fn(ctx, e.conn)
+}
+
+func (e *env) closeDB() {
+	if e.conn != nil {
+		_ = e.conn.Close(context.Background())
+	}
+}
+
+func (e *env) counts() map[string]int64 {
+	out := map[string]int64{}
+	_ = e.query(func(ctx context.Context, conn *pgx.Conn) error {
+		for _, table := range countedTables {
+			var exists bool
+			if err := conn.QueryRow(ctx, `select to_regclass($1) is not null`, "public."+table).Scan(&exists); err != nil || !exists {
+				continue
+			}
+			var n int64
+			if err := conn.QueryRow(ctx, "select count(*) from "+pgx.Identifier{table}.Sanitize()).Scan(&n); err == nil {
+				out[table] = n
+			}
+		}
+		return nil
+	})
+	return out
+}
+
+func (e *env) itemRow(it item) map[string]any {
+	if it.id == "" {
+		return nil
+	}
+	row := map[string]any{}
+	err := e.query(func(ctx context.Context, conn *pgx.Conn) error {
+		if it.comment {
+			var sid, state, target, reply string
+			err := conn.QueryRow(ctx, `select coalesce(session_id, ''), state, target, coalesce(reply_id::text, '')
+				from comment_deliveries where comment_id::text = $1 and attempt = 1`, it.id).Scan(&sid, &state, &target, &reply)
+			if err != nil {
+				return err
+			}
+			row["session_sha256"], row["session_empty"], row["state"] = sha256Hex([]byte(sid)), sid == "", state
+			row["target_sha256"], row["replied"], row["reply_sha256"] = sha256Hex([]byte(target)), reply != "", sha256Hex([]byte(reply))
+			var replies int64
+			_ = conn.QueryRow(ctx, `select count(*) from comments where reply_to::text = $1 or answers::text = $1`, it.id).Scan(&replies)
+			row["reply_rows"] = replies
+			return nil
+		}
+		var sid, state, acceptedAs, reply string
+		var accepted bool
+		var target *string
+		err := conn.QueryRow(ctx, `select coalesce(d.session_id, ''), d.state, d.accepted_at is not null, coalesce(d.accepted_as, ''),
+				coalesce(d.reply_id::text, ''), m.target
+			from message_deliveries d join messages m on m.id = d.message_id
+			where d.message_id::text = $1 and d.attempt = 1`, it.id).Scan(&sid, &state, &accepted, &acceptedAs, &reply, &target)
+		if err != nil {
+			return err
+		}
+		row["session_sha256"], row["session_empty"], row["state"] = sha256Hex([]byte(sid)), sid == "", state
+		row["accepted"], row["accepted_as"], row["replied"], row["reply_sha256"] = accepted, acceptedAs, reply != "", sha256Hex([]byte(reply))
+		if target != nil {
+			row["target_sha256"] = sha256Hex([]byte(*target))
+		}
+		var attempts, replies int64
+		_ = conn.QueryRow(ctx, `select count(*) from message_deliveries where message_id::text = $1`, it.id).Scan(&attempts)
+		_ = conn.QueryRow(ctx, `select count(*) from messages where in_reply_to::text = $1`, it.id).Scan(&replies)
+		row["attempts"], row["reply_rows"] = attempts, replies
+		var events int64
+		_ = conn.QueryRow(ctx, `select count(*) from events where payload ->> 'message_id' = $1`, it.id).Scan(&events)
+		row["events_naming_message"] = events
+		return nil
+	})
+	if err != nil {
+		row["read_error"] = err.Error()
+	}
+	return row
+}
+
+func (e *env) definitionState(def string) map[string]any {
+	row := map[string]any{}
+	err := e.query(func(ctx context.Context, conn *pgx.Conn) error {
+		var writer string
+		var question, answered, owed bool
+		err := conn.QueryRow(ctx, `select coalesce(writer, ''), agent_question is not null, agent_answer is not null, question_owed
+			from definitions where id::text = $1`, def).Scan(&writer, &question, &answered, &owed)
+		if err != nil {
+			return err
+		}
+		row["writer_sha256"], row["writer_empty"], row["has_question"], row["answered"], row["question_owed"] = sha256Hex([]byte(writer)), writer == "", question, answered, owed
+		return nil
+	})
+	if err != nil {
+		row["read_error"] = err.Error()
+	}
+	return row
+}
+
+func (e *env) askAuthor(ask string) map[string]any {
+	row := map[string]any{}
+	err := e.query(func(ctx context.Context, conn *pgx.Conn) error {
+		var kind, id string
+		err := conn.QueryRow(ctx, `select coalesce(author ->> 'kind', ''), coalesce(author ->> 'id', '') from asks where id::text = $1`, ask).Scan(&kind, &id)
+		if err != nil {
+			return err
+		}
+		row["author_kind"], row["author_id_sha256"], row["author_id_has_cr"] = kind, sha256Hex([]byte(id)), strings.ContainsRune(id, '\r')
+		return nil
+	})
+	if err != nil {
+		row["read_error"] = err.Error()
+	}
+	return row
+}
+
+func (e *env) readKeyRow(idem string) *keyRow {
+	k := &keyRow{}
+	err := e.query(func(ctx context.Context, conn *pgx.Conn) error {
+		var status *int
+		var headers *string
+		var response []byte
+		var path string
+		err := conn.QueryRow(ctx, `select login, method, path, status, headers::text, response, recovery is not null, committed_at is not null
+			from request_keys where idempotency_key = $1`, idem).Scan(&k.Login, &k.Method, &path, &status, &headers, &response, &k.HasRecovery, &k.Committed)
+		if err != nil {
+			return err
+		}
+		k.Found, k.PathSHA256 = true, sha256Hex([]byte(path))
+		if status == nil {
+			k.InFlight = true
+		} else {
+			k.StoredStatus = *status
+		}
+		if headers != nil {
+			k.HeadersJSON, k.HeadersSHA256 = *headers, sha256Hex([]byte(*headers))
+		}
+		k.StoredBytes, k.StoredSHA256, k.StoredCode, k.StoredResponse = len(response), sha256Hex(response), codeOf(response), string(response)
+		return nil
+	})
+	if err != nil && !strings.Contains(err.Error(), "no rows") {
+		k.StoredCode = "read_error: " + err.Error()
+	}
+	return k
+}
+
+type listenerStart struct {
+	role, commit, binary, natsURL, machineID, apiToken, issuerURL, logPath string
+	rec                                                                    *recorder
+}
+
+type runningListener struct {
+	cmd     *exec.Cmd
+	baseURL string
+	logFile *os.File
+}
+
+func (l *runningListener) url(path string) string { return l.baseURL + path }
+
+func (l *runningListener) stop() { stopProcess(l.cmd, l.logFile, 10*time.Second) }
+
+func stopProcess(cmd *exec.Cmd, logFile *os.File, grace time.Duration) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(grace):
+		_ = cmd.Process.Kill()
+		<-done
+	}
+	if logFile != nil {
+		_ = logFile.Close()
+	}
+}
+
+func startListener(opts listenerStart) (*runningListener, error) {
+	ln, fdFile, port, err := holdLoopbackPort()
+	if err != nil {
+		return nil, err
+	}
+	defer ln.Close()
+	logFile, err := os.Create(opts.logPath)
+	if err != nil {
+		_ = fdFile.Close()
+		return nil, err
+	}
+	cmd := exec.Command(opts.binary)
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	cmd.ExtraFiles = []*os.File{fdFile}
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=/nonexistent", "PORT=" + strconv.Itoa(port), "ENVOY_LISTEN_FD=3",
+		"ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=" + opts.machineID, "NATS_URLS=" + opts.natsURL,
+		"ENVOY_API_TOKEN=" + opts.apiToken, "ENVOY_OIDC_ISSUER=" + opts.issuerURL,
+		"ENVOY_OIDC_AUDIENCE=" + dispatchAudience, "ENVOY_DISPATCH_PRINCIPAL=" + dispatchSubject,
+	}
+	t0 := time.Now()
+	if err := cmd.Start(); err != nil {
+		_ = fdFile.Close()
+		_ = logFile.Close()
+		return nil, fmt.Errorf("start listener %s: %w", opts.role, err)
+	}
+	_ = fdFile.Close()
+	rl := &runningListener{cmd: cmd, baseURL: fmt.Sprintf("http://127.0.0.1:%d", port), logFile: logFile}
+	procSHA, err := sha256OfFile(fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid))
+	binSHA := mustFileSHA256(opts.binary)
+	if err != nil || procSHA != binSHA {
+		rl.stop()
+		return nil, fmt.Errorf("listener %s /proc/exe sha=%s err=%v != binary sha=%s", opts.role, procSHA, err, binSHA)
+	}
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		st, _, _, err := doJSON("GET", rl.baseURL+"/v1/sessions", bearerHeaders(opts.apiToken), nil)
+		if err == nil && st == http.StatusOK {
+			break
+		}
+		if time.Now().After(deadline) {
+			rl.stop()
+			return nil, fmt.Errorf("listener %s not ready in 60s (status=%d err=%v)", opts.role, st, err)
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	id := binaryIdentity{Role: opts.role, Program: "envoy-listener", SourceCommit: opts.commit, BinarySHA256: binSHA, ProcExeSHA256: procSHA,
+		StartupMS: time.Since(t0).Milliseconds(), Notes: "listener /healthz has no commit; bound by /proc/<pid>/exe sha256"}
+	opts.rec.addBinary(id)
+	fmt.Printf("started listener role=%s commit=%s sha256=%s\n", opts.role, opts.commit, binSHA)
+	return rl, nil
+}
+
+type dispatchStart struct {
+	role, commit, binary, databaseURL, natsURL, envoyURL, envoyToken, accountFile, signingKey, agentToken, workDir, logPath string
+	extraEnv                                                                                                                []string
+	rec                                                                                                                     *recorder
+}
+
+type runningDispatch struct {
+	cmd        *exec.Cmd
+	baseURL    string
+	agentToken string
+	logFile    *os.File
+	exited     chan struct{}
+}
+
+func (d *runningDispatch) url(path string) string { return d.baseURL + path }
+
+func (d *runningDispatch) stop() {
+	_ = d.cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-d.exited:
+	case <-time.After(15 * time.Second):
+		_ = d.cmd.Process.Kill()
+		<-d.exited
+	}
+	_ = d.logFile.Close()
+}
+
+func startDispatch(opts dispatchStart) (*runningDispatch, error) {
+	ln, fdFile, port, err := holdLoopbackPort()
+	if err != nil {
+		return nil, err
+	}
+	defer ln.Close()
+	homeDir, err := os.MkdirTemp(opts.workDir, "disp-home-*")
+	if err != nil {
+		_ = fdFile.Close()
+		return nil, err
+	}
+	logFile, err := os.Create(opts.logPath)
+	if err != nil {
+		_ = fdFile.Close()
+		return nil, err
+	}
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+	env := []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=" + homeDir, "XDG_CONFIG_HOME=" + homeDir, "XDG_DATA_HOME=" + homeDir,
+		"DATABASE_URL=" + opts.databaseURL, "DISPATCH_LISTEN_HOST=127.0.0.1", "DISPATCH_PORT=" + strconv.Itoa(port),
+		"DISPATCH_LISTEN_FD=3", "DISPATCH_SERVER_URL=" + baseURL, "DISPATCH_WEB_DIST=" + homeDir,
+		"DISPATCH_SIGNING_KEY=" + opts.signingKey, "DISPATCH_IDENTITY=header:X-Dispatch-User",
+		"DISPATCH_IDENTITY_HEADER_TRUSTED=1", "DISPATCH_AGENT_TOKEN=" + opts.agentToken,
+		"NATS_URLS=" + opts.natsURL, "ENVOY_URL=" + opts.envoyURL, "ENVOY_TOKEN=" + opts.envoyToken,
+		"ENVOY_ACCOUNT_TOKEN_FILE=" + opts.accountFile,
+	}
+	env = append(env, opts.extraEnv...)
+	cmd := exec.Command(opts.binary)
+	cmd.Dir = homeDir
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	cmd.ExtraFiles = []*os.File{fdFile}
+	cmd.Env = env
+	t0 := time.Now()
+	if err := cmd.Start(); err != nil {
+		_ = fdFile.Close()
+		_ = logFile.Close()
+		return nil, fmt.Errorf("start dispatch %s: %w", opts.role, err)
+	}
+	_ = fdFile.Close()
+	rd := &runningDispatch{cmd: cmd, baseURL: baseURL, agentToken: opts.agentToken, logFile: logFile, exited: make(chan struct{})}
+	go func() {
+		_ = cmd.Wait()
+		close(rd.exited)
+	}()
+	procSHA, err := sha256OfFile(fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid))
+	binSHA := mustFileSHA256(opts.binary)
+	if err != nil || procSHA != binSHA {
+		rd.stop()
+		return nil, fmt.Errorf("dispatch %s /proc/exe sha=%s err=%v != binary sha=%s", opts.role, procSHA, err, binSHA)
+	}
+	exited := rd.exited
+	var healthCommit string
+	deadline := time.Now().Add(120 * time.Second)
+	for {
+		select {
+		case <-exited:
+			_ = logFile.Close()
+			return nil, fmt.Errorf("dispatch %s exited during startup (log %s)", opts.role, filepath.Base(opts.logPath))
+		default:
+		}
+		st, body, _, err := doJSON("GET", baseURL+"/healthz", nil, nil)
+		if err == nil && st == http.StatusOK {
+			var h struct {
+				OK     bool    `json:"ok"`
+				Commit *string `json:"commit"`
+			}
+			if json.Unmarshal(body, &h) == nil && h.OK {
+				if h.Commit != nil {
+					healthCommit = *h.Commit
+				}
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			rd.stop()
+			return nil, fmt.Errorf("dispatch %s not healthy in 120s (status=%d err=%v)", opts.role, st, err)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if healthCommit != opts.commit {
+		rd.stop()
+		return nil, fmt.Errorf("dispatch %s health commit=%q, want %q", opts.role, healthCommit, opts.commit)
+	}
+	opts.rec.addBinary(binaryIdentity{Role: opts.role, Program: "envoy-dispatch", SourceCommit: opts.commit, BinarySHA256: binSHA,
+		ProcExeSHA256: procSHA, HealthCommit: healthCommit, StartupMS: time.Since(t0).Milliseconds()})
+	fmt.Printf("started dispatch role=%s commit=%s health_commit=%s sha256=%s model_env=%t\n", opts.role, opts.commit, healthCommit, binSHA, len(opts.extraEnv) > 0)
+	return rd, nil
+}
+
+func startNATS(natsdBin, fixtureBin, workDir, logsDir, label string) (string, func(), error) {
+	storeDir := filepath.Join(workDir, "nats-store-"+label)
+	if err := os.MkdirAll(storeDir, 0o700); err != nil {
+		return "", nil, err
+	}
+	logPath := filepath.Join(logsDir, "nats-"+label+".log")
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		return "", nil, err
+	}
+	cmd := exec.Command(natsdBin, "-a", "127.0.0.1", "-p", "-1", "-store_dir", storeDir, "-envoy-stream")
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	if err := cmd.Start(); err != nil {
+		_ = logFile.Close()
+		return "", nil, err
+	}
+	stop := func() {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		_ = cmd.Wait()
+		_ = logFile.Close()
+	}
+	re := regexp.MustCompile(`Listening for client connections on (127\.0\.0\.1:[0-9]+)`)
+	var natsURL string
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		data, _ := os.ReadFile(logPath)
+		if bytes.Contains(data, []byte("natsd: provisioned ENVOY_NOTIFICATIONS")) {
+			if m := re.FindSubmatch(data); len(m) == 2 {
+				natsURL = "nats://" + string(m[1])
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			stop()
+			return "", nil, fmt.Errorf("natsd %s did not provision ENVOY_NOTIFICATIONS in 60s", label)
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	fbLog, err := os.Create(filepath.Join(logsDir, "fixturebuckets-"+label+".log"))
+	if err != nil {
+		stop()
+		return "", nil, err
+	}
+	fb := exec.Command(fixtureBin, "-url", natsURL, "-replicas", "1")
+	fb.Stdout, fb.Stderr = fbLog, fbLog
+	fbErr := fb.Run()
+	_ = fbLog.Close()
+	if fbErr != nil {
+		stop()
+		return "", nil, fmt.Errorf("fixturebuckets %s: %w", label, fbErr)
+	}
+	return natsURL, stop, nil
+}
+
+func startIssuer(issuerBin, workDir, logsDir, label string) (string, string, func(), error) {
+	tokenFile := filepath.Join(workDir, "dispatch-oidc-token-"+label)
+	logPath := filepath.Join(logsDir, "issuer-"+label+".log")
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		return "", "", nil, err
+	}
+	cmd := exec.Command(issuerBin, "--token", fmt.Sprintf("%s=%s=%s", dispatchAudience, dispatchSubject, tokenFile))
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	if err := cmd.Start(); err != nil {
+		_ = logFile.Close()
+		return "", "", nil, err
+	}
+	stop := func() {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		_ = cmd.Wait()
+		_ = logFile.Close()
+	}
+	re := regexp.MustCompile(`issuer listening url=([^ \n]+)`)
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		data, _ := os.ReadFile(logPath)
+		if m := re.FindSubmatch(data); len(m) == 2 {
+			if st, err := os.Stat(tokenFile); err == nil && st.Size() > 0 {
+				return string(m[1]), tokenFile, stop, nil
+			}
+		}
+		if time.Now().After(deadline) {
+			stop()
+			return "", "", nil, fmt.Errorf("dev-oidc-issuer %s did not start in 30s", label)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func createIsolatedDB(adminURL, prefix string) (string, func(), error) {
+	parsed, err := url.Parse(adminURL)
+	if err != nil {
+		return "", nil, err
+	}
+	name := prefix + "_" + randomHex(6)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, adminURL)
+	if err != nil {
+		return "", nil, err
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, fmt.Sprintf(`create database %s template template1 strategy file_copy`, pgx.Identifier{name}.Sanitize())); err != nil {
+		return "", nil, err
+	}
+	if _, err := conn.Exec(ctx, fmt.Sprintf(`alter database %s set jit = off`, pgx.Identifier{name}.Sanitize())); err != nil {
+		_, _ = conn.Exec(ctx, fmt.Sprintf(`drop database if exists %s with (force)`, pgx.Identifier{name}.Sanitize()))
+		return "", nil, err
+	}
+	parsed.Path = "/" + name
+	drop := func() {
+		dctx, dcancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer dcancel()
+		c, err := pgx.Connect(dctx, adminURL)
+		if err != nil {
+			return
+		}
+		defer c.Close(dctx)
+		_, _ = c.Exec(dctx, fmt.Sprintf(`drop database if exists %s with (force)`, pgx.Identifier{name}.Sanitize()))
+	}
+	return parsed.String(), drop, nil
+}
+
+func doJSON(method, targetURL string, headers http.Header, body any) (int, []byte, http.Header, error) {
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return 0, nil, nil, err
+		}
+		reader = bytes.NewReader(encoded)
+	}
+	req, err := http.NewRequest(method, targetURL, reader)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	for k, vals := range headers {
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
+	if body != nil && req.Header.Get("Content-Type") == "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, raw, resp.Header, err
+}
+
+func bearerHeaders(token string) http.Header {
+	h := http.Header{}
+	h.Set("Authorization", "Bearer "+token)
+	return h
+}
+
+func personHeaders() http.Header {
+	h := http.Header{}
+	h.Set("X-Dispatch-User", personLogin)
+	return h
+}
+
+func agentHeaders(token, idem string) http.Header {
+	h := bearerHeaders(token)
+	if idem != "" {
+		h.Set("Idempotency-Key", idem)
+	}
+	return h
+}
+
+func idOf(body []byte, path string) (string, error) {
+	var v any
+	if err := json.Unmarshal(body, &v); err != nil {
+		return "", err
+	}
+	for _, part := range strings.Split(path, ".") {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return "", fmt.Errorf("no %s", path)
+		}
+		v = m[part]
+	}
+	s, ok := v.(string)
+	if !ok || s == "" {
+		return "", fmt.Errorf("no %s", path)
+	}
+	return s, nil
+}
+
+func codeOf(raw []byte) string {
+	var m struct {
+		Code   string `json:"code"`
+		Reason string `json:"reason"`
+	}
+	if json.Unmarshal(raw, &m) == nil {
+		if m.Code != "" {
+			return m.Code
+		}
+		return m.Reason
+	}
+	return ""
+}
+
+func holdLoopbackPort() (net.Listener, *os.File, int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	tcpLn := ln.(*net.TCPListener)
+	f, err := tcpLn.File()
+	if err != nil {
+		_ = ln.Close()
+		return nil, nil, 0, err
+	}
+	return ln, f, tcpLn.Addr().(*net.TCPAddr).Port, nil
+}
+
+func readTokenFile(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+func readBuildTimings(path string) ([]buildTiming, error) {
+	if path == "" {
+		return nil, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var out []buildTiming
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var bt buildTiming
+		if err := json.Unmarshal([]byte(line), &bt); err != nil {
+			return nil, err
+		}
+		out = append(out, bt)
+	}
+	return out, sc.Err()
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func sha256OfFile(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func mustFileSHA256(path string) string {
+	s, err := sha256OfFile(path)
+	if err != nil {
+		return "unavailable"
+	}
+	return s
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func sanitizeFile(s string) string {
+	return strings.NewReplacer("/", "__", " ", "_", ":", "_", "{", "", "}", "").Replace(s)
+}
