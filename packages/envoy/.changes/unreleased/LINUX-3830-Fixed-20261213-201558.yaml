@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Dispatch reads a list on the line after indented code as CommonMark does: the code ends where
+  the list starts, so an item numbered other than 1, or an item whose first line holds only its
+  marker, opens a list there rather than reading as a paragraph's text. Every reader takes this from
+  the one engine, and each stored display tree and rendering is read again (display tree version 11,
+  renderer version 13).
+  Both Markdown writers write the blank line between a list that ends in an empty item and the next
+  block of the item that holds it, so that item reads back spread, as it was written, not tight.
+time: 2026-12-13T20:15:58Z
+custom:
+  Issue: LINUX-3830

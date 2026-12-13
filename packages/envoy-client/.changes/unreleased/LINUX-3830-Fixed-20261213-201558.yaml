@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `questionBlocks` reads a list on the line after indented code as Dispatch's server reads it, so
+  an ask block in an item numbered other than 1, or in an item whose first line holds only its
+  marker, is found there.
+time: 2026-12-13T20:15:58Z
+custom:
+  Issue: LINUX-3830
