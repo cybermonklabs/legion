@@ -59,7 +59,9 @@ type updateIssueInput struct {
 	ExternalLinks *[]model.ExternalLink `json:"external_links"`
 	Assignee      json.RawMessage       `json:"assignee"`
 	Parent        json.RawMessage       `json:"parent"`
-	BlockedBy     *[]string             `json:"blocked_by"`
+	Needs         json.RawMessage       `json:"needs"`
+	BlockedBy     json.RawMessage       `json:"blocked_by"`
+	waits         issueWaitsInput
 	// Advances is the replacement list of priority ids this issue advances ([] clears it), and
 	// AdvancesRevision the revision the read this write is answering returned. A write that
 	// carries the revision is a whole-set write; one that carries none writes single acts and
@@ -182,10 +184,6 @@ type issueWriteCallStep struct {
 	// call's last step (issueWriteResult.closed), so that no fence of the call reads the events of
 	// the sweep. Only the named issue's own step sets it.
 	sweepsLater bool
-	// options is the options of the status change that the step is a step of, which writeIssue
-	// puts on the step's one-step plan. So the step's own check of R26 and R24 reads the options
-	// that the planning check read (planStatusChangeUnderLocks). A step of R25's fix carries none.
-	options statusChangeOptions
 }
 
 // issueWriteFence is the fence of a status change that sent expected_sequence: the sequence it
@@ -260,14 +258,11 @@ type issueWriteResult struct {
 // writeHandlerError answers with the status, code and text the PATCH answers.
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
-	var blockers []string
-	if input.BlockedBy != nil {
-		var err error
-		blockers, err = normalizeIssueBlockers(*input.BlockedBy)
-		if err != nil {
-			return issueWriteResult{}, err
-		}
+	waits, err := resolveIssueWaits(input.waits)
+	if err != nil {
+		return issueWriteResult{}, err
 	}
+	blockers, waitsProvided := waits.targets, waits.provided
 	var advances []string
 	if input.Advances != nil {
 		var err error
@@ -387,7 +382,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// writes, before its first step (planStatusChangeUnderLocks).
 	callerProject := call.writer.callerProject
 	if callerProject != "" && (parentKey != "" || len(blockers) > 0) {
-		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, blockers, parentKey); err != nil {
+		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, waits, parentKey); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -406,14 +401,6 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		if err := s.refuseP0BeforeSettlement(ctx, call.writer, key, p0); err != nil {
 			return issueWriteResult{}, err
 		}
-	}
-	// A close is checked once here too, on the pool and with no lock held, for who may close an
-	// issue Legion runs (judgeSpecWriter), so that a close the check refuses does not settle the
-	// issue's documents first. It only spares that settlement: the check under the owner locks
-	// below decides, after the write's other refusals, and answers the refusal. A step skips it:
-	// the status change's plan ran the check on each of its steps under its locks
-	// (planStatusChangeUnderLocks), and R25's fix closes no issue.
-	if closes && (call.step != nil || !s.spareSettlementOfARefusedClose(ctx, call.writer, key)) {
 		// Before the transaction, which settlement's own would queue behind on the issue's owner
 		// lock.
 		s.settleIssueBeforeClose(call.outliving, key)
@@ -455,7 +442,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// takes this one lock first, before any owner lock, so two of them run one after the other: a
 	// create under a parent (createIssue), and each step of a status change or of R25's fix that
 	// unlinks a child, which comes through here with a parent of null.
-	dependencyWrite := input.BlockedBy != nil || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	dependencyWrite := waitsProvided || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).
@@ -465,7 +452,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 		if dependencyWrite {
-			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, blockers, parentKey); err != nil {
+			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, waits, parentKey); err != nil {
 				return issueWriteResult{}, err
 			}
 		}
@@ -615,14 +602,14 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		// reopening status; every other field, its repository included, and closing it again,
 		// waits for a reopen.
 		addsLink := input.ExternalLinks != nil && !isExternalLinksSubset(*input.ExternalLinks, before.ExternalLinks)
-		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || input.BlockedBy != nil || input.Advances != nil || repoProvided || dueDateProvided
+		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || waitsProvided || input.Advances != nil || repoProvided || dueDateProvided
 		if others || (input.Status != nil && !reopening) || (input.Status == nil && input.Rank == nil && !componentsProvided && input.ExternalLinks == nil && call.gates == nil) {
 			return issueWriteResult{}, errorf(apicode.IssueClosed, "issue is closed")
 		}
 	}
-	// labels_add merges into the labels the issue holds under its owner lock. The merge is made
-	// here, so the rule's plan below holds the labels the write leaves, and a merge past the cap
-	// is refused where the row's columns are set, below, so the refusals keep their order.
+	// labels_add merges into the labels the issue holds under its owner lock. The labels the write
+	// leaves feed the row's update and the advice read below; a merge past the cap is refused where
+	// the row's columns are set, below, so the refusals keep their order.
 	var labelsMerged error
 	if input.LabelsAdd != nil {
 		labels, labelsMerged = mergeIssueLabels(before.Labels, labelsAdd, ownRepoLabel(before.Labels, before.ExternalLinks))
@@ -647,19 +634,19 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if input.Status != nil {
 		statusAfter = &status
 	}
-	// The status guard judges every write, including a same-status write or a label edit.
-	// It runs before the parent-status rule, even when that rule is off.
-	plan := issueWritePlanOfPatch(before, statusAfter, parentProvided, parent, labelsAfter)
-	plan.unjudged = !s.deps.ParentStatusRule.On()
-	if step != nil {
-		plan.options = step.options
-	}
-	conflict, err := s.refuseIssueWritePlan(ctx, tx, call.writer, plan)
-	if err != nil {
-		return issueWriteResult{}, err
-	}
-	if conflict != nil {
-		return issueWriteResult{}, conflict
+	// The parent-status rule, while it is on, judges the plan of every write of the status or the
+	// parent (parentStatusConflictOf); with it off, the PATCH judges no plan. Every writer refuses
+	// the conflict only while the rule is on, but for a dry run of a status change, and the PATCH
+	// asks for it only then. So the rule alone judges a close with include_children, whoever
+	// writes it.
+	if s.deps.ParentStatusRule.On() {
+		conflict, err := parentStatusConflictOf(ctx, tx, issueWritePlanOfPatch(before, statusAfter, parentProvided, parent), callerProject)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if conflict != nil {
+			return issueWriteResult{}, conflict
+		}
 	}
 	if input.RefuseOpenForeignChildren {
 		// An open child of another project refuses the acceptance with 409 FOREIGN_CHILD_OPEN,
@@ -667,14 +654,6 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		if err := refuseOpenForeignChildren(ctx, tx, key, before.Project, callerProject); err != nil {
 			return issueWriteResult{}, err
 		}
-	}
-	// The check of who writes an issue Legion runs (spec_writer.go): a move under a parent, a
-	// close, a reopen, and a write of the labels or the parent that takes the issue out of
-	// Legion. It runs here, under the owner locks and after the write's other refusals, and
-	// before the close's and the reopen's document work and the row update, so a refused write
-	// writes none of its fields.
-	if err := refuseSpecWriterOfIssueWrite(ctx, tx, call.writer.specWriter(), plan.steps[0]); err != nil {
-		return issueWriteResult{}, err
 	}
 	// The `advances` revision rule is decided here, beside the other refusals of this handler
 	// and before the first row is written: a refused write leaves the issue exactly as it was.
@@ -773,7 +752,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if dueDateProvided {
 		set("due_date", dueDate)
 	}
-	changed := len(sets) > 0 || componentsProvided || input.BlockedBy != nil || input.Advances != nil
+	changed := len(sets) > 0 || componentsProvided || waitsProvided || input.Advances != nil
 	// The close's and the reopen's document work (prepareWithdrawal, prepareRestoration): it reads
 	// the asks, which none of the patch's row writes below touches, and queues its writes. It runs
 	// before the advice so the advice knows which asks the patch withdraws or restores; its writes
@@ -863,8 +842,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 	}
-	if input.BlockedBy != nil {
-		if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, blockers); err != nil {
+	if waitsProvided {
+		if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, waits); err != nil {
 			return issueWriteResult{}, err
 		}
 	}

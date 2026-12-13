@@ -73,9 +73,8 @@ import (
 //  10. the roots of step 8 are admitted when that blocker closes.
 func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
-	// The NATS server is taken first: testnats.URL empties it of every stream, and Dispatch
-	// reconciles ENVOY_NOTIFICATIONS on it on its first connection, which the daemon then consumes
-	// from.
+	// testnats.URL empties the server of streams. The scratch fixture provisions
+	// ENVOY_NOTIFICATIONS before Dispatch starts, and the daemon consumes from it.
 	natsURL := testnats.URL(t)
 	baseURL, token := startScratchDispatchWithNATS(t, natsURL)
 
@@ -1092,9 +1091,8 @@ func dispatchCall(t *testing.T, baseURL, method, path string, body, into any) {
 // the label is a session's, so the root is the controller's triage wake and never a person's
 // handover the daemon would queue as todo itself (LEGION-755) ahead of the test's own write, which
 // moves it on. A child is created by the person, as a person files the issue that the tree's
-// architect then releases: Dispatch refuses a session that is no architect a create under a parent
-// Legion runs (403 DOCUMENT_WRITER_NOT_ARCHITECT), and a person's label hands over a root alone
-// (intake's LabelledTriageRoot).
+// architect then releases: a person's label hands over a root alone (intake's
+// LabelledTriageRoot), so the child is no handover.
 func createBlockersIssue(t *testing.T, baseURL, project, title, parent string, waits []string) string {
 	t.Helper()
 	body := map[string]any{"project": project, "title": title, "labels": []string{"legion"}}
