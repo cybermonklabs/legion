@@ -7,6 +7,10 @@
 // reports agent facts (Events), and hands out connections by claim (Conn, Await) — which is how
 // the runtime reaches an agent for a graceful stop without importing this package: the Listener
 // is the runtime.Conns it is constructed with.
+//
+// Behaviour was ported from a TypeScript listener and RPC client that this repository's history
+// holds; a `worker-stream-listener.ts:N` or `worker-rpc.ts:N` citation at a rule names that source
+// there. The structure is Go's.
 package stream
 
 import (
@@ -64,8 +68,12 @@ type LauncherHandler interface {
 	ServeLauncher(net.Conn, *bufio.Reader, *shimwire.Writer)
 }
 
-// A launcher may arrive before its acceptor's runtime finishes booting. Keep its wait below
-// the hello's read deadline so an acceptor that never arrives cannot hold it indefinitely.
+// defaultLauncherWait is how long a launcher's hello waits for an acceptor when Options names no
+// bound of its own. Thirty seconds is over the boot it was measured on, where the pod runtime
+// installs its acceptor once it is built and its informer caches have synced, and well under the
+// hello's own read deadline, worker_rpc_timeout_seconds, 200 seconds in that deployment: a wait
+// bounded only by that deadline would hold a launcher silent for over three minutes on a boot
+// that never installs one, while a refusal costs the launcher one reconnect and keeps it dialling.
 const defaultLauncherWait = 30 * time.Second
 
 // Options are the listener's settings.
