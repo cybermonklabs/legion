@@ -54,7 +54,8 @@ func AskEventsAtCut(ids, cut string) string {
 // supply the candidates. Earlier matching events are a superset: the caller must
 // still test the newest state and approval from the asks shadow.
 //
-// events_approval_documents indexes this expression over the ask state types.
+// Its strict ?| operator proves events_approval_documents' non-null expression
+// predicate, which keeps event-type-only ask lookups off this index.
 // Each matching event names its ask once, so callers deduplicate the IDs before
 // reading each candidate through the asks shadow.
 func ApprovalAsksNamingDocuments(ids string) string {

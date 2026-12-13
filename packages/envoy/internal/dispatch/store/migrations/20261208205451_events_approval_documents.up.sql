@@ -6,9 +6,11 @@
 -- The caller deduplicates ask IDs and keeps the shadow's state and membership
 -- filters, so an older matching event never decides the answer by itself.
 --
--- The predicate is exactly asof.AskStateTypes, in its order. Missing approvals
--- yield an empty array and match no document. No extra payload predicate is
--- repeated in a bitmap heap recheck, which could detoast the payload again.
+-- The type list is exactly asof.AskStateTypes, in its order. Missing approvals
+-- yield an empty array and match no document. The lookup's strict ?| operator
+-- proves the documents expression is non-null. Requiring that in the predicate
+-- keeps event-type-only reads from scanning this whole index beside a keyed
+-- event lookup.
 -- GIN finds matches at any time; the events shadow rejects those after the cut.
 --
 -- fastupdate is off, as for events_issue_blocked_by: every read would otherwise
@@ -27,4 +29,6 @@ create index concurrently if not exists events_approval_documents
     on events using gin ((jsonb_path_query_array(payload, '$.approval.documents[*].artifact_id') ||
                           jsonb_path_query_array(payload, '$.approval.artifact_id')) jsonb_ops)
     with (fastupdate = off)
-    where type in ('ask.opened', 'ask.answered', 'ask.edited', 'ask.resolved', 'ask.handed_back', 'ask.asked_of', 'ask.anchor_refreshed');
+    where type in ('ask.opened', 'ask.answered', 'ask.edited', 'ask.resolved', 'ask.handed_back', 'ask.asked_of', 'ask.anchor_refreshed')
+      and (jsonb_path_query_array(payload, '$.approval.documents[*].artifact_id') ||
+           jsonb_path_query_array(payload, '$.approval.artifact_id')) is not null;
