@@ -1,5 +1,5 @@
 diff --git a/dev/lib/index.js b/dev/lib/index.js
-index 51b7144c862faaa6997d9a87c6fb9717ed09f59c..5d44873a8fd635b7b3e0fa92a509b200b760326d 100644
+index 51b7144c862faaa6997d9a87c6fb9717ed09f59c..5ec794e38c4d56b021126808af8efb1315024d4a 100644
 --- a/dev/lib/index.js
 +++ b/dev/lib/index.js
 @@ -226,6 +226,14 @@ function compiler(options) {
@@ -13,7 +13,7 @@ index 51b7144c862faaa6997d9a87c6fb9717ed09f59c..5d44873a8fd635b7b3e0fa92a509b200
 +     *
 +     * @type {Array<[number, Event]>}
 +     */
-+    const insertions = []
++    let insertions = []
      let index = -1
  
      while (++index < events.length) {
@@ -120,13 +120,24 @@ index 51b7144c862faaa6997d9a87c6fb9717ed09f59c..5d44873a8fd635b7b3e0fa92a509b200
            events[index][1]
          )
        }
-@@ -286,16 +369,30 @@ function compiler(options) {
+@@ -280,22 +363,41 @@ function compiler(options) {
+       )
+     }
+ 
++    // Events keep each tokenizer's completed state alive; transforms read only the tree.
++    const parser = events.length > 0 ? events[0][2].parser : undefined
++    events = []
++    insertions = []
++
+     // Call transforms.
+     index = -1
+     while (++index < config.transforms.length) {
        tree = config.transforms[index](tree) || tree
      }
  
 +    // The parse the tree was compiled from, where an extension asks for it (`parseContext`): a
 +    // check of the tree can then read what that one parse recorded while it tokenized.
-+    if (config.parseContext && events.length > 0) config.parseContext(tree, events[0][2].parser)
++    if (config.parseContext && parser) config.parseContext(tree, parser)
 +
      return tree
    }
@@ -152,7 +163,7 @@ index 51b7144c862faaa6997d9a87c6fb9717ed09f59c..5d44873a8fd635b7b3e0fa92a509b200
      let index = start - 1
      let containerBalance = -1
      let listSpread = false
-@@ -413,9 +510,7 @@ function compiler(options) {
+@@ -413,9 +515,7 @@ function compiler(options) {
              lineIndex ? events[lineIndex][1].start : event[1].end
            )
  
@@ -163,7 +174,7 @@ index 51b7144c862faaa6997d9a87c6fb9717ed09f59c..5d44873a8fd635b7b3e0fa92a509b200
          }
  
          // Create a new list item.
-@@ -429,9 +524,7 @@ function compiler(options) {
+@@ -429,9 +529,7 @@ function compiler(options) {
              end: undefined
            }
            listItem = item
@@ -174,7 +185,7 @@ index 51b7144c862faaa6997d9a87c6fb9717ed09f59c..5d44873a8fd635b7b3e0fa92a509b200
            firstBlankLineIndex = undefined
            atMarker = true
          }
-@@ -439,6 +532,7 @@ function compiler(options) {
+@@ -439,6 +537,7 @@ function compiler(options) {
      }
  
      events[start][1]._spread = listSpread
@@ -182,7 +193,7 @@ index 51b7144c862faaa6997d9a87c6fb9717ed09f59c..5d44873a8fd635b7b3e0fa92a509b200
      return length
    }
  
-@@ -1316,6 +1410,17 @@ function extension(combined, extension) {
+@@ -1316,6 +1415,17 @@ function extension(combined, extension) {
  
            break
          }
@@ -288,7 +299,7 @@ index 710de761b176901337cab011c8936732f01fb750..cc78ad53f33b2b87caecf1c54dea851b
  
  /**
 diff --git a/lib/index.js b/lib/index.js
-index 90e17befb5712e97284e97cd6689bc14ac42c1ba..a8c0dccaf664679edd4bb1041aff79535a09163d 100644
+index 90e17befb5712e97284e97cd6689bc14ac42c1ba..efab8deabe638f8f4f83469f0a8ecb328cda709e 100644
 --- a/lib/index.js
 +++ b/lib/index.js
 @@ -217,6 +217,14 @@ function compiler(options) {
@@ -302,7 +313,7 @@ index 90e17befb5712e97284e97cd6689bc14ac42c1ba..a8c0dccaf664679edd4bb1041aff7953
 +     *
 +     * @type {Array<[number, Event]>}
 +     */
-+    const insertions = [];
++    let insertions = [];
      let index = -1;
      while (++index < events.length) {
        // We preprocess lists to add `listItem` tokens, and to infer whether
@@ -395,14 +406,24 @@ index 90e17befb5712e97284e97cd6689bc14ac42c1ba..a8c0dccaf664679edd4bb1041aff7953
        }
      }
  
-@@ -266,16 +341,30 @@ function compiler(options) {
+@@ -261,21 +336,40 @@ function compiler(options) {
+       })
+     };
+ 
++    // Events keep each tokenizer's completed state alive; transforms read only the tree.
++    const parser = events.length > 0 ? events[0][2].parser : undefined;
++    events = [];
++    insertions = [];
++
+     // Call transforms.
+     index = -1;
      while (++index < config.transforms.length) {
        tree = config.transforms[index](tree) || tree;
      }
 +
 +    // The parse the tree was compiled from, where an extension asks for it (`parseContext`): a
 +    // check of the tree can then read what that one parse recorded while it tokenized.
-+    if (config.parseContext && events.length > 0) config.parseContext(tree, events[0][2].parser);
++    if (config.parseContext && parser) config.parseContext(tree, parser);
      return tree;
    }
  
@@ -427,7 +448,7 @@ index 90e17befb5712e97284e97cd6689bc14ac42c1ba..a8c0dccaf664679edd4bb1041aff7953
      let index = start - 1;
      let containerBalance = -1;
      let listSpread = false;
-@@ -353,9 +442,7 @@ function compiler(options) {
+@@ -353,9 +447,7 @@ function compiler(options) {
  
            // Fix position.
            listItem.end = Object.assign({}, lineIndex ? events[lineIndex][1].start : event[1].end);
@@ -438,7 +459,7 @@ index 90e17befb5712e97284e97cd6689bc14ac42c1ba..a8c0dccaf664679edd4bb1041aff7953
          }
  
          // Create a new list item.
-@@ -369,9 +456,7 @@ function compiler(options) {
+@@ -369,9 +461,7 @@ function compiler(options) {
              end: undefined
            };
            listItem = item;
@@ -449,7 +470,7 @@ index 90e17befb5712e97284e97cd6689bc14ac42c1ba..a8c0dccaf664679edd4bb1041aff7953
            firstBlankLineIndex = undefined;
            atMarker = true;
          }
-@@ -1152,6 +1237,16 @@ function extension(combined, extension) {
+@@ -1152,6 +1242,16 @@ function extension(combined, extension) {
              }
              break;
            }

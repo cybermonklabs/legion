@@ -82,6 +82,7 @@ export const packages = [
     sources: [
       { file: "lib/index.js", marker: "function prepareList(events, start, length, insertions)" },
       { file: "lib/index.js", marker: "inlineNestingCap" },
+      { file: "lib/index.js", marker: "events = []" },
     ],
   },
   {
