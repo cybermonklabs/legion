@@ -394,6 +394,7 @@ Both servers sign cookies with one key the run generates, so a person stays sign
 `scripts/e2e/dispatch-two-builds.sh` and the cross-build spec below are the proofs that use it.
 It runs the `*.multiprocess.e2e.ts` specs but the sign-in spec below, in Chromium, which the default run leaves out; arguments after `--` reach Playwright (`bun run e2e:multiprocess -- <name>.multiprocess.e2e.ts`).
 Of those, `e2e/two-builds.multiprocess.e2e.ts` runs only in a run that names a B of its own, with `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B`, the way the sign-in spec runs only under `oidc`: without one, B serves A's dist, and there is no pair to test.
+`e2e/cross-build-r9.multiprocess.e2e.ts` runs only when `DISPATCH_E2E_R9_MEMBERS=1` is set (any other non-empty value is refused at load time): each of its four cells saves all 10,198 member trees across both editing surfaces and takes over 30 minutes, so the full lane's 10-minute multiprocess run leaves it out until it has a sharded lane of its own.
 A spec pins a request to one process with the `X-Dispatch-E2E-Process: a|b` header or a whole browser context with the `dispatch-e2e-process` cookie, or splits a context with the `dispatch-e2e-page` and `dispatch-e2e-api` cookies (its page from one process, its API, sockets and `/auth` from the other).
 It reads which process served what from the proxy's `/_proxy/requests` and `/_proxy/sockets`; `e2e/harness-processes.ts` and `e2e/round-robin-proxy.ts` hold the whole contract.
 A row stops, kills and starts one process through its stack's control: `stopProcess`, `killProcess`, `startProcess` and `restoreProcesses` (`e2e/process-control.ts`) call the control server the harness pool runs beside each stack (`e2e/harness-pool.ts`).
@@ -1004,7 +1005,9 @@ Move it only on a measurement of the same shape.
 `multiprocessProjects`:
 Two-process mode's one project: the multiprocess specs, in Chromium, the sign-in spec alone under
 DISPATCH_E2E_SIGNIN=oidc and every other one without it, the two-builds spec among them only
-where the run names a B (`namesBuildB` in `e2e/playwright.config.ts`).
+where the run names a B (`namesBuildB` in `e2e/playwright.config.ts`) and the R9 member matrix
+(`e2e/cross-build-r9.multiprocess.e2e.ts`) only when `DISPATCH_E2E_R9_MEMBERS=1` is set
+(`runsR9Members` in `e2e/playwright.config.ts`).
 `retries: 0`, against the one retry the run takes on CI, and for a reason of its own: the
 `-alone` projects (`aloneProjects` in `e2e/playwright.config.ts`) also set it, but their argument is about the wall clock and does not
 reach here. This project's argument is that nothing publishes its flaky rows. The job that

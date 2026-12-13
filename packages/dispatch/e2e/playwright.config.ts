@@ -49,6 +49,24 @@ const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 // `webDistOf` reads it, so an empty value names no B there either.
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
 const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
+// The R9 member matrix (e2e/cross-build-r9.multiprocess.e2e.ts): it runs only in a run that sets
+// `DISPATCH_E2E_R9_MEMBERS=1`. Each of its four cells saves 10,198 member trees on both editing
+// surfaces and took 31.8 to 34.3 minutes in remote runs, where the full lane's multiprocess job
+// gives its whole two-process run ten (e2e/README.md, "The Playwright configuration").
+const r9MemberSpecs = /\/cross-build-r9\.multiprocess\.e2e\.ts$/;
+const r9MembersVariable = "DISPATCH_E2E_R9_MEMBERS";
+// Refuses any other value at load time, so a misspelt opt-in fails `--list` too rather than
+// leaving the matrix out without a word.
+function r9MembersRequested(): boolean {
+  const requested = process.env[r9MembersVariable];
+  if (requested === undefined || requested === "") return false;
+  if (requested === "1") return true;
+  throw new Error(
+    `${r9MembersVariable} must be "1" or unset, not ${JSON.stringify(requested)}. Set it to 1 ` +
+      "to run e2e/cross-build-r9.multiprocess.e2e.ts in a two-process run, or leave it unset."
+  );
+}
+const runsR9Members = r9MembersRequested();
 if (harnessProcessCount === 2 && process.env.PLAYWRIGHT_BASE_URL) {
   throw new Error(
     "DISPATCH_E2E_PROCESSES=2 runs against two Dispatch servers of this run's own behind the " +
@@ -122,9 +140,11 @@ const multiprocessProjects = [
     testIgnore:
       harnessSignIn === "oidc"
         ? undefined
-        : namesBuildB
-          ? signInSpecs
-          : [signInSpecs, twoBuildsSpecs],
+        : [
+            signInSpecs,
+            ...(namesBuildB ? [] : [twoBuildsSpecs]),
+            ...(runsR9Members ? [] : [r9MemberSpecs]),
+          ],
     use: { ...devices["Desktop Chrome"] },
     retries: 0,
   },
