@@ -1051,7 +1051,7 @@ procedure_text:
   - Install the pinned Quint, Java and Apalache and the patched compile, as the install action for model tools does with Java and its patched compile input, since the stock compile of Quint cannot compile the model.
   - Start the pinned Apalache server on port 8822, as the part's step of that name does.
   - Compile the deep module once in the setups part before its checks.
-  - Generate a data module that binds the fault and focus constants to empty strings.
+  - Generate a data module that binds the fault constant to the empty string and the focus constant to the empty set, which selects every admitted setup.
   - Run the shared Quint script in its data-binding mode with hold on that compiled module.
   - Give it the compile's digest, the data module and a trace file.
   - Keep every setup of the deep module, including all fifteen disposition and composition fixtures at their own bounds, so this one run checks each of them exhaustively.

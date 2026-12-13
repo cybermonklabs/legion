@@ -145,7 +145,7 @@ function fixtureModule(
     '  import plan_form.onlyElement from "./plan_form"',
     '  import examples.FIXTURES from "./examples"',
     `  import workflow(PLANS = [], TEXTS = Set("${text}"),`,
-    `    SETUPS = FIXTURES.select(r => r.name == "${fixture}"), DROP = "", FOCUS = "", REDUCE = true,`,
+    `    SETUPS = FIXTURES.select(r => r.name == "${fixture}"), DROP = "", FOCUS = Set(), REDUCE = true,`,
     "    REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0,",
     '    DEFECTS = 0, WITNESS_FLAGS = true) as wf from "./workflow"',
     "",
@@ -229,7 +229,7 @@ export function renderTextModules(): Map<string, string> {
             `README.md, "Run it"): that one setup of examples.qnt's FIXTURES, at its own bounds and with its own ` +
             "proposals and reduction flag: where the setup reduces, each move of Legion runs to quiescence " +
             "(REDUCE_OUTSIDE, the scope `all`), and where it does not, every move interleaves. It runs with the " +
-            'witness flags, no plan of PLANS and no fault (DROP and FOCUS ""). The counts ' +
+            'witness flags, no plan of PLANS and no fault (DROP "", FOCUS Set()). The counts ' +
             "K to DEFECTS bind only the plans of PLANS, so each is 0. The fast check samples this module alone, so " +
             "that its result for the fixture rests on no draw of plan_workflow.qnt's init among every setup."
         )

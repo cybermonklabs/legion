@@ -6,7 +6,7 @@
 module corpus_INFRA_3585_normal_approved {
   import plan_form.REDUCE_CHAINS_UNCODED from "./plan_form"
   import corpus_INFRA_3585_normal as plan from "./corpus/INFRA-3585-normal"
-  import workflow(PLANS = [plan::PLAN], TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "",
+  import workflow(PLANS = [plan::PLAN], TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = Set(),
     REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,
     STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = false) as wf from "./workflow"
 

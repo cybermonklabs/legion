@@ -14,9 +14,10 @@ module workflow {
   // `probe-keyed-as-written` also drops `v-substitute`, so each step keeps the agent its key names.
   // `facts` records it in the run's Info, where `rule` and `actionOn` read it.
   const DROP: str
-  // "" runs every setup; the name of one setup of SETUPS runs that setup alone. A fault's test in
-  // faults_deep_test.qnt names the fixture it starts from.
-  const FOCUS: str
+  // The setups a run starts from: the empty set selects every admitted setup; a nonempty set selects each
+  // admitted setup of SETUPS whose name it holds and each admitted setup of a plan of PLANS whose Plan.name
+  // it holds (a plan's Setup.name is ""), so a name that names neither selects nothing.
+  const FOCUS: Set[str]
   // The reduction of the setups of PLANS: Legion handles each event to quiescence. While one of
   // Legion's moves outside REDUCE_OUTSIDE is enabled, no other move fires: of an agent, the
   // environment, the owner, or Legion in REDUCE_OUTSIDE. Each setup of SETUPS names its own reduction,
@@ -825,11 +826,12 @@ module workflow {
     }))
   }
   // Every setup that init can pick: only one whose plan and text `refusals` accepts with its fault
-  // dropped (`admits`), and with FOCUS only the setup it names.
-  pure val planSetups: Set[Setup] = if (FOCUS != "") Set() else PLANS.indices().map(i => PLANS[i])
+  // dropped (`admits`), and only one that FOCUS selects.
+  pure val planSetups: Set[Setup] = PLANS.indices().map(i => PLANS[i])
+    .filter(p => FOCUS == Set() or FOCUS.contains(p.name))
     .map(p => TEXTS.map(text => planSetup(p, text))).flatten().filter(admits)
   pure val ownSetups: Set[Setup] = SETUPS.indices().map(i => SETUPS[i])
-    .filter(r => admits(r) and (FOCUS == "" or r.name == FOCUS))
+    .filter(r => (FOCUS == Set() or FOCUS.contains(r.name)) and admits(r))
   pure val setups: Set[Setup] = planSetups.union(ownSetups)
   // Init picks from SETUPS as often as from the plans of PLANS, however many plans there are, so that
   // random runs reach each fixture and each witness setup. TLC starts from every setup either way.

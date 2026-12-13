@@ -176,7 +176,7 @@ check "and passes on TLC's exit 0 with distinct states counted" "$(contains "$ou
 echo "case: tlc-data binds each <constant>=<definition> between the data module and the trace file, a CONSTANT line each"
 root=$(fixture data-bindings)
 compiled "$root"
-printf -- '---- MODULE probe_data ----\nProbeDrop == ""\n\nProbeFocus == ""\n====\n' > "$root/probe_data.tla"
+printf -- '---- MODULE probe_data ----\nProbeDrop == ""\n\nProbeFocus == {}\n====\n' > "$root/probe_data.tla"
 run_script "$root" tlc-data hold family_data.tla "$sha" probe_data.tla DROP=ProbeDrop FOCUS=ProbeFocus traces/probe.json "${properties[@]}"
 check "exits 0" "$(is "$status" 0)"
 check "the wrapper extends the compiled module and the data module" \

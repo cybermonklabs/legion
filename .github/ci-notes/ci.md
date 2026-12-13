@@ -3881,11 +3881,14 @@ The called file's `models` input excludes the legs of every model it does not na
   - `plan-workflow-setups-approved`: fourteen check results from the two existing holds and twelve separate refusal probes.
     A non-check step compiles deep.qnt once with the patched compiler after starting Apalache.
     The normal hold and every refusal probe use that same module through the shared checker's data-binding mode.
-    The normal hold binds DROP and FOCUS to empty strings and checks every property that the family data module declares from every admitted setup at its own bounds.
+    The normal hold binds DROP to the empty string and FOCUS to the empty set and checks every property that the family data module declares from every admitted setup at its own bounds.
+    A nonempty FOCUS selects each admitted own setup whose name it holds and each admitted plan setup whose Plan.name it holds; the corpus plan of deep.qnt is named INFRA-1232-normal, and an unknown name selects nothing.
     A successful refusal probe is not a pass of the normal hold; the current compiled module still needs its own completed normal hold.
     The family hold remains on the separate compiled family module, with INFRA-1232 normal as data at the family's bounds.
     The helper .github/scripts/plan-workflow-refusal.sh takes PROBE, generates both bindings through the family generator's probe command, and reads the deep compile's SHA-256 sidecar.
-    It checks every property family_data.qnt declares, in order, with DROP=ProbeDrop and FOCUS=ProbeFocus.
+    It checks every property family_data.qnt declares, in order, with DROP=ProbeDrop (a string) and FOCUS=ProbeFocus (a set of names).
+    With PROBE=hold, FOCUS_NAMES supplies a space-separated list of setup or plan names; unset or empty selects the whole population, and HOLD_NAME names that hold's data/log/trace files, defaulting to deep-hold-approved.
+    Both optional inputs are refused with any other PROBE, even when empty; every refusal probe keeps its singleton focus and expected result.
     The shared checker refuses a missing compiled module or a different digest before TLC starts.
     Each focus has its own step under `check-plan-workflow-setups-refusal-<focus>` and its own declaration/result with the existing `-approved` suffix.
     All twelve probes require exit 12 and a named break of a listed invariant.

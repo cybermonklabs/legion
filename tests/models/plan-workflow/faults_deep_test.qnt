@@ -5,7 +5,7 @@
 // and its own `reduce`. gen/faults.test.ts holds each test to the fault catalog of gen/faults.ts.
 //
 // `deep_fault` binds `workflow.qnt` with deep.qnt's constants (`REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED`,
-// `WITNESS_FLAGS = true`, etc.), `DROP = FAULT`, `FOCUS = FIXTURE`, and `SETUPS = ONE` holding that one fixture
+// `WITNESS_FLAGS = true`, etc.), `DROP = FAULT`, `FOCUS = Set(START)`, and `SETUPS = ONE` holding that one fixture
 // alone so `wf::initSetup(ONE[0])` runs the initial state and admission check (`wf::admits`) that deep.qnt runs
 // from that fixture, with the fault dropped, without re-checking the other fixtures on every sample.
 // `take-offer` has no fixture (`FIXTURE = ""`) and starts from `early`, one of deep.qnt's own setups. Every act
@@ -22,7 +22,7 @@ module deep_fault {
   pure val ONE: List[Setup] = FIXTURES.select(r => r.name == START)
 
   import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = ONE,
-    DROP = FAULT, FOCUS = FIXTURE, REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 0,
+    DROP = FAULT, FOCUS = Set(START), REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 0,
     CLEANUPS = 0, MERGE_REFUSALS = 1, STOPS = 0, VERSIONS = 0, DEFECTS = 1, WITNESS_FLAGS = true) as wf from "./workflow"
 
   action init = wf::initSetup(ONE[0])

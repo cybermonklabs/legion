@@ -32,40 +32,102 @@ module workflow_test {
   import examples.* from "./examples"
   // The approved text, which states dispatch://INFRA-3570/spec at version 50: unreduced, and reduced with the scope
   // `all`, where every move of Legion runs to quiescence first.
-  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = false,
+  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = Set(), REDUCE = false,
     REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1, WITNESS_FLAGS = true) as w from "./workflow"
-  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = true,
+  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = Set(), REDUCE = true,
     REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1, WITNESS_FLAGS = true) as wr from "./workflow"
   // The approved text under the deeper run's reading of the reduction (deep.qnt): the moves of
   // REDUCE_CHAINS_UNCODED do not run to quiescence first, and every other move of Legion does.
-  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = true,
+  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = Set(), REDUCE = true,
     REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
     VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as wc from "./workflow"
   // The approved text on plan p6031 of the family ci_shape_1232 (examples.qnt, `returnsTogether`, findings 8 and 9).
-  import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "",
+  import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = Set(),
     REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
     VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as wt from "./workflow"
   // Failed replay and external return at the family bounds: K=1, every other count zero, no CI-pass choice.
   import workflow(PLANS = [replayForward, replayForwardImpl], TEXTS = Set("approved"), SETUPS = [], DROP = "",
-    FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,
+    FOCUS = Set(), REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,
     STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as rf from "./workflow"
   // The unchanged deep refusal setup: only admission is bypassed, not execution or completion guards.
   import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = REFUSED_EXAMPLES,
-    DROP = "refuse-steps-and-owner", FOCUS = "steps-and-owner", REDUCE = true,
+    DROP = "refuse-steps-and-owner", FOCUS = Set("steps-and-owner"), REDUCE = true,
     REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 1,
     STOPS = 0, VERSIONS = 0, DEFECTS = 1, WITNESS_FLAGS = true) as ignored from "./workflow"
   // v37, the text of root spec version 37, which only the tests of findings 1 to 7 run (README.md, "Findings"),
   // unreduced and reduced with the scope `all`.
-  import workflow(PLANS = examplePlans, TEXTS = Set("v37"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = false,
+  import workflow(PLANS = examplePlans, TEXTS = Set("v37"), SETUPS = List(), DROP = "", FOCUS = Set(), REDUCE = false,
     REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1, WITNESS_FLAGS = true) as v37 from "./workflow"
-  import workflow(PLANS = examplePlans, TEXTS = Set("v37"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = true,
+  import workflow(PLANS = examplePlans, TEXTS = Set("v37"), SETUPS = List(), DROP = "", FOCUS = Set(), REDUCE = true,
     REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1, WITNESS_FLAGS = true) as v37r from "./workflow"
+  import corpus_INFRA_1232_normal as INFRA_1232_normal from "./corpus/INFRA-1232-normal"
+  pure val FOCUS_PLANS = [INFRA_1232_normal::PLAN, shared, plainCycle]
+  pure val FOCUS_SETUPS = FIXTURES.select(r => Set("early", "nested", "plain-cycle").contains(r.name))
+  import workflow(PLANS = FOCUS_PLANS, TEXTS = Set("approved"), SETUPS = FOCUS_SETUPS, DROP = "", FOCUS = Set(),
+    REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 1,
+    STOPS = 0, VERSIONS = 0, DEFECTS = 1, WITNESS_FLAGS = true) as focusAll from "./workflow"
+  import workflow(PLANS = FOCUS_PLANS, TEXTS = Set("approved"), SETUPS = FOCUS_SETUPS, DROP = "", FOCUS = Set("nested"),
+    REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 1,
+    STOPS = 0, VERSIONS = 0, DEFECTS = 1, WITNESS_FLAGS = true) as focusOne from "./workflow"
+  import workflow(PLANS = FOCUS_PLANS, TEXTS = Set("approved"), SETUPS = FOCUS_SETUPS, DROP = "",
+    FOCUS = Set("INFRA-1232-normal"), REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1,
+    CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 1, STOPS = 0, VERSIONS = 0, DEFECTS = 1,
+    WITNESS_FLAGS = true) as focusCorpus from "./workflow"
+  import workflow(PLANS = FOCUS_PLANS, TEXTS = Set("approved"), SETUPS = FOCUS_SETUPS, DROP = "",
+    FOCUS = Set("INFRA-1232-normal", "nested", "plain-cycle", "not-a-setup"), REDUCE = true,
+    REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 1, STOPS = 0,
+    VERSIONS = 0, DEFECTS = 1, WITNESS_FLAGS = true) as focusGroup from "./workflow"
+  import workflow(PLANS = FOCUS_PLANS, TEXTS = Set("approved"), SETUPS = FOCUS_SETUPS, DROP = "",
+    FOCUS = Set("not-a-setup", "plans"), REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1,
+    CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 1, STOPS = 0, VERSIONS = 0, DEFECTS = 1,
+    WITNESS_FLAGS = true) as focusUnknown from "./workflow"
 
   pure def accepts(p) = w::accepts(p, "approved")
+  pure val FOCUS_EARLY = FIXTURES.select(r => r.name == "early")[0]
+  pure val FOCUS_NESTED = FIXTURES.select(r => r.name == "nested")[0]
+  // Each plan's Setup at the bounds these instances share with deep.qnt, built here rather than by workflow's
+  // planSetup, so that the expectation does not come from the code under test.
+  pure def deepPlanSetup(p) = fixture("", p, "approved",
+    noBounds.with("k", 1).with("ciTasks", taskIds(p)).with("mergeRefusals", 1).with("defects", 1), Set())
+  pure val FOCUS_CORPUS = deepPlanSetup(INFRA_1232_normal::PLAN)
+  pure val FOCUS_SHARED = deepPlanSetup(shared)
+  pure val focusEmptyPopulationTest = assert(and {
+    focusAll::planSetups == Set(FOCUS_CORPUS, FOCUS_SHARED),
+    focusAll::ownSetups == Set(FOCUS_EARLY, FOCUS_NESTED),
+    focusAll::setups == Set(FOCUS_CORPUS, FOCUS_SHARED, FOCUS_EARLY, FOCUS_NESTED)
+  })
+  pure val focusSingletonPopulationTest = assert(and {
+    focusOne::planSetups == Set(), focusOne::ownSetups == Set(FOCUS_NESTED),
+    focusOne::setups == Set(FOCUS_NESTED)
+  })
+  pure val focusCorpusPopulationTest = assert(and {
+    focusCorpus::planSetups == Set(FOCUS_CORPUS), focusCorpus::ownSetups == Set(),
+    focusCorpus::setups == Set(FOCUS_CORPUS)
+  })
+  // plain-cycle names both a refused plan and a refused fixture, so a FOCUS name admits nothing Legion refuses.
+  pure val focusGroupPopulationTest = assert(and {
+    focusGroup::planSetups == Set(FOCUS_CORPUS), focusGroup::ownSetups == Set(FOCUS_NESTED),
+    focusGroup::setups == Set(FOCUS_CORPUS, FOCUS_NESTED)
+  })
+  pure val focusUnknownPopulationTest = assert(and {
+    focusUnknown::planSetups == Set(), focusUnknown::ownSetups == Set(), focusUnknown::setups == Set()
+  })
+  // A FOCUS name selects a plan and a setup alike, so deep.qnt's one-setup refusal probes start from that setup
+  // alone only while none of its setups shares the corpus plan's name.
+  pure val focusDeepNamesTest = assert(
+    FIXTURES.concat(WITNESSES).concat(REFUSED_EXAMPLES).select(r => r.name == INFRA_1232_normal::PLAN.name) == []
+  )
+  // init draws only from planSetups and ownSetups, so a selection of one setup starts where initSetup starts it.
+  run focusSingletonInitialStateTest = all {
+    focusAll::initSetup(FOCUS_NESTED), focusOne::init
+  }.expect(focusAll::state == focusOne::state and focusOne::viol == Set())
+  run focusCorpusInitialStateTest = all {
+    focusAll::initSetup(FOCUS_CORPUS), focusCorpus::init
+  }.expect(focusAll::state == focusCorpus::state and focusCorpus::viol == Set())
   // Every cycle of needs is a cycle of waits too.
   pure val cycleTest = assert(refusals(plainCycle, "approved") == Set("cycle", "wait-cycle") and accepts(shared))
   // A need of a part of another task is refused; needs-part's is a cycle of waits too, needs-added-part's is not.

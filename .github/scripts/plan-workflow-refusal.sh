@@ -2,6 +2,8 @@
 # The setups part's hold and twelve refusal checks, on its one compile of deep.qnt.
 # Run from the repository root with PROBE=hold or one focus listed below and RUNNER_TEMP set.
 # The non-check compile step writes compiled/deep.tla and its SHA-256 sidecar there.
+# With PROBE=hold, FOCUS_NAMES is a space-separated list of setup or plan names (empty selects all).
+# HOLD_NAME names its data/log/trace files, defaulting to deep-hold-approved. Both inputs are hold-only.
 # Each run binds both constants with gen/families.ts and checks every family_data.qnt property,
 # in declaration order. Logs and violation traces stay under RUNNER_TEMP/traces for the leg's artifact.
 # Keyed probes pass only on their prescribed Completion invariant; steps-and-owner requires lastStepPass.
@@ -15,9 +17,21 @@ set -euo pipefail
 
 refuse() { printf 'plan-workflow-refusal.sh: %s\n' "$*" >&2; exit 2; }
 [[ $# == 0 && -n ${PROBE-} ]] || refuse 'set PROBE to hold or a measured refusal focus; no arguments are accepted'
-keyed= required= expected=violation focus=$PROBE
+[[ $PROBE == hold || -z ${FOCUS_NAMES+x}${HOLD_NAME+x} ]] ||
+  refuse 'FOCUS_NAMES and HOLD_NAME are accepted only with PROBE=hold'
+keyed= required= expected=violation
+focus=("$PROBE")
 case $PROBE in
-  hold) drop= focus= expected=hold ;;
+  hold)
+    drop= expected=hold
+    focus_names=${FOCUS_NAMES-} focus_pattern='^[A-Za-z0-9 -]*$'
+    [[ $focus_names =~ $focus_pattern ]] ||
+      refuse 'FOCUS_NAMES must be space-separated names of letters, digits and -'
+    IFS=' ' read -r -a focus <<< "$focus_names"
+    hold_name=${HOLD_NAME:-deep-hold-approved}
+    [[ $hold_name =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] ||
+      refuse 'HOLD_NAME must start with a letter or digit and contain only letters, digits, _ and -'
+    ;;
   both-author) drop=probe-keyed-as-written keyed=yes required=completionOnFixtures ;;
   ineligible | review-by-implementer) drop=probe-keyed-as-written keyed=yes required=completion ;;
   needs-added-part) drop=refuse-needs-part ;;
@@ -37,14 +51,16 @@ compiled=$RUNNER_TEMP/compiled/deep.tla sha256=
 if [[ -f $compiled.sha256 ]]; then read -r sha256 _ < "$compiled.sha256"; fi
 # Let the shared checker refuse a missing module or a missing/different digest, as for family data.
 
-# run <drop> <focus> <hold|violation> <name>: writes that run's data, log and trace; sets status.
+# run <drop> <hold|violation> <name> [<focus name>...]: sets status.
 run() {
-  local data=$RUNNER_TEMP/probes/$4 prefix=$RUNNER_TEMP/traces/$4
-  bun gen/families.ts probe "$1" "$2" --out "$data"
+  local drop=$1 expected=$2 name=$3
+  shift 3
+  local data=$RUNNER_TEMP/probes/$name prefix=$RUNNER_TEMP/traces/$name
+  bun gen/families.ts probe "$drop" "$@" --out "$data"
   mkdir -p -- "$(dirname -- "$prefix")"
   local -a statuses
   set +e
-  "$checker" tlc-data "$3" "$compiled" "$sha256" "$data/probe_data.tla" \
+  "$checker" tlc-data "$expected" "$compiled" "$sha256" "$data/probe_data.tla" \
     DROP=ProbeDrop FOCUS=ProbeFocus "$prefix.json" "${properties[@]}" 2>&1 | tee -- "$prefix.log"
   statuses=("${PIPESTATUS[@]}")
   set -e
@@ -84,15 +100,15 @@ named_break() {
 }
 
 probe_name=refusal-$PROBE
-if [[ $PROBE == hold ]]; then probe_name=deep-hold-approved; fi
-run "$drop" "$focus" "$expected" "$probe_name"
+if [[ $PROBE == hold ]]; then probe_name=$hold_name; fi
+run "$drop" "$expected" "$probe_name" "${focus[@]}"
 probe_status=$status
 if [[ -n $required && $probe_status == 0 ]] && ! named_break "$RUNNER_TEMP/traces/$probe_name.log"; then
   printf 'plan-workflow-refusal.sh: TLC must name %s as the broken invariant: fail\n' "$required" >&2
   probe_status=1
 fi
 if [[ -n $keyed ]]; then
-  run refuse-attester-keyed "$focus" violation "$probe_name-substitution"
+  run refuse-attester-keyed violation "$probe_name-substitution" "${focus[@]}"
   if [[ $status != 1 ]] || ! completed_hold "$RUNNER_TEMP/traces/$probe_name-substitution.log"; then
     printf 'plan-workflow-refusal.sh: substitution control must fail after a completed nonempty hold (checker exit %s): fail\n' "$status" >&2
     exit 1

@@ -11,7 +11,7 @@ module fault_basis {
   const CI_FAILURES: int
   import plan_form.REDUCE_ALL from "./plan_form"
   import examples.examplePlans from "./examples"
-  import workflow(PLANS = examplePlans, TEXTS = Set(POLICY), SETUPS = List(), DROP = FAULT, FOCUS = "",
+  import workflow(PLANS = examplePlans, TEXTS = Set(POLICY), SETUPS = List(), DROP = FAULT, FOCUS = Set(),
     REDUCE = REDUCED, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = CI_FAILURES, CLEANUPS = 1,
     MERGE_REFUSALS = 0, STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as wf from "./workflow"
   invariant completion = wf::completion

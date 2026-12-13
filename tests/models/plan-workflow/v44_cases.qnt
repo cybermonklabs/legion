@@ -5,7 +5,7 @@ module v44_cases {
   const CASE: Setup
   const FAULT: str
   import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [CASE.with("reduce", false)],
-    DROP = FAULT, FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    DROP = FAULT, FOCUS = Set(), REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
     CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0,
     WITNESS_FLAGS = true) as w from "./workflow"
 

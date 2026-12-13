@@ -89,7 +89,7 @@ export function deadendsModule(
     `module ${name} {`,
     `  ${imp}`,
     '  import plan_form.REDUCE_ALL from "./plan_form"',
-    `  import workflow(PLANS = ${plans}, TEXTS = Set("${text}"), SETUPS = [], DROP = "${drop}", FOCUS = "",`,
+    `  import workflow(PLANS = ${plans}, TEXTS = Set("${text}"), SETUPS = [], DROP = "${drop}", FOCUS = Set(),`,
     "    REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,",
     `    STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = ${flags}) as wf from "./workflow"`,
     "  var marked: bool",

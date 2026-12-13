@@ -26,14 +26,19 @@ for binding in 'CONSTANT DROP <- ProbeDrop' 'CONSTANT FOCUS <- ProbeFocus'; do
   grep -qxF -- "$binding" "$config" || { echo 'Error: unbound probe constant'; exit 150; }
 done
 data=$(dirname -- "$wrapper")/probe_data.tla
+grep -Eq '^ProbeDrop == "[a-z0-9-]*"$' "$data" || { echo 'Error: missing drop string'; exit 150; }
+grep -Eq '^ProbeFocus == \{("[A-Za-z0-9-]+"(, "[A-Za-z0-9-]+")*)?\}$' "$data" ||
+  { echo 'Error: missing focus set'; exit 150; }
 drop=$(sed -n 's/^ProbeDrop == "\([a-z0-9-]*\)"$/\1/p' "$data")
-focus=$(sed -n 's/^ProbeFocus == "\([a-z0-9-]*\)"$/\1/p' "$data")
+focus=$(sed -n 's/^ProbeFocus == {\(.*\)}$/\1/p' "$data")
+printf 'Consumed ProbeFocus == {%s}\n' "$focus"
+focus=${focus//\"/}
 route=probe
 if [[ $drop == refuse-attester-keyed ]]; then route=control; fi
 mode=$(cat "$CASE_ROOT/$route")
 if [[ $mode == remove-compiled ]]; then rm -- "$RUNNER_TEMP/compiled/deep.tla"; mode=normal; fi
 if [[ $mode == normal ]]; then
-  if [[ -z $focus || $route == control ]]; then mode=hold; else mode=violation; fi
+  if [[ -z $drop || $route == control ]]; then mode=hold; else mode=violation; fi
 fi
 case $mode in
   tool-error) echo 'Error: Parsing or semantic analysis failed.'; exit 150 ;;
@@ -85,11 +90,13 @@ fixture() {
   printf 'normal\n' > "$dir/probe"
   printf 'normal\n' > "$dir/control"
 }
-# invoke <focus>: the production helper, with the real generator/checker and only TLC replaced.
+# invoke <probe> [<env assignment>...]: the real helper/generator/checker with only TLC replaced.
 invoke() {
+  local probe=$1
+  shift
   set +e
-  out=$(cd "$repo" && env PROBE="$1" RUNNER_TEMP="$dir" CASE_ROOT="$dir" \
-    JAVA_HOME="$work/jdk" QUINT_HOME="$work/quint" APALACHE_VERSION=fake \
+  out=$(cd "$repo" && env -u FOCUS_NAMES -u HOLD_NAME PROBE="$probe" RUNNER_TEMP="$dir" CASE_ROOT="$dir" \
+    JAVA_HOME="$work/jdk" QUINT_HOME="$work/quint" APALACHE_VERSION=fake "$@" \
     bash "$script_dir/plan-workflow-refusal.sh" 2>&1)
   status=$?
   set -e
@@ -101,6 +108,8 @@ for focus in both-author ineligible review-by-implementer needs-added-part owner
   fixture "$focus"
   invoke "$focus"
   check 'the check accepts its expected verdict' "$(is "$status" 0)"
+  check 'TLC consumes the singleton focus set' \
+    "$(is "$([[ $out == *"Consumed ProbeFocus == {\"$focus\"}"* ]] && echo yes || echo no)" yes)"
   prefix=$dir/traces/refusal-$focus
   check 'the probe log is retained' "$(is "$([[ -s $prefix.log ]] && echo yes || echo no)" yes)"
   check 'the violation trace is retained' "$(is "$([[ -s $prefix.json ]] && echo yes || echo no)" yes)"
@@ -112,11 +121,76 @@ for focus in both-author ineligible review-by-implementer needs-added-part owner
   esac
 done
 
-echo 'case: the existing setups hold binds empty constants on the same compiled module'
+echo 'case: the existing setups hold binds the empty drop string and focus set'
 fixture hold
 invoke hold
 check 'the nonempty hold passes' "$(is "$status" 0)"
 check 'the normal hold log is retained' "$(is "$([[ -s $dir/traces/deep-hold-approved.log ]] && echo yes || echo no)" yes)"
+check 'TLC consumes the empty focus set' \
+  "$(is "$([[ $out == *'Consumed ProbeFocus == {}'* ]] && echo yes || echo no)" yes)"
+
+echo 'case: empty hold inputs retain the whole-population binding and default trace name'
+fixture hold-empty
+invoke hold FOCUS_NAMES= HOLD_NAME=
+check 'the hold passes' "$(is "$status" 0)"
+check 'TLC consumes the empty focus set' \
+  "$(is "$([[ $out == *'Consumed ProbeFocus == {}'* ]] && echo yes || echo no)" yes)"
+check 'the default log is retained' \
+  "$(is "$([[ -s $dir/traces/deep-hold-approved.log ]] && echo yes || echo no)" yes)"
+
+echo 'case: a singleton hold uses its setup name without changing the default trace name'
+fixture hold-singleton
+invoke hold FOCUS_NAMES=nested
+check 'the hold passes' "$(is "$status" 0)"
+check 'TLC consumes the named setup alone' \
+  "$(is "$([[ $out == *'Consumed ProbeFocus == {"nested"}'* ]] && echo yes || echo no)" yes)"
+check 'the default log is retained' \
+  "$(is "$([[ -s $dir/traces/deep-hold-approved.log ]] && echo yes || echo no)" yes)"
+
+echo 'case: grouped and corpus-only holds keep independent data and logs'
+fixture hold-group
+invoke hold 'FOCUS_NAMES=nested INFRA-1232-normal' HOLD_NAME=deep-group-approved
+check 'the grouped hold passes' "$(is "$status" 0)"
+check 'TLC consumes the setup and plan names as one set' \
+  "$(is "$([[ $out == *'Consumed ProbeFocus == {"nested", "INFRA-1232-normal"}'* ]] && echo yes || echo no)" yes)"
+invoke hold FOCUS_NAMES=INFRA-1232-normal HOLD_NAME=deep-corpus-approved
+check 'the corpus hold passes' "$(is "$status" 0)"
+check 'TLC consumes the corpus plan name alone' \
+  "$(is "$([[ $out == *'Consumed ProbeFocus == {"INFRA-1232-normal"}'* ]] && echo yes || echo no)" yes)"
+check 'both logs and data modules are retained separately' \
+  "$(is "$([[ -s $dir/traces/deep-group-approved.log && -s $dir/traces/deep-corpus-approved.log &&
+    -s $dir/probes/deep-group-approved/probe_data.tla && -s $dir/probes/deep-corpus-approved/probe_data.tla ]] &&
+    echo yes || echo no)" yes)"
+
+echo 'case: a focus with no initial states cannot pass a hold'
+fixture hold-unknown
+printf 'empty\n' > "$dir/probe"
+invoke hold FOCUS_NAMES=not-a-setup
+check 'an empty hold fails' "$(is "$status" 1)"
+check 'the unknown name was passed without an all-population fallback' \
+  "$(is "$([[ $out == *'Consumed ProbeFocus == {"not-a-setup"}'* ]] && echo yes || echo no)" yes)"
+
+for probe in both-author ineligible review-by-implementer needs-added-part owner-and-implementation \
+  steps-and-owner no-attester merge-cycle early-merge-cycle plain-cycle refused-merge needs-part; do
+  for input in FOCUS_NAMES=nested FOCUS_NAMES= HOLD_NAME=deep-group-approved HOLD_NAME=; do
+    echo "case: $probe refuses the hold-only input $input"
+    fixture "hold-input-$probe-${input%%=*}-${input#*=}"
+    invoke "$probe" "$input"
+    check 'the input refuses before checking' "$(is "$status" 2)"
+    check 'no check evidence is fabricated' \
+      "$(is "$([[ -d $dir/traces ]] && echo present || echo absent)" absent)"
+  done
+done
+
+for input in 'FOCUS_NAMES=nested "bad"' 'FOCUS_NAMES=nested/plain' 'FOCUS_NAMES=nested_name' \
+  $'FOCUS_NAMES=nested\nINFRA-1232-normal' HOLD_NAME=../escape HOLD_NAME=bad/name; do
+  echo 'case: malformed hold input refuses before writing evidence'
+  fixture hold-invalid
+  invoke hold "$input"
+  check 'the malformed input refuses' "$(is "$status" 2)"
+  check 'no check evidence is fabricated' \
+    "$(is "$([[ -d $dir/traces ]] && echo present || echo absent)" absent)"
+done
 
 for mode in tool-error killed truncated empty queue no-count no-completion mixed-error wrong-exit violation; do
   echo "case: substitution control rejects $mode rather than accepting any nonzero checker status"

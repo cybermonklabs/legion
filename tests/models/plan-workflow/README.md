@@ -168,7 +168,10 @@ The INFRA-1232 normal jobs have check-run names `formal-models-deep / plan-workf
   In a build Job of 4 CPUs, a compile takes about an hour whatever its plans: 3,812 s for this module with none, and 3,822 s and 3,881 s for one and eight plans.
   GitHub's runner is slower: on `ubuntu-24.04-arm` in run 48592901212, the compile step took 8,438 s and the job 8,484 s, 141.4 minutes, so the job's limit is 283 minutes, twice that.
 - The setups part compiles `deep.qnt` once in a non-check step, with the patched compile, into `$RUNNER_TEMP/compiled/deep.tla`.
-  The existing normal check holds all 34 properties on that module with `DROP` and `FOCUS` bound to empty strings.
+  The existing normal check holds all 34 properties on that module with `DROP` bound to the empty string and `FOCUS` to the empty set, which selects every admitted setup.
+  `FOCUS` is a set of names: a nonempty set selects each admitted setup of `deep.qnt` whose name it holds and each admitted plan setup whose `Plan.name` it holds, and a name that names neither selects nothing.
+  The corpus plan's name is `INFRA-1232-normal`, so `FOCUS = Set("INFRA-1232-normal")` selects INFRA-1232 normal alone; a plan setup's own `Setup.name` stays `""`.
+  The helper's `FOCUS_NAMES` and `HOLD_NAME` hold one such group on the same compile ([Refusals](#refusals)).
   Each of the twelve refusal checks below uses the same compile with its own data bindings.
   `.github/scripts/plan-workflow-refusal.sh` generates each data module and reads every property from `family_data.qnt`, in declaration order.
   The family hold remains on the separate compiled family module with INFRA-1232 normal as data, at the family's unchanged bounds.
@@ -335,12 +338,27 @@ Run one declared probe from the repository root after the setups compile and too
 PROBE=both-author .github/scripts/plan-workflow-refusal.sh
 ```
 
-Set `PROBE` to any focus in the table, or to `hold` for the existing normal setups hold.
-The helper generates `probe_data.tla` under a focus-specific runner temporary directory and binds both `DROP=ProbeDrop` and `FOCUS=ProbeFocus`.
-It reads the compile's SHA-256 sidecar, and the shared checker refuses a missing module or a different digest.
-It performs no compile, retry or alternate check.
+Set `PROBE` to any focus in the table, or to `hold` for the normal setups hold.
+The helper generates `probe_data.tla` under a run-specific runner temporary directory and binds `DROP=ProbeDrop`, a string, and `FOCUS=ProbeFocus`, a TLA+ set of names.
+Each refusal probe binds the set of its one setup, which names no plan of `deep.qnt`, so the probe starts from that setup alone.
+With `PROBE=hold`, `FOCUS_NAMES` lists setup and plan names separated by spaces, and the hold binds that set; unset or empty, it binds the empty set, the whole population.
+`HOLD_NAME` names that hold's data directory, log and trace under `$RUNNER_TEMP`, `deep-hold-approved` by default; it starts with a letter or digit and contains only letters, digits, `_` and `-`.
+The helper refuses `FOCUS_NAMES` or `HOLD_NAME` with any other `PROBE`, even when empty, and refuses a focus name that is not letters, digits and `-`.
+
+```bash
+PROBE=hold FOCUS_NAMES='INFRA-1232-normal' HOLD_NAME=deep-corpus-approved .github/scripts/plan-workflow-refusal.sh
+```
+
+For a mixed group, use `FOCUS_NAMES='nested INFRA-1232-normal'` with a different `HOLD_NAME` so neither run overwrites the other's evidence.
+The generator's direct form is `bun tests/models/plan-workflow/gen/families.ts probe <drop> [<focus name>...] --out <dir>`, with each name a separate argument; no names writes `ProbeFocus == {}`.
+
+The helper reads the compile's SHA-256 sidecar, and the shared checker refuses a missing module or a different digest.
+The helper performs no compile, retry or alternate check.
 An expected violation requires TLC exit 12 and a listed invariant named as broken; the keyed probes and `steps-and-owner` additionally require their exact names above.
-The normal hold with empty bindings is still uncompleted at the measurement head, not a pass inferred from these probes.
+The normal hold with the empty drop and focus is still uncompleted at the measurement head, not a pass inferred from these probes.
+`workflow_test.qnt` compares the selected Setup records for empty, singleton, corpus-only, grouped and unknown-name selections, with a refused plan and fixture kept out even when named.
+Its singleton and corpus-only tests call the real `init` and compare the complete starting state against `initSetup` on the original Setup.
+The generator tests check the TLA+ set values, and the helper test reads those generated bindings through the shared checker's wrapper with only TLC replaced.
 
 
 ### The modules of R4's two runs

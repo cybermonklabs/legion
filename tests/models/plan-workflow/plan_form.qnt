@@ -89,7 +89,7 @@ module plan_form {
     k: int, ciFails: int, ciTasks: Set[int], cleanups: int, mergeRefusals: int,
     stops: int, versions: int, defects: int, reviewCap: int, hookEvery: int
   }
-  // A setup of the model: its name (workflow.qnt, `FOCUS`; "" for a plan of `PLANS`), a plan, the
+  // A setup of the model: its name (selected by workflow.qnt's FOCUS; "" for a plan selected by Plan.name), a plan, the
   // text that runs it, its bounds and whether Legion's moves run to quiescence first, all but those of
   // the module's `REDUCE_OUTSIDE` (workflow.qnt, `othersMayAct`). `twins` names each property whose
   // twin (workflow.qnt, `onFixtures`) reads this setup: a fixture of examples.qnt `FIXTURES` names them,

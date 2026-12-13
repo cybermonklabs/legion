@@ -2,8 +2,8 @@
 // dispatch://INFRA-3570/spec at version 50, every move of Legion to quiescence (REDUCE, with the scope `all`:
 // REDUCE_ALL), the setups of examples.qnt (FIXTURES and WITNESSES) with their own bounds, and the corpus plan
 // INFRA-1232 normal with one failed report per step and no other act of the environment or the owner. It drops no
-// fault (DROP and FOCUS ""). TLC runs each module alone in its file: `quint verify` writes the types of every module
-// of its file in one string.
+// fault (DROP "", FOCUS Set()). TLC runs each module alone in its file: `quint verify` writes the types of every
+// module of its file in one string.
 module plan_workflow {
   import plan_form.REDUCE_ALL from "./plan_form"
   import examples.FIXTURES from "./examples"
@@ -11,7 +11,7 @@ module plan_workflow {
   import corpus_INFRA_1232_normal as INFRA_1232_normal from "./corpus/INFRA-1232-normal"
   import workflow(PLANS = [INFRA_1232_normal::PLAN],
     TEXTS = Set("approved"),
-    SETUPS = FIXTURES.concat(WITNESSES), DROP = "", FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL,
+    SETUPS = FIXTURES.concat(WITNESSES), DROP = "", FOCUS = Set(), REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL,
     K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0,
     WITNESS_FLAGS = true) as wf from "./workflow"
 

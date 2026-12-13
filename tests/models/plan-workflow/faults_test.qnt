@@ -16,7 +16,7 @@ module faults_test {
   // fix-step-order under the deeper run's reading of the reduction (deep.qnt, REDUCE_CHAINS_UNCODED):
   // fault_basis with `chains+uncoded` in place of `all`.
   import plan_form.REDUCE_CHAINS_UNCODED from "./plan_form"
-  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "fix-step-order", FOCUS = "",
+  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "fix-step-order", FOCUS = Set(),
     REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1,
     STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as fsc from "./workflow"
   import fault_basis(POLICY = "approved", FAULT = "fix-only-push", REDUCED = false, CI_FAILURES = 1) as fp from "./faults"
@@ -74,64 +74,64 @@ module faults_test {
   // v2-retro-once needs GitHub's refusal of a merge, but fault_basis sets MERGE_REFUSALS = 0.
   // These workflow.qnt instances use that adapter's other bounds, unreduced and reduced.
   import plan_form.REDUCE_ALL from "./plan_form"
-  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "v2-retro-once", FOCUS = "",
+  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "v2-retro-once", FOCUS = Set(),
     REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
     VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vo from "./workflow"
-  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "v2-retro-once", FOCUS = "",
+  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "v2-retro-once", FOCUS = Set(),
     REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
     VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vor from "./workflow"
   // v3-return-together runs plan p6031 (examples.qnt, `returnsTogether`), which is no plan of examplePlans that
   // fault_basis binds: workflow.qnt bound as fault_basis binds it, on that plan, unreduced and reduced.
   import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = List(), DROP = "v3-return-together",
-    FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 0,
+    FOCUS = Set(), REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 0,
     STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vrt from "./workflow"
   import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = List(), DROP = "v3-return-together",
-    FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 0,
+    FOCUS = Set(), REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 0,
     STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vrtr from "./workflow"
   // Additional v3-return-together regressions on replay-forward (p7056). The catalog's primary fixture remains
   // returns-together (p6031), and these check the same underlying onlyAllowedStarts property.
   import workflow(PLANS = [replayForward], TEXTS = Set("approved"), SETUPS = [], DROP = "v3-return-together",
-    FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,
+    FOCUS = Set(), REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,
     STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as v3rf from "./workflow"
   // As with vrt/vrtr, the `all` reduction acquires each ready step before another report. CI_FAILS=1 avoids R1's
   // nondeterministic CI pass when a task reaches Last; no CI failure occurs in the test.
   import workflow(PLANS = [replayForward], TEXTS = Set("approved"), SETUPS = [], DROP = "v3-return-together",
-    FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 0, MERGE_REFUSALS = 0,
+    FOCUS = Set(), REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 0, MERGE_REFUSALS = 0,
     STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as v3rfr from "./workflow"
   // v4-return-ends-replay runs plan p6031 too: workflow.qnt bound as fault_basis binds it, on that plan, unreduced,
   // and reduced under the scope `chains+uncoded`, the deeper run's, in which TLC found the break (finding 9). Under
   // `all`, where `acquire` runs to quiescence, the replayed tester starts as soon as its replay opens, before task 0's
   // failure can return task 1, so these acts are not open to that scope.
   import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = List(), DROP = "v4-return-ends-replay",
-    FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 0,
+    FOCUS = Set(), REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 0,
     STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vre from "./workflow"
   import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = List(), DROP = "v4-return-ends-replay",
-    FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 1, CLEANUPS = 1,
+    FOCUS = Set(), REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 1, CLEANUPS = 1,
     MERGE_REFUSALS = 0, STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vrec from "./workflow"
   // refuse-needs-part runs plan needs-added-part (examples.qnt, `needsAddedPart`), which is no plan of examplePlans:
   // workflow.qnt bound as fault_basis binds it, on that plan, unreduced and reduced.
   import workflow(PLANS = [needsAddedPart], TEXTS = Set("approved"), SETUPS = List(), DROP = "refuse-needs-part",
-    FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 0,
+    FOCUS = Set(), REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 0,
     STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as rp from "./workflow"
   import workflow(PLANS = [needsAddedPart], TEXTS = Set("approved"), SETUPS = List(), DROP = "refuse-needs-part",
-    FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 0,
+    FOCUS = Set(), REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 0,
     STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as rpr from "./workflow"
   // fail-records-verdicts: case 1 of the comparison of root spec version 40 with the model's variant4, on plan
   // multitarget, with fault_basis's bounds but no refused merge: GitHub's refusal of task 2's merge, which the merger
   // starts once task 2's last step passed (merger-at-attested), would stop task 2 with its owner told.
   import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "fail-records-verdicts",
-    FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 0,
+    FOCUS = Set(), REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 0,
     STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as frv from "./workflow"
   import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "fail-records-verdicts",
-    FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 0,
+    FOCUS = Set(), REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 0,
     STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as frvr from "./workflow"
   // return-shares-rework: case 2 of that comparison, on plan p6031 with one CI failure for each task and every other
   // count 0.
   import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = List(), DROP = "return-shares-rework",
-    FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 0, MERGE_REFUSALS = 0,
+    FOCUS = Set(), REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 0, MERGE_REFUSALS = 0,
     STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as rsw from "./workflow"
   import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = List(), DROP = "return-shares-rework",
-    FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 0, MERGE_REFUSALS = 0,
+    FOCUS = Set(), REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 0, MERGE_REFUSALS = 0,
     STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as rswr from "./workflow"
   import fault_basis(POLICY = "approved", FAULT = "refuse-steps-and-owner", REDUCED = false, CI_FAILURES = 1) as ro from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "refuse-steps-and-owner", REDUCED = true, CI_FAILURES = 1) as ror from "./faults"
@@ -145,38 +145,38 @@ module faults_test {
   import fault_basis(POLICY = "approved", FAULT = "action-restart", REDUCED = true, CI_FAILURES = 1) as arr from "./faults"
   pure val VERSION_CYCLE = FIXTURES.select(r => r.name == "version-cycle")[0]
   import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_CYCLE.with("reduce", false)],
-    DROP = "version-wait-cycle", FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    DROP = "version-wait-cycle", FOCUS = Set(), REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
     CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as vwc from "./workflow"
   import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_CYCLE],
-    DROP = "version-wait-cycle", FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    DROP = "version-wait-cycle", FOCUS = Set(), REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
     CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as vwcr from "./workflow"
   pure val VERSION_ADD_CYCLE = FIXTURES.select(r => r.name == "version-add-cycle")[0]
   pure val VERSION_EDITABLE = FIXTURES.select(r => r.name == "version-editable")[0]
   pure val VERSION_OWNER = FIXTURES.select(r => r.name == "version-owner")[0]
   pure val VERSION_REFERENCE = FIXTURES.select(r => r.name == "version-reference")[0]
   import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_ADD_CYCLE.with("reduce", false)],
-    DROP = "version-add-wait-cycle", FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    DROP = "version-add-wait-cycle", FOCUS = Set(), REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
     CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as vac from "./workflow"
   import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_ADD_CYCLE],
-    DROP = "version-add-wait-cycle", FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    DROP = "version-add-wait-cycle", FOCUS = Set(), REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
     CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as vacr from "./workflow"
   import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_EDITABLE.with("reduce", false)],
-    DROP = "version-task-editable", FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    DROP = "version-task-editable", FOCUS = Set(), REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
     CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as ved from "./workflow"
   import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_EDITABLE],
-    DROP = "version-task-editable", FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    DROP = "version-task-editable", FOCUS = Set(), REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
     CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as vedr from "./workflow"
   import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_OWNER.with("reduce", false)],
-    DROP = "version-task-owner", FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    DROP = "version-task-owner", FOCUS = Set(), REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
     CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as von from "./workflow"
   import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_OWNER],
-    DROP = "version-task-owner", FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    DROP = "version-task-owner", FOCUS = Set(), REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
     CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as vonr from "./workflow"
   import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_REFERENCE.with("reduce", false)],
-    DROP = "version-references", FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    DROP = "version-references", FOCUS = Set(), REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
     CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as vrf from "./workflow"
   import workflow(PLANS = [], TEXTS = Set("approved"), SETUPS = [VERSION_REFERENCE],
-    DROP = "version-references", FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
+    DROP = "version-references", FOCUS = Set(), REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0,
     CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as vrfr from "./workflow"
   action addedVersionCiPassed(t) = if (vacr::state.ci.get(t) == "pass")
     all { vacr::state' = vacr::state, vacr::viol' = vacr::viol } else vacr::ciReport(t, "pass")

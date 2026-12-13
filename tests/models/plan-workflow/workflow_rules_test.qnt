@@ -12,12 +12,12 @@ module workflow_rules_test {
   import plan_form.Setup from "./plan_form"
   import examples.* from "./examples"
   // The approved text, unreduced.
-  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = false,
+  import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = Set(), REDUCE = false,
     REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1, WITNESS_FLAGS = true) as w from "./workflow"
   // The same plan with one CI failure for each task and every other count 0: case 2 of the comparison of root spec
   // version 40 with the model's variant4 (the rule return-shares-rework), and the rule return-waits-fix.
-  import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "",
+  import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = Set(),
     REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0,
     VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as c2 from "./workflow"
   // Fixtures of examples.qnt that the tests of version 40's rules start from (`initSetup`), each with its own plan,
@@ -76,29 +76,29 @@ module workflow_rules_test {
       VERSION_CYCLE, VERSION_RUNNING, VERSION_OWNER, VERSION_STOPPED, VERSION_SLOT, VERSION_ADD_CYCLE,
       VERSION_EDITABLE, VERSION_FOREIGN, VERSION_REFERENCE, VERSION_NEED, VERSION_NESTED, VERSION_NESTED_ADD,
       VERSION_DESCENDANTS, VERSION_ORPHAN, VERSION_STEP_RUNNING, VERSION_STEP_FOREIGN_RUNNING,
-      VERSION_STEP_WAITING, VERSION_STEP_FOREIGN], DROP = "", FOCUS = "", REDUCE = true,
+      VERSION_STEP_WAITING, VERSION_STEP_FOREIGN], DROP = "", FOCUS = Set(), REDUCE = true,
     REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0, STOPS = 0, VERSIONS = 0,
     DEFECTS = 0, WITNESS_FLAGS = true) as wx from "./workflow"
   import workflow(PLANS = [], TEXTS = Set("approved"),
-    SETUPS = [VERSION_STEP_RUNNING.with("reduce", true)], DROP = "version-task-editable", FOCUS = "",
+    SETUPS = [VERSION_STEP_RUNNING.with("reduce", true)], DROP = "version-task-editable", FOCUS = Set(),
     REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 0, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,
     STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as stepEditable from "./workflow"
   import workflow(PLANS = [], TEXTS = Set("approved"),
-    SETUPS = [VERSION_STEP_FOREIGN.with("reduce", true)], DROP = "version-task-owner", FOCUS = "",
+    SETUPS = [VERSION_STEP_FOREIGN.with("reduce", true)], DROP = "version-task-owner", FOCUS = Set(),
     REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 0, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,
     STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as stepOwned from "./workflow"
   // Regression of the 24-state owner-return trace on INFRA-57 normal: its planner has not run when CI fails.
   import corpus_INFRA_57_normal as INFRA_57_normal from "./corpus/INFRA-57-normal"
-  import workflow(PLANS = [INFRA_57_normal::PLAN], TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "",
+  import workflow(PLANS = [INFRA_57_normal::PLAN], TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = Set(),
     REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
     VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as ir from "./workflow"
   // Semantic controls for rules whose absence need not break one of R2's properties. Each checks the former
   // behavior with exactly one rule dropped, and fails when that DROP is restored to "".
   import workflow(PLANS = [independent], TEXTS = Set("approved"), SETUPS = [], DROP = "merger-at-attested",
-    FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,
+    FOCUS = Set(), REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 0, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,
     STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = true) as mat from "./workflow"
   import workflow(PLANS = [returnsTogether], TEXTS = Set("approved"), SETUPS = [], DROP = "replay-ended-notice",
-    FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1,
+    FOCUS = Set(), REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1,
     STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as ren from "./workflow"
 
   action report(s, pushes) = w::acquire(s).then(w::pass(s, pushes))
