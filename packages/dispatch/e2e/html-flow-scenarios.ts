@@ -759,7 +759,9 @@ export async function observeEditor(editor: Locator): Promise<void> {
       "copy",
       "cut",
       "paste",
+      "dragstart",
       "drop",
+      "dragend",
     ]) {
       root.addEventListener(type, (event) => {
         const transfer =
@@ -775,6 +777,9 @@ export async function observeEditor(editor: Locator): Promise<void> {
           dom: root.innerHTML,
           selection: handle.view.state.selection.toJSON(),
           storedMarks: handle.view.state.storedMarks?.map((mark) => mark.toJSON()) ?? null,
+          dragging: handle.view.dragging
+            ? { move: handle.view.dragging.move, slice: handle.view.dragging.slice.toJSON() }
+            : null,
           clipboard:
             transfer === null || transfer === undefined
               ? undefined
@@ -2880,6 +2885,15 @@ export async function interactionScenario(
     .filter({ hasText: /^Between ordered lists\.$/ })
     .first();
   await expect(target).toBeVisible();
+  // Native node selection activates the draggable affordance before the held-pointer move.
+  await atom.click();
+  await expect(atom).toHaveClass(/ProseMirror-selectednode/);
+  await expect(atom).toHaveAttribute("draggable", "true");
+  const selected = await evidence.capture(editor, "source selected before native drag");
+  expect(selected.doc, "selecting the source does not change its document or IDs").toEqual(
+    states.at(-1)?.doc
+  );
+  const dragEventStart = (await editorEvents(page)).length;
   // The pointer act needs the visible target's current coordinates, not a choice between UI states.
   const to = await target.boundingBox();
   // The pointer act needs the visible atom's current coordinates, not a choice between UI states.
@@ -2890,19 +2904,39 @@ export async function interactionScenario(
   await page.mouse.move(from.x + from.width / 2 + 8, from.y + 4, { steps: 4 });
   await page.mouse.move(to.x + to.width - 3, to.y + to.height / 2, { steps: 15 });
   await page.mouse.up();
-  states.push(await evidence.capture(editor, "native atom drag"));
-  expect(occurrences(states.at(-1)!.doc).filter((one) => one.value === value)).toHaveLength(8);
+  const dropped = await evidence.capture(editor, "native atom drag");
+  states.push(dropped);
+  const dragEvents = (await editorEvents(page)).slice(dragEventStart) as {
+    kind: string;
+    trusted?: boolean;
+    dragging?: { move: boolean } | null;
+  }[];
   expect(
-    occurrences(states.at(-1)!.doc).some(
-      (one) =>
-        one.value === value &&
-        one.depth === 0 &&
-        !one.only &&
-        one.before.some((part) => part.text?.includes("Between ordered lists."))
-    )
+    dragEvents.some((event) => event.kind === "dragstart" && event.trusted),
+    "Undo needs an actual native dragstart, not an older pasted fixture"
   ).toBe(true);
+  expect(
+    dragEvents.some((event) => event.kind === "drop" && event.trusted),
+    "the selected source must reach the editor through a native drop"
+  ).toBe(true);
+  expect(
+    dragEvents.some((event) => event.dragging?.move),
+    "ProseMirror must handle a move rather than a copied slice"
+  ).toBe(true);
+  expect(dropped.doc, "a native drop actually changes the document").not.toEqual(selected.doc);
+  expect(occurrences(dropped.doc).filter((one) => one.value === value)).toHaveLength(8);
   await page.keyboard.press("ControlOrMeta+z");
   states.push(await evidence.capture(editor, "Undo atom drag"));
+  const moved = occurrences(dropped.doc).find(
+    (one) => one.value === value && one.path.length === 2
+  );
+  expect(moved?.only, "main places the moved atom in its own root paragraph").toBe(true);
+  const movedIndex = moved?.path[0];
+  if (movedIndex === undefined) throw new Error("the native move has no root HTML paragraph");
+  expect(
+    dropped.doc.content?.[movedIndex + 1]?.content,
+    "the original target words follow the moved HTML paragraph, as on main"
+  ).toEqual([{ type: "text", text: "Between ordered lists." }]);
   await selectHTML(editor, value);
   await page.keyboard.type("Zed");
   const typed = await evidence.capture(editor, "typing before restored atom");
