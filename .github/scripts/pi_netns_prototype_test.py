@@ -49,6 +49,7 @@ def host_snapshot(firewall4, firewall6):
     with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR")) as directory:
         p = supervisor.Prototype.__new__(supervisor.Prototype)
         p.nsfd, p.firewall_snapshots, p.restoring = 15, [], False
+        p.interface_snapshots, p.route_snapshots, p.before = {}, {}, None
         p.directory = Path(directory)
         p.report = {"phase": "preflight"}
         p.save = lambda: None
@@ -261,6 +262,7 @@ class ParserControls(unittest.TestCase):
 
     def test_original_stopped_objects_are_preserved_without_publishing_config(self):
         p = supervisor.Prototype.__new__(supervisor.Prototype)
+        p.baseline_docker_interfaces = None
         row = canary()
         row["State"] = {"Status": "exited", "Running": False, "Restarting": False}
         row["HostConfig"]["RestartPolicy"] = {"Name": "no"}
@@ -584,6 +586,7 @@ class FirewallArtifactControls(unittest.TestCase):
         p.root, p.env = ROOT, {"PATH": os.defpath, "NATIVE_ENV": "must-not-enter-firewall-artifact"}
         p.uid, p.gid = os.getuid(), os.getgid()
         p.nsfd, p.restoring, p.firewall_snapshots = 15, False, []
+        p.interface_snapshots, p.route_snapshots, p.before = {}, {}, None
         p.report = {"schema": 1, "prototype_only": True, "ownership_proven": False, "phase": "preflight",
                     "facts": [{"kind": "source", "head": "1" * 40, "run_id": 123, "attempt": 1}]}
         p.document = lambda argv: []
@@ -1215,6 +1218,9 @@ class LifecycleControls(unittest.TestCase):
         p.directory = Path(self.temporary.name)
         p.out = None
         p.firewall_snapshots = []
+        p.interface_snapshots, p.baseline_docker_interfaces = {}, None
+        p.route_snapshots = {}
+        p.canary_activity_started = False
         p.restored, p.restoring, p.mutated = False, False, True
         p.bazel, p.bazel_private_started, p.nsfd = "original-bazel", True, 15
         p.namespace, p.keeper_pipe, p.keeper_pid = 44, 14, 900
@@ -1958,6 +1964,479 @@ class LifecycleControls(unittest.TestCase):
                 os.close(writer)
             if held is not None:
                 held.close()
+
+
+class InterfaceRestorationControls(unittest.TestCase):
+    def setUp(self):
+        LifecycleControls.setUp(self)
+        LifecycleControls.without_keeper(self)
+        p = self.p
+        p.cancelled = None
+        p.report = {"facts": p.events, "phase": "preflight"}
+        self.links = [
+            {"ifname": "eth0", "ifindex": 2, "flags": ["UP", "LOWER_UP"], "mtu": 1500,
+             "address": "02:00:00:00:00:01",
+             "addr_info": [{"family": "inet", "local": "192.0.2.2", "prefixlen": 24,
+                            "scope": "global", "label": "eth0"}]},
+            {"ifname": "docker0", "ifindex": 3, "flags": ["NO-CARRIER", "BROADCAST", "UP"],
+             "mtu": 1500, "address": "02:00:00:00:00:02", "addr_info": []},
+            {"ifname": "engine-link", "ifindex": 4, "master": "docker0", "flags": ["UP"],
+             "mtu": 1500, "address": "02:00:00:00:00:03", "addr_info": []}]
+        self.networks = [
+            {"Id": "1" * 64, "Name": "bridge", "Driver": "bridge", "Scope": "local",
+             "Options": {"com.docker.network.bridge.name": "docker0",
+                         "com.docker.network.bridge.default_bridge": "true"}},
+            {"Id": "2" * 64, "Name": "custom", "Driver": "bridge", "Scope": "local",
+             "Options": {"com.docker.network.bridge.name": "engine-link"}}]
+        self.routes4, self.routes6 = [], []
+        self.firewall4 = self.firewall6 = FIREWALL_DUMP
+
+        def docker(*args):
+            if args == ("network", "ls", "-q", "--no-trunc"):
+                return "\n".join(row["Id"] for row in self.networks)
+            if args in (("ps", "-aq", "--no-trunc"), ("volume", "ls", "-q")):
+                return ""
+            raise AssertionError(("unexpected-docker-command", args))
+
+        def document(argv):
+            if argv == ["ip", "-j", "address", "show"]:
+                return copy.deepcopy(self.links)
+            if argv == ["ip", "-j", "route", "show", "table", "all"]:
+                return copy.deepcopy(self.routes4)
+            if argv == ["ip", "-6", "-j", "route", "show", "table", "all"]:
+                return copy.deepcopy(self.routes6)
+            if argv == ["docker", "network", "inspect", *sorted(row["Id"] for row in self.networks)]:
+                return copy.deepcopy(self.networks)
+            raise AssertionError(("unexpected-document", argv))
+
+        def run(argv):
+            return 0, {"iptables-save": self.firewall4, "ip6tables-save": self.firewall6}[argv[0]]
+
+        p.docker, p.document, p.run = docker, document, run
+        p.before["objects"] = p.objects()
+        p.before["host"] = p.host_state()
+        p.report["phase"] = "cleanup"
+        p.restoring = True
+        p.canary_activity_started = True
+
+    def compare(self, *, strict=False):
+        return self.p.restoration_matches("host", self.p.before["host"], self.p.host_state(),
+                                          strict_host=strict)
+
+    def changes(self):
+        rows = [row for row in self.p.events if row["kind"] == "interface-comparison"]
+        return rows[-1]["changed_leaves"]
+
+    def test_every_docker_owned_state_field_is_diagnostic_without_transition_or_bridge_attribute(self):
+        changes = (("flags", ["UP", "LOWER_UP"]), ("mtu", 1450),
+                   ("address", "02:00:00:00:00:99"),
+                   ("addr_info", [{"family": "inet6", "local": "fe80::1234", "prefixlen": 64,
+                                   "scope": "link", "label": "docker0"}]))
+        for name in ("docker0", "engine-link"):
+            for field, value in changes:
+                with self.subTest(interface=name, field=field):
+                    self.setUp()
+                    row = next(row for row in self.links if row["ifname"] == name)
+                    row[field] = value if row[field] != value else []
+                    self.assertTrue(self.compare())
+                    leaf, = self.changes()
+                    self.assertEqual((leaf["interface"], leaf["field"], leaf["diagnostic_only"]),
+                                     (name, "addresses" if field == "addr_info" else field, True))
+                    self.assertNotEqual(leaf["before_sha256"], leaf["after_sha256"])
+                    self.assertNotIn("restoration_difference", self.p.report)
+                    self.assertFalse(hasattr(self.p, "bridge"))
+
+    def test_same_state_changes_on_non_docker_interface_fail(self):
+        for field, value in (("flags", ["DOWN"]), ("mtu", 1450),
+                             ("address", "02:00:00:00:00:99"), ("addr_info", [])):
+            with self.subTest(field=field):
+                self.setUp()
+                self.links[0][field] = value
+                self.assertFalse(self.compare())
+                leaf, = self.changes()
+                self.assertFalse(leaf["diagnostic_only"])
+                self.assertEqual(leaf["interface"], "eth0")
+                self.assertEqual(self.p.report["restoration_difference"]["host_component"], "interfaces")
+
+    def test_every_selected_address_field_remains_observed(self):
+        for field, value in (("family", "inet6"), ("local", "192.0.2.99"), ("prefixlen", 25),
+                             ("scope", "link"), ("label", "private-address-label")):
+            with self.subTest(field=field):
+                self.setUp()
+                self.links[0]["addr_info"][0][field] = value
+                self.assertFalse(self.compare())
+                leaf, = self.changes()
+                self.assertEqual(leaf["field"], "addresses")
+                self.assertNotEqual(leaf["before_sha256"], leaf["after_sha256"])
+
+    def test_name_index_and_master_changes_fail_even_with_baseline_docker_ownership(self):
+        for field, value in (("ifname", "renamed-engine"), ("ifindex", 99), ("master", "eth0")):
+            with self.subTest(field=field):
+                self.setUp()
+                self.links[1][field] = value
+                self.assertFalse(self.compare())
+                self.assertTrue(all(not row["diagnostic_only"] for row in self.changes()))
+                self.assertEqual(self.p.report["restoration_difference"]["host_component"], "interfaces")
+                self.assertEqual({row["field"] for row in self.changes()},
+                                 {"presence"} if field == "ifname" else {field})
+                if field == "ifname":
+                    self.assertEqual({row["interface"] for row in self.changes()}, {"docker0", "renamed-engine"})
+
+    def test_removed_baseline_and_surviving_new_interfaces_fail(self):
+        for case in ("removed-docker", "removed-non-docker", "new"):
+            with self.subTest(case=case):
+                self.setUp()
+                if case == "new":
+                    self.links.append({"ifname": "owned-veth", "ifindex": 90, "master": "docker0"})
+                    present = False, True
+                else:
+                    self.links.pop(1 if case == "removed-docker" else 0)
+                    present = True, False
+                self.assertFalse(self.compare())
+                leaf, = self.changes()
+                self.assertEqual(leaf["field"], "presence")
+                self.assertEqual((leaf["before_present"], leaf["after_present"]), present)
+                self.assertFalse(leaf["diagnostic_only"])
+                for side, exists in zip(("before", "after"), present):
+                    if exists:
+                        self.assertRegex(leaf[side + "_sha256"], r"^[0-9a-f]{64}$")
+                    else:
+                        self.assertIsNone(leaf[side + "_sha256"])
+
+    def test_ownership_requires_explicit_baseline_bridge_driver_metadata_not_names(self):
+        unknown = (
+            [], [{"Id": "1" * 64, "Driver": "bridge", "Options": {}}],
+            [{"Id": "1" * 64, "Driver": "bridge", "Options": None}],
+            [{"Id": "1" * 64, "Driver": "bridge",
+              "Options": {"com.docker.network.bridge.default_bridge": "true"}}],
+            [{"Id": "1" * 64, "Driver": "host", "Options": {"com.docker.network.bridge.name": "docker0"}}],
+            [{"Id": "1" * 64, "Driver": "macvlan", "Options": {"com.docker.network.bridge.name": "docker0"}}],
+            [{"Id": "1" * 64, "Options": {"com.docker.network.bridge.name": "docker0"}}])
+        for networks in unknown:
+            for name in ("docker0", "br-" + "1" * 12):
+                with self.subTest(networks=networks, interface=name):
+                    self.setUp()
+                    self.networks = copy.deepcopy(networks)
+                    self.links[1]["ifname"] = name
+                    self.p.baseline_docker_interfaces = None
+                    self.p.before["objects"] = self.p.objects()
+                    self.p.before["host"] = self.p.host_state()
+                    self.links[1]["mtu"] = 1450
+                    self.assertFalse(self.compare())
+                    leaf, = self.changes()
+                    self.assertFalse(leaf["diagnostic_only"])
+
+    def test_later_inspection_cannot_add_or_revoke_baseline_ownership(self):
+        self.networks[0]["Options"]["com.docker.network.bridge.name"] = "eth0"
+        self.assertNotEqual(self.p.objects(), self.p.before["objects"])
+        self.links[1]["mtu"] = 1450
+        self.assertTrue(self.compare())
+        self.links[0]["mtu"] = 1450
+        self.assertFalse(self.compare())
+        leaves = {row["interface"]: row for row in self.changes()}
+        self.assertTrue(leaves["docker0"]["diagnostic_only"])
+        self.assertFalse(leaves["eth0"]["diagnostic_only"])
+
+    def test_missing_private_projection_fails_closed(self):
+        self.links[1]["mtu"] = 1450
+        after = self.p.host_state()
+        self.p.interface_snapshots.clear()
+        self.assertFalse(self.p.restoration_matches("host", self.p.before["host"], after))
+        row, = [row for row in self.p.events if row["kind"] == "interface-comparison"]
+        self.assertFalse(row["projection_available"])
+        self.assertFalse(row["matched"])
+
+    def test_interface_values_stay_out_of_saved_report_and_raw_firewall_capture(self):
+        self.links[1].update(mtu=1457, address="02:aa:bb:cc:dd:ef", flags=["PRIVATE_FLAG"],
+                             addr_info=[{"family": "inet6", "local": "fe80::dead:beef", "prefixlen": 65,
+                                         "scope": "private-scope", "label": "private-label"}])
+        self.assertTrue(self.compare())
+        p = self.p
+        p.uid, p.gid = os.getuid(), os.getgid()
+        p.out = p.directory / "published"
+        p.out.mkdir()
+        supervisor.Prototype.save(p)
+        public = json.loads((p.out / "namespace-prototype.json").read_text())
+        row, = [row for row in public["facts"] if row["kind"] == "interface-comparison"]
+        self.assertEqual(set(row), {"kind", "strict", "matched", "projection_available", "changed_leaves"})
+        for leaf in row["changed_leaves"]:
+            self.assertEqual(set(leaf), {"interface", "field", "diagnostic_only", "before_present",
+                                         "after_present", "before_sha256", "after_sha256"})
+            self.assertEqual(leaf["interface"], "docker0")
+            self.assertIn(leaf["field"], ("mtu", "address", "flags", "addresses"))
+            for side in ("before", "after"):
+                self.assertTrue(leaf[side + "_present"])
+                self.assertRegex(leaf[side + "_sha256"], r"^[0-9a-f]{64}$")
+        for path in (p.out / "namespace-prototype.json", p.directory / "namespace-firewall-raw.json"):
+            material = path.read_text()
+            for value in ('"mtu": 1457', "02:aa:bb:cc:dd:ef", "PRIVATE_FLAG", "fe80::dead:beef",
+                          "private-scope", "private-label"):
+                self.assertNotIn(value, material)
+        self.assertEqual(len(p.interface_snapshots), 2)
+
+    def test_untouched_gate_refuses_docker_state_changes_before_any_preload(self):
+        p = self.p
+        p.canary_activity_started = False
+        self.links[1]["mtu"] = 1450
+        after = copy.deepcopy(p.before)
+        after["host"] = p.host_state()
+        snapshots = iter((copy.deepcopy(p.before), after, after))
+        p.snapshot = lambda: next(snapshots)
+        p.preflight = lambda: setattr(p, "before", p.snapshot())
+        p.preload = mock.Mock(side_effect=AssertionError("unexpected-preload"))
+        p.restoring = False
+        self.assertEqual(p.execute(), 2)
+        self.assertEqual(p.report["failure_state"]["phase"], "untouched-comparison")
+        self.assertEqual(p.report["failure_code"], "existing-state-not-restored")
+        self.assertFalse(p.canary_activity_started)
+        self.assertFalse(p.preload.called)
+        self.assertTrue(all(not row["diagnostic_only"] for row in self.changes()))
+
+    def test_cleanup_remains_strict_until_permitted_canary_activity_starts(self):
+        self.p.canary_activity_started = False
+        self.links[1]["mtu"] = 1450
+        self.assertFalse(self.compare())
+        self.p.probe = lambda mode, family, phase: {"family": family, "outcome": "connected", "errno": 0}
+        self.p.outside_controls("before")
+        self.assertTrue(self.compare())
+
+    def test_docker_diagnostics_allow_actual_cleanup_and_pretransition_comparisons(self):
+        for operation in ("cleanup", "transition"):
+            with self.subTest(operation=operation):
+                self.setUp()
+                p = self.p
+                self.links[1]["mtu"] = 1450
+                after = copy.deepcopy(p.before)
+                after["host"] = p.host_state()
+                p.snapshot = lambda: after
+                if operation == "cleanup":
+                    LifecycleControls.perform(self)
+                    self.assertEqual(p.report["restoration"], "verified")
+                    self.assertIn("exact-restoration", self.calls)
+                else:
+                    p.preloaded_images = after["images"]
+                    p.idle_engine = mock.Mock(side_effect=protocol.Unsupported("fixture-idle-gate"))
+                    with self.assertRaisesRegex(protocol.Unsupported, "^fixture-idle-gate$"):
+                        p.transition()
+                    self.assertFalse(p.mutated)
+                self.assertNotIn("restoration_difference", p.report)
+                self.assertTrue(self.changes()[0]["diagnostic_only"])
+
+    def test_routes_and_firewall_configuration_still_fail_beside_docker_diagnostics(self):
+        for component in ("routes4", "routes6", "firewall4", "firewall6"):
+            with self.subTest(component=component):
+                self.setUp()
+                self.links[1]["mtu"] = 1450
+                if component.startswith("routes"):
+                    setattr(self, component, [{"dst": "198.51.100.0/24", "dev": "eth0"}])
+                else:
+                    setattr(self, component, FIREWALL_DUMP.replace(b"-j ACCEPT", b"-j DROP"))
+                self.assertFalse(self.compare())
+                self.assertEqual(self.p.report["restoration_difference"]["host_component"], component)
+                self.assertTrue(self.changes()[0]["diagnostic_only"])
+
+
+class RouteRestorationControls(unittest.TestCase):
+    def setUp(self):
+        InterfaceRestorationControls.setUp(self)
+        self.routes4 = [
+            {"dst": "default", "gateway": "192.0.2.1", "dev": "eth0", "table": "main",
+             "protocol": "dhcp", "metric": 100, "flags": []},
+            {"dst": "172.18.0.0/16", "dev": "docker0", "protocol": "kernel", "scope": "link",
+             "prefsrc": "172.18.0.1", "flags": ["linkdown"]},
+            {"dst": "192.0.2.0/24", "dev": "eth0", "protocol": "kernel", "flags": []}]
+        self.routes6 = [
+            {"dst": "default", "gateway": "2001:db8::1", "dev": "eth0", "protocol": "ra",
+             "metric": 100, "flags": [], "pref": "medium"},
+            {"dst": "2001:db8:1::/64", "dev": "engine-link", "protocol": "kernel",
+             "metric": 256, "flags": [], "pref": "medium"},
+            {"dst": "2001:db8:2::/64", "dev": "eth0", "protocol": "kernel", "flags": []}]
+        self.p.before["host"] = self.p.host_state()
+
+    def compare(self, *, strict=False):
+        return InterfaceRestorationControls.compare(self, strict=strict)
+
+    def changes(self, family):
+        rows = [row for row in self.p.events if row["kind"] == "route-comparison" and row["family"] == family]
+        return rows[-1]["changed_leaves"]
+
+    def test_docker_route_flags_metric_and_protocol_are_hashed_diagnostics(self):
+        for family in (4, 6):
+            for field, value in (("flags", ["changed-link-state"]), ("metric", 313),
+                                 ("protocol", "static")):
+                with self.subTest(family=family, field=field):
+                    self.setUp()
+                    getattr(self, "routes" + str(family))[1][field] = value
+                    self.assertTrue(self.compare())
+                    leaf, = self.changes(family)
+                    self.assertEqual(leaf["field"], field)
+                    self.assertTrue(leaf["diagnostic_only"])
+                    self.assertNotEqual(leaf["before_sha256"], leaf["after_sha256"])
+                    self.assertNotIn("restoration_difference", self.p.report)
+
+    def test_every_route_identity_change_fails_in_both_families(self):
+        for family in (4, 6):
+            for field, value in (("dst", "198.51.100.0/24" if family == 4 else "2001:db8:99::/64"),
+                                 ("gateway", "172.18.0.9" if family == 4 else "2001:db8:1::9"),
+                                 ("dev", "engine-link" if family == 4 else "docker0"), ("table", 100)):
+                with self.subTest(family=family, field=field):
+                    self.setUp()
+                    getattr(self, "routes" + str(family))[1][field] = value
+                    self.assertFalse(self.compare())
+                    self.assertTrue(any(not leaf["diagnostic_only"] for leaf in self.changes(family)))
+                    self.assertEqual(self.p.report["restoration_difference"]["host_component"], "routes" + str(family))
+
+    def test_default_routes_are_exact_even_on_docker_owned_devices(self):
+        for family in (4, 6):
+            for field, value in (("metric", 999), ("flags", ["linkdown"]), ("protocol", "static")):
+                with self.subTest(family=family, field=field):
+                    self.setUp()
+                    routes = getattr(self, "routes" + str(family))
+                    routes[0]["dev"] = "docker0"
+                    self.p.before["host"] = self.p.host_state()
+                    routes[0][field] = value
+                    self.assertFalse(self.compare())
+                    leaf, = self.changes(family)
+                    self.assertEqual(leaf["field"], field)
+                    self.assertFalse(leaf["diagnostic_only"])
+
+    def test_default_route_order_and_all_default_records_remain_exact(self):
+        for family in (4, 6):
+            with self.subTest(family=family):
+                self.setUp()
+                routes = getattr(self, "routes" + str(family))
+                routes.append(dict(routes[0], metric=200))
+                self.p.before["host"] = self.p.host_state()
+                routes[0], routes[-1] = routes[-1], routes[0]
+                self.assertFalse(self.compare())
+                row, = [row for row in self.p.events
+                        if row["kind"] == "route-comparison" and row["family"] == family]
+                self.assertTrue(row["model_supported"])
+                self.assertFalse(row["defaults_equal"])
+                self.assertFalse(row["matched"])
+
+    def test_non_docker_route_state_changes_fail(self):
+        for family in (4, 6):
+            for field, value in (("metric", 999), ("flags", ["linkdown"]), ("protocol", "static")):
+                with self.subTest(family=family, field=field):
+                    self.setUp()
+                    getattr(self, "routes" + str(family))[2][field] = value
+                    self.assertFalse(self.compare())
+                    leaf, = self.changes(family)
+                    self.assertFalse(leaf["diagnostic_only"])
+
+    def test_no_baseline_route_can_disappear_including_duplicate_identities(self):
+        for family in (4, 6):
+            for index in (0, 1, 2):
+                for duplicate in (False, True):
+                    with self.subTest(family=family, index=index, duplicate=duplicate):
+                        self.setUp()
+                        routes = getattr(self, "routes" + str(family))
+                        if duplicate:
+                            routes.append(copy.deepcopy(routes[index]))
+                            self.p.before["host"] = self.p.host_state()
+                        routes.pop(index)
+                        self.assertFalse(self.compare())
+                        leaf, = self.changes(family)
+                        self.assertEqual((leaf["field"], leaf["before_present"], leaf["after_present"],
+                                          leaf["diagnostic_only"]), ("presence", True, False, False))
+
+    def test_only_nondefault_additions_on_baseline_docker_devices_are_diagnostic(self):
+        for family in (4, 6):
+            for dev, default, allowed in (("docker0", False, True), ("engine-link", False, True),
+                                          ("eth0", False, False), ("br-unknown", False, False),
+                                          ("docker0", True, False)):
+                with self.subTest(family=family, dev=dev, default=default):
+                    self.setUp()
+                    getattr(self, "routes" + str(family)).append({
+                        "dst": "default" if default else ("198.51.100.0/24" if family == 4 else "fe80::/64"),
+                        "dev": dev, "protocol": "kernel", "flags": []})
+                    self.assertEqual(self.compare(), allowed)
+                    leaf, = self.changes(family)
+                    self.assertEqual((leaf["field"], leaf["before_present"], leaf["after_present"],
+                                      leaf["diagnostic_only"]), ("presence", False, True, allowed))
+                    self.assertIsNone(leaf["before_sha256"])
+                    self.assertRegex(leaf["after_sha256"], r"^[0-9a-f]{64}$")
+
+    def test_routes_with_shared_identity_keep_each_distinct_state_observation(self):
+        for family in (4, 6):
+            with self.subTest(family=family):
+                self.setUp()
+                routes = getattr(self, "routes" + str(family))
+                routes.append(dict(routes[1], metric=123))
+                self.p.before["host"] = self.p.host_state()
+                routes[1]["metric"] = 900
+                routes[-1]["metric"] = 901
+                self.assertTrue(self.compare())
+                leaves = self.changes(family)
+                self.assertEqual(len(leaves), 2)
+                self.assertEqual({leaf["field"] for leaf in leaves}, {"metric"})
+                self.assertEqual(len({leaf["occurrence"] for leaf in leaves}), 2)
+                self.assertEqual(len({leaf["route_identity_sha256"] for leaf in leaves}), 1)
+
+    def test_unknown_route_shapes_and_multipath_cannot_gain_docker_exemptions(self):
+        shapes = ({"multipath": [{"gateway": "192.0.2.9", "dev": "eth0"}]},
+                  {"nexthops": [{"gateway": "192.0.2.9", "dev": "eth0"}]},
+                  {"nhid": 42}, {"encap": {"type": "seg6"}}, {"private-route-field": "private-route-value"},
+                  {"gateway": {"family": "inet6", "host": "2001:db8::9"}}, {"dev": None},
+                  {"flags": {"private-flag": True}})
+        for family in (4, 6):
+            for shape in shapes:
+                with self.subTest(family=family, shape=shape):
+                    self.setUp()
+                    routes = getattr(self, "routes" + str(family))
+                    routes[1].update(shape)
+                    self.p.before["host"] = self.p.host_state()
+                    routes[1]["metric"] = 999
+                    self.assertFalse(self.compare())
+                    row, = [row for row in self.p.events
+                            if row["kind"] == "route-comparison" and row["family"] == family]
+                    self.assertFalse(row["model_supported"])
+                    self.assertNotIn("private-route", json.dumps(self.p.report))
+
+    def test_later_network_spoofing_cannot_authorize_route_changes(self):
+        self.networks[0]["Options"]["com.docker.network.bridge.name"] = "eth0"
+        self.p.objects()
+        self.routes4[1]["metric"] = 313
+        self.assertTrue(self.compare())
+        self.routes6[2]["metric"] = 313
+        self.assertFalse(self.compare())
+        self.assertFalse(self.changes(6)[0]["diagnostic_only"])
+
+    def test_missing_route_projection_fails_closed(self):
+        self.routes4[1]["metric"] = 313
+        after = self.p.host_state()
+        self.p.route_snapshots.clear()
+        self.assertFalse(self.p.restoration_matches("host", self.p.before["host"], after))
+        row, = [row for row in self.p.events if row["kind"] == "route-comparison" and row["family"] == 4]
+        self.assertFalse(row["projection_available"])
+        self.assertFalse(row["matched"])
+
+    def test_untouched_comparison_and_precanary_cleanup_stay_exact_for_routes(self):
+        for strict, canaries in ((True, True), (False, False)):
+            for family in (4, 6):
+                with self.subTest(strict=strict, canaries=canaries, family=family):
+                    self.setUp()
+                    self.p.canary_activity_started = canaries
+                    getattr(self, "routes" + str(family))[1]["metric"] = 313
+                    self.assertFalse(self.compare(strict=strict))
+                    self.assertFalse(self.changes(family)[0]["diagnostic_only"])
+
+    def test_route_diagnostics_are_private_value_hashes_with_fixed_leaf_names(self):
+        self.routes4[1].update(metric=987654321, protocol="private-protocol", flags=["PRIVATE_ROUTE_FLAG"],
+                               prefsrc="172.18.0.99")
+        self.assertTrue(self.compare())
+        public = json.dumps(self.p.report)
+        for value in ("987654321", "private-protocol", "PRIVATE_ROUTE_FLAG", "172.18.0.99",
+                      "172.18.0.0/16", "192.0.2.1"):
+            self.assertNotIn(value, public)
+        for leaf in self.changes(4):
+            self.assertEqual(set(leaf), {"route_identity_sha256", "occurrence", "field", "diagnostic_only",
+                                         "before_present", "after_present", "before_sha256", "after_sha256"})
+            self.assertIn(leaf["field"], ("metric", "protocol", "flags", "prefsrc"))
+            self.assertRegex(leaf["route_identity_sha256"], r"^[0-9a-f]{64}$")
+            self.assertRegex(leaf["after_sha256"], r"^[0-9a-f]{64}$")
+        self.assertLessEqual(len(self.p.route_snapshots), 4)
 
 
 class UntouchedPreflightControls(unittest.TestCase):

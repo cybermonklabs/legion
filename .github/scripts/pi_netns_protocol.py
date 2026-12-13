@@ -10,6 +10,12 @@ Startup diagnostics expose only recognized rules and typed state observations.
 Removal binds the created Id, Created, Image, full Config, name and owner label.
 HostConfig is runtime state: diagnostics expose schema paths and value hashes,
 with dynamic map keys hashed and array elements identified only by index.
+Host interface and route projections remain in memory, never in artifacts.
+Interface names are public; all other interface and route values are hashes.
+Only baseline engine bridge metadata with an explicit interface name proves
+Docker ownership. Untouched networking remains exact; canary restoration keeps
+interface and route identities, all baseline routes and exact default routes.
+Unknown route structures cannot receive a Docker-owned-state exception.
 """
 import errno
 import hashlib
@@ -79,6 +85,13 @@ SAVE_TIMESTAMP = re.compile(
 SAVE_TABLE = re.compile(rb"\*[a-z][a-z0-9_]*\n")
 SAVE_CHAIN_COUNTER = re.compile(rb"(:([A-Za-z0-9_.:+-]+) (?:ACCEPT|DROP|-) \[)([0-9]+):([0-9]+)(\]\n)")
 SAVE_RULE_COUNTER = re.compile(rb"(\[)([0-9]+):([0-9]+)(\] -A ([A-Za-z0-9_.:+-]+)(?: [^\r\n\x00]*)?\n)")
+INTERFACE_IDENTITY_FIELDS = ("ifindex", "ifname", "master")
+INTERFACE_STATE_FIELDS = ("flags", "mtu", "address", "addresses")
+ROUTE_IDENTITY_FIELDS = ("dst", "gateway", "dev", "table")
+ROUTE_STATE_TYPES = {"type": str, "protocol": str, "scope": str, "prefsrc": str,
+                     "src": str, "metric": int, "flags": list, "pref": str, "tos": int,
+                     "expires": int}
+DEFAULT_DESTINATIONS = ("default", "0.0.0.0/0", "::/0")
 
 
 class Unsupported(RuntimeError):
@@ -93,6 +106,107 @@ def require(condition, code):
 def hashed(value):
     raw = value if isinstance(value, bytes) else json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(raw).hexdigest()
+
+
+def interface_projection(links):
+    return [{key: row.get(key) for key in ("ifindex", "ifname", "flags", "mtu", "master", "address")}
+            | {"addresses": [{key: address.get(key) for key in ("family", "local", "prefixlen", "scope", "label")}
+                              for address in row.get("addr_info", [])]} for row in links]
+
+
+def docker_bridge_interfaces(networks):
+    owned = set()
+    for row in networks:
+        options = row.get("Options")
+        if row.get("Driver") == "bridge" and isinstance(options, dict):
+            name = options.get("com.docker.network.bridge.name")
+            if isinstance(name, str) and name:
+                owned.add(name)
+    return frozenset(owned)
+
+
+def interface_changes(before, after, docker_owned, *, strict):
+    old = {row["ifname"]: row for row in before}
+    new = {row["ifname"]: row for row in after}
+    if len(old) != len(before) or len(new) != len(after) or any(not isinstance(name, str) for name in old.keys() | new.keys()):
+        return {"matched": False, "changed_leaves": []}
+    changes = []
+    for name in sorted(old.keys() | new.keys()):
+        if name not in old or name not in new:
+            changes.append({
+                "interface": name, "field": "presence", "diagnostic_only": False,
+                "before_present": name in old, "after_present": name in new,
+                "before_sha256": hashed(old[name]) if name in old else None,
+                "after_sha256": hashed(new[name]) if name in new else None})
+            continue
+        for field in (*INTERFACE_IDENTITY_FIELDS, *INTERFACE_STATE_FIELDS):
+            before_hash, after_hash = hashed(old[name][field]), hashed(new[name][field])
+            if before_hash != after_hash:
+                changes.append({
+                    "interface": name, "field": field,
+                    "diagnostic_only": not strict and name in docker_owned and field in INTERFACE_STATE_FIELDS,
+                    "before_present": True, "after_present": True,
+                    "before_sha256": before_hash, "after_sha256": after_hash})
+    return {"matched": all(row["diagnostic_only"] for row in changes), "changed_leaves": changes}
+
+
+def route_changes(before, after, docker_owned, *, strict):
+    def supported(row):
+        if not isinstance(row, dict) or row.keys() - {*ROUTE_IDENTITY_FIELDS, *ROUTE_STATE_TYPES}:
+            return False
+        if not isinstance(row.get("dst"), str) or not row["dst"] or not isinstance(row.get("dev"), str) or not row["dev"]:
+            return False
+        if "gateway" in row and (not isinstance(row["gateway"], str) or not row["gateway"]):
+            return False
+        if "table" in row and type(row["table"]) not in (str, int):
+            return False
+        for field, kind in ROUTE_STATE_TYPES.items():
+            if field in row and type(row[field]) is not kind:
+                return False
+        return all(isinstance(flag, str) for flag in row.get("flags", []))
+
+    if not isinstance(before, list) or not isinstance(after, list) or not all(supported(row) for row in (*before, *after)):
+        return {"matched": False, "model_supported": False, "defaults_equal": False, "changed_leaves": []}
+    groups = {}
+    for side, routes in enumerate((before, after)):
+        for row in routes:
+            identity = hashed([(field in row, row.get(field)) for field in ROUTE_IDENTITY_FIELDS])
+            groups.setdefault(identity, ([], []))[side].append(row)
+    changes = []
+    for identity, (old, new) in sorted(groups.items()):
+        unmatched = []
+        occurrence = 0
+        for row in old:
+            if row in new:
+                new.remove(row)
+                occurrence += 1
+            else:
+                unmatched.append(row)
+        old, new = sorted(unmatched, key=hashed), sorted(new, key=hashed)
+        for index in range(max(len(old), len(new))):
+            previous = old[index] if index < len(old) else None
+            current = new[index] if index < len(new) else None
+            row = current if current is not None else previous
+            diagnostic = not strict and row["dev"] in docker_owned and row["dst"] not in DEFAULT_DESTINATIONS
+            common = {"route_identity_sha256": identity, "occurrence": occurrence + index}
+            if previous is None or current is None:
+                changes.append(common | {
+                    "field": "presence", "diagnostic_only": diagnostic and previous is None,
+                    "before_present": previous is not None, "after_present": current is not None,
+                    "before_sha256": hashed(previous) if previous is not None else None,
+                    "after_sha256": hashed(current) if current is not None else None})
+                continue
+            for field in ROUTE_STATE_TYPES:
+                if (field in previous) != (field in current) or previous.get(field) != current.get(field):
+                    changes.append(common | {
+                        "field": field, "diagnostic_only": diagnostic,
+                        "before_present": field in previous, "after_present": field in current,
+                        "before_sha256": hashed(previous[field]) if field in previous else None,
+                        "after_sha256": hashed(current[field]) if field in current else None})
+    defaults_equal = ([row for row in before if row["dst"] in DEFAULT_DESTINATIONS] ==
+                      [row for row in after if row["dst"] in DEFAULT_DESTINATIONS])
+    return {"matched": defaults_equal and all(row["diagnostic_only"] for row in changes),
+            "model_supported": True, "defaults_equal": defaults_equal, "changed_leaves": changes}
 
 
 def firewall_state(raw):

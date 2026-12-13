@@ -35,9 +35,10 @@ from pi_netns_protocol import (CANARY_COMMAND, CANARY_ENTRYPOINT, CANARY_IDENTIT
                                baseline_state, canary_component_hashes, canary_configuration, canary_identity,
                                canary_runtime_changes, canary_start_error, canary_state,
                                check_links, check_routes, control_coverage,
-                               firewall_configuration_bytes, firewall_rules, firewall_state, hashed,
-                               lifecycle_rows, live, loopback,
-                               native_command, process, require, tcp)
+                               docker_bridge_interfaces, firewall_configuration_bytes, firewall_rules,
+                               firewall_state, hashed, interface_changes, interface_projection,
+                               lifecycle_rows, live, loopback, native_command, process, require,
+                               route_changes, tcp)
 
 HERE = Path(__file__).resolve().parent
 SOURCE_STAGE = "untouched-preflight"
@@ -474,6 +475,10 @@ class Prototype:
         self.bazel_private_started = False
         self.events = []
         self.firewall_snapshots = []
+        self.interface_snapshots = {}
+        self.route_snapshots = {}
+        self.baseline_docker_interfaces = None
+        self.canary_activity_started = False
         self.report = {"schema": 1, "prototype_only": True, "ownership_proven": False,
                        "disposition": "incomplete", "restoration": "not-needed", "facts": self.events,
                        "sampling": "descendant-sampling-with-gaps-not-every-process",
@@ -489,7 +494,6 @@ class Prototype:
         self.cancelled = self.cancelled or number
 
     def fact(self, kind, **fields):
-        # Call sites supply only fixed field names, enum strings, numbers and hashes.
         self.events.append({"kind": kind, "monotonic_ns": time.monotonic_ns(), **fields})
         self.save()
 
@@ -749,12 +753,20 @@ class Prototype:
         self.nsfd = None
         try:
             links = self.document(["ip", "-j", "address", "show"])
-            stable = [{k: row.get(k) for k in ("ifindex", "ifname", "flags", "mtu", "master", "address")}
-                      | {"addresses": [{k: a.get(k) for k in ("family", "local", "prefixlen", "scope", "label")}
-                                       for a in row.get("addr_info", [])]} for row in links]
-            state = {"interfaces": hashed(stable),
-                     "routes4": hashed(self.document(["ip", "-j", "route", "show", "table", "all"])),
-                     "routes6": hashed(self.document(["ip", "-6", "-j", "route", "show", "table", "all"]))}
+            stable = interface_projection(links)
+            baseline = self.before["host"] if self.before is not None else {}
+            self.interface_snapshots = {key: value for key, value in self.interface_snapshots.items()
+                                        if key == baseline.get("interfaces")}
+            self.route_snapshots = {key: value for key, value in self.route_snapshots.items()
+                                    if key in (baseline.get("routes4"), baseline.get("routes6"))}
+            state = {"interfaces": hashed(stable)}
+            self.interface_snapshots[state["interfaces"]] = stable
+            for family in (4, 6):
+                routes = self.document(["ip", *(["-6"] if family == 6 else []),
+                                        "-j", "route", "show", "table", "all"])
+                digest = hashed(routes)
+                self.route_snapshots[digest] = routes
+                state["routes" + str(family)] = digest
             snapshot = self.firewall_snapshots[-1]["snapshot"] + 1 if self.firewall_snapshots else 1
             observations = {}
             for family, binary in ((4, "iptables-save"), (6, "ip6tables-save")):
@@ -777,8 +789,11 @@ class Prototype:
             require(row["HostConfig"]["RestartPolicy"]["Name"] in ("", "no"), "container-may-auto-restart")
             metadata[cid] = hashed({k: row[k] for k in ("Id", "Created", "Name", "Image", "Config", "HostConfig", "Mounts")} |
                                    {"status": row["State"]["Status"], "networks": row["NetworkSettings"]["Networks"]})
+        inspected_networks = self.document(["docker", "network", "inspect", *networks]) if networks else []
+        if self.baseline_docker_interfaces is None:
+            self.baseline_docker_interfaces = docker_bridge_interfaces(inspected_networks)
         return {"containers": containers, "container_config": metadata, "networks": networks, "volumes": volumes,
-                "network_config": hashed(self.document(["docker", "network", "inspect", *networks])) if networks else hashed([]),
+                "network_config": hashed(inspected_networks),
                 "volume_config": hashed(self.document(["docker", "volume", "inspect", *volumes])) if volumes else hashed([])}
 
     def images(self):
@@ -1143,6 +1158,7 @@ class Prototype:
     def outside_controls(self, phase):
         require(phase in ("before", "during"), "unsafe-outside-control-phase")
         if phase == "before":
+            self.canary_activity_started = True
             self.baselines = {}
         for mode in ("local", "bridge", "host"):
             for family in (4, 6):
@@ -1432,11 +1448,10 @@ class Prototype:
             yield key, ((self.before[key], after[key], "existing-state-not-restored"),)
         yield "runner", ((self.runner_before, self.runner(), "runner-control-identity-changed"),)
 
-    def restoration_matches(self, category, before, after):
-        matched = before == after
+    def restoration_matches(self, category, before, after, *, strict_host=False):
+        ignored = set()
         if category == "host" and "firewall_counters" in before and "firewall_counters" in after:
-            matched = ({key: value for key, value in before.items() if key != "firewall_counters"} ==
-                       {key: value for key, value in after.items() if key != "firewall_counters"})
+            ignored.add("firewall_counters")
             for family in (4, 6):
                 key = str(family)
                 configuration_equal = before.get("firewall" + key) == after.get("firewall" + key)
@@ -1447,13 +1462,39 @@ class Prototype:
                                    "config-equal/counters-unchanged") if configuration_equal else "configuration-changed",
                           before_counters=before["firewall_counters"][key],
                           after_counters=after["firewall_counters"][key])
+        if category == "host":
+            strict = strict_host or not self.canary_activity_started
+            owned = self.baseline_docker_interfaces or frozenset()
+            for component in ("interfaces", "routes4", "routes6"):
+                if (component in before) == (component in after) and before.get(component) == after.get(component):
+                    continue
+                cache = self.interface_snapshots if component == "interfaces" else self.route_snapshots
+                old, new = cache.get(before.get(component)), cache.get(after.get(component))
+                available = old is not None and new is not None
+                comparison = {"matched": False, "changed_leaves": []}
+                if component == "interfaces":
+                    if available:
+                        comparison = interface_changes(old, new, owned, strict=strict)
+                    kind, fields = "interface-comparison", {}
+                else:
+                    comparison["model_supported"] = False
+                    comparison["defaults_equal"] = False
+                    if available:
+                        comparison = route_changes(old, new, owned, strict=strict)
+                    kind, fields = "route-comparison", {"family": int(component[-1])}
+                comparison["matched"] = comparison["matched"] and not strict
+                self.fact(kind, strict=strict, projection_available=available, **fields, **comparison)
+                if comparison["matched"]:
+                    ignored.add(component)
+        matched = ({key: value for key, value in before.items() if key not in ignored} ==
+                   {key: value for key, value in after.items() if key not in ignored}) if category == "host" else before == after
         if matched:
             return True
         difference = {"category": category, "before_sha256": hashed(before), "after_sha256": hashed(after)}
         if category == "host":
             difference["host_component"] = next(
                 (key for key in ("interfaces", "routes4", "routes6", "firewall4", "firewall6")
-                 if (key in before) != (key in after) or before.get(key) != after.get(key)), "other")
+                 if key not in ignored and ((key in before) != (key in after) or before.get(key) != after.get(key))), "other")
         self.report.setdefault("restoration_difference", difference)
         return False
 
@@ -1606,7 +1647,7 @@ class Prototype:
                 after = self.snapshot()
                 for category, pairs in self.restoration_comparisons(after):
                     for old, actual, code in pairs:
-                        require(self.restoration_matches(category, old, actual), code)
+                        require(self.restoration_matches(category, old, actual, strict_host=True), code)
                 if diagnostic:
                     self.untouched_service_incarnations(after)
                 self.fact("untouched-comparison", matched=True)
