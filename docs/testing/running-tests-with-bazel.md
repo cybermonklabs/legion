@@ -85,7 +85,11 @@ The declared tools are:
   Their system-library prerequisite is Ubuntu 24.04 on Linux x86_64 or arm64; the repository resolves those clients' actual library closure, watches the resolved files, and declares their byte digests in `host-runtime.json`.
 
 - `postgresql_server` declares the native `pg_config` selection, its server, share and extension files, and resolved host-library bytes.
-  It preserves the host installation and its absolute `pg_config --bindir` discovery; that installation must remain available.
+  It preserves the host installation and its absolute `pg_config --bindir` discovery.
+  Where `PATH` holds a native `pg_config`, repository resolution requires Linux, `python3`, `ldd` and a `--bindir` that holds executable `initdb` and `postgres`, and a failed capture fails analysis.
+  Where `PATH` holds no `pg_config`, `initdb` or `postgres`, the tool declares that no server is present: targets still analyse, and a test that starts its own server skips outside CI and fails on GitHub Actions, as without Bazel.
+  A host with `initdb` or `postgres` on `PATH` but no `pg_config` is refused, since that server's files cannot be declared.
+  Client-only packages and service connections are not substitutes for a native server installation.
   It starts no service and does not make a host-dependent target cacheable.
 
 - `quint` declares the CLI and Rust evaluator pinned by `.github/ci-tools.yaml`, installed by `.github/actions/install-model-tools/install.sh` without Java.

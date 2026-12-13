@@ -97,12 +97,39 @@ quint_tools = repository_rule(
     doc = "The pinned Quint CLI and complete Rust evaluator, installed by the native installer without Java.",
 )
 
+def _postgresql_server_absent(rctx):
+    # With no server on PATH the tool adds no pg_config, so ownServer finds none, skips outside CI
+    # and fails on GitHub Actions, as without Bazel. A server on PATH without pg_config would be read
+    # undeclared, so it is refused rather than declared absent.
+    for name in ("initdb", "postgres"):
+        program = rctx.which(name)
+        if program != None:
+            fail("postgresql_server: %s is on PATH but pg_config is not, so its files cannot be declared" % program)
+    for directory in rctx.os.environ.get("PATH", "").split(":"):
+        if directory.startswith("/"):
+            for name in ("pg_config", "initdb", "postgres"):
+                rctx.watch(rctx.path(directory).get_child(name))
+    rctx.file("bin/no-native-server", "", executable = False)
+    rctx.file("host-runtime.json", json.encode({"server": "absent"}), executable = False)
+    rctx.file("BUILD.bazel", """package(default_visibility = ["//visibility:public"])
+filegroup(
+    name = "files",
+    srcs = ["host-runtime.json"],
+)
+filegroup(
+    name = "pg_config",
+    srcs = ["bin/no-native-server"],
+    data = [":files"],
+)
+""")
+
 def _postgresql_server_impl(rctx):
     if rctx.os.name != "linux":
         fail("postgresql_server requires a native Linux PostgreSQL server install")
     pg_config = rctx.which("pg_config")
     if pg_config == None:
-        fail("postgresql_server requires the native pg_config on PATH")
+        _postgresql_server_absent(rctx)
+        return
     runtime = rctx.path(rctx.attr._runtime)
     rctx.watch(runtime)
     rctx.watch(pg_config)
