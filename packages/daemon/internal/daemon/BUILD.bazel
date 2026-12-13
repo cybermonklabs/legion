@@ -1010,6 +1010,7 @@ go_test(
         "unowned_release_rig_test.go",
         "unowned_release_test.go",
         "unread_disk_test.go",
+        "unrecorded_replay_test.go",
         "upgrade_phase_entry_test.go",
         "upgrade_phase_entry_way_back_test.go",
         "volume_glue_test.go",

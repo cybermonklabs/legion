@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -40,12 +39,17 @@ func keptFactsRuntime(pool *store.Pool, api string) *workflowRuntime {
 // keptFactsRuntimeRenamed is keptFactsRuntime whose engine and runtime hold the configured rename
 // pair renames, as a deployment that renamed a repository holds it.
 func keptFactsRuntimeRenamed(pool *store.Pool, api string, renames ghrepo.Renames) *workflowRuntime {
+	return keptFactsRuntimeLogging(pool, api, renames, quietLogger())
+}
+
+// keptFactsRuntimeLogging is keptFactsRuntimeRenamed whose engine writes its log to log.
+func keptFactsRuntimeLogging(pool *store.Pool, api string, renames ghrepo.Renames, log *slog.Logger) *workflowRuntime {
 	w := reviewReadRuntime(pool, api)
 	w.repositories = newRepositories("CAPTURE", renames)
 	cfg := workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 10,
 		ReviewAppLogin: reviewReadApp, RepositoryRenames: renames}
 	w.keptFactsConfig(&cfg)
-	w.engine = workflow.New(record.NewStore(), cfg, quietLogger())
+	w.engine = workflow.New(record.NewStore(), cfg, log)
 	w.handlers = []intake.Handler{w.engine}
 	return w
 }
@@ -345,93 +349,154 @@ func TestARecordingIntentIsClearedOnFailureAndStaleAfterItsLife(t *testing.T) {
 func identityLockWaiters(t *testing.T, pool *store.Pool) int {
 	t.Helper()
 	var count int
-	if err := pool.QueryRow(context.Background(), `select count(*) from pg_locks where locktype = 'advisory' and classid = 1208005 and not granted`).Scan(&count); err != nil {
+	if err := pool.QueryRow(context.Background(), `select count(*) from pg_locks where locktype = 'advisory' and classid = 1208005 and not granted
+		and database = (select oid from pg_database where datname = current_database())`).Scan(&count); err != nil {
 		t.Fatalf("read the identity lock waiters: %v", err)
 	}
 	return count
 }
 
-// A close of a pull request the daemon does not record, newer than its recording, is held after
-// its read finds the pull request unrecorded and before it writes its kept fact; a recorder of the
-// pull request then runs: the opened, and in another run the read of a pull request an issue links.
-// The fact lock is taken away (intake.TestHooks.Unserialized), so only the pull request's identity
-// lock can put the two in series. The recorder waits on that lock (pg_locks), the close keeps its
-// fact once released, and the recorder then records the pull request and applies the close: the
-// pull request ends closed and nothing stays kept.
+// serializeRecorder is the fact each recorder of TestAKeptFactAndARecorderSerializeOnThePullRequest
+// applies to record CAPTURE-1's pull request 86 at the stream's position 11, with the context and
+// the source it applies under: the read of a linked pull request, the opened from the stream, the
+// opened of the handoff route's read (intake.OpenedRead, api/handoff.go), the read of a task's
+// branches, the opened of the start read (readIssuesAtStart, through intake.OpenedOn) and the boot's
+// read of links (DaemonBooted.Links).
+func serializeRecorder(t *testing.T, pool *store.Pool, recorder string) (context.Context, string, string, intake.Fact) {
+	t.Helper()
+	at := intake.StreamPoint{Created: keptStream, Seq: 11}
+	linkRead := intake.PullRequestLinkReadDone{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86, State: record.PullRequestOpen, HeadSHA: captureHead,
+		HeadRepo: "acme/widgets", BaseRepo: "acme/widgets", Branch: "legion/CAPTURE-1", Base: "main", URL: "https://github.com/acme/widgets/pull/86", StreamAt: at}
+	linkCapture := func() {
+		if _, err := pool.Exec(context.Background(), `insert into pull_request_links (issue, repo, number) values ('CAPTURE-1', 'acme/widgets', 86)
+			on conflict do nothing`); err != nil {
+			t.Fatalf("link #86 from CAPTURE-1: %v", err)
+		}
+	}
+	opened := captureOpened()
+	switch recorder {
+	case "link read", "recorder first":
+		linkCapture()
+		return context.Background(), "outbox", "link-read:CAPTURE-1:86:serialize", linkRead
+	case "opened":
+		return intake.WithStreamPositionForTests(context.Background(), "CAPTURE", at, time.Now()), "github", "pr-86-opened", opened
+	case "handoff opened", "renamed":
+		opened.ForCompletion, opened.StreamAt = true, at
+		return context.Background(), "github", "opened-read:CAPTURE:handoff:86", opened
+	case "branch read":
+		return context.Background(), "outbox", "branch-read:CAPTURE-1:1", intake.PullRequestBranchReadDone{Issue: "CAPTURE-1", Generation: 1,
+			Repo: "acme/widgets", Number: 85, Open: []intake.PullRequestOpened{opened}, StreamAt: at}
+	case "start read":
+		opened.StreamAt = at
+		return context.Background(), "github", "opened-read:CAPTURE:start:86", opened
+	case "boot links":
+		linkCapture()
+		return context.Background(), "daemon", "booted:serialize", intake.DaemonBooted{Links: &intake.BootLinks{
+			Issues: map[string]intake.IssueLinks{"CAPTURE-1": {Seq: 1, Links: []intake.PullRequestLink{{Repo: "acme/widgets", Number: 86}}}},
+			Reads:  []intake.PullRequestLinkReadDone{linkRead}}}
+	}
+	t.Fatalf("no recorder %q", recorder)
+	return nil, "", "", nil
+}
+
+// captureRecorded says whether the record holds #86, read by its repository and number.
+func captureRecorded(t *testing.T, pool *store.Pool) bool {
+	t.Helper()
+	var found bool
+	if err := pool.QueryRow(context.Background(), `select exists (select 1 from pull_requests where lower(repo) = 'acme/widgets' and number = 86)`).Scan(&found); err != nil {
+		t.Fatalf("read whether #86 is recorded: %v", err)
+	}
+	return found
+}
+
+// A dequeue of CAPTURE-1's pull request 86, which the daemon does not record, newer than the
+// recording, is held by a hook after its read finds #86 unrecorded and before it writes its kept
+// fact; a recorder of #86 then runs, once for each recorder (serializeRecorder). The issue stands
+// in merging at #86's head, so the dequeue writes the merge-queue read. The fact lock and the pool's
+// turn are taken away (intake.TestHooks.Unserialized), so only the serialization on the pull
+// request's identity can put the two in series. The test waits until pg_locks shows the recorder
+// waiting, or until it commits, and releases the dequeue: the recorder waits, the dequeue keeps its
+// fact, and the recorder then records #86 and applies the dequeue. The run renamed names the
+// dequeue's repository by the other name of a configured rename pair, in another letter case than
+// the recorder's, and the recorder still waits on it. The run recorder first holds the recorder
+// (the link read) after it took its keys and before it commits; the dequeue's read waits on it, and
+// after the recorder commits it reads #86 recorded and applies. Each run ends with one merge-queue
+// read and nothing kept.
 //
-// Control: take legion_take_pull_request_keys out of ApplyFact. The recorder does not wait and
-// commits while the close is held after its read; the close then writes its kept fact after the
-// recording, which no path applies, the pull request ends open with a kept fact left, and the test
-// fails.
+// Control: take legion_take_pull_request_keys out of ApplyFact, and each recorder commits while the
+// dequeue is held after its read; the dequeue then writes its kept fact after the recording, no path
+// applies it, and the run ends with no merge-queue read and a kept fact left. Key the lock on the
+// repository as the fact spells it, and the run renamed fails the same way.
 func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 	// Not parallel: intake.UseTestHooks sets the process's hooks.
-	for _, recorder := range []string{"opened", "link read", "handoff opened", "renamed"} {
+	for _, recorder := range []string{"link read", "opened", "handoff opened", "branch read", "start read", "boot links", "renamed", "recorder first"} {
 		t.Run(recorder, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
-			seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
+			seedCapture(t, pool, phase.Merging, "merging", completedReviewer("review-1"))
 			forgetCapturePullRequest(t, pool)
 			var reads, writerReads atomic.Int64
-			// The renamed run spells the close's repository as the other name of a configured pair
-			// and in another letter case, so only the identity, the number, puts it in series with
-			// the recorder, which names the repository the record keeps (acme/widgets).
 			spelling, renames := "acme/widgets", ghrepo.Renames{}
 			if recorder == "renamed" {
 				spelling, renames = "ACME/Gadgets", ghrepo.MustRenames(ghrepo.MustRename("acme/widgets", "acme/gadgets"))
 			}
 			w := keptFactsRuntimeRenamed(pool, keptReviewStandIn(t, func() string { return "[]" }, &reads, &writerReads), renames)
+			recorderCtx, source, recorderID, fact := serializeRecorder(t, pool, recorder)
 			held, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
-			restore := intake.UseTestHooks(intake.TestHooks{Unserialized: true, AfterKeptRead: func(_ context.Context, _, eventID string, _ intake.Fact, found bool) {
-				if eventID == "closed-86" && !found {
-					once.Do(func() { close(held); <-release })
+			hold := func() { once.Do(func() { close(held); <-release }) }
+			hooks := intake.TestHooks{Unserialized: true}
+			if recorder == "recorder first" {
+				hooks.AfterPullRequestKeys = func(_ context.Context, _, eventID string, _ intake.Fact) {
+					if eventID == recorderID {
+						hold()
+					}
 				}
-			}})
+			} else {
+				hooks.AfterKeptRead = func(_ context.Context, _, eventID string, _ intake.Fact, found bool) {
+					if eventID == "dequeued-86" && !found {
+						hold()
+					}
+				}
+			}
+			restore := intake.UseTestHooks(hooks)
 			defer restore()
-			closed := intake.PullRequestClosed{Repo: spelling, Number: 86, HeadSHA: captureHead, UpdatedAt: captureHeadUpdated.Add(2 * time.Minute)}
-			keeper := make(chan error, 1)
-			go func() {
-				ctx := intake.WithStreamPositionForTests(context.Background(), "CAPTURE", intake.StreamPoint{Created: keptStream, Seq: 20}, time.Now())
-				_, err := intake.ApplyFact(ctx, w.pool, "github", "closed-86", closed, w.handlers...)
-				keeper <- err
-			}()
+			dequeue := func(done chan<- error) {
+				ctx := intake.WithStreamPositionForTests(context.Background(), "CAPTURE", intake.StreamPoint{Created: keptStream, Seq: 20}, time.Now(), renames)
+				_, err := intake.ApplyFact(ctx, w.pool, "github", "dequeued-86", intake.PullRequestDequeued{Repo: spelling, Number: 86, HeadSHA: captureHead}, w.handlers...)
+				done <- err
+			}
+			recordPR := func(done chan<- error) {
+				_, err := intake.ApplyFact(recorderCtx, w.pool, source, recorderID, fact, w.handlers...)
+				done <- err
+			}
+			first, second := dequeue, recordPR
+			firstName, secondName := "the dequeue", "the recorder"
+			if recorder == "recorder first" {
+				first, second, firstName, secondName = recordPR, dequeue, "the recorder", "the dequeue"
+			}
+			firstDone, secondDone := make(chan error, 1), make(chan error, 1)
+			go first(firstDone)
 			select {
 			case <-held:
+			case err := <-firstDone:
+				t.Fatalf("%s ended before its hold: %v", firstName, err)
 			case <-time.After(10 * time.Second):
-				t.Fatal("the close never reached its read of whether #86 is recorded")
+				t.Fatalf("%s never reached its hold", firstName)
 			}
-			recorded := make(chan error, 1)
-			go func() {
-				switch recorder {
-				case "opened":
-					ctx := intake.WithStreamPositionForTests(context.Background(), "CAPTURE", intake.StreamPoint{Created: keptStream, Seq: 11}, time.Now())
-					_, err := intake.ApplyFact(ctx, w.pool, "github", "pr-86-opened", captureOpened(), w.handlers...)
-					recorded <- err
-				case "handoff opened", "renamed":
-					// The opened the handoff's read of a task's pull request applies
-					// (intake.OpenedRead, api/handoff.go), whose point its read of the stream gave
-					// it before it listed GitHub.
-					opened := captureOpened()
-					opened.ForCompletion, opened.StreamAt = true, intake.StreamPoint{Created: keptStream, Seq: 11}
-					_, err := intake.ApplyFact(context.Background(), w.pool, "api", "opened-read:CAPTURE:86", opened, w.handlers...)
-					recorded <- err
-				default:
-					recorded <- linkReadOfCapture(w, "serialize")
-				}
-			}()
-			waited := testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool {
+			go second(secondDone)
+			if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool {
 				select {
-				case err := <-recorded:
-					recorded <- err
+				case err := <-secondDone:
+					secondDone <- err
 					return true
 				default:
 					return identityLockWaiters(t, pool) > 0
 				}
-			})
-			if !waited {
-				t.Fatal("the recorder neither waited on the identity lock nor committed")
+			}) {
+				t.Fatalf("%s neither waited on the identity lock nor committed", secondName)
 			}
 			close(release)
-			for name, done := range map[string]chan error{"the close": keeper, "the recorder": recorded} {
+			for name, done := range map[string]chan error{firstName: firstDone, secondName: secondDone} {
 				select {
 				case err := <-done:
 					if err != nil {
@@ -441,11 +506,14 @@ func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 					t.Fatalf("%s did not end", name)
 				}
 			}
-			if _, pr := capturePhase(t, pool); pr == nil || pr.State != record.PullRequestClosed {
-				t.Fatalf("#86 after the close and the recorder = %+v, want it recorded closed, as the close newer than the recording applies", pr)
+			if !captureRecorded(t, pool) {
+				t.Fatal("#86 is not recorded")
+			}
+			if got := outboxRowsOfKind(t, pool, "CAPTURE-1", record.OutboxKindMergeQueueRead); got != 1 {
+				t.Fatalf("CAPTURE-1's merge-queue reads = %d, want the dequeue's one", got)
 			}
 			if got := keptFactRows(t, pool); len(got) != 0 {
-				t.Fatalf("kept facts of #86 = %v, want none: the recorder applied the kept close", got)
+				t.Fatalf("kept facts of #86 = %v, want none: the recorder applied the kept dequeue", got)
 			}
 		})
 	}
@@ -492,78 +560,124 @@ func publishCaptureEnvelope(t *testing.T, js jetstream.JetStream, subject, event
 	}
 }
 
+// publishCaptureReview publishes a-writer's approval of CAPTURE-1's pull request 86 at captureHead,
+// a person's review, under event id eventID, as Envoy relays GitHub's review event.
+func publishCaptureReview(t *testing.T, js jetstream.JetStream, eventID string) {
+	t.Helper()
+	payload, err := json.Marshal(map[string]string{"kind": "review", "action": "submitted", "repo": "acme/widgets", "number": "86", "parent_kind": "pr",
+		"author": "a-writer", "url": "https://github.com/acme/widgets/pull/86#review", "state": "approved", "review_id": "901",
+		"submitted_at": "2026-10-08T22:17:00Z", "commit_id": captureHead, "head_sha": captureHead, "body": "approved", "body_truncated": "false"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishCaptureEnvelope(t, js, "notifications.github.acme.widgets.pr.86.review", eventID, string(payload))
+}
+
 // The nak path, through the consumer with no hold in any transaction: the opened of CAPTURE-1's
 // pull request 86 fails its first apply, so the consumer naks it with its delay and handles the next
-// message, a close of the same pull request stored after it, which finds #86 unrecorded and is
-// kept. On its redelivery the opened records #86 and applies the kept close after it, so #86 ends
-// closed, as the two applied in stream order would leave it; on main the close was lost and #86
-// stayed open.
+// message, a dequeue of the same pull request stored after it (then a close, then a person's
+// review), which finds #86 unrecorded and is kept. On its redelivery the opened records #86 and
+// applies the kept fact after it, so the final record is the two applied in stream order: the issue,
+// in merging at #86's head, holds the dequeue's merge-queue read; #86 ends closed; the review
+// decides the round. On main the fact was lost.
+//
+// Control: let a fact of a pull request the daemon does not record write nothing, as main does, or
+// keep it and never apply it, and each run ends with the fact lost: no merge-queue read, #86 open,
+// the round undecided.
 func TestAFactNakedBehindItsOpenedIsKeptAndApplied(t *testing.T) {
 	// Not parallel: intake.UseTestHooks sets the process's hooks.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	pool := isolatedOutboxPool(t)
-	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
-	forgetCapturePullRequest(t, pool)
-	conn := testnats.Connect(t, workflowNATS(t))
-	js, err := jetstream.New(conn)
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	var consumerLog syncBuffer
-	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
-		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: 10 * time.Second, NakDelay: 2 * time.Second,
-		Logger:                   slog.New(slog.NewTextHandler(&consumerLog, nil)),
-		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the nak path's consumers"),
-		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the nak path's consumers"),
-	})
-	if err != nil {
-		t.Fatalf("OpenConsumers: %v", err)
-	}
-	var reads, writerReads atomic.Int64
-	w := keptFactsRuntime(pool, keptReviewStandIn(t, func() string { return "[]" }, &reads, &writerReads))
-	var failed atomic.Bool
-	var keptClose atomic.Bool
-	restore := intake.UseTestHooks(intake.TestHooks{
-		BeforeTransaction: func(_ context.Context, _, eventID string, _ intake.Fact) error {
-			if eventID == "pr-86-opened" && failed.CompareAndSwap(false, true) {
-				return errors.New("the opened's first apply fails")
+	for _, kind := range []string{"dequeue", "close", "review"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			pool := isolatedOutboxPool(t)
+			from, status := phase.Reviewing, "needs_review"
+			if kind == "dequeue" {
+				from, status = phase.Merging, "merging"
 			}
-			return nil
-		},
-		AfterKeptRead: func(_ context.Context, _, eventID string, _ intake.Fact, found bool) {
-			if eventID == "pr-86-closed" && !found {
-				keptClose.Store(true)
+			seedCapture(t, pool, from, status, completedReviewer("review-1"))
+			seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
+			forgetCapturePullRequest(t, pool)
+			conn := testnats.Connect(t, workflowNATS(t))
+			js, err := jetstream.New(conn)
+			if err != nil {
+				t.Fatalf("open JetStream: %v", err)
 			}
-		},
-	})
-	defer restore()
-	done := make(chan error, 1)
-	var intakeLog syncBuffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&intakeLog, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	defer slog.SetDefault(previous)
-	go func() { done <- consumers.Run(ctx, w.handlers...) }()
-	publishCapturePull(t, js, "opened", "pr-86-opened", captureHeadUpdated.Add(time.Minute))
-	publishCapturePull(t, js, "closed", "pr-86-closed", captureHeadUpdated.Add(2*time.Minute))
-	t.Cleanup(func() {
-		if t.Failed() {
-			_, pr := capturePhase(t, pool)
-			t.Logf("#86: state %s\nkept facts: %v\nclose kept: %v\nthe consumers' log:\n%s\nintake's log:\n%s", pr.State, keptFactRows(t, pool), keptClose.Load(),
-				consumerLog.String(), intakeLog.String())
-		}
-	})
-	testwait.WithinPolling(t, 30*time.Second, 50*time.Millisecond, "#86 recorded closed", func() bool {
-		_, pr := capturePhase(t, pool)
-		return pr != nil && pr.State == record.PullRequestClosed
-	})
-	cancel()
-	<-done
-	if !failed.Load() || !keptClose.Load() {
-		t.Fatalf("the opened failed first: %v; the close found #86 unrecorded and was kept: %v; want both, the order this test is of", failed.Load(), keptClose.Load())
-	}
-	if got := keptFactRows(t, pool); len(got) != 0 {
-		t.Fatalf("kept facts of #86 = %v, want none: the opened's redelivery applied the kept close", got)
+			var reads, writerReads atomic.Int64
+			w := keptFactsRuntime(pool, keptReviewStandIn(t, func() string { return "[]" }, &reads, &writerReads))
+			var consumerLog syncBuffer
+			consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
+				Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: 10 * time.Second, NakDelay: 2 * time.Second,
+				Logger:           slog.New(slog.NewTextHandler(&consumerLog, nil)),
+				ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
+				ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the nak path's consumers"),
+				ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the nak path's consumers"),
+			})
+			if err != nil {
+				t.Fatalf("OpenConsumers: %v", err)
+			}
+			factID := "pr-86-" + kind
+			var failed, kept atomic.Bool
+			restore := intake.UseTestHooks(intake.TestHooks{
+				BeforeTransaction: func(_ context.Context, _, eventID string, _ intake.Fact) error {
+					if eventID == "pr-86-opened" && failed.CompareAndSwap(false, true) {
+						return errors.New("the opened's first apply fails")
+					}
+					return nil
+				},
+				AfterKeptRead: func(_ context.Context, _, eventID string, _ intake.Fact, found bool) {
+					if eventID == factID && !found {
+						kept.Store(true)
+					}
+				},
+			})
+			defer restore()
+			done := make(chan error, 1)
+			var intakeLog syncBuffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&intakeLog, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			defer slog.SetDefault(previous)
+			go func() { done <- consumers.Run(ctx, w.handlers...) }()
+			publishCapturePull(t, js, "opened", "pr-86-opened", captureHeadUpdated.Add(time.Minute))
+			switch kind {
+			case "dequeue":
+				publishCapturePull(t, js, "dequeued", factID, captureHeadUpdated.Add(2*time.Minute))
+			case "close":
+				publishCapturePull(t, js, "closed", factID, captureHeadUpdated.Add(2*time.Minute))
+			case "review":
+				publishCaptureReview(t, js, factID)
+			}
+			t.Cleanup(func() {
+				if t.Failed() {
+					_, pr := capturePhase(t, pool)
+					t.Logf("#86: %+v\nkept facts: %v\nthe %s kept: %v\nthe consumers' log:\n%s\nintake's log:\n%s", pr, keptFactRows(t, pool), kind, kept.Load(),
+						consumerLog.String(), intakeLog.String())
+				}
+			})
+			applied := func() bool {
+				_, pr := capturePhase(t, pool)
+				switch kind {
+				case "dequeue":
+					return outboxRowsOfKind(t, pool, "CAPTURE-1", record.OutboxKindMergeQueueRead) == 1
+				case "close":
+					return pr != nil && pr.State == record.PullRequestClosed
+				}
+				decision, _ := reviewerDecision(t, pool)
+				return decision == "approved"
+			}
+			testwait.WithinPolling(t, 30*time.Second, 50*time.Millisecond, "the "+kind+" applied after the opened", applied)
+			cancel()
+			<-done
+			if !failed.Load() || !kept.Load() {
+				t.Fatalf("the opened failed first: %v; the %s found #86 unrecorded and was kept: %v; want both, the order this test is of", failed.Load(), kind, kept.Load())
+			}
+			if _, pr := capturePhase(t, pool); pr == nil {
+				t.Fatal("#86 is not recorded")
+			}
+			if got := keptFactRows(t, pool); len(got) != 0 {
+				t.Fatalf("kept facts of #86 = %v, want none: the opened's redelivery applied the kept %s", got, kind)
+			}
+		})
 	}
 }
 
@@ -591,249 +705,5 @@ func recordCaptureBy(t *testing.T, w *workflowRuntime, recorder string) {
 	}
 	if err != nil {
 		t.Fatalf("record #86 by the %s: %v", recorder, err)
-	}
-}
-
-// A close and a review of CAPTURE-1's pull request 86, which the daemon does not record, each with
-// each path that records it (the opened from the stream, the opened of a read, the branch read, the
-// link read), the fact stored before the recording point (5) and after it (15), and the fact's
-// transaction committing before the recorder's (kept, then applied by the recorder) and after it
-// (applied, or judged older, on its own). The final record follows R6's rule whatever the commit
-// order: a close older than the recording does nothing and a newer one closes the pull request; a
-// review decides the round whether older or newer.
-//
-// Control: let a close older than its recording apply (drop the judgement of stateKinds), and the
-// older close closes the pull request in both commit orders; take the replay away, and every run in
-// which the fact commits first ends with the fact lost.
-func TestAnUnrecordedPullRequestsFactsApplyInStreamOrder(t *testing.T) {
-	t.Parallel()
-	closedFact := intake.PullRequestClosed{Repo: "acme/widgets", Number: 86, HeadSHA: captureHead, UpdatedAt: captureHeadUpdated.Add(2 * time.Minute)}
-	for _, kind := range []string{"close", "review"} {
-		for _, recorder := range []string{"opened", "read opened", "branch read", "link read"} {
-			for _, seq := range []uint64{5, 15} {
-				for _, factFirst := range []bool{true, false} {
-					name := fmt.Sprintf("%s/%s/stored-at-%d/fact-commits-first-%v", kind, recorder, seq, factFirst)
-					t.Run(name, func(t *testing.T) {
-						t.Parallel()
-						pool := isolatedOutboxPool(t)
-						seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
-						seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
-						forgetCapturePullRequest(t, pool)
-						var reads, writerReads atomic.Int64
-						w := keptFactsRuntime(pool, keptReviewStandIn(t, func() string { return "[]" }, &reads, &writerReads))
-						apply := func(resolved bool) {
-							ctx := intake.WithStreamPositionForTests(context.Background(), "CAPTURE", intake.StreamPoint{Created: keptStream, Seq: seq}, time.Now())
-							var fact intake.Fact = closedFact
-							if kind == "review" {
-								review := keptReviewOf(501, "approved", 0)
-								// The consumer resolves a recorded pull request's review before
-								// its transaction, and an unrecorded one's not (handleMessage).
-								review.AuthorCanWrite = resolved
-								fact = review
-							}
-							if _, err := intake.ApplyFact(ctx, w.pool, "github", "fact-86", fact, w.handlers...); err != nil {
-								t.Fatalf("apply the %s: %v", kind, err)
-							}
-						}
-						if factFirst {
-							apply(false)
-							recordCaptureBy(t, w, recorder)
-						} else {
-							recordCaptureBy(t, w, recorder)
-							apply(true)
-						}
-						_, pr := capturePhase(t, pool)
-						if pr == nil {
-							t.Fatal("#86 is not recorded")
-						}
-						if got := keptFactRows(t, pool); len(got) != 0 {
-							t.Fatalf("kept facts of #86 = %v, want none", got)
-						}
-						switch kind {
-						case "close":
-							want := record.PullRequestOpen
-							if seq > 10 {
-								want = record.PullRequestClosed
-							}
-							if pr.State != want {
-								t.Fatalf("#86 ends %s, want %s: a close stored at %d against a recording at 10", pr.State, want, seq)
-							}
-						case "review":
-							if decision, _ := reviewerDecision(t, pool); decision != "approved" {
-								t.Fatalf("the round's decision = %q, want approved: a review applies whether older or newer than the recording", decision)
-							}
-						}
-					})
-				}
-			}
-		}
-	}
-}
-
-// A kept fact carries the stream's epoch, its creation time, and a fact of an earlier epoch is
-// older than a recording of a later one whatever their sequences: a synchronize kept at sequence
-// 900 of the stream before it was made again does not move the head of a pull request a recording
-// at sequence 1 of the new stream recorded.
-//
-// Control: order the two by their sequences alone, and the old epoch's synchronize is "newer", so
-// the head moves back to the one it names.
-func TestAKeptFactOfAnEarlierEpochIsOlderThanALaterEpochsRecording(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
-	forgetCapturePullRequest(t, pool)
-	var reads, writerReads atomic.Int64
-	w := keptFactsRuntime(pool, keptReviewStandIn(t, func() string { return "[]" }, &reads, &writerReads))
-	moved := strings.Repeat("e", 40)
-	old := intake.WithStreamPositionForTests(context.Background(), "CAPTURE", intake.StreamPoint{Created: keptStream, Seq: 900}, time.Now())
-	sync := intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 86, Branch: "legion/CAPTURE-1", Before: captureHead, Sender: "author",
-		HeadSHA: moved, Base: "main", UpdatedAt: captureHeadUpdated.Add(2 * time.Minute)}
-	if _, err := intake.ApplyFact(old, w.pool, "github", "sync-86", sync, w.handlers...); err != nil {
-		t.Fatalf("keep the synchronize of the earlier epoch: %v", err)
-	}
-	// The stream was made again: a later creation time, and its sequences start again at 1.
-	remade := intake.StreamPoint{Created: keptStream.Add(time.Hour), Seq: 1}
-	opened := captureOpened()
-	opened.StreamAt = remade
-	if _, err := intake.ApplyFact(context.Background(), w.pool, "github", "opened-read:86", opened, w.handlers...); err != nil {
-		t.Fatalf("record #86 at the new epoch: %v", err)
-	}
-	_, pr := capturePhase(t, pool)
-	if pr == nil || pr.HeadSHA != captureHead {
-		t.Fatalf("#86 is at head %v, want the recording's %s: a kept fact of the earlier epoch is older than it", pr, captureHead)
-	}
-	if got := keptFactRows(t, pool); len(got) != 0 {
-		t.Fatalf("kept facts of #86 = %v, want none: the recording removes what it passes over", got)
-	}
-}
-
-// A recording removes every kept fact of its pull request, the ones it passes over as older
-// included: a dequeue kept before a recording queues one merge-queue read, and when the pull
-// request's row goes with its link and a later read records it again, no second read is queued.
-//
-// Control: let a recording take only the kept facts it applies; the second recording finds the
-// dequeue again and queues a second merge-queue read.
-func TestARecordingRemovesTheKeptFactsItPassesOver(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	seedCapture(t, pool, phase.Merging, "merging", completedReviewer("review-1"))
-	forgetCapturePullRequest(t, pool)
-	var reads, writerReads atomic.Int64
-	w := keptFactsRuntime(pool, keptReviewStandIn(t, func() string { return "[]" }, &reads, &writerReads))
-	// The dequeue is older than the recording, so it is passed over and removed with the rest.
-	old := intake.WithStreamPositionForTests(context.Background(), "CAPTURE", intake.StreamPoint{Created: keptStream, Seq: 5}, time.Now())
-	closed := intake.PullRequestClosed{Repo: "acme/widgets", Number: 86, HeadSHA: captureHead, UpdatedAt: captureHeadUpdated.Add(time.Minute)}
-	if _, err := intake.ApplyFact(old, w.pool, "github", "closed-86", closed, w.handlers...); err != nil {
-		t.Fatalf("keep the close: %v", err)
-	}
-	if err := linkReadOfCapture(w, "first"); err != nil {
-		t.Fatalf("the first link read: %v", err)
-	}
-	if got := keptFactRows(t, pool); len(got) != 0 {
-		t.Fatalf("kept facts of #86 after the first recording = %v, want none", got)
-	}
-	if _, err := pool.Exec(context.Background(), `delete from pull_requests where lower(repo) = 'acme/widgets' and number = 86;
-		delete from pull_request_links where lower(repo) = 'acme/widgets' and number = 86`); err != nil {
-		t.Fatalf("remove the link and its row: %v", err)
-	}
-	if err := linkReadOfCapture(w, "second"); err != nil {
-		t.Fatalf("the second link read: %v", err)
-	}
-	if got := keptFactRows(t, pool); len(got) != 0 {
-		t.Fatalf("kept facts of #86 after the second recording = %v, want none: the first removed them", got)
-	}
-	_, pr := capturePhase(t, pool)
-	if pr == nil || pr.State != record.PullRequestOpen {
-		t.Fatalf("#86 = %v, want it open: the kept close was older than the first recording", pr)
-	}
-}
-
-// A kept review whose read of GitHub fails when its pull request is recorded stays kept, and the
-// recording writes nothing: the recorder's attempt ends with its failure and runs again, so no
-// later fact of the pull request applies before the review. Once the read succeeds, the next
-// recording applies the review and the round is decided.
-//
-// Control: apply the kept review as it was kept where its read fails, and the round is decided by a
-// review whose author's permission nobody read.
-func TestAKeptReviewWhoseReadFailsStaysKeptAndIsNotOvertaken(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
-	seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
-	forgetCapturePullRequest(t, pool)
-	var reads, writerReads atomic.Int64
-	var fails atomic.Bool
-	fails.Store(true)
-	api := githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/repos/acme/widgets/collaborators/a-writer/permission" {
-			writerReads.Add(1)
-			if fails.Load() {
-				http.Error(w, "GitHub is unwell", http.StatusBadGateway)
-				return
-			}
-			_, _ = w.Write([]byte(`{"permission":"write","user":{"login":"a-writer"}}`))
-			return
-		}
-		http.NotFound(w, r)
-	}}).URL
-	w := keptFactsRuntime(pool, api)
-	if err := keepAt(w, 5, keptReviewOf(601, "approved", 0)); err != nil {
-		t.Fatalf("keep the review: %v", err)
-	}
-
-	opened := captureOpened()
-	opened.StreamAt = intake.StreamPoint{Created: keptStream, Seq: 10}
-	if _, err := intake.ApplyFact(context.Background(), w.pool, "github", "opened-read:86", opened, w.handlers...); err == nil {
-		t.Fatal("the recording committed while the kept review's read failed, want its failure")
-	}
-	if _, pr := capturePhase(t, pool); pr != nil {
-		t.Fatalf("#86 = %v, want no row: the recording wrote nothing", pr)
-	}
-	if got := keptFactRows(t, pool); strings.Join(got, ",") != "review" {
-		t.Fatalf("kept facts of #86 = %v, want the review still kept", got)
-	}
-	if decision, _ := reviewerDecision(t, pool); decision != "" {
-		t.Fatalf("the round's decision = %q, want none while the review's read fails", decision)
-	}
-
-	fails.Store(false)
-	if _, err := intake.ApplyFact(context.Background(), w.pool, "github", "opened-read:86:again", opened, w.handlers...); err != nil {
-		t.Fatalf("the recording once the read succeeds: %v", err)
-	}
-	if decision, _ := reviewerDecision(t, pool); decision != "approved" {
-		t.Fatalf("the round's decision = %q, want approved once the kept review's read succeeded", decision)
-	}
-	if got := keptFactRows(t, pool); len(got) != 0 {
-		t.Fatalf("kept facts of #86 = %v, want none", got)
-	}
-	if got := reads.Load(); got != 0 {
-		t.Fatalf("the pull request's reviews were listed %d times, want none", got)
-	}
-}
-
-// A fact the daemon's own read of GitHub makes carries no stream position (followHead's
-// synchronize, the reads that record a close or a merge, OpenedRead at a handoff with no
-// consumers): it is neither kept nor judged older, and applies as on main, whatever the recording
-// point of its pull request.
-//
-// Control: keep a fact with no stream position, and the synchronize below is kept rather than
-// applied, so the head does not move.
-func TestAFactOfAReadWithNoStreamPositionAppliesAsOnMain(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
-	var reads, writerReads atomic.Int64
-	w := keptFactsRuntime(pool, keptReviewStandIn(t, func() string { return "[]" }, &reads, &writerReads))
-	moved := strings.Repeat("f", 40)
-	sync := intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 86, Branch: "legion/CAPTURE-1", Before: "code", Sender: "author",
-		HeadSHA: moved, Base: "main", UpdatedAt: captureHeadUpdated.Add(time.Minute)}
-	if _, err := intake.ApplyFact(context.Background(), w.pool, "github", "head-read:86", sync, w.handlers...); err != nil {
-		t.Fatalf("apply the read's synchronize: %v", err)
-	}
-	if _, pr := capturePhase(t, pool); pr == nil || pr.HeadSHA != moved {
-		t.Fatalf("#86 is at head %v, want the read's %s", pr, moved)
-	}
-	if got := keptFactRows(t, pool); len(got) != 0 {
-		t.Fatalf("kept facts of #86 = %v, want none: a fact with no stream position is never kept", got)
 	}
 }

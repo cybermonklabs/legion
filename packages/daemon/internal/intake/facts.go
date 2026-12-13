@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -3778,6 +3779,20 @@ func LookIDLine(id string) string {
 // keeps it. They read before the fact takes its pool's turn, so a read that waits holds no turn,
 // no connection and no fact lock. The context they answer carries what they read into the turn
 // and the transaction. A fact that joins a transaction already open on ctx is read by none.
+//
+// Right after the fact lock, the fact takes the identity lock of each pull request it can keep a
+// fact of or record (pullRequestNumbers, legion_take_pull_request_keys), in ascending order and
+// before any handler, so a fact of a pull request the daemon does not record and every path that
+// records that pull request run in series (kept.go). A synchronize, a close, a merge, a dequeue, a
+// review or a checks settlement a durable consumer delivered for a pull request the record holds no
+// row of is kept (keepOrJudge): its transaction writes its mark and its kept row, and its handlers
+// see it only as kept (Keeper). A synchronize, a close or a merge older than its pull request's
+// recording point writes only its mark. A fact whose handlers record a pull request
+// (NoteRecorded) applies that pull request's kept facts in stream order after its handlers, in its
+// own transaction (replayRecorded), the kept reviews read before the transaction
+// (resolveKeptReviews). A fact refused for recording a pull request it did not name runs again
+// with that pull request's key (ErrPullRequestKeyNotHeld), and a recorder whose transaction found
+// a review kept after its reads runs again (keptReviewAttempts).
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 	hooks := testHooks.Load()
@@ -3792,11 +3807,23 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	}
 	// A recorder whose transaction finds a review kept after its reads runs again, each attempt
 	// reading the kept reviews afresh; the last records its intent first, so it commits (kept.go).
-	// A fact that joins a transaction already open on ctx never runs again.
+	// A fact refused for recording a pull request it did not name (ErrPullRequestKeyNotHeld) wrote
+	// nothing, and runs again with that pull request in its key set, every key taken in sorted order
+	// before its handlers. A fact that joins a transaction already open on ctx never runs again.
 	resolver := reviewResolverOf(handlers)
-	for attempt := 1; ; attempt++ {
-		result, err := applyFactAttempt(ctx, pool, source, eventID, fact, handlers, hooks, joins, resolver, attempt)
+	var unnamed []PullRequestLink
+	for attempt := 1; ; {
+		result, err := applyFactAttempt(ctx, pool, source, eventID, fact, unnamed, handlers, hooks, joins, resolver, attempt)
+		var refused *pullRequestKeyNotHeld
+		if errors.As(err, &refused) && !joins && len(unnamed) < unnamedKeysBound &&
+			!slices.ContainsFunc(unnamed, func(pr PullRequestLink) bool { return pr.Number == refused.number }) {
+			slog.Warn("intake: a fact recorded a pull request it did not name; its attempt was refused with nothing written, and it runs again with that pull request's key taken before its handlers",
+				"source", source, "event_id", eventID, "repo", refused.repo(), "number", refused.number)
+			unnamed = append(unnamed, PullRequestLink{Repo: refused.repo(), Number: refused.number})
+			continue
+		}
 		if errors.Is(err, errKeptReviewUnresolved) && !joins && attempt < keptReviewAttempts {
+			attempt++
 			continue
 		}
 		if attempt > 1 {
@@ -3809,26 +3836,32 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 
 // applyFactAttempt is one attempt of ApplyFact: a recorder's reads of the reviews kept for the pull
 // requests it can record, made before its turn and its transaction (resolveKeptReviews), on the
-// last attempt after its intent (registerRecordingIntents), and then the fact's transaction.
-func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers []Handler, hooks *TestHooks,
-	joins bool, resolver ReviewResolver, attempt int) (Result, error) {
+// last attempt after its intent (registerRecordingIntents), and then the fact's transaction. unnamed
+// is the pull requests an earlier attempt of the fact recorded without naming them, which this
+// attempt takes the keys of with its own (ErrPullRequestKeyNotHeld).
+func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, unnamed []PullRequestLink, handlers []Handler,
+	hooks *TestHooks, joins bool, resolver ReviewResolver, attempt int) (Result, error) {
 	serial := hooks == nil || !hooks.Unserialized
 	resolution := keptResolution{resolver: resolver, reviews: map[int64]PullRequestReview{}}
+	recorders := append(recordedPullRequests(fact), unnamed...)
+	numbers := pullRequestNumbers(fact)
+	for _, pr := range unnamed {
+		numbers = append(numbers, pr.Number)
+	}
 	var intents []int64
 	if !joins {
-		if numbers := pullRequestNumbers(fact); attempt == keptReviewAttempts && resolver != nil && len(recordedPullRequests(fact)) > 0 &&
-			(hooks == nil || !hooks.NoRecordingIntent) {
+		if attempt == keptReviewAttempts && resolver != nil && len(recorders) > 0 && (hooks == nil || !hooks.NoRecordingIntent) {
 			var err error
 			if intents, err = registerRecordingIntents(ctx, pool, numbers); err != nil {
 				return Result{}, fmt.Errorf("record the intent to record pull requests %v of fact %s/%s: %w", numbers, source, eventID, err)
 			}
 		}
 		var err error
-		if resolution, err = resolveKeptReviews(ctx, pool, fact, resolver); err != nil {
+		if resolution, err = resolveKeptReviews(ctx, pool, recorders, resolver); err != nil {
 			clearRecordingIntents(ctx, pool, intents)
 			return Result{}, err
 		}
-		if hooks != nil && hooks.AfterKeptReviewsResolved != nil && len(recordedPullRequests(fact)) > 0 {
+		if hooks != nil && hooks.AfterKeptReviewsResolved != nil && len(recorders) > 0 {
 			hooks.AfterKeptReviewsResolved(ctx, source, eventID, fact, attempt)
 		}
 	}
@@ -3865,7 +3898,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 		// intents go in its own commit, which keepers of its pull requests wait for.
 		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution, intents: intents}
 		ctx = context.WithValue(ctx, recordingKey{}, rec)
-		if err := takePullRequestKeys(ctx, tx, rec, pullRequestNumbers(fact)); err != nil {
+		if err := takePullRequestKeys(ctx, tx, rec, numbers); err != nil {
 			return err
 		}
 		if err := record.DeleteRecordingIntents(ctx, tx, intents); err != nil {

@@ -359,12 +359,11 @@ func reviewResolverOf(handlers []Handler) ReviewResolver {
 	return nil
 }
 
-// resolveKeptReviews reads, in a read-only transaction of its own, the reviews kept for the pull
-// requests fact can record, under each pull request's names, and resolves each with resolver,
-// outside any transaction. A fact that records nothing, and handlers with no resolver, read nothing.
-func resolveKeptReviews(ctx context.Context, pool store.TxPool, fact Fact, resolver ReviewResolver) (keptResolution, error) {
+// resolveKeptReviews reads, in a read-only transaction of its own, the reviews kept for prs, the
+// pull requests a fact can record, under each pull request's names, and resolves each with
+// resolver, outside any transaction. No pull requests, and handlers with no resolver, read nothing.
+func resolveKeptReviews(ctx context.Context, pool store.TxPool, prs []PullRequestLink, resolver ReviewResolver) (keptResolution, error) {
 	resolution := keptResolution{resolver: resolver, reviews: map[int64]PullRequestReview{}}
-	prs := recordedPullRequests(fact)
 	if resolver == nil || len(prs) == 0 {
 		return resolution, nil
 	}
@@ -543,25 +542,53 @@ type Keeper interface {
 // ErrPullRequestKeyNotHeld is the refusal of a fact that records a pull request its own key set did
 // not name (pullRequestNumbers): every pull-request key is taken in sorted order before any handler
 // runs and before any leaf lock, so a key taken late would be out of that order. The attempt is
-// refused with nothing written, and the fact applies again only once its key set names the pull
-// request. A recorder of this package names each pull request it can record
-// (TestEveryRecorderNamesItsPullRequests), so this refusal says that a new recorder was added
-// without its row there.
+// refused with nothing written, and ApplyFact runs the fact again with the pull request in its key
+// set (unnamedKeysBound), every key taken in sorted order before the handlers; a fact that joins a
+// transaction already open is refused with no rerun. A recorder of this package names each pull
+// request it can record (TestEveryRecorderNamesItsPullRequests), so this refusal says that a new
+// recorder was added without its row there.
 var ErrPullRequestKeyNotHeld = errors.New("the fact records a pull request whose identity key it did not take before its handlers")
+
+// unnamedKeysBound is how many pull requests a fact can be refused for recording without naming
+// them (ErrPullRequestKeyNotHeld), each adding its key to the fact's next attempt, before ApplyFact
+// answers the refusal.
+const unnamedKeysBound = 8
+
+// pullRequestKeyNotHeld is ErrPullRequestKeyNotHeld for the pull request it names, under names.
+type pullRequestKeyNotHeld struct {
+	names  []string
+	number int
+}
+
+func (e *pullRequestKeyNotHeld) Error() string {
+	return fmt.Sprintf("%v: %s#%d", ErrPullRequestKeyNotHeld, strings.Join(e.names, ","), e.number)
+}
+
+func (e *pullRequestKeyNotHeld) Unwrap() error { return ErrPullRequestKeyNotHeld }
+
+// repo is the first of the names the refused recording gave, the repository a rerun reads its kept
+// reviews under (with the other name of its pair, ReviewResolver.PullRequestNames).
+func (e *pullRequestKeyNotHeld) repo() string {
+	if len(e.names) == 0 {
+		return ""
+	}
+	return e.names[0]
+}
 
 // NoteRecorded tells the fact's transaction that its handlers recorded pull request number, under
 // names, as a new row: ApplyFact writes the row's recording point and applies the pull request's
 // kept facts after its handlers (replayRecorded). A fact that did not take that pull request's
-// identity key is refused (ErrPullRequestKeyNotHeld); the key is never taken late, since every key
-// comes before the handlers and before any leaf lock. A record written outside ApplyFact keeps no
-// point and applies nothing.
+// identity key is refused (ErrPullRequestKeyNotHeld), and the handler that recorded it must fail
+// its transaction with that refusal; the key is never taken late, since every key comes before the
+// handlers and before any leaf lock. A record written outside ApplyFact keeps no point and applies
+// nothing.
 func NoteRecorded(ctx context.Context, tx pgx.Tx, names []string, number int) error {
 	rec, ok := ctx.Value(recordingKey{}).(*recording)
 	if !ok {
 		return nil
 	}
 	if !rec.held[number] {
-		return fmt.Errorf("%w: %s#%d", ErrPullRequestKeyNotHeld, strings.Join(names, ","), number)
+		return &pullRequestKeyNotHeld{names: slices.Clone(names), number: number}
 	}
 	point := rec.points[number]
 	if point.Known() {
@@ -669,13 +696,17 @@ func UseTestHooks(hooks TestHooks) (restore func()) {
 }
 
 // WithStreamPositionForTests is ctx carrying a stream message of project at point, as a consumer's
-// delivery carries one, for a test that applies a stream fact itself. It panics outside a test
-// binary.
-func WithStreamPositionForTests(ctx context.Context, project string, point StreamPoint, at time.Time) context.Context {
+// delivery carries one, for a test that applies a stream fact itself, under the configured rename
+// pairs renames where it gives them (ConsumerSpec.Renames). It panics outside a test binary.
+func WithStreamPositionForTests(ctx context.Context, project string, point StreamPoint, at time.Time, renames ...ghrepo.Renames) context.Context {
 	if !testing.Testing() {
 		panic("intake.WithStreamPositionForTests is a test seam")
 	}
-	return withStreamMessage(ctx, streamMessage{project: project, point: point, at: at})
+	message := streamMessage{project: project, point: point, at: at}
+	if len(renames) > 0 {
+		message.renames = renames[0]
+	}
+	return withStreamMessage(ctx, message)
 }
 
 // StreamPoint is the notification stream's position now: its creation time and its last sequence,
