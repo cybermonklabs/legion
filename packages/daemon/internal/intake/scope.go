@@ -39,11 +39,23 @@ import (
 // A fact that writes outside the trees it holds, or reads tree state across the project, under a
 // shared scope is refused by the fences and runs again exclusive (store.TransactScoped).
 func ScopeOf(fact Fact) treelock.Scope {
+	scope, _ := scopeOf(fact)
+	return scope
+}
+
+// scopeOf is ScopeOf, and whether a test seam (UseScopeOverride) chose the scope, which the
+// fallback census leaves out.
+func scopeOf(fact Fact) (treelock.Scope, bool) {
 	if override := scopeOverride.Load(); override != nil {
 		if scope, ok := (*override)(fact); ok {
-			return scope
+			return scope, true
 		}
 	}
+	return typeScope(fact), false
+}
+
+// typeScope is the scope fact's type gives it (ScopeOf).
+func typeScope(fact Fact) treelock.Scope {
 	switch f := fact.(type) {
 	case PullRequestOpened:
 		return pullRequestScope(f.Repo, f.Number)
