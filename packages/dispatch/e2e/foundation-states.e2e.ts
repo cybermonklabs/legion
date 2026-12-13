@@ -19,14 +19,7 @@ import {
   createIssue,
   createProject,
 } from "./api";
-import {
-  askNow,
-  badgeOf,
-  keptRewrite,
-  pressMenuItem,
-  rewriteRule,
-  rewriteText,
-} from "./ask-card";
+import { askNow, badgeOf, keptRewrite, pressMenuItem, rewriteRule, rewriteText } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
 import { test } from "./test";
 import { asUser } from "./users";
@@ -377,7 +370,8 @@ test("foundation header inventory, AskCard write+rewrite states, DecisionCard st
         await page.setViewportSize({ height: 900, width });
         await page.goto("/");
 
-        const card = page.locator("article[data-ask-card]", { hasText: questionText }).first();
+        // By the ask's id, which the card keeps when a rewrite replaces its question's words.
+        const card = page.locator(`article[data-ask-card="${createdAsk.id}"]`);
         if ((await card.count()) === 0) {
           const rowTrigger = page.getByText(questionText).first();
           await expect(rowTrigger).toBeVisible();

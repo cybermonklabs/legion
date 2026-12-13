@@ -878,7 +878,7 @@ export function IssueMarginPanel({
             <Button
               aria-controls={referencesPanelId}
               aria-expanded={referencesOpen}
-              className="inline-flex min-h-11 items-center px-0 text-left type-body font-medium text-text underline underline-offset-2 md:min-h-0"
+              className={`inline-flex min-h-11 items-center px-0 text-left type-body font-medium text-text md:min-h-0 ${ROW_LINK}`}
               onClick={() => setReferencesOpen((open) => !open)}
               ref={referencesControl}
               type="button"

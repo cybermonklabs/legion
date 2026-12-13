@@ -28,6 +28,7 @@ import { historyLogKey } from "./history-log";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
+import { ROW_LINK } from "./row-references";
 import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /**
@@ -170,8 +171,7 @@ export function IssuePins({
     );
     (next ?? heading.current)?.focus();
   });
-  const link =
-    "dispatch-inline-link underline decoration-border-strong underline-offset-4 text-text";
+  const link = `dispatch-inline-link ${ROW_LINK} text-text`;
   return (
     <section aria-label={CONTROL_LABELS.pinned} data-testid="issue-pins">
       <h2

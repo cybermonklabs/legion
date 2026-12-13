@@ -68,8 +68,10 @@ function focusInPanel(
 export function dialogOwnsFocus(dialog: HTMLElement, active: Element | null): boolean {
   if (active === null || active === document.body || !active.isConnected) return false;
   if (dialog.contains(active)) return true;
+  const ownsNode = dialogOwnership.get(dialog);
   for (const [panel, { anchor, inner }] of openPanels) {
-    if (!dialog.contains(anchor())) continue;
+    const at = anchor();
+    if (!dialog.contains(at) && ownsNode?.(at) !== true) continue;
     if (focusInPanel(panel, inner, active)) return true;
   }
   return false;

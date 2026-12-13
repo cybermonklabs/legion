@@ -25,7 +25,7 @@ import {
   setOverlayReturnTarget,
   useOverlayFinalFocus,
 } from "./overlay-layer";
-import { EnclosingPanel } from "./panel-nesting";
+import { dialogOwnsFocus, EnclosingPanel } from "./panel-nesting";
 import { buttonClassName, DIALOG_BACKDROP_CLASS, DIALOG_FRAME_CLASS } from "./recipes";
 
 const DialogContext = createContext<{
@@ -134,6 +134,11 @@ export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "final
   };
 };
 
+type InitialFocusFunction = Extract<
+  NonNullable<BaseDialog.Popup.Props["initialFocus"]>,
+  (openType: never) => unknown
+>;
+
 /** An irreversible action starts at Cancel; explicit initial-focus targets remain supported.
  *  Guarded selection keys remain eligible inside the popup's panel marker. */
 export function DialogPopup({
@@ -171,8 +176,19 @@ export function DialogPopup({
     },
     [forwardedRef, popup]
   );
-  // Base UI alone places the initial focus (`initialFocus`); the shell only records the open
-  // dialog, so `dialogOpen()` and a panel's Escape see it as they see every other dialog.
+  // Base UI places the initial focus (`initialFocus`), and the shell records the open dialog, so
+  // `dialogOpen()` and a panel's Escape see it as they see every other dialog. A focus already in
+  // a list of the dialog's own, portalled outside its element and opened with it, stays there.
+  const target = irreversible ? (cancelRef ?? initialFocus) : initialFocus;
+  const placeInitialFocus: InitialFocusFunction = (openType) => {
+    const element = popup.current;
+    const active = document.activeElement;
+    if (element !== null && !element.contains(active) && dialogOwnsFocus(element, active))
+      return false;
+    if (typeof target === "function") return target(openType);
+    if (target === undefined || typeof target === "boolean") return target ?? true;
+    return target.current ?? null;
+  };
   useLayoutEffect(() => {
     if (!open || element === null) return;
     const stopReturning = registerOverlayReturn(element, finalFocus);
@@ -228,7 +244,7 @@ export function DialogPopup({
         {...props}
         {...(panelMarker ? { [PANEL_ATTRIBUTE]: "" } : {})}
         ref={attach}
-        initialFocus={irreversible ? (cancelRef ?? initialFocus) : initialFocus}
+        initialFocus={placeInitialFocus}
         finalFocus={finalFocus}
         className={[DIALOG_FRAME_CLASS, DIALOG_PLACEMENT_CLASS[placement], className]
           .filter(Boolean)

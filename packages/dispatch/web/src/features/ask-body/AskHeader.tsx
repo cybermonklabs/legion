@@ -282,8 +282,8 @@ function DrawnAskHeader({
                 ...priorityValue(null, undefined, urgency),
                 urgencyDataAttributes:
                   place === "block" && urgency !== undefined
-                    ? { "data-dispatch-ask-pill": urgency }
-                    : undefined,
+                    ? { "data-dispatch-ask-pill": urgency, ...marks?.pageChrome }
+                    : marks?.pageChrome,
               }
             : undefined
         }

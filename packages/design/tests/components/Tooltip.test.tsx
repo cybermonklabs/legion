@@ -104,6 +104,235 @@ test("blur hides the tooltip and removes only its description ID", () =>
     }
   }));
 
+test("a trigger inside a link adds no Tab stop: the link's focus opens the tooltip, and the link is described by it", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const view = render(
+      <>
+        <a href="/broadcasts/1" aria-describedby="row-note">
+          Broadcast{" "}
+          <Tooltip content="The whole message">
+            <span>The first words</span>
+          </Tooltip>
+        </a>
+        <span id="row-note">Sent</span>
+        <button type="button">Next</button>
+      </>
+    );
+    try {
+      const link = screen.getByRole("link");
+      const trigger = screen.getByText("The first words");
+      expect(trigger).not.toHaveAttribute("tabindex");
+      await user.tab();
+      await tick(0);
+      expect(link).toHaveFocus();
+      const popup = screen.getByRole("tooltip");
+      expect(popup).toHaveTextContent("The whole message");
+      expect(link).toHaveAttribute("aria-describedby", `row-note ${popup.id}`);
+      expect(trigger).not.toHaveAttribute("aria-describedby");
+      await user.tab();
+      await tick(0);
+      expect(screen.getByRole("button", { name: "Next" })).toHaveFocus();
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+      expect(link).toHaveAttribute("aria-describedby", "row-note");
+    } finally {
+      view.unmount();
+    }
+  }));
+
+test("a trigger that holds a link adds no Tab stop: the link's focus opens the tooltip, and the link is described by it", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const view = render(
+      <>
+        <Tooltip content="host on /home/agent">
+          <span data-testid="directory">
+            <a href="/machines/host">host</a>
+          </span>
+        </Tooltip>
+        <button type="button">Next</button>
+      </>
+    );
+    try {
+      const wrapper = screen.getByTestId("directory");
+      const link = screen.getByRole("link", { name: "host" });
+      expect(wrapper).not.toHaveAttribute("tabindex");
+      await user.tab();
+      await tick(0);
+      expect(link).toHaveFocus();
+      const popup = screen.getByRole("tooltip");
+      expect(popup).toHaveTextContent("host on /home/agent");
+      expect(link).toHaveAttribute("aria-describedby", popup.id);
+      expect(wrapper).not.toHaveAttribute("aria-describedby");
+      await user.tab();
+      await tick(0);
+      expect(screen.getByRole("button", { name: "Next" })).toHaveFocus();
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  }));
+
+test("closing takes away only the tooltip's own ID from the link's description, keeping one added while it was open", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const view = render(
+      <>
+        <a href="/broadcasts/1" aria-describedby="row-note">
+          <Tooltip content="The whole message">
+            <span>The first words</span>
+          </Tooltip>
+        </a>
+        <button type="button">Next</button>
+      </>
+    );
+    try {
+      const link = screen.getByRole("link");
+      await user.tab();
+      await tick(0);
+      const popupId = screen.getByRole("tooltip").id;
+      link.setAttribute("aria-describedby", `row-note ${popupId} refusal-note`);
+      await user.tab();
+      await tick(0);
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+      expect(link).toHaveAttribute("aria-describedby", "row-note refusal-note");
+    } finally {
+      view.unmount();
+    }
+  }));
+
+test("a controlled tooltip hears its link's focus through onOpenChange and opens only when its host opens it", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const changes: [boolean, string][] = [];
+    const view = render(
+      <>
+        <a href="/broadcasts/1">
+          <Tooltip
+            content="The whole message"
+            open={false}
+            onOpenChange={(next, details) => void changes.push([next, details.reason])}
+          >
+            <span>The first words</span>
+          </Tooltip>
+        </a>
+        <button type="button">Next</button>
+      </>
+    );
+    try {
+      await user.tab();
+      await tick(0);
+      expect(screen.getByRole("link")).toHaveFocus();
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+      await user.tab();
+      await tick(0);
+      expect(changes).toEqual([
+        [true, "trigger-focus"],
+        [false, "trigger-focus"],
+      ]);
+    } finally {
+      view.unmount();
+    }
+  }));
+
+test("of two triggers in one link, the link's focus opens the first one's tooltip alone", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const view = render(
+      <a href="/broadcasts/1">
+        <Tooltip content="The whole message">
+          <span>The first words</span>
+        </Tooltip>{" "}
+        <Tooltip content="Sent at noon">
+          <span>12:00</span>
+        </Tooltip>
+      </a>
+    );
+    try {
+      await user.tab();
+      await tick(0);
+      const popups = screen.getAllByRole("tooltip");
+      expect(popups).toHaveLength(1);
+      expect(popups[0]).toHaveTextContent("The whole message");
+      expect(screen.getByRole("link")).toHaveAttribute("aria-describedby", popups[0]?.id);
+    } finally {
+      view.unmount();
+    }
+  }));
+
+test("a link with no address is no focus owner: the button around it takes the focus and opens its tooltip", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const view = render(
+      <button type="button">
+        <Tooltip content="Opens the agent">
+          {/* biome-ignore lint/a11y/useValidAnchor: an anchor with no address is the case under test. */}
+          <a>agent</a>
+        </Tooltip>
+      </button>
+    );
+    try {
+      await user.tab();
+      await tick(0);
+      const button = screen.getByRole("button");
+      expect(button).toHaveFocus();
+      expect(button).toHaveAttribute("aria-describedby", screen.getByRole("tooltip").id);
+    } finally {
+      view.unmount();
+    }
+  }));
+
+test("an option the list reaches by aria-activedescendant is no focus owner: the list's focus opens nothing", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const view = render(
+      <div aria-activedescendant="first" aria-label="Agents" role="listbox" tabIndex={0}>
+        <div aria-selected="true" id="first" role="option">
+          <Tooltip content="planner on host">
+            <span>planner</span>
+          </Tooltip>
+        </div>
+      </div>
+    );
+    try {
+      await user.tab();
+      await tick(0);
+      expect(screen.getByRole("listbox")).toHaveFocus();
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+      expect(screen.getByRole("option")).not.toHaveAttribute("aria-describedby");
+    } finally {
+      view.unmount();
+    }
+  }));
+
+test("a trigger whose element around it becomes a link, with no remount, answers that link's focus", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const drawn = (linked: boolean) => (
+      <>
+        {/* biome-ignore lint/a11y/useValidAnchor: the anchor gains its address in the rerender under test. */}
+        <a href={linked ? "/broadcasts/1" : undefined}>
+          Broadcast{" "}
+          <Tooltip content="The whole message">
+            <span>The first words</span>
+          </Tooltip>
+        </a>
+        <button type="button">Next</button>
+      </>
+    );
+    const view = render(drawn(false));
+    try {
+      view.rerender(drawn(true));
+      await tick(0);
+      await user.tab();
+      await tick(0);
+      expect(screen.getByRole("link")).toHaveFocus();
+      expect(screen.getByRole("tooltip")).toHaveTextContent("The whole message");
+    } finally {
+      view.unmount();
+    }
+  }));
+
 test("a tooltip-free surface adds no popup or description and preserves a focusable, clickable trigger", () =>
   onFakeClock(async () => {
     const user = userOnFakeClock();

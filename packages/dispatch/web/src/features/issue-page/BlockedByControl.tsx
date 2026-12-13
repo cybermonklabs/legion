@@ -9,6 +9,7 @@ import { blockedByControlName } from "./details-names";
 import { FormActions, inputMethodEscape } from "./IssueFieldForms";
 import { authorText, HELP_LINES, pageChrome } from "./page-structure";
 import { ANSWER_LINES, BLOCKED_BY_REFUSALS, CONTROL_LABELS } from "./page-words";
+import { ROW_LINK } from "./row-references";
 import { firstUsable } from "./usable-control";
 import type { BlockedByWrite } from "./useIssueBlockedBy";
 
@@ -218,7 +219,7 @@ export function IssueLine({
   return (
     <span className="block w-full min-w-0 [overflow-wrap:anywhere]">
       <Link
-        className="dispatch-inline-link mr-2 font-semibold underline decoration-border-strong underline-offset-4 text-text"
+        className={`dispatch-inline-link mr-2 font-semibold ${ROW_LINK} text-text`}
         to={buildIssuePath({ key: issueKey, kind: "issue" })}
         {...authorText}
       >
