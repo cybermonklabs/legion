@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -37,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // idleRigImage is the worker image the rig's configuration names, pinned by digest as the runtime
@@ -137,6 +139,9 @@ type idleWakeRig struct {
 	// (heldSocketListen, cfg.WorkerStreamPort), so the launchers of a pod built before a restart
 	// reach the daemon after it, as they reach a deployment's restarted daemon at its one address.
 	streamSocket *os.File
+	// githubURL is the GitHub stand-in every boot of the rig reads (idleRigOptions.GitHubURL), ""
+	// for repositoriesGitHub.
+	githubURL string
 
 	// stop ends the running daemon, and done answers when it has.
 	stopMu sync.Mutex
@@ -193,9 +198,17 @@ func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string
 // idleRigOptions is what a test changes of the rig's parts before it boots. ListenerEnv is each
 // NAME=VALUE the Envoy listener is started with beside the rig's own, such as the session windows
 // a test shortens so a session it stops hearing from is unresponsive, then gone, and its role
-// claim freed within the test.
+// claim freed within the test. BackstopMinutes is the release's backstop, idleRigBackstopMinutes
+// when zero: a test whose deliveries run longer than that backstop sets a longer one, so no
+// backstop wakes a pod inside its window. GitHubURL is the GitHub stand-in the daemon reads,
+// repositoriesGitHub's when empty. Mergers names each issue seeded in merging with its merger
+// assigned to the current merging entry instead of in implementing (seed): the first is a tree
+// root, and each later one is a child in that root's tree.
 type idleRigOptions struct {
-	ListenerEnv []string
+	ListenerEnv     []string
+	BackstopMinutes int
+	GitHubURL       string
+	Mergers         []string
 }
 
 // newIdleWakeRigWith is newIdleWakeRig with the parts opts changes.
@@ -235,7 +248,7 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 		Resources: config.DefaultResources(), RepositoryCache: config.DefaultRepositoryCache(),
 		SessionStore: ompsessions.Store{Kind: ompsessions.StoreCloudSQLIAM,
 			Database: ompsessions.Database{Instance: "legion-test:us-central1:sessions", Name: idleRigDatabase(t, pool), User: idleRigUser(t, pool)}},
-		IdleRelease: config.IdleReleaseConfig{IdleMinutes: idleRigIdleMinutes, BackstopMinutes: idleRigBackstopMinutes},
+		IdleRelease: config.IdleReleaseConfig{IdleMinutes: idleRigIdleMinutes, BackstopMinutes: cmp.Or(opts.BackstopMinutes, idleRigBackstopMinutes)},
 	}}
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
@@ -248,7 +261,7 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	cfg.DispatchURL = board.url
 	rig := &idleWakeRig{t: t, cfg: cfg, board: board, pool: pool, natsURL: natsURL, js: workflowJetStream(t, natsURL),
 		kube: newIssueSandboxAPI(), agents: newIdleRigAgents(t, pool), listener: listener, listenerEnv: opts.ListenerEnv,
-		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, streamSocket: streamSocket}
+		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, streamSocket: streamSocket, githubURL: opts.GitHubURL}
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
@@ -266,12 +279,20 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	rig.kube.onSecret = rig.pods.project
 	rig.kube.run(t)
 
+	var mergerTree string
 	for i, name := range issues {
 		key, tree := cfg.Project+"-"+strconv.Itoa(i+1), ""
 		if root, child := idleRigChildOf[name]; child {
 			tree = rig.issue(root).key
 		}
-		rig.issues = append(rig.issues, rig.seed(name, key, i, tree))
+		merger := slices.Contains(opts.Mergers, name)
+		if merger {
+			tree = mergerTree
+		}
+		rig.issues = append(rig.issues, rig.seed(name, key, i, tree, merger))
+		if merger && mergerTree == "" {
+			mergerTree = key
+		}
 	}
 	for name, plan := range plans {
 		issue := rig.issue(name)
@@ -413,13 +434,13 @@ func (r *idleWakeRig) address() string {
 }
 
 // podReady starts the pod's launchers, for the roles the rig gave the issue a claim — the
-// implementer, and each role the rig's configuration defines (cfg.Roles), which no other test of
-// the rig defines — and records where each launcher writes its generations so the role process
-// can be handed its boot token. Every issue of the rig has its implementer's claim; the root
-// architect has a claim only where a subtest starts it (the wakes of a closed tree's root
-// architect, INFRA-5602's s16 and s21, whose woken process must get the message sent to its role
-// topic), so its launcher is started too. The seeded issues hold no architect claim, so no other
-// subtest's pod runs a second launcher.
+// implementer, or the merger of an issue seeded in merging, and each role the rig's configuration
+// defines (cfg.Roles), which no other test of the rig defines — and records where each launcher
+// writes its generations so the role process can be handed its boot token. Every issue of the rig
+// has its implementer's or its merger's claim; the root architect has a claim only where a subtest
+// starts it (the wakes of a closed tree's root architect, INFRA-5602's s16 and s21, whose woken
+// process must get the message sent to its role topic), so its launcher is started too. The seeded
+// issues hold no architect claim, so no other subtest's pod runs a second launcher.
 func (r *idleWakeRig) podReady(pod, uid string, roles map[string]string) {
 	key := pod
 	for _, issue := range r.issues {
@@ -429,7 +450,7 @@ func (r *idleWakeRig) podReady(pod, uid string, roles map[string]string) {
 	}
 	wanted := map[string]string{}
 	for role, token := range roles {
-		if role == string(claim.RoleImplementer) || role == string(claim.RoleArchitect) ||
+		if role == string(claim.RoleImplementer) || role == string(claim.RoleMerger) || role == string(claim.RoleArchitect) ||
 			slices.ContainsFunc(r.cfg.Roles, func(defined config.Role) bool { return string(defined.Name) == role }) {
 			wanted[role] = token
 		}
@@ -437,21 +458,30 @@ func (r *idleWakeRig) podReady(pod, uid string, roles map[string]string) {
 	r.pods.podReady(pod, uid, wanted, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
 }
 
-// seed records one issue, its tree's lifecycle and its implementer's suspended claim, as
+// seed records one issue, its tree's lifecycle and its worker's suspended claim, as
 // check_wake_test.go's rig seeds a claim the daemon will resume. The issue is its own tree root,
-// or, where parent names the root it is a child of (idleRigChildOf), a child in that root's tree,
-// which holds no slot and opens no lifecycle of its own: its claim binds the root's. Either is in
-// the workflow at `implementing`, so the idle rule reads a live tree and the backstop has a phase
-// worker to arm for (workflow.BackstopRole).
-func (r *idleWakeRig) seed(name, key string, index int, parent string) idleRigIssue {
+// or, where parent names the root it is a child of (idleRigChildOf, idleRigOptions.Mergers), a
+// child in that root's tree, which holds no slot and opens no lifecycle of its own: its claim binds
+// the root's. Either is in the workflow at `implementing`, so the idle rule reads a live tree and
+// the backstop has a phase worker to arm for (workflow.BackstopRole). A merger issue stands in
+// `merging` on an open pull request at its head instead, its merger's phases row at entry 1 and
+// its claim given and serving that entry of run 1, so the merger is assigned when the boot resumes
+// it: a level claim the boot resumes with the merging resume task, which leaves the served entry
+// where it is (workflow's startSuspendedOwner).
+func (r *idleWakeRig) seed(name, key string, index int, parent string, merger bool) idleRigIssue {
 	r.t.Helper()
 	tree, root := key, parent == ""
 	var above *string
 	if !root {
 		tree, above = parent, &parent
 	}
-	r.board.place(key, "in_progress", parent, root)
-	token, err := claim.NewToken(r.project, key, claim.RoleImplementer)
+	role, at := claim.RoleImplementer, phase.Implementing
+	if merger {
+		role, at = claim.RoleMerger, phase.Merging
+	}
+	status := workflow.PhaseStatus(at)
+	r.board.place(key, status, parent, root)
+	token, err := claim.NewToken(r.project, key, role)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -461,27 +491,37 @@ func (r *idleWakeRig) seed(name, key string, index int, parent string) idleRigIs
 		r.t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
+	issue := record.Issue{
+		Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Project: r.cfg.Project,
+		Tree: tree, Parent: above, Title: "An idle pod", Phase: at, Generation: 1, Status: status,
+		HandedOver: root, Rank: "U",
+	}
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
-			Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Project: r.cfg.Project,
-			Tree: tree, Parent: above, Title: "An idle pod", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
-			HandedOver: root, Rank: "U",
-		}); err != nil {
+		if err := r.records.PutIssue(ctx, tx, issue); err != nil {
 			return err
 		}
-		if !root {
+		if root && record.KeepsSlot(issue) {
+			if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now()}); err != nil {
+				return err
+			}
+		}
+		if merger {
+			if err := r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleMerger, Entry: 1, EntryFrom: phase.Reviewing,
+				EntryTask: "Merge the pull request.", EntryRaisedAt: time.Now().UTC()}); err != nil {
+				return err
+			}
+		}
+		if name != idleRigChecks && !merger {
 			return nil
 		}
-		if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now()}); err != nil {
-			return err
-		}
-		if name != idleRigChecks {
-			return nil
-		}
-		return r.records.PutPullRequest(ctx, tx, record.PullRequest{
+		pr := record.PullRequest{
 			Issue: key, Repo: liveRepo, Number: idleRigPullNumber(key), Branch: "legion/" + key,
 			HeadSHA: idleRigHead(key), HeadUpdatedAt: time.Now().Add(-time.Hour).UTC(), State: record.PullRequestOpen,
-		})
+		}
+		if merger {
+			pr.Base, pr.Failing, pr.Mergeability, pr.MergeState = "main", []string{}, record.MergeabilityMergeable, record.MergeStateClean
+		}
+		return r.records.PutPullRequest(ctx, tx, pr)
 	}); err != nil {
 		r.t.Fatalf("record issue %s: %v", key, err)
 	}
@@ -490,14 +530,18 @@ func (r *idleWakeRig) seed(name, key string, index int, parent string) idleRigIs
 			r.t.Fatalf("open the lifecycle of %s: %v", key, err)
 		}
 	}
-	if _, err := st.AdmitClaim(ctx, supervise.Claim{
-		Token: token, Project: r.project, Tree: tree, Issue: key, Role: claim.RoleImplementer, Generation: 1,
+	held := supervise.Claim{
+		Token: token, Project: r.project, Tree: tree, Issue: key, Role: role, Generation: 1,
 		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
-	}); err != nil {
-		r.t.Fatalf("record the suspended implementer of %s: %v", key, err)
+	}
+	if merger {
+		held.ServingGeneration, held.GivenEntry, held.ServedEntry = 1, 1, 1
+	}
+	if _, err := st.AdmitClaim(ctx, held); err != nil {
+		r.t.Fatalf("record the suspended %s of %s: %v", role, key, err)
 	}
 	writePrompt(r.t, r.cfg, token)
-	return idleRigIssue{name: name, key: key, tree: tree, pod: sandbox.SandboxName(token), role: claim.RoleImplementer}
+	return idleRigIssue{name: name, key: key, tree: tree, pod: sandbox.SandboxName(token), role: role}
 }
 
 // idleRigPullNumber is the pull request number of an issue, derived from its key so each issue has
@@ -533,11 +577,15 @@ func (r *idleWakeRig) boot() {
 	// registered after r.stopDaemon and so run before it, printing a log that ends where the
 	// shutdown begins, or none at all when the stop is what failed.
 	logger := slog.New(slog.NewJSONHandler(io.MultiWriter(r.logs, r.logFile()), &slog.HandlerOptions{Level: slog.LevelDebug}))
+	github := r.githubURL
+	if github == "" {
+		github = repositoriesGitHub(r.t)
+	}
 	go func() {
 		done <- run(ctx, r.cfg, logger, bootEnviron(r.cfg, overrides{
 			listen: heldListen, streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime, clock: stillClock{},
 			idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
-			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t), owedRest: testOwedPassRest,
+			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: github, owedRest: testOwedPassRest,
 		}))
 	}()
 	r.stopMu.Lock()

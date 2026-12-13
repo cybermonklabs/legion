@@ -265,6 +265,8 @@ go_test(
         "architect_sweep_test.go",
         "architect_wake_task_test.go",
         "architect_world_live_test.go",
+        "assigned_merger_delivery_test.go",
+        "assigned_merger_wake_live_test.go",
         "automatic_upgrade_config_test.go",
         "automatic_upgrade_live_test.go",
         "automatic_upgrade_world_live_test.go",
