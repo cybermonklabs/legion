@@ -200,8 +200,10 @@ type specs struct {
 	// used for both preparation and the reviewer's reads.
 	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	reviewGit     string
-	// reviewCommits binds the recorded head and the forge's base tip to one launch.
-	reviewCommits func(ctx context.Context, issue string) (head, base string, err error)
+	// reviewCommits binds the recorded head and the forge's base tip to one launch, raised at
+	// raised (supervise.Claim.OwedStartSince), which bounds that launch's wait for a new
+	// assignment (readReviewBase).
+	reviewCommits func(ctx context.Context, issue string, raised time.Time) (head, base string, err error)
 	// roleFile is the role a launch composes of repo's role file for role,
 	// `.legion/roles/<role>.md`, at branch, with no text where repo holds none
 	// (workflowRuntime.roleFiles.read), and controllerRoleFile the controller's, from the project's
@@ -404,7 +406,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	}
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, c.Issue)
 	if c.Role == claim.RoleReviewer && s.reviewCommits != nil && !spec.Repository.IsZero() {
-		spec.ReviewHead, spec.ReviewBase, err = s.reviewCommits(ctx, c.Issue)
+		spec.ReviewHead, spec.ReviewBase, err = s.reviewCommits(ctx, c.Issue, c.OwedStartSince())
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the commits %s reviews: %w", c.Token, err)
 		}
@@ -562,7 +564,10 @@ func (w *workflowRuntime) reviewHead(ctx context.Context, issue string) (string,
 	return pr.HeadSHA, nil
 }
 
-func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string) (head, base string, err error) {
+// reviewCommits is the head issue's reviewer reviews and the base tip GitHub answers for it
+// (recordedReviewPR, readReviewBase), for a launch raised at raised (supervise.Claim.OwedStartSince),
+// the zero time where the claim records none.
+func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, raised time.Time) (head, base string, err error) {
 	pr, assigned, err := w.recordedReviewPR(ctx, issue)
 	if err != nil {
 		return "", "", err
@@ -570,7 +575,10 @@ func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string) (head
 	if pr == nil {
 		return "", "", fmt.Errorf("no pull request is recorded for %s, and no review of a pull request is assigned to it", issue)
 	}
-	base, err = w.readReviewBase(ctx, *pr, assigned)
+	if !assigned {
+		raised = time.Time{}
+	}
+	base, err = w.readReviewBase(ctx, *pr, assigned, raised)
 	return pr.HeadSHA, base, err
 }
 
