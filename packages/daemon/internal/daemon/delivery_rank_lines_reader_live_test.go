@@ -3,24 +3,26 @@
 // The delivery-rank proof's reader of the three lines the daemon writes for the rank state of its
 // project, admit.RankStartLine, admit.RankUnreadLine and admit.RankTakenLine, which the check and
 // the step of delivery_rank_lines_live_test.go hold: what one step of TestDeliveryRankLive made
-// that writes or carries the lines (rankLineRegistry), with the history of the rank state's writes
-// each of its daemons' databases keeps (rankWritesDDL, keepRankWrites); one project's lines with
-// the proxy's exchanges and the store they are held to (rankRead, readRank); the hold of those
-// lines to the store and the proxy (rankRead.hold, holdExchanges, rankHeld) once they settle
+// that writes or carries the lines (rankLineRegistry), with the records each of its daemons'
+// databases keeps for the proof (rankRecordsDDL, keepRankRecords); one project's lines with the
+// proxy's exchanges and the store they are held to (rankRead, readRank); the hold of those lines
+// to the store and the proxy (rankRead.hold, holdExchanges, rankHeld) once they settle
 // (rankLineRegistry.settled); and the pure readers and key builders the check and the step share.
 // Each project's daemon writes its log as JSON into its rig's buffer (personHandoverRig.boot),
 // which testlog's reader reads back with each number as written (rankLogged). Every expected value
-// comes from the store (the boots it records, the rank state it holds, and the history of every
-// write of that state that a trigger the proof installs keeps), from the proxy's record of each
-// rank exchange (the ask the daemon sent, Dispatch's answer, and the moments the request reached
-// the proxy and its answer left it), from the line the daemon writes as it starts to serve, or from
-// the moments the proof drove and read at, and never from the line under test, but for its askId
-// and its own moment, which are bounded rather than named.
+// comes from the store (the boots it records, the rank state it holds, the history of every write
+// of that state and the processed-event mark of every read of Dispatch the daemon applied, which
+// triggers the proof installs keep, and the boots and the rank state it held before this build's
+// first boot), from the proxy's record of each rank exchange (the ask the daemon sent, Dispatch's
+// answer, and the moments the request reached the proxy and its answer left it), from the line
+// the daemon writes as it starts to serve, or from the moments the proof drove and read at, and
+// never from the line under test, but for its own moment, which is bounded rather than named.
 package daemon
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -45,12 +47,21 @@ import (
 // its boot's listing committed: its boot is the id of the boot's daemon_boot row.
 const daemonStartedLine = "legion daemon started"
 
-// rankWritesDDL keeps a history of every write of admission_rank in a daemon's database: one row
-// for each insert or update, in the order the writes were made. Each write is made under the fact
-// lock, so that is also the order they commit in. Each statement runs alone, and each can run
-// again.
-var rankWritesDDL = []string{
-	`create table if not exists rank_proof_writes (id bigserial primary key, project text not null, decision jsonb, unread jsonb)`,
+// rankRecordsDDL makes a daemon's database keep what the check holds the rank lines to, beside the
+// store's own tables. rank_proof_writes keeps every write of admission_rank, one row for each
+// insert or update in the order the writes were made, which, since each is made under the fact
+// lock, is also the order they commit in. rank_proof_reads keeps the processed-event mark
+// intake.ApplyFact inserts for each read of Dispatch's delivery rank the daemon applies
+// (readDeliveryRank, delivery-rank:<project>:<process>:<ask>), with the boot the store recorded
+// last when the mark was inserted: a boot records its daemon_boot row before any fact of it
+// (workflowRuntime.recordBoot), and one daemon of the project runs at a time. Both keep the
+// transaction that made the row, so a write made in the transaction that applied a read is told
+// from one made in another. rank_proof_start keeps, for each project, the boots the store recorded
+// and the rank state it held before this build's first boot (keepRankRecords). Each statement runs
+// alone, and each can run again.
+var rankRecordsDDL = []string{
+	`create table if not exists rank_proof_writes (id bigserial primary key, project text not null, decision jsonb, unread jsonb,
+		xact xid8 not null default pg_current_xact_id())`,
 	`create or replace function rank_proof_write() returns trigger language plpgsql as $$
 begin
 	insert into rank_proof_writes (project, decision, unread) values (new.project, new.decision, new.unread);
@@ -59,7 +70,27 @@ end
 $$`,
 	`drop trigger if exists rank_proof_write on admission_rank`,
 	`create trigger rank_proof_write after insert or update on admission_rank for each row execute function rank_proof_write()`,
+	`create table if not exists rank_proof_reads (id bigserial primary key, event_id text not null, boot bigint,
+		xact xid8 not null default pg_current_xact_id())`,
+	`create or replace function rank_proof_read() returns trigger language plpgsql as $$
+begin
+	insert into rank_proof_reads (event_id, boot)
+		values (new.event_id, (select max(id) from daemon_boot where project = split_part(new.event_id, ':', 2)));
+	return null;
+end
+$$`,
+	`drop trigger if exists rank_proof_read on processed_events`,
+	`create trigger rank_proof_read after insert on processed_events for each row
+		when (new.source = 'delivery-rank' and new.event_id like 'delivery-rank:%') execute function rank_proof_read()`,
+	`create table if not exists rank_proof_start (project text primary key, boots bigint[] not null, decision jsonb, unread jsonb)`,
 }
+
+// rankStartSQL keeps the boots the store of project $1 records and the rank state it holds, where
+// it keeps none for the project yet: the starting state of this build's first boot.
+const rankStartSQL = `insert into rank_proof_start (project, boots, decision, unread)
+	select $1::text, array(select id from daemon_boot where project = $1::text order by id),
+		(select decision from admission_rank where project = $1::text), (select unread from admission_rank where project = $1::text)
+	on conflict (project) do nothing`
 
 // rankLineRegistry is what one step of TestDeliveryRankLive made that writes or carries the
 // delivery-rank lines: each project (rankBoardRig.project), whose daemon's log and store the check
@@ -104,8 +135,9 @@ func (g *rankLineRegistry) addProxy(proxy *rankProxy) {
 }
 
 // addProject registers r, as rankBoardRig.project made it, and has each boot of its daemon by this
-// build keep the history of its rank state's writes (keepRankWrites) before the daemon starts. The
-// archived base daemon (startBase) starts outside the rig and keeps none.
+// build keep the proof's records (keepRankRecords) before the daemon starts. The archived base
+// daemon (startBase) starts outside the rig, so its boots come before the first of those and its
+// writes and reads are in no record of the proof.
 func (g *rankLineRegistry) addProject(r *rankProject) {
 	if g == nil {
 		return
@@ -113,7 +145,7 @@ func (g *rankLineRegistry) addProject(r *rankProject) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.projects = append(g.projects, r)
-	r.tune = func(*overrides) { r.keepRankWrites() }
+	r.tune = func(*overrides) { r.keepRankRecords() }
 }
 
 // registered is each project and each proxy registered so far.
@@ -123,10 +155,12 @@ func (g *rankLineRegistry) registered() ([]*rankProject, []*rankProxy) {
 	return slices.Clone(g.projects), slices.Clone(g.proxies)
 }
 
-// keepRankWrites brings the project's database to this build's schema, as the boot that follows
-// would, and installs the history of its rank state's writes (rankWritesDDL) before that boot
-// writes the state.
-func (r *rankProject) keepRankWrites() {
+// keepRankRecords brings the project's database to this build's schema, as the boot that follows
+// would, and installs the proof's records (rankRecordsDDL) before that boot writes the rank state
+// or applies a read. Before this build's first boot of the project it also keeps the boots the
+// store recorded and the rank state it held (rankStartSQL), so the check tells the archived base
+// daemon's boots by that record, never by the lines a boot's log lacks.
+func (r *rankProject) keepRankRecords() {
 	t := r.t
 	t.Helper()
 	st, err := store.Open(t.Context(), r.cfg.PostgresDSN)
@@ -137,10 +171,13 @@ func (r *rankProject) keepRankWrites() {
 	if _, err := st.Migrate(t.Context()); err != nil {
 		t.Fatalf("migrate the daemon store of %s before its boot: %v", r.cfg.Project, err)
 	}
-	for _, statement := range rankWritesDDL {
+	for _, statement := range rankRecordsDDL {
 		if _, err := r.pool.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("keep the history of the rank state's writes of %s: %v", r.cfg.Project, err)
+			t.Fatalf("keep the rank proof records of %s: %v", r.cfg.Project, err)
 		}
+	}
+	if _, err := r.pool.Exec(t.Context(), rankStartSQL, r.cfg.Project); err != nil {
+		t.Fatalf("snapshot the rank proof's starting state of %s: %v", r.cfg.Project, err)
 	}
 }
 
@@ -154,17 +191,47 @@ type rankRead struct {
 	// proxied says whether the daemon reads Dispatch through one.
 	asked   []rankAsked
 	proxied bool
-	// kept says whether the store keeps the history of the rank state's writes (keepRankWrites);
-	// boots is each boot of the project's daemon the store records (daemon_boot), oldest first;
-	// writes is the history of the rank state's writes, oldest first; and state is the rank state
-	// the store holds.
-	kept   bool
-	boots  []int64
-	writes []record.RankState
-	state  record.RankState
+	// kept says whether a boot of this build's daemon ran on the store, before which the store
+	// took to keeping the proof's records (keepRankRecords); boots is each boot of the project's
+	// daemon the store records (daemon_boot), oldest first; archived is each of them it recorded
+	// before this build's first, and initial the rank state it held then; writes is the history of
+	// the rank state's writes, oldest first, and writeXacts the transaction that made each; facts
+	// is each read of Dispatch's delivery rank the daemon applied, oldest first; and state is the
+	// rank state the store holds.
+	kept       bool
+	boots      []int64
+	archived   []int64
+	initial    record.RankState
+	writes     []record.RankState
+	writeXacts []string
+	facts      []rankFact
+	state      record.RankState
 	// lines is each line of the daemon's log for the project that RankStartLine, RankUnreadLine,
 	// RankTakenLine or daemonStartedLine writes, in the order written.
 	lines []decisionLine
+}
+
+// rankFact is one read of Dispatch's delivery rank the daemon applied, as rank_proof_reads keeps
+// the processed-event mark intake.ApplyFact inserted for it (rankRecordsDDL): the mark's event id,
+// the boot the store recorded last when it was inserted, and the transaction that inserted it.
+// readDeliveryRank names the event delivery-rank:<project>:<process>:<ask> after the ask
+// TakeRankAsk handed the reader, and applyRankRead applies the read only to the outstanding ask of
+// that ID, so the mark names the ask the read's line answers wherever the line names it.
+type rankFact struct {
+	eventID string
+	boot    int64
+	xact    string
+}
+
+// parts is the process and the ask f's event id names for project, and whether it names them as
+// readDeliveryRank writes them: the project's, a process, and a positive ask.
+func (f rankFact) parts(project string) (process string, ask uint64, ok bool) {
+	parts := strings.Split(f.eventID, ":")
+	if len(parts) != 4 || parts[0] != "delivery-rank" || parts[1] != project || parts[2] == "" {
+		return "", 0, false
+	}
+	ask, err := strconv.ParseUint(parts[3], 10, 64)
+	return parts[2], ask, err == nil && ask > 0
 }
 
 // readRank reads r's lines and what the check holds them to (rankRead), through proxy where r's
@@ -176,11 +243,11 @@ func (r *rankProject) readRank(proxy *rankProxy) rankRead {
 	if proxy != nil {
 		read.asked = proxy.asks(read.project)
 	}
-	stored, err := store.ReadOnly(t.Context(), r.pool, "read the boots and the rank state's writes of "+read.project, func(ctx context.Context, tx pgx.Tx) (rankRead, error) {
+	stored, err := store.ReadOnly(t.Context(), r.pool, "read the boots, the rank state's writes and the reads applied of "+read.project, func(ctx context.Context, tx pgx.Tx) (rankRead, error) {
 		got := read
-		var booted, ranked bool
+		var booted, ranked, started bool
 		if err := tx.QueryRow(ctx, `select to_regclass('daemon_boot') is not null, to_regclass('admission_rank') is not null,
-			to_regclass('rank_proof_writes') is not null`).Scan(&booted, &ranked, &got.kept); err != nil || !booted {
+			to_regclass('rank_proof_start') is not null`).Scan(&booted, &ranked, &started); err != nil || !booted {
 			return got, err
 		}
 		rows, err := tx.Query(ctx, `select id from daemon_boot where project = $1 order by id`, got.project)
@@ -190,16 +257,45 @@ func (r *rankProject) readRank(proxy *rankProxy) rankRead {
 		if got.boots, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
 			return got, err
 		}
+		if started {
+			err := tx.QueryRow(ctx, `select boots, decision, unread from rank_proof_start where project = $1`, got.project).
+				Scan(&got.archived, &got.initial.Decision, &got.initial.Unread)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return got, err
+			}
+			got.kept = err == nil
+		}
 		if got.kept {
-			rows, err := tx.Query(ctx, `select decision, unread from rank_proof_writes where project = $1 order by id`, got.project)
+			rows, err := tx.Query(ctx, `select event_id, coalesce(boot, 0), xact::text from rank_proof_reads
+				where split_part(event_id, ':', 2) = $1 order by id`, got.project)
 			if err != nil {
 				return got, err
 			}
-			if got.writes, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.RankState, error) {
-				var state record.RankState
-				return state, row.Scan(&state.Decision, &state.Unread)
+			if got.facts, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (rankFact, error) {
+				var fact rankFact
+				err := row.Scan(&fact.eventID, &fact.boot, &fact.xact)
+				return fact, err
 			}); err != nil {
 				return got, err
+			}
+			type write struct {
+				state record.RankState
+				xact  string
+			}
+			rows, err = tx.Query(ctx, `select decision, unread, xact::text from rank_proof_writes where project = $1 order by id`, got.project)
+			if err != nil {
+				return got, err
+			}
+			written, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (write, error) {
+				var w write
+				err := row.Scan(&w.state.Decision, &w.state.Unread, &w.xact)
+				return w, err
+			})
+			if err != nil {
+				return got, err
+			}
+			for _, w := range written {
+				got.writes, got.writeXacts = append(got.writes, w.state), append(got.writeXacts, w.xact)
 			}
 		}
 		if ranked {
@@ -243,32 +339,40 @@ func (r *rankProject) rankLogged() []decisionLine {
 // rankHeld is what the check found at one read of a project's lines (rankRead.hold): skipped, why
 // it leaves the project out, where it does; want, the keys each rank line must carry, by the
 // line's place; stored, the rank state the store held once each rank line was written, by the
-// line's place; notes; and problems, each a way the lines differ from the store or the proxy.
+// line's place; asks, the ask of the read the store records each answering line answers
+// (rankFact), by the line's place; notes; and problems, each a way the lines differ from the store
+// or the proxy.
 type rankHeld struct {
 	skipped  string
 	want     map[int]map[string]any
 	stored   map[int]record.RankState
+	asks     map[int]uint64
 	notes    []string
 	problems []string
 }
 
-// hold holds read's lines to the store and the proxy. Each boot the store records has one
-// RankStartLine, written during that boot: after the line that started the boot before it and
-// before its own (daemonStartedLine). Each write of the rank state has one line, in the order
-// written: a RankTakenLine for each decision the daemon took, which names that decision with every
-// key of record.RankDecision as stored (rankDecisionKeys) and its deadline where it has hidden
-// inputs, and a RankUnreadLine for each unread state it wrote. A RankUnreadLine that wrote nothing
-// sets an answer aside and names the unread state that stood. Every line names the state as the
-// store held it once the line's write was made, a start line the state an earlier daemon left. A
-// line that answers a read, taken or set aside, names its ask, above every earlier ask its daemon
-// answered; a line that closes a decision its daemon took names that decision's ask, and one that
-// closes none, or another daemon's, names none. For a proxied project (holdExchanges), each
-// RankTakenLine also matches its exchange, and each read the proxy held or refused has its line.
-// started is the moment the step began. A project with a boot whose start its log does not name,
-// the archived base daemon's, is left out.
+// hold holds read's lines to the store and the proxy. The boots the store recorded before this
+// build's first boot (rankRead.archived), the archived base daemon's, are left out, since that
+// daemon writes its log through its own binary, which this check cannot read; a project no boot of
+// this build ran on is left out whole. Each other boot has one RankStartLine, written during that
+// boot: after the line that started the boot before it and before its own (daemonStartedLine).
+// Each write of the rank state has one line, in the order written: a RankTakenLine for each
+// decision the daemon took, which names that decision with every key of record.RankDecision as
+// stored (rankDecisionKeys) and its deadline where it has hidden inputs, and a RankUnreadLine for
+// each unread state it wrote. A RankUnreadLine that wrote nothing sets an answer aside and names
+// the unread state that stood. Every line names the state as the store held it once the line's
+// write was made, a start line the state an earlier daemon left: the first boot of this build the
+// state the store held before it (rankRead.initial). Each read a boot applied (rankFact) has one
+// line that answers it, taken or set aside, in the order applied, which names the read's ask and
+// whose write, where it wrote the state, was made in the transaction that applied the read; the
+// ask is also above every earlier ask its daemon answered. A line that closes a decision its
+// daemon took names the ask of the read that took it, and one that closes none, or another
+// daemon's, names none. For a proxied project (holdExchanges), each RankTakenLine also matches its
+// exchange, and each read the proxy held or refused has its line. started is the moment the step
+// began.
 func (read rankRead) hold(t *testing.T, started time.Time) rankHeld {
 	t.Helper()
-	h := rankHeld{want: map[int]map[string]any{}, stored: map[int]record.RankState{}}
+	h := rankHeld{want: map[int]map[string]any{}, stored: map[int]record.RankState{}, asks: map[int]uint64{}}
 	add := func(format string, args ...any) { h.problems = append(h.problems, fmt.Sprintf(format, args...)) }
 	starts, booted := withMessage(read.lines, admit.RankStartLine), withMessage(read.lines, daemonStartedLine)
 	logged := make([]int64, len(booted))
@@ -279,16 +383,6 @@ func (read rankRead) hold(t *testing.T, started time.Time) rankHeld {
 		}
 		logged[i] = id
 	}
-	var unlogged []int64
-	for _, id := range read.boots {
-		if !slices.Contains(logged, id) {
-			unlogged = append(unlogged, id)
-		}
-	}
-	if len(unlogged) > 0 {
-		h.skipped = fmt.Sprintf("left out: the store records boot(s) %v of its daemon whose start its log does not name, the archived base daemon's, which writes its log through its own binary that this check cannot read", unlogged)
-		return h
-	}
 	if len(read.boots) == 0 {
 		if len(read.lines) > 0 {
 			add("the store records no boot of %s's daemon, and its log holds %s", read.project, shownAll(read.lines))
@@ -297,19 +391,28 @@ func (read rankRead) hold(t *testing.T, started time.Time) rankHeld {
 		}
 		return h
 	}
-	if !slices.Equal(logged, read.boots) || len(starts) != len(read.boots) {
-		add("the store records the boot(s) %v of %s's daemon, its log names the start(s) of %v and holds %d line(s) %q, want one for each boot",
-			read.boots, read.project, logged, len(starts), admit.RankStartLine)
+	if !read.kept {
+		if len(read.lines) > 0 {
+			add("the store of %s keeps no record of a boot of this build's daemon, which keepRankRecords makes before each, and its log holds %s", read.project, shownAll(read.lines))
+		} else {
+			h.skipped = fmt.Sprintf("left out: no daemon of this build ran, and the store records boot(s) %v of the archived base daemon, which writes its log through its own binary that this check cannot read", read.boots)
+		}
+		return h
+	}
+	current := slices.DeleteFunc(slices.Clone(read.boots), func(id int64) bool { return slices.Contains(read.archived, id) })
+	if len(read.archived) > 0 {
+		h.notes = append(h.notes, fmt.Sprintf("%s: left out boot(s) %v, which the store recorded before this build's first boot: the archived base daemon's, which writes its log through its own binary that this check cannot read",
+			read.project, read.archived))
+	}
+	if !slices.Equal(logged, current) || len(starts) != len(current) {
+		add("the store records the boot(s) %v of %s's daemon, of which %v are this build's, its log names the start(s) of %v and holds %d line(s) %q, want one for each boot of this build",
+			read.boots, read.project, current, logged, len(starts), admit.RankStartLine)
 	} else {
 		for i, start := range starts {
 			if start.at > booted[i].at || i > 0 && start.at < booted[i-1].at {
-				add("the start line %s was not written during boot %d, which %s started", start.shown(), read.boots[i], booted[i].shown())
+				add("the start line %s was not written during boot %d, which %s started", start.shown(), current[i], booted[i].shown())
 			}
 		}
-	}
-	if !read.kept {
-		add("the store of %s keeps no history of its rank state's writes, which each boot of this build's daemon installs (keepRankWrites)", read.project)
-		return h
 	}
 	var written []decisionLine
 	for _, line := range read.lines {
@@ -326,23 +429,75 @@ func (read rankRead) hold(t *testing.T, started time.Time) rankHeld {
 	for i, line := range written {
 		wrote[line.at] = i
 	}
+	// byBoot is the place in read.facts of each read each boot of this build applied, oldest first.
+	// One process applies every read of a boot and none of another's.
+	byBoot, processOf, bootOf := map[int64][]int{}, map[int64]string{}, map[string]int64{}
+	for i, fact := range read.facts {
+		process, _, ok := fact.parts(read.project)
+		switch {
+		case !ok || !slices.Contains(current, fact.boot):
+			add("the store records the read %s applied during boot %d, want one of an ask of %s applied during a boot of this build, %v", fact.eventID, fact.boot, read.project, current)
+		case processOf[fact.boot] != "" && processOf[fact.boot] != process || bootOf[process] != 0 && bootOf[process] != fact.boot:
+			add("the store records the read %s applied during boot %d, want each read of one boot applied by one process of its own", fact.eventID, fact.boot)
+		default:
+			processOf[fact.boot], bootOf[process] = process, fact.boot
+			byBoot[fact.boot] = append(byBoot[fact.boot], i)
+		}
+	}
+	// boot is the place in current of the boot whose lines the loop below has reached, and next the
+	// place, among the reads that boot applied, of the read its next answering line answers: the
+	// daemon reads one ask at a time and logs each answer as its read's transaction commits.
+	boot, next := -1, 0
+	bootReads := func() []int {
+		if boot < 0 || boot >= len(current) {
+			return nil
+		}
+		return byBoot[current[boot]]
+	}
+	unanswered := func() {
+		for _, i := range bootReads()[next:] {
+			add("the store records the read %s applied during boot %d, which no line answers", read.facts[i].eventID, current[boot])
+		}
+	}
+	answer := func(line decisionLine) uint64 {
+		if next >= len(bootReads()) {
+			add("the line %s answers a read, and the store records no further read its boot applied", line.shown())
+			return 0
+		}
+		fact := read.facts[bootReads()[next]]
+		next++
+		if w, wroteState := wrote[line.at]; wroteState && read.writeXacts[w] != fact.xact {
+			add("the line %s names the write %d of the rank state, which the store records in another transaction than the read %s", line.shown(), w+1, fact.eventID)
+		}
+		_, ask, _ := fact.parts(read.project)
+		h.asks[line.at] = ask
+		return ask
+	}
 	standing := -1
 	var lastAsk uint64
 	takenAsk := map[int]uint64{}
 	var answers []decisionLine
 	for _, line := range read.lines {
+		var applied uint64
+		if line.msg == admit.RankTakenLine || rankSetAside(line) {
+			applied = answer(line)
+		}
 		var want map[string]any
 		switch line.msg {
 		case admit.RankStartLine:
+			unanswered()
+			boot, next = boot+1, 0
 			at := line.instant(t, "at")
 			if at.After(line.time) {
 				add("the start line %s names a moment after its own write", line.shown())
 			}
-			want = map[string]any{"project": read.project, "at": at, "state": rankStateName(record.RankState{})}
+			stood := read.initial
 			if standing >= 0 {
-				h.stored[line.at] = read.writes[standing]
-				rankStateKeys(want, read.writes[standing])
+				stood = read.writes[standing]
 			}
+			want = map[string]any{"project": read.project, "at": at}
+			rankStateKeys(want, stood)
+			h.stored[line.at] = stood
 			lastAsk, takenAsk = 0, map[int]uint64{}
 		case admit.RankTakenLine:
 			i := wrote[line.at]
@@ -356,13 +511,13 @@ func (read rankRead) hold(t *testing.T, started time.Time) rankHeld {
 			if !ok || ask <= lastAsk {
 				add("the line %s names no ask above %d, the last its daemon answered", line.shown(), lastAsk)
 			}
-			lastAsk, takenAsk[i] = ask, ask
+			lastAsk, takenAsk[i] = ask, applied
 			answers = append(answers, line)
 			takenAt := line.instant(t, "takenAt")
 			if takenAt.After(line.time) {
 				add("the line %s names a moment of taking after its own write", line.shown())
 			}
-			want = map[string]any{"project": read.project, "askId": ask, "takenAt": takenAt, "decision": rankDecisionKeys(*state.Decision)}
+			want = map[string]any{"project": read.project, "askId": applied, "takenAt": takenAt, "decision": rankDecisionKeys(*state.Decision)}
 			if deadline := state.Decision.Deadline(); !deadline.IsZero() {
 				want["deadline"] = deadline
 			}
@@ -389,7 +544,7 @@ func (read rankRead) hold(t *testing.T, started time.Time) rankHeld {
 				if !ok || ask <= lastAsk {
 					add("the line %s names no ask above %d, the last its daemon answered", line.shown(), lastAsk)
 				}
-				lastAsk, want["askId"] = ask, ask
+				lastAsk, want["askId"] = ask, applied
 				answers = append(answers, line)
 			case !wroteState:
 				add("the line %s neither wrote the rank state nor set an answer aside", line.shown())
@@ -407,9 +562,10 @@ func (read rankRead) hold(t *testing.T, started time.Time) rankHeld {
 			add("the line %s differs from the store's record:\n    %s", line.shown(), strings.Join(wrong, "\n    "))
 		}
 	}
+	unanswered()
 	setAside := len(slices.DeleteFunc(slices.Clone(answers), func(line decisionLine) bool { return !rankSetAside(line) }))
-	h.notes = append(h.notes, fmt.Sprintf("%s: %d boot(s) of its daemon, each with one start line; %d write(s) of its rank state in the store, each with its line; %d taken line(s) and %d unread line(s), %d of which set an answer aside",
-		read.project, len(read.boots), len(read.writes), len(answers)-setAside, len(withMessage(read.lines, admit.RankUnreadLine)), setAside))
+	h.notes = append(h.notes, fmt.Sprintf("%s: %d boot(s) of this build's daemon, each with one start line; %d write(s) of its rank state in the store, each with its line; %d read(s) it applied in the store, each with the line that answers it; %d taken line(s) and %d unread line(s), %d of which set an answer aside",
+		read.project, len(current), len(read.writes), len(read.facts), len(answers)-setAside, len(withMessage(read.lines, admit.RankUnreadLine)), setAside))
 	if read.proxied {
 		read.holdExchanges(t, &h, answers, started)
 	}

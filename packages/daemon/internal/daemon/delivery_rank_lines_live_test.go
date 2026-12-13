@@ -8,12 +8,13 @@
 // takes decisions, holds and refuses reads, closes a decision and restarts the daemon. Both read
 // the lines and hold them to the store and the proxy through the reader of
 // delivery_rank_lines_reader_live_test.go (rankLineRegistry, rankRead). Every expected value comes
-// from the store (the boots it records, the rank state it holds, and the history of every write of
-// that state that a trigger the proof installs keeps), from the proxy's record of each rank
-// exchange (the ask the daemon sent, Dispatch's answer, and the moments the request reached the
-// proxy and its answer left it), from the line the daemon writes as it starts to serve, or from
-// the moments the proof drove and read at, and never from the line under test, but for its askId
-// and its own moment, which are bounded rather than named.
+// from the store (the boots it records, the rank state it holds, the history of every write of
+// that state and the processed-event mark of every read of Dispatch the daemon applied, which
+// triggers the proof installs keep), from the proxy's record of each rank exchange (the ask the
+// daemon sent, Dispatch's answer, and the moments the request reached the proxy and its answer
+// left it), from the line the daemon writes as it starts to serve, or from the moments the proof
+// drove and read at, and never from the line under test, but for its own moment, which is bounded
+// rather than named.
 package daemon
 
 import (
@@ -34,8 +35,8 @@ import (
 
 // checkRankLines is the check TestDeliveryRankLive runs after each step: it holds the delivery-rank
 // lines of every project the step made to its store and its proxy (rankRead.hold), once they
-// settle, and prints each line it read. A project whose daemon the check cannot read is named and
-// left out.
+// settle, and prints each line it read. The boots of the archived base daemon, whose log the check
+// cannot read, are named and left out, and so is a project only that daemon ran.
 func (p *deliveryRankProof) checkRankLines() {
 	t := p.t
 	t.Helper()
@@ -264,12 +265,13 @@ func (s *rankLineStep) firstBoot(beforeBoot, booted time.Time) {
 // setAside holds the line of the read the proxy held while a waiting issue moved, released at
 // released, while the proxy holds the read after it, so the state that read set aside stands: the
 // one line that answers a read after the release, which sets the answer aside, written after the
-// release, naming the unread state the store holds. It wrote that state where the state before
-// the release, before, held another reason.
+// release, naming the ask of the read the store records it answers (rankHeld.asks) and the unread
+// state the store holds. It wrote that state where the state before the release, before, held
+// another reason.
 func (s *rankLineStep) setAside(released time.Time, before record.RankState) {
 	t := s.t
 	t.Helper()
-	read, _ := s.settled("the line of the held read", func(read rankRead, _ rankHeld) bool {
+	read, held := s.settled("the line of the held read", func(read rankRead, _ rankHeld) bool {
 		return len(linesAfter(read.answered(), released)) > 0
 	})
 	answers := linesAfter(read.answered(), released)
@@ -285,17 +287,17 @@ func (s *rankLineStep) setAside(released time.Time, before record.RankState) {
 	if stored.Unread == nil {
 		t.Fatalf("the store holds the rank state %s once the held read was set aside", compactValue(stored))
 	}
-	ask, _ := rankAskID(line)
 	wrote := before.Unread == nil || before.Unread.Reason != stored.Unread.Reason
-	s.wantUnread("the line of the held read, set aside", line, stored, map[string]any{"project": s.r.cfg.Project, "askId": ask, "at": at, "setAside": true, "written": wrote})
+	s.wantUnread("the line of the held read, set aside", line, stored, map[string]any{"project": s.r.cfg.Project, "askId": held.asks[line.at], "at": at, "setAside": true, "written": wrote})
 }
 
 // refused holds the lines of the reads the proxy refused, once the state shows the unread state
 // they leave: each refused read has the next line that answers a read after its refusal, which
-// sets it aside and names the unread state the store holds word for word, with a since before its
-// own moment: the moment the wait began, at the change that made the daemon read, and not the
-// line's own. A refused read wrote that state where the state before it held another reason, as
-// the first did, and found it standing otherwise.
+// sets it aside and names the ask of the read the store records it answers (rankHeld.asks) and the
+// unread state the store holds word for word, with a since before its own moment: the moment the
+// wait began, at the change that made the daemon read, and not the line's own. A refused read
+// wrote that state where the state before it held another reason, as the first did, and found it
+// standing otherwise.
 func (s *rankLineStep) refused() {
 	t := s.t
 	t.Helper()
@@ -322,9 +324,8 @@ func (s *rankLineStep) refused() {
 			t.Fatalf("the line %s of a refused read: the store holds the rank state %s, want an unread state whose wait began before the line", line.shown(), compactValue(stored))
 		}
 		before := storedBefore(read, held, line)
-		ask, _ := rankAskID(line)
 		s.wantUnread(fmt.Sprintf("the line of the read the proxy refused at %s", asked.left.Format(time.RFC3339Nano)), line, stored,
-			map[string]any{"project": s.r.cfg.Project, "askId": ask, "at": at, "setAside": true,
+			map[string]any{"project": s.r.cfg.Project, "askId": held.asks[line.at], "at": at, "setAside": true,
 				"written": before.Unread == nil || before.Unread.Reason != stored.Unread.Reason})
 	}
 }
@@ -332,8 +333,9 @@ func (s *rankLineStep) refused() {
 // closing holds the line that closes the decision read at readAt, while the proxy holds the read
 // the close asked for, so the unread state it wrote stands: that decision's read set names key,
 // whose move the proof published at published; and the one RankUnreadLine written after that is
-// the close, which sets no answer aside, names the ask of that decision's RankTakenLine and the
-// unread state the store holds, and names a moment after the move was published.
+// the close, which sets no answer aside, names the ask of the read the store records that
+// decision's RankTakenLine answers (rankHeld.asks) and the unread state the store holds, and names
+// a moment after the move was published.
 func (s *rankLineStep) closing(readAt time.Time, key string, published time.Time) {
 	t := s.t
 	t.Helper()
@@ -351,7 +353,7 @@ func (s *rankLineStep) closing(readAt time.Time, key string, published time.Time
 	if _, named := held.stored[taken.at].Decision.ReadSet.Issues[key]; !named {
 		t.Fatalf("the decision read at %s does not name %s in its read set: %s", readAt.Format(time.RFC3339Nano), key, taken.shown())
 	}
-	closedAsk, _ := rankAskID(taken)
+	closedAsk := held.asks[taken.at]
 	closes := withMessage(linesAfter(read.lines, published), admit.RankUnreadLine)
 	if len(closes) != 1 || rankSetAside(closes[0]) {
 		t.Fatalf("the daemon wrote %s after the move of %s, want one line that closes the decision of ask %d", shownAll(closes), key, closedAsk)
@@ -407,8 +409,8 @@ func (s *rankLineStep) restart() {
 // stands. The store records two boots, each with its start line (rankRead.hold). Each answer that
 // left the proxy has one line that answers it, in the order of the exchanges: a RankTakenLine of
 // that very answer, or a RankUnreadLine that sets it aside, as the step's refused reads and its held
-// read are. Each RankTakenLine carries Dispatch's answer as served (wantTaken), and the store holds
-// one decision taken for each.
+// read are. Each RankTakenLine carries Dispatch's answer as served and the ask of the read the
+// store records it answers (wantTaken), and the store holds one decision taken for each.
 func (s *rankLineStep) everyDecision() {
 	t := s.t
 	t.Helper()
@@ -445,7 +447,7 @@ func (s *rankLineStep) everyDecision() {
 		if i > 0 {
 			floor = answered[i-1].left
 		}
-		s.wantTaken(line, asked, served, *decision, floor)
+		s.wantTaken(line, held.asks[line.at], asked, served, *decision, floor)
 		took++
 	}
 	takes := len(slices.DeleteFunc(slices.Clone(read.writes), func(state record.RankState) bool { return state.Unread != nil }))
@@ -464,13 +466,14 @@ func (s *rankLineStep) everyDecision() {
 }
 
 // wantTaken holds line, the RankTakenLine of the answer asked carried, which Dispatch served as
-// served, to that answer: its decision is served's, with the waiting and returned issues of the
-// ask the daemon sent, not the answer's order, and the requested_at the store holds (decision),
-// which lies after floor, the end of the exchange before it or the step's start, and before the
-// request reached the proxy. No answer of the step has hidden inputs, so it names no deadline. Its
-// takenAt lies after the answer left the proxy and, where a read of the state by the step showed
-// the decision current, no later than the moment that read first answered.
-func (s *rankLineStep) wantTaken(line decisionLine, asked rankAsked, served record.RankDecision, decision record.RankDecision, floor time.Time) {
+// served, to that answer and to ask, the ask of the read the store records the line answers
+// (rankHeld.asks): its decision is served's, with the waiting and returned issues of the ask the
+// daemon sent, not the answer's order, and the requested_at the store holds (decision), which lies
+// after floor, the end of the exchange before it or the step's start, and before the request
+// reached the proxy. No answer of the step has hidden inputs, so it names no deadline. Its takenAt
+// lies after the answer left the proxy and, where a read of the state by the step showed the
+// decision current, no later than the moment that read first answered.
+func (s *rankLineStep) wantTaken(line decisionLine, ask uint64, asked rankAsked, served record.RankDecision, decision record.RankDecision, floor time.Time) {
 	t := s.t
 	t.Helper()
 	if served.HiddenInputs {
@@ -494,7 +497,6 @@ func (s *rankLineStep) wantTaken(line decisionLine, asked rankAsked, served reco
 		}
 		shown = "a read of the state first showed it current at " + s.seen[i].at.Format(time.RFC3339Nano)
 	}
-	ask, _ := rankAskID(line)
 	taken := served
 	taken.Waiting, taken.Returned, taken.RequestedAt = asked.ask.Waiting, asked.ask.Returned, decision.RequestedAt
 	s.wantKeys(fmt.Sprintf("the taken line of ask %d, for the ask %s, its request reaching the proxy at %s and its answer leaving it at %s; %s", ask, asked.body,
