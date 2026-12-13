@@ -1901,7 +1901,6 @@ test("old and new builds keep ordinary flow paragraphs through a rolling save", 
           : binding === undefined
             ? "No pre-execution B_native binding was supplied: an actual released producer-compatible predecessor is not selected, so this row proves no pairing."
             : undefined;
-  if (unavailable) console.info(`SKIP HTML flow released predecessor: ${unavailable}`);
   test.skip(unavailable !== undefined, unavailable);
   test.setTimeout(240_000);
   expect(
@@ -2122,7 +2121,6 @@ test("immutable main and repair preserve flow-prefix interaction baselines", asy
     main === undefined || main === ""
       ? "DISPATCH_E2E_HTML_FLOW_MAIN_COMMIT is absent; no immutable-main control is selected and this skip proves no baseline."
       : undefined;
-  if (unavailable) console.info(`SKIP HTML flow immutable main: ${unavailable}`);
   test.skip(unavailable !== undefined, unavailable);
   test.setTimeout(1_200_000);
   expect(main, "main control must be the full recorded immutable commit, not a moving branch").toBe(
@@ -2455,7 +2453,6 @@ test("instrumented component control compares main and repair public canWrite tr
     mainSource === undefined || mainSource === ""
       ? "DISPATCH_E2E_HTML_FLOW_MAIN_SOURCE is absent; no recorded-main component source checkout is supplied and this skip proves no component baseline."
       : undefined;
-  if (unavailable) console.info(`SKIP HTML flow instrumented component control: ${unavailable}`);
   test.skip(unavailable !== undefined, unavailable);
   test.setTimeout(600_000);
   const mainBundle = buildHtmlFlowHost(info, "instrumented-main-host", mainSource!, HTML_FLOW_MAIN);
