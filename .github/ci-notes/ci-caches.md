@@ -1016,7 +1016,7 @@ A reused result keeps its undeclared outputs: on a local hit and on a disk-cache
 ### Native evidence readers
 
 `tools/bazelci/bep.Read` and `ReadFile` return no usable stream on a parse or read error.
-The artifact-pair readers, `Bundle`, `bazel-cache ran` and uploads keep that strict behavior, including refusal of a cut compact log or files from two invocations.
+The artifact-pair readers and `bazel-cache ran` keep that strict behavior, including refusal of a cut compact log or files from two invocations.
 `bep.ReadPrefix` instead returns fully validated earlier events together with the first error, without skipping an invalid event.
 On a non-EOF read error, it discards the unterminated suffix, even valid JSON, and preserves the error for `errors.Is`.
 Only EOF accepts a complete final JSON object without a newline.
@@ -1085,6 +1085,40 @@ Consumers must treat this documented exit 3 as native-failure evidence, not trea
 SIGKILL between classification and recording is an unobserved boundary, not a guaranteed marker write.
 This extension establishes no general Bazel flush bound or live observer-cutoff integration proof.
 
+### The drill reader compares statuses and input keys
+
+`bazel-cache ran DIR...` reads invocation directories through `bep.ReadInvocation`.
+Each DIR is one invocation's directory, a captured results directory or the native `bep.json` and `execution-log.binpb.zst` pair, or a job's downloaded results artifact.
+A job's artifact stands for each invocation directory in it, with or without `--diff`.
+The reader ignores a historical `s3-requests.jsonl` at the artifact root.
+It refuses truncated logs and files from different invocations.
+Without `--diff`, it prints target statuses and, with `--compare LIST`, compares the targets that were not served against the list.
+
+For a same-head comparison, repeat `--diff BASE_DIR` for every job artifact or invocation directory of the baseline run.
+Give the current run's job artifacts or invocation directories as positional arguments:
+
+```sh
+bazel-cache ran --diff baseline/job-a --diff baseline/job-b current/job-a current/job-b
+```
+
+The comparison checks every compact-log spawn, including build actions, served actions, retries and configurations.
+It uses `tools/bazelci/execlog/execlog.go#InputKey`, not action-cache digests or target statuses.
+Arguments keep their order.
+Environment variables, platform properties and typed inputs use the canonical key's sorted encoding.
+Environment values appear only as SHA-256 digests, never as their raw values.
+Each changed argument, property or typed input names its target, mnemonic and output paths, with JSON-encoded `old` and `new` values.
+A typed input shows its kind, path and value.
+`null` means that the argument or record is absent.
+
+The reader groups spawns by target, mnemonic and output paths, which distinguish configurations.
+It cancels equal keys with their occurrence counts before comparing a unique remaining pair.
+Several unmatched actions have no unique pairing.
+The reader prints them as missing or extra, with their counts and encoded key parts, rather than pairing them by log order.
+Invocation order does not change the result.
+Equal keys and counts exit 0.
+A difference exits 1, so the command can gate the same-head comparison.
+`--diff` and `--compare` are separate modes and cannot be combined.
+
 ### The remote cache
 
 Each job of this repository's runs that builds or tests reads and writes the Bazel remote cache in S3 through `.github/actions/setup-bazel`, with one role: the secret `LEGION_CACHE_WRITER_ROLE`, which a workflow passes as `cache-role` beside `LEGION_CACHE_BUCKET` and `LEGION_CACHE_REGION`.
@@ -1093,7 +1127,8 @@ The job `.github/workflows/ci.yaml#test` passes no secret, and of the file it ca
 The called workflows declare the three as optional `workflow_call` secrets.
 A fork's run gets no secret, and a job with an empty cache input starts no cache: either runs its requested targets uncached.
 So does each call that passes no secret: docs-pages.yaml's call of docs-site.yaml, dispatch-browser-nightly.yaml's of dispatch-browser.yaml and release.yaml's of worker-image.yaml.
-No list of refs narrows the cache: `deploy/aws/ci-cache/Pulumi.yaml` lets every OIDC subject of this repository assume the role from `ci.yaml` and the workflows it calls (`docs-site.yaml`, the `ci-job-*.yaml` files, `dispatch-browser.yaml` and `worker-image.yaml`), and from `cache-upload.yaml` at `refs/heads/main`.
+No list of refs narrows the cache: `deploy/aws/ci-cache/Pulumi.yaml` lets every OIDC subject of this repository assume the role from `ci.yaml` and the workflows it calls (`docs-site.yaml`, the `ci-job-*.yaml` files, `dispatch-browser.yaml` and `worker-image.yaml`).
+Its trust still lists the retired `cache-upload.yaml` at `refs/heads/main`; removing the artifact uploader does not change that policy.
 Changing that source does not apply the IAM policy; the owner applies it separately, and until the role's trust admits a workflow, the sign-in of each of its jobs is refused.
 A sign-in that does not succeed fails setup.
 Setup reports `remote-cache=true` only after bazel-remote starts.

@@ -2799,10 +2799,28 @@ test.skipIf(skip || !dispatchStackEnabled)(
       throw new Error("three requests were sent");
     }
 
-    // Two messages that are no person's request. An agent's own Envoy message, relayed first, and
-    // a message an agent sends through Dispatch for its person, whose actor's `act` names the
-    // agent: the controller refuses that one to Dispatch, and its refusal landing there says the
-    // session has handled both frames, which it takes in the order they were relayed.
+    // Messages that are no person's request. An agent's Envoy message on a topic that is not
+    // addressed to the controller, relayed first, is dropped: no model request carries it and it
+    // starts no turn. The requests other agents address to the controller reach it, each as a
+    // card whose wake starts a turn: an agent's own Envoy message to the controller's session,
+    // and a message an agent sends through Dispatch for its person, whose actor's `act` names the
+    // agent. Dispatch does not accept that one as a person's turn, so it stays a card, and the
+    // controller refuses it to no one.
+    const strayCard = `STRAY-CARD-${randomUUID().slice(0, 8)}`;
+    expect(
+      await listener.relay(controller, {
+        event_id: randomUUID(),
+        source: "agent",
+        source_session: PEER_SESSION,
+        source_event_id: `agent.${PEER_SESSION}.${randomUUID()}`,
+        topic: "notifications.role.legion-other-reviewer",
+        dedupe_key: `agent.${controller}.${randomUUID()}`,
+        issued_at: Date.now(),
+        payload_summary: strayCard,
+        payload: "",
+        trace_id: randomUUID(),
+      })
+    ).toBe("received");
     const peerCard = `PEER-CARD-${randomUUID().slice(0, 8)}`;
     expect(
       await listener.relay(controller, {
@@ -2818,6 +2836,11 @@ test.skipIf(skip || !dispatchStackEnabled)(
         trace_id: randomUUID(),
       })
     ).toBe("received");
+    const peerTurn = await session.nextTurn("the model request the peer's card wakes");
+    expect(conversation(peerTurn.request)).toContain(peerCard);
+    expect(conversation(peerTurn.request)).not.toContain(strayCard);
+    peerTurn.reply("Read the peer's message.");
+    await settles("the peer card's turn to settle");
     const minted = await live.asPerson<{ readonly token: string }>(
       "POST",
       "/api/v1/me/agent-tokens",
@@ -2837,16 +2860,15 @@ test.skipIf(skip || !dispatchStackEnabled)(
     const answered: unknown = await agentSent.json();
     expect(agentSent.status, JSON.stringify(answered)).toBe(201);
     const agentMessage = z.looseObject({ id: z.string() }).parse(answered);
-    const refused = await session.until(
-      "the controller's refusal of the agent's message to reach Dispatch",
-      async () => {
-        const read = JSON.stringify(
-          await live.asPerson<unknown>("GET", `/api/v1/messages/${agentMessage.id}`)
-        );
-        return read.includes("a Legion controller takes only") ? read : undefined;
-      }
+    const agentTurn = await session.nextTurn("the model request of the agent's Dispatch message");
+    expect(conversation(agentTurn.request)).toContain(peerWords);
+    agentTurn.reply("Read the agent's message.");
+    await settles("the agent message's turn to settle");
+    const stored = JSON.stringify(
+      await live.asPerson<unknown>("GET", `/api/v1/messages/${agentMessage.id}`)
     );
-    await recordProof({ when: "the agent's message, as Dispatch reads it", message: refused });
+    await recordProof({ when: "the agent's message, as Dispatch reads it", message: stored });
+    expect(stored).not.toContain("The message was not sent");
     const probe = `PROMPT-AFTER-PEERS-${randomUUID().slice(0, 8)}`;
     session.deliver(probe);
     const probed = await session.nextTurn("the daemon prompt's model request after the peers");
@@ -2856,12 +2878,12 @@ test.skipIf(skip || !dispatchStackEnabled)(
     // last 72 hours, which it reads from Dispatch by the session's id.
     const carriersBefore = placesOutsideTheReread(rereadIn(probed.request).rest, open.words).length;
     await recordProof({ when: "the last model request before the compaction", carriersBefore });
-    expect(conversation(probed.request)).not.toContain(peerCard);
-    expect(conversation(probed.request)).not.toContain(peerWords);
+    expect(conversation(probed.request)).not.toContain(strayCard);
     probed.reply("Prompt answered.");
     await settles("the daemon prompt's turn to settle");
-    // One turn each: the start, the three requests and the prompt; neither peer started one.
-    expect(session.turns).toHaveLength(5);
+    // One turn each: the start, the three requests, the peer's card, the agent's Dispatch message
+    // and the prompt; the dropped message started none.
+    expect(session.turns).toHaveLength(7);
 
     // The controller closes two, as its job says it closes a record: with its outcome.
     const closed: ClosedRequest[] = [
