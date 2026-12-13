@@ -550,7 +550,14 @@ test("a lingering view leaves the tab's name to the view in front", async () => 
     await queryClient.invalidateQueries({ queryKey: ["agents"] });
   });
 
-  await waitFor(() => expect(within(viewOf(PLANNER)).getByText(/Planner on INFRA-9/)).toBeTruthy());
+  // The header names the session; the empty composer's hint names it too, so read the header.
+  await waitFor(() =>
+    expect(
+      within(within(viewOf(PLANNER)).getByTestId("agent-view-header")).getByText(
+        /Planner on INFRA-9/
+      )
+    ).toBeTruthy()
+  );
   expect(document.title).toContain("Reviewer");
   expect(document.title).not.toContain("INFRA-9");
 });

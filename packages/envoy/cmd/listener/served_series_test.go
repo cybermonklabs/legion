@@ -1,7 +1,6 @@
 package main
 
 import (
-	"flag"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
-
-// update has a test that holds a golden file write it from what the code serves now, rather than
-// compare against it: go test -run '^TestTheListenerServesEverySeriesOfItsList$' ./cmd/listener/ -update.
-var update = flag.Bool("update", false, "write the golden files of the tests that hold one (testdata/served-series.txt) from what the listener serves now")
 
 // servedSeriesFile is the list of every series a listener process serves: each # TYPE line of its
 // /metrics, sorted. The alert rules' test reads it, and a change that adds or removes a series
