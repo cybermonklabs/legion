@@ -6,15 +6,16 @@ Run from `packages/envoy`:
 go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit>
 go run ./cmd/merge-bot-check required-set
 go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
+go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
 go run ./cmd/merge-bot-check goal --from YYYY-MM-DD --days 7
 ```
 
-These four commands only read. The default repository is `cybermonklabs/legion`.
+These commands only read. The default repository is `cybermonklabs/legion`.
 Use `--repo owner/name` to select another repository. GitHub reads use `GH_TOKEN`
 when set. `--github-api` changes the API base URL, including for local process
 checks. Reads of the bot's records use `DISPATCH_URL` and `DISPATCH_TOKEN`.
 
-Use `merge-bot-check --help` to list the five checks. Use
+Use `merge-bot-check --help` to list the checks. Use
 `merge-bot-check <subcommand> --help` for its purpose, evidence, exits and flags.
 Both help forms accept `-h` and exit successfully without reading an API.
 
@@ -37,6 +38,14 @@ Both help forms accept `-h` and exit successfully without reading an API.
   or null `bypass_actors` gives UNKNOWN. Recorded queue reads bind event heads.
   A removal's `beforeCommit` is not a pull-request head. A missing or conflicting
   binding gives UNKNOWN. The journal route must exist.
+- `private-names` checks each day's group against the pull request base at the
+  pass and the latest scan started by that pass. A scan that passed more than
+  five minutes before the pass makes its main-based omission wrong; a stacked
+  pull request left out for this check is also wrong. The command records base
+  changes and every check run, including reruns. Redacted checks and unreadable
+  heads, pass times or base histories are UNKNOWN. A wrong row takes precedence
+  over UNKNOWN in the exit status. Use a Dispatch token that can see every
+  project: a narrower token redacts checks and cannot give a clean result.
 - `goal` checks the first-ready-to-merge median and cancellation fraction. It
   reads readiness across heads and days, including days before the window.
   Workflow runs use separate push and merge-group queries for each UTC day.
@@ -54,9 +63,9 @@ go run ./cmd/merge-bot-check required-set --record ruleset.json
 go run ./cmd/merge-bot-check required-set --from-file ruleset.json
 ```
 
-A record preserves API facts and downloaded files in the types in `record.go`.
+A record preserves the API facts and downloaded files the checker reads.
 The same checker evaluates live inputs and recorded inputs. A failed collection
-also keeps its partial input and `read_error`, so replay remains UNKNOWN.
+keeps its partial input and read error, so replay remains UNKNOWN.
 Recordings can contain private repository or issue information. Files created
 by `--record` have mode 0600. Review their contents before sharing them.
 
