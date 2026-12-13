@@ -206,10 +206,13 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	// copy queued from this answer carries.
 	notice, key := payload.Published(row.ID)
 	if first := row.FirstPublish; first != nil {
-		if err := json.Unmarshal([]byte(first.Payload), &notice); err != nil {
+		// Into a value of its own: a decode onto the notice above would leave every field the kept
+		// bytes do not name as the row's payload states it.
+		var sent record.Notice
+		if err := json.Unmarshal([]byte(first.Payload), &sent); err != nil {
 			return fmt.Errorf("read the notice outbox row %d sent first: %w", row.ID, err)
 		}
-		key = first.DedupeKey
+		notice, key = sent, first.DedupeKey
 	}
 	var notDelivered notify.ErrNotDelivered
 	var refused notify.ErrRefusedByHolder
