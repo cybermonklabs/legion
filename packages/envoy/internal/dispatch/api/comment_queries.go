@@ -474,17 +474,20 @@ func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment, 
 	return read, nil
 }
 
-// replyChainQuery returns comments matching "<seedColumn> = $1" and all their descendants,
-// oldest first. It carries comment rows through the walk rather than fetching them again.
-// UNION keeps each row once, even when a cycle or multiple paths reach it.
-// query_plan_test.go explains this exact statement.
+// OFFSET 0 keeps each recursive lookup parameterized by its parent instead of letting
+// PostgreSQL hash all comments at each depth. UNION terminates cycles and merges paths.
 const replyChainQuery = `
 		with recursive replies as (
 			select ` + commentThreadColumns + `
 			from comments c where c.%s = $1
 			union
 			select ` + commentThreadColumns + `
-			from comments c join replies r on c.reply_to = r.id
+			from replies r
+			join lateral (
+				select ` + commentThreadColumns + `
+				from comments c where c.reply_to = r.id
+				offset 0
+			) c on true
 		)
 		select ` + commentColumns + `
 		from replies
@@ -505,9 +508,8 @@ const focusedReplyChainQuery = `
 		from replies
 		order by created_at, id`
 
-// inboxAskReplyChainsQuery hydrates every Inbox card's thread in one walk: the same recursion
-// as replyChainQuery, seeded from a set of asks and carrying the ask each row belongs to, so a
-// comment under two asks yields one row per ask. Planned by query_plan_test.go too.
+// Keep the same per-parent fence as replyChainQuery. Carrying thread_id lets UNION
+// terminate cycles within each ask without merging a shared descendant out of another ask.
 const inboxAskReplyChainsQuery = `
 		with recursive replies as (
 			select c.ask_id as thread_id, ` + commentThreadColumns + `
@@ -515,7 +517,12 @@ const inboxAskReplyChainsQuery = `
 			where c.ask_id = any($1::uuid[])
 			union
 			select r.thread_id, ` + commentThreadColumns + `
-			from comments c join replies r on c.reply_to = r.id
+			from replies r
+			join lateral (
+				select ` + commentThreadColumns + `
+				from comments c where c.reply_to = r.id
+				offset 0
+			) c on true
 		)
 		select ` + commentColumns + `, thread_id::text
 		from replies

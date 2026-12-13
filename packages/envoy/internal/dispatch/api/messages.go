@@ -1550,13 +1550,19 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs 
 	if len(seedIDs) == 0 {
 		return chains, nil
 	}
+	// OFFSET 0 prevents a hash join that scans unrelated messages at every depth.
 	rows, err := q.Query(ctx, `
 		with recursive replies as (
 			select id, issue_key, author, body, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, in_reply_to as seed_id
 			from messages where in_reply_to = any($1::uuid[])
 			union all
 			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, r.seed_id
-			from messages m join replies r on m.in_reply_to = r.id
+			from replies r
+			join lateral (
+				select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
+				from messages m where m.in_reply_to = r.id
+				offset 0
+			) m on true
 		)
 		select `+messageColumns+`, seed_id::text
 		from replies

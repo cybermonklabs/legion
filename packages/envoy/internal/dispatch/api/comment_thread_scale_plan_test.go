@@ -18,9 +18,8 @@ import (
 // Count work rather than elapsed time: contention can slow the same plan without increasing
 // the rows it visits. The owner-wide control proves that these counts detect history growth.
 //
-// The requests carry no Dispatch-Trees header: the trees read is answered first from a cache the
-// whole test process shares (pmdoc.HeldDisplayTree), so whether it sends a statement at all would
-// depend on what the tests beside this one read, not on this owner.
+// Check tree-bearing answers separately: the process-wide display cache can change which SQL
+// they send, so its warmth must not decide which reads the growth comparison matches.
 
 const (
 	threadScaleIssueThreads    = 250
@@ -109,6 +108,9 @@ func TestAThreadReadStaysFlatAsItsOwnersOtherThreadsGrowTenfold(t *testing.T) {
 		shape.grow(t, size)
 		for _, read := range append(slices.Clone(reads), control) {
 			counted[read.name] = append(counted[read.name], measureThreadScaleRead(t, shape, read, size))
+			if read.name != control.name {
+				checkThreadScaleTrees(t, shape.handler, read, size)
+			}
 		}
 	}
 
@@ -299,7 +301,9 @@ const threadScaleIssueMessages = `
 	select (select count(*) from roots) + (select count(*) from replied) + (select count(*) from nested) + (select count(*) from beside)`
 
 type threadScalePost struct {
-	ID string `json:"id"`
+	ID       string          `json:"id"`
+	Body     string          `json:"body"`
+	BodyTree json.RawMessage `json:"body_tree"`
 }
 
 type threadScaleThread struct {
@@ -328,6 +332,25 @@ func threadScaleMembers(selected string, replies []string) func(*testing.T, stri
 		slices.Sort(ids)
 		if got != selected || !slices.Equal(ids, want) {
 			t.Errorf("%s at %s answered %q with replies %v, want %q with exactly %v", name, size.name, got, ids, selected, want)
+		}
+	}
+}
+
+func checkThreadScaleTrees(t *testing.T, handler http.Handler, read threadScaleRead, size threadScaleSize) {
+	t.Helper()
+	response := treesRequest(t, handler, read.target, true)
+	read.answer(t, read.name+" with display trees", response, size)
+	answer := decodeBody[threadScaleThread](t, response)
+	selected := answer.Comment
+	if selected == nil {
+		selected = answer.Message
+	}
+	if selected == nil {
+		t.Fatalf("%s at %s with display trees answered no selected post", read.name, size.name)
+	}
+	for _, post := range append(answer.Replies, *selected) {
+		if post.Body != "" && (len(post.BodyTree) == 0 || string(post.BodyTree) == "null") {
+			t.Errorf("%s at %s with display trees: post %s carries no body_tree", read.name, size.name, post.ID)
 		}
 	}
 }

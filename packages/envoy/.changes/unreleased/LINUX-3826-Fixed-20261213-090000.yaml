@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Comment and message thread reads keep recursive reply lookups keyed by each visited parent,
+  rather than scanning unrelated history at every depth. Ask and Inbox comment threads use the
+  same bounded lookup. Comment cycle deduplication, message grouping, reply order and reader-specific
+  block hydration are unchanged.
+time: 2026-12-13T09:00:00Z
+custom:
+    Issue: LINUX-3826
