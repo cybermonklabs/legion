@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Every test file git tracks runs in a Bazel test target, or EXCLUDED below names it with the
-# reason (the lint job's step "Check image triggers cover every image input, then every test file
-# is in a Bazel test target", .github/workflows/ci-job-lint.yaml, runs this). A test file that no
+# reason (the lint job's dedicated "Check every test file is in a Bazel test target with Bazel"
+# step, unit lint/test-inventory in .github/workflows/ci-job-lint.yaml, runs this). A test file that no
 # target holds would stop running with no failure, so such a file fails this check with its path
 # and the target it joins.
 #
@@ -25,7 +25,7 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-bazel=${BAZEL:-bazel}
+export BAZEL=${BAZEL:-bazel}
 
 # One entry a line: a pattern, a space, and the reason no target holds the files it matches.
 # The pattern is a bash pattern over the path from the repository root, and its * matches across
@@ -60,14 +60,16 @@ excluded() {
 }
 
 query() {
-  local out
-  if ! out=$("$bazel" query --output=label "$1" 2> "$scratch/query.err"); then
+  local out status=0
+  out=$(python3 bazel/bazel_patterns.py query --output=label -- "$1" 2> "$scratch/query.err") || status=$?
+  if [ "$status" -ne 0 ]; then
     echo "::error::bazel query '$1' failed, so this check cannot say which test files a target holds:" >&2
     cat "$scratch/query.err" >&2
+    [ "$status" -ne 70 ] || exit 70
     exit 1
   fi
   # A label of the main repository names the file //package:path, which is package/path.
-  grep '^//' <<< "$out" | sed -e 's#^//##' -e 's#^:##' -e 's#:#/#' | LC_ALL=C sort -u
+  sed -n -e '/^\/\//!d' -e 's#^//##' -e 's#^:##' -e 's#:#/#' -e p <<< "$out" | LC_ALL=C sort -u
 }
 
 # package_of PATH: the Bazel package that holds PATH, the nearest directory above it with a
@@ -90,7 +92,7 @@ package_of() {
 # target of its package's BUILD.bazel: the nearest directory at or above its own with a
 # BUILD.bazel, BUILD or package.json, or its own directory when only the root has one.
 fix_for() {
-  local path=$1 dir name kind near pkg out
+  local path=$1 dir name kind near pkg out status
   dir=$(dirname "$path")
   case $path in
     *_test.go)
@@ -108,11 +110,15 @@ fix_for() {
   near=$(awk -v d="$dir" -v k="$kind" '{ p = $0; if (!sub(/\/[^\/]*$/, "", p)) p = "."; if (p == d && $0 ~ k) { print; exit } }' "$scratch/other-held")
   if [ -n "$near" ]; then
     pkg=$(package_of "$near")
-    if out=$("$bazel" query --output=label "tests(rdeps(//..., //$pkg:${near#"$pkg/"}, 1))" 2> "$scratch/query.err"); then
+    if out=$(python3 bazel/bazel_patterns.py query --output=label -- \
+      "tests(rdeps(//..., //$pkg:${near#"$pkg/"}, 1))" 2> "$scratch/query.err"); then
       echo "add it to $(grep '^//' <<< "$out" | paste -sd ' ' -), the test targets that hold $near"
       return
+    else
+      status=$?
     fi
     cat "$scratch/query.err" >&2
+    [ "$status" -ne 70 ] || exit 70
   fi
   pkg=$dir
   while [ "$pkg" != . ] && [ ! -f "$pkg/BUILD.bazel" ] && [ ! -f "$pkg/BUILD" ] && [ ! -f "$pkg/package.json" ]; do
@@ -126,7 +132,7 @@ fix_for() {
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
-tracked=$(git ls-files)
+tracked=$(python3 bazel/bazel_patterns.py ls-files)
 go_tests=$(grep -E '(^|/)[^/]*_test\.go$' <<< "$tracked" | grep -Ev '(^|/)(testdata|[._][^/]*)/' || true)
 other_tests=$(grep -E '(\.test\.(ts|tsx|sh)|_test\.py)$|(^|/)test_[^/]*\.py$' <<< "$tracked" || true)
 
@@ -162,10 +168,12 @@ checked=$(cat "$scratch/go" "$scratch/other" | wc -l)
 missing=$(cat "$scratch/go-missing" "$scratch/other-missing" | wc -l)
 
 while IFS= read -r path; do
-  echo "::error file=$path::$path is in the srcs of no go_test target: $(fix_for "$path"), or name it in EXCLUDED of bazel/test-inventory.sh with the reason"
+  fix=$(fix_for "$path") || exit $?
+  echo "::error file=$path::$path is in the srcs of no go_test target: $fix, or name it in EXCLUDED of bazel/test-inventory.sh with the reason"
 done < "$scratch/go-missing"
 while IFS= read -r path; do
-  echo "::error file=$path::$path is in no Bazel test target: $(fix_for "$path"), or name it in EXCLUDED of bazel/test-inventory.sh with the reason"
+  fix=$(fix_for "$path") || exit $?
+  echo "::error file=$path::$path is in no Bazel test target: $fix, or name it in EXCLUDED of bazel/test-inventory.sh with the reason"
 done < "$scratch/other-missing"
 
 if [ "$missing" -gt 0 ]; then

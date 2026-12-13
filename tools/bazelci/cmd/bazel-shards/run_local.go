@@ -11,12 +11,15 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"github.com/sjawhar/legion/tools/bazelci/configurations"
 )
 
 type localInvocation struct {
-	Env               map[string]string `json:"env"`
-	CacheRestorePaths []string          `json:"cache_restore_paths"`
-	Error             string            `json:"error"`
+	Env               map[string]string          `json:"env"`
+	CacheRestorePaths []string                   `json:"cache_restore_paths"`
+	Error             string                     `json:"error"`
+	GraphAudit        *configurations.GraphAudit `json:"graph_audit,omitempty"`
 }
 
 // localInvocations extends the existing inventory projection, not the planner's authority.
@@ -61,6 +64,9 @@ func localInvocations(ctx context.Context, root string, p *shardPlan, e entry, r
 func (c localInvocation) environment(g group, runnerTemp string) ([]string, error) {
 	if c.Error != "" {
 		return nil, fmt.Errorf("%s", c.Error)
+	}
+	if (c.GraphAudit == nil) != (g.GraphAudit == nil) || c.GraphAudit != nil && *c.GraphAudit != *g.GraphAudit {
+		return nil, fmt.Errorf("shared invocation projection and planned graph preparation disagree")
 	}
 	if len(c.Env) == 0 {
 		return nil, fmt.Errorf("shared invocation projection returned no environment")

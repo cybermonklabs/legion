@@ -880,17 +880,19 @@ def from_run(directory, checkout):
 # ------------------------------------------------------------------- --from-graph, --from-bep
 
 
-def query_rules(text):
+def query_rules(text, options=(), required_attrs=()):
     """{label: {kind, srcs, data, args}} of the rules a query names, from bazel query
     --output=streamed_jsonproto read a line at a time (a line is a rule with all its
     attributes; the whole graph's output is tens of megabytes)."""
     rules = {}
     try:
-        for line in bazel_patterns.query_lines(text, output="streamed_jsonproto"):
+        for line in bazel_patterns.query_lines(text, output="streamed_jsonproto", options=options):
             target = json.loads(line)
             rule = target.get("rule")
             if target.get("type") != "RULE" or not rule:
                 continue
+            if required_attrs:
+                bazel_patterns.require_rule_attrs(rule, required_attrs)
             attributes = {a["name"]: a.get("stringListValue", []) for a in rule.get("attribute", [])
                           if a["name"] in ("srcs", "data", "args")}
             rules[rule["name"]] = {"kind": rule.get("ruleClass"), **{k: attributes.get(k, []) for k in ("srcs", "data", "args")}}

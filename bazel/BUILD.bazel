@@ -1,4 +1,4 @@
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/sh:defs.bzl", "graph_audit_test", "harness_test")
 
 # Shared configured-population and native Bazel-query readers. They remain independent of
 # the work planner for graph, evidence, cache and database-skip inventories.
@@ -6,6 +6,8 @@ exports_files(
     [
         "bazel_patterns.py",
         "cache-fill.sh",
+        "graph-records.sh",
+        "graph_records.bzl",
         "prepush.sh",
         "prepush.test.sh",
     ],
@@ -16,6 +18,38 @@ exports_files(
 exports_files(
     ["tree-aggregates.sh"],
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+# Discovery and inventory diagnostics can inspect any package's declared source files.
+graph_audit_test(
+    name = "test_inventory",
+    timeout = "moderate",
+    data = ["//:tree"],
+)
+
+harness_test(
+    name = "bazel_patterns_test",
+    src = "bazel-patterns.test.sh",
+    data = [
+        "bazel_patterns.py",
+        "test-inventory.sh",
+        "tree-aggregates.sh",
+        "//.github/scripts:go_build_tags.py",
+        "//.github/scripts:go_name_lists.py",
+    ],
+)
+
+harness_test(
+    name = "graph_records_test",
+    src = "graph-records.test.sh",
+    data = [
+        "bazel_patterns.py",
+        "graph-records.sh",
+        "graph_records.bzl",
+        "test-inventory.sh",
+        "//bazel/sh:graph-replay.sh",
+    ],
+    tags = ["quality"],
 )
 
 # Job test: coverage-list.py, which compares the tests a run ran with the tests the head's targets

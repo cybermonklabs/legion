@@ -822,3 +822,57 @@ fi
 		})
 	}
 }
+
+func TestPlanGraphAuditsRemainWholeBeforePlacement(t *testing.T) {
+	_, catalog := planFixture(t, "")
+	c := &catalog.Configurations[0]
+	c.Required = true
+	c.GraphAudit = &configurations.GraphAudit{Checker: "test_inventory", TimeoutSeconds: 120}
+	c.Executor.Matrix = []map[string]any{{}}
+	c.PatternSets = []configurations.PatternSet{{From: "lint/test-inventory", Patterns: []string{"//bazel:test_inventory"}}}
+	p, err := plan(catalog, planOptions{head: testHead, base: testBase, event: "pull_request", mode: "head", reached: map[string]bool{"//unrelated:test": true}}, dependencies{query: func(string) ([]target, error) {
+		return []target{{Label: "//bazel:test_inventory", Quality: true}}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Entries) != 1 || !p.Entries[0].Selected || !slices.Equal(p.Entries[0].Groups[0].Labels, []string{"//bazel:test_inventory"}) {
+		t.Fatalf("unrelated reach dropped the required graph invocation: %+v", p.Entries)
+	}
+	path := filepath.Join(t.TempDir(), "configured-plan.json")
+	if err := writePlan(path, p); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := readPlan(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.Entries[0].Groups[0].GraphAudit; got == nil || got.Checker != "test_inventory" || got.TimeoutSeconds != 120 {
+		t.Fatalf("immutable invocation lost its preparation/bound: %+v", got)
+	}
+	p.Outputs["held_back"] = `{"lint":{"producer":null}}`
+	if err := p.applyPlacement(); err != nil {
+		t.Fatal(err)
+	}
+	if p.Entries[0].Selected || len(p.Requested) != 0 {
+		t.Fatal("required graph membership bypassed the existing job hold")
+	}
+	if !slices.Equal(p.Entries[0].Groups[0].Labels, []string{"//bazel:test_inventory"}) {
+		t.Fatal("placement rewrote the immutable graph population")
+	}
+}
+
+func TestPlanGraphPreparationRefusesADifferentResolvedTarget(t *testing.T) {
+	_, catalog := planFixture(t, "")
+	c := &catalog.Configurations[0]
+	c.Required = true
+	c.GraphAudit = &configurations.GraphAudit{Checker: "test_inventory", TimeoutSeconds: 120}
+	c.Executor.Matrix = []map[string]any{{}}
+	c.PatternSets = []configurations.PatternSet{{From: "lint/test-inventory", Patterns: []string{"//bazel:test_inventory"}}}
+	_, err := plan(catalog, planOptions{head: testHead, base: testBase, mode: "head"}, dependencies{query: func(string) ([]target, error) {
+		return []target{{Label: "//bazel:other_test", Quality: true}}, nil
+	}})
+	if err == nil {
+		t.Fatal("graph preparation was bound to a different native target")
+	}
+}

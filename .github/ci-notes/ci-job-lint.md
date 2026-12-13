@@ -6,17 +6,17 @@ A value's own arithmetic stays beside the value.
 
 ## Which steps run in the pool, and in which group
 
-The required native pool runs ShellCheck, Biome, the file-class census, gofmt and the graph audits.
+The required native pool runs ShellCheck, Biome, the file-class census and gofmt.
 Setup and the base fetches finish before the first command is queued.
 The Go setup and conditional `go-notices` restore finish before commands that run Go.
 The boundary command remains a plain step and ends before the report-only pool starts.
 
-The graph audits retain two pooled commands outside Bazel tests.
-The image-trigger check and test inventory run first under `$RUNNER_TEMP/bazel-server.lock`.
-The configured-unit, source-input and Go-name inventories take that same lock after the Go cache restore.
-Their bounds start after the lock: two minutes for the test inventory and ten minutes for the inventory cases.
-The inventory command keeps its harness pathname as its pool entry name, so its recorded verdict remains identifiable.
-No enclosing Bazel test starts another Bazel command.
+After the required pool ends, the three dedicated graph units prepare native facts, run their single Bazel replay target and verify HEAD and tracked state.
+Each uses the same Bazel launcher and output base across preparation and native execution; no enclosing test starts another Bazel command.
+The catalog supplies one combined two-minute bound for the test inventory and ten minutes for the workflow graph, including preparation and the final gate.
+The image-trigger unit has no separate step bound and retains the caller's enclosing bound.
+Each invocation keeps its own native evidence, preparation and verification logs and phase exits.
+The native follower alone decides check verdicts, and a known failure survives an incomplete gate or later cancellation.
 
 After the required pool ends, the configured-plan action runs `lint/lint-checks`, `lint/daemon-api-contract` and the selected `lint/go-notices` population.
 Their membership comes only from `.github/ci/configurations.json`.
@@ -25,7 +25,7 @@ The contract check keeps its event gate and prepared base.
 The release checks keep the `go_notices` gate and restored Go caches.
 The actions still run after an earlier required check fails, unless the workflow is cancelled.
 
-`lint/lint-checks` expands `//:lint_checks`, including the private copied-lock check and `//:gazelle_diff`.
+`lint/lint-checks` expands `//:lint_checks`, including the private copied-lock check and `//:gazelle_diff`, and includes the graph-record fixture harness as an ordinary quality test.
 The lock check no longer rewrites the checkout's bun.lock before other checks read it.
 The Gazelle test always executes over the full checkout.
 The public-name job runs `lint/private-names` separately, with public-only mode set by its target.
@@ -118,4 +118,4 @@ Lint runs `//:gazelle_diff` through `//:lint_checks` on admitted non-pull-reques
 The test compares every Go package with Gazelle's output without changing the checkout or filtering changed packages.
 A difference or a failed Gazelle command fails lint and therefore ci-ok.
 The fix is `bazel run //:gazelle` from the repository root, followed by committing the BUILD.bazel files it writes.
-It runs after the required pool's graph audits, with the existing Bazel caches.
+It runs after the required pool and dedicated graph units, with the existing Bazel caches.
