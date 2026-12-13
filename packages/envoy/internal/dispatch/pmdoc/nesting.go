@@ -318,24 +318,24 @@ var typedBlockBound = fmt.Sprintf("a document nests at most %d typed blocks", ma
 
 // renderedNesting is err, the parser's refusal of the markdown doc renders to, with a refusal of
 // blocks nested past maxNesting, or of typed blocks nested past maxTypedNesting, told instead by
-// how many such blocks doc nests (nestingRefusal): the line such a refusal names counts lines of a
-// rendering nobody wrote. A write whose own markdown nests within the bound can land deep enough in
-// a document that the result nests past it.
+// how many such blocks doc nests (treeNestingRefusal): the line such a refusal names counts lines
+// of a rendering nobody wrote. A write whose own markdown nests within the bound can land deep
+// enough in a document that the result nests past it.
 func renderedNesting(doc *Node, err error) error {
 	nesting := nestingError{}
 	if !errors.As(err, &nesting) || nesting.inline {
 		return err
 	}
-	if refusal := nestingRefusal(doc, nesting.typed); refusal != nil {
+	if refusal := treeNestingRefusal(doc, nesting.typed); refusal != nil {
 		return refusal
 	}
 	return err
 }
 
-// nestingRefusal is the refusal of doc's markdown for nesting more blocks than maxNesting, or with
-// typed more typed blocks than maxTypedNesting, told by how many doc nests; nil where doc nests
-// within that bound. renderedNesting and RenderBuiltTree both refuse with it.
-func nestingRefusal(doc *Node, typed bool) error {
+// treeNestingRefusal is the refusal of doc's markdown for nesting more blocks than maxNesting, or
+// with typed more typed blocks than maxTypedNesting, told by how many doc nests; nil where doc
+// nests within that bound. renderedNesting and RenderBuiltTree both refuse with it.
+func treeNestingRefusal(doc *Node, typed bool) error {
 	bound, nested, rule := maxNesting, "blocks", blockBound
 	if typed {
 		bound, nested, rule = maxTypedNesting, "typed blocks", typedBlockBound

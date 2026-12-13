@@ -13,7 +13,7 @@ func RenderBuiltTree(doc *Node) (string, error) {
 			return "", err
 		}
 		for _, typed := range []bool{false, true} {
-			if err := nestingRefusal(doc, typed); err != nil {
+			if err := treeNestingRefusal(doc, typed); err != nil {
 				return "", err
 			}
 		}
