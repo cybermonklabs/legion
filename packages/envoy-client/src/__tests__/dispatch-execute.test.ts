@@ -3021,12 +3021,11 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       });
 
-    // The Legion daemon owns the status of an issue it runs: Dispatch refuses a status this
-    // session writes where DISPATCH_LEGION_STATUS_SCOPE is on, and otherwise the daemon undoes
-    // it, so neither answer may send it to issue-update.
+    // The Legion daemon owns the status of an issue it runs and undoes a status this session
+    // writes, so neither answer may send it to issue-update.
     const claimed = await run({ issue: "DSP-1" });
     expect(claimed.text).toContain(
-      "Legion's daemon moves this issue's status on an issue it runs, so leave it alone — where Dispatch runs with DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status written here from a credential without the person or legion-status scope (403 LEGION_STATUS_SCOPE_REQUIRED), but for done, backlog, icebox or triage from an architect of an issue above with its own broker token, and otherwise the daemon undoes it"
+      "Legion's daemon moves this issue's status on an issue it runs, so leave it alone: the daemon undoes a status anyone else writes."
     );
     expect(claimed.text).not.toContain("issue-update");
     expect(claimed.text).toContain(
@@ -3035,7 +3034,7 @@ describe("executeDispatchTool", () => {
 
     const released = await run({ issue: "DSP-1", release: true });
     expect(released.text).toContain(
-      "Legion's daemon moves this issue's status on an issue it runs, so leave it alone — where Dispatch runs with DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status written here from a credential without the person or legion-status scope (403 LEGION_STATUS_SCOPE_REQUIRED), but for done, backlog, icebox or triage from an architect of an issue above with its own broker token, and otherwise the daemon undoes it"
+      "Legion's daemon moves this issue's status on an issue it runs, so leave it alone: the daemon undoes a status anyone else writes."
     );
     expect(released.text).not.toContain("issue-update");
     expect(released.text).not.toContain("now reach you directly");
@@ -20758,6 +20757,20 @@ describe("executeDispatchTool", () => {
               diff_truncated: false,
             },
           },
+          {
+            seq: 10,
+            type: "artifact.removed",
+            actor: { kind: "session", id: "s1" },
+            created_at: "2026-09-09T00:10:00Z",
+            payload: { artifact: { id: "artifact-2", slug: "design-md", name: "design.md" } },
+          },
+          {
+            seq: 11,
+            type: "artifact.restored",
+            actor: { kind: "user", id: "sami" },
+            created_at: "2026-09-09T00:11:00Z",
+            payload: { artifact: { id: "artifact-2", slug: "design-md", name: "design.md" } },
+          },
         ]);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -20786,6 +20799,8 @@ describe("executeDispatchTool", () => {
         "- #7 comment.anchor_refreshed · user sami · 2026-09-09T00:07:00Z · Anchor moved after the document edit.",
         `- #8 ask.anchor_refreshed · user sami · 2026-09-09T00:08:00Z · ${reopenQuestion}`,
         "- #9 artifact.human_edited · user person@example.com · 2026-09-09T00:09:00Z · spec.md v4 to v7, edited by person@example.com",
+        "- #10 artifact.removed · session s1 · 2026-09-09T00:10:00Z · design.md",
+        "- #11 artifact.restored · user sami · 2026-09-09T00:11:00Z · design.md",
       ].join("\n"),
       details: { issue: "DSP-42" },
     });
