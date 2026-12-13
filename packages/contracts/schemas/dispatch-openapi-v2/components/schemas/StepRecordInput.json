@@ -56,6 +56,12 @@
         "string"
       ]
     },
+    "profile": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "report": {
       "type": [
         "null",

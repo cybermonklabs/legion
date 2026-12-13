@@ -10,13 +10,21 @@
 # which launch_rpc sets and rpc_end clears; rig.sh's fail and rig_omp, with the pinned_omp and
 # pinned_omp_sha256 it calls and the work directory the latter keeps its answer in (work); and
 # scripts/e2e/lib/rig.sh's start_process and stop_tree. A test sets rpc_poll and rpc_ready_bound
-# again after it sources this file.
+# again after it sources this file. rpc_cwd, empty unless the caller sets it, is the directory Oh My
+# Pi runs in in place of $R/cwd: an owner-cases run's case checkout (owner-cases.sh owner_cases_session).
+# rpc_session, empty unless the caller sets it, is the id Oh My Pi starts its session under
+# (`--session-id`) in place of one it makes: an owner-cases run's replay's session, whose reads of
+# itself the replay's Dispatch answers.
 # A controller sets rpc_reports_activity=0 in its run; other claims report activity.
 
 # launch_rpc's clock: seconds between two looks at a run's end, and the bound on the claim's
 # claims/ready.
 rpc_poll=10
 rpc_ready_bound=300
+# The directory Oh My Pi runs in, when it is not $R/cwd, and the id of its session, when it does not
+# make one (the header).
+rpc_cwd=''
+rpc_session=''
 rpc_reports_activity=1
 
 # rpc_now prints the time now as `<UTC instant, microseconds> <epoch milliseconds>`.
@@ -81,13 +89,13 @@ rpc_turn() {
 # after AFTER (epoch milliseconds) as `<running> <nextReminderAt or null> <kinds, comma-separated>`,
 # or `none`.
 rpc_activity() {
-  [ -f "$R/daemon.log" ] || { echo none && return 0; }
+  [ -f "$evidence/daemon.log" ] || { echo none && return 0; }
   jq -rRs --argjson after "$1" "$rpc_ms"'
     [split("\n")[] | select(. != "") | fromjson? | objects
      | select(.path == "/legion/v1/claims/activity" and (.body | type) == "object" and (.at | ms) >= $after)] | last
     | if . == null then "none"
       else "\(.body.backgroundWork.running) \(.body.phase.nextReminderAt // "null") \((.body.backgroundWork.kinds // []) | join(", "))" end' \
-    "$R/daemon.log"
+    "$evidence/daemon.log"
 }
 
 # rpc_settled SINCE [EPOCH_DEADLINE] succeeds when the last turn began and ended at or after
@@ -114,12 +122,12 @@ rpc_settled() {
 rpc_ready() {
   local i
   for ((i = 0; i < rpc_ready_bound * 2; i++)); do
-    [ -f "$R/daemon.log" ] &&
-      jq -e -s 'any(.[]; .path == "/legion/v1/claims/ready" and .status < 300)' "$R/daemon.log" >/dev/null 2>&1 && return 0
+    [ -f "$evidence/daemon.log" ] &&
+      jq -e -s 'any(.[]; .path == "/legion/v1/claims/ready" and .status < 300)' "$evidence/daemon.log" >/dev/null 2>&1 && return 0
     kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before its claim was ready; see $R/omp-stderr.txt"
     sleep 0.5
   done
-  fail "the session's claim was not ready within ${rpc_ready_bound}s: $R/daemon.log holds no claims/ready; see $R/omp-stderr.txt"
+  fail "the session's claim was not ready within ${rpc_ready_bound}s: $evidence/daemon.log holds no claims/ready; see $R/omp-stderr.txt"
 }
 
 # rpc_prompt FILE DEADLINE sends FILE's text, unchanged, as one RPC prompt. A prompt Oh My Pi
@@ -218,16 +226,17 @@ rpc_end() {
 
 # launch_rpc BOUND [START...] -- [THEN...] runs the label's Oh My Pi as the runtime starts a
 # pane: `--model @default --mode rpc --append-system-prompt $R/system-prompt.md`, with the run's
-# --session-dir, in $R/cwd under $R/pane.env alone. The pane's variables reach Oh My Pi through the
-# launch file's environment, never through process arguments: an owner's pane can carry the launch
-# answer's NATS URL, including a credential. The file starts itself again with an empty environment,
+# --session-dir (and `--session-id $rpc_session` when it is set), in $R/cwd (rpc_cwd when it is
+# set) under $R/pane.env alone. The pane's variables reach Oh My Pi through the launch file's
+# environment, never through process arguments: an owner's pane can carry the launch answer's NATS
+# URL, including a credential. The file starts itself again with an empty environment,
 # exports each pane line, and execs Oh My Pi with the pane's lines as its whole environment. The
 # frame loop takes TZ=UTC for itself alone. Once the stand-in's log shows claims/ready, it sends
 # each START file's text as one RPC prompt, and then each THEN file's once the turn before it ended.
 # A run with no start task waits for a notice turn. Each turn has BOUND seconds. Its last out.txt
 # line is `exit=0` once the last turn ended, or `exit=bound` (rpc_bound).
 launch_rpc() {
-  local bound=$1 starts=() thens=() omp file since launched
+  local bound=$1 starts=() thens=() omp file since launched session=''
   local -x TZ=UTC
   shift
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
@@ -237,6 +246,7 @@ launch_rpc() {
   [ $# = 0 ] || shift
   thens=("$@")
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
+  [ -z "${rpc_session:-}" ] || session=" --session-id $(printf %q "$rpc_session")"
   : >"$R/rpc-events.jsonl"
   : >"$R/rpc-sent.jsonl"
   : >"$R/out.txt"
@@ -251,12 +261,12 @@ launch_rpc() {
 #!/usr/bin/env bash
 [ "\${1:-}" = clean ] || exec env -i "\$BASH" "\$0" clean
 exec $rpc_fd>&-
-cd $(printf %q "$R/cwd") || exit 1
+cd $(printf %q "${rpc_cwd:-$R/cwd}") || exit 1
 export -n PWD OLDPWD
 mapfile -t vars <$(printf %q "$R/pane.env")
 for var in "\${vars[@]}"; do export "\$var"; done
 { exec env -u SHLVL $(printf %q "$omp") --model @default --mode rpc --append-system-prompt $(printf %q "$R/system-prompt.md") \
-  --session-dir $(printf %q "$R/sessions"); } <$(printf %q "$R/rpc.in") 2>>$(printf %q "$R/omp-stderr.txt") |
+  --session-dir $(printf %q "$R/sessions")$session; } <$(printf %q "$R/rpc.in") 2>>$(printf %q "$R/omp-stderr.txt") |
   {
     export TZ=UTC
     while IFS= read -r frame || [ -n "\$frame" ]; do

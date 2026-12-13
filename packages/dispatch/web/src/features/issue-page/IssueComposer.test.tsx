@@ -5,7 +5,10 @@ import { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file into the box, which user-event's paste cannot carry
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { useLocation } from "react-router-dom";
 
+import { correction, EDITED_AT, expectReadKept } from "../../__tests__/correction-feed";
 import {
   endAsAReload,
   newQueryClient,
@@ -18,12 +21,14 @@ import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests_
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
   Agent,
   CommentWithTrees,
   IssueAskRow,
   IssueCollaboratorAgent,
+  IssueDetails,
   MessageRead,
   SearchResult,
 } from "../../api/types";
@@ -39,6 +44,7 @@ import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { parseIssuePath } from "../refs/page-routes";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { nodeRouteFromHref, shortForm } from "../refs/routes";
@@ -54,6 +60,7 @@ import {
   BOBS_COMMENT,
   type BoxPage,
   type BoxReads,
+  type BoxTree,
   commentNode,
   commentRecord,
   composerBox,
@@ -82,8 +89,10 @@ import {
   targetWords,
   writeField,
 } from "./composer-fixture";
-import { FOOT_HEIGHT_PROPERTY } from "./identity-block";
-import type { TreeNode } from "./issue-tree";
+import { issueDetails } from "./decisions-filter/decisions-fixtures";
+import { FOOT_BOX_TEST_ID, FOOT_HEIGHT_PROPERTY } from "./identity-block";
+import { presetPath } from "./issue-address";
+import { buildIssueTree, type TreeNode } from "./issue-tree";
 import type { OutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE } from "./page-structure";
 import {
@@ -97,6 +106,9 @@ import {
   UNASKED_SOURCES,
 } from "./page-words";
 import { offPageColours } from "./shared-controls-fixture";
+import { FootSlot } from "./slots/foot";
+import { ProvidersSlot } from "./slots/providers";
+import { AppProviders, renderAtBrowserEntry, stubReads } from "./slots/stage-fixtures";
 
 /**
  * The new issue page's one box to write in, drawn as
@@ -144,7 +156,7 @@ function answeredAsk(at: string, text: string, user = READER): IssueAskRow {
  *  page mounted again in the same tab, its held sends with it. */
 function renderPage(
   place: Place = {},
-  root: TreeNode = outline(),
+  root: BoxTree = outline(),
   client = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
@@ -256,6 +268,114 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   for (const restore of restores.splice(0)) restore();
+});
+
+/** The real footer under the same route and page providers as the issue page. */
+function AddressedFoot({ issue }: { readonly issue: IssueDetails }): ReactNode {
+  const { pathname, search } = useLocation();
+  const route = parseIssuePath(pathname, search);
+  if (route === undefined) return null;
+  return (
+    <ProvidersSlot issue={issue} route={route}>
+      <FootSlot issue={issue} route={route} />
+    </ProvidersSlot>
+  );
+}
+
+function renderFoot() {
+  for (const read of stubReads()) stub(read);
+  stub(spyOn(api, "getMyState").mockResolvedValue({}));
+  stub(spyOn(api, "getIssueEvents").mockResolvedValue([]));
+  const client = new QueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  return {
+    client,
+    ...renderAtBrowserEntry(
+      presetPath(KEY, "conversation"),
+      <AppProviders client={client}>
+        <AddressedFoot issue={issueDetails()} />
+      </AppProviders>
+    ),
+  };
+}
+
+test("the footer follows Conversation, document and Threads addresses without losing a hidden draft", async () => {
+  const user = userEvent.setup();
+  const page = renderFoot();
+  try {
+    await waitFor(() => expect(page.client.isFetching()).toBe(0));
+    expect(composerBox()).not.toHaveAttribute("hidden");
+    expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
+    await user.type(writeField(), "Half a thought");
+
+    page.follow(presetPath(KEY, "plan"));
+    expect(composerBox()).toHaveAttribute("hidden");
+    expect(writeField()).toHaveValue("Half a thought");
+    expect(page.container.querySelector("[data-outline-end]")).toBeNull();
+    page.follow(presetPath(KEY, "spec"));
+    expect(composerBox()).toHaveAttribute("hidden");
+    expect(writeField()).toHaveValue("Half a thought");
+
+    page.follow(presetPath(KEY, "conversation"));
+    expect(composerBox()).not.toHaveAttribute("hidden");
+    expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
+    page.follow(`/issues/${KEY}/artifacts/spec`);
+    expect(composerBox()).toHaveAttribute("hidden");
+    expect(writeField()).toHaveValue("Half a thought");
+    expect(page.container.querySelector("[data-outline-end]")).toBeNull();
+
+    page.follow(presetPath(KEY, "threads"));
+    expect(page.queryByTestId(FOOT_BOX_TEST_ID)).toBeNull();
+    expect(page.container.querySelector("[data-outline-end]")).toBeNull();
+    page.follow(presetPath(KEY, "conversation"));
+    expect(composerBox()).not.toHaveAttribute("hidden");
+    expect(page.container.querySelector("[data-outline-end]")).not.toBeNull();
+  } finally {
+    cleanup();
+  }
+});
+
+test("a pending send and its refusal stay in the footer through preset-only switches", async () => {
+  const user = userEvent.setup();
+  const pending = Promise.withResolvers<CommentWithTrees>();
+  const createComment = stub(
+    spyOn(api, "createComment")
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(commentRecord("comment-9", ALICE, "Sent at rest"))
+  );
+  const page = renderFoot();
+  try {
+    await waitFor(() => expect(page.client.isFetching()).toBe(0));
+    await user.click(writeField());
+    await user.keyboard("Sent at rest{Enter}");
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    page.follow(presetPath(KEY, "plan"));
+    expect(composerBox()).not.toHaveAttribute("hidden");
+    expect(writeField()).toHaveValue("Sent at rest");
+
+    await act(async () =>
+      pending.reject(
+        new ApiError(400, { code: "INVALID_INPUT", error: "The comment was refused." })
+      )
+    );
+    await waitFor(() =>
+      expect(within(composerBox()).getByRole("alert")).toHaveTextContent(REFUSED_INPUT)
+    );
+    page.follow(presetPath(KEY, "spec"));
+    expect(composerBox()).not.toHaveAttribute("hidden");
+    expect(writeField()).toHaveValue("Sent at rest");
+    expect(within(composerBox()).getByRole("alert")).toHaveTextContent(REFUSED_INPUT);
+    await user.click(within(composerBox()).getByRole("button", { name: CONTROL_LABELS.retry }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
+    expect(createComment.mock.calls[1]?.[1]).toEqual({ body: "Sent at rest" });
+    await waitFor(() => expect(composerBox()).toHaveAttribute("hidden"));
+  } finally {
+    cleanup();
+  }
 });
 
 // R2: with no target the box writes one of two kinds, Comment on at first and Question, drawn
@@ -1316,6 +1436,82 @@ test("an edit saves the comment's words", async () => {
   // The outline draws the comment again from the read that answers after the save.
   expect(commentsRead.mock.calls.length).toBeGreaterThan(readsBefore);
   await waitFor(() => expect(focusedRowId()).toBe("comment-2"));
+});
+
+test("the outline edit's held comments read survives the viewer's edit event and draws the saved words with their mark", async () => {
+  const user = userEvent.setup();
+  const saved = commentRecord("comment-2", ALICE, "My better words");
+  const first = Promise.withResolvers<CommentWithTrees[]>();
+  const landing = Promise.withResolvers<CommentWithTrees[]>();
+  const answer = reads.comments.map((comment) => (comment.id === saved.id ? saved : comment));
+  const marked = answer.map((comment) =>
+    comment.id === saved.id ? { ...comment, edited_at: EDITED_AT } : comment
+  );
+  commentsRead
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementationOnce(() => landing.promise)
+    .mockResolvedValue(marked);
+  const save = stub(
+    spyOn(api, "saveCommentBody").mockResolvedValue({
+      blocks: [],
+      body: saved.body,
+      id: saved.id,
+      indexed: false,
+    })
+  );
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const page = renderPage(
+    {},
+    (comments) => buildIssueTree({ comments, issue: issueDetails(), viewer: READER }),
+    client
+  );
+  try {
+    await editHoldingFrames(page, saved.id, "My own words");
+    const field = within(composerBox()).getByRole<HTMLTextAreaElement>("textbox", {
+      name: CONTROL_LABELS.composer_edit,
+    });
+    await user.clear(field);
+    await user.paste(saved.body);
+    await user.click(within(composerBox()).getByRole("button", { name: CONTROL_LABELS.save }));
+    await waitFor(() => expect(commentsRead).toHaveBeenCalledTimes(1));
+    expect(save).toHaveBeenCalledWith(
+      commentBodyRequest(saved.id, { body: saved.body }, '"0"'),
+      keyedAttempt
+    );
+
+    expectReadKept(client, ["comments", KEY], correction("comment", saved.id, true), READER);
+
+    expect(commentsRead).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(rowOf(saved.id).querySelector("[data-node-edited]")).toHaveTextContent(
+        CONTROL_LABELS.post_edited
+      )
+    );
+
+    await act(async () => first.resolve(answer));
+    await waitFor(() => expect(commentsRead).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(page.writer().editing).toBeUndefined());
+    await waitFor(() => expect(rowOf(saved.id)).toHaveTextContent(saved.body));
+    expect(rowOf(saved.id).querySelector("[data-node-edited]")).toHaveTextContent(
+      CONTROL_LABELS.post_edited
+    );
+    await act(async () => landing.resolve(marked));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(commentsRead).toHaveBeenCalledTimes(2);
+    expect(rowOf(saved.id)).toHaveTextContent(saved.body);
+    expect(rowOf(saved.id).querySelector("[data-node-edited]")).toHaveTextContent(
+      CONTROL_LABELS.post_edited
+    );
+  } finally {
+    await act(async () => {
+      first.resolve(answer);
+      landing.resolve(marked);
+      cleanup();
+    });
+    client.clear();
+  }
 });
 
 // R7 and decision 527: with the look, the field's description and the list of mention targets

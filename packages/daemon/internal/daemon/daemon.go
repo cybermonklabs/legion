@@ -5,6 +5,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -48,9 +49,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -68,12 +71,9 @@ import (
 )
 
 const (
-	// bootTimeout bounds ordinary stretches of boot work so a dependency that accepts a
-	// connection and never answers cannot hang the daemon. The admission reconcile uses
-	// admissionReconcileBound. The plugin gate waits out host load, and the store open,
-	// GitHub App logins and key proof, and image probe have retries of their own
-	// (storeOpenRetry, appCallBounds.retry, imageProbeRetry).
-	bootTimeout = 30 * time.Second
+	// migrationTimeout bounds schema changes without charging a table rewrite to the ordinary
+	// boot budget (bootTimeout). It remains cancelable by the daemon's shutdown context.
+	migrationTimeout = 10 * time.Minute
 	// admissionReconcileBound gives the transaction that reconciles the whole project room to
 	// finish on large projects, without waiting forever for a database that stops answering.
 	admissionReconcileBound = 5 * time.Minute
@@ -82,8 +82,9 @@ const (
 	// this bound a connection the database takes and never answers would hold the attempt that long.
 	storeOpenAttempt = 10 * time.Second
 	// catchUpAttemptBound bounds one attempt of the boot's catch-up of the roots that run or wait on
-	// a person. Each root has bootTimeout of its own and the roots finished survive a retry, so this
-	// bound is no budget for the work, only the end of an attempt that would otherwise never return.
+	// a person. Each root has bootTimeout of its own and the roots finished survive a retry.
+	// This bound is no budget for the work, only the end of an attempt that would otherwise never
+	// return; catchUpAttempt classifies that end.
 	catchUpAttemptBound = time.Hour
 	// stopBudget bounds how long the daemon's stop waits for its own work, from the moment the stop
 	// begins (supervision.halt: at the signal, at serve's end, or when supervision fails to start,
@@ -157,6 +158,18 @@ const (
 	// registration is the two conditions the stop carries (cleanSessionStop), not this bound.
 	cleanSessionStopBudget = 5 * time.Second
 )
+
+// bootTimeout bounds ordinary stretches of boot work so a dependency that accepts a connection
+// and never answers cannot hang the daemon. The admission reconcile uses admissionReconcileBound.
+// The plugin gate waits out host load, and the store open, GitHub App logins and key proof, and
+// image probe have retries of their own (storeOpenRetry, appCallBounds.retry, imageProbeRetry).
+// It is a variable registered with programbound, so a test that reads what a step leaves of the
+// boot's budget sets a short one of its own.
+var bootTimeout = 30 * time.Second
+
+func init() {
+	programbound.Register(&bootTimeout)
+}
 
 // storeOpenRetry is the wait between two attempts to open the store whose error the next attempt
 // can clear (store.OpenRetryable): 1 s doubling to 16 s, ten attempts. The waits are 1, 2, 4, 8
@@ -232,6 +245,14 @@ type overrides struct {
 	// zero is the production catchUpRetryDelay. A whole-daemon test whose Dispatch stand-in refuses
 	// the catch-up's reads shortens it, so each of its boots does not wait out two seconds a read.
 	catchUpRetry time.Duration
+	// catchUpAttemptBound bounds one boot catch-up attempt; zero is the production
+	// catchUpAttemptBound. A whole-daemon test shortens it to observe the readiness retry without
+	// waiting an hour.
+	catchUpAttemptBound time.Duration
+	// admissionReconcileBound bounds the boot's admission reconcile; zero is the production
+	// admissionReconcileBound. A whole-daemon test shortens it to observe a PostgreSQL deadline
+	// refusal without waiting five minutes.
+	admissionReconcileBound time.Duration
 	// appCalls are the bounds of the start's App calls (appCallBounds): their attempt, the retry
 	// between attempts that failed transiently, the rate-limit policy, and the clock every wait of
 	// theirs reads and waits on; nil is productionAppCalls. A test of the boot's App calls shortens
@@ -242,6 +263,14 @@ type overrides struct {
 	// (workflowRuntime.entrySweep); zero is the production minute, entrySweepInterval. A test of
 	// the sweep shortens it, so it waits out its own period rather than the daemon's.
 	entrySweep time.Duration
+	// owedRest is the floor of the rest the daemon's owed admission pass keeps after the last pass
+	// (workflowRuntime.owedRest); zero is the production owedPassRest. The tests' boots lower it
+	// (startDaemonLoggingFor), so a fact's owed pass runs within milliseconds of the last pass
+	// rather than two seconds of the wall clock after it.
+	owedRest time.Duration
+	// owedPasses is a test's read of the workflow runtime's owed-pass timer, called once after
+	// openWorkflow creates it and before the runtime runs. nil, in production, reads nothing.
+	owedPasses func(*owedPassTimer)
 	// gate stands in for the plugin gate when runtime is replaced: nil is none, since a replaced
 	// runtime launches no Oh My Pi to gate. With the tmux runtime, the gate is always the real one.
 	gate func(ctx context.Context) error
@@ -294,10 +323,19 @@ type overrides struct {
 	// proof over localRuntime, through its daemonOverrides) names the legion it built
 	// (buildProofLegion).
 	paneLegion string
+	// paneUser stands in for the steps readTmux asks this host about the pane user through
+	// (paneUserHost); nil, in production, is thisHost. A test host has one user, and
+	// paneuser.Lookup refuses the daemon's own and every name it has no account for, so a test
+	// whose boot must write what it writes under a pane user names an account of its own in
+	// runtime.tmux.pane_user, as an operator names one, and stands in here for that account's
+	// lookup, the sudo, the daemon's membership of its group — the account's group is the test
+	// process's, since a process may give a file away only to a group it is itself in — and the
+	// build of the pane user whole, with a switch standing in for the helper.
+	paneUser *paneUserHost
 	// streamListen takes the worker stream's listener for the address the stream binds
 	// (stream.Options.Listen); nil, in production, binds it. A test whose two daemons must listen
 	// on one worker_stream_port hands over a socket it holds across both, so the port is never free
-	// between its pick and a bind (controllerSandboxRig).
+	// between its pick and a bind (controllerSandboxRig, idleWakeRig).
 	streamListen func(network, address string) (net.Listener, error)
 	// fleetAlerts is set only by a test. It receives the loaded writer once per boot.
 	// In production it is nil and does nothing.
@@ -331,6 +369,8 @@ type overrides struct {
 	// has done what it needs done before them, and releases them by answering false. nil, in
 	// production, holds nothing.
 	holdOutbox func(record.OutboxRow) bool
+	// outboxLaneCount observes the granted permit count in whole-daemon tests.
+	outboxLaneCount func(int)
 	// beforeStartTask runs on a start row's lane once the start has asked the claim's machine to
 	// bring the claim back and before it hands the claim the task the row carries (the outbox's
 	// supervise, its start), naming the row and its payload, on a context that ends with the lane;
@@ -482,7 +522,7 @@ func handed(listener net.Listener) func(network, address string) (net.Listener, 
 // at that call (store.ErrNestedAcquire) rather than waiting out a boot that can no longer finish.
 // Which context each step of the boot runs on, this budget or ctx, is said where run calls it.
 func bootBudget(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(store.WithTransactionTracking(context.WithoutCancel(ctx)), bootTimeout)
+	return context.WithTimeout(store.WithTransactionTracking(context.WithoutCancel(ctx)), programbound.Of(&bootTimeout))
 }
 
 func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) error {
@@ -506,6 +546,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "prompts")
 	}
+	// Under a pane user the gate logs its own refusal and the boot goes on (prepareTmux), so a
+	// refusal here is that of a gate that reads the daemon's own Oh My Pi profile.
 	if plan.gate != nil {
 		if err := plan.gate(ctx); err != nil {
 			if ctx.Err() != nil {
@@ -605,11 +647,26 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return err
 		}
 	}
-	applied, err := st.Migrate(boot)
+	deadline, _ := boot.Deadline()
+	remaining := time.Until(deadline)
+	cancelBoot()
+	if remaining <= 0 {
+		st.Close()
+		return fmt.Errorf("pre-migration boot checks: %w", context.DeadlineExceeded)
+	}
+	migrationCtx, cancelMigration := context.WithTimeout(store.WithTransactionTracking(ctx), migrationTimeout)
+	applied, err := st.Migrate(migrationCtx)
+	cancelMigration()
 	if err != nil {
 		st.Close()
+		if ctx.Err() != nil {
+			log.Info("legion daemon stopped during database migrations", "project", cfg.Project)
+			return nil
+		}
 		return err
 	}
+	boot, cancelAfterMigration := context.WithTimeout(store.WithTransactionTracking(context.WithoutCancel(ctx)), remaining)
+	defer cancelAfterMigration()
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "store")
 	}
@@ -665,7 +722,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// The workflow reads the machines' clock (overrides.clock, the wall clock in production), so a
 	// test clock moves the engine's deadlines and the idle, wake and stuck passes with the
 	// machines.
-	workflow, err := openWorkflow(ctx, cfg, st, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls)
+	workflow, err := openWorkflow(ctx, cfg, st, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs)
 	if err != nil {
 		st.Close()
 		// openWorkflow runs on ctx, so a stop ends whichever of its steps is under way: the Apps'
@@ -689,11 +746,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		boot, cancelAfterMint = bootBudget(ctx)
 		defer cancelAfterMint()
 		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.idleTick, o.mergeStateRetry, o.entrySweep
-		workflow.outboxSweep = o.outboxSweep
+		workflow.outboxSweep, workflow.owedRest = o.outboxSweep, o.owedRest
+		if o.owedPasses != nil {
+			o.owedPasses(workflow.owedPasses)
+		}
 		workflow.catchUpRetryDelay = o.catchUpRetry
 		workflow.controllerTicks = o.controllerTicks
-		// The reads of the agents' totals before each fact run on their own clock, and a test's
-		// seams see them and each confirmation of a task. Nothing applies a fact before this line.
+		// The reads of the agents' totals before a fact that can start or end a step run on their
+		// own clock, and a test's seams see them and each confirmation of a task. Nothing applies a
+		// fact before this line.
 		workflow.totalsClock, workflow.totalsRead = plan.totalsClock, o.totalsRead
 		workflow.taskConfirmedApplied = o.taskConfirmedApplied
 		// The git identity reads each role's App over plan.deploymentApps, set before the plan
@@ -712,7 +773,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// Supervision's outbox writes use the workflow's transaction and project scope.
 		plan.enqueue, plan.enqueueOnce = workflow.enqueueOutbox, workflow.enqueueOutboxOnce
 		plan.ensureWorkspace = workflow.ensureWorkspace
-		plan.ensureReviewClone, plan.reviewHead = workflow.ensureReviewClone, workflow.reviewHead
+		plan.prepareReview, plan.reviewHead = workflow.ensureReviewObjects, workflow.reviewHead
+		plan.reviewCommits = workflow.reviewCommits
+		plan.roleFile, plan.controllerRoleFile = workflow.roleFiles.read, workflow.roleFiles.controller
+		plan.controllerRepository, plan.controllerSkills = workflow.roleFiles.controllerRepository, workflow.roleFiles.controllerSkills
 		plan.owner = workflow.owningArchitect
 		// The arms a launch runs in are read from the daemon's own store (launchVariants), not
 		// from here: the operator's spawn draws a tree's experiments with no workflow
@@ -727,6 +791,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.cacheRepositories = workflow.cacheRepositories
 		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
 		plan.taskConfirmed = workflow.taskConfirmed
+		plan.launchStarted = workflow.launchStarted
 		plan.sessionLost, plan.sessionStoreFault = workflow.sessionLost, workflow.sessionStoreFault
 		plan.startAtRefused = workflow.startAtRefused
 		plan.branchStarted, plan.markBranchStarted = workflow.branchStarted, workflow.markBranchStarted
@@ -802,18 +867,34 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				return fmt.Errorf("resolve this daemon's executable for the pane legion launcher: %w", err)
 			}
 		}
-		// The panes inherit this daemon's PATH (tmux.PaneEnvironment), so Install reads its first
-		// git there to decide whether the launcher directory holds a git wrapper.
-		if err := workerbin.Install(cfg.StateDir, executable, os.Getenv("PATH")); err != nil {
+		// Install reads the first git and jj past the launcher directory on the PATH a pane gets,
+		// to decide whether the launcher directory holds a wrapper for each. That PATH is the one
+		// the launch chooses (tmux's Spawn): runtime.tmux.pane_env's PATH where that names one, else
+		// this daemon's own as the boot environment carries it, which the panes inherit
+		// (tmux.PaneEnvironment).
+		var paneEnvPath string
+		if block := cfg.Runtime.Tmux; block != nil {
+			paneEnvPath = block.PaneEnv["PATH"]
+		}
+		bootPath, _ := envValue(environ, "PATH")
+		if err := workerbin.Install(cfg.StateDir, executable, cmp.Or(paneEnvPath, bootPath), plan.paneModes); err != nil {
 			workflow.stop()
 			st.Close()
 			return err
 		}
-		if err := reconfigureCloneCredential(boot, cfg, plan.tools, log); err != nil {
+		// The fix-up runs under a deadline of its own (cloneCredentialFixUpBound), on ctx's values
+		// but not its cancellation, as the boot's budget is: under a pane user a pane can stop its
+		// helper or hold git on a clone it owns, which costs the boot that deadline and no more.
+		// The boot's budget for the steps after it, openSupervision first, is made once it
+		// returns, so none of them shares what the fix-up spent.
+		if err := reconfigureCloneCredential(context.WithoutCancel(ctx), cfg, plan.tools, plan.paneActs, log); err != nil {
 			workflow.stop()
 			st.Close()
 			return err
 		}
+		var cancelAfterFixUp context.CancelFunc
+		boot, cancelAfterFixUp = bootBudget(ctx)
+		defer cancelAfterFixUp()
 		if workflow != nil {
 			log.Info("legion workflow boot stage", "stage", "launcher")
 		}
@@ -871,8 +952,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		defer cancelAfterProbe()
 	} else if plan.modelFallback != nil {
 		// The tmux counterpart of the probe's model-fallback mark, read from the host's Oh My Pi
-		// under the gate's environment now that the gate has passed.
+		// under the gate's environment now that the gate has passed. Under a pane user it runs as
+		// that user under commandTimeout (and the run op's bound), and a pane that stops its
+		// helper or hangs Oh My Pi can spend longer than bootTimeout before the read warns and
+		// returns, so the steps after it get a fresh boot budget of their own, as the probe
+		// branch makes above.
 		s.imageReport.ModelFallback = plan.modelFallback(ctx)
+		var cancelAfterModelFallback context.CancelFunc
+		boot, cancelAfterModelFallback = bootBudget(ctx)
+		defer cancelAfterModelFallback()
 	}
 	// The deployment's capability report: a gap is logged here, shown in
 	// `legion state` and named to the controller on every tick, and never refused.
@@ -916,7 +1004,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// open run, and a fact its agent's request applies waits for that agent's stream. It is
 		// one Postgres transaction with a bound of its own, and a failure of it stops the boot as
 		// the reconcile's own transaction's does.
-		opening, cancelOpening := context.WithTimeout(probing, bootTimeout)
+		opening, cancelOpening := context.WithTimeout(probing, programbound.Of(&bootTimeout))
 		err := workflow.openUncountedRuns(opening)
 		cancelOpening()
 		// The repair of the open production checks (repairOpenChecks, which runs
@@ -925,7 +1013,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// before any fact. It is one Postgres transaction with a bound of its own, and a failure of
 		// it stops the boot as the reconcile's own transaction's does.
 		if err == nil {
-			repairing, cancelRepairing := context.WithTimeout(probing, bootTimeout)
+			repairing, cancelRepairing := context.WithTimeout(probing, programbound.Of(&bootTimeout))
 			err = workflow.repairOpenChecks(repairing)
 			cancelRepairing()
 		}
@@ -933,22 +1021,30 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
 				readinessAttempt(func(attempt context.Context) error {
 					return workflow.connect(attempt, cfg, plan.nats)
-				}, bootTimeout, plan.nats.credential.WaitsOut))
+				}, programbound.Of(&bootTimeout), plan.nats.credential.WaitsOut))
 		}
 		if err == nil {
+			bound := o.admissionReconcileBound
+			if bound == 0 {
+				bound = admissionReconcileBound
+			}
 			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
-				readinessAttempt(workflow.reconcile, admissionReconcileBound, dispatch.Unreachable))
+				readinessAttempt(workflow.reconcile, bound, dispatch.Unreachable))
 		}
 		// The catch-up of the roots that run or wait on a person is its own probe, after the
 		// reconcile that held them (holdForCatchUp). It reads Dispatch once or twice per root (the
 		// issue's latest sequence, its event log after the root's cursor, and the approval of a
-		// gate whose document the asks' mirror holds no request of), so it bounds each root by bootTimeout itself and keeps across
-		// retries the roots it finished (catchUpAwaiting); its attempt's own bound only stops a
-		// catch-up that would never end. The durable consumers start only after it, so no live
-		// fact meets a root still held.
+		// gate whose document the asks' mirror holds no request of), so it bounds each root by
+		// bootTimeout and keeps across retries the roots it finished (catchUpAwaiting).
+		// catchUpAttempt classifies the attempt's own bound. The durable consumers start only
+		// after it, so no live fact meets a root held for catch-up.
 		if err == nil {
+			bound := o.catchUpAttemptBound
+			if bound == 0 {
+				bound = catchUpAttemptBound
+			}
 			err = bootprobe.Run(probing, "catch up the roots that run or wait on a person", readinessRetry, log,
-				readinessAttempt(workflow.catchUpAwaiting, catchUpAttemptBound, dispatch.Unreachable))
+				readinessAttempt(workflow.catchUpAttempt(probing), bound, dispatch.Unreachable))
 		}
 		// The repair of the mergers the `awaiting_merge` cutover left stopped is a boot step of its
 		// own (repairCutoverMergers): after the listing's reconcile,
@@ -958,7 +1054,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// transaction's does; its bound is its own, so a database that stops answering cannot hang
 		// the boot.
 		if err == nil {
-			repair, cancelRepair := context.WithTimeout(probing, bootTimeout)
+			repair, cancelRepair := context.WithTimeout(probing, programbound.Of(&bootTimeout))
 			err = workflow.repairCutoverMergers(repair)
 			cancelRepair()
 		}
@@ -1022,25 +1118,29 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	defer halting()
 	failed := make(chan error, 1)
 	lived := make(chan error, 1)
-	// The settle's two steps run on ctx, each on a budget of its own, not on starting: the steps of
-	// supervision's start before them can spend the whole of starting's budget. The restore of the
-	// held catch-ups is bounded as each read and fact of the replay is (replayTerminal): it waits at
-	// most replayAcquire for a connection of the pool, and each transaction it opens runs at most
-	// bootTimeout from the moment it holds one (store.BoundAfterAcquire). The replay takes that bound
-	// per read and per fact, since one budget would end it on the number of facts no daemon applied.
-	// Both are boot steps run one after another on start's goroutine after the claims' restore, so
-	// they share one hold mark (a sequential flow).
+	// The settle's three steps (the restore of the held catch-ups, the replay of unapplied launch
+	// rows, replayLaunches, and the replay of terminal facts, replayTerminal) run on ctx, each on a
+	// budget of its own, not on starting: the steps of supervision's start before them can spend the
+	// whole of starting's budget. The restore is bounded as each read and fact of a replay is: it
+	// waits at most replayAcquire for a connection of the pool, and each transaction it opens runs
+	// at most bootTimeout from the moment it holds one (store.BoundAfterAcquire). Each replay takes
+	// that bound per read and per fact, since one budget would end it on the number of facts no
+	// daemon applied. All three are boot steps run one after another on start's goroutine after the
+	// claims' restore, so they share one hold mark (a sequential flow).
 	var settle func() error
 	if workflow != nil {
 		settle = func() error {
 			settling := store.WithTransactionTracking(ctx)
-			restoring, cancelRestoring := store.BoundAfterAcquire(settling, replayAcquire, bootTimeout)
+			restoring, cancelRestoring := store.BoundAfterAcquire(settling, replayAcquire, programbound.Of(&bootTimeout))
 			err := workflow.catchUps.restore(restoring, workflow.records, cfg.Project)
 			cancelRestoring()
 			if err != nil {
 				return err
 			}
-			return workflow.replayTerminal(settling, s.claims, bootTimeout)
+			if err := workflow.replayLaunches(settling, programbound.Of(&bootTimeout)); err != nil {
+				return err
+			}
+			return workflow.replayTerminal(settling, s.claims, programbound.Of(&bootTimeout))
 		}
 	}
 	go func() {
@@ -1309,7 +1409,7 @@ func tradeBrokerCredential(ctx context.Context, cfg config.Config, getenv func(s
 		var err error
 		held, err = client.Token(ctx)
 		return err
-	}, bootTimeout, tradeTransient))
+	}, programbound.Of(&bootTimeout), tradeTransient))
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: the daemon's broker credential, a token of the session %s, cannot be traded at %s: %w",
 			why, dispatch.DaemonSession(cfg.Project), broker, err)
@@ -1357,7 +1457,7 @@ func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, r
 		var err error
 		caller, err = daemonDispatch.Whoami(ctx)
 		return err
-	}, bootTimeout, dispatch.Unreachable))
+	}, programbound.Of(&bootTimeout), dispatch.Unreachable))
 	if err != nil {
 		return nil, err
 	}
@@ -1448,7 +1548,7 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 			return nil
 		}
 		return err
-	}, bootTimeout, listenerUnanswered))
+	}, programbound.Of(&bootTimeout), listenerUnanswered))
 	if err != nil {
 		if !tradeTransient(err) {
 			return listenerCredential{}, fmt.Errorf("%s: the daemon's broker credential, a token of the session %s, cannot be traded again for the boot's role lookup at the Envoy listener at envoy_url %s: %w",
@@ -1651,15 +1751,25 @@ type plan struct {
 	// missing, not checked out, or still carrying a checkout marker (workflowRuntime.ensureWorkspace);
 	// nil without a workflow.
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
-	// ensureReviewClone makes the reviewer's own clone of an issue on the daemon's host, or brings
-	// the one there to the head of the issue's pull request, at every reviewer launch
-	// (workflowRuntime.ensureReviewClone); nil without a workflow.
-	ensureReviewClone func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch, head string) error
-	// reviewHead is the head of an issue's pull request the store records, which a reviewer's
-	// launch is given to review (workflowRuntime.reviewHead, specs.reviewHead), and which every
-	// send to a live reviewer, and every message held for one, is held to (supervise's
-	// Deps.ReviewHead); nil without a workflow.
-	reviewHead func(ctx context.Context, issue string) (string, error)
+	// prepareReview fills an issue workspace's shared object store with a tmux reviewer launch's
+	// two commits (workflowRuntime.ensureReviewObjects); nil without a workflow.
+	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
+	// reviewHead fences delivery and held messages to the head in the store.
+	reviewHead    func(ctx context.Context, issue string) (string, error)
+	reviewCommits func(ctx context.Context, issue string) (head, base string, err error)
+	// roleFile is a repository's role file for a role at a branch, and controllerRoleFile the
+	// controller's, from the project's default repository (workflowRuntime.roleFiles: the reads of
+	// repositoryRoles), which every launch composes with Legion's role text as its mode says
+	// (specs.repositoryRole). controllerRepository is the controller's file
+	// as GitHub holds it, front matter included, with its repository's skills, which the
+	// controller secret route answers `legion controller start` with
+	// (api.Options.ControllerRepository), and controllerSkills the skills of its last read, which
+	// the registration of the daemon's own controller answers (api.Options.ControllerSkills). All
+	// nil without a workflow.
+	roleFile             func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
+	controllerRoleFile   func(ctx context.Context) (prompts.RepositoryRole, error)
+	controllerRepository func(ctx context.Context) (api.ControllerRepository, error)
+	controllerSkills     func() []api.RepositorySkillFile
 	// owner is the architect that owns a claim on an issue that is not its tree's root, read from
 	// the claims the store records at each launch (workflowRuntime.owningArchitect), which the
 	// launch's addressing names; nil without a workflow.
@@ -1736,6 +1846,8 @@ type plan struct {
 	launchRounds *launchRounds
 	// taskConfirmed tells the workflow each agent that took its task; nil without a workflow.
 	taskConfirmed func(c supervise.Claim)
+	// launchStarted records actual process starts and their step-run boundaries; nil without a workflow.
+	launchStarted func(c supervise.Claim) bool
 	// sessionLost and sessionStoreFault tell the workflow that a claim forgot its recorded session
 	// and why, and that a start could not reach the session store at all; nil without a
 	// workflow, where neither is reported to anyone.
@@ -1798,8 +1910,16 @@ type plan struct {
 	stream     string
 	newRuntime runtimeFactory
 	// gate is the plugin gate run before anything is opened (pluginGate); nil under a runtime with
-	// no host Oh My Pi, and for a replaced runtime without one.
+	// no host Oh My Pi, and for a replaced runtime without one. Its refusal stops the boot, but
+	// under a pane user, whose Oh My Pi profile a pane writes, it makes one attempt of the load
+	// probe under a deadline of its own (verifyBeforeLaunch), and the wrapper prepareTmux builds
+	// logs its refusal and returns nil so the boot goes on.
 	gate func(ctx context.Context) error
+	// launchGate is the gate as each launch under a pane user runs it again before its pane starts
+	// (prepareTmux), launches that ask at once sharing a run (sharedGate), first of every launch of
+	// the tmux runtime (tmux.Options.LaunchGate); nil with no pane user, whose boot the gate's
+	// refusal stops instead, for a replaced runtime, and under kubernetes.
+	launchGate func(ctx context.Context) error
 	// probe proves the runtime's worker image once the runtime is built and before the daemon is
 	// ready, so before a daemon without the workflow records its boot and after one with it did
 	// (Run), answering what its OK line reported of the image; nil under tmux, and for a
@@ -1871,6 +1991,7 @@ type plan struct {
 	// beforeOutboxStatusWrite, dropConsumedEvent and failOutboxFinish are the overrides of those
 	// names; nil holds, runs, tells, drops and fails nothing.
 	holdOutbox              func(record.OutboxRow) bool
+	outboxLaneCount         func(int)
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead    func(ctx context.Context, issue string)
 	statusWriteRead         func(ctx context.Context, route, issue string)
@@ -1889,6 +2010,18 @@ type plan struct {
 	// totalsClock is overrides.totalsClock, and clock where that is nil: the clock of each read of
 	// an agent's totals (workflowRuntime.readTotals).
 	totalsClock supervise.Clock
+	// paneModes is the mode and the group every file and directory a pane reads is written with
+	// (paneuser.ModesFor of runtime.tmux.pane_user): what the launcher directory's scripts, the
+	// worker stream socket, the launch secrets, the provider keys and the gh bundles are given.
+	// The zero Modes is a deployment with no pane user, under which every writer keeps the
+	// owner-only modes it has always written, and it is what a Kubernetes daemon carries.
+	paneModes paneuser.Modes
+	// paneActs is how the daemon makes every act on a workspace of its own host: in its own
+	// process without a pane user, and in that user's helper with one (newPaneActs). The outbox
+	// and the boot's clone credential fix-up are its callers. A Kubernetes daemon carries the acts
+	// of its own process over no tools (ownActs), as a daemon that provisions no workspace of its
+	// own does.
+	paneActs paneActs
 	// projectHold is the daemon's hold on its project, which run takes before it builds
 	// supervision: the daemon's stop stops its check first (supervision.halt). nil in a supervision
 	// a test builds without run, which takes no hold.
@@ -2027,14 +2160,24 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	}
 	// A test that replaced the runtime runs no host Oh My Pi, so boot resolves no OMP invocation.
 	hostOMP := o.runtime == nil
-	reads, err := readBoot(cfg, environLookup(o.environment()), getenv, hostOMP, log)
+	host := thisHost()
+	if o.paneUser != nil {
+		host = *o.paneUser
+	}
+	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, host, log)
 	if err != nil {
 		return plan{}, err
 	}
 	if reads.privateNameRules != nil {
 		logPrivateNameRules(log, cfg.PrivateNameRulesFile, reads.privateNameRules)
 	}
-	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+	warnWhatEveryPaneReaches(cfg, reads, log)
+	// The pane user's modes, which every writer of a file or a directory a pane reads is handed
+	// (paneuser.Modes): the zero Modes where the deployment names none, under which each writes
+	// exactly the owner-only modes it always has. This is the boot's one maker of the
+	// directories a pane reaches, each named by the package that owns it (tmux.StateDirLayout).
+	paneModes := reads.tmux.pane.Modes()
+	if err := paneuser.PrepareStateDir(cfg.StateDir, paneModes, tmux.StateDirLayout(cfg.StateDir), log); err != nil {
 		return plan{}, fmt.Errorf("create state directory %s: %w", cfg.StateDir, err)
 	}
 	composer, err := prompts.New(cfg.StateDir)
@@ -2082,12 +2225,14 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
+		outboxLaneCount:         o.outboxLaneCount,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		fleetAlerts: o.fleetAlerts,
-		totalsClock: totalsClock,
+		totalsClock: totalsClock, paneModes: paneModes,
 	}
 	if cfg.Runtime.Name == "kubernetes" {
+		p.paneActs = ownActs{}
 		err = prepareSandbox(cfg, o, reads.sandbox, &p)
 	} else {
 		err = prepareTmux(cfg, log, o, reads.dispatchToken, reads.tmux, &p)
@@ -2098,6 +2243,27 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	return p, nil
 }
 
+// warnWhatEveryPaneReaches is the two lines a boot logs, at every boot, about what the agents
+// this daemon launches hold of its own credentials. Neither is a refusal: each is a deployment
+// an operator may have chosen, and each carries no value.
+//
+// The first is for a tmux deployment whose panes run as the daemon's own Unix user: the agent in
+// a pane is that user, so every key the daemon reads it reads too. `legion config check` logs
+// neither, since both are facts about this boot rather than refusals of the configuration.
+//
+// The second is for a daemon whose own NATS credential is the pane seed, under either runtime:
+// the seed every agent is handed is the one the daemon connects with, so every agent can act as
+// the daemon on the bus. It is logged with a pane user or without one, since giving the panes a
+// user of their own takes nothing away from the agent that holds the seed.
+func warnWhatEveryPaneReaches(cfg config.Config, reads bootReads, log *slog.Logger) {
+	if cfg.Runtime.Name != "kubernetes" && reads.tmux.pane == nil {
+		log.Warn("legion daemon: every pane runs as this daemon's own Unix user, so an agent can read every key the daemon reads: its database URL (postgres_dsn, or LEGION_POSTGRES_DSN), its database password file, its own NATS credential and its operator token. Give the panes a Unix user of their own with runtime.tmux.pane_user (docs/deployment.md, \"The `runtime.tmux` block\")")
+	}
+	if reads.nats.credential.Source() == natsauth.SourcePaneSeed {
+		log.Warn("legion daemon: this daemon connects to NATS with the pane seed every agent it launches is handed, so every agent holds the daemon's own NATS identity. Give the daemon a credential of its own with nats_daemon_nkey_seed_file or nats_daemon_service_token_file")
+	}
+}
+
 // prepareTmux is what panes on this host need beyond readBoot's: the plugin gate on the OMP
 // invocation readBoot resolved, the Dispatch bearer written where every pane reads it, and the
 // provider keys resolved from secretsd into the files every pane's shim reads. The worker stream is
@@ -2105,6 +2271,8 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 // Launcher for each backend readBoot resolved (tmuxReads.launches); the gate and the model-fallback
 // read are Oh My Pi's, since the architect runs on it alone (runtime.Backends).
 func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken string, reads tmuxReads, p *plan) error {
+	path, _ := environLookup(o.environment())("PATH")
+	p.paneActs = newPaneActs(reads.pane, p.tools, path)
 	invocation := reads.launches[runtime.BackendOmp].invocation
 	p.newRuntime, p.gate = o.runtime, o.gate
 	p.stream = "unix://" + filepath.Join(cfg.StateDir, streamSocket)
@@ -2122,41 +2290,94 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 	dispatchTokenFile := ""
 	if dispatchToken != "" {
 		var err error
-		if dispatchTokenFile, err = runtime.WriteDispatchTokenFile(cfg.StateDir, dispatchToken); err != nil {
+		if dispatchTokenFile, err = runtime.WriteDispatchTokenFile(cfg.StateDir, dispatchToken, p.paneModes); err != nil {
 			return fmt.Errorf("write the pane Dispatch token file: %w", err)
 		}
 	}
 	// Last of the refusals: resolving a human-tier key may cost a YubiKey tap, which a
 	// configuration refused a line earlier should never have asked for.
-	providerEnvDir, err := config.MaterializeProviderKeys(cfg.ProviderKeys, cfg.StateDir, o.environment(), log)
+	providerEnvDir, err := config.MaterializeProviderKeys(cfg.ProviderKeys, cfg.StateDir, o.environment(), p.paneModes, log)
 	if err != nil {
 		return err
 	}
 	if p.newRuntime == nil {
-		env, err := gateEnvironment(os.Environ(), cfg.StateDir, providerEnvDir, cfg.Runtime.Tmux)
+		env, err := gateEnvironment(os.Environ(), providerEnvDir, cfg.Runtime.Tmux, reads.pane.Account())
 		if err != nil {
 			return err
 		}
+		// Every Oh My Pi below is a pane's own, so under a pane user it runs as that user, in a
+		// helper of its own (the gate whole, the capability reads one run each), and it runs in
+		// `<state_dir>/panes` rather than the state directory: that is the one directory below
+		// the state directory the pane user writes, and the state directory itself it may pass
+		// through and not list (paneuser.Modes.Root).
+		probesIn := cfg.StateDir
+		if reads.pane != nil {
+			probesIn = paneuser.PaneStateDir(cfg.StateDir)
+		}
 		gate := pluginGate{
 			env:            env,
-			workDir:        cfg.StateDir,
+			workDir:        probesIn,
 			invocation:     invocation,
 			prefix:         cfg.OmpLaunchPrefix,
 			timeout:        cfg.SlowCommandTimeout,
 			retry:          bootprobe.Daemon,
 			contract:       api.DaemonAPIVersion(),
 			roleReferences: p.roleReferences,
+			pane:           reads.pane,
 			log:            log,
 		}
 		image := capabilities.Image{Launch: omplaunch.WithPrefix(cfg.OmpLaunchPrefix, invocation), Shown: omplaunch.WithPrefixShown(cfg.OmpLaunchPrefix, invocation),
-			Prefix: cfg.OmpLaunchPrefix, Env: environPairs(env), WorkDir: cfg.StateDir}
+			Prefix: cfg.OmpLaunchPrefix, Env: environPairs(env), WorkDir: probesIn, PaneUser: reads.pane}
+		// Under a pane user every run of the gate, the boot's as each launch's, makes one attempt
+		// of the load probe under a deadline of its own (verifyBeforeLaunch): the profile it
+		// reads is one a pane writes, so the boot logs a refusal and goes on (below), and a pane
+		// whose probe hangs, or that stops the gate's helper, holds the boot no longer than that
+		// one attempt. With no pane user the boot's gate waits a transient failure out
+		// (bootprobe.Daemon) and its refusal stops the boot.
+		verify := gate.verify
+		if reads.pane != nil {
+			verify = gate.verifyBeforeLaunch
+		}
 		// The role overlays first: a cheap read whose refusal names the operator's file, before the
-		// plugin gate's slower load probes.
+		// plugin gate's slower load probes. Then whether the pane's Oh My Pi takes the
+		// --resume-in-cwd every resume carries, once the plugin gate has seen it load.
 		p.gate = func(ctx context.Context) error {
 			if err := checkPaneRoleOverlays(ctx, cfg, image, log); err != nil {
 				return err
 			}
-			return gate.verify(ctx)
+			if err := verify(ctx); err != nil {
+				return err
+			}
+			return checkPaneResumeInCWD(ctx, cfg, image)
+		}
+		if reads.pane != nil {
+			// Under a pane user the boot goes on past a gate that refuses (below), so each launch
+			// runs the whole gate again as that user before its pane starts: the overlays' check,
+			// each of its runs under the run op's own bound, then the one attempt of the load
+			// probe, then the read of whether its Oh My Pi takes --resume-in-cwd. Launches that ask
+			// while a run is in flight share the next run (sharedGate), so the boot that relaunches
+			// every claim does not run the gate once per claim at once. A launch whose pane would
+			// not load Legion's plugins, or whose Oh My Pi would stop at --resume-in-cwd, fails with
+			// the gate's reason, and one after the profile or the install is put right starts, with
+			// no restart.
+			//
+			// Where the boot's probe of the pane user proved nothing, because it ended before it
+			// answered or finished or the daemon could not read its self-test helper's /proc
+			// entry (readTmux), the launch first runs that probe again, and is refused with its
+			// reason until a run of it answers with no fault, finishes and reads that entry
+			// (launchProbe), so no pane starts on a setup no probe has proven.
+			launches, unproven := &sharedGate{gate: p.gate}, reads.unproven
+			p.launchGate = func(ctx context.Context) error {
+				if unproven != nil {
+					if err := unproven.beforeLaunch(ctx); err != nil {
+						return err
+					}
+				}
+				if err := launches.run(ctx); err != nil {
+					return fmt.Errorf("the boot gate, run again as the pane user before this launch, refused it: %w", err)
+				}
+				return nil
+			}
 		}
 		p.modelFallback = func(ctx context.Context) string {
 			state, err := capabilities.ReadModelFallback(ctx, image)
@@ -2166,10 +2387,65 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 			}
 			return state
 		}
-		p.newRuntime = tmuxRuntime(cfg, p.project, launchers, providerEnvDir, dispatchTokenFile, p.tools["gh"], p.repositories.servesRepository, p.installed, p.left,
-			p.deploymentApps, log)
+		p.newRuntime = tmuxRuntime(cfg, p, launchers, providerEnvDir, dispatchTokenFile, reads, log)
+	}
+	if reads.pane != nil && p.gate != nil {
+		// Under a pane user the gate reads that user's Oh My Pi profile, which every pane loads
+		// and can write, and a pane cannot stop a boot: the gate made one attempt under a
+		// deadline of its own (verifyBeforeLaunch), its refusal or its end is one line, and each
+		// launch runs the gate again before its pane starts, failing with the same reason until
+		// the profile is put right (launchGate, which runs the gate as it was built above). The
+		// refusal is the helper's, cut where the act read it (PaneAct), with the bytes it cut
+		// named. A gate that a stop of the boot ended answers that end, which run reads.
+		gate := p.gate
+		p.gate = func(ctx context.Context) error {
+			err := gate(ctx)
+			if err == nil || ctx.Err() != nil {
+				return err
+			}
+			log.Warn("legion daemon: the boot gate as the pane user refused, and the boot goes on; each launch runs the gate again as that user before its pane starts, and fails with this reason until the pane user's Oh My Pi profile is put right (docs/deployment.md, \"Running panes as their own user\")",
+				"error", err.Error())
+			return nil
+		}
 	}
 	return nil
+}
+
+// checkPaneResumeInCWD is the boot gate's read of whether the host's Oh My Pi, run as a pane runs
+// it (image: the configured invocation behind omp_launch_prefix, under the pane's environment),
+// takes --resume-in-cwd, which every Oh My Pi resume a pane makes carries (tmux's innerCommand), so
+// the resumed session runs in the pane's launch directory and not in the directory it was saved
+// in. One `--help` read answers it (capabilities.ReadOmpSessionFlags). Help that lists no such
+// flag refuses the boot, and so does help that could not be read, since an Oh My Pi that does not
+// take the flag stops at it and no resumed role would start: the refusal names the invocation as
+// Image.Shown has it, never a launch-prefix argument, and its version, or that the version could
+// not be read. A deployment that runs no role on Oh My Pi resumes none (config.Backends) and
+// reads nothing; the architect runs on Oh My Pi alone, so every deployment reads it today.
+func checkPaneResumeInCWD(ctx context.Context, cfg config.Config, image capabilities.Image) error {
+	if !slices.Contains(cfg.Backends(), runtime.BackendOmp) {
+		return nil
+	}
+	flags, err := capabilities.ReadOmpSessionFlags(ctx, image)
+	if err == nil && flags.ResumeInCWD == bootprobe.OmpFlagTaken {
+		return nil
+	}
+	shown := image.Shown
+	if shown == "" {
+		shown = image.Launch
+	}
+	version, versionErr := capabilities.ReadOmpVersion(ctx, image)
+	if versionErr != nil {
+		version = "whose version could not be read"
+	} else {
+		version = "version " + version
+	}
+	const why = "every Oh My Pi resume a pane makes carries --resume-in-cwd, so the session runs in the pane's launch directory rather than in the directory it was saved in, " +
+		"and an Oh My Pi without the flag stops at it, so no resumed role would start: install an Oh My Pi that takes --resume-in-cwd " +
+		"(the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261203-024609; the release's .omp-pin names one) and point omp_invocation or LEGION_OMP_PATH at it"
+	if err != nil {
+		return fmt.Errorf("boot gate: the daemon could not read whether the configured Oh My Pi invocation %s, %s, takes --resume-in-cwd: %v; %s", shown, version, err, why)
+	}
+	return fmt.Errorf("boot gate: the configured Oh My Pi invocation %s, %s, does not take --resume-in-cwd (its help lists no such flag); %s", shown, version, why)
 }
 
 // checkPaneRoleOverlays is the boot gate's read of the overlays each role names beyond the
@@ -2180,7 +2456,9 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 // (runtime.RoleOverlayValues, which the image probe's manifest builds its values with too), each
 // file read and each read alone by image's Oh My Pi (capabilities.CheckOverlays), so a file a
 // pane's Oh My Pi would refuse refuses the boot, naming the key and the file, rather than every
-// launch that names it. Legion names no overlay of its own, so those lists are the whole of a
+// launch that names it; under a pane user, whose Oh My Pi profile a pane writes, the boot logs
+// that refusal and goes on, and each launch runs this read again and fails with it (prepareTmux's
+// gate and launchGate). Legion names no overlay of its own, so those lists are the whole of a
 // pane's PI_CONFIG_FILES.
 //
 // Each distinct file is read alone once and each distinct whole value is read once, over every
@@ -2282,19 +2560,28 @@ func launchMergedHeads(rt runtime.Runtime, st *store.Store, project string) func
 // the bundle reads at every build (appauth.Manager.InstalledOwners: from GitHub each time under
 // the App's JWT; in token mode the App's token_command's release of every installation, which may
 // be that of a run that finished up to appauth's finishedRunKeep before) and no repository list
-// bounds, and over served, the rename rule's answer of whether a repository is served
-// (repositories.servesRepository), with gh, the real gh boot resolved
-// (daemonTools), the one each pane's `legion gh` runs, and the repository each claim's issue
-// works (claimRepository over the workflow's repository), which an adopted pane's gh bundle is
-// built for, whose directory (ghconfig.RouteDir) is the bundle's default; a daemon with no GitHub
-// Apps hands the runtime none, and its panes hold no gh files. deployed is plan.deploymentApps.
-// The private server's environment is scrubbed before anything is launched on it.
-func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile, gh string, served func(ghrepo.Repository) bool, installed *appauth.Installed, left *appauth.LeftOut,
-	deployed appauth.DeploymentApps, log *slog.Logger) runtimeFactory {
+// bounds, and over the rename rule's answer of whether a repository is served
+// (p.repositories.servesRepository), with gh, the real gh boot resolved
+// (daemonTools, reads.tools), the one each pane's `legion gh` runs, and the repository each
+// claim's issue works (claimRepository over the workflow's repository), which an adopted pane's
+// gh bundle is built for, whose directory (ghconfig.RouteDir) is the bundle's default; a daemon
+// with no GitHub Apps hands the runtime none, and its panes hold no gh files. The records the
+// credentials write and the deployment's Apps are p's (plan.installed, plan.left,
+// plan.deploymentApps). p.launchGate, nil for none, is what the runtime runs first of every
+// launch (tmux.Options.LaunchGate). Each of p's fields is read when tmuxRuntime is called, not
+// when the factory runs. The private server's environment is scrubbed before anything is
+// launched on it.
+//
+// reads is what boot read of this host for the runtime (readTmux): the daemon's own
+// environment, the tmux every command of the runtime runs and every pane's marker command names
+// (resolveTmux), and the pane user whole, nil for a deployment that names none. tmuxOptions
+// hands all of them over in one place.
+func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, log *slog.Logger) runtimeFactory {
+	project, served, installed, left, deployed, launchGate := p.project, p.repositories.servesRepository, p.installed, p.left, p.deploymentApps, p.launchGate
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
-		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, log)
-		opts.StreamAddress, opts.Conns = streamAddress, listener
+		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log)
+		opts.StreamAddress, opts.Conns, opts.LaunchGate = streamAddress, listener, launchGate
 		if tokens != nil {
 			// The two records the credentials write, shared by both as the Kubernetes runtime's
 			// three share them (appauth.Installed and appauth.LeftOut, kubernetes.go's
@@ -2303,7 +2590,7 @@ func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backen
 			// projects nothing and nothing compares one against left — a directory left out
 			// of one pane's bundle is left out of the next pane's by the mint, not by a
 			// record — so the addressing is this runtime's one reader of it.
-			opts.GitHubBundles, opts.GH = appauth.GitHubBundles(tokens, served, cfg.RepositoryRenames, installed, left, deployed, log), gh
+			opts.GitHubBundles, opts.GH = appauth.GitHubBundles(tokens, served, cfg.RepositoryRenames, installed, left, deployed, log), reads.tools["gh"]
 			opts.ControllerCredential = appauth.ControllerCredential(tokens, served, cfg.RepositoryRenames, installed, left, log)
 			opts.ClaimRepository = claimRepository(st.ClaimIssue, repository)
 			opts.ClaimRole = st.ClaimRole
@@ -2345,12 +2632,22 @@ func claimRepository(issueOf func(context.Context, claim.Token) (string, error),
 	}
 }
 
-// tmuxOptions translates the configuration into the tmux runtime's Options, all but the worker
-// stream and the GitHub credential function, which boot hands the factory: the `runtime.tmux`
-// block's pane variables, Oh My Pi overlays and take_over among them, each role's own overlays
-// (role_config_files), every declared experiment's arms (experiment.DeclaredVariants), and the
-// checker of the deployment's shared leak check (leak_check), which every pane is told.
-func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, log *slog.Logger) tmux.Options {
+// tmuxOptions translates the configuration and what boot read of this host into the tmux
+// runtime's Options, all but the worker stream and the GitHub credential function, which boot
+// hands the factory: the `runtime.tmux` block's pane variables, Oh My Pi overlays and take_over
+// among them, each role's own overlays (role_config_files), every declared experiment's arms
+// (experiment.DeclaredVariants), and the checker of the deployment's shared leak check
+// (leak_check), which every pane is told.
+//
+// reads is what readTmux read, handed over whole here: the pane user (tmuxReads.pane, nil where
+// the deployment names none), whose group and modes every file a launch writes is given and
+// whose switch every act the daemon may no longer make in its own process runs through; the tmux
+// the runtime runs, which boot resolved from the daemon's environment (resolveTmux); and that
+// environment itself (overrides.environment()), which every pane inherits less the names Legion
+// owns and, under a pane user, less the names of the daemon's own account
+// (tmux.PaneUserEnvironment): the runtime reads the environment readBoot checked, never this
+// process's own, so a test and a daemon are told the same thing.
+func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, log *slog.Logger) tmux.Options {
 	opts := tmux.Options{
 		Project:                 project,
 		StateDir:                cfg.StateDir,
@@ -2366,6 +2663,9 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		ProviderEnvDir:          providerEnvDir,
 		RoleConfigFiles:         cfg.RoleConfigFiles,
 		LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256,
+		PaneUser:                reads.pane,
+		TmuxPath:                reads.tmuxPath,
+		Environ:                 reads.environ,
 		GitHubSessionRESTBudget: cfg.GitHubSessionRESTBudget,
 		Log:                     log,
 	}
@@ -2376,31 +2676,79 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 	return opts
 }
 
+// cloneCredentialFixUpBound is the deadline of the boot's clone credential fix-up
+// (reconfigureCloneCredential), which is the fix-up's own: run makes the boot's budget for the
+// steps after it once it returns, so no other step of the boot shares what it spent. Under a pane
+// user the fix-up is one act in that user's helper, which a pane can stop with SIGSTOP or hold on
+// a clone it owns — git blocked on a FIFO that a `.git/config` includes — and the boot goes on
+// past its failure, so this bound, and the end of a helper that does not stop after it
+// (paneuser.Switch), is what such a pane costs each boot. Two minutes, rather than the
+// configure-credential op's ten (paneuser.Bounds): the real helper fixed two clones in 1.34 s
+// through sudo, so two minutes holds well over a hundred clones, one per repository, and a clone
+// the fix-up did not reach keeps the helper it had until its repository's next provision writes
+// it again (workspace.Provision), which a boot that waited longer would buy little against. With
+// no pane user it bounds the same fix-up in the daemon's own process, whose failure stops the
+// boot. It is a variable registered with programbound, so a test that reads the fix-up's end
+// sets a short one of its own.
+var cloneCredentialFixUpBound = 2 * time.Minute
+
+func init() {
+	programbound.Register(&cloneCredentialFixUpBound)
+}
+
 // reconfigureCloneCredential brings every shared clone an earlier daemon provisioned under the state
 // directory, one per repository, to the helper every clone gets now
 // (workspace.ConfigureRepositoryCredential): a clone provisioned before each pane read GitHub from
 // its own gh files names that daemon's `legion credential` by the pane launcher's path, which
 // answers no pane now, so its first push would fail. It runs the git boot resolved (tools), as the
 // outbox's provisioning does, and logs each clone it rewrote. A state directory with no clone yet
-// is nothing to do: provisioning writes the helper into a clone it makes.
-func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools map[string]string, log *slog.Logger) error {
+// is nothing to do: provisioning writes the helper into a clone it makes, and a configuration with
+// no repository resolved no git to run. It runs under its own bound, cloneCredentialFixUpBound,
+// whose end names the configure-credential op and that bound (paneuser.BoundError) in either mode:
+// under a pane user the switch answers the bound's end itself, and with no pane user, whose git
+// runs in the daemon's own process and says of that end only that its command timed out, the
+// bound's end is said before the fix-up's error here.
+//
+// Under a pane user the whole of it runs in that user's own helper (acts): the clones belong to
+// it, and git answers nothing of a clone the daemon cannot enter. The daemon logs each clone the
+// helper names, as it logs each one it rewrote itself, and each entry the helper passed over with
+// why (ConfigurePaneUsersCloneCredentials). That user writes every directory the clones stand
+// in, and owns the helper, so nothing of the fix-up stops such a boot: an act that fails whole —
+// its helper refused, ended at its bound, or a line of its refused as untrusted — is one line
+// with the reason, which names the clones the helper said it had not configured where it said so,
+// and the boot goes on (paneUserActs.ConfigureCloneCredential). A clone left unconfigured keeps
+// the helper it had until its repository's next provision writes it again (workspace.Provision),
+// which fails that provision alone where git still cannot. With no pane user every clone is the
+// daemon's own, and the fix-up's error stops the boot, as it always has
+// (ownActs.ConfigureCloneCredential).
+//
+// The helper is the pane user's, so how many clones and entries it names, and how long each name
+// and reason is, are that user's to choose: the clones rewritten and the entries passed are each
+// one step's entries (paneuser.Entries), which the act names within that bound itself
+// (paneuser.StepLog), the first paneuser.EntriesLogged of each named and the rest counted in one
+// line, and every path and reason the helper wrote cut to paneuser.LineKept. The error the act
+// answers was cut where the act read it (PaneAct), and names the bytes it cut itself, so its line
+// logs it as it is.
+func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools map[string]string, acts paneActs, log *slog.Logger) error {
 	if tools == nil {
 		return nil
 	}
-	clones, err := sharedClones(cfg.StateDir)
-	if err != nil {
-		return err
+	ctx, done := paneuser.WithBoundOf(ctx, paneuser.OpConfigureCredential, programbound.Of(&cloneCredentialFixUpBound))
+	defer done()
+	err := acts.ConfigureCloneCredential(ctx, cfg.StateDir, paneuser.Entries{
+		Log: log, Level: slog.LevelInfo,
+		Message: "legion daemon set the shared clone's git credential helper",
+		Summary: "legion daemon set the git credential helper of more shared clones than it names with a line each, and counts the rest here",
+		Attrs:   []any{"helper", workspace.GitHubCredentialHelper},
+	}, paneuser.Entries{
+		Log: log, Level: slog.LevelWarn,
+		Message: "legion daemon: the boot's credential fix-up passed over an entry below the shared clones that it could not configure, and the boot goes on; a clone passed keeps the helper it had until its repository's next provision writes it again. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
+		Summary: "legion daemon: the boot's credential fix-up passed over more entries below the shared clones than it names with a line each, and counts the rest here; it passed over every one of them, and the boot goes on. Look below the shared clones, and remove what a pane left there (docs/deployment.md, \"Running panes as their own user\")",
+	}, log)
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("%w: %w", context.Cause(ctx), err)
 	}
-	for _, clone := range clones {
-		changed, err := workspace.ConfigureRepositoryCredential(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools), clone.Clone)
-		if err != nil {
-			return fmt.Errorf("set the shared clone %s's git credential helper: %w", clone.Clone, err)
-		}
-		if changed {
-			log.Info("legion daemon set the shared clone's git credential helper", "clone", clone.Clone, "helper", workspace.GitHubCredentialHelper)
-		}
-	}
-	return nil
+	return err
 }
 
 // sharedClones is every shared clone a daemon provisioned under stateDir, one per repository,
@@ -2430,6 +2778,86 @@ func sharedClones(stateDir string) ([]workspace.Workspace, error) {
 		}
 	}
 	return clones, nil
+}
+
+// paneUsersSharedClones is every shared clone under stateDir as a deployment with a pane user
+// reads them, in path order: each that paneuser.SharedClones finds, reached through no symlink
+// and holding a `.git` directory, whose `<owner>/<repo>` names a repository (ghrepo.Parse), with
+// the repository as its path spells it. The pane user writes every directory the clones stand in,
+// so anything else there may be a pane's own: each such entry is handed to passed with its path
+// and why, and the read goes on past it, so nothing a pane left there stops a boot.
+func paneUsersSharedClones(stateDir string, passed func(path, why string)) []workspace.Workspace {
+	var clones []workspace.Workspace
+	for _, path := range paneuser.SharedClones(workspace.CloneRoot(stateDir), passed) {
+		repo, err := ghrepo.Parse("the shared clone "+path, filepath.Base(filepath.Dir(path))+"/"+filepath.Base(path))
+		if err != nil {
+			passed(path, err.Error())
+			continue
+		}
+		clones = append(clones, workspace.Workspace{Clone: path, Repo: repo})
+	}
+	return clones
+}
+
+// refuseWhatThePaneUserDoesNotOwn refuses a deployment whose state directory holds a shared
+// clone or an issue's workspace that an earlier daemon made as its own user, naming the one
+// command that puts it right. Under a pane user every one of them is made by that user's helper
+// and belongs to it; one an earlier daemon made belongs to the daemon's own user, which that
+// helper may not write, so its first provision would fail halfway through a repository's clone. A
+// deployment that names no pane user is told nothing here: every clone is the daemon's own, as it
+// always was. A retired review clone an earlier build kept under `reviews` is no part of it: the
+// daemon removes it in its own process under either mode (outbox.removeWorkspace), and the pane
+// user writes nothing there.
+//
+// readTmux makes it, so the boot and `legion config check` refuse the same state from the same
+// read. The pane user writes the directories these stand in, so a pane may put a symlink, a file
+// or a directory of its own, or one of the daemon's it moved, at any name there, and none of them
+// may stop a boot. paneuser.EarlierClone walks each row with no symlink followed and takes for an
+// earlier daemon's clone only what no pane can make: a directory of the daemon's user with no
+// setgid bit, reached from its row through such directories alone, whose `.jj` or `.git` is a
+// directory of the daemon's user. Every other entry is passed and the boot goes on; a symlink, a
+// file or a directory of another user's that the walk meets is logged on log, one line each.
+// Nothing is renamed aside, since the daemon itself writes at none of these names, so the check,
+// whose logger drops every line (CheckStart), passes the same entries with no word and writes
+// nothing either.
+//
+// The walk stops at a clone's own directory, and nothing is re-owned: the ownership of what is
+// below it is the operator's `chown -R` to change while the daemon is stopped. A walk of every
+// clone at each boot would cost a whole-tree walk of the volume, and one stopped partway would
+// leave a tree half of each user's.
+//
+// The command names what lies below `repos/github.com` and `workspaces` and never one of those
+// two itself. Each is a row of the state directory's own table, which the daemon makes and gives
+// its mode and its group at every boot (paneuser.PrepareStateDir): a row handed to the pane user
+// takes neither from a daemon that no longer owns it — fchown and fchmod answer EPERM — and a
+// `repos/github.com` of that user's is an entry the next boot renames aside, stranding every
+// clone under it. One level below each row is where the helper's own directories start: the
+// owner of a shared clone (workspace.CloneRoot) and of an issue's workspace
+// (workspace.WorkspaceRoot, workspace.Location). Each walk's depth is where those stand below
+// their row: a shared clone at `<owner>/<repo>`, and a workspace at `<owner>/<repo>/<issue>`.
+func refuseWhatThePaneUserDoesNotOwn(stateDir string, pane *paneuser.Deployment, log *slog.Logger) error {
+	if pane == nil {
+		return nil
+	}
+	account := pane.Account()
+	clones, workspaces := workspace.CloneRoot(stateDir), workspace.WorkspaceRoot(stateDir)
+	below := func(row string) string { return filepath.Join(row, "*") }
+	for _, found := range []struct {
+		what  string
+		row   string
+		depth int
+	}{
+		{"shared clone", clones, 2},
+		{"workspace", workspaces, 3},
+	} {
+		path, owner := paneuser.EarlierClone(found.row, found.depth, account, log)
+		if path == "" {
+			continue
+		}
+		return fmt.Errorf("runtime.tmux.pane_user is %s (uid %d), and the %s %s belongs to uid %d: under a pane user every clone and workspace on this host is that user's, made and written by its own helper, and this daemon writes none of them. Stop the daemon and run, as root, `chown -R %s: %s %s`, then start it again (docs/deployment.md). This daemon re-owns nothing itself: a walk of every clone at each boot costs a walk of the whole volume, and one stopped partway leaves a tree half of each user's",
+			account.Name, account.UID, found.what, path, owner, account.Name, below(clones), below(workspaces))
+	}
+	return nil
 }
 
 // supervision is everything that runs a claim: the worker stream, the runtime, and the machines,
@@ -2548,6 +2976,14 @@ type supervision struct {
 	// one goroutine all the same.
 	podUpdateEndedMu sync.Mutex
 	podUpdateEnded   map[string]string
+	// podWaitHeldTold is, by issue, what the walk last told the controller holds back the round
+	// that the starts and claims waiting on the issue's pod would open (a decline, a pause's hold,
+	// or the project's round limits), with the waits it named, each by its role and slot
+	// (podWaitKey, tellWaitOnce). Only the walk reads
+	// and writes it, under its turn (podUpdateWalkTurn), so it takes no mutex of its own; nil is
+	// nothing told. A restart forgets it, and a claim's wait begins again with it
+	// (supervise.Claim.AwaitsPodSince).
+	podWaitHeldTold map[string]podWaitHeld
 	// podUpdateBootMu guards podUpdateBootSwept, podUpdateBootRounds and podUpdateRestated: whether
 	// the daemon's first sweep has run, and the rounds that sweep found open, an older daemon's,
 	// whose pod's drift no sweep has read since (noteBootRounds). Such a round ends with no
@@ -2631,12 +3067,6 @@ type supervision struct {
 	// sessionStops counts the clean stops of session registrations in flight, which stop waits for
 	// last (sessionStopsInFlight says which).
 	sessionStops *sessionStopsInFlight
-	// reviewerPods is the reviewer floor rule (reviewer_pod.go): whether a reviewer's issue pod is
-	// below the contract floor, the pods a reviewer waits on that the sweep opens a round over at
-	// once, the hold on a reviewer's task and held messages in such a pod (Deps.DeliveryWaits,
-	// outbox.deliverHeld), and the stale-plugin lane's term that leaves such a reviewer to that
-	// pod's round. Nil holds nothing, as a runtime that runs no issue pods does.
-	reviewerPods *reviewerPods
 }
 
 // promptAgents is the sorted names of every task agent the role prompts dispatch
@@ -2796,7 +3226,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup := newSupervisor(supervising, st, p.project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
 	listener, err := stream.Listen(draining, p.stream,
-		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen})
+		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes})
 	if err != nil {
 		cancel()
 		endDrain()
@@ -2848,6 +3278,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		TreeClosable:              p.treeClosable,
 		ClaimActivity:             st.ClaimActivity,
 		TaskConfirmed:             p.taskConfirmed,
+		LaunchStarted:             p.launchStarted,
 		SessionLost:               p.sessionLost,
 		SessionStoreFault:         p.sessionStoreFault,
 		StartAtRefused:            p.startAtRefused,
@@ -2893,6 +3324,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		PluginContract:     api.DaemonAPIVersion(),
 		PluginRelaunchable: p.pluginRelaunchable,
 		NoPluginInstall:    func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
+		PaneDataDirs:       paneDataDirs(rt, cfg),
 	}
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PauseStopped, sup.deps.WakeLetOut, sup.deps.WakeQueued =
@@ -2913,7 +3345,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// any machine exists, as every answer the workflow lends supervision is on the plan built
 	// before it.
 	sup.deps.StallBackstopped = supervisionOf.stallBackstopped
-	sup.deps.DeliveryWaits = supervisionOf.reviewerPods.waits
 	return supervisionOf, nil
 }
 
@@ -2928,18 +3359,25 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bool,
 	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error),
 	mergedHeads func(ctx context.Context, issue string) ([]string, error)) specs {
+	var reviewGit string
+	if hostWorkspaces && p.prepareReview != nil {
+		reviewGit = resolveReviewGit(p.tools["git"], os.Getenv("PATH"))
+	}
 	return specs{
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, planGuidance: p.planGuidance, secrets: p.secrets, prompts: p.prompts,
 		roleOf:          cfg.RoleOf,
+		roles:           cfg.Roles,
 		rolePromptFiles: cfg.RolePromptFiles,
 		identity:        p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
 		appOwners: p.appOwners(cfg.Runtime.Name), deployed: p.deploymentApps,
-		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels, watchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows,
+		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels,
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
 		backend: cfg.BackendFor, hostWorkspaces: hostWorkspaces, ensureWorkspace: p.ensureWorkspace,
-		ensureReviewClone: p.ensureReviewClone, reviewHead: p.reviewHead,
+		prepareReview: p.prepareReview, reviewGit: reviewGit, reviewCommits: p.reviewCommits,
+		roleFile: p.roleFile, controllerRoleFile: p.controllerRoleFile,
 		variants: variants, mergedHeads: mergedHeads,
+		gitBase: cfg.GitOrigin.Base,
 	}
 }
 
@@ -2956,7 +3394,6 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 	return &supervision{
 		cfg: cfg, log: log, plan: p, runtime: rt, supervisor: sup, claims: claims,
 		reports: reportsOfClaims(reports, claims), cacheStatuses: repositoryCachesOf(rt),
-		reviewerPods: newReviewerPods(rt, sandboxContracts(), log),
 	}
 }
 
@@ -3476,7 +3913,7 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 		if m, supervised := s.supervisor.Machine(c.Token); supervised {
 			c = m.Published()
 		}
-		if !staleForTheLane(c, noInstall, s.reviewerPods.behind) {
+		if !staleForTheLane(c, noInstall) {
 			continue
 		}
 		if !s.plan.pluginRelaunchable {
@@ -3514,10 +3951,9 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 	}
 }
 
-// staleForTheLane is the stale-plugin lane's own stale claim, in the six terms its two readers
+// staleForTheLane is the stale-plugin lane's own stale claim, in the five terms its two readers
 // read alike: a recorded session, a process that holds a capability, a recorded plugin contract
-// that is not this daemon's, no pod update round, a launch that installs a plugin at all, and no
-// reviewer in an issue pod below the contract floor.
+// that is not this daemon's, no pod update round, and a launch that installs a plugin at all.
 // The readers are the pass that posts the lane's relaunches (refreshStalePlugins) and the count
 // of what the lane still has to do (claimsToRefresh), and they are one predicate because a term
 // added to one of them alone makes the count name work the lane never does or hide work it will
@@ -3545,22 +3981,12 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 // daemon's contract (supervise's endCurrentPluginRound) is no longer stale at all, and the
 // contract term above passes over it.
 //
-// A reviewer whose issue pod is below the contract floor is out of the set (reviewerPodBehind,
-// reviewerPods.behind): a reviewer starts only in a pod at or above the floor, so its relaunch in
-// place is one the runtime refuses until that pod's round replaces the pod, and that round, which
-// the floor's drift opens over every such pod, is what replaces it. The other roles of that pod
-// are relaunched in place as before. reviewerPodBehind nil is no such reviewer, which a runtime
-// that runs no issue pods and a source a test builds by hand read as.
-//
 // noPluginInstall nil is every launch installing a plugin, which only a source a test builds by
 // hand holds: serve gives the state's source the rule over this deployment's configuration and
 // the lane's own pass builds a closure of it at every sweep, so no daemon reads this term as
 // nil, a tmux daemon included (noPluginInstall, serve, refreshStalePlugins).
-func staleForTheLane(c supervise.Claim, noPluginInstall, reviewerPodBehind func(supervise.Claim) bool) bool {
+func staleForTheLane(c supervise.Claim, noPluginInstall func(supervise.Claim) bool) bool {
 	if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(c.State) || c.InPodRound() {
-		return false
-	}
-	if reviewerPodBehind != nil && reviewerPodBehind(c) {
 		return false
 	}
 	return noPluginInstall == nil || !noPluginInstall(c)
@@ -3573,11 +3999,10 @@ func staleForTheLane(c supervise.Claim, noPluginInstall, reviewerPodBehind func(
 // holds no more than a minute of that pacing at a time.
 //
 // The set is the one refreshStalePlugins walks, read through that pass's own predicate and the
-// whole of it (staleForTheLane): the round term and the reviewer's floor term are in there with
-// the other four, so no claim the pass would post is left out of this count and none it passes
-// over is named by it. It is computed here, where the lane's own rule lives, rather than in
-// internal/api, which does not own that rule and which cuts the body to its caller only after it
-// is built (api's stateFor).
+// whole of it (staleForTheLane), so no claim the pass would post is left out of this count and
+// none it passes over is named by it. It is computed here, where the lane's own rule lives,
+// rather than in internal/api, which does not own that rule and which cuts the body to its caller
+// only after it is built (api's stateFor).
 //
 // A claim in a turn is counted, for the same reason the pass posts it: the lane has it left to
 // refresh, its relaunch is raised at that turn's end (supervise's holdStaleRelaunch, afterTurn),
@@ -3588,10 +4013,10 @@ func staleForTheLane(c supervise.Claim, noPluginInstall, reviewerPodBehind func(
 // Error line per stale claim at boot, and this count is what that gap costs, standing at the
 // claims the lane cannot act on beside those lines. A count zeroed there would read as a lane
 // with nothing left, which is the one thing such a daemon is not.
-func claimsToRefresh(claims []supervise.Claim, noPluginInstall, reviewerPodBehind func(supervise.Claim) bool) int {
+func claimsToRefresh(claims []supervise.Claim, noPluginInstall func(supervise.Claim) bool) int {
 	left := 0
 	for _, c := range claims {
-		if staleForTheLane(c, noPluginInstall, reviewerPodBehind) {
+		if staleForTheLane(c, noPluginInstall) {
 			left++
 		}
 	}
@@ -3632,9 +4057,9 @@ func (s *supervision) parkedWakes() (map[claim.Token]bool, int) {
 // noPluginInstall is c's launch installing no plugin at all, whatever contract the claim records:
 // the runtime is Kubernetes and the claim's role runs on Claude Code, whose plugin there is the
 // worker image's own claude-envoy. No install reaches it (specs.stalePluginInstall installs none
-// for that backend, and no workflow releases claude-envoy) and no relaunch moves it, because the
-// launch keeps the pod the claim already runs in: only a new image carries another claude-envoy,
-// which the pod its issue gets after its idle release brings.
+// for that backend, and no npm install reaches the image's own) and no relaunch moves it, because
+// the launch keeps the pod the claim already runs in: only a new image carries another
+// claude-envoy, which the pod its issue gets after its idle release brings.
 //
 // Under tmux a Claude Code role is exempt from nothing. Its pane loads the claude-envoy held at
 // LEGION_CLAUDE_PLUGIN_DIR (resolveClaude; tmux's ClaudeLaunch, whose MCP configuration and
@@ -3653,6 +4078,24 @@ func (s *supervision) parkedWakes() (map[claim.Token]bool, int) {
 // (api.Options.NoPluginInstall, api's staleClaim).
 func noPluginInstall(cfg config.Config, c supervise.Claim) bool {
 	return cfg.Runtime.Name == "kubernetes" && runtime.Of(cfg.BackendFor(c.Role)) == runtime.BackendClaude
+}
+
+// paneDataDirs is where a claim's own agent keeps the data of the harness it runs, as the
+// runtime that launched it names them (supervise.Deps.PaneDataDirs, runtime.PaneDataDirsNamer):
+// the tmux runtime's pane user's HOME and XDG_DATA_HOME, and a Claude Code claim's own Claude
+// Code directory. The backend is the daemon's configuration and nothing the claim records
+// (config.Config.BackendFor, as noPluginInstall reads it), so it is composed here, where both
+// are known. It is nil for a runtime that names no such directories — the Sandbox runtime, and
+// the tmux runtime of a deployment that runs its panes as the daemon's own user — and the
+// supervisor then refuses no registration by where its session file stands.
+func paneDataDirs(rt runtime.Runtime, cfg config.Config) func(supervise.Claim) []string {
+	namer, names := rt.(runtime.PaneDataDirsNamer)
+	if !names {
+		return nil
+	}
+	return func(c supervise.Claim) []string {
+		return namer.PaneDataDirs(c.Token, cfg.BackendFor(c.Role))
+	}
 }
 
 // podStarts is the gate the machines of this daemon start their roles' processes through
@@ -3845,10 +4288,13 @@ func drainOf(budget time.Duration) time.Duration {
 // the store once it closes. It also waits for the clean stops of session registrations, which the
 // halt does not end (sessionStopsInFlight says which it waits for and what becomes of the rest):
 // an idle release decided on serve's context can return just before the halt with its stop in
-// flight, and a released claim is the one a wake acts on (sessionStop.send). Last it waits for
-// the writer's records of open fleet alert lines, so the next boot reads them as open and writes
-// none of them again. The panes and pods keep running; the next boot re-adopts them. The wait
-// is unbounded here; run stops waiting for it at the stop's budget.
+// flight, and a released claim is the one a wake acts on (sessionStop.send). A runtime that queues
+// memory kill reports is joined too, including each pending report's loss warning, whether or not
+// Observe began before boot failed. Last it waits for the writer's records of open fleet alert
+// lines, so the next boot reads them as open and writes none of them again. The panes and pods keep
+// running. The next boot re-adopts them. This wait is unbounded. On the normal serving path,
+// awaitStop bounds how long run waits for cleanup. Early boot failures call stop synchronously,
+// without that outer stop budget.
 func (s *supervision) stop() {
 	s.stopOnce.Do(func() {
 		s.halt(nil)
@@ -3856,6 +4302,9 @@ func (s *supervision) stop() {
 		s.supervisor.stop()
 		s.supervisor.wait()
 		s.wg.Wait()
+		if reports, ok := s.runtime.(runtime.MemoryKillReportWaiter); ok {
+			reports.WaitMemoryKillReports()
+		}
 		s.sessionStops.wait()
 		if s.alerts != nil {
 			s.alerts.Wait()
@@ -3952,6 +4401,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var keeper *controllerKeeper
 	if cfg.ControllerLaunch == config.ControllerLaunchDaemon {
 		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, cfg.ControllerTurnBound, s.log)
+		keeper.recordLaunchesIn(s.runtime, st)
 	}
 	// The runtime's read of which pod an issue's Sandbox holds now, which the confirmation of an
 	// issue pod's release holds the requested pod to (api.Options.IssuePods). A runtime that runs no
@@ -3965,54 +4415,56 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// boot is the server goroutine below.
 	ready := &servingLatch{}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
-		State:              stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
-		ConsumerLag:        consumerLag,
-		Intake:             giveUps,
-		CallerPod:          callerPodOf(s.runtime),
-		Ready:              ready.serving,
-		Supervisor:         s.supervisor,
-		AwaitStream:        s.awaitStream,
-		PodUpdateRounds:    s.podUpdateRoundsView,
-		RequestPodUpdate:   s.requestPodUpdate,
-		BootTokens:         s.tokens,
-		Project:            p.project,
-		DispatchProject:    cfg.Project,
-		OperatorToken:      p.operatorToken,
-		Controller:         st,
-		Steps:              cfg.Gates.Steps(),
-		WatchedWorkflows:   cfg.Projects[cfg.Project].WatchedWorkflows,
-		ControllerLaunched: keeper != nil,
-		PluginRelaunchable: p.pluginRelaunchable,
-		NoPluginInstall:    func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
-		Backend:            cfg.BackendFor,
-		Stopping:           s.stopping,
-		Drained:            s.draining,
-		Decisions:          s.decided,
-		Log:                s.log,
-		Pool:               st.Pool(),
-		StateTransactions:  st.Pool(),
-		Handlers:           handlers,
-		PrepareRepository:  prepare,
-		RepositoryUnread:   unread,
-		AwaitRecovery:      await,
-		Record:             records,
-		Dispatch:           client,
-		Tokens:             tokens,
-		Served:             p.repositories.servesRepository,
-		RepositoryRenames:  cfg.RepositoryRenames,
-		Serving:            p.repositories.serving,
-		GitHubAPI:          githubAPI,
-		Grants:             grants,
-		Releaser:           s.supervisor.deps.Runtime,
-		Trees:              st,
-		Experiments:        cfg.ExperimentsDeclared(),
-		ClaimReady:         claimReadyHook(keeper, claimReady),
-		HandoffCompleted:   handoffCompleted,
-		PromptAgents:       promptAgents(p.roleReferences),
-		CapabilityReported: s.capabilityReported,
-		RoleHoldersChanged: roleHoldersChanged,
-		ReleaseRecords:     st,
-		ClaimActivity:      st,
+		State:                stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
+		ConsumerLag:          consumerLag,
+		Intake:               giveUps,
+		CallerPod:            callerPodOf(s.runtime),
+		Ready:                ready.serving,
+		Supervisor:           s.supervisor,
+		AwaitStream:          s.awaitStream,
+		PodUpdateRounds:      s.podUpdateRoundsView,
+		RequestPodUpdate:     s.requestPodUpdate,
+		BootTokens:           s.tokens,
+		Project:              p.project,
+		DispatchProject:      cfg.Project,
+		OperatorToken:        p.operatorToken,
+		Controller:           st,
+		Steps:                cfg.Gates.Steps(),
+		Deployment:           cfg.Deployment(),
+		ControllerRepository: p.controllerRepository,
+		ControllerSkills:     p.controllerSkills,
+		ControllerLaunched:   keeper != nil,
+		PluginRelaunchable:   p.pluginRelaunchable,
+		NoPluginInstall:      func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
+		Backend:              cfg.BackendFor,
+		Stopping:             s.stopping,
+		Drained:              s.draining,
+		Decisions:            s.decided,
+		Log:                  s.log,
+		Pool:                 st.Pool(),
+		StateTransactions:    st.Pool(),
+		Handlers:             handlers,
+		PrepareRepository:    prepare,
+		RepositoryUnread:     unread,
+		AwaitRecovery:        await,
+		Record:               records,
+		Dispatch:             client,
+		Tokens:               tokens,
+		Served:               p.repositories.servesRepository,
+		RepositoryRenames:    cfg.RepositoryRenames,
+		Serving:              p.repositories.serving,
+		GitHubAPI:            githubAPI,
+		Grants:               grants,
+		Releaser:             s.supervisor.deps.Runtime,
+		Trees:                st,
+		Experiments:          cfg.ExperimentsDeclared(),
+		ClaimReady:           claimReadyHook(keeper, claimReady),
+		HandoffCompleted:     handoffCompleted,
+		PromptAgents:         promptAgents(p.roleReferences),
+		CapabilityReported:   s.capabilityReported,
+		RoleHoldersChanged:   roleHoldersChanged,
+		ReleaseRecords:       st,
+		ClaimActivity:        st,
 		// Three test seams alone (overrides.gateRegistrationRead, overrides.statusWriteRead,
 		// overrides.afterSignOffStatusWrite); nil in production.
 		GateRegistrationRead:    p.gateRegistrationRead,
@@ -4171,14 +4623,11 @@ type source struct {
 	// legion.yaml once and an edit to it restarts the daemon, so once-at-boot is live.
 	settings api.Settings
 	// noPluginInstall is whether a claim's launch installs no plugin at all (the package's
-	// noPluginInstall over this daemon's configuration), and reviewerPodBehind whether a claim is
-	// a reviewer whose issue pod is below the contract floor (reviewerPods.behind): the two terms
-	// of the stale-plugin lane's own rule that the claim itself does not carry, which State needs
-	// to count what that lane has left (api.State.ClaimsToRefresh). Nil is every launch installing
-	// a plugin, and no such reviewer, which only a source a test builds by hand reads as: serve
-	// sets both fields over the daemon's own configuration and runtime.
-	noPluginInstall   func(supervise.Claim) bool
-	reviewerPodBehind func(supervise.Claim) bool
+	// noPluginInstall over this daemon's configuration), the term of the stale-plugin lane's
+	// rule that the claim itself does not carry and that State needs to count the lane's work
+	// (api.State.ClaimsToRefresh). Nil is every launch installing a plugin, which only a source
+	// a test builds by hand reads as: serve sets it over the daemon's own configuration.
+	noPluginInstall func(supervise.Claim) bool
 	// architectStalls is the architect-stalled reading of the workflow's own admission
 	// (admit.Admission): every arm that holds for each root's architect, by root key, which State
 	// serves as each root's `architectStalls`, and one root's arms, which Record serves; nil for a
@@ -4237,10 +4686,9 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		// The same rule the lane itself reads, over the same configuration, so the count the state
 		// serves and the claims the pass posts are one set (refreshStalePlugins, and serve's
 		// NoPluginInstall option).
-		noPluginInstall:   func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
-		reviewerPodBehind: s.reviewerPods.behind,
-		architectStalls:   architectStalls,
-		stateRun:          stateRun,
+		noPluginInstall: func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
+		architectStalls: architectStalls,
+		stateRun:        stateRun,
 		// Under dispatch_token_broker alone: without it the state carries no
 		// `dispatchCredential` (dispatchTokensOf).
 		dispatchSession: dispatch.DaemonSession(cfg.Project),
@@ -4547,6 +4995,22 @@ func (s projectRecords) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row recor
 	return moved, nil
 }
 
+// DropOutboxRow wakes the deleted row's lane as ExpediteOutbox does for a row made due. A lane
+// waiting on a held row's future timer must observe the empty queue and stop its timer.
+func (s projectRecords) DropOutboxRow(ctx context.Context, tx pgx.Tx, row record.OutboxRow) (bool, error) {
+	if !s.ownsKey(row.Kind, row.Issue) {
+		return false, nil
+	}
+	dropped, err := s.Store.DropOutboxRow(ctx, tx, row)
+	if err != nil {
+		return false, err
+	}
+	if dropped {
+		s.wakeOnCommit(ctx, row)
+	}
+	return dropped, nil
+}
+
 // EnqueueDesignGates wakes the issue's board lane as Enqueue does. The enqueue writes its row
 // with a statement of its own rather than through Enqueue (record.Postgres.EnqueueDesignGates),
 // so this is the one place that can tell the lane a gate change left a publication due.
@@ -4765,7 +5229,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	// suspended or a retired claim stopped and what start of each claim is on its way: each start
 	// row the outbox holds that names the claim, and a released pod's wake of it
 	// (record.Store.HolderClaims).
-	holderClaims, err := records.HolderClaims(ctx, tx, s.projectToken)
+	holderClaims, err := records.HolderClaims(ctx, tx, s.projectToken, s.project)
 	if err != nil {
 		return api.State{}, nil, err
 	}
@@ -4824,7 +5288,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 			state.Issues[key] = view
 		}
 	}
-	state.ClaimsToRefresh = claimsToRefresh(claims, s.noPluginInstall, s.reviewerPodBehind)
+	state.ClaimsToRefresh = claimsToRefresh(claims, s.noPluginInstall)
 	// The project's pause, read through tx as every other durable fact here (api.PauseStateTx):
 	// `paused` with the roles it waits on and the rows it holds while the project is paused, and
 	// `lastPause` while it runs after a pause has ended.
@@ -4919,12 +5383,12 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	if s.wakes != nil {
 		held = s.wakes()
 	}
-	holderClaims, err := records.HolderClaimsOfIssue(ctx, tx, s.projectToken, key)
+	holderClaims, err := records.HolderClaimsOfIssue(ctx, tx, s.projectToken, s.project, key)
 	if err != nil {
 		return api.State{}, nil, err
 	}
 	state, err := projection.Project(ctx, projection.Inputs{
-		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
+		Tx: tx, Store: records, Project: s.project, Issue: key, Cap: s.admissionCap, Steps: s.gatedSteps,
 		Experiments: s.experiments, Stranded: stranded, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
 		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
@@ -4943,11 +5407,11 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 			return api.State{}, nil, err
 		}
 	}
-	holds, err := s.store.StandingPodHoldsTx(ctx, tx, s.projectToken)
+	hold, standing, err := s.store.StandingPodHoldTx(ctx, tx, s.projectToken, key)
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	if hold, standing := holds[key]; standing {
+	if standing {
 		view.PodHold = api.PodHoldViewOf(hold)
 	}
 	// The records of key's pods that no path could read, from their two tables in the same

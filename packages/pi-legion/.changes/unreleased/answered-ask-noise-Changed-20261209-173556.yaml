@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  The Legion controller's `Parked decision read:` reply under an answered ask no longer passes
-  `--turn human`: an answered ask has no turn, so the flag did nothing.
-time: 2026-12-09T17:35:56Z
-custom:
-    Issue: answered-ask-noise

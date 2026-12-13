@@ -82,7 +82,7 @@ func TestSchemaTypes(t *testing.T) {
 	s := servedSchema(t)
 	require.ElementsMatch(t, []string{
 		"envoy-infra:host:Watchdog", "envoy-infra:host:Adopt",
-		"envoy-infra:aws:Authorization", "envoy-infra:aws:User", "envoy-infra:nats:Rules", "envoy-infra:nats:AuthCallout",
+		"envoy-infra:aws:Authorization", "envoy-infra:aws:User", "envoy-infra:aws:TaskClient", "envoy-infra:nats:Rules", "envoy-infra:nats:AuthCallout",
 		"envoy-infra:gcp:NatsUser", "envoy-infra:gcp:Permissions", "envoy-infra:gcp:HubListener", "envoy-infra:gcp:SessionUser",
 		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization",
 		"envoy-infra:gcp:TailnetIdentity",
@@ -99,6 +99,12 @@ func TestSchemaTypes(t *testing.T) {
 	callout := s.Types["envoy-infra:nats:AuthCallout"]
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, slices.Collect(maps.Keys(callout.Properties)))
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, callout.Required)
+	client := s.Types["envoy-infra:aws:TaskClient"]
+	require.ElementsMatch(t, []string{"key", "securityGroupId"}, slices.Collect(maps.Keys(client.Properties)))
+	require.ElementsMatch(t, []string{"key", "securityGroupId"}, client.Required)
+	for _, component := range []string{"envoy-infra:aws:NatsService", "envoy-infra:aws:WebhookListener"} {
+		require.Equal(t, "#/types/envoy-infra:aws:TaskClient", s.Resources[component].InputProperties["clients"].Items.Ref)
+	}
 }
 
 func TestSchemaServesTheListenerComponentWithASecretSeed(t *testing.T) {
@@ -372,6 +378,11 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.Equal(t, "boolean", dispatch.InputProperties["clusterOnly"].Type)
 	require.True(t, dispatch.InputProperties["clusterOnly"].Plain)
 	require.False(t, dispatch.InputProperties["clusterOnly"].Secret)
+	// Permission enforcement is default-off and resolved before resources register.
+	require.Equal(t, "boolean", dispatch.InputProperties["issueCreateScope"].Type)
+	require.True(t, dispatch.InputProperties["issueCreateScope"].Plain)
+	require.False(t, dispatch.InputProperties["issueCreateScope"].Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "issueCreateScope")
 	// existingCluster, the GKE cluster the component runs Dispatch in rather than one of its own,
 	// is an optional object, not secret: the component looks the cluster up before it registers
 	// anything, so it is a plain Go field, which Construct refuses as another resource's output

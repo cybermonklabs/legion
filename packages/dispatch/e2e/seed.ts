@@ -86,6 +86,11 @@ const tables = [
   "broadcasts",
   "comment_fallback_copies",
   "comments",
+  // The ends of the copies the listener kept for a role, which the outbox records (migration
+  // 20261127073000_kept_delivery_expiries). Its post_id names a comment or a message without a
+  // foreign key, so the closure below does not reach it from comments or messages: a row a
+  // scenario left would outlive the post it names.
+  "kept_delivery_expiries",
   "asks",
   "doc_checkpoints",
   "doc_snapshots",
@@ -163,10 +168,6 @@ const tables = [
   // delete of refs_forms_owed relays into it as it does into the Decisions read's live queue.
   // kept for one release: store-forms-ref-repair
   "refs_store_forms_owed",
-  // The result forms queue carries no foreign key either, and the delete of refs_forms_owed
-  // relays into it as it does into the store forms queue.
-  // kept for one release: result-forms-ref-repair
-  "refs_result_forms_owed",
   "refs_grammar_owed",
   "block_grammar_owed",
   "doc_compaction_owed",
@@ -231,7 +232,31 @@ const tables = [
 // the harness also runs against a server of the commit before these tables, whose browser runs
 // are the controls of the checks the ask card's specs run (e2e/ask-card-*.e2e.ts). The records
 // job's cursor (word_records_cursor) stays, as `kept` says.
-const tablesIfPresent = ["writing_check_events", "word_questions", "ask_rewrites", "definitions"];
+//
+// The result forms queue (migration 20261211023000) is here too. It carries no foreign key, and
+// the delete of refs_forms_owed relays into it (migration 20261211023100) as it does into the
+// store forms queue. Its migration keeps it for one release, so a schema on either side of that
+// release lacks it: the schema of a server from before the migration, which the harness also runs
+// against, and the schema of the release that drops it. Where the schema holds it, the closure
+// below takes it as it takes a table of `tables`, so the reset locks it, empties it in each delete
+// pass and the schema check counts it; where the schema lacks it, there is no queue to empty.
+//
+// No foreign key reaches the merge-bot's repository-keyed state from the roots above.
+// It is optional here too, since an older server schema has none of these tables.
+const tablesIfPresent = [
+  "writing_check_events",
+  "word_questions",
+  "ask_rewrites",
+  "definitions",
+  // kept for one release: result-forms-ref-repair
+  "refs_result_forms_owed",
+  "merge_bot_groups",
+  "merge_bot_judgements",
+  "merge_bot_outcome_claims",
+  "merge_bot_outcomes",
+  "merge_bot_queue_reads",
+  "merge_bot_run_causes",
+];
 
 /** The closure a TRUNCATE ... CASCADE of `tables` would empty, which is the closure the deletes
  *  reach: each table `tables` names, each table of `tablesIfPresent` the schema holds
@@ -324,6 +349,8 @@ const kept: Readonly<Record<string, string>> = {
     "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
   server_process_keyword_spec_vectors:
     "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
+  server_process_mergeable_barriers:
+    "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
@@ -922,8 +949,9 @@ export async function resetDatabase(): Promise<void> {
 /**
  * The tables of the schema the server migrated that are in none of the reset's four groups (the
  * comment above `tables`), sorted by name: each base or partitioned table of `public` that is not
- * in the closure the reset empties (`truncated`, walked from `tables` alone, as the reset walks
- * it), not a store table it deletes a scenario's rows from (`storeDeletes`), not written back
+ * in the closure the reset empties (`truncated`, walked from `tables` and the `tablesIfPresent`
+ * entries the schema holds, as the reset walks it), not a store table it deletes a scenario's rows
+ * from (`storeDeletes`), not written back
  * (`rewrites`) and not kept with its reason (`kept`). Whether a table holds rows now does not
  * matter: an empty table is one the next scenario can write. Each name of the last three groups is
  * read as a `regclass`, as the reset reads the tables it locks, so a name the schema no longer

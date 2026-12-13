@@ -15,6 +15,7 @@ go_library(
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/store",
@@ -36,6 +37,7 @@ go_test(
     tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",

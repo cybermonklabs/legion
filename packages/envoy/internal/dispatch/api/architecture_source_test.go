@@ -272,6 +272,15 @@ type architectureSourceResponse struct {
 	Components int             `json:"components"`
 }
 
+// architectureSourceWrite is the answer of a source write that answers one row (a save or a
+// sync): every field of architectureSourceResponse and the write's recipients beside them, which
+// every write whose answer is an object carries (write_recipients). decodeStrict refuses any
+// other field of it too.
+type architectureSourceWrite struct {
+	architectureSourceResponse
+	writeRecipientFields
+}
+
 // String is the row without its timestamps and author, for comparing whole rows.
 func (s architectureSourceResponse) String() string {
 	optional := func(value *string) string {
@@ -326,7 +335,7 @@ func putSource(t *testing.T, handler http.Handler, project, repo, branch string)
 	if saved.Code != http.StatusOK {
 		t.Fatalf("put %s source %s: status=%d body=%s", project, repo, saved.Code, saved.Body.String())
 	}
-	return decodeStrict[architectureSourceResponse](t, saved)
+	return decodeStrict[architectureSourceWrite](t, saved).architectureSourceResponse
 }
 
 func syncSource(t *testing.T, handler http.Handler, project, repo string) architectureSourceResponse {
@@ -335,7 +344,7 @@ func syncSource(t *testing.T, handler http.Handler, project, repo string) archit
 	if synced.Code != http.StatusOK {
 		t.Fatalf("sync %s source %s: status=%d body=%s", project, repo, synced.Code, synced.Body.String())
 	}
-	return decodeStrict[architectureSourceResponse](t, synced)
+	return decodeStrict[architectureSourceWrite](t, synced).architectureSourceResponse
 }
 
 func syncSources(t *testing.T, handler http.Handler, project string) []architectureSourceResponse {
@@ -652,7 +661,7 @@ func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
 	if one.Code != http.StatusOK {
 		t.Fatalf("agent sync legion/arch: status=%d body=%s", one.Code, one.Body.String())
 	}
-	if got, want := decodeStrict[architectureSourceResponse](t, one).String(), "CORE legion/arch@main enabled=true commit="+shaArch+" error=- components=2"; got != want {
+	if got, want := decodeStrict[architectureSourceWrite](t, one).String(), "CORE legion/arch@main enabled=true commit="+shaArch+" error=- components=2"; got != want {
 		t.Fatalf("agent synced legion/arch = %s, want %s", got, want)
 	}
 	every := agentRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/architecture-sources/sync", nil, "agent-token")
@@ -967,7 +976,7 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 	if synced.Code != http.StatusOK {
 		t.Fatalf("sync: status=%d body=%s", synced.Code, synced.Body.String())
 	}
-	if got := decodeStrict[architectureSourceResponse](t, synced); got.String() != "CORE legion/arch@main enabled=true commit="+shaOne+" error=- components=2" || got.LastSyncAt == nil {
+	if got := decodeStrict[architectureSourceWrite](t, synced); got.String() != "CORE legion/arch@main enabled=true commit="+shaOne+" error=- components=2" || got.LastSyncAt == nil {
 		t.Fatalf("sync response: %s (last_sync_at %v)", got, got.LastSyncAt)
 	}
 	components := func() string {
