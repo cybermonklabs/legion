@@ -73,8 +73,8 @@ func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlo
 	}
 }
 
-// The broker's runner applies its whole set in one transaction, so a set it accepted with two
-// files numbered 2 would apply the first, pass over the second as already applied, and commit.
+// A set with two files numbered 2 could apply one and pass over the other as already applied,
+// so the broker refuses it before applying anything.
 func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t)
@@ -118,6 +118,36 @@ func TestMigrateLeavesNonTransactionalAndLaterFilesPending(t *testing.T) {
 	var count int
 	if err := s.Pool.QueryRow(context.Background(), "select count(*) from broker_schema_migrations").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("boot recorded %d migrations (%v), want only the first", count, err)
+	}
+}
+
+// A marked migration that is not a safe concurrent index is refused before an earlier
+// transactional migration is applied, by each runner that would build it: serving boot for a file
+// of the closed numbered set, and explicit migrate for any.
+func TestMigrateRefusesUnsafeNonTransactionalFilesBeforeApplyingAnything(t *testing.T) {
+	for name, tc := range map[string]struct {
+		file string
+		run  func(*Store, fstest.MapFS) error
+	}{
+		"serving boot": {"migrations/0061_index.up.sql", func(s *Store, set fstest.MapFS) error { return s.migrate(context.Background(), set) }},
+		"explicit migrate": {"migrations/20261201000000_index.up.sql", func(s *Store, set fstest.MapFS) error {
+			return s.migrateAll(context.Background(), set)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := emptySchemaStore(t)
+			set := fstest.MapFS{
+				"migrations/0001_first.up.sql": {Data: []byte("create table guard_first (id integer)")},
+				tc.file:                        {Data: []byte("-- pgmigrate:non-transactional\ncreate index if not exists guard_index on guard_first (id)")},
+			}
+			err := tc.run(s, set)
+			if err == nil || !strings.Contains(err.Error(), "migrations refused, none applied") {
+				t.Fatalf("migrate = %v, want refusal before applying anything", err)
+			}
+			if left := existingTables(t, s, "guard_first", "broker_schema_migrations"); len(left) != 0 {
+				t.Fatalf("refused set applied %v", left)
+			}
+		})
 	}
 }
 

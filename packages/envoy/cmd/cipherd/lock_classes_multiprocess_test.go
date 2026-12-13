@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -49,6 +50,7 @@ var deployedLocks = []deployedLock{
 	{"project-standing", "request for a project Dispatch answers missing", "internal/cipher/store/project_standing.go", "select pg_advisory_xact_lock(hashtextextended($1, 0))", "hashtextextended($1, 0)"},
 	{"storetest-template", "release's real storetest.URL bootstrap on postgres with no matching template", "internal/cipher/store/storetest/storetest.go", "select pg_advisory_lock(hashtext($1))", "hashtext($1)"},
 	{"onepassword-budget", "release's real onepassword.NewBudget Spend on the request count, per-release test executable", "internal/cipher/secretstore/onepassword/budget.go", "select pg_advisory_xact_lock($1)", "$1::bigint"},
+	{"mixed-migration", "merge-base serving boot over pending 0061/0062 against head envoy-broker migrate of pending 0061", "internal/cipher/store/store.go", "select pg_try_advisory_lock($1)", "$1::bigint"},
 }
 
 func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) {
@@ -100,6 +102,8 @@ func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) 
 					excludeStoretestBootstrap(t, builds, build, site)
 				case "onepassword-budget":
 					excludeBudgetSpend(t, builds, build, site)
+				case "mixed-migration":
+					excludeMixedMigration(t, builds, build, site)
 				default:
 					excludeProductionLock(t, builds, build, site)
 				}
@@ -113,14 +117,14 @@ func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) 
 			t.Errorf("no real cross-release flow for %s", class.Name)
 		}
 	}
-	if len(seen) != 9 {
-		t.Fatalf("cross-release table covers %d classes, want all nine", len(seen))
+	if len(seen) != 10 {
+		t.Fatalf("cross-release table covers %d classes, want all ten", len(seen))
 	}
 	if !complete {
-		e.unknown("cross-release-lock-exclusion", "nine-class-table", "every actual release flow completes", "one flow failed before its lock comparison completed")
+		e.unknown("cross-release-lock-exclusion", "ten-class-table", "every actual release flow completes", "one flow failed before its lock comparison completed")
 		return
 	}
-	e.record("", "scenario-complete", auditPass, "all nine classes exercised in both real releases", "complete")
+	e.record("", "scenario-complete", auditPass, "all ten classes exercised in both real releases", "complete")
 }
 
 func requireLockServer(t *testing.T) string {
@@ -189,8 +193,10 @@ func legacyLockSQL(t *testing.T, module string, site deployedLock) string {
 }
 
 // withOtherReleaseLock holds the merge-base SQL against head, and the head's
-// named constructor against the base. Both directions must show a real advisory
-// waiter behind this exact holder, in this database, before the lock is freed.
+// named constructor against the base. Both directions must show the real flow
+// waiting behind this exact holder, in this database, before the lock is freed:
+// a real advisory waiter, or, where the deployed statement is a nonblocking try,
+// the flow's backend retrying while idle, with no transaction, snapshot or lock wait.
 func withOtherReleaseLock(t *testing.T, builds releasePair, build releaseBuild, site deployedLock, dsn string, key advisory.Key, args []any, flow func()) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -229,6 +235,8 @@ func withOtherReleaseLock(t *testing.T, builds releasePair, build releaseBuild, 
 	}
 	done := make(chan struct{})
 	completed, wrongKey := false, false
+	retries := strings.Contains(site.statement, "pg_try_advisory_lock")
+	tries := map[int32]time.Time{}
 	go func() { defer close(done); flow(); completed = true }()
 	testwait.Until(t, site.name+" real flow to wait on the other release's advisory key", func() (string, bool) {
 		select {
@@ -240,6 +248,27 @@ func withOtherReleaseLock(t *testing.T, builds releasePair, build releaseBuild, 
 			wrongKey = true
 			return site.name + " completed while held", true
 		default:
+		}
+		if retries {
+			var pid int32
+			var started time.Time
+			err := holder.QueryRow(ctx, `select a.pid, a.query_start from pg_stat_activity a
+				where a.datname=current_database() and a.pid<>pg_backend_pid() and a.state='idle'
+				and a.query like 'select pg_try_advisory_lock(%' and a.xact_start is null
+				and a.backend_xid is null and a.backend_xmin is null
+				and not exists(select from pg_locks l where l.pid=a.pid and not l.granted)
+				order by a.query_start desc limit 1`).Scan(&pid, &started)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return site.name + " has no idle try yet", false
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, seen := tries[pid]
+			if !seen {
+				tries[pid] = started
+			}
+			return fmt.Sprintf("%s idle tries of pid %d at %s and %s", site.name, pid, first, started), seen && started.After(first)
 		}
 		var waiters []int32
 		err := holder.QueryRow(ctx, `select coalesce(array_agg(distinct w.pid), '{}') from pg_locks w join pg_locks h
@@ -450,6 +479,29 @@ func excludeBudgetSpend(t *testing.T, builds releasePair, build releaseBuild, si
 			t.Fatalf("%s real budget spend: %v\n%s", build.Name, err, out)
 		}
 	})
+}
+
+// excludeMixedMigration runs each release's own builder of the numbered concurrent indexes on a
+// database neither release migrated, so 0061 and 0062 are pending: the merge base's serving boot,
+// and the head's explicit migrate. Each takes the key by nonblocking tries with idle pauses.
+func excludeMixedMigration(t *testing.T, builds releasePair, build releaseBuild, site deployedLock) {
+	t.Helper()
+	dsn := storetest.DatabaseURL(t)
+	f := newApprovalFixture(t)
+	f.binary = build.Broker
+	withOtherReleaseLock(t, builds, build, site, dsn, advisory.MixedMigration(), []any{int64(8330002)}, func() {
+		if build.Name == builds.Head.Name {
+			if out, err := migrationCommand(t, build.Broker, dsn, migrateCommand).CombinedOutput(); err != nil {
+				t.Fatalf("head migrate: %v\n%s", err, out)
+			}
+			return
+		}
+		f.start(t, dsn, "http://127.0.0.1:0", f.signInEnv()...)
+	})
+	var shared int
+	if err := connectToBroker(t, dsn).QueryRow(testwait.Context(t), "select count(*) from broker_schema_migrations where version in (61, 62)").Scan(&shared); err != nil || shared != 2 {
+		t.Fatalf("%s recorded %d of the numbered concurrent indexes 0061 and 0062, %v; want both", build.Name, shared, err)
+	}
 }
 
 func TestTheMergeBaseBrokerServesOnTheHeadSchema(t *testing.T) {

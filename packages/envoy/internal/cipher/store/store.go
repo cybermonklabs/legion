@@ -1,8 +1,12 @@
 // Package store owns the broker's Postgres pools and schema migrations.
-// Serving boot applies pending transactional migrations up to the first pending
-// non-transactional file. MigrateAll also builds concurrent indexes, outside a
-// transaction and without holding the serving boot's version-table lock.
+// Serving boot applies transactional prefixes and the closed numbered set's concurrent files,
+// and stops before any other pending non-transactional file; MigrateAll also builds those.
+// Each concurrent build runs outside a transaction, without the serving boot's version-table lock.
 // Both paths preserve pgmigrate's recorded identities and late-migration rules.
+// LoadBuilt skips the PostgreSQL parser until a concurrent file the run builds is pending;
+// Load then validates the whole set before the run applies anything.
+// The broker's migrations run on PostgreSQL 16 and later; production runs PostgreSQL 18.
+// Each migration connection is reset before it returns to the pool.
 package store
 
 import (
@@ -268,14 +272,14 @@ func MigrationsDigest() (string, error) {
 // versionTable is the table this runner records each applied migration in.
 const versionTable = "broker_schema_migrations"
 
-// migrate is the serving boot: it never starts a non-transactional file and never
-// applies a later file ahead of one that remains pending.
+// migrate is the serving boot: it builds only the closed numbered set's concurrent files, and
+// never applies a later file ahead of any other non-transactional file that remains pending.
 func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
 	if err != nil {
 		return fmt.Errorf("migrations refused, none applied: %w", err)
 	}
-	pending, err := s.migrateTransactional(ctx, migrations)
+	pending, err := s.migrateServing(ctx, fsys, migrations)
 	if err == nil && pending != nil {
 		slog.Warn("broker: pending migrations require envoy-broker migrate; boot leaves this file and every later pending file unapplied",
 			"migration", pending.Name)
@@ -329,7 +333,7 @@ func (s *Store) CheckVersions(ctx context.Context) (*pgmigrate.VersionCheck, err
 // set_config(…, false). Either one stays on the session past the commit, so without the reset the
 // pool's next caller would meet it. The reset runs DISCARD ALL, which also releases the session's
 // advisory locks. Serving boot's transaction class has already ended with its
-// transaction. The explicit runner acknowledges its session-class unlock before
+// transaction. The explicit runner acknowledges each session-class unlock before
 // calling this reset; an uncertain unlock instead discards the backend.
 // The reset sets each setting back to its session default, and the store's connection options,
 // such as a search_path in the database URL, are those defaults, so the connection keeps them.

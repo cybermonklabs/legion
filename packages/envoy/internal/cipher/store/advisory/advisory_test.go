@@ -70,8 +70,8 @@ func TestNoTwoLockClassesShareAKeyOrPrefix(t *testing.T) {
 	t.Parallel()
 	seen := make(map[string]bool)
 	all := Classes()
-	if len(all) != 10 {
-		t.Fatalf("classes = %d, want nine deployed classes and migration-runner", len(all))
+	if len(all) != 11 {
+		t.Fatalf("classes = %d, want ten deployed classes and migration-runner", len(all))
 	}
 	for i, a := range all {
 		if seen[a.Name] {
@@ -141,6 +141,7 @@ func TestEachExistingClassKeepsItsKey(t *testing.T) {
 			args []any
 		}{
 			{Migrate(), "$1::bigint", []any{int64(8330001)}},
+			{MixedMigration(), "$1::bigint", []any{int64(8330002)}},
 			{Serving(), "$1::bigint", []any{int64(8330019)}},
 			{LauncherKey(input), "hashtextextended('launcher-key ' || $1, 0)", []any{input}},
 			{PendingNames(enrollment, input), "hashtextextended($1, 0)", []any{string(pending)}},

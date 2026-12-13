@@ -83,8 +83,23 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 	}
 	in := childInputs(t)
 	e := openAuditEvidence(t, in)
-	selected := runtimeProperties(t, "migration-history", "serving-boot-skips-concurrent", "failed-concurrent-unrecorded", "old-boot-during-index", "old-boot-lock-observations", "invalid-index-retry", "work-pool-capacity-auth", "work-pool-token-redial", "migration-runner-exclusion", "migration-runner-idle", "migration-runner-backend-disposal")
+	selected := runtimeProperties(t, "migration-history", "serving-boot-skips-concurrent", "failed-concurrent-unrecorded", "old-boot-during-index", "old-boot-lock-observations", "invalid-index-retry", "work-pool-capacity-auth", "work-pool-token-redial", "migration-runner-exclusion", "migration-runner-idle", "migration-runner-backend-disposal", "closed-set-boot-lock", "closed-set-recheck", "closed-set-builder-exclusion", "old-boot-progress-unrelated-build")
 	module := filepath.Join(in.source, "packages/envoy")
+	var prior *mixedPredecessor
+	if selected["closed-set-builder-exclusion"] || selected["old-boot-progress-unrelated-build"] {
+		t.Run("mixed-runner-predecessor", func(t *testing.T) {
+			built := maintenancePredecessor(t, module)
+			prior = &built
+			e.record("", "mixed-runner-predecessor", auditPass, "BASELINE_SHA's archived source holds the #9293 closed files 0061/0062 byte for byte, and the broker compiled from it carries that commit as its version stamp", built.identity)
+		})
+		if prior == nil {
+			for _, property := range []auditProperty{"closed-set-builder-exclusion", "old-boot-progress-unrelated-build"} {
+				if selected[string(property)] {
+					e.unknown(property, "mixed-runner-predecessor", "the baseline-built #9293 serving broker, bound to its source and version stamp", "the baseline builder could not establish the predecessor's identity")
+				}
+			}
+		}
+	}
 	if selected["migration-history"] {
 		judgeTargetTests(t, e, "migration-history", "named-target-tests", module, []string{"TestMigrateWidensTheBaseRunnersNumberedVersionsWithoutChangingTheirHistory", "TestMigrateAppliesLateTimestampFilesOnceInPendingOrder"}, nil, nil, "the numbered files' original identities, bigint widening and late timestamp order preserved")
 	}
@@ -92,16 +107,34 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 		// Serving boot is Store.Migrate, which runs migrate: the function this real-PostgreSQL test drives.
 		judgeTargetTests(t, e, "serving-boot-skips-concurrent", "named-target-tests", module, []string{"TestMigrateLeavesNonTransactionalAndLaterFilesPending"}, map[string][]string{
 			"TestMigrateLeavesNonTransactionalAndLaterFilesPending": {"want only the transactional prefix", "want only the first"},
-		}, nil, "boot applies the transactional prefix and neither builds nor records the pending concurrent index or a later file")
+		}, nil, "boot applies the transactional prefix and neither builds nor records the pending timestamped concurrent index or a later file")
 	}
 	if selected["failed-concurrent-unrecorded"] {
 		judgeTargetTests(t, e, "failed-concurrent-unrecorded", "named-target-tests", module, []string{"TestMigrateAllRepairsAFailedConcurrentIndexBeforeRecordingIt"}, map[string][]string{
 			"TestMigrateAllRepairsAFailedConcurrentIndexBeforeRecordingIt": {"failed build recorded"},
 		}, nil, "a concurrent build that fails records no version")
 	}
-	if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] || selected["invalid-index-retry"] || selected["serving-boot-skips-concurrent"] || selected["failed-concurrent-unrecorded"] {
+	if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] || selected["invalid-index-retry"] || selected["serving-boot-skips-concurrent"] || selected["failed-concurrent-unrecorded"] || selected["closed-set-boot-lock"] || selected["closed-set-recheck"] || selected["closed-set-builder-exclusion"] {
 		binary := maintenanceBrokerFrom(t, module, false)
 		recordRuntimeTarget(t, e, binary, module)
+		scenarios := []struct {
+			property auditProperty
+			run      func(*testing.T)
+		}{
+			{"closed-set-boot-lock", func(t *testing.T) { runClosedSetBootLock(t, module, binary, e) }},
+			{"closed-set-recheck", func(t *testing.T) { runClosedSetRecheck(t, module, binary, e) }},
+			{"closed-set-builder-exclusion", func(t *testing.T) { runClosedSetBuilderExclusion(t, module, binary, *prior, e) }},
+		}
+		for _, scenario := range scenarios {
+			if !selected[string(scenario.property)] || scenario.property == "closed-set-builder-exclusion" && prior == nil {
+				continue
+			}
+			completed := false
+			t.Run(string(scenario.property), func(t *testing.T) { scenario.run(t); completed = true })
+			if !completed {
+				e.unknown(scenario.property, "closed-set-process-proof", "a completed actual-process observation", "the scenario ended before its observations completed")
+			}
+		}
 		if selected["serving-boot-skips-concurrent"] {
 			var boot servingBoot
 			completed := false
@@ -136,24 +169,39 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 			}
 		}
 	}
-	if selected["old-boot-during-index"] || selected["old-boot-lock-observations"] {
-		long := []auditProperty{"old-boot-during-index", "old-boot-lock-observations"}
-		// The old serving process is the binary production runs during the roll: the broker the
-		// build extracted from the pinned production image, never a rebuild or the merge base.
+	if selected["old-boot-during-index"] || selected["old-boot-lock-observations"] || selected["old-boot-progress-unrelated-build"] {
+		long := []auditProperty{"old-boot-during-index", "old-boot-lock-observations", "old-boot-progress-unrelated-build"}
+		longSelected := make(map[string]bool)
+		for _, property := range long {
+			if selected[string(property)] {
+				longSelected[string(property)] = true
+			}
+		}
 		if in.previous == "" {
-			for _, property := range long {
-				if selected[string(property)] {
+			for _, property := range []auditProperty{"old-boot-during-index", "old-boot-lock-observations"} {
+				if longSelected[string(property)] {
 					e.unknown(property, "long-concurrent-build", "the pinned production image's broker serves during the build", "the build extracted no previous serving broker; its previous/manifest.json says why")
+					delete(longSelected, string(property))
 				}
 			}
-		} else {
+		}
+		if prior == nil {
+			delete(longSelected, "old-boot-progress-unrelated-build")
+		}
+		if len(longSelected) > 0 {
 			binary := maintenanceBrokerFrom(t, module, true)
 			recordRuntimeTarget(t, e, binary, module)
-			old := previousBrokerIdentity(t, in.previous)
+			var old map[string]any
+			if in.previous != "" {
+				old = previousBrokerIdentity(t, in.previous)
+			}
 			completed := false
-			t.Run("long-concurrent-build", func(t *testing.T) { runLongConcurrentBuild(t, binary, in.previous, old, e, selected); completed = true })
+			t.Run("long-concurrent-build", func(t *testing.T) {
+				runLongConcurrentBuild(t, binary, in.previous, old, prior, e, longSelected)
+				completed = true
+			})
 			for _, property := range long {
-				if selected[string(property)] && !completed {
+				if longSelected[string(property)] && !completed {
 					e.unknown(property, "long-concurrent-build", "complete actual race observation", "target scenario ended before its observations completed")
 				}
 			}

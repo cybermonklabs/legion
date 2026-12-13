@@ -66,25 +66,35 @@ and 2 for usage or configuration errors.
 SIGINT and SIGTERM cancel the run.
 
 New migration files take the UTC time of their creation as a 14-digit `YYYYMMDDHHMMSS` id;
-the numbered files, whose series closed at `0060_onepassword_describe_requests.up.sql` (recorded once in
+the numbered files, whose series closed at `0062_person_signin_credentials.up.sql` (recorded once in
 `migrationid`), keep their ids, names and identities.
 The runner widens `broker_schema_migrations.version` to `bigint` in the short, boot-compatible
 version-table transaction, without changing applied history.
-Serving boot still applies transactional migrations, but stops at the first pending file marked
-`-- pgmigrate:non-transactional` and leaves that file and every later pending file for `migrate`.
+Serving boot applies transactional migrations and builds the closed numbered set's concurrent
+indexes, `0061` and `0062`, under `MixedMigration()` below.
+It stops at the first pending timestamped file marked `-- pgmigrate:non-transactional` and leaves
+that file and every later pending file for `migrate`.
 It logs the first pending file rather than executing later files ahead of it.
-Run `migrate` before rolling out a release with such files.
-The explicit command uses `pgmigrate.ExecNonTransactional` for concurrent indexes on an idle,
-dedicated connection; it holds no boot key `8330001` across the build.
+Run `migrate` before rolling out a release with timestamped concurrent files.
+That step also builds `0061` and `0062` when the database does not already record them; a fresh
+serving boot builds those two itself before continuing to later transactional files.
+Both runners use `pgmigrate.ExecNonTransactional` for concurrent indexes on an idle,
+dedicated connection; neither holds boot key `8330001` across a build.
 A failed build records no version; a retry removes its own invalid index before rebuilding it.
 Explicit commands serialize before any version-table write on the canonical advisory registry's
 `MigrationRunner()` session class, `hashtextextended('cipher-migration-runner:', 0)`.
 Each attempt uses nonblocking `TryHold`, then waits on the runner's context-aware clock outside
 PostgreSQL: a waiting command keeps no statement, transaction, snapshot or advisory waiter open.
-The holder keeps the class through every concurrent build and version record, then explicitly
-unlocks before resetting its dedicated connection.
+The holder keeps that class through every concurrent build and version record.
+For each pending closed numbered concurrent file, it acquires `MixedMigration()` second, the
+deployed session-bigint class `mixed-migration`, key `8330002`, by the same idle `TryHold` polling.
+It keeps that key through the file's check, build and version record, then acknowledges its unlock
+before unrelated work.
+Serving boot takes only `MixedMigration()`, only while a closed numbered file is pending, and
+rechecks the recorded state under that key before building.
+Each runner explicitly unlocks before resetting its dedicated connection.
 An ambiguous acquisition or failed unlock discards that backend instead of returning it to the pool.
-The nine deployed classes keep their exact keys and scopes in `internal/cipher/store/advisory`;
+The ten deployed classes keep their exact keys and scopes in `internal/cipher/store/advisory`;
 the storetest template still uses blocking `Hold` on the server's `postgres` database.
 
 Serving also opens one Store-owned work pool, capped at four connections, alongside its request

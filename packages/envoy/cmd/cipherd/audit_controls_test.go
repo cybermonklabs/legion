@@ -24,6 +24,10 @@ var requiredMaintenanceControls = map[string]struct {
 	"maintenance-proceed-without-class.patch":          {"c-maintenance-prerequisite", []string{"migration-runner-exclusion"}},
 	"maintenance-blocking-runner-hold.patch":           {"c-maintenance-prerequisite", []string{"migration-runner-idle"}},
 	"maintenance-return-uncertain-backend.patch":       {"c-maintenance-prerequisite", []string{"migration-runner-backend-disposal"}},
+	"maintenance-closed-set-boot-without-key.patch":    {"c-maintenance-prerequisite", []string{"closed-set-boot-lock"}},
+	"maintenance-closed-set-without-recheck.patch":     {"c-maintenance-prerequisite", []string{"closed-set-recheck"}},
+	"maintenance-explicit-without-mixed-key.patch":     {"c-maintenance-prerequisite", []string{"closed-set-builder-exclusion"}},
+	"maintenance-mixed-key-unrelated-build.patch":      {"c-maintenance-prerequisite", []string{"old-boot-progress-unrelated-build"}},
 	"registry-change-serving-key.patch":                {"c-ci-multiprocess", []string{"cross-release-lock-exclusion"}},
 	"registry-blocking-try-hold.patch":                 {"c-ci-multiprocess", []string{"advisory-try-hold-bounded"}},
 }
