@@ -26,7 +26,7 @@ import (
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
 //
-// Version 10 writes a list item that opens with an empty paragraph before a list it cannot write on
+// Version 11 writes a list item that opens with an empty paragraph before a list it cannot write on
 // its marker's line (writesSublistOnMarkerLine) as its marker alone, the list on the lines after it,
 // since a line of markers alone, as `- - - `, reads as a thematic break; writes a blank line between
 // a list item's paragraph and a list after it whose first line holds list markers alone
@@ -62,6 +62,10 @@ import (
 // lets that run close only before whitespace or punctuation. In a run of marks that all hold
 // words, the character is written as itself.
 //
+// Version 10 writes a U+FEFF a text starts with as the reference `&#xFEFF;` where it would be the
+// rendering's first character, since the parser now drops a U+FEFF a whole text starts with as a
+// byte order mark (text.WithoutLeadingMark), as the browser editor's parser does.
+//
 // Version 9 writes a lone carriage return in code, raw HTML and front matter as a line feed, where
 // every reader of stored text reads it as a line ending.
 //
@@ -86,7 +90,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 10
+const RendererVersion = 11
 
 type renderer struct {
 	b                bytes.Buffer
