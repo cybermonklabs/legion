@@ -1,0 +1,16 @@
+kind: Changed
+body: >-
+  The Claude Code bridge decides a handed-over delivery only from evidence of it:
+  its echo, its own transcript row, a fold attachment whose source_uuid is its
+  attempt, or a result that names it alone (taken), or a result that names it
+  with a prompt_check error (not taken). A result of another turn, or a read of
+  the transcript that finds no row, no longer answers it not taken; a frame
+  Claude Code reports a final state of, with no naming result, is undecided and
+  owned, and later frames wait behind one Claude Code may still hold queued.
+  Lines marked take_receipts (LEGION_CLAUDE_INBOX_RECEIPTS) get the undecided,
+  take_unrecorded and frame_unrecorded codes and a receipts connection; the
+  bridge records each handover and take in its journal before writing or
+  answering it.
+time: 2026-12-13T23:55:00Z
+custom:
+    Issue: claude-bridge-take-evidence

@@ -133,6 +133,7 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 			b.indexFamily(uuid)
 		}
 		b.nativeFiles = snapshot.files
+		b.rows.add(snapshot.written)
 		b.readFailure = nil
 		maps.DeleteFunc(b.unread, func(_ string, from uint64) bool { return from <= snapshot.read })
 	} else {
@@ -222,6 +223,12 @@ func (b *bridge) answerUnechoed(failed error) {
 		case written:
 			b.log.Printf("Envoy delivery %s is in the native transcript, so Claude Code took it", d.id)
 			d.respond(nil)
+			delete(b.handed, d.uuid)
+			continue
+		case b.stepEnded(d):
+			b.log.Printf("Envoy delivery %s is not in the native transcript, which decides nothing of a frame Claude Code reports states of", d.id)
+			d.readBound = nil
+			b.pending = append(b.pending, d)
 			continue
 		case d.rewrite:
 			b.log.Printf("Envoy delivery %s is not in the native transcript, so the bridge writes it, once", d.id)
@@ -233,6 +240,7 @@ func (b *bridge) answerUnechoed(failed error) {
 		default:
 			b.log.Printf("Envoy delivery %s is not in the native transcript: %v", d.id, errNotTaken)
 			d.respond(errNotTaken)
+			delete(b.handed, d.uuid)
 			continue
 		}
 		left = append(left, d)
@@ -262,10 +270,14 @@ func (b *bridge) awaitsRead() bool {
 
 // boundReads starts the bound of each delivery of ds with a native UUID: ds are the deliveries a
 // step ended without their echo (result), each of which waits for a read of the transcript from
-// now, in unechoed or in the stop that holds it. They share one timer of the bridge's clock.
+// now, in unechoed or in the stop that holds it. They share one timer of the bridge's clock. A
+// frame the evidence rule takes (stepEnded) has a bound of its own instead.
 func (b *bridge) boundReads(ds []delivery) {
 	var bound <-chan time.Time
 	for i := range ds {
+		if b.stepEnded(ds[i]) {
+			continue
+		}
 		if ds[i].uuid == "" {
 			continue
 		}
@@ -469,6 +481,9 @@ func (b *bridge) refuseUnread(d delivery) {
 // is under way, the next, since the one under way may have passed the row Claude Code wrote. One
 // with none has nothing to look for and is answered errNotTaken.
 func (b *bridge) awaitUnechoed(d delivery) {
+	if b.stepEnded(d) {
+		d.readBound = nil
+	}
 	if d.uuid == "" {
 		d.respond(errNotTaken)
 		return
@@ -507,6 +522,18 @@ func (b *bridge) awaitUnechoed(d delivery) {
 // no write.
 func (b *bridge) answeredNatively(d delivery, earlier []delivery) bool {
 	same := func(other delivery) bool { return other.uuid == d.uuid }
+	for _, held := range b.undecided {
+		if held.uuid == d.uuid {
+			b.holdUndecided(d)
+			return true
+		}
+	}
+	for _, held := range b.pending {
+		if held.uuid == d.uuid {
+			b.pending = append(b.pending, d)
+			return true
+		}
+	}
 	_, written := b.native[d.uuid]
 	waiting := slices.ContainsFunc(earlier, same)
 	awaiting := slices.ContainsFunc(b.taking, same)
@@ -814,6 +841,11 @@ func readNativeWrites(source io.Reader, written map[string]struct{}) (int64, []s
 		if row.Type == "user" && row.Message.Role == "user" && row.UUID != "" {
 			written[row.UUID] = struct{}{}
 		}
+		// A fold attachment names the input it folded by source_uuid; its delivery_id is an id of
+		// Claude Code's own that no input carries.
+		if row.Type == "attachment" && row.Attachment.Type == "queued_command" && row.Attachment.SourceUUID != "" {
+			written[row.Attachment.SourceUUID] = struct{}{}
+		}
 		read += int64(len(line))
 	}
 }
@@ -825,6 +857,10 @@ type transcriptRow struct {
 	Message struct {
 		Role string `json:"role"`
 	} `json:"message"`
+	Attachment struct {
+		Type       string `json:"type"`
+		SourceUUID string `json:"source_uuid"`
+	} `json:"attachment"`
 }
 
 // parseLine parses line, one complete line of the transcript, as a row, and answers the row and

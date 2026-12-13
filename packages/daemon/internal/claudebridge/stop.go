@@ -162,6 +162,7 @@ func (b *bridge) settleStop(p *turnStop) {
 		b.withdrawForStop(p, false)
 	}
 	answerAll(p.taking, errNotTaken)
+	b.forget(p.taking)
 	b.answerStop(p, outcome, p.withdrawn, nil)
 }
 
@@ -241,6 +242,9 @@ func (b *bridge) abandonStop(p *turnStop, outcome string, err error) {
 		} else {
 			b.awaitUnechoed(d)
 		}
+	}
+	if err != nil {
+		b.forget(p.taking)
 	}
 	if len(p.withdrawn) > 0 {
 		outcome, err = "stopped", nil
@@ -331,6 +335,7 @@ func (b *bridge) withdrawForStop(p *turnStop, capturedAlone bool) {
 			reason = "withdrawn by a stop of turn " + p.requests[0].turn
 		}
 		d.answer <- InboxAnswer{ID: d.id, Error: reason, Code: "withdrawn"}
+		delete(b.handed, d.uuid)
 		// A redelivery that joined its delivery's wait (answeredNatively) names the same message.
 		if !slices.Contains(p.withdrawn, d.message) {
 			p.withdrawn = append(p.withdrawn, d.message)

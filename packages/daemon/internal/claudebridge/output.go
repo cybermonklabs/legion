@@ -46,13 +46,17 @@ type output struct {
 	// closed is no more lines: after runs once the last is written.
 	closed bool
 	after  func()
+	// current is the line the writer has, whose done runs once its write ended.
+	current line
 }
 
 // line is one line to write, its newline included; frame names it, when it is a frame to the shim,
-// for the log line should its write fail.
+// for the log line should its write fail. done, where set, runs on the loop once its write ended,
+// or at once where it is never written.
 type line struct {
 	data  []byte
 	frame string
+	done  func()
 }
 
 // newOutput starts the writer of w, which ends once stop is closed, or, should a write of its own
@@ -85,20 +89,35 @@ func newOutput(reader string, w io.Writer, stop <-chan struct{}, logger *log.Log
 }
 
 func (o *output) put(data []byte, frame string) {
+	o.putThen(data, frame, nil)
+}
+
+// putThen is put with done, which runs once the line's write ended, or at once where the line is
+// never written.
+func (o *output) putThen(data []byte, frame string, done func()) {
 	switch {
 	case o.stalled:
+		if done != nil {
+			done()
+		}
 		return
 	case o.closed:
 		o.log.Printf("could not write to %s: its input is closed", o.reader)
+		if done != nil {
+			done()
+		}
 		return
 	case o.limit > 0 && o.waiting() >= o.limit:
 		o.stalled = true
 		o.log.Printf("%s has left %d lines unread; ending Claude Code, and this line and every later one to %s are not written",
 			o.reader, o.limit, o.reader)
 		o.full()
+		if done != nil {
+			done()
+		}
 		return
 	}
-	o.pending = append(o.pending, line{data: data, frame: frame})
+	o.pending = append(o.pending, line{data: data, frame: frame, done: done})
 	o.hand()
 }
 
@@ -107,7 +126,8 @@ func (o *output) hand() {
 	switch {
 	case o.writing:
 	case len(o.pending) > 0:
-		o.next <- o.pending[0]
+		o.current = o.pending[0]
+		o.next <- o.current
 		o.pending[0] = line{}
 		o.pending = o.pending[1:]
 		o.writing = true
@@ -120,6 +140,10 @@ func (o *output) hand() {
 // written is the writer's report that its line's write ended.
 func (o *output) written() {
 	o.writing = false
+	if done := o.current.done; done != nil {
+		done()
+	}
+	o.current = line{}
 	o.hand()
 }
 

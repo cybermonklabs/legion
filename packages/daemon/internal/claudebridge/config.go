@@ -145,8 +145,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -179,6 +181,16 @@ type Config struct {
 	// read a bound by moving the clock, not by how long a loaded machine took.
 	// No other wall-clock wait is in the bridge (TestTheBridgeWaitsOnlyOnItsClock).
 	Clock Clock
+	// JournalSink is the launcher's store of the bridge's journal, beside its local file
+	// (journal.go); nil keeps the journal in the local file alone.
+	JournalSink JournalSink
+
+	// journalFile, where set, is what the journal writes through: a test's file whose syncs it
+	// holds, fails or undoes (journalFile).
+	journalFile func(name string, flag int, perm os.FileMode) (journalFile, error)
+	// pipeRead, where set, wraps the raw connection the bridge reads Claude Code's stdout
+	// through, so a test can hold the bridge before and after it reads a line (claudeOutput).
+	pipeRead func(syscall.RawConn) syscall.RawConn
 }
 
 // Clock hands out the bridge's stop timers: After answers a channel that receives once d has

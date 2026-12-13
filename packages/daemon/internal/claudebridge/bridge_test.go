@@ -252,15 +252,37 @@ func fakeClaude() int {
 		}
 		emit(line)
 	}
-	reader := bufio.NewReader(os.Stdin)
+	// With FAKE_CLAUDE_READ_AHEAD set, a reader records each line the bridge writes as soon as it
+	// is written, one line ahead of the script, so a test reads what the bridge handed over while
+	// the script still holds its turn.
+	type inputLine struct {
+		line []byte
+		err  error
+	}
+	lines := make(chan inputLine)
+	go func() {
+		reader := bufio.NewReader(os.Stdin)
+		for {
+			line, err := reader.ReadBytes('\n')
+			if err == nil && os.Getenv("FAKE_CLAUDE_READ_AHEAD") != "" {
+				fmt.Fprintf(record, "in %s", line)
+			}
+			lines <- inputLine{line: line, err: err}
+			if err != nil {
+				return
+			}
+		}
+	}()
 	read := func() (fakeClaudeInput, error) {
 		var input fakeClaudeInput
-		line, err := reader.ReadBytes('\n')
-		if err != nil {
-			return input, err
+		in := <-lines
+		if in.err != nil {
+			return input, in.err
 		}
-		fmt.Fprintf(record, "in %s", line)
-		return input, json.Unmarshal(line, &input)
+		if os.Getenv("FAKE_CLAUDE_READ_AHEAD") == "" {
+			fmt.Fprintf(record, "in %s", in.line)
+		}
+		return input, json.Unmarshal(in.line, &input)
 	}
 	write := func(line []byte) { fmt.Fprintf(os.Stdout, "%s\n", line) }
 	burst := func() {
@@ -362,6 +384,12 @@ func fakeClaude() int {
 			replay(record, file)
 			continue
 		}
+		if spec, ok := strings.CutPrefix(body, "script "); ok {
+			if !playScript(spec, msg, emit, released) {
+				return 3
+			}
+			continue
+		}
 		if rest, ok := strings.CutPrefix(body, "stoppable "); ok {
 			file, words, unechoed := strings.Cut(rest, " ")
 			message := msg.Message
@@ -389,8 +417,11 @@ func fakeClaude() int {
 			result("success", false)
 			continue
 		}
-		// Claude Code 2.1.310 wraps a UUID-bearing user input in a command lifecycle too.
-		if msg.UUID != "" {
+		// Claude Code 2.1.310 wraps a UUID-bearing user input in a command lifecycle too. With
+		// FAKE_CLAUDE_NO_LIFECYCLE set the fake reports none, as a Claude Code that emits no states
+		// does, whose frames the evidence rule leaves to the transcript's reads (evidence.go).
+		lifecycle := msg.UUID != "" && os.Getenv("FAKE_CLAUDE_NO_LIFECYCLE") == ""
+		if lifecycle {
 			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
 			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "started"})
 		}
@@ -518,7 +549,7 @@ func fakeClaude() int {
 			assistant(text("done"))
 		}
 		result("success", false)
-		if msg.UUID != "" {
+		if lifecycle {
 			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "completed"})
 		}
 	}
@@ -756,7 +787,10 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	t.Setenv("TMPDIR", testtmp.Dir(t, InboxLongestPath))
 	record, gate := filepath.Join(dir, "record"), filepath.Join(dir, "gate")
 	argv := append([]string{fakeClaudeCopy(t)}, args...)
-	env := append(os.Environ(), fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record, fakeClaudeGateEnv+"="+gate,
+	// Reporting tests supply their own daemon below; an inherited pane's daemon would receive
+	// these test turns and add report-timeout timers to the test's clock.
+	env := append(os.Environ(), "LEGION_DAEMON_URL=", "LEGION_BOOT_TOKEN_FILE=", "LEGION_GENERATION=",
+		fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record, fakeClaudeGateEnv+"="+gate,
 		fakeClaudeGateDeadlineEnv+"="+time.Now().Add(deadlineWait(t)).Format(time.RFC3339Nano),
 		"CLAUDE_CONFIG_DIR="+dir, "LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7")
 	env = append(env, extra...)

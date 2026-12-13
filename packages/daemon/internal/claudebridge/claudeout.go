@@ -48,10 +48,15 @@ type claudeOutput struct {
 	probeErr  error
 }
 
-func newClaudeOutput(file *os.File) (*claudeOutput, error) {
+// newClaudeOutput reads file; wrap, where set, wraps the raw connection it reads through
+// (Config.pipeRead).
+func newClaudeOutput(file *os.File, wrap func(syscall.RawConn) syscall.RawConn) (*claudeOutput, error) {
 	raw, err := file.SyscallConn()
 	if err != nil {
 		return nil, err
+	}
+	if wrap != nil {
+		raw = wrap(raw)
 	}
 	r := &claudeOutput{raw: raw, settled: make(chan struct{}, 1), queued: pipeBytes}
 	r.tryReadFunc = r.tryRead

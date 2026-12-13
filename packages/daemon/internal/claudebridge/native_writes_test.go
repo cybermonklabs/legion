@@ -188,6 +188,7 @@ func TestDispatchSendWrittenNativeUUIDSuppressesAReplayCardAfterRestart(t *testi
 func TestDispatchSendWithoutItsNativeUUIDStillArrivesAndOnlyItsExactEchoAcknowledgesIt(t *testing.T) {
 	cfg := nativeFixture(t, `{"type":"user","uuid":"another-native-turn","message":{"role":"user","content":"same words"}}`+"\n")
 	bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
+	journal := withTestJournal(t, bridge)
 	answer := make(chan InboxAnswer, 1)
 	deliverReconciled(t, bridge, delivery{id: "envelope", uuid: dispatchUUID, content: "same words", answer: answer})
 	if len(bridge.queue) != 1 {
@@ -202,11 +203,18 @@ func TestDispatchSendWithoutItsNativeUUIDStillArrivesAndOnlyItsExactEchoAcknowle
 	default:
 	}
 	bridge.echoed(message, dispatchUUID)
+	select {
+	case got := <-answer:
+		t.Fatalf("the Send was answered %+v before its take was durable", got)
+	default:
+	}
+	settleJournal(t, bridge)
 	if got := <-answer; !got.OK {
 		t.Fatal(got.Error)
 	}
-	if len(bridge.taking) != 0 {
-		t.Fatal("the exact native echo did not settle its Send")
+	records := journal.Records()
+	if len(bridge.taking) != 0 || len(records) != 1 || records[0].Kind != JournalTake || records[0].UUID != dispatchUUID || records[0].Evidence != JournalEvidenceEcho {
+		t.Fatalf("the exact native echo did not take its Send durably: taking %v, journal %+v", bridge.taking, records)
 	}
 }
 
@@ -721,12 +729,13 @@ func TestADeliveryWhoseRowCompletesAnInterruptedRowIsTakenAndWrittenOnce(t *test
 	}
 }
 
-// A delivery Claude Code ended its step without writing or echoing is not taken, and the read of
-// the transcript after that step is what says so: its answer waits for that read, and once the
-// read finds no row of it, it is errNotTaken, so Envoy delivers it again, and that redelivery
-// reaches Claude Code.
+// A Claude Code that reports no lifecycle state of its inputs (A3b(ii-b)) leaves a delivery it
+// ended its step without writing or echoing to the read of the transcript after that step: its
+// answer waits for that read, and once the read finds no row of it, it is errNotTaken, so Envoy
+// delivers it again, and that redelivery reaches Claude Code. Where Claude Code reports states,
+// the same delivery is undecided instead (TestAReadWithoutTheRowLeavesAFrameUndecided).
 func TestADeliveryClaudeCodeNeitherWroteNorEchoedIsNotTaken(t *testing.T) {
-	r := newRig(t, "-p", "--resume", sessionID)
+	r := startRig(t, noLifecycle, nil, "-p", "--resume", sessionID)
 	held := r.holdTranscriptIn("held")
 	inbox := r.dialInbox()
 	delivery := InboxDelivery{ID: "dropped", UUID: dispatchUUID, Message: "dispatch-dropped", Content: "dropped say never taken"}
@@ -762,7 +771,7 @@ func TestARedeliveryDuringTheReadGetsTheReadsAnswerAndIsNotWrittenAgain(t *testi
 		{name: "unwritten", body: "dropped say never taken", want: notTaken("pasted")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r := newRig(t, "-p", "--resume", sessionID)
+			r := startRig(t, noLifecycle, nil, "-p", "--resume", sessionID)
 			held := r.holdTranscriptIn("held")
 			inbox := r.dialInbox()
 			delivery := InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: row.body}
@@ -798,7 +807,7 @@ func TestARedeliveryDuringTheReadGetsTheReadsAnswerAndIsNotWrittenAgain(t *testi
 // in the middle of one. The deliveries' UUIDs differ outside their low 31 bits, as different
 // messages' UUIDs do: UUIDs equal in all but those are one message's (familyOf).
 func TestEachReadOfTheTranscriptStartsWhereTheLastEnded(t *testing.T) {
-	r := newRig(t, "-p", "--resume", sessionID)
+	r := startRig(t, noLifecycle, nil, "-p", "--resume", sessionID)
 	path := filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -937,7 +946,7 @@ func TestAFailedReadLeavesTheDeliveryToTheNextReadThatFindsItsRow(t *testing.T) 
 // Envoy's redelivery is written once more.
 func TestAFailedReadThenAReadWithoutTheRowAnswersTheDeliveryNotTaken(t *testing.T) {
 	clock := &stopClock{}
-	r := newRigOn(t, clock, "-p", "--resume", sessionID)
+	r := startRig(t, noLifecycle, clock, "-p", "--resume", sessionID)
 	held := r.holdTranscriptIn("held")
 	inbox := r.dialInbox()
 	delivery := InboxDelivery{ID: "dropped", UUID: dispatchUUID, Message: "dispatch-dropped", Content: "dropped say never taken"}
@@ -976,7 +985,7 @@ func TestAFailedReadThenAReadWithoutTheRowAnswersTheDeliveryNotTaken(t *testing.
 // the third read, which the clock never reaches.
 func TestReadsThatKeepFailingRefuseAPersonsSendTranscriptUnreadAtTheBound(t *testing.T) {
 	clock := &stopClock{}
-	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+	r := startRig(t, noLifecycle, clock, "-p", "--session-id", sessionID)
 	held := r.holdTranscriptIn("held")
 	inbox := r.dialInbox()
 	send := InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: "<bash-stdout>the person pasted this output</bash-stdout>"}
@@ -1026,7 +1035,7 @@ func TestReadsThatKeepFailingRefuseAnAgentsMessageAndKeepItToWrite(t *testing.T)
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			clock := &stopClock{}
-			r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+			r := startRig(t, noLifecycle, clock, "-p", "--session-id", sessionID)
 			held := r.holdTranscriptIn("held")
 			inbox := r.dialInbox()
 			message := InboxDelivery{ID: "agent", UUID: dispatchUUID, Content: row.content}
@@ -1068,7 +1077,7 @@ func TestReadsThatKeepFailingRefuseAnAgentsMessageAndKeepItToWrite(t *testing.T)
 func TestAPersonsSendBehindAnAgentsMessageReachesClaudeCodeWhileReadsFail(t *testing.T) {
 	const sendUUID = "44444444-4444-4444-8444-444444444444"
 	clock := &stopClock{}
-	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+	r := startRig(t, noLifecycle, clock, "-p", "--session-id", sessionID)
 	held := r.holdTranscriptIn("held")
 	inbox := r.dialInbox()
 	inbox.writeLine(InboxDelivery{ID: "agent", UUID: dispatchUUID, Content: "dropped say an agent's message"})
@@ -1097,7 +1106,7 @@ func TestAPersonsSendBehindAnAgentsMessageReachesClaudeCodeWhileReadsFail(t *tes
 func TestASendWhoseReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
 	const laterUUID = "44444444-4444-4444-8444-444444444444"
 	clock := &stopClock{}
-	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+	r := startRig(t, noLifecycle, clock, "-p", "--session-id", sessionID)
 	held := r.holdTranscriptIn("held")
 	inbox := r.dialInbox()
 	inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: "<bash-stdout>the person pasted this output</bash-stdout>"})
@@ -1418,7 +1427,8 @@ func TestAStopInTheGapAfterAFailedFirstReadWaitsForAReadThatSucceeds(t *testing.
 //     redelivery never.
 //
 // The clock runs the agent's message's bound for the first read first, then each step's bound in
-// turn, so the later delivery's bound passes at 3*unreadBound.
+// turn, so the later delivery's bound passes at 3*unreadBound. The fake reports no lifecycle
+// state (A3b(ii-b)): where it does, the evidence rule decides the frames instead.
 func TestAReadThatStartedBeforeAStepEndedFreesNoUUIDRefusedAtItsBound(t *testing.T) {
 	const coveredUUID = "55555555-5555-4555-8555-555555555555"
 	for _, row := range []struct {
@@ -1430,7 +1440,7 @@ func TestAReadThatStartedBeforeAStepEndedFreesNoUUIDRefusedAtItsBound(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			clock := &stopClock{}
-			r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+			r := startRig(t, noLifecycle, clock, "-p", "--session-id", sessionID)
 			r.transcriptHolds(nativeRow("an-earlier-native-turn"))
 			spoiled := r.holdTranscriptIn("spoiled")
 			agent, later := r.dialInbox(), r.dialInbox()
@@ -1494,7 +1504,8 @@ func TestAReadThatStartedBeforeAStepEndedFreesNoUUIDRefusedAtItsBound(t *testing
 //
 // The resumed session's transcript exists before the first read, as Claude Code's does. A read
 // lists the project directories once, as it starts (nativeWrites), so a transcript whose
-// directory only the second delivery's row made would be no file of the read under way.
+// directory only the second delivery's row made would be no file of the read under way. The fake
+// reports no lifecycle state (A3b(ii-b)), so the reads decide the first delivery.
 func TestADeliveryAnEarlierReadFoundIsTakenThoughTheReadThatAnswersItFails(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -1504,7 +1515,7 @@ func TestADeliveryAnEarlierReadFoundIsTakenThoughTheReadThatAnswersItFails(t *te
 		{name: "a Stop aborted its step", stopped: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+			r := startRig(t, noLifecycle, &stopClock{}, "--resume", sessionID)
 			r.transcriptHolds(nativeRow("an-earlier-native-turn"))
 			held := r.holdTranscriptIn("held")
 			turn := r.beginStopPrompt("wait r1")

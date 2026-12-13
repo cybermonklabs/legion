@@ -27,6 +27,12 @@ const InboxStopVariable = "LEGION_CLAUDE_INBOX_STOP"
 // value naming an older bridge's socket does not advertise the guard.
 const InboxAttemptRowsVariable = "LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"
 
+// InboxReceiptsVariable equals InboxVariable's value only when this bridge answers a delivery line
+// marked take_receipts (InboxDelivery.TakeReceipts) with the codes undecided, take_unrecorded and
+// frame_unrecorded, and serves a receipts connection. An inherited value naming another socket
+// advertises nothing.
+const InboxReceiptsVariable = "LEGION_CLAUDE_INBOX_RECEIPTS"
+
 // InboxDelivery is one line a client writes to the inbox: an Envoy delivery, already rendered, that
 // becomes a user turn. InboxAnswer is the line the bridge writes back once Claude Code has taken the
 // delivery, re-emitting it as the user message it reads (--replay-user-messages), or with an error
@@ -49,6 +55,9 @@ type InboxDelivery struct {
 	// to Claude Code as it came — and Content stays the delivery's text, so a line without the
 	// field is the line it always was and a bridge of any age delivers the text.
 	Blocks []json.RawMessage `json:"blocks,omitempty"`
+	// TakeReceipts marks a line of a client that reads InboxReceiptsVariable's codes and lines; a
+	// line without it keeps every answer an older client knows.
+	TakeReceipts bool `json:"take_receipts,omitempty"`
 }
 
 type InboxAnswer struct {
@@ -155,12 +164,13 @@ const (
 	malformedDelivery = "an inbox delivery is one JSON object with an id and content"
 )
 
-// owed is one response in the order the client wrote its inbox lines. A turns watch takes
-// over that connection after all earlier replies, if any.
+// owed is one response in the order the client wrote its inbox lines. A turns watch or a receipts
+// connection takes over that connection after all earlier replies, if any.
 type owed struct {
-	id     string
-	answer <-chan InboxAnswer
-	watch  *turnWatch
+	id       string
+	answer   <-chan InboxAnswer
+	watch    *turnWatch
+	receipts *receiptsWatch
 }
 
 type turnWatch struct {
@@ -243,6 +253,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			answer := make(chan InboxAnswer, 1)
 			var request event
 			var watch *turnWatch
+			var receipts *receiptsWatch
 			var refusal string
 			// The kind decides what the line is, and so what it must name and how it is refused.
 			switch err := json.Unmarshal(line, &d); {
@@ -253,7 +264,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			case d.Kind == "" && d.LegacyUUID != "" && (d.UUID == "" || d.LegacyUUID == d.UUID):
 				refusal = "an inbox delivery's legacy_uuid needs a uuid of the line's own that differs from it"
 			case d.Kind == "":
-				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, message: d.Message, content: d.Content, blocks: d.Blocks, answer: answer}}
+				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, message: d.Message, content: d.Content, blocks: d.Blocks, receipts: d.TakeReceipts, answer: answer}}
 			case d.Kind == "turns" && d.ID == "":
 				refusal = "an inbox turns line has no id"
 			case d.Kind == "turns":
@@ -264,12 +275,19 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				refusal = "an inbox stop line has no turn"
 			case d.Kind == "stop":
 				request = event{stop: &stopRequest{id: d.ID, turn: d.Turn, answer: answer}}
+			case d.Kind == "receipts" && d.ID == "":
+				refusal = "an inbox receipts line has no id"
+			case d.Kind == "receipts":
+				receipts = newReceiptsWatch(d.ID)
 			default:
 				refusal = "the bridge reads no inbox line of kind " + d.Kind
 			}
 			next := owed{id: d.ID, answer: answer}
 			if watch != nil {
 				next = owed{id: d.ID, watch: watch}
+			}
+			if receipts != nil {
+				next = owed{id: d.ID, receipts: receipts}
 			}
 			// Reserve the response slot before handing the loop the request; it can
 			// then settle the response even if it closes the inbox immediately.
@@ -278,6 +296,12 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			case <-served:
 				return
 			case <-stop:
+				return
+			}
+			if receipts != nil {
+				// A receipts connection carries the client's acknowledgements after its opening
+				// line, and no delivery.
+				readAcks(reader, receipts, hand)
 				return
 			}
 			if watch != nil {
@@ -301,6 +325,10 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 	for o := range pending {
 		if o.watch != nil {
 			serveTurns(conn, encoder, o.watch, hand, stop)
+			return
+		}
+		if o.receipts != nil {
+			serveReceipts(conn, encoder, o.receipts, hand, stop)
 			return
 		}
 		var answer InboxAnswer

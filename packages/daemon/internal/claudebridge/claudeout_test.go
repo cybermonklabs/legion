@@ -36,7 +36,7 @@ func TestADeferredStopObservesBytesBeforeTheReaderCanReadThem(t *testing.T) {
 	}
 	defer read.Close()
 	defer write.Close()
-	out, err := newClaudeOutput(read)
+	out, err := newClaudeOutput(read, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestAnUnreadOutputProbeFailureNeverReportsAnEmptyPipe(t *testing.T) {
 			}
 			defer read.Close()
 			defer write.Close()
-			out, err := newClaudeOutput(read)
+			out, err := newClaudeOutput(read, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -126,7 +126,7 @@ func TestAnUnreadOutputProbeFailureNeverReportsAnEmptyPipe(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer write.Close()
-		out, err := newClaudeOutput(read)
+		out, err := newClaudeOutput(read, nil)
 		if err != nil {
 			_ = read.Close()
 			t.Fatal(err)
@@ -153,7 +153,7 @@ func TestClaudeOutputKeepsItsLineFraming(t *testing.T) {
 	}
 	defer read.Close()
 	defer write.Close()
-	out, err := newClaudeOutput(read)
+	out, err := newClaudeOutput(read, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
