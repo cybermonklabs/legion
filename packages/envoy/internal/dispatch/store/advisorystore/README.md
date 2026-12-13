@@ -120,9 +120,6 @@ The test changes the fact while the write waits for its lock, and sees the write
 
 - A create's P0 check of a new issue with no priority under a parent runs on the pool, and again under the dependency locks (`refuseNewChildP0WithoutScope`).
 
-- A PATCH that closes an issue reads who may write its spec on the pool before the close's settlement (`spareSettlementOfARefusedClose`).
-  It reads that again under the issue's owner lock (`refuseSpecWriterOfIssueWrite` in `writeIssue`).
-
 - A suggestion comment that mentions someone reads whether its issue is open on the pool (`refuseOwnerBeforeResolving`).
   It reads that again under the issue's owner lock (`lockCommentOwner`).
   A plain comment is taken on a closed issue.
