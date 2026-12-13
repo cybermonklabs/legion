@@ -29,6 +29,16 @@ type Block struct {
 // one starts, less the spaces, tabs and line endings that end it. A body the parser refuses, or
 // one whose blocks' starts it cannot place, splits at blank lines into blocks of type "text", so
 // every body splits and no item is refused for its shape. A body of only whitespace has no blocks.
+//
+// A U+FEFF the body starts with is the first character of the first block's text, which starts at
+// byte 0, though a read of the whole body drops that character as a byte order mark: the parse
+// here reads it as text (pmdoc.ParseWithSourceStarts), and the blank-line cut keeps it in the
+// first line, so `\ufeff# Heading\ntext` is one paragraph whose text starts with the mark.
+// The blocks are the rows of the block index (comment_blocks, message_blocks), which every build
+// serving the database writes, and a build whose parse reads the mark as text cuts such a body so:
+// cut alike, two builds write the same rows for one body, the same count of blocks and, for each,
+// the same position, type and text hash. A read of one block's text alone reads the mark as text
+// too (pmdoc.PieceMarkdown, refs.BlockExcerpt).
 func Split(body string) []Block {
 	blocks, _ := split(body)
 	return blocks
@@ -39,7 +49,9 @@ func Split(body string) []Block {
 // a body the parser reads: Check reads the ask blocks of this document rather than parsing
 // the body a second time, since it runs on every body write. A body the parser refused is read
 // once more, by the reader that answers no refusal (pmdoc.FindDecisionCard), which is the only
-// way to see what the browser reader draws for it.
+// way to see what the browser reader draws for it. The parse keeps the U+FEFF the body may start
+// with as text (Split), where the browser reader drops it, so Check reads a body that starts with
+// the mark again as that reader does (readerCopy).
 //
 // Where the parse stands but bySourceStarts cannot place its block starts, the blocks are the
 // blank-line fallback's while the document is still the parser's, so the two count their

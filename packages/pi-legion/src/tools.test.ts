@@ -943,8 +943,8 @@ test("read_release_records reads the window with this session's claim, and repor
 // decides whose verdict it takes (VERDICT_ROLE_FORBIDDEN, held by internal/api's handoff tests):
 // no phase worker is given a description of its own. That one description names the `verdict`
 // field and its two values, each once in it. The roles the verdict is taken from, the tester and a
-// role of the deployment, are not held: the description names them in other sentences too, so a
-// check of them could not fail. The case holds no word of it.
+// role of the deployment or of the issue's plan, are not held: the description names them in other
+// sentences too, so a check of them could not fail. The case holds no word of it.
 test("every phase worker is given the same description of the legion tool", () => {
   const described = (["planner", "implementer", "tester", "reviewer", "merger"] as const).map(
     (role) => toolFor(claimSession(role)).description
@@ -1183,7 +1183,12 @@ test("register_gate takes the document reference the Dispatch tools take, and re
     expect(JSON.stringify(result.content)).toContain(message);
   }
   expect(calls).toHaveLength(sent);
-  expect(paths).toEqual([ROOT_READ, ROOT_READ]);
+  // The missing slug ("notes") reads the issue's deleted documents once so a deleted one answers 410.
+  expect(paths).toEqual([
+    ROOT_READ,
+    ROOT_READ,
+    "/api/v1/issues/LEGION-208/artifacts?include_deleted=true",
+  ]);
 });
 
 // A basis names the ancestor's document for the same step (dispatch://INFRA-3320, R1). Its
@@ -1307,7 +1312,13 @@ test("register_gate refuses a basis reference whose artifact id is no document o
     isError: true,
   });
   expect(calls).toEqual([]);
-  expect(paths).toEqual([ROOT_READ, `/api/v1/artifacts/${ROOT_SPEC}/blocks`, ANCESTOR_READ]);
+  // The missing id reads the issue's deleted documents once so a deleted one answers 410.
+  expect(paths).toEqual([
+    ROOT_READ,
+    `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
+    ANCESTOR_READ,
+    "/api/v1/issues/LEGION-100/artifacts?include_deleted=true",
+  ]);
 
   await expect(register(`dispatch://LEGION-100/artifact/${ANCESTOR_SPEC}`)).resolves.toMatchObject({
     details: {},

@@ -420,10 +420,10 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
  *  tab's `was:` line draws, and not those of the current answer, whose options the payload's
  *  own option trees draw; the Go rows hold which (`api/chosen_label_trees_test.go`).
  *
- *  An issue claim event's `reason` is a word rather than Markdown while it holds one of the
- *  words `claimReasons` lists. An attribution move's `payload.reason` quotes the deciding input
- *  as literal characters (`DISPATCH_READING_SURFACES`'s `attribution-move-reason`); parsing it
- *  as Markdown would change that input. */
+ *  Two fields are read as words and not a text: an issue claim event's `reason`, while it holds
+ *  one of the words `claimReasons` lists, and an attribution move's `reason`, a fixed description
+ *  of the deciding input that the server answers no tree for and the event's line draws as
+ *  characters (`attribution-move-reason`, `rendered: false`, in `DISPATCH_READING_SURFACES`). */
 const storedTextFields = new Set(TREE_PAIRS.map(pairField));
 
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
@@ -546,7 +546,7 @@ function checkTrees(file: string): number {
       events += 1;
       for (const at of eventTextPaths(event.payload, "payload", "payload", [])) {
         if (isClaimReason(event, at)) continue;
-        if (event.type === "issue.pull_request_attribution_changed" && at === "payload.reason") {
+        if (at === "payload.reason" && event.type === "issue.pull_request_attribution_changed") {
           continue;
         }
         expect(

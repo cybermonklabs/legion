@@ -18,7 +18,8 @@
 #       variables, still gives an extra broker that starts, holding neither;
 #   (e) under bash -x, broker_env_of and with_broker_env trace nothing of what they copy;
 #   (f) stack_start passes its options to dev-airlock.sh and reads its banner: every export, each
-#       broker's API and proxy address, pid and log, and the broker binary;
+#       broker's API and proxy address, pid and log, and the broker binary. The banner readers also
+#       decode with readonly caller globals without diagnostics;
 #   (g) judge-check.sh and proxy-chain-check.sh each source lib/check-stack.sh and define none of
 #       its six functions themselves, so a copy that comes back is caught here;
 #   (h) judge-check.sh's report says UNKNOWN, and fails, when the run evaluated no property, and
@@ -236,6 +237,28 @@ check "stack_start exports what each banner names, the airlock's last, so it win
   test "${AIRLOCK_PROXY_URL:-}" = "http://127.0.0.1:13381"
 check "stack_start reads each banner from its own block, so an export line a process printed outside it runs nothing" \
   test -z "${DECOY_OF_A_PROCESS:-}"
+
+banner_reads_with_readonly_globals() {
+  (
+    # These are globals in this subshell, not locals that the readers could shadow.
+    # shellcheck disable=SC2034 # every name guards against a collision in the sourced readers
+    readonly block=caller-block lines=caller-lines log=caller-log name=caller-name word=caller-word \
+      suffix=caller-suffix inner=caller-inner stripped=caller-stripped exports=caller-exports \
+      banner_line=caller-line banner_name=caller-name banner_value=caller-value FIRST=caller-first LAST=caller-last
+    unset AIRLOCK_PROXY_URL DEV_BROKER_DIR
+    rig_banner_complete "$STACK_LOG" "${DEV_AIRLOCK_BANNER[@]}" || exit 1
+    [[ "$(rig_banner_value "$STACK_LOG" "${DEV_BROKER_BANNER[@]}" AIRLOCK_PROXY_URL)" == \
+      "http://dev-broker-front:1" ]] || exit 1
+    rig_banner_read "$STACK_LOG" "${DEV_BROKER_BANNER[@]}" || exit 1
+    [[ "${DEV_BROKER_DIR:-}" == /stand-in/broker-dir && \
+      "${AIRLOCK_PROXY_URL:-}" == "http://dev-broker-front:1" ]] || exit 1
+    rig_banner_export "$STACK_LOG" "${DEV_AIRLOCK_BANNER[@]}" || exit 1
+    [[ "${AIRLOCK_PROXY_URL:-}" == "http://127.0.0.1:13381" ]]
+  ) 2>"$work/banner-readonly.err" && [[ ! -s "$work/banner-readonly.err" ]]
+}
+check "banner readers decode with readonly caller globals and emit no diagnostics" \
+  banner_reads_with_readonly_globals
+[[ ! -s "$work/banner-readonly.err" ]] || cat "$work/banner-readonly.err"
 
 # --- (g) Each check sources the lib and keeps no copy of what it holds. ---
 for script in judge-check.sh proxy-chain-check.sh; do
