@@ -655,9 +655,10 @@ func anthropicTail(event func(name, data string), stop string, blocks ...anthrop
 }
 
 // standinPingInterval is how often a stream a stand-in keeps open writes a ping
-// (keepAnthropicStream): far inside the 300 s or so the pinned Oh My Pi waits for a stream's next
-// event before it gives the request up (scripts/e2e/docs/turn-hold-delivery.md records the
-// measurement), so the turn whose request it is runs for as long as the stand-in keeps it.
+// (keepAnthropicStream): far inside the 300 s or so that the Oh My Pi build measured in
+// scripts/e2e/docs/turn-hold-delivery.md waited for a stream's next event before it gave the
+// request up. The build under test can differ, so a proof that relies on the stream reads that
+// it is still open (streamOpen).
 const standinPingInterval = 15 * time.Second
 
 // keepAnthropicStream answers one Anthropic Messages request with a stream it keeps open: a

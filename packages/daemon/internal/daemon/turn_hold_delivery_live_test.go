@@ -59,11 +59,11 @@
 //
 // A request the stand-in keeps open is a valid Anthropic stream (keepAnthropicStream):
 // message_start, then a ping every 15 s, until the check ends the turn with the rest of a
-// message. The pinned Oh My Pi gives up a stream that writes nothing for about 300 s, and with the
-// pings it keeps the one request open with no retry (scripts/e2e/docs/turn-hold-delivery.md records
-// that measurement and its command); no PI_STREAM_FIRST_EVENT_TIMEOUT_MS is set. Each read a check
-// makes while it relies on that stream reads that the request is still open at the stand-in and
-// the claim still working (streamOpen).
+// message. The Oh My Pi build that scripts/e2e/docs/turn-hold-delivery.md measured gave up a
+// stream that wrote nothing for about 300 s, and with the pings kept the one request open with no
+// retry; no PI_STREAM_FIRST_EVENT_TIMEOUT_MS is set. The build under test can differ, so each read
+// a check makes while it relies on that stream reads that the request is still open at the
+// stand-in and the claim still working (streamOpen).
 //
 // What the daemon holds when it boots is what adoptionProof's seed says: six issues, each holding
 // its tree's admission slot, so the proof's admission cap is six, and each claim mid-launch with a

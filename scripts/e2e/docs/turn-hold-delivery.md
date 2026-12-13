@@ -47,8 +47,8 @@ A check that must keep the implementer's turn running past Oh My Pi's wait for a
 No `PI_STREAM_FIRST_EVENT_TIMEOUT_MS` is set.
 At each read that relies on that stream, the check reads that the one request is still open at the stand-in, that the stand-in has kept no other request of the turn, and that the claim is still working (`stream-open`).
 
-The measurement it rests on was made on 2026-12-11 with the Oh My Pi build `.omp-pin` pinned that day, `github:cybermonklabs/oh-my-pi@18.18.6-sami.20261209-063202`, whose archive's sha256 is `24648f638424fa30434a5c8ee8bbec5fd9525f885e9bd70764e4acfd24537bf1`, against an `anthropic-messages` stand-in, with `retry.enabled: false` and no `PI_STREAM_FIRST_EVENT_TIMEOUT_MS`.
-The build `.omp-pin` names now is unmeasured; each check verifies `stream-open` on the build its run installs.
+The measurement it rests on was made on 2026-12-11 with Oh My Pi `github:cybermonklabs/oh-my-pi@18.18.6-sami.20261209-063202`, whose archive's sha256 is `24648f638424fa30434a5c8ee8bbec5fd9525f885e9bd70764e4acfd24537bf1`, against an `anthropic-messages` stand-in, with `retry.enabled: false` and no `PI_STREAM_FIRST_EVENT_TIMEOUT_MS`.
+Later `.omp-pin` builds were not measured this way; each check verifies `stream-open` on the build `LEGION_OMP_PATH` names.
 The command:
 
 ```sh
@@ -59,7 +59,7 @@ omp --profile ping --model pingstand/pingstand-model --no-session -p "say ANSWER
 
 - The control, the same stand-in with no ping during the 660 s: one request at 16:55:01.366Z, and Oh My Pi exited 1 after 310 s with `Anthropic stream stalled while waiting for the next event`.
 
-So the pinned build gives a stream up after about 300 s with no event, and a ping every 15 s keeps one request open past 11 minutes with no retry.
+So the measured build gives a stream up after about 300 s with no event, and a ping every 15 s keeps one request open past 11 minutes with no retry.
 The request's path carries a query string (`/v1/messages?beta=true`); the driver's stand-in reads the path without it, as Go's `URL.Path` gives it.
 
 ## The checks

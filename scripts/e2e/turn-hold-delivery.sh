@@ -24,14 +24,11 @@
 # (packages/daemon/internal/daemon/turn_hold_delivery_live_test.go, which this script
 # builds with `-tags e2e`, and packages/daemon/internal/daemon/localruntime_live_test.go, the
 # runtime that starts a pane with no tmux). A request the stand-in keeps open is a valid Anthropic
-# stream, message_start and then a ping every 15 s. The measurement on 2026-12-11 used
-# github:cybermonklabs/oh-my-pi@18.18.6-sami.20261209-063202, archive sha256
-# 24648f638424fa30434a5c8ee8bbec5fd9525f885e9bd70764e4acfd24537bf1.
-# The build pinned now is unmeasured; each check verifies stream-open on the build its run
-# installs (scripts/e2e/docs/turn-hold-delivery.md records the measurement). Each check prints
-# `== <name>`, what it observed and `ok <name>`; a check that
-# fails prints `FAIL <name> at <assertion>` instead and the next check still runs, and the run ends
-# non-zero.
+# stream, message_start and then a ping every 15 s; scripts/e2e/docs/turn-hold-delivery.md
+# records the measurement this rests on and the Oh My Pi build it ran on, and each check verifies
+# stream-open on the build LEGION_OMP_PATH names. Each check prints `== <name>`, what it observed
+# and `ok <name>`; a check that fails prints `FAIL <name> at <assertion>` instead and the next
+# check still runs, and the run ends non-zero.
 #
 # The whole job took 6 min 36 s measured on a GitHub-hosted runner, the proof 155 s of it; its row
 # in .github/e2e-scripts.json gives it 35 minutes, and the driver runs under a 30-minute deadline.
