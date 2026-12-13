@@ -24,6 +24,7 @@ import (
 // Control: let a fact of a pull request the daemon does not record write nothing, as main does, or
 // keep it and never apply it, and each run ends with the fact lost.
 func TestAFactNakedBehindItsOpenedIsKeptAndApplied(t *testing.T) {
+	t.Parallel()
 	b := newReplayBoot(t)
 	kinds := []string{"dequeue", "close", "review"}
 	rows := map[string]*replayRow{}

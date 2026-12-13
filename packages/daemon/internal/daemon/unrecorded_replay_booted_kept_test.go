@@ -85,6 +85,7 @@ func replayChanged(rec replayRecord, kind string) string {
 // and no read of its link is queued; read a review's body and its author's permission when it is
 // kept, and the stand-in for GitHub counts a read before the recording.
 func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
+	t.Parallel()
 	b := newReplayBoot(t)
 	keeps, recorded := map[string]*replayRow{}, map[string]*replayRow{}
 	for _, kind := range replayKinds {
@@ -264,6 +265,7 @@ func (b *replayBoot) deletedCounts() []float64 {
 // facts after 1 hour and a pass; read a MaxAge of 0 as no bound, and the facts remain after 72 hours
 // and a pass.
 func TestKeptFactsOfAPullRequestNoPathRecordsAreDeletedAndCounted(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name          string
 		maxAge, bound time.Duration

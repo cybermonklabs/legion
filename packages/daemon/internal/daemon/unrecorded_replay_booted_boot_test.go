@@ -28,6 +28,7 @@ import (
 // Control: let the boot roll back on the failing read (intake.ApplyFact's bootWithout taken away),
 // and the boot fact never applies within the bound.
 func TestABootLeavesOutAPullRequestWhoseKeptReviewCannotBeRead(t *testing.T) {
+	t.Parallel()
 	b := newReplayBoot(t)
 	failing := b.row(replayRowSpec{name: "a kept review whose body cannot be read", at: phase.Reviewing, reviewer: true})
 	other := b.row(replayRowSpec{name: "a linked pull request beside it", at: phase.Implementing})

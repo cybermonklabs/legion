@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -278,6 +277,7 @@ func replayRecordsEqual(t *testing.T, got, want replayRecord) {
 // before its point describe it, and every later read with the pull request as the facts applied
 // before it describe it (replayGitHub), so no read restores a fact the daemon dropped.
 func TestAnUnrecordedPullRequestsFactsApplyInStreamOrder(t *testing.T) {
+	t.Parallel()
 	for _, recorder := range replayBootRecorders {
 		t.Run(recorder, func(t *testing.T) {
 			b := newReplayBoot(t)
@@ -330,5 +330,3 @@ func TestAnUnrecordedPullRequestsFactsApplyInStreamOrder(t *testing.T) {
 	}
 	replayNamedSubtests(t)
 }
-
-var _ = intake.StreamPoint{}

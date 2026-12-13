@@ -99,6 +99,7 @@ func (r *replayRow) serializeEnds(recorder string) {
 // the run ends with a kept fact left. Key the lock on the repository as the fact spells it, and
 // the run renamed fails the same way.
 func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
+	t.Parallel()
 	t.Run("paths", func(t *testing.T) {
 		b := newReplayBoot(t)
 		// The pair names the repository it moved to as GitHub spells it, which is the spelling
