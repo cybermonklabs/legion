@@ -398,8 +398,7 @@ A fast suite's head report comes from the pull request's own `pull_request` run.
 A slow suite's head report comes from a dispatch whose event-fields labels are exactly the lane labels (`lane:<suite with - as _>`) of the declared slow suites, which refuses a dispatch that also selects an unneeded slow suite or selects every suite.
 No rule fails an executed job outside the declared suites, because every pull-request run and dispatch also runs the fast suites the build graph selects, such as `lint` and `text-checks`.
 A proof keeps every job of the attempt in `runs.json`, and the `RUN` line prints `executed_jobs=<n>`, the jobs that did not conclude `skipped`; a diagnostic has no job listing and prints `executed_jobs=unread`.
-The consumer's single-job route, a dispatch of `ci.yaml`'s `job` input, has no rule here either: `ci.yaml` on `main` declares neither a `job` input nor `as-pull-request-labels`.
-The slow-suite route above requires the legacy selected-dispatch producer shape in its recorded event fields, not a recording-date cutoff; the current producer records `selects_as_pull_request` as false for every dispatch.
+The consumer's single-job route, a dispatch of `ci.yaml`'s `job` input, has no rule here either: `ci.yaml` on `main` declares neither a `job` input nor, since #8936, `as-pull-request-labels`, so only a run recorded before #8936 can take the slow-suite route above.
 The provider adds no new route for a slow-suite proof; each consumer's Verification document names the route that replaces it.
 
 Each run's effective inputs are the `on.workflow_dispatch.inputs` that `ci.yaml` declares at the run's creation commit, each with its declared default (empty where it declares none), overridden by the dispatch inputs its event fields record.
