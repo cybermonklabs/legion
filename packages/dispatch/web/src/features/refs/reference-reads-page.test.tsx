@@ -1,6 +1,6 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import { type ReactNode, StrictMode } from "react";
 
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -645,6 +645,169 @@ test("a read made while a text's question map is out waits, and goes in one requ
     view.unmount();
     client.clear();
     reads.mockRestore();
+  }
+});
+
+/** The summary of an issue the page already holds when a question map goes out, and of one a body
+ *  that mounts while the map is out names. */
+const HELD_ISSUE_SUMMARY_READ = "/api/v1/issues/CORE-3/summary";
+const LATE_ISSUE_SUMMARY_READ = "/api/v1/issues/CORE-2/summary";
+
+/** Issue `key`'s summary under `title`, listing no document. */
+function bareIssueSummary(key: string, title: string): IssueReferenceSummary {
+  return { documents: [], key, project: "CORE", status: "in_progress", title };
+}
+
+/**
+ * Draws a text that writes `#q2` on an issue page that gathers its reads, and keeps its question
+ * map's answer back until `answerTheMap`, so the text's reader holds the page's reads until then;
+ * `rerender` draws `extra` beside the text. Each read is answered with its body in `Q2_BODIES`,
+ * the two issue summaries above (CORE-3 renamed) and the late comment.
+ */
+function renderWhileMapIsOut(client: QueryClient) {
+  const source: TextSource = { id: "c-1", issue: "CORE-1", kind: "comment" };
+  const bodies: { readonly [read: string]: unknown } = {
+    ...Q2_BODIES,
+    [HELD_ISSUE_SUMMARY_READ]: bareIssueSummary("CORE-3", "The work, renamed"),
+    [LATE_ISSUE_SUMMARY_READ]: bareIssueSummary("CORE-2", "The later work"),
+    [LATE_READ]: {
+      comment: { ...comment, body: "A late comment.", id: LATE_COMMENT },
+      replies: [],
+    },
+  };
+  const { promise: mapAnswered, resolve: answerTheMap } = Promise.withResolvers<void>();
+  const reads = spyOn(api, "getReferenceReads").mockImplementation(async (paths) => {
+    if (paths.includes(COMMENT_MAP_READ)) await mapAnswered;
+    return {
+      items: paths.map((read) => ({ body: bodies[read], read, status: 200 })),
+      limit: paths.length,
+      offset: 0,
+      total: paths.length,
+    } as never;
+  });
+  const tree = (extra: ReactNode) => (
+    <QueryClientProvider client={client}>
+      <PageReadTogether page="/issues/CORE-1/spec">
+        <MarginReadTogether gathered>
+          <MarkdownBody markdown="Holding on #q2." source={source} />
+          {extra}
+        </MarginReadTogether>
+      </PageReadTogether>
+    </QueryClientProvider>
+  );
+  const view = render(tree(null));
+  return {
+    answerTheMap,
+    reads,
+    rerender: (extra: ReactNode) => view.rerender(tree(extra)),
+    view,
+  };
+}
+
+/** Waits until the map has answered and the ask link and the late comment have drawn what the
+ *  page's last request answered. */
+async function waitForTheMapsWave(view: RenderResult): Promise<void> {
+  await waitFor(() =>
+    expect(
+      view.container.querySelector(`a[data-dispatch-ref="${Q2_REFERENCE}"]`)?.textContent
+    ).toBe(Q2_ASK.question)
+  );
+  await waitFor(() =>
+    expect(view.getByLabelText(LATE_COMMENT).textContent).toBe("A late comment.")
+  );
+}
+
+// An issue's summary is a record like any other unless a document link holds for it, so the
+// summary of an issue a body names when it mounts while a question map is out waits for the map's
+// answer, and goes in the page's one last request with the ask the map names and the comment held
+// beside it.
+test("an issue a body names while a question map is out is read in the one last request with the ask the map names", async () => {
+  await warmMarkdownRenderer();
+  const client = appClient();
+  const page = renderWhileMapIsOut(client);
+  try {
+    await waitFor(() => expect(page.reads.mock.calls).toEqual([[[COMMENT_MAP_READ]]]));
+    page.rerender(
+      <>
+        <Record id={LATE_COMMENT} />
+        <MarkdownBody markdown="And to dispatch://CORE-2." />
+      </>
+    );
+    await waitFor(() =>
+      expect(client.getQueryState(["issue-summary", "CORE-2"])?.fetchStatus).toBe("fetching")
+    );
+    await afterLoaderTurn();
+    expect(page.reads).toHaveBeenCalledTimes(1);
+    page.answerTheMap();
+    await waitForTheMapsWave(page.view);
+    expect(page.reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
+      [COMMENT_MAP_READ],
+      [DOCUMENT_MAP_READ, LATE_ISSUE_SUMMARY_READ, LATE_READ, Q2_ASK_READ].sort(),
+    ]);
+  } finally {
+    page.view.unmount();
+    client.clear();
+    page.reads.mockRestore();
+  }
+});
+
+// An event's refresh of an issue summary the page holds is a refresh like any other, so while a
+// question map is out it goes in a request of the refreshes alone, and every read held beside it
+// stays held until the map answers, then goes in the page's one last request with the ask the map
+// names.
+test("an event's refresh of an issue's summary goes alone while a question map is out, and the held reads wait for the map", async () => {
+  await warmMarkdownRenderer();
+  const client = appClient();
+  client.setQueryData(["issue-summary", "CORE-3"], bareIssueSummary("CORE-3", "The work"));
+  // An update of CORE-3 as the feed carries it, naming no `changed` list, so it moves the title.
+  // The feed's event union is wider than this row needs.
+  const renamed = {
+    actor: { id: "bob", kind: "user" },
+    created_at: "2026-12-12T00:00:00Z",
+    id: 30,
+    issue_key: "CORE-3",
+    notify: true,
+    payload: { key: "CORE-3" },
+    project: "CORE",
+    seq: 30,
+    type: "issue.updated",
+  } as unknown as DispatchEvent;
+  const page = renderWhileMapIsOut(client);
+  try {
+    await waitFor(() => expect(page.reads.mock.calls).toEqual([[[COMMENT_MAP_READ]]]));
+    page.rerender(
+      <>
+        <MarkdownBody markdown="Tied to dispatch://CORE-3." />
+        <Record id={LATE_COMMENT} />
+      </>
+    );
+    await waitFor(() =>
+      expect(client.getQueryState(["comment", LATE_COMMENT])?.fetchStatus).toBe("fetching")
+    );
+    await afterLoaderTurn();
+    expect(page.reads).toHaveBeenCalledTimes(1);
+    act(() => {
+      refreshQueries(client, eventRefreshTargets(renamed, "alice"));
+    });
+    await waitFor(() =>
+      expect(client.getQueryData<IssueReferenceSummary>(["issue-summary", "CORE-3"])?.title).toBe(
+        "The work, renamed"
+      )
+    );
+    expect(page.reads.mock.calls[1]).toEqual([[HELD_ISSUE_SUMMARY_READ]]);
+    await afterLoaderTurn();
+    expect(page.reads).toHaveBeenCalledTimes(2);
+    page.answerTheMap();
+    await waitForTheMapsWave(page.view);
+    expect(page.reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
+      [COMMENT_MAP_READ],
+      [HELD_ISSUE_SUMMARY_READ],
+      [DOCUMENT_MAP_READ, LATE_READ, Q2_ASK_READ].sort(),
+    ]);
+  } finally {
+    page.view.unmount();
+    client.clear();
+    page.reads.mockRestore();
   }
 });
 

@@ -28,8 +28,9 @@ body: |-
   summary can add one more request, which may be partial, for each wave of reads its answers
   name. Each record still lands under its own query key, so an event's refresh, a focus after a
   failure and the refresh after a gap in the live feed read it again in the same way.
-  Question maps, block graph reads and the summaries of linked documents lead the first request,
-  which the records already waiting fill. The last request waits until no reader on the page
+  Question maps and block graph reads lead the first request, which the records already waiting
+  fill, and the summary a document link waits on leads the request it goes in; a summary no link
+  waits on is a record like any other. The last request waits until no reader on the page
   still waits for a question map, a shortened id's graph read, the graph read of a comment's or a
   message's block, or the summary of a linked document to answer, or for a body to draw the links
   they named, so the records those answers name - a gone block's post and a deleted document's

@@ -301,9 +301,9 @@ export const REFERENCE_READ = {
  *  is set or left out. */
 interface SingleReadMarks {
   /** The read's answer can make more reads - a question map, whose answer names the asks its
-   *  `#id`s read, a block's graph read, whose 404 for a block of a post reads that post, and a
-   *  document's summary, which reads the names read of a document it does not list - which its
-   *  readers hold the page's reads for, so a page that gathers its reads sends it whatever holds. */
+   *  `#id`s read, and a block's graph read, whose 404 for a block of a post reads that post -
+   *  which its readers hold the page's reads for, so a page that gathers its reads sends it
+   *  whatever holds. */
   readonly enables?: true;
   /** No event announces a change of the read's record - an agent conversation's file, whose
    *  upload only the uploader's own browser refreshes (`refreshOwnerArtifacts`) - so a page that
@@ -471,32 +471,24 @@ export function answerStillOut(
 /** What a reference to an issue, or to one of its documents, shows: the issue's title and status
  *  and each document's name, kind, latest version and whether it is the spec
  *  (`GET /issues/{key}/summary`). Fetched again only by an event that can change it, or on focus
- *  after it failed. A document of the issue it leaves out is read by its names read, which a page
- *  that gathers its reads holds its reads for (`enables`). */
+ *  after it failed. */
 export const issueSummaryQuery = (key: string | undefined) =>
   queryOptions({
     queryKey: ["issue-summary", key],
     queryFn: () => api.getIssueSummary(key ?? ""),
-    ...singleRead("/api/v1/issues/{key}/summary", { key }, undefined, { enables: true }),
+    ...singleRead("/api/v1/issues/{key}/summary", { key }),
     staleTime: Number.POSITIVE_INFINITY,
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
 
 /** What a reference to a project document shows: its name, kind and latest version
  *  (`GET /projects/{key}/artifacts/{slug}/summary`). Fetched again only by an event that can
- *  change it, or on focus after it failed. A document whose summary answers
- *  `410 ARTIFACT_DELETED` is read by its names read, which a page that gathers its reads holds its
- *  reads for (`enables`). */
+ *  change it, or on focus after it failed. */
 export const documentSummaryQuery = (project: string | undefined, slug: string | undefined) =>
   queryOptions({
     queryKey: ["doc-summary", project, slug],
     queryFn: () => api.getProjectDocumentSummary(project ?? "", slug ?? ""),
-    ...singleRead(
-      "/api/v1/projects/{key}/artifacts/{slug}/summary",
-      { key: project, slug },
-      undefined,
-      { enables: true }
-    ),
+    ...singleRead("/api/v1/projects/{key}/artifacts/{slug}/summary", { key: project, slug }),
     staleTime: Number.POSITIVE_INFINITY,
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
@@ -1080,15 +1072,14 @@ export function useReferenceData(
         : goneBlockPost?.kind === "comment"
           ? goneBlockPost.id
           : undefined;
-  const issue = useReferenceQuery(
-    summaryKey === undefined ? undefined : issueSummaryQuery(summaryKey)
-  );
+  const issueSummary = summaryKey === undefined ? undefined : issueSummaryQuery(summaryKey);
+  const issue = useReferenceQuery(issueSummary);
   const messageQueryResult = useReferenceQuery(
     message === undefined ? undefined : messageReferenceQuery(message.key, message.id)
   );
-  const projectDocument = useReferenceQuery(
-    document === undefined ? undefined : documentSummaryQuery(document.project, document.slug)
-  );
+  const documentSummary =
+    document === undefined ? undefined : documentSummaryQuery(document.project, document.slug);
+  const projectDocument = useReferenceQuery(documentSummary);
   const sessionArtifact = useReferenceQuery(
     agentArtifact === undefined
       ? undefined
@@ -1124,12 +1115,16 @@ export function useReferenceData(
   // On a page that gathers its reads, the names read is one a summary's answer makes, so the
   // reader of an issue's document holds the page's last request while the issue's summary is out,
   // and the reader of a project document while the document's summary is, and the names read,
-  // made in the render that answer lands in, joins the request the hold kept back. A summary that
-  // lists the document, or that fails other than with the delete's 410, releases it with no names
-  // read.
+  // made in the render that answer lands in, joins the request the hold kept back. The hold names
+  // that summary as the read it waits on, which then leads the request it goes in rather than
+  // wait in the one held for it. A summary that lists the document, or that fails other than with
+  // the delete's 410, releases it with no names read.
+  const awaitedSummary = (route?.kind === "artifact" ? issueSummary : documentSummary)?.meta
+    ?.referenceRead;
   useHoldReadsTogether(
     !held &&
-      ((route?.kind === "artifact" && answerStillOut(issue)) || answerStillOut(projectDocument))
+      ((route?.kind === "artifact" && answerStillOut(issue)) || answerStillOut(projectDocument)),
+    typeof awaitedSummary === "string" ? awaitedSummary : undefined
   );
   const absentAddress =
     absentDocument === undefined
