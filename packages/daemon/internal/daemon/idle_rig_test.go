@@ -840,7 +840,7 @@ func (r *idleWakeRig) boot() {
 		o.listen = heldSocketListen(r.apiSocket, r.cfg.Port)
 	}
 	go func() {
-		done <- run(ctx, r.cfg, logger, o)
+		done <- run(ctx, r.cfg, logger, bootEnviron(r.cfg, o))
 	}()
 	r.stopMu.Lock()
 	r.stop, r.done = cancel, done

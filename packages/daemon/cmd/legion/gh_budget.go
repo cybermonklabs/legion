@@ -16,6 +16,7 @@ import (
 
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/xdgstate"
 )
 
 var errGhBudgetState = errors.New("the session REST budget state could not be read or safely written. No free allowance can be assumed (" + ghconfig.SessionRESTBudgetVariable + ")")
@@ -65,12 +66,10 @@ func newGhBudget(env map[string]string, stderr io.Writer) (*ghBudget, error) {
 	if session == "" {
 		return nil, nil
 	}
-	base := env["XDG_STATE_HOME"]
-	if base == "" && env["HOME"] != "" {
-		base = filepath.Join(env["HOME"], ".local", "state")
-	}
+	// The budget is kept under the role's state home, by the one rule every reader of a state home
+	// in this module holds (xdgstate.StateHome), so it sits beside the call log and the help cache.
 	dir := ""
-	if filepath.IsAbs(base) {
+	if base := xdgstate.StateHome(func(name string) string { return env[name] }); filepath.IsAbs(base) {
 		dir = filepath.Join(base, "legion-gh", "budget")
 	}
 	return &ghBudget{dir: dir, session: session, uid: os.Getuid(), limit: limit, now: time.Now, stderr: stderr}, nil
@@ -172,7 +171,7 @@ func (b *ghBudget) withLock(ctx context.Context, work func() error) error {
 		return err
 	}
 	if b.dir == "" {
-		return fmt.Errorf("%w: no state directory: XDG_STATE_HOME and HOME are unset or the configured state path is not absolute", errGhBudgetState)
+		return fmt.Errorf("%w: no state directory: XDG_STATE_HOME is unset or not absolute, and HOME is unset", errGhBudgetState)
 	}
 	return fmt.Errorf("%w: %s: %w", errGhBudgetState, b.dir, err)
 }
