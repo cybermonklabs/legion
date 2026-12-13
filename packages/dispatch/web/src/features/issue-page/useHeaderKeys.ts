@@ -16,7 +16,7 @@ import { usableControl } from "./usable-control";
  */
 const HEADER = "[data-issue-header]";
 const PIN_TOGGLE = 'button[data-issue-action="pin"]';
-const STATUS_SELECT = `select[aria-label="${PROPERTY_LABELS.status}"]`;
+const STATUS_SELECT = `button[role="combobox"][aria-label="${PROPERTY_LABELS.status}"]`;
 
 /** The group around `node` that a control of the header opens and shuts (`aria-expanded`) and
  *  names by `aria-controls`: the actions menu's, hidden while the menu is shut
@@ -199,13 +199,13 @@ export function useHeaderKeys(priorityWrite: IssuePriorityWrite): void {
       when: () => focusedApprovalAction("request-changes") !== null,
     },
     {
-      // `s` puts the focus in a native select and `p` on the priority list's trigger. There every
-      // single-key binding is suspended, and the next keystroke is the control's own: the
-      // select's type-ahead, or the list's search, which a character typed on its closed trigger
-      // opens. So `t` picks Todo or Testing, or opens the priority list, rather than start a
-      // view's chord. Escape is the way back out, as it is on the Inbox rows, the board's cards
-      // and the architecture rows. The priority's trigger keeps the focus while it is held
-      // (`aria-disabled`), so Escape leaves it then too.
+      // `s` puts the focus on the status list's trigger and `p` on the priority list's. There
+      // every single-key binding is suspended, and the next keystroke is the control's own: the
+      // status list's type-ahead, or the priority list's search, which a character typed on its
+      // closed trigger opens. So `t` picks Todo or Testing, or opens the priority list, rather
+      // than start a view's chord. Escape is the way back out, as it is on the Inbox rows, the
+      // board's cards and the architecture rows. The priority's trigger keeps the focus while it
+      // is held (`aria-disabled`), so Escape leaves it then too.
       // Leaving the control blurs it, which takes the focus back to the page.
       effect: "moves the reader",
       id: "back",

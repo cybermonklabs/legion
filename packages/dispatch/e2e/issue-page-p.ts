@@ -46,9 +46,9 @@ declare global {
  *   `[data-identity-block]`, with `data-condensed` on the header once the page has scrolled more
  *   than 40 px (`IssueHeader.tsx`).
  * - **The properties line** `[data-testid="issue-state-actions"]`: the status
- *   (`select[aria-label="Status"]`), the priority and the assignee (each the shared list's single
- *   pick: a button named `Priority of <key>` or `Assignee of <key>` and then the value it draws,
- *   `priorityTrigger` and `assigneeTrigger`), the
+ *   (`[role="combobox"][aria-label="Status"]`), the priority and the assignee (each the shared
+ *   list's single pick: a button named `Priority of <key>` or `Assignee of <key>` and then the
+ *   value it draws, `priorityTrigger` and `assigneeTrigger`), the
  *   children's progress `[data-testid="issue-progress-children"]` and
  *   `[data-testid="issue-progress-subtree"]`, the count `[data-testid="issue-whose-turn"]`, the
  *   approval control, the route's marker `[data-testid="issue-route-unreachable"]`, the labels
@@ -546,7 +546,7 @@ export function shortControls(page: Page, key: string): Promise<string[]> {
               ?.textContent === name
         ) ?? null;
       const named: [string, Element | null][] = [
-        ["the status", header.querySelector('select[aria-label="Status"]')],
+        ["the status", header.querySelector('[role="combobox"][aria-label="Status"]')],
         ["the priority", trigger(`Priority of ${key}`)],
         ["the assignee", trigger(`Assignee of ${key}`)],
         ["the count", header.querySelector('button[data-testid="issue-whose-turn"]')],
