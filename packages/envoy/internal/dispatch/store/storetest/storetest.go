@@ -128,7 +128,12 @@ const openKey = "this tree's runner (storetest.Open)"
 // template again, once, and clones it (clone).
 func Open(t testing.TB) *store.Store {
 	t.Helper()
-	return openTemplate(t, openKey, makeOpen, resolveOpen)
+	return OpenWith(t)
+}
+
+func OpenWith(t testing.TB, opts ...store.OpenOption) *store.Store {
+	t.Helper()
+	return openTemplate(t, openKey, makeOpen, resolveOpen, opts...)
 }
 
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
@@ -455,7 +460,7 @@ func serverFromEnv() (raw string, set bool, err error) {
 // and clones what it answers (createFrom says when that comes true). A clone already running
 // when a drop starts finishes first: drop database waits for the lock the clone's create database
 // holds on its template. A binary's own templates take no again: nothing but Run drops them.
-func clone(t testing.TB, template string, again func() (string, error)) *store.Store {
+func clone(t testing.TB, template string, again func() (string, error), opts ...store.OpenOption) *store.Store {
 	t.Helper()
 	name := randomName(t, "dispatch_test_")
 	var timing cloneTiming
@@ -465,7 +470,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	t.Logf("storetest: %s cloned from %s in %s", name, template, time.Since(began).Round(time.Millisecond))
 	url := testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 	opening := time.Now()
-	database, err := store.Open(context.Background(), url)
+	database, err := store.Open(context.Background(), url, opts...)
 	timing.end = time.Now()
 	timing.open = timing.end.Sub(opening)
 	if err != nil {
@@ -773,7 +778,7 @@ func OpenBuilt(t testing.TB, built Built) *store.Store {
 // failing t where it could not be made, and returns a store on a new database cloned from it,
 // dropped after t ends. again, Open's alone, answers the template once more under the same end
 // where the clone finds it gone (clone).
-func openTemplate(t testing.TB, key string, maker, again func(end time.Time, bounded bool) (string, error)) *store.Store {
+func openTemplate(t testing.TB, key string, maker, again func(end time.Time, bounded bool) (string, error), opts ...store.OpenOption) *store.Store {
 	t.Helper()
 	ready(t)
 	end, bounded := testdb.ConnectEnd(t)
@@ -785,7 +790,7 @@ func openTemplate(t testing.TB, key string, maker, again func(end time.Time, bou
 	if again != nil {
 		resolveAgain = func() (string, error) { return again(end, bounded) }
 	}
-	return clone(t, name, resolveAgain)
+	return clone(t, name, resolveAgain, opts...)
 }
 
 // makeFrom answers the template of key, made where no caller has made it yet (makeTemplate): a new

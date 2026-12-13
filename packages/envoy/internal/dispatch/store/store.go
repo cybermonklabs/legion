@@ -17,11 +17,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/querycapture"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
@@ -114,6 +116,7 @@ type openOptions struct {
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
+	capture            *querycapture.Capture
 }
 
 // WithPoolBudget scales the pools Open creates so a test process opens no more than budget
@@ -137,6 +140,12 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	return func(options *openOptions) {
 		options.maxConnIdleTime = idle
 		options.hasMaxConnIdleTime = true
+	}
+}
+
+func WithQueryCapture(capture *querycapture.Capture) OpenOption {
+	return func(options *openOptions) {
+		options.capture = capture
 	}
 }
 
@@ -171,12 +180,12 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+	return open(ctx, databaseURL, sizes, options.maxConnIdleTime, options.capture)
 }
 
 // open is Open with each pool PoolSizes names at sizes and, when maxConnIdleTime is positive,
 // idle retirement applied before the shared pool is created.
-func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
+func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration, capture *querycapture.Capture) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -197,6 +206,17 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 	if maxConnIdleTime > 0 {
 		config.MaxConnIdleTime = maxConnIdleTime
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
+	}
+	return openPool(ctx, databaseURL, config, sizes, capture)
+}
+
+func openPool(ctx context.Context, databaseURL string, config *pgxpool.Config, sizes PoolSizes, capture *querycapture.Capture) (*Store, error) {
+	if capture != nil {
+		if config.ConnConfig.Tracer == nil {
+			config.ConnConfig.Tracer = capture
+		} else {
+			config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, capture)
+		}
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	pool, err := pgxpool.NewWithConfig(ctx, config)

@@ -112,6 +112,9 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.FactsCallerCapture, err = strictOnOffSetting(env, "DISPATCH_FACTS_CALLER_CAPTURE"); err != nil {
+		return bootConfig{}, err
+	}
 	return boot, nil
 }
 
