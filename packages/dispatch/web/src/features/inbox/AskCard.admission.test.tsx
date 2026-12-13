@@ -212,6 +212,9 @@ async function checkPick(
         if (path === "/api/v1/issues/CORE-1/coverage") return Response.json({});
         if (path === "/api/v1/issues/CORE-1/subscribers") return Response.json([]);
         if (path === "/api/v1/agents") return Response.json([]);
+        if (path.startsWith("/api/v1/agents/states?")) {
+          return Response.json({ items: [], limit: 100, offset: 0, total: 0 });
+        }
         if (path === "/api/v1/asks/ask-1") return Response.json(thread(served, []));
         if (method === "PUT" && path === "/api/v1/asks/ask-1/asked-of") {
           const picked: { asked_of: string } = JSON.parse(String(init?.body));
@@ -835,6 +838,9 @@ for (const owed of ["present as the picker opens", "arriving after the picker op
           if (path === "/api/v1/issues/CORE-1/subscribers") return Response.json([]);
           if (path === "/api/v1/issues/CORE-1/coverage") return Response.json({});
           if (path === "/api/v1/agents") return Response.json([]);
+          if (path.startsWith("/api/v1/agents/states?")) {
+            return Response.json({ items: [], limit: 100, offset: 0, total: 0 });
+          }
           if (path === "/api/v1/asks/ask-1") return Response.json(thread(marked, []));
           if (method === "PUT" && path === "/api/v1/asks/ask-1/asked-of") return write.promise;
           unmatched.push(`${method} ${path}`);
@@ -979,6 +985,9 @@ test("read ownership: a pick of the person shown writes nothing while a refresh 
         if (path === "/api/v1/issues/CORE-1/subscribers") return Response.json([]);
         if (path === "/api/v1/issues/CORE-1/coverage") return Response.json({});
         if (path === "/api/v1/agents") return Response.json([]);
+        if (path.startsWith("/api/v1/agents/states?")) {
+          return Response.json({ items: [], limit: 100, offset: 0, total: 0 });
+        }
         if (path === "/api/v1/asks/ask-1") return Response.json(thread(marked, []));
         if (method === "PUT" && path === "/api/v1/asks/ask-1/asked-of") {
           return Response.json(marked);

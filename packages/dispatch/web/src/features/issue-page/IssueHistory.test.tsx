@@ -1321,6 +1321,7 @@ function nameLogReads(
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listIssueMessages").mockResolvedValue([...messages]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
+    spyOn(api, "listAgentStates").mockResolvedValue([]),
   ];
   return {
     reads,

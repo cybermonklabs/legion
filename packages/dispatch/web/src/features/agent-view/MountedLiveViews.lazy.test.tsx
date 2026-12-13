@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { onFakeClock } from "../../__tests__/fake-clock";
 import { type FakeLiveSockets, installFakeLiveSockets } from "../../__tests__/live-socket-harness";
+import { seedChunk } from "../../__tests__/registry-states";
 import { installResizeObserver, type ResizeControl } from "../../__tests__/scroll-box";
 import { createApiClient } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
@@ -13,7 +14,7 @@ import { userAgentStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { openInteractiveScope, READ_SCOPE_QUIET_MS } from "../../api/read-purpose";
 import type { Agent } from "../../api/types";
-import { agentsQuery } from "../refs/agent-registry";
+import { agentsQuery, namesValues } from "../refs/agent-registry";
 import { AgentWorkspaceNavigation, WorkspaceLink } from "../refs/WorkspaceLink";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useAgentWorkspace } from "./agent-workspace";
@@ -101,6 +102,7 @@ test("a live view's first read, once its code lands after the quiet wait, is the
   // The lists the column of open agents draws, read already and fresh, so the press that opens
   // the view reads none of them: a read of its own would hold the scope open by itself.
   client.setQueryData(agentsQuery().queryKey, [planner]);
+  seedChunk(client, namesValues({ sessions: [PLANNER] }), [planner]);
   client.setQueryData(userAgentStateQuery().queryKey, {});
   const view = render(
     <MemoryRouter initialEntries={["/agents"]}>
