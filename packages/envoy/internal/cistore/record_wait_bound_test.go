@@ -26,7 +26,9 @@ import (
 // which never advances, and ReadRequests reports the test's deadline to its legacy watch, so
 // those subordinate limits cannot end the held call before its store-clock bound is inspected.
 // A missing bound or a real-clock bound arms nothing on the store fake; a different duration
-// arms a different deadline. Each fails the armed-duration assertion while the request is held.
+// arms a different deadline. These fail the armed-duration assertion while the request is held,
+// except for a missing propagated bound in askEpisodeRequest. Its caller already arms that timer,
+// so the row detects the missing propagated bound at its completion wait.
 func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(t *testing.T) {
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	ciHead := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
