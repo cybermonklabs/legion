@@ -8,6 +8,8 @@
 # Run from packages/dispatch, after `bun install` at the repository root, where Go, Bun,
 # Playwright's Chromium and PostgreSQL 18 are installed: it runs in a build Job, never in an issue
 # pod.
+# e2e/acceptance/inbox-open-press.md says how to run it, what each mode records and what the report
+# judges.
 #
 #   OUT=<directory> [MODE=gate|profile] [SAMPLES=20] [KINDS=<kind>,<kind>]
 #     [LAYOUTS=desktop,intermediate,phone] [SEED=production|small]
