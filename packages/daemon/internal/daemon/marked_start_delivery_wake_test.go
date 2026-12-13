@@ -109,8 +109,8 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			r.t.Fatalf("lease the marked start row %d: %d rows, %v", start.ID, tag.RowsAffected(), err)
 		}
 		engine := r.engine()
-		applyFact(r.t, r.pool, "api", "back-"+key, intake.BackwardMove{Issue: key, Requester: claim.RoleMerger, To: phase.Retro,
-			Reason: "the retro missed a finding"}, engine)
+		applyFact(r.t, r.pool, "api", "back-"+key, checkedMove(r.t, r.pool, intake.BackwardMove{
+			Issue: key, Requester: claim.RoleMerger, To: phase.Retro, Reason: "the retro missed a finding"}), engine)
 		r.wantPhase(key, phase.Retro, "the merger's move back")
 		if enterAgain {
 			applyFact(r.t, r.pool, "api", "retro-again-"+key, intake.HandoffComplete{Generation: 1, Issue: key,

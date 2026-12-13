@@ -1349,6 +1349,9 @@ func (r *cutoverRig) github(t *testing.T) string {
 			write(answer)
 			return
 		}
+		if answerRoleFileRead(w, req) {
+			return
+		}
 		t.Logf("the GitHub stand-in has no answer for %s %s", req.Method, path)
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
