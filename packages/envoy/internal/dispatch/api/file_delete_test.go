@@ -405,10 +405,14 @@ type fileDeleteCase struct {
 // TestFileDeleteCallers: every writer of the file's project deletes a file and one version of it
 // - the deployment's shared agent token naming its session, a broker token held to the file's
 // project, and a person's own credential - of an open issue, of a closed issue and of the project
-// itself, each tombstone recording that writer. A read-only token is refused 403 READ_ONLY_TOKEN
-// and a token held to another project 403 PROJECT_SCOPE for a private project's file, by both
-// deletes at both versions; a file of an agent's conversation, and its version, 400
-// ARTIFACT_AGENT_OWNED. Each refused file stays as it was.
+// itself, each tombstone recording that writer. A read-only token is refused 403 READ_ONLY_TOKEN,
+// and a token held to another project 403 PROJECT_SCOPE for a private project's file and for a
+// public project's files and images, an issue's and the project's own, by both deletes at both
+// versions; a file of an agent's conversation, and its version, 400 ARTIFACT_AGENT_OWNED. Each
+// refused file stays as it was: its versions, their hashes and their marks, no mark on its own
+// row, no hash owed a removal and no artifact.removed; a public project's file still serves each
+// version's bytes, and a person then deletes it. A token held to the file's project still deletes
+// it once that project is private.
 func TestFileDeleteCallers(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{files: filestest.NewMemory()})
@@ -474,12 +478,22 @@ func TestFileDeleteCallers(t *testing.T) {
 		})
 	}
 
-	// requireUntouched fails unless the file's versions are as they were and it holds no
-	// artifact.removed.
+	// requireUntouched fails unless the file's versions are as they were, its own row holds no
+	// mark, no hash its versions hold is owed a removal, and it holds no artifact.removed.
 	requireUntouched := func(t *testing.T, what string, file model.Artifact, before []fileVersionRow) {
 		t.Helper()
 		if after := fileVersionRows(t, rig.database, file.ID); !equalVersionRows(after, before) || after[len(after)-1].DeletedAt != nil {
 			t.Fatalf("%s: the file's versions are %+v after the refusals, want them as they were: %+v", what, after, before)
+		}
+		requireLive(t, rig.database, file.ID)
+		owed := owedRemovals(t, rig.database)
+		for _, version := range before {
+			if version.SHA256 == nil {
+				t.Fatalf("%s: version %d holds no hash before the refusals: %+v", what, version.Number, before)
+			}
+			if _, held := owed[*version.SHA256]; held {
+				t.Fatalf("%s: the refusals owe the removal of the hash of version %d: %v", what, version.Number, owed)
+			}
 		}
 		if removals := documentMarkEvents(t, rig.database, "artifact.removed", file.ID); len(removals) != 0 {
 			t.Fatalf("%s: the refusals appended %+v, want nothing", what, removals)
@@ -525,6 +539,51 @@ func TestFileDeleteCallers(t *testing.T) {
 		requireUntouched(t, "a token held to another project", file, before)
 	})
 
+	t.Run("a token held to another project, at a public project's file and image", func(t *testing.T) {
+		public := createInteractionIssue(t, rig.handler, "PUB", "A public project's issue", "The spec.\n").Key
+		for _, row := range []struct {
+			what, owner, name, contentType string
+			contents                       [][]byte
+		}{
+			{"an issue's file", "/api/v1/issues/" + public, "public.txt", "text/plain",
+				[][]byte{[]byte("Public.\n"), []byte("Public again.\n")}},
+			{"the project's file", "/api/v1/projects/PUB", "public-project.txt", "text/plain",
+				[][]byte{[]byte("The public project's.\n"), []byte("The public project's again.\n")}},
+			{"an issue's image", "/api/v1/issues/" + public, "public-issue.png", "image/png",
+				[][]byte{pngBytes("public issue pixels"), pngBytes("public issue pixels again")}},
+			{"the project's image", "/api/v1/projects/PUB", "public.png", "image/png",
+				[][]byte{pngBytes("public pixels"), pngBytes("public pixels again")}},
+		} {
+			file := uploadVersions(t, rig.handler, row.owner, row.name, row.contentType, row.contents...)
+			before := fileVersionRows(t, rig.database, file.ID)
+			for _, request := range deletes(file.ID) {
+				requireMarkWriteRefused(t, request.method+" "+request.path+" of "+row.what+" of PUB with a token of "+brokerTestProject,
+					rig.serve(caller.presenting(t, request.method, request.path, sessionToken, nil)),
+					http.StatusForbidden, apicode.ProjectScope.V1Name())
+			}
+			requireUntouched(t, "a token held to another project, at "+row.what+" of PUB", file, before)
+			for index, content := range row.contents {
+				path := fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", file.ID, index+1)
+				if served := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice"); served.Code != http.StatusOK ||
+					served.Body.String() != string(content) {
+					t.Fatalf("GET %s after the refusals: status=%d body=%q, want 200 and its bytes", path, served.Code, served.Body.String())
+				}
+			}
+
+			requireDeleteAnswered(t, "a person deletes version 1 of "+row.what+" of PUB",
+				dispatchRequest(t, rig.handler, http.MethodDelete, "/api/v1/artifacts/"+file.ID+"/versions/1", nil, "alice"))
+			requireDeleteAnswered(t, "a person deletes "+row.what+" of PUB",
+				dispatchRequest(t, rig.handler, http.MethodDelete, "/api/v2/artifacts/"+file.ID, nil, "alice"))
+			after := fileVersionRows(t, rig.database, file.ID)
+			if len(after) != len(before) {
+				t.Fatalf("%s of PUB after a person's deletes: %+v, want its %d versions kept", row.what, after, len(before))
+			}
+			for number := range after {
+				requireTombstone(t, fmt.Sprintf("version %d of %s", number+1, row.name), before[number], after[number], "user", "alice")
+			}
+		}
+	})
+
 	t.Run("a file of an agent's conversation", func(t *testing.T) {
 		file := uploadVersions(t, rig.handler, "/api/v1/agents/session-file-deletes", "report.txt", "text/plain",
 			[]byte("A report.\n"), []byte("A report, again.\n"))
@@ -535,6 +594,38 @@ func TestFileDeleteCallers(t *testing.T) {
 				http.StatusBadRequest, apicode.ArtifactAgentOwned.V1Name(), "conversation")
 		}
 		requireUntouched(t, "a file of an agent's conversation", file, before)
+	})
+
+	// Last, since it makes the project of every case above private.
+	t.Run("a token held to the file's project, once that project is private", func(t *testing.T) {
+		files := []model.Artifact{
+			uploadVersions(t, rig.handler, "/api/v1/issues/"+open, "own-private.txt", "text/plain",
+				[]byte("Ours.\n"), []byte("Ours again.\n")),
+			uploadVersions(t, rig.handler, "/api/v1/projects/"+brokerTestProject, "own-private-project.txt", "text/plain",
+				[]byte("The project's own.\n"), []byte("The project's own, again.\n")),
+		}
+		seedExec(t, rig.database, "the token's project made private", `
+			update projects set owner = 'alice', visibility = 'private' where key = $1
+		`, brokerTestProject)
+		for _, file := range files {
+			before := fileVersionRows(t, rig.database, file.ID)
+			requireDeleteAnswered(t, "delete version 1 of "+file.Name+" of the private "+brokerTestProject,
+				rig.serve(caller.presenting(t, http.MethodDelete, "/api/v2/artifacts/"+file.ID+"/versions/1", sessionToken, nil)))
+			requireDeleteAnswered(t, "delete "+file.Name+" of the private "+brokerTestProject,
+				rig.serve(caller.presenting(t, http.MethodDelete, "/api/v1/artifacts/"+file.ID, sessionToken, nil)))
+			after := fileVersionRows(t, rig.database, file.ID)
+			if len(after) != len(before) {
+				t.Fatalf("%s after its deletes: %+v, want its %d versions kept", file.Name, after, len(before))
+			}
+			for number := range after {
+				requireTombstone(t, fmt.Sprintf("version %d of %s", number+1, file.Name), before[number], after[number],
+					"session", brokerTestSession)
+			}
+			if removals := documentMarkEvents(t, rig.database, "artifact.removed", file.ID); len(removals) != 2 ||
+				removals[0].Actor.ID != brokerTestSession || removals[1].Actor.ID != brokerTestSession {
+				t.Fatalf("the artifact.removed events of %s are %+v, want two by session %s", file.Name, removals, brokerTestSession)
+			}
+		}
 	})
 }
 

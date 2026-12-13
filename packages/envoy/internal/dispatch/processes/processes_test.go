@@ -193,6 +193,16 @@ func rowExists(t *testing.T, database *store.Store, id string) bool {
 	return exists
 }
 
+func fileRemovalRegistered(t *testing.T, database *store.Store, id string) bool {
+	t.Helper()
+	var exists bool
+	if err := database.Pool.QueryRow(context.Background(),
+		`select exists (select from server_process_file_removal where instance = $1)`, id).Scan(&exists); err != nil {
+		t.Fatalf("read process %s's file removal registration: %v", id, err)
+	}
+	return exists
+}
+
 // A registered process is live and reads back as it registered: its build, its dashboard and its
 // key fingerprints, current first.
 func TestRegisterRecordsTheProcessAsLive(t *testing.T) {
@@ -430,6 +440,9 @@ func TestDeregisterDeletesTheRow(t *testing.T) {
 	if processestest.ExcerptRegistrationExists(t, database, registration.ID) {
 		t.Error("the deregistered process's registration row is still in server_process_excerpts_owed_by_document")
 	}
+	if fileRemovalRegistered(t, database, registration.ID) {
+		t.Error("the deregistered process's registration row is still in server_process_file_removal")
+	}
 	if got := liveIDs(t, database); len(got) != 0 {
 		t.Errorf("live = %v after the only process deregistered, want none", got)
 	}
@@ -470,11 +483,17 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 	if processestest.ExcerptRegistrationExists(t, database, old.ID) {
 		t.Error("the prune loop left the pruned process's row in server_process_excerpts_owed_by_document")
 	}
+	if fileRemovalRegistered(t, database, old.ID) {
+		t.Error("the prune loop left the pruned process's row in server_process_file_removal")
+	}
 	if !rowExists(t, database, recent.ID) {
 		t.Error("the prune loop deleted a row whose heartbeat is nine minutes old")
 	}
 	if !processestest.ExcerptRegistrationExists(t, database, recent.ID) {
 		t.Error("the prune loop deleted the registration row of a process whose heartbeat is nine minutes old")
+	}
+	if !fileRemovalRegistered(t, database, recent.ID) {
+		t.Error("the prune loop deleted the file removal row of a process whose heartbeat is nine minutes old")
 	}
 	if !rowExists(t, database, live.ID) {
 		t.Error("the prune loop deleted a live process's row")
@@ -1196,15 +1215,15 @@ func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing
 	}
 }
 
-// A process registers at this build's file removal (FileRemoval), which no Instance carries, so a
-// fleet of this build alone holds no earlier one and the removal pass may delete an object. A row
-// of the build before it names the owner lock protocol and the Legion state intake and no
-// file_removal, and reads the column's default, 0: EarlierFileRemoval counts it while its
-// heartbeat is within store.OwnerLockLegacyWindow of the database's now(), also once that
-// heartbeat is 20 seconds old and the row is out of LiveWindow, since a process of that build
-// whose heartbeat lapsed can still drain an upload for about 30 s; it counts the row no more once
-// its heartbeat is older than the window, nor once the prune has deleted it. The gate is read in a
-// transaction, as the removal pass reads it in each hash's transaction.
+// A process registers a row in server_process_file_removal (admit), so a fleet of this build alone
+// holds no earlier file removal and the removal pass may delete an object. A row of the build
+// before it names the owner lock protocol and the Legion state intake and has no row in that
+// table: EarlierFileRemoval counts it while its heartbeat is within store.OwnerLockLegacyWindow of
+// the database's now(), also once that heartbeat is 20 seconds old and the row is out of
+// LiveWindow, since a process of that build whose heartbeat lapsed can still drain an upload for
+// about 30 s; it counts the row no more once its heartbeat is older than the window, nor once the
+// prune has deleted it. The gate is read in a transaction, as the removal pass reads it in each
+// hash's transaction.
 func TestFileDeleteFleetGate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1223,20 +1242,15 @@ func TestFileDeleteFleetGate(t *testing.T) {
 		}
 		return found
 	}
-	var removal int
-	if err := database.Pool.QueryRow(ctx,
-		`select file_removal from server_processes where instance = $1`, registration.ID).Scan(&removal); err != nil {
-		t.Fatalf("read the registered row's file removal: %v", err)
-	}
-	if removal != FileRemoval {
-		t.Errorf("the registered row's file_removal is %d, want this build's %d", removal, FileRemoval)
+	if !fileRemovalRegistered(t, database, registration.ID) {
+		t.Error("the registered process has no row in server_process_file_removal, want this build's registration")
 	}
 	if earlier("a fleet of this build alone") {
 		t.Error("a fleet of this build alone holds an earlier file removal, want none")
 	}
 
 	// A process of the build before this one: it writes the owner lock protocol and the Legion
-	// state intake, and no file removal.
+	// state intake, and no file removal row.
 	var id string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
@@ -1277,6 +1291,34 @@ func TestFileDeleteFleetGate(t *testing.T) {
 	}
 	if earlier("a fleet whose earlier build's row was pruned") {
 		t.Error("a fleet whose earlier build's row was pruned holds an earlier file removal, want none")
+	}
+}
+
+// A process of this build whose row was pruned rejoins through admit, which writes its file
+// removal row again, so the removal pass never waits on a process of this build that resumed.
+func TestFileRemovalRegistrationReturnsAfterPrune(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	registration := mustRegisterHolding(t, database, "c1", "K0", clocktest.Held())
+	if !fileRemovalRegistered(t, database, registration.ID) {
+		t.Fatal("the registered process has no file removal registration")
+	}
+	ageHeartbeat(t, database, registration.ID, PruneAge+time.Minute)
+	if pruned, err := prune(ctx, database.Pool); err != nil || pruned != 1 {
+		t.Fatalf("prune the process: %d rows, %v; want one row", pruned, err)
+	}
+	if rowExists(t, database, registration.ID) || fileRemovalRegistered(t, database, registration.ID) {
+		t.Fatal("prune left the process's registry or file removal row")
+	}
+	if refusal, err := registration.renew(ctx); refusal != nil || err != nil {
+		t.Fatalf("re-admit the pruned process: refusal %v, error %v", refusal, err)
+	}
+	if !fileRemovalRegistered(t, database, registration.ID) {
+		t.Fatal("re-admission left the process with no file removal registration")
+	}
+	if earlier, err := EarlierFileRemoval(ctx, database.Pool); err != nil || earlier {
+		t.Fatalf("the re-admitted process leaves an earlier file removal: %t, %v; want false, nil", earlier, err)
 	}
 }
 

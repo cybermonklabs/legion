@@ -1477,7 +1477,7 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // different set. They are pinned rather than derived, because a derivation from the same
 // statement would move with it.
 //
-// Four relations are not the fork point's. Two are artifact_deletions, the deleted mark of a
+// Five relations are not the fork point's. Two are artifact_deletions, the deleted mark of a
 // document (migration 20261210055750_artifact_deletions). In the comment read, where a room holds
 // the document, the read of its anchor block reads the stored head and the document's count of
 // deletes, its row's delete_count, in one statement
@@ -1488,10 +1488,12 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // primary key, the retirement read of this child (migration 20261117002045_artifact_retirements).
 // The fourth is artifact_versions: the artifact column list reads a file's or an image's deleted
 // mark from its newest version. The artifact here is a document, for which the case reads the
-// document's mark and never runs that subquery, but the plan holds it all the same.
+// document's mark and never runs that subquery, but the plan holds it all the same. The fifth is
+// artifact_version_deletions, which holds that newest version's mark and which the same
+// subquery joins (migration 20261213072232_artifact_version_deletions).
 var readRelations = map[string][]string{
 	"GET /api/v1/comments/{id}":         {"artifact_deletions", "comment_deliveries", "comment_mentions", "comments", "doc_updates"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifact_versions", "artifacts", "asks", "comments", "doc_updates", "embeddings"},
+	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifact_version_deletions", "artifact_versions", "artifacts", "asks", "comments", "doc_updates", "embeddings"},
 }
 
 // readAnswerPaths are the fields each of the two reads answers for the seed readsUnchanged

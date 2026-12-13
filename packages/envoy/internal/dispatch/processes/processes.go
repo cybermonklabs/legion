@@ -23,16 +23,15 @@
 // build's registration or the return of its lapsed row, takes the owner lock gate (migration
 // 20261115200014). It records too whether the process takes the Legion daemons' observations from
 // their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
-// before it takes a project's starting point (EarlierLegionIntake), and whether its uploads take
-// part in the removal of a deleted file's objects (FileRemoval, migration 20261201174959), which
-// the removal pass reads before it deletes an object (EarlierFileRemoval). Two registration tables
-// hold facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
-// records whether the process reads an issue version that stores its spec's vector once whole
-// (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
-// one (EarlierKeywordSpecVectors) or restores one whole (NarrowingKeywordVersions);
-// server_process_excerpts_owed_by_document records whether it reads the excerpts a document owes
-// from the document's owed row (Process.ExcerptsOwedByDocument, migration 20261205112557), which a
-// version write that owes its document reads (ExcerptsOwedByRow).
+// before it takes a project's starting point (EarlierLegionIntake). Feature registrations have
+// separate tables so their migrations take no lock on the registry that every page reads:
+// server_process_file_removal lets the removal pass wait for uploads that take no hash lock
+// (EarlierFileRemoval); server_process_keyword_spec_vectors records whether the process reads an
+// issue version that stores its spec's vector once whole (KeywordSpecVectors), which the keyword
+// pass reads before it narrows one (EarlierKeywordSpecVectors) or restores one whole
+// (NarrowingKeywordVersions); server_process_excerpts_owed_by_document records whether it reads
+// the excerpts a document owes from the document's owed row (Process.ExcerptsOwedByDocument),
+// which a version write that owes its document reads (ExcerptsOwedByRow).
 package processes
 
 import (
@@ -215,43 +214,24 @@ func EarlierLegionIntake(ctx context.Context, pool *store.Pool) (bool, error) {
 	return earlierInFleet(ctx, pool, selectEarlierLegionIntake, "read whether a Dispatch process of an earlier build is in the fleet")
 }
 
-// FileRemoval is the removal of a deleted file's objects this build registers in server_processes
-// (file_removal, migration 20261201174959_server_processes_file_removal; admit): 1, a build whose
-// upload of a file, once it has put the file's object in the store, takes the lock of the
-// object's hash in the transaction that writes the version naming it, reads under that lock
-// whether a removal of the hash stands in artifact_object_removals, owed or done, and puts the
-// object again where one does, so no removal pass leaves a version it commits naming an object
-// the store no longer holds. A row at 0, the column's default, is written by a build before this
-// one, whose upload puts the object and commits its version with no such lock or read, so a pass
-// that deleted the object between the two would leave that version naming nothing. While such a
-// row is in the fleet (EarlierFileRemoval) the removal pass deletes no object.
-const FileRemoval = 1
-
-// selectEarlierFileRemoval is the owner lock's fleet read of an earlier build
-// (public.owner_lock_fleet_read, migration 20261115200014) on file_removal: a row at 0 whose
-// heartbeat is within $1 seconds of the database's now(). The read takes server_processes itself,
-// in the shape of that function's first arm, rather than calling the function: the function is no
-// security definer, so it reads nothing for its caller that this statement cannot, and its second
-// arm, the mark of an earlier build's dashboard publish, covers the owner writes that build's boot
-// makes before it registers, while no build serves an upload before it registers.
 const selectEarlierFileRemoval = `
 	select exists (
 		select from server_processes
-		where file_removal = 0
-			and heartbeat_at > now() - make_interval(secs => $1))`
+		where heartbeat_at > now() - make_interval(secs => $1)
+			and not exists (select from server_process_file_removal f where f.instance = server_processes.instance))`
 
-// EarlierFileRemoval reports whether a process of a build before FileRemoval is in the fleet: a
-// server_processes row at file_removal 0 that has heartbeated within store.OwnerLockLegacyWindow
-// of the database's now(), the window in which the owner lock counts a row of an earlier build, so
-// until that row is deregistered or pruned (PruneAge). The window is not LiveWindow: a process of
-// an earlier build whose heartbeat lapsed still drains its requests for up to about 30 s before
-// its row goes (cmd/dispatch/shutdown.go, stopGrace), and what it drains can commit then. db is
+// EarlierFileRemoval reports whether a process with no row in server_process_file_removal has
+// heartbeated within store.OwnerLockLegacyWindow of the database's now(). Such a build's upload
+// takes no hash lock and does not put the object again if a removal intervened, so the removal
+// pass must wait until that process is deregistered or its heartbeat is past the window. The
+// window is not LiveWindow: a process of an earlier build whose heartbeat lapsed still drains
+// requests for up to about 30 s before its row goes (cmd/dispatch/shutdown.go, stopGrace). db is
 // the shared pool or a transaction its caller holds: the removal pass reads the gate in each
 // hash's transaction, after the hash's lock, so a process of an earlier build that registers
 // during a pass is seen before the pass deletes that hash's object.
 func EarlierFileRemoval(ctx context.Context, db store.Queryer) (bool, error) {
 	return earlierInFleet(ctx, db, selectEarlierFileRemoval,
-		"read whether a Dispatch process of an earlier build (file_removal 0) is in the fleet")
+		"read whether a Dispatch process with no file removal registration is in the fleet")
 }
 
 // KeywordSpecVectors is how this build reads the keyword table's issue versions, which admit
@@ -557,14 +537,13 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // The row names this build's owner lock protocol, store.OwnerLockProtocol, which no Instance
 // carries: the column's default, 0, is an earlier build's, whose insert takes the owner lock gate
 // and stamps the earlier build's mark (migration 20261115200014), which a registration of this
-// build must never do. It names this build's Legion state intake, LegionStateIntake, and its file
-// removal, FileRemoval, as well: each column's default, 0, is an earlier build's, which legion's
-// startBlocked (EarlierLegionIntake) and the removal pass (EarlierFileRemoval) read. In the same
-// statement, fed by the registry row, it writes the process's feature rows in
-// server_process_keyword_spec_vectors, server_process_excerpts_owed_by_document and, for a
-// print-enabled Instance, server_process_mergeable_barriers. A process with no keyword row reads
-// as 0; one with no excerpt row reads refs alone; one with no barrier row requires no mergeability
-// cutoff. Feature tables avoid locking the registry that every page reads.
+// build must never do. It names this build's Legion state intake, LegionStateIntake, as well:
+// the column's default, 0, is an earlier build's, which legion's startBlocked reads
+// (EarlierLegionIntake). Feature rows share the registry row's statement so a fleet read sees
+// either the complete registration or none of it. A process with no file removal row holds the
+// removal pass; one with no keyword row reads as 0; one with no excerpt row reads refs alone;
+// one with no barrier row requires no mergeability cutoff. Feature tables avoid locking the
+// registry that every page reads.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -587,25 +566,29 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
 				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-				legion_state_intake, file_removal)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+				legion_state_intake)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
 		), keywords as (
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
-			select instance, $12::integer from registered
+			select instance, $11::integer from registered
 			on conflict (instance) do nothing
 		), excerpts as (
 			insert into server_process_excerpts_owed_by_document (instance)
 			select instance from registered
 			on conflict (instance) do nothing
+		), removals as (
+			insert into server_process_file_removal (instance)
+			select instance from registered
+			on conflict (instance) do nothing
 		)
 		insert into server_process_mergeable_barriers (instance, read_since)
-		select instance, $13::timestamptz from registered where $13::timestamptz is not null
+		select instance, $12::timestamptz from registered where $12::timestamptz is not null
 		on conflict (instance) do update set read_since = excluded.read_since`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, FileRemoval, KeywordSpecVectors, mergeableReadSince); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, mergeableReadSince); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -791,7 +774,7 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 	return nil
 }
 
-// Deregister stops the heartbeat, deletes the process's row and both registration rows
+// Deregister stops the heartbeat, deletes the process's registry and feature rows
 // (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
 // ended, and at most once.
 func (r *Registration) Deregister(ctx context.Context) error {
@@ -823,6 +806,8 @@ const deregisterStatement = `
 		returning instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
+	), removals as (
+		delete from server_process_file_removal f using removed where f.instance = removed.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
 	)
@@ -857,6 +842,8 @@ const pruneStatement = `
 		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
 	), excerpts as (
 		delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
+	), removals as (
+		delete from server_process_file_removal f using pruned where f.instance = pruned.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b
 		where b.instance in (select instance from pruned)

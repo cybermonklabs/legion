@@ -3,7 +3,9 @@ body: |-
   A person or an agent deletes an uploaded file or image of an issue or a project, whole
   (`DELETE /api/v1/artifacts/{id}`) or one earlier version of it
   (`DELETE /api/v1/artifacts/{id}/versions/{number}`, and the same paths under `/api/v2`), on an
-  open or a closed issue, with any credential that may write the project. Each version deleted
+  open or a closed issue, with a credential the upload accepts, except a read-only token or a
+  credential held to another project. The project restriction holds for public and private
+  targets, for files and images attached to issues or directly to projects. Each version deleted
   keeps its row, its number, its size and its type, with who deleted it and when, and loses its
   bytes and its hash. The file reads deleted while its newest version is: each route that answers
   a live file with a success answers it `410 ARTIFACT_DELETED` with who and when, a deleted
@@ -16,9 +18,10 @@ body: |-
   file. A removal pass, in each process with a file store, deletes the object of each hash a
   delete owes once no version holds the hash, after each delete's commit and every 5 minutes, and
   deletes nothing while a process of an earlier build is in the fleet; the bucket's principal needs
-  `storage.objects.delete`, or `s3:DeleteObject` on S3. Migrations `20261201174912` to
-  `20261201174959` add the table of owed removals, a concurrent index on `artifact_versions.sha256`
-  and `server_processes.file_removal`, and `20261213072232` adds the versions' marks in a table of
+  `storage.objects.delete`, or `s3:DeleteObject` on S3. Migration `20261201174912` adds the table of
+  owed removals, `20261201174935` adds a concurrent index on `artifact_versions.sha256`,
+  `20261213173553` adds the empty `server_process_file_removal` registration table without
+  locking the process registry, and `20261213072232` adds the versions' marks in a table of
   their own, with a trigger that refuses bytes or a hash written into a marked version from any
   build. `backfill-files` counts a row a
   delete took during its run as no failure. A file's page shows Delete, and an earlier version's
