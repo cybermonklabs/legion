@@ -138,18 +138,10 @@ func TestMergeBotStagingRuntime(t *testing.T) {
 }
 
 func runtimeLand(t *testing.T) {
-	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "land", Members: 2}, false)
-	staging := h.awaitStaging("the two-member staging to pass", func(s mergebot.Staging) bool { return s.Verdict == mergebot.StagingPassed })
-	var queued []runtimeQueueEntry
-	testwait.Until(t, "both tested heads to be journalled in GitHub's queue", func() (withOutput[string], bool) {
-		h.mu.Lock()
-		queued = slices.Clone(h.queue)
-		h.mu.Unlock()
-		var confirmed int
-		err := h.database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_queue_actions where repo=$1 and staging=$2 and action='enqueue' and confirmed_at is not null`, runtimeRepo, staging.ID).Scan(&confirmed)
-		return readWith(fmt.Sprintf("queue=%+v confirmed=%d error=%v", queued, confirmed, err), h.process.Output), err == nil && len(queued) == 2 && confirmed == 2
-	})
-	h.assert("two-tested-heads-confirmed", "c-writer", []string{"skip-queue"}, len(queued) == 2, queued)
+	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "land"}, false)
+	staging := h.awaitStaging("the staging to pass", func(s mergebot.Staging) bool { return s.Verdict == mergebot.StagingPassed })
+	queued := h.awaitLanded(staging)
+	h.assert("tested-heads-confirmed", "c-writer", []string{"skip-queue"}, len(queued) == len(h.pulls) && len(staging.Members) == len(h.pulls), queued)
 	for i, entry := range queued {
 		if entry.Number != h.pulls[i].Number || entry.Head != h.pulls[i].Head {
 			t.Fatalf("queue[%d]=%+v, want pull %+v", i, entry, h.pulls[i])
@@ -164,9 +156,30 @@ func runtimeLand(t *testing.T) {
 			}
 		}
 	}
-	if requests != 2 {
-		t.Fatalf("enqueue requests = %d, want exactly two", requests)
+	if requests != len(h.pulls) {
+		t.Fatalf("enqueue requests = %d, want exactly %d", requests, len(h.pulls))
 	}
+	groups := h.makeMergeGroups(false)
+	h.publishMergeGroups(groups)
+	last := groups[len(groups)-1]
+	check := h.awaitCheck(last.Group, func(c runtimeCheck) bool { return c.Status == "completed" })
+	h.assert("landed-group-passes-at-tested-tree", "c-tree", nil, check.Conclusion == "success", check)
+}
+
+// awaitLanded waits until every member of a passed land staging is in the
+// fake queue at its tested head and its enqueue is confirmed in the journal.
+func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeQueueEntry {
+	h.t.Helper()
+	var queued []runtimeQueueEntry
+	testwait.Until(h.t, "every tested head to be journalled in GitHub's queue", func() (withOutput[string], bool) {
+		h.mu.Lock()
+		queued = slices.Clone(h.queue)
+		h.mu.Unlock()
+		var confirmed int
+		err := h.database.Pool.QueryRow(h.t.Context(), `select count(*) from merge_bot_queue_actions where repo=$1 and staging=$2 and action='enqueue' and confirmed_at is not null`, runtimeRepo, staging.ID).Scan(&confirmed)
+		return readWith(fmt.Sprintf("queue=%+v confirmed=%d error=%v", queued, confirmed, err), h.process.Output), err == nil && len(queued) == len(staging.Members) && confirmed == len(staging.Members)
+	})
+	return queued
 }
 
 func runtimeGroup(t *testing.T) {
@@ -582,16 +595,24 @@ func runtimeTree(t *testing.T) {
 			continue
 		}
 		t.Run(name, func(t *testing.T) {
-			initial := 0
+			initial, mode := 0, "land"
 			if name == "two-candidates" {
-				initial = 2
+				// One staging is in flight in land mode, so the older exact candidate is a
+				// passed stage-mode staging; the process then restarts in land mode.
+				initial, mode = 2, "stage"
 			}
-			h := startMergeBotRuntime(t, "land", runtimeScenario{Name: name, HoldCI: name == "different" || name == "duplicates", Members: initial}, true)
-			s := h.awaitStaging("tested staging", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
+			h := startMergeBotRuntime(t, mode, runtimeScenario{Name: name, HoldCI: name == "different" || name == "duplicates", Members: initial}, true)
+			var s mergebot.Staging
 			if name == "two-candidates" {
+				h.awaitStaging("the two-member stage staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
+				if err := h.process.Cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+					t.Fatalf("kill dispatch to switch to land: %v", err)
+				}
+				<-h.process.Exited
 				h.mu.Lock()
-				h.visible = 3
+				h.mode, h.visible = "land", 3
 				h.mu.Unlock()
+				h.startServer()
 				p := h.pulls[2]
 				h.publishPull(p)
 				h.publish("pull_request_review", map[string]any{
@@ -599,8 +620,11 @@ func runtimeTree(t *testing.T) {
 					"review":       map[string]any{"id": 703, "state": "approved", "submitted_at": h.day.Add(-time.Hour), "commit_id": p.Head, "user": map[string]any{"login": "alice"}},
 					"pull_request": map[string]any{"number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": "feature-3"}, "base": map[string]any{"ref": "main"}},
 				})
-				s = h.awaitStaging("the larger tested staging", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
+				s = h.awaitStaging("the larger tested staging", func(s mergebot.Staging) bool { return len(s.Members) == 3 && s.Verdict == mergebot.StagingPassed })
+			} else {
+				s = h.awaitStaging("tested staging", func(s mergebot.Staging) bool { return s.Verdict == mergebot.StagingPassed })
 			}
+			h.awaitLanded(s)
 			groups := h.makeMergeGroups(name == "different" || name == "restart" || name == "duplicates")
 			h.assert("tree-fixture-is-tested", "c-tree", nil, s.Verdict == mergebot.StagingPassed, s.Verdict)
 			if name == "restart" {
