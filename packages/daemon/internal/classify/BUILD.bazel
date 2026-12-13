@@ -48,6 +48,7 @@ go_test(
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
     ],
     embed = [":classify"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/intake",
