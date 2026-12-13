@@ -154,6 +154,11 @@ export const outlinerControlsPlugin = $prose(
         let destroyed = false;
         let dragged = false;
         let pressing = false;
+        // From the editor's blur to the control's focus the page has no focused element, and the
+        // editor's own blur handlers dispatch in that span (`reference-decorations.ts`,
+        // `reference-picker.ts`). Their update would hide the control a Tab is moving the focus
+        // to, and the focus would land on no element.
+        let focusComing = false;
 
         const hideLine = () => {
           if (!line.hidden) line.hidden = true;
@@ -202,7 +207,7 @@ export const outlinerControlsPlugin = $prose(
             const node = view.state.doc.nodeAt(state.pointed);
             if (node) target = { node, pos: state.pointed };
           }
-          const controlFocused = wrapper.contains(document.activeElement);
+          const controlFocused = focusComing || wrapper.contains(document.activeElement);
           const readingSelection =
             !view.editable &&
             view.dom.contains(view.dom.ownerDocument.getSelection()?.anchorNode ?? null);
@@ -309,6 +314,21 @@ export const outlinerControlsPlugin = $prose(
             return;
           update();
         };
+        // A capture listener on the document runs before every blur handler on the editor.
+        const leaving = (event: FocusEvent) => {
+          if (event.target === view.dom)
+            focusComing =
+              event.relatedTarget instanceof globalThis.Node &&
+              wrapper.contains(event.relatedTarget);
+        };
+        // The next focus ends the move `focusComing` marks. Where it lands outside the control, a
+        // blur handler sent it there, and the control, kept drawn for the move, is updated.
+        const arrived = (event: FocusEvent) => {
+          if (!focusComing) return;
+          focusComing = false;
+          if (!(event.target instanceof globalThis.Node && wrapper.contains(event.target)))
+            update();
+        };
         const resized = () => {
           if (active) schedulePosition();
         };
@@ -331,6 +351,8 @@ export const outlinerControlsPlugin = $prose(
         view.dom.addEventListener("mouseleave", leave);
         view.dom.addEventListener("focus", focus);
         view.dom.addEventListener("blur", blur);
+        view.dom.ownerDocument.addEventListener("blur", leaving, true);
+        view.dom.ownerDocument.addEventListener("focusin", arrived, true);
         view.dom.ownerDocument.addEventListener("selectionchange", selectionChange);
         view.dom.ownerDocument.addEventListener("pointerup", release, true);
         view.dom.ownerDocument.addEventListener("pointercancel", release, true);
@@ -338,6 +360,16 @@ export const outlinerControlsPlugin = $prose(
         window.addEventListener("scroll", resized, true);
         window.addEventListener("resize", resized);
         window.addEventListener("blur", release);
+        control.addEventListener("blur", (event) => {
+          if (
+            destroyed ||
+            view.isDestroyed ||
+            (event.relatedTarget instanceof globalThis.Node &&
+              view.dom.contains(event.relatedTarget))
+          )
+            return;
+          update();
+        });
         control.addEventListener("pointerdown", (event) => {
           if (destroyed || view.isDestroyed || event.button !== 0) return;
           // Native focus and selection changes can precede click. Keep the target until
@@ -519,6 +551,8 @@ export const outlinerControlsPlugin = $prose(
             view.dom.removeEventListener("mouseleave", leave);
             view.dom.removeEventListener("focus", focus);
             view.dom.removeEventListener("blur", blur);
+            view.dom.ownerDocument.removeEventListener("blur", leaving, true);
+            view.dom.ownerDocument.removeEventListener("focusin", arrived, true);
             view.dom.ownerDocument.removeEventListener("selectionchange", selectionChange);
             view.dom.ownerDocument.removeEventListener("pointerup", release, true);
             view.dom.ownerDocument.removeEventListener("pointercancel", release, true);

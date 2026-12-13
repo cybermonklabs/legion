@@ -214,15 +214,8 @@ test("a row the reader moved to by key before the reads settled keeps the tab st
   ).toEqual([0, -1]);
 });
 
-// The address's row takes the tab stop only where the reader has not acted since they followed
-// the address, in whatever render the view first draws it. Every read the view's rows wait on -
-// the coverage, the results and every document's blocks, which the settling waits on as well - is
-// held, so the view draws its tree with no row in it and the stage finds no row to give the focus,
-// which stays on the page's body. The reader turns the wheel there. The reads then answer
-// together, and the rows are first drawn in the render the reads settle in: the landing yields to
-// the wheel, and the stage gives the focus it finds on nothing to the tab-stop row, which is the
-// issue's, at the view's top, and not the address's row, which a page taller than the screen
-// draws below it.
+// A wheel before the reads settle ends the stage's take as well as the addressed landing,
+// without moving the tab stop; see the module doc of `components/focus-place.ts`.
 test("an address whose rows are drawn only once the reads settle gives the stop to the issue's row where the reader acted first", async () => {
   const answered = Promise.withResolvers<void>();
   answerVerificationReads([STATEMENT], answered.promise);
@@ -239,19 +232,19 @@ test("an address whose rows are drawn only once the reads settle gives the stop 
   ).toBeNull();
   await act(async () => window.dispatchEvent(new Event("wheel")));
   await act(async () => answered.resolve());
-  const issueRow = await rowTakesFocus(
-    view,
-    ISSUE_ROW,
-    "the Verification view whose reads answered after a turn of the wheel"
-  );
+  const issueRow = await waitFor(() => {
+    const row = view.container.querySelector<HTMLElement>(ISSUE_ROW);
+    expect(row).toHaveAttribute("tabindex", "0");
+    return row;
+  });
   // The frame a landing would have asked for as the reads settled.
   await act(() => nextFrame());
   const addressed = view.container.querySelector<HTMLElement>(STATEMENT_ROW);
   expect(drawnSlot(view), "the stage drew the outline in place of the view").toBe("the view");
   expect(addressed, "the view drew no row for the address's statement").toBeInTheDocument();
-  expect(issueRow, `the reads settling moved the focus to ${focusedRow()}`).toHaveFocus();
+  expect(document.body, `the reads settling moved the focus to ${focusedRow()}`).toHaveFocus();
   expect(
-    [issueRow.tabIndex, addressed?.tabIndex],
+    [issueRow?.tabIndex, addressed?.tabIndex],
     "the address's row took the tab stop after the reader acted"
   ).toEqual([0, -1]);
 });

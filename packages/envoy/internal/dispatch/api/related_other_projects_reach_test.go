@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -28,9 +27,11 @@ func TestCrossProjectMeaningWalkKeepsExactSortReach(t *testing.T) {
 	}
 	walkSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), searchPlanSettings...)
 	walkSettings = append(walkSettings, "set local jit = off", searchGenericPlanSetting)
-	exactSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound),
+	// The exact reads are reference work, not a production latency check, so the test binary's
+	// -timeout bounds them, as in TestPerKindMeaningWalksKeepExactSortReach; the walks keep the bound.
+	exactSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
 		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
-	arguments := []any{embed.Literal(fixture.embedder.vectors["quokka"]), "OTHER", fixture.embedder.Identity(), searchMeaningFloor, contracts.SearchKindDepth}
+	arguments := relatedOtherProjectsArguments(fixture.embedder.vectors["quokka"], "OTHER", fixture.embedder.Identity(), everyProjectViewer)
 	var raw []byte
 	runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+relatedOtherProjectsSQL, arguments, walkSettings,
 		func(row pgx.CollectableRow) error { return row.Scan(&raw) })
@@ -60,7 +61,11 @@ func TestCrossProjectMeaningWalkKeepsExactSortReach(t *testing.T) {
 	}
 	countCandidates := func(settings []string) int64 {
 		var count int64
-		runSearchStatement(t, ctx, fixture.database, strings.TrimSuffix(strings.TrimSpace(beforeBest), ",")+" select count(*) from "+candidates, arguments[:3], settings,
+		// The full statement's floor and depth parameters are not used by this count, but
+		// retain their types and positions before the credential and viewer parameters.
+		query := strings.TrimSuffix(strings.TrimSpace(beforeBest), ",") +
+			", count_parameters as (select $4::float8, $5::integer) select count(*) from " + candidates
+		runSearchStatement(t, ctx, fixture.database, query, arguments, settings,
 			func(row pgx.CollectableRow) error { return row.Scan(&count) })
 		return count
 	}

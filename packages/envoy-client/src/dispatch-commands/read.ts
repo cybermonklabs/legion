@@ -59,7 +59,9 @@ import {
   liveAgents,
   logSummary,
   olderServerWarnings,
+  referencedByReadsEveryEdgeIn,
   routeHeldBySession,
+  STRUCTURAL_EDGES_IN,
 } from "./render-issue";
 import {
   askSummary,
@@ -146,8 +148,8 @@ export async function readCommand(
    *  deleted: a delete clears every block the post held, and every read of the post says that it
    *  is deleted. The fact is the post's own `deleted_at`, read from the post
    *  itself; the words of the server's refusal are never read, because a reader of prose breaks
-   *  on the day the prose changes (`skill://dispatch`: branch on an error's code, never on its
-   *  text). The message read is the issue's, as the message read below makes it, because
+   *  on the day the prose changes. The message read is the issue's, as the message read below
+   *  makes it, because
    *  `GET /api/v1/messages/{id}` answers the root of that message's conversation rather than
    *  the message named (`readableMessageThread`, `api/messages.go`): a deleted reply's block
    *  would then say nothing, and a standing reply under a deleted root would say it falsely. A
@@ -476,9 +478,13 @@ export async function readCommand(
   // graph is read in both directions here rather than through `graphSections`: the summary
   // prints `Referenced by:` from the references read's `linked_from` and the structural edges
   // in, and leaves a node under `Links:` or at a structural edge's source out of `References:`.
-  const [references, incoming, outgoing, agents, pictures, coverage] = await Promise.all([
+  // So the read into the issue node asks for the structural kinds alone: every edge in would
+  // have Dispatch read and name each block, comment and document that mentions the issue, which
+  // `linked_from` already names. Where `Referenced by:` prints every edge in instead
+  // (referencedByReadsEveryEdgeIn), they are read once the references read has answered.
+  const [references, structuralIn, outgoing, agents, pictures, coverage] = await Promise.all([
     referencesPromise,
-    graphReferences(client, { to: issueRef }, cut),
+    graphReferences(client, { to: issueRef, kind: STRUCTURAL_EDGES_IN }, cut),
     graphReferences(client, { from: issueRef }, cut),
     liveAgents(client, holdsSession(read.issue.claim) || routeHeldBySession(read.issue), cut),
     picturesOf([
@@ -490,6 +496,9 @@ export async function readCommand(
     ]),
     issueCoverageOrReason(client, read.issue.key, cut),
   ]);
+  const incoming = referencedByReadsEveryEdgeIn(references)
+    ? await graphReferences(client, { to: issueRef }, cut)
+    : structuralIn;
   return {
     text: issueSummary(
       read.issue,

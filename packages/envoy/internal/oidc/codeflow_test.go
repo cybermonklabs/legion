@@ -41,11 +41,12 @@ func newCodeFlowFor(t *testing.T) (*oidctest.Issuer, *CodeFlow) {
 
 // newCodeFlowForDomain starts a code-flow issuer for flowClientID and a code flow for it for the
 // hosted domain, empty for group mode. The flow discovers the issuer on its first call.
+// Its issuer IO ends at the test give-up, not at the production timeouts.
 func newCodeFlowForDomain(t *testing.T, domain string) (*oidctest.Issuer, *CodeFlow) {
 	t.Helper()
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), flowClientID, flowClientSecret, flowRedirect)
-	return issuer, NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, domain)
+	return issuer, NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, domain, WithWaitArm(testwait.BoundArm(t)))
 }
 
 // authURL is flow's authorization URL for flowRedirect, failing the test when there is none.
@@ -523,7 +524,7 @@ func TestCodeFlowAuthenticatesAtTheTokenEndpointAsTheDiscoveryDocumentLists(t *t
 				t.Fatalf("Refresh with a revoked refresh token: err = %v, want ErrGrantRefused", err)
 			}
 			requests("the refused refresh on the flow that signed in", tc.signedIn)
-			restarted := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, "")
+			restarted := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, "", WithWaitArm(testwait.BoundArm(t)))
 			if _, err := restarted.Refresh(context.Background(), session.RefreshToken); !errors.Is(err, ErrGrantRefused) {
 				t.Fatalf("Refresh with a revoked refresh token on a flow made after the sign-in: err = %v, want ErrGrantRefused", err)
 			}
@@ -563,6 +564,7 @@ func TestCodeFlowGrantsUseTheDiscoveredConfigWithoutARace(t *testing.T) {
 // formRecorder is a transport that keeps the form of every request it carries, then sends the
 // request on unchanged.
 type formRecorder struct {
+	base  http.RoundTripper
 	mu    sync.Mutex
 	forms []url.Values
 }
@@ -584,7 +586,7 @@ func (r *formRecorder) RoundTrip(request *http.Request) (*http.Response, error) 
 	r.mu.Lock()
 	r.forms = append(r.forms, form)
 	r.mu.Unlock()
-	return http.DefaultTransport.RoundTrip(request)
+	return r.base.RoundTrip(request)
 }
 
 func (r *formRecorder) all() []url.Values {
@@ -598,7 +600,7 @@ func (r *formRecorder) all() []url.Values {
 // of its exchange.
 func TestCodeFlowSendsNoRedirectWhenTheCallerNamesNone(t *testing.T) {
 	_, flow := newCodeFlowFor(t)
-	recorder := &formRecorder{}
+	recorder := &formRecorder{base: flow.http.Transport}
 	flow.http.Transport = recorder
 	ctx := context.Background()
 	authorization, err := flow.AuthURL(ctx, "", "state-1", "nonce-1")
@@ -658,7 +660,7 @@ func TestCodeFlowSendsASecretTheFormReservesByHTTPBasic(t *testing.T) {
 	const secret = "s+e/c=r%t &x"
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), flowClientID, secret, flowRedirect)
-	flow := NewCodeFlow(issuer.URL(), flowClientID, secret, "")
+	flow := NewCodeFlow(issuer.URL(), flowClientID, secret, "", WithWaitArm(testwait.BoundArm(t)))
 	session := exchange(t, issuer, flow, personClaims("dispatch-members"))
 	if _, err := flow.Refresh(context.Background(), session.RefreshToken); err != nil {
 		t.Fatalf("Refresh: %v", err)
@@ -735,7 +737,7 @@ func TestCodeFlowRevokeFailsAgainstAnIssuerWithNoRevocationEndpoint(t *testing.T
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), flowClientID, flowClientSecret)
 	issuer.OmitRevocationEndpoint()
-	flow := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, "")
+	flow := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, "", WithWaitArm(testwait.BoundArm(t)))
 	if err := flow.Revoke(context.Background(), "plain-refresh-token"); err == nil || !strings.Contains(err.Error(), "revocation_endpoint") {
 		t.Fatalf("Revoke against an issuer with no revocation endpoint: err = %v, want one naming revocation_endpoint", err)
 	}
@@ -750,7 +752,7 @@ func TestCodeFlowDiscoveryRefusesAnIssuerWithNoCodeFlowEndpoints(t *testing.T) {
 	issuer := oidctest.New(t)
 	issuer.PublishKey(t, "signing-key")
 	issuer.OmitCodeFlowEndpoints()
-	flow := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, "")
+	flow := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, "", WithWaitArm(testwait.BoundArm(t)))
 	err := flow.Discover(context.Background())
 	if !errors.Is(err, ErrIssuerUnavailable) || !strings.Contains(err.Error(), "token_endpoint") {
 		t.Fatalf("Discover against an issuer with no code-flow endpoints: err = %v, want ErrIssuerUnavailable naming token_endpoint", err)
@@ -805,7 +807,7 @@ func TestCodeFlowDiscoveryRefusesAMemberItCannotRead(t *testing.T) {
 					member + `}`))
 			}))
 			t.Cleanup(server.Close)
-			flow := NewCodeFlow(server.URL, flowClientID, flowClientSecret, "")
+			flow := NewCodeFlow(server.URL, flowClientID, flowClientSecret, "", WithWaitArm(testwait.BoundArm(t)))
 			err := flow.Discover(context.Background())
 			if c.readable {
 				if err != nil || !flow.Discovered() {
@@ -905,7 +907,7 @@ func TestCodeFlowOnlineExchangeSignsInWithNoRefreshToken(t *testing.T) {
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), flowClientID, flowClientSecret, flowRedirect)
 	issuer.OmitRefreshTokens()
-	flow := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, flowDomain)
+	flow := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, flowDomain, WithWaitArm(testwait.BoundArm(t)))
 
 	issuer.SignInAs(googleClaims(true))
 	signIn := onlineSignIn("nonce-1")
@@ -1010,7 +1012,7 @@ func TestCodeFlowOnlineExchangeRefusesAnIDTokenNotForThisSignIn(t *testing.T) {
 		// A foreign key under the published key's id: the key set resolves, and only the
 		// signature fails.
 		issuer.EnableCodeFlow(oidctest.NewKey(t, published.KeyID()), flowClientID, flowClientSecret, flowRedirect)
-		flow := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, flowDomain)
+		flow := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, flowDomain, WithWaitArm(testwait.BoundArm(t)))
 		issuer.SignInAs(googleClaims(true))
 		signIn := onlineSignIn("nonce-1")
 		code, _ := issuer.Authorize(t, onlineAuthURL(t, flow, signIn))

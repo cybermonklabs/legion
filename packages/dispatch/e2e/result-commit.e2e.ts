@@ -52,8 +52,12 @@ const implementer = {
 // document's one check, each result's record route reading through to the fake for the commit
 // it holds and the pull request's head; then one load of the Activity tab, two pin writes and
 // the margin's Pinned tab, which draws each pinned event's own line.
-// @pr: The verification-result surface's own row: a result's line names the whole commit, so a mistyped one is told from the head.
-test("a result's line names the whole commit, so a result at a mistyped commit is told from one at the head @pr", async ({
+// No `@pr` tag: the pull-request lane is at its row budget
+// (`e2e/__tests__/pull-request-lane.test.ts`).
+// `event-description.test.ts` and `activity-model.test.ts` assert the whole commit in both lines
+// this row reads, so the full lane at the merge queue and the nightly runs the Activity and
+// Pinned wiring.
+test("a result's line names the whole commit, so a result at a mistyped commit is told from one at the head", async ({
   browser,
 }) => {
   await createProject({ key: "VER", name: "Verification" });

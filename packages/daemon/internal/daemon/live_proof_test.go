@@ -24,7 +24,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +33,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -65,20 +66,6 @@ const liveSettle = 3 * time.Second
 type composedRole struct {
 	role claim.Role
 	root bool
-}
-
-// composedParts is, for each role a live proof holds a launch's role prompt to, the parts of the
-// composer's snapshot that prompts.Composer.Compose gives that role, in its order, as paths below
-// the state directory's prompts/: at boot prompts.New writes shared/ from the role prompts the
-// daemon embeds, and go/ from the daemon's own parts. It is this package's one copy of the
-// composer's lists. role_prompt_rule_live_test.go reads its three roles from it, and
-// conflict_merger_live_test.go its merger; the unit tests of internal/prompts hold the composer to
-// their own.
-var composedParts = map[composedRole][]string{
-	{claim.RoleArchitect, true}:  {"shared/architect-root.md", "go/architect-root.md", "go/architect-common.md"},
-	{claim.RoleArchitect, false}: {"shared/architect.md", "go/architect.md", "go/architect-common.md"},
-	{claim.RolePlanner, false}:   {"shared/core/common.md", "shared/core/planner.md", "shared/mechanics/headless.md", "shared/planner.md", "go/planner.md", "go/worker-common.md"},
-	{claim.RoleMerger, false}:    {"shared/mechanics/headless.md", "shared/merger.md", "go/merger.md", "go/worker-common.md"},
 }
 
 // liveProof is what a run of a live proof holds whatever it proves: the booted daemon, the
@@ -130,6 +117,13 @@ func newLiveProofWith(t *testing.T, natsURL string, createStream, migrate bool) 
 	if !migrate {
 		cfg.PostgresDSN = testdb.Database(t, "legion_daemon_upgrade")
 	}
+	return newLiveProofWithConfig(t, cfg, createStream, migrate)
+}
+
+// newLiveProofWithConfig is newLiveProofWith over cfg, a configuration its caller built, such as
+// one with a store of its own: the stream it creates or keeps is on cfg's first broker.
+func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migrate bool) liveProof {
+	t.Helper()
 	p := liveProof{t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), notices: newNoticeListener(), records: record.NewStore()}
 	p.cfg.DispatchURL = p.board.url
 	envoyServer := httptest.NewServer(p.notices)
@@ -140,7 +134,7 @@ func newLiveProofWith(t *testing.T, natsURL string, createStream, migrate bool) 
 	if p.project, err = claim.ProjectToken(cfg.Project); err != nil {
 		t.Fatal(err)
 	}
-	p.js = workflowJetStream(t, natsURL)
+	p.js = workflowJetStream(t, cfg.NatsURLs[0])
 	if createStream {
 		testnats.CreateStream(t, p.js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	}
@@ -215,9 +209,10 @@ func (p *liveProof) issue(key string) api.Issue {
 	return issue
 }
 
-// subjectRepo is liveRepo as a GitHub envelope's subject spells it.
-func (p *liveProof) subjectRepo() string {
-	return strings.ReplaceAll(liveRepo, "/", ".")
+// githubSubjectPrefix is the subject prefix the daemon's GitHub consumer hears liveRepo's
+// envelopes under (intake.GitHubRepositoryPrefix).
+func (p *liveProof) githubSubjectPrefix() string {
+	return intake.GitHubRepositoryPrefix(ghrepo.MustParse(liveRepo))
 }
 
 // publish puts one Envoy envelope from source on the stream the daemon consumes, and returns its
@@ -273,22 +268,25 @@ func (p *liveProof) publishMergeOf(number int, issue, head, base string) string 
 	if err != nil {
 		p.t.Fatalf("encode the merge payload: %v", err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d", p.subjectRepo(), number)
+	subject := fmt.Sprintf("%s.pr.%d", p.githubSubjectPrefix(), number)
 	return p.publish(subject, "github", fmt.Sprintf("pr-%d-merged", number), string(payload))
 }
 
 // livePullRequestEvent is one GitHub event of a pull request as a live proof publishes it: its
 // action, the pull request numbered number from issue's branch into base, titled title, at head,
 // GitHub's clock of it (updated), for a "closed" event that merged it, the merge commit (merge, ""
-// for any other event), and, for a synchronize made by a named account, that account (sender) and
-// the head the move left (before), both "" for an event that names no sender, as Envoy's relay
-// named none before it relayed one.
+// for any other event) and GitHub's merged_at of that merge, which the daemon's merge snapshot
+// keeps as the time a close waits since (mergedAt, zero for an event that carries none), and, for
+// a synchronize made by a named account, that account (sender) and the head the move left
+// (before), both "" for an event that names no sender, as Envoy's relay named none before it
+// relayed one.
 type livePullRequestEvent struct {
 	action                   string
 	number                   int
 	issue, head, base, title string
 	updated                  time.Time
 	merge                    string
+	mergedAt                 time.Time
 	before, sender           string
 }
 
@@ -307,6 +305,9 @@ func (p *liveProof) publishPullRequest(event livePullRequestEvent, eventID strin
 	if event.merge != "" {
 		fields["merged"], fields["merge_commit_sha"] = "true", event.merge
 	}
+	if !event.mergedAt.IsZero() {
+		fields["merged_at"] = event.mergedAt.Format(time.RFC3339)
+	}
 	if event.sender != "" {
 		fields["before"], fields["sender"] = event.before, event.sender
 	}
@@ -314,7 +315,7 @@ func (p *liveProof) publishPullRequest(event livePullRequestEvent, eventID strin
 	if err != nil {
 		p.t.Fatalf("encode the %s payload of pull request #%d: %v", event.action, event.number, err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d", p.subjectRepo(), event.number)
+	subject := fmt.Sprintf("%s.pr.%d", p.githubSubjectPrefix(), event.number)
 	return p.publish(subject, "github", eventID, string(payload))
 }
 

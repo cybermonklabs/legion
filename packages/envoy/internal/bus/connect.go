@@ -17,15 +17,10 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 )
 
-// reconnectErrEvery is how often one connection reports a failed reconnect attempt. nats.go
-// retries about once a second forever (ReconnectWait, MaxReconnect -1), so an outage of an hour
-// would be thousands of identical lines; one a minute still names the outage in every log window
-// that matters.
-const reconnectErrEvery = time.Minute
-
 // reconnectErrThrottle lets the first failed reconnect attempt of an outage through and then one
-// per reconnectErrEvery of its clock. now is the clock so a test can pass a fake one: ./internal/bus
-// runs under -race with parallel tests, so there is no package-level clock any test could swap.
+// per natsconn.ReconnectErrorInterval of its clock. now is the clock so a test can pass a fake
+// one: ./internal/bus runs under -race with parallel tests, so there is no package-level clock any
+// test could swap.
 type reconnectErrThrottle struct {
 	mu   sync.Mutex
 	now  func() time.Time
@@ -33,12 +28,12 @@ type reconnectErrThrottle struct {
 }
 
 // allow reports whether this failure is logged: the first one is, and after it only one per
-// reconnectErrEvery.
+// natsconn.ReconnectErrorInterval.
 func (t *reconnectErrThrottle) allow() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	at := t.now()
-	if !t.last.IsZero() && at.Sub(t.last) < reconnectErrEvery {
+	if !t.last.IsZero() && at.Sub(t.last) < natsconn.ReconnectErrorInterval {
 		return false
 	}
 	t.last = at
@@ -152,10 +147,10 @@ func allOf(options ...nats.Option) nats.Option {
 // nats.go has sent the core subscriptions made before it.
 //
 // A refusal of the credential (authorizationRefusal) is logged at ERROR, at most once per
-// reconnectErrEvery of refusals: a refusal that lasts is a grant someone has to fix, and nats.go
-// retries it about once a second (every 1 to 2 s at WithPromptReconnect's cap, promptRedialWait).
-// Once the connection has connected, nats.go reports each refusal to the async error callback,
-// which takes the line here in place of its own; before then it reports none, and
+// natsconn.ReconnectErrorInterval of refusals: a refusal that lasts is a grant someone has to fix,
+// and nats.go retries it about once a second (every 1 to 2 s at WithPromptReconnect's cap,
+// promptRedialWait). Once the connection has connected, nats.go reports each refusal to the async
+// error callback, which takes the line here in place of its own; before then it reports none, and
 // reportRefusalsUntilConnected logs them on the same throttle.
 //
 // Its callbacks write no line on nats.go's callback goroutine, as none of options' does: each
@@ -384,10 +379,9 @@ type connectCallbacks struct {
 // error: a publish while reconnecting waits for the reconnect instead (ensureConnWithContext), and
 // so does a bucket call a caller bounds by its deadline (Bounded, BoundedOn). A send that fails was
 // not sent, and one nats.go refused while reconnecting fails as ErrReconnecting (Reconnecting),
-// never as nats.go's "outbound buffer limit exceeded". AsyncErrorCB hands over the line of each
-// error the connection reports on its own and then hands the error to callbacks.asyncErr, where the
-// client reads the server's refusal of its core subscription (onAsyncError). Every line goes
-// through lines to its logger.
+// never as nats.go's "outbound buffer limit exceeded". AsyncErrorCB logs a refused publish once
+// per copied or kept bucket and request kind until the server answers a request of that kind
+// for that bucket. It always hands the error to callbacks.asyncErr (onAsyncError).
 func options(lines *callbackLines, name string, urls []string, callbacks connectCallbacks, now func() time.Time) nats.Options {
 	// The throttle is built here, one per call, so it is per connection and has its own mutex:
 	// connectTrying calls options for every dial attempt of its loop and only the attempt that
@@ -508,6 +502,17 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 			return
 		}
 		level := slog.LevelError
+		logError := true
+		if errors.Is(err, nats.ErrPermissionViolation) {
+			if subject, ok := RefusedPublishSubject(err); ok {
+				if owner := clientOwning(nc); owner != nil {
+					if key, tracked := owner.bucketSubjectKey(subject); tracked {
+						level = slog.LevelWarn
+						logError = owner.logBucketRefusal(key)
+					}
+				}
+			}
+		}
 		if errors.Is(err, nats.ErrConsumerNotActive) {
 			// Every consumer Envoy runs with idle heartbeats is a KV watcher's ordered consumer,
 			// which reports missed heartbeats only while the connection is not connected; once it
@@ -520,10 +525,12 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		// The error by its class (natsconn.ConnectionClass), as every bus line names one: nats.go's
 		// own fixed words and a server's refusal print as they are, and an error nats.go formatted
 		// from what the server sent, or any other, by a fixed class.
-		if sub != nil {
-			lines.hand(level, "envoy nats async error", slog.String("name", name), slog.String("subject", sub.Subject), slog.String("error", natsconn.ConnectionClass(err)))
-		} else {
-			lines.hand(level, "envoy nats async error", slog.String("name", name), slog.String("error", natsconn.ConnectionClass(err)))
+		if logError {
+			if sub != nil {
+				lines.hand(level, "envoy nats async error", slog.String("name", name), slog.String("subject", sub.Subject), slog.String("error", natsconn.ConnectionClass(err)))
+			} else {
+				lines.hand(level, "envoy nats async error", slog.String("name", name), slog.String("error", natsconn.ConnectionClass(err)))
+			}
 		}
 		if callbacks.asyncErr != nil {
 			callbacks.asyncErr(nc, err)

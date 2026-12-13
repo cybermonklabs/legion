@@ -1,6 +1,7 @@
 import { type ReactNode, useRef, useState } from "react";
 
 import { SearchBox } from "../../components/SearchBox";
+import { useNamedScrollers } from "../../components/scroll-box-names";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   backdrop50,
@@ -56,6 +57,9 @@ export const SCOPE_ORDER: readonly KeymapScope[] = [
   "dialog",
 ];
 
+/** What the dialog's list of shortcuts is called, whether or not it runs past the dialog. */
+export const SHORTCUT_LIST = "Shortcut list";
+
 /** A line of `?`: what it does, the keys that do it, and whether they apply right now. */
 type ShortcutRow = Pick<KeyBindingDescription, "enabled" | "id" | "keys" | "label">;
 
@@ -104,6 +108,11 @@ export function ShortcutHelp({
   const [filter, setFilter] = useState("");
   const filterRef = useRef<HTMLInputElement>(null);
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: filterRef, onClose, open });
+  const list = useRef<HTMLElement>(null);
+  // The list's box is a Tab stop named for what it lists in every layout. While it runs past the
+  // dialog, the shared scroller naming would also name it, so the box claims itself with the same
+  // name and the name never changes. Watched while the dialog is open: closed, it draws no box.
+  useNamedScrollers(list, { enabled: open, name: SHORTCUT_LIST, selfOnly: true });
   useCloseOnNavigation(open, onClose);
 
   if (snapshot === null) {
@@ -152,8 +161,9 @@ export function ShortcutHelp({
             </button>
           </div>
           <section
-            aria-label="Keyboard shortcuts"
+            aria-label={SHORTCUT_LIST}
             className={`overflow-y-auto p-3 focus-visible:ring-inset ${keyboardFocusRing}`}
+            ref={list}
             // biome-ignore lint/a11y/noNoninteractiveTabindex: the scrollable shortcuts need a Tab stop so keyboard readers can scroll them (WCAG 2.1.1).
             tabIndex={0}
           >

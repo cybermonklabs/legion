@@ -14,21 +14,6 @@ import (
 // releaseHoldsVersion is the version of the migration this file tests.
 const releaseHoldsVersion = 20261205174728
 
-// runTheReleaseHoldsWayBack runs this migration's way back, which deletes its version row alone,
-// on conn: a test that walks the ways back of every migration above an older one down to that one
-// runs it after the step commits' (20261208143936_step_commits) and then the three of
-// runTheClaimTokenWaysBack, whose releases reached main later, then
-// 20261207001429_production_check_of_each_merge and 20261205212853_claim_launch_failure_times,
-// before the way back of 20261205154717_claim_starting_since and the older ones, since a rollback
-// runs the ways back newest release first.
-func runTheReleaseHoldsWayBack(t *testing.T, conn *wayBackConn) {
-	t.Helper()
-	const release = "the release that holds claims for OpenAI's cyber-policy refusal"
-	if _, err := conn.run(t, wayBackOf(t, releaseHoldsVersion, release), ""); err != nil {
-		t.Fatalf("run the way back of %s: %v", release, err)
-	}
-}
-
 // heldFailure is the sentence the release before wrote for a claim it failed and held on OpenAI's
 // cyber-policy refusal.
 const heldFailure = "a provider error that cannot clear ended a turn this claim's agent ran with no prompt of the daemon's: OpenAI's cyber_policy refusal of this session's content"
@@ -146,7 +131,10 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 
 	// The way back deletes the version row alone and changes no row, so the roll-forward runs the
 	// file again over a hold the release before wrote meanwhile.
-	runTheReleaseHoldsWayBack(t, openWayBackConn(t, store))
+	const release = "the release that holds claims for OpenAI's cyber-policy refusal"
+	if _, err := openWayBackConn(t, store).run(t, wayBackOf(t, releaseHoldsVersion, release), ""); err != nil {
+		t.Fatalf("run the way back of %s: %v", release, err)
+	}
 	const version = `select count(*)::text from schema_version where version = $1`
 	if got := rowsAsText(t, store, version, releaseHoldsVersion); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("the version rows of %d after the way back = %v, want none", releaseHoldsVersion, got)

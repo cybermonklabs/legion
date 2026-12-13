@@ -237,6 +237,18 @@ import { type RefObject, useLayoutEffect } from "react";
  *   the page it holds gives way to it, and either way its foot stays 0.
  *   The document's scroller that holds an element sticky to its foot the spacer lands above
  *   (above) takes the spacer instead, and keeps it until the hook unmarks it.
+ * - Why each mark gives a scroll padding too. End room lets the last content scroll clear of the
+ *   floats, but the browser's own focus scroll moves a scroller only for a control outside its
+ *   scrollport less its `scroll-padding`, so a control the reader tabs to that already lies in
+ *   the scrollport under a float stays wholly under it: from `xl` up the Conversation's `Jump to
+ *   latest` stands over the Review margin's column, and at 1280x720 it covered the More actions
+ *   of an ask card in the margin. So each mark also gives its scroller, on its own inline style,
+ *   a bottom `scroll-padding` from the lower edge of its scrollport to the gap above the floats
+ *   found over it: its clearance, plus how far that edge lies below the screen. The document's
+ *   scroller takes none: the document element scrolls its content, so a padding on the scroller
+ *   would hold nothing back, and the root's `scroll-padding-bottom` is the one `styles.css`
+ *   keeps for the bands it names. A scroll padding moves no content and lengthens no scroll, so
+ *   it comes and goes with its mark, kept room included.
  *
  * Marking a scroller the walk finds changes its scroll height, never its box, and the hit test
  * reads boxes. A point over the spacer hits the scroller itself, since a pseudo-element is not an
@@ -244,10 +256,10 @@ import { type RefObject, useLayoutEffect } from "react";
  * padding can move what the floats lie over - the issues table's box gives way to it - but only
  * off the floats, which then lie over that padding, and a point there hits that element itself,
  * so the mark holds. Each pass finds every scroller under a float, unmarks every scroller marked
- * before that it no longer finds - its attribute, its property and any inline padding - unless
- * the reader stands in its room (below), and writes a mark, a property or a padding only where
- * its value changes. So no page keeps end room it no longer needs once the reader is out of it,
- * and at rest a pass writes nothing.
+ * before that it no longer finds - its attribute, its property, any inline padding and its
+ * scroll padding - unless the reader stands in its room (below), and writes a mark, a property or
+ * a padding only where its value changes. So no page keeps end room it no longer needs once the
+ * reader is out of it, and at rest a pass writes nothing.
  *
  * - Why room the reader stands in stays. End room added below the end of a scroll moves nothing,
  *   but room taken away while the reader stands in it shortens the scroll under them: its
@@ -339,10 +351,16 @@ interface PlacedFloat {
 
 /** How a marked scroller takes its end room (`FOOT_LAYERS` says which way and why), and `room`,
  *  the end room the hook gave it last, in pixels. `own` is its own bottom padding, for the
- *  `padding` way, and `room` there is the padding added above it. */
+ *  `padding` way, and `room` there is the padding added above it. `scroll` is the bottom scroll
+ *  padding the mark gives its scroller with that room, in pixels. */
 type Mark =
-  | { readonly way: "after"; readonly room: number }
-  | { readonly way: "padding"; readonly own: number; readonly room: number };
+  | { readonly way: "after"; readonly room: number; readonly scroll: number }
+  | {
+      readonly way: "padding";
+      readonly own: number;
+      readonly room: number;
+      readonly scroll: number;
+    };
 
 /** The band of each page element that counts. */
 const pageBands = new Map<Element, PageBand>();
@@ -380,9 +398,10 @@ export const DOCUMENT_SCROLL_ATTRIBUTE = "data-document-scroll";
 /** The bound of a frame that fixes a composer at the foot of the screen: a phone thread's and a
  *  phone reply's in the Conversation, and a phone margin thread's. The frame leaves 6rem of the
  *  screen above it, the shell's status corner and the 1rem it keeps clear, so the band above it
- *  holds the floats; a composer taller than that scrolls inside its frame. Unbounded, the field's
- *  hint line, a four-line draft and a refusal's row filled a 320x568 screen to its top, and the
- *  connection pill fell back over the composer. */
+ *  holds the floats; a composer taller than that scrolls inside its frame, which takes no Tab
+ *  stop of its own (`MentionComposer` draws the frame). Unbounded, the field's hint line, a
+ *  four-line draft and a refusal's row filled a 320x568 screen to its top, and the connection
+ *  pill fell back over the composer. */
 export const FOOT_COMPOSER_FRAME_BOUND = "max-h-[calc(100dvh-6rem)] overflow-y-auto";
 
 /** The kind of box each computed `display` makes, of those where a spacer can land below the
@@ -559,8 +578,10 @@ function writeTop(property: string): void {
 }
 
 /** The scroller under a point of a float, as `scrollerUnder` finds it: the scroller, its foot
- *  (`FOOT_LAYERS` says what that is), and whether the document scrolls its content. */
+ *  (`FOOT_LAYERS` says what that is), how far its lower edge lies below the screen, which the
+ *  foot leaves out, and whether the document scrolls its content. */
 interface FoundScroller {
+  readonly below: number;
   readonly byDocument: boolean;
   readonly lo: number;
   readonly scroller: HTMLElement;
@@ -647,7 +668,9 @@ function scrollerUnder(
           scrolls = scrollsOnBlockAxis(element, computed, top);
           blockScrolls.set(element, scrolls);
         }
-        if (scrolls) return { byDocument: false, lo, scroller: element };
+        if (scrolls) {
+          return { below: Math.max(0, bottom - screen), byDocument: false, lo, scroller: element };
+        }
       }
     }
     if (
@@ -657,19 +680,20 @@ function scrollerUnder(
       return undefined;
     }
     if (element.hasAttribute(DOCUMENT_SCROLL_ATTRIBUTE)) {
-      return { byDocument: true, lo: 0, scroller: element };
+      return { below: 0, byDocument: true, lo: 0, scroller: element };
     }
   }
   return undefined;
 }
 
-/** Takes away the mark of `scroller` and the end room it gave: its attribute, its property and
- *  any inline bottom padding. */
+/** Takes away the mark of `scroller` and the end room it gave: its attribute, its property, any
+ *  inline bottom padding and its scroll padding. */
 function unmark(scroller: HTMLElement): void {
   const held = marks.get(scroller);
   marks.delete(scroller);
   scroller.removeAttribute(MARK_ATTRIBUTE);
   scroller.style.removeProperty(CLEARANCE_PROPERTY);
+  scroller.style.removeProperty("scroll-padding-bottom");
   if (held?.way === "padding") scroller.style.removeProperty("padding-bottom");
 }
 
@@ -678,10 +702,18 @@ function unmark(scroller: HTMLElement): void {
  * (`FOOT_LAYERS` says which and why), read from its styles as it is marked and from the mark it
  * holds after: the spacer, `clearance` less its own bottom padding, or its inline bottom padding,
  * the larger of its own and `clearance`. The document's scroller (`byDocument`) always takes the
- * padding. Each is rounded up to a whole pixel, which the inline style keeps as written.
+ * padding. With the room goes the scroll padding: `clearance` and `below`, how far the
+ * scroller's lower edge lies below the screen, together, and none for the document's scroller.
+ * Each is rounded up to a whole pixel, which the inline style keeps as written.
  * A document's scroller that holds the spacer `footHeldAbove` gave it keeps that way.
  */
-function markFor(scroller: HTMLElement, clearance: number, byDocument: boolean): Mark {
+function markFor(
+  scroller: HTMLElement,
+  clearance: number,
+  byDocument: boolean,
+  below: number
+): Mark {
+  const scroll = byDocument ? 0 : Math.ceil(clearance + below);
   let held = marks.get(scroller);
   if (held === undefined) {
     const computed = getComputedStyle(scroller);
@@ -692,23 +724,24 @@ function markFor(scroller: HTMLElement, clearance: number, byDocument: boolean):
       (after === "none" || after === "normal") &&
       (box === "block" || (box === "flexbox" && computed.flexDirection === "column"));
     held = spacer
-      ? { room: 0, way: "after" }
-      : { own: Number.parseFloat(computed.paddingBottom) || 0, room: 0, way: "padding" };
+      ? { room: 0, scroll, way: "after" }
+      : { own: Number.parseFloat(computed.paddingBottom) || 0, room: 0, scroll, way: "padding" };
   }
   if (held.way === "after") {
     const own = Number.parseFloat(getComputedStyle(scroller).paddingBottom) || 0;
-    return { room: Math.max(0, Math.ceil(clearance - own)), way: "after" };
+    return { room: Math.max(0, Math.ceil(clearance - own)), scroll, way: "after" };
   }
   return {
     own: held.own,
     room: Math.max(held.own, Math.ceil(clearance)) - held.own,
+    scroll,
     way: "padding",
   };
 }
 
 /** Marks `scroller` with `next` (`markFor`) and gives it the end room that holds: its property,
- *  or its inline bottom padding, its own and the room together. Only a value that changes is
- *  written. */
+ *  or its inline bottom padding, its own and the room together; and its scroll padding. Only a
+ *  value that changes is written. */
 function mark(scroller: HTMLElement, next: Mark): void {
   // A scroller that leaves its padding for the spacer gives the padding up (`footHeldAbove`).
   if (next.way === "after" && marks.get(scroller)?.way === "padding") {
@@ -716,6 +749,7 @@ function mark(scroller: HTMLElement, next: Mark): void {
   }
   if (next.way === "after") writePixels(scroller.style, CLEARANCE_PROPERTY, next.room);
   else writePixels(scroller.style, "padding-bottom", next.own + next.room);
+  writePixels(scroller.style, "scroll-padding-bottom", next.scroll);
   marks.set(scroller, next);
   if (scroller.getAttribute(MARK_ATTRIBUTE) !== next.way) {
     scroller.setAttribute(MARK_ATTRIBUTE, next.way);
@@ -822,18 +856,18 @@ function clearScrollers(): void {
   if (resized) for (const scroller of marks.keys()) unmark(scroller);
   resized = false;
   const next = new Map<HTMLElement, Mark>();
-  for (const [scroller, { byDocument, floats, lo }] of found) {
+  for (const [scroller, { below, byDocument, floats, lo }] of found) {
     const held: PageBand[] = [];
     for (const [element, band] of pageBands) if (scroller.contains(element)) held.push(band);
     // The room above a page element sticky to the document's foot (`footHeldAbove`).
     const above = byDocument ? footHeldAbove(scroller) : undefined;
     if (above !== undefined) {
       const room = Math.ceil(footClearance(above.hi, footCeiling(above.hi, held), floats, gap));
-      if (room > 0) next.set(scroller, { room, way: "after" });
+      if (room > 0) next.set(scroller, { room, scroll: 0, way: "after" });
       continue;
     }
     const clearance = footClearance(lo, footCeiling(lo, held), floats, gap);
-    if (clearance > 0) next.set(scroller, markFor(scroller, clearance, byDocument));
+    if (clearance > 0) next.set(scroller, markFor(scroller, clearance, byDocument, below));
   }
   const kept = new Set<HTMLElement>();
   for (const [scroller, held] of marks) {

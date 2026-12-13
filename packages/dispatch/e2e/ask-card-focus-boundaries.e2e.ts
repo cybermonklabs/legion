@@ -1,7 +1,7 @@
-/** @stack real The ask-card's persistent modes and keyboard focus use the actual app. */
+/** @stack real The ask-card's persistent drafts and keyboard focus use the actual app. */
 import { expectTimeout } from "./expect-timeout";
 import { walkFocus } from "./focus-obscured";
-import { scannedRouteStates } from "./review-routes";
+import { REVIEW_QUESTION_BACK, scannedRouteStates } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { openRouteState } from "./review-state-open";
 import { expect, test } from "./test";
@@ -13,26 +13,44 @@ function reviewedState(key: string) {
   return item;
 }
 
-// SLOW(>=2s): seed, sign in, open Ask back and walk its actual controls.
-test("the focus walk reaches the action of the still-active Ask-back mode", async ({ browser }) => {
+// SLOW(>=2s): seed, sign in, open the question-back draft or choice and walk its actual controls.
+test("the focus walk keeps the question-back draft and reaches its current send action", async ({
+  browser,
+}) => {
   const seed = await seedReviewRoutes({ boundMs: expectTimeout });
   await withAlice(browser, async (page) => {
     const item = reviewedState("inbox/ask-back-open");
+    const state = item.state;
+    if (state === undefined) throw new Error("inbox/ask-back-open has no review state");
     await openRouteState(page, item, seed);
     const card = page.getByTestId("inbox-pane").locator("article[data-ask-card]").first();
-    const field = card.locator('[data-ask-answer][data-asking-back="true"]');
-    const action = card.locator("[data-ask-action]");
+    const field = card.locator("[data-ask-answer]");
+    const action = card.getByRole("button", { exact: true, name: /^Ask back(?: instead)?$/u });
+    await expect(field).toHaveValue(REVIEW_QUESTION_BACK);
+    await expect(action).toHaveCount(1);
+    await expect(action).toBeVisible();
+    const actionName = (await action.innerText()).trim();
+    expect(["Ask back", "Ask back instead"]).toContain(actionName);
+    // The current form's draft or question-shaped choice survives focus leaving its box.
+    await field.focus();
     await expect(field).toBeFocused();
-    await expect(action).toHaveText("Ask back");
+    await page.keyboard.press("Tab");
+    await expect(field).not.toBeFocused();
+    await expect(state.opened(page)).toBeVisible();
+    await expect(field).toHaveValue(REVIEW_QUESTION_BACK);
+    await field.focus();
     const result = await walkFocus(page, {
       route: item.route.name,
-      state: item.state?.name,
-      witness: item.state?.opened(page),
+      state: state.name,
+      witness: state.opened(page),
     });
+    expect(result.stop).not.toBe("state closed");
+    await expect(state.opened(page)).toBeVisible();
     await expect(field).toBeVisible();
-    await expect(action).toHaveText("Ask back");
+    await expect(field).toHaveValue(REVIEW_QUESTION_BACK);
+    await expect(action).toHaveText(actionName);
     expect(result.elements).toContainEqual(
-      expect.objectContaining({ tag: "button", name: "Ask back" })
+      expect.objectContaining({ tag: "button", name: actionName })
     );
   });
 });

@@ -175,10 +175,11 @@ function eachTableOfChangedDescendants(
   return true;
 }
 
-/** The set of each `before`'s tables that `eachChangedTable` has made. Two plugins read each change
- *  of another writer against the same `before` (`proofTableEditingPlugin` and ./table-repair.ts,
- *  `changedTables`), so they share one set. ProseMirror nodes are immutable, so the set for a
- *  `before` never changes, and the map frees it with the old document. */
+/** The set of each `before`'s tables that `tablesOf` has made. `proofTableEditingPlugin` and
+ *  ./table-repair.ts's `changedTables` read another writer's change against the same `before`, and
+ *  ./table-cell-alignment.ts's `noneInHeaderCells` reads every change, so they share one set.
+ *  ProseMirror nodes are immutable, so the set for a `before` never changes, and the map frees it
+ *  with the old document. */
 const tablesOfBefore = new WeakMap<ProseMirrorNode, Set<ProseMirrorNode>>();
 
 /** Calls `visit` with each table `doc` changed against `before`, and the table's position, until
@@ -189,25 +190,28 @@ const tablesOfBefore = new WeakMap<ProseMirrorNode, Set<ProseMirrorNode>>();
  *  range, since the walk looks for a block's node in `before` no more than two blocks past the
  *  block's index in `doc`. With the identity check the walk decides no visit: it only skips the
  *  blocks it finds unchanged, so the set of `before`'s tables is made only when the walk first
- *  reaches a table, once per `before` (`tablesOfBefore`). */
+ *  reaches a table, once per `before` (`tablesOf`). */
 export function eachChangedTable(
   before: ProseMirrorNode,
   doc: ProseMirrorNode,
   visit: (table: ProseMirrorNode, pos: number) => boolean
 ): boolean {
-  let kept = tablesOfBefore.get(before);
   return eachTableOfChangedDescendants(before, doc, 0, (table, pos) => {
-    if (kept === undefined) {
-      const tables = new Set<ProseMirrorNode>();
-      eachTable(before, -1, (old) => {
-        tables.add(old);
-        return true;
-      });
-      tablesOfBefore.set(before, tables);
-      kept = tables;
-    }
-    return kept.has(table) || visit(table, pos);
+    return tablesOf(before).has(table) || visit(table, pos);
   });
+}
+
+/** Each table of `before`, made once for each `before` (`tablesOfBefore`). */
+export function tablesOf(before: ProseMirrorNode): Set<ProseMirrorNode> {
+  const known = tablesOfBefore.get(before);
+  if (known !== undefined) return known;
+  const tables = new Set<ProseMirrorNode>();
+  eachTable(before, -1, (old) => {
+    tables.add(old);
+    return true;
+  });
+  tablesOfBefore.set(before, tables);
+  return tables;
 }
 
 /** Whether each table that `doc` changed against `before` (`eachChangedTable`) lacks nothing but

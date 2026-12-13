@@ -183,6 +183,10 @@ describe("step-records-read.sh", () => {
       ' fix of "k-ci\\nforged"',
       ' fix of "k-ci\\u2028default 9 step reviewer"',
       ' fix of "k-ci##\\u005bset-output]"',
+      " profile legacy",
+      " profile rebuilt",
+      " profile rebuilt at a1b2c3d4e5..-",
+      ' profile legacy at -..b2c3d4e5f6 fix of "ci / go test"',
     ]) {
       const { code, stdout } = read(
         changed(whole, / 3 step tester testing attempt 2 /, (line) => `${line}${tail}`)
@@ -214,6 +218,15 @@ describe("step-records-read.sh", () => {
       " at a1b2c3d4e5..- at a1b2c3d4e5..-",
       " fix of k-ci fix of k-ci",
       "  at a1b2c3d4e5..-",
+      " profile",
+      " profile legacy rebuilt",
+      " profile legacy profile rebuilt",
+      " profile  rebuilt",
+      "  profile legacy",
+      " at a1b2c3d4e5..- profile rebuilt",
+      " fix of k-ci profile rebuilt",
+      " profile r\u00e9built",
+      ` profile ${"r".repeat(129)}`,
     ]) {
       const line = `${run("3 step tester testing attempt 2")}${tail}`;
       const { code, stdout } = read(

@@ -199,11 +199,19 @@ func superviseMany(t *testing.T, cfg config.Config, o overrides, rt *stallingRun
 func runLogging(t *testing.T, cfg config.Config, o overrides) (context.CancelFunc, chan error, *syncBuffer) {
 	t.Helper()
 	logs := &syncBuffer{}
+	_, cancel, done := runTo(t, cfg, o, logs)
+	return cancel, done, logs
+}
+
+// runTo is runLogging with a supplied log buffer. It returns the daemon's context too, so a
+// test of a boot refusal can distinguish that refusal from the daemon being stopped.
+func runTo(t *testing.T, cfg config.Config, o overrides, logs *syncBuffer) (context.Context, context.CancelFunc, chan error) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, cfg, slog.New(slog.NewJSONHandler(logs, nil)), o) }()
-	return cancel, done, logs
+	go func() { done <- run(ctx, cfg, slog.New(slog.NewJSONHandler(logs, nil)), bootEnviron(cfg, o)) }()
+	return ctx, cancel, done
 }
 
 // stopRun cancels a daemon's context, as SIGTERM does, and waits up to bound for run to return on
@@ -711,10 +719,10 @@ func TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt(t *testing.T) 
 	// the halt cancel it.
 	machines := make(chan context.Context, 1)
 	build := o.runtime
-	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source,
+	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
 		machines <- ctx
-		return build(ctx, listener, address, tokens, repository, st, cached)
+		return build(ctx, listener, address, tokens, roleApps, repository, st, cached)
 	}
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))

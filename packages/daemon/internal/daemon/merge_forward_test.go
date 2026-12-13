@@ -106,7 +106,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		publisher.holdBy(func() string { return machine.View().Claim.Session })
 		drainAt(t, runner, 10*time.Minute, "the row's attempt once the session holds the role")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != ask.Message("LEGION-208", "acme/widgets") ||
+		if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != ask.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) ||
 			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the ask once to %s under its row's key", delivered, topic)
 		}
@@ -170,7 +170,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != tester || delivered[0].message != told.Message("LEGION-208", "acme/widgets") ||
+		if len(delivered) != 1 || delivered[0].topic != tester || delivered[0].message != told.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) ||
 			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the landed once to %s under its row's key", delivered, tester)
 		}
@@ -196,7 +196,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != reviewer || delivered[0].message != review.Message("LEGION-208", "acme/widgets") {
+		if len(delivered) != 1 || delivered[0].topic != reviewer || delivered[0].message != review.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) {
 			t.Fatalf("delivered %+v, want the review once to %s", delivered, reviewer)
 		}
 		if left := outboxRows(t, pool); left != 0 {
@@ -204,10 +204,9 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 		}
 	})
 
-	// The merger's landed in merging tells it to merge the new head once the checks the repository
-	// requires pass, and to wait for no approval: a forward merge after the reviewer's approval needs
-	// no new review.
-	t.Run("a landed to the merger in merging waits for no approval", func(t *testing.T) {
+	// The merger's landed in merging is delivered once to the merger's own role topic, as the
+	// message composes it.
+	t.Run("a landed to the merger in merging reaches the merger", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		asked := *landed
 		asked.Phase = phase.Merging
@@ -222,12 +221,8 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != merger {
+		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != told.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) {
 			t.Fatalf("delivered %+v, want the landed once to %s", delivered, merger)
-		}
-		const merge = "at head sha-2 once the checks that the repository requires pass. It needs no new review."
-		if said := delivered[0].message; !strings.Contains(said, merge) || strings.Contains(said, "approval") {
-			t.Fatalf("the merger was told %q, want it to merge %s with no wait for an approval", said, merge)
 		}
 	})
 
@@ -253,13 +248,11 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 // restart whose settings no longer define that role, ends undelivered at the restarted daemon's
 // attempt, its released claim not woken: the boot stopped that role's task (the workflow's
 // stopLostRoles), so the message is no work of the issue's, and its wake would resume a claim
-// whose launch then fails for want of the role (specs' rolePromptPaths). The outbox judges the row
-// by the deployment its daemon's running engine holds (attach, workflow.Engine.Deployment), which
-// this release does not yet take from the settings (workflow.Config.Deployment), so the test sets
-// the outbox's deployment by hand to the one the settings after the restart define
-// (config.Config.Deployment); the row is in the store from before the restart. The control is the
-// same row under the deployment the settings before the restart define, which holds the role: its
-// attempt wakes the released claim, as every held message does.
+// whose launch then fails for want of the role (specs' rolePromptPaths). The restarted daemon's
+// outbox is built with the deployment its settings read (attach), which is what the restart
+// changes here; the row is in the store from before it. The control is the same row under the
+// deployment of the daemon before the restart, which defines the role: its attempt wakes the
+// released claim, as every held message does.
 func TestAMergeForwardMessageQueuedBeforeARestartThatDroppedItsRoleEndsUndelivered(t *testing.T) {
 	t.Parallel()
 	roles := deploymentRoles(t)
@@ -343,7 +336,7 @@ func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != toMerger.Message("LEGION-208", "acme/widgets") ||
+		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != toMerger.Message("LEGION-208", record.PullRequest{Repo: "acme/widgets"}) ||
 			delivered[0].key != record.OutboxKey(id) || delivered[0].keep {
 			t.Fatalf("delivered %+v, want the ask once to %s under its row's key", delivered, merger)
 		}

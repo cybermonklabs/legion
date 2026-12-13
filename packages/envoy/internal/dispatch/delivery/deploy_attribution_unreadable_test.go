@@ -22,7 +22,7 @@ func TestARepositoryGitHubCannotReadStarvesNoOtherRepository(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.answerInstallation("acme/gadgets", http.StatusNotFound)
 	compares := newCompareAnswers(t, fake)
-	rig := &attributionRig{ctx: ctx, pool: pool, compares: compares, r: NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed())}
+	rig := &attributionRig{ctx: ctx, pool: pool, compares: compares, r: NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())}
 
 	merged := time.Now().Add(-48 * time.Hour)
 	unreadable := attributionPassCalls + 1

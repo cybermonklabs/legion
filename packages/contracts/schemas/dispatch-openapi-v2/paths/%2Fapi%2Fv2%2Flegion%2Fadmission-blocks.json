@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "List every project that has a Legion daemon setting, by project key. Each entry carries the newest admission block Dispatch stored and its observation time. Both are null if Dispatch has no block. A project-scoped credential is refused 403 PROJECT_SCOPE.",
+    "description": "List every project that has a Legion daemon setting, by project key. Each entry carries the newest admission block Dispatch stored and its observation time. Both are null if Dispatch has no block. A block carries the daemon's rank where the daemon supplied one. A project-scoped credential is refused 403 PROJECT_SCOPE.",
     "operationId": "getApiV2LegionAdmissionBlocks",
     "parameters": [
       {

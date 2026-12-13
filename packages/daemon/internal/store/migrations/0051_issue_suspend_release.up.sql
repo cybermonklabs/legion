@@ -6,4 +6,7 @@
 -- lifecycle lane would stall on a row no retry can finish. This strips the key from every row
 -- still queued, which leaves each row the close it already was; one written without it is
 -- untouched.
+--
+-- It carries no way back: it changes no column, and the database needs no restore to roll its
+-- release back.
 update outbox set payload = payload - 'release' where kind = 'issue_suspend' and payload ? 'release';

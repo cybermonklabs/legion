@@ -28,7 +28,7 @@ export function ThreadLine({
   children: (line: string | undefined) => ReactNode;
   thread: MyReplyRow;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(thread.deleted_at, thread.deleted_by);
   const deleted = postDeletion(thread);
   return deleted === null ? (
     <PlainText
@@ -93,7 +93,7 @@ export function ThreadTitle({
   selected?: boolean;
   thread: MyReplyRow;
 }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(thread.deleted_at, thread.deleted_by);
   const openInPlace =
     onOpen === undefined
       ? undefined
@@ -122,6 +122,7 @@ export function ThreadTitle({
         source={textSourceOf(textSourceKind(thread.kind), thread.thread_id, thread.issue?.key)}
         surface="inbox-thread-title"
         tree={thread.subject_tree}
+        wholeText
       />
     ) : (
       <span className="inline min-w-0 truncate italic" data-post-deleted="" title={deletedWords}>

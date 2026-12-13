@@ -291,12 +291,36 @@ YAML
 #!/usr/bin/env bash
 docker run --rm --cpus 1 --memory 256m "\$kind_busybox" true
 YAML
+  # The role proof starts its own Postgres and runs its driver on the lib's busybox image.
+  cat > "$root/scripts/e2e/role-profile-kind.sh" <<YAML
+#!/usr/bin/env bash
+pg_image=$REGISTRY@$NATS
+docker run -d "\$pg_image" postgres
+docker run --rm "\$kind_busybox" true
+YAML
+  # The upgrade proof starts its own Postgres, and pulls and runs the worker image of the commit
+  # under test, which IMAGE_FROM covers.
+  cat > "$root/scripts/e2e/automatic-upgrade-kind.sh" <<YAML
+#!/usr/bin/env bash
+pg_image=$REGISTRY@$NATS
+docker run -d "\$pg_image" postgres
+docker pull --quiet "\$image"
+docker run -d --entrypoint sleep "\$image" infinity
+YAML
   # The shape of the real tar-pin.sh: each container's image is a variable the same file assigns
   # a literal reference to.
   cat > "$root/scripts/e2e/tar-pin.sh" <<YAML
 #!/usr/bin/env bash
 alpine_image=$REGISTRY@$NATS
 docker run --rm --cpus 1 --memory 1g "\$alpine_image" true
+YAML
+  # The boot-recovery script pulls nginx_image from its literal default_image source.
+  # Like the other reached scripts, it uses a digest this fixture already holds.
+  cat > "$root/scripts/e2e/broker-boot-recovery.sh" <<YAML
+#!/usr/bin/env bash
+default_image=$REGISTRY@$NATS
+nginx_image=\$default_image
+docker pull -q "\$nginx_image" >/dev/null
 YAML
   echo "$root"
 }

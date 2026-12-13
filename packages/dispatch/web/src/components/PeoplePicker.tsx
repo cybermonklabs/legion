@@ -20,6 +20,7 @@ import {
   pageMutedText,
   pageQuietText,
   textMutedOnSurface,
+  textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
@@ -145,7 +146,9 @@ export function PeoplePicker({
                 >
                   {login}
                   {login === assignee ? (
-                    <span className={tooltips ? textMutedOnSurface : ON_PAGE.qualifier}>
+                    // The row turns surface-muted under the pointer and the focus, where the
+                    // plain muted grey falls under AA, so the qualifier keeps the stronger shade.
+                    <span className={tooltips ? textMutedOnSurfaceMuted : ON_PAGE.qualifier}>
                       {" "}
                       · assignee
                     </span>

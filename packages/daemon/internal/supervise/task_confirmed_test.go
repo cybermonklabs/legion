@@ -3,9 +3,9 @@ package supervise
 import "testing"
 
 // A turn that starts on the task the daemon gave the agent tells the workflow the agent took it
-// (Deps.TaskConfirmed): a root whose wait that untaken task held is decided on that fact rather
-// than at the next tick. Nothing else is told of: a turn with no delivery to confirm, and a turn
-// that confirms a delivery the write failed for, tell no one.
+// (Deps.TaskConfirmed): a root whose wait that untaken task held is decided at the pass that fact
+// owes rather than at the next tick. Nothing else is told of: a turn with no delivery to confirm,
+// and a turn that confirms a delivery the write failed for, tell no one.
 func TestATurnThatTakesItsTaskTellsTheWorkflow(t *testing.T) {
 	h := newBareHarness(t)
 	var confirmed []Claim
