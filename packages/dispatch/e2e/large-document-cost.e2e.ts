@@ -872,7 +872,7 @@ async function scrollAndType(page: Page) {
     await page.mouse.wheel(0, delta);
     // The page function waits until the wheel leaves two still frames, so it reads a settled scroll.
     const click = await editor.evaluate(
-      async (editor, { last, top, x, y }) => {
+      async (editor, { last, top, x, y, middleColumn }) => {
         const port = document.scrollingElement;
         if (!port) throw new Error("the document has no scroll port");
         // Wheels run asynchronously. Wait for movement and two frames at the new offset.
@@ -914,6 +914,11 @@ async function scrollAndType(page: Page) {
         // The click goes to the middle of the paragraph's part on screen, not to the probe
         // point: a probe can hit a paragraph within a few pixels of its edge, and a version the
         // server writes before the click can move the paragraph that far.
+        // Every other click goes to the paragraph's horizontal middle, not the probe's column:
+        // ProseMirror reads a press within 10 px and 500 ms of the one before as a double click,
+        // and the next as a triple click, which selects the whole paragraph. Over paragraphs of
+        // one height, or one paragraph taller than the screen, clicks in one column can each land
+        // a few pixels from the last.
         for (let offset = 0; offset < innerHeight; offset += 4) {
           for (const at of [startY + offset, startY - offset]) {
             const block = document.elementFromPoint(x, at)?.closest("p");
@@ -921,7 +926,7 @@ async function scrollAndType(page: Page) {
               const rect = block.getBoundingClientRect();
               const middle = (Math.max(rect.top, 0) + Math.min(rect.bottom, innerHeight)) / 2;
               return {
-                x,
+                x: middleColumn ? rect.left + rect.width / 2 : x,
                 y: middle,
                 text: window.__largeDocumentCost.textOf(block),
                 top: previous,
@@ -931,7 +936,7 @@ async function scrollAndType(page: Page) {
         }
         throw new Error(`no on-screen paragraph after scrolling to ${previous}`);
       },
-      { last, top, x: start.x, y: start.y }
+      { last, top, x: start.x, y: start.y, middleColumn: step % 2 === 1 }
     );
     top = click.top;
     if (!click.text) throw new Error(`the paragraph clicked after wheel ${step + 1} was empty`);
