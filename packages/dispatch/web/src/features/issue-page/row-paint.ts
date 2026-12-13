@@ -127,15 +127,21 @@ export class RowPaint {
    *  brings, and every row `under` the anchor still waiting to be drawn, is queued as the act's
    *  (`add`, `expedite`). The anchor's own row, shown with older props than its newest, is drawn
    *  in the commit's own task apart from the rest (`endCommit`), and the rest in the act's task
-   *  as far as `ACT_TASK_MS` goes, nearest the anchor first in `keys`, the outline's rows in their
-   *  order (`#drawAct`), then in the queue's slices before the rows no act needs. */
-  actInCommit(anchor: string | undefined, keys: readonly string[], under: readonly string[]): void {
+   *  as far as `ACT_TASK_MS` goes, nearest row `from` first - the anchor, or the row the reader is
+   *  at where the act leaves the focus away from the anchor's row - in `keys`, the outline's rows
+   *  in their order (`#drawAct`), then in the queue's slices before the rows no act needs. */
+  actInCommit(
+    anchor: string | undefined,
+    keys: readonly string[],
+    under: readonly string[],
+    from: string | undefined
+  ): void {
     if (!this.#inAct) this.#actStart = performance.now();
     this.#inCommitUntil = 0;
     this.#inAct = true;
     this.#actQueued = false;
     this.#actAnchor = anchor;
-    this.#actFrom = placeIn(anchor, keys, this.#actFrom?.order);
+    this.#actFrom = placeIn(from, keys, this.#actFrom?.order);
     if (under.length === 0) return;
     const held = new Set(under);
     for (const key of this.#due.values()) {

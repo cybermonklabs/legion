@@ -16511,6 +16511,77 @@ test("a reader's act on many rows draws in its own task the rows nearest the rea
   }
 });
 
+// A press on a fold control leaves the focus where it was, so the rows the fold brings are drawn
+// nearest the row the reader is at - here the focused row, on screen under the branch, which the
+// page holds in place as rows are drawn above it (`readers-row.ts`) - and not nearest the branch.
+// Drawn from the branch, the act's own task drew the branch's first rows, which went above the
+// screen, and the queue's later tasks drew each of the rest between those and the focused row, on
+// the screen, so the screen showed the act's result only once every one of its rows was drawn.
+// The rows are stacked on the page (`rowsStackedOnThePage`); the frames and the timers are held,
+// so no later task draws anything; and the page's clock moves 20 ms for each row drawn and at
+// nothing else, so the act's task, 50 ms from its render (`row-paint.ts`'s `ACT_TASK_MS`), draws
+// three of the branch's six rows.
+test("a fold control pressed on a branch above the focused row draws first the rows nearest that row", async () => {
+  setViewport(1440);
+  const replies = Array.from({ length: 6 }, (_unused, at) => `reply-${at + 1}`);
+  const page = rowsStackedOnThePage();
+  const frames = framesByHand();
+  let clock: { readonly mockRestore: () => void } | undefined;
+  try {
+    jest.useFakeTimers();
+    const view = renderTree(
+      issueOf([
+        {
+          ...addressedComment("branch", "The branch the press unfolds."),
+          children: replies.map((id) => addressedComment(id, `The ${id} words.`)),
+        },
+        addressedComment("reader", "The row the reader is at."),
+      ])
+    );
+    const { container } = view;
+    // The frame and the task after the render draw the rows, the opening's frame puts the focus
+    // on the first, and the task after that ends the draw.
+    await frames.run();
+    await jump(0);
+    await frames.run();
+    await jump(0);
+    expect(drawnRowIds(container), "the branch was not drawn folded").toEqual(["branch", "reader"]);
+    await pressOnFocus("j");
+    expect(focusedRow(container), "j did not move the focus under the branch").toBe("reader");
+    const control = rowsFor(container, "branch")[0]?.querySelector<HTMLElement>(
+      "button[data-node-bullet]"
+    );
+    expect(control?.getAttribute("aria-label"), "the branch drew no Unfold").toBe(
+      CONTROL_LABELS.unfold
+    );
+    clock = spyOn(performance, "now").mockImplementation(
+      () => 20 * container.querySelectorAll("[data-node-row]").length
+    );
+    await act(async () => control?.click());
+    expect(focusedRow(container), "the press moved the focus").toBe("reader");
+    expect(
+      drawnRowIds(container),
+      "the press's own task drew other rows than the three nearest the focused row"
+    ).toEqual(["branch", "reply-4", "reply-5", "reply-6", "reader"]);
+    clock.mockRestore();
+    clock = undefined;
+    await waitForRows(container);
+    expect(drawnRowIds(container), "the queue did not draw every row the press brings").toEqual([
+      "branch",
+      ...replies,
+      "reader",
+    ]);
+  } finally {
+    cleanUpInOrder(
+      cleanup,
+      () => clock?.mockRestore(),
+      realClock,
+      () => frames.restore(),
+      () => page.restore()
+    );
+  }
+});
+
 // A drawn row whose change still waits to be drawn shows its last drawn state, and its fold
 // control does what that state shows (`TreeRows.tsx`'s `actions`): here a read brings an open
 // question under a folded branch, the fold draws the path to it open, and the branch's row waits

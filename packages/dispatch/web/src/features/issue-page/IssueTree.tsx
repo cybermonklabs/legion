@@ -329,21 +329,30 @@ export function IssueTree({
   // The reader's acts on the tree - a fold, the cycle key, a zoom, a branch's counted line, a key
   // that takes them to a node - each counted, so each is a commit of its own. The row the act is
   // made from, where it is drawn already, is drawn again in the act's own task, apart from the
-  // rest; the act's task then draws the rest of what it changes or brings, nearest that row
+  // rest; the act's task then draws the rest of what it changes or brings, nearest the reader
   // first, until it has run a bounded time since the act's render, and the queue's slices draw
   // what is left before the rows no act needs (`RowPaint`'s `actInCommit`): whatever reads the
   // tree once an act on a few dozen rows is over reads all it drew, and a larger act draws its
-  // result where the reader is first. That row is the node the act names - the branch a fold
-  // control or a key folds, the node a key takes the reader to - else the focused row, else the
-  // row the reader is at as the act is made (`readersRow`).
+  // result where the reader is first. The row the act is made from is the node the act names -
+  // the branch a fold control or a key folds, the node a key takes the reader to - else the
+  // focused row, else the row the reader is at as the act is made (`readersRow`). A fold leaves
+  // the focus where it was, so its rows are drawn nearest the row the reader is at as it is made,
+  // where there is one, rather than nearest the branch: the page holds that row in place as rows
+  // are drawn above it, so from a branch above it the rows nearest the branch went above the
+  // screen, and each row drawn after them went onto the screen between them and the reader's row.
   const [acts, setActs] = useState(0);
   const actsDrawn = useRef(acts);
-  const actedFrom = useRef<{ readonly node?: string; readonly row?: string }>({});
-  const actOnTree = useCallback((node?: string) => {
-    actedFrom.current =
-      node === undefined
-        ? { row: readersRow(body.current)?.row.getAttribute("data-row-key") ?? undefined }
-        : { node };
+  const actedFrom = useRef<{
+    readonly fold: boolean;
+    readonly node?: string;
+    readonly row?: string;
+  }>({ fold: false });
+  const actOnTree = useCallback((node?: string, fold = false) => {
+    const row =
+      node === undefined || fold
+        ? (readersRow(body.current)?.row.getAttribute("data-row-key") ?? undefined)
+        : undefined;
+    actedFrom.current = { fold, node, row };
     setActs((held) => held + 1);
   }, []);
   // The row the reader is at keeps its place on screen for the tree's life, whatever the rows
@@ -605,7 +614,7 @@ export function IssueTree({
   // delete and their Fold would do nothing (`tree-fold.ts`'s `closed`).
   const unfold = useCallback(
     (id: string, open: boolean) => {
-      actOnTree(id);
+      actOnTree(id, true);
       setOpened((held) => {
         const branches = new Set(held.branches);
         const closed = new Set(held.closed);
@@ -640,7 +649,7 @@ export function IssueTree({
   );
   const openDeeper = useCallback(
     (id: string) => {
-      actOnTree(id);
+      actOnTree(id, true);
       setOpened((held) => ({
         branches: held.branches,
         closed: held.closed,
@@ -987,7 +996,7 @@ export function IssueTree({
   const lastKeys = useRef<ReadonlySet<string>>(new Set());
   const replaces = !pending && replacesRows(lastKeys.current, rowKeys);
   if (acts !== actsDrawn.current) {
-    const { node, row } = actedFrom.current;
+    const { fold, node, row } = actedFrom.current;
     const named = node === undefined ? undefined : nodeRowOf(rows, node);
     const anchor =
       named !== undefined
@@ -1001,7 +1010,12 @@ export function IssueTree({
     const level = rows[at]?.level ?? Number.POSITIVE_INFINITY;
     let end = at + 1;
     while (at !== -1 && end < rows.length && (rows[end]?.level ?? 0) > level) end += 1;
-    paint.actInCommit(anchor, keys, at === -1 ? [] : keys.slice(at + 1, end));
+    paint.actInCommit(
+      anchor,
+      keys,
+      at === -1 ? [] : keys.slice(at + 1, end),
+      fold && row !== undefined && rowKeys.has(row) ? row : anchor
+    );
   } else {
     paint.drawInCommit(replaces ? "slice" : "none");
   }
