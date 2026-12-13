@@ -14,7 +14,9 @@
  * definition it dropped the container with the block and every word around it, the same loss of a
  * reader's text the lazy line used to cause. `remarkHtmlBlockParagraphs` draws each block of HTML
  * as a paragraph whose one child is that block's text as an inline `html` node, so it draws in
- * place, keeps its container, and serializes back to the markdown it was written as (#2507).
+ * place and keeps its container (#2507). It serializes back to the markdown it was written as,
+ * except that the writers put the empty link `[]()` before such a node where its paragraph's first
+ * line, as written, would open a block of HTML again (`../src/html-first-line.ts`).
  *
  * Every case runs in both engines this package builds: the read-write parse the editor shares and
  * the read-only parse Dispatch draws a comment and a past version with.
@@ -63,14 +65,14 @@ type Case = [name: string, markdown: string, tree: string, written: string];
 const htmlParagraph = (value: string) => `paragraph[html(${JSON.stringify(value)})]`;
 
 const documentLevel: Case[] = [
-  ["a lone open tag", "<div>\n", `doc[${htmlParagraph("<div>")}]`, "<div>\n"],
+  ["a lone open tag", "<div>\n", `doc[${htmlParagraph("<div>")}]`, "[]()<div>\n"],
   [
     "an open and a close tag",
     "<div>\n</div>\n",
     `doc[${htmlParagraph("<div>\n</div>")}]`,
     "<div>\n</div>\n",
   ],
-  ["a comment", "<!-- c -->\n", `doc[${htmlParagraph("<!-- c -->")}]`, "<!-- c -->\n"],
+  ["a comment", "<!-- c -->\n", `doc[${htmlParagraph("<!-- c -->")}]`, "[]()<!-- c -->\n"],
   [
     "one tag and its text",
     "<div>x</div>\n",
@@ -89,31 +91,32 @@ const documentLevel: Case[] = [
     `doc[${htmlParagraph("<script>x</script>")}]`,
     "<script>x</script>\n",
   ],
-  ["a processing instruction", "<?x?>\n", `doc[${htmlParagraph("<?x?>")}]`, "<?x?>\n"],
-  ["a declaration", "<!X>\n", `doc[${htmlParagraph("<!X>")}]`, "<!X>\n"],
+  ["a processing instruction", "<?x?>\n", `doc[${htmlParagraph("<?x?>")}]`, "[]()<?x?>\n"],
+  ["a declaration", "<!X>\n", `doc[${htmlParagraph("<!X>")}]`, "[]()<!X>\n"],
   [
     "a CDATA section",
     "<![CDATA[x]]>\n",
     `doc[${htmlParagraph("<![CDATA[x]]>")}]`,
-    "<![CDATA[x]]>\n",
+    "[]()<![CDATA[x]]>\n",
   ],
   [
     "a block after a paragraph",
     "a\n\n<div>\n",
     `doc[paragraph["a"], ${htmlParagraph("<div>")}]`,
-    "a\n\n<div>\n",
+    "a\n\n[]()<div>\n",
   ],
   // The up-to-three spaces a block may open with are block syntax: micromark takes them into the
   // block's token, and the Dispatch server, reading the same line as the inline HTML it is,
   // reads a paragraph whose leading whitespace is not its text. The drawn paragraph holds the
-  // tag alone, so the two readers agree and the markdown writes back as it came.
+  // tag alone, so the two readers agree, and the markdown writes back without those spaces and
+  // with the empty link before the tag.
   [
     "a block opening one space in",
     " </script>\n",
     `doc[${htmlParagraph("</script>")}]`,
-    "</script>\n",
+    "[]()</script>\n",
   ],
-  ["a block opening three spaces in", "   <b>\n", `doc[${htmlParagraph("<b>")}]`, "<b>\n"],
+  ["a block opening three spaces in", "   <b>\n", `doc[${htmlParagraph("<b>")}]`, "[]()<b>\n"],
   [
     "a block of more than one line keeps every line after its first",
     "  <div>\n  foo\n  </div>\n",
@@ -128,24 +131,24 @@ const documentLevel: Case[] = [
  * marker, as every bullet list in this package does, and a typed block with its minted id.
  */
 const containers: Case[] = [
-  ["a block quote", "> <div>\n", `doc[blockquote[${htmlParagraph("<div>")}]]`, "> <div>\n"],
+  ["a block quote", "> <div>\n", `doc[blockquote[${htmlParagraph("<div>")}]]`, "> []()<div>\n"],
   [
     "a list item",
     "- <div>\n",
     `doc[bullet_list[list_item[${htmlParagraph("<div>")}]]]`,
-    "* <div>\n",
+    "* []()<div>\n",
   ],
   [
     "a footnote definition",
     "[^f]: <div>\n",
     `doc[footnote_definition[${htmlParagraph("<div>")}]]`,
-    "[^f]: <div>\n",
+    "[^f]: []()<div>\n",
   ],
   [
     "a typed block",
     ":::callout{}\n<div>\n:::\n",
     `doc[callout[${htmlParagraph("<div>")}]]`,
-    ":::callout{#b1}\n<div>\n:::\n",
+    ":::callout{#b1}\n[]()<div>\n:::\n",
   ],
   [
     "a quoted block of two lines",
@@ -197,7 +200,7 @@ const unchanged: Case[] = [
     "a comment still interrupts a quoted paragraph",
     "> a\n<!-- c -->\n",
     `doc[blockquote[paragraph["a"]], ${htmlParagraph("<!-- c -->")}]`,
-    "> a\n\n<!-- c -->\n",
+    "> a\n\n[]()<!-- c -->\n",
   ],
   [
     "a written continuation prefix reads as it did",
@@ -243,7 +246,7 @@ const markSpans: Case[] = [
     "a block-level mark span is read before a block of HTML is drawn",
     '<span data-dispatch="ask" data-id="x">\n\n<div>\n\n</span>\n',
     'doc[paragraph[html("<div>")]]',
-    "<div>\n",
+    "[]()<div>\n",
   ],
   [
     "a block-level mark span around text reads as it did",

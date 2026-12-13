@@ -168,20 +168,22 @@ await test("with rawHtml 'text', a body of comments written against each other c
   );
 });
 
-await test("a parse with no policy draws raw HTML as its own text and writes it back unchanged", async () => {
+await test("a parse with no policy draws raw HTML as its own text and writes it back after an empty link", async () => {
   const { parseMarkdown, serializeMarkdown } = await createHeadlessProof();
   // A document passes no policy. Its block of raw HTML is drawn as a paragraph holding the same
   // characters (`remarkHtmlBlockParagraphs`), so a past version draws instead of failing, and
-  // the paragraph writes back as the bytes its author wrote.
+  // the paragraph writes back as the bytes its author wrote, after the empty link `[]()` that
+  // keeps its first line from opening a block of HTML again (`../html-first-line.ts`).
   const source = '**Bold** text\n\n<!-- legion: {"session":"s1"} -->';
   const doc = parseMarkdown(source);
   assert(
     rawHtmlOf(doc).join("") === '<!-- legion: {"session":"s1"} -->',
     "Expected the comment to be drawn as raw HTML of its own characters"
   );
+  const written = '**Bold** text\n\n[]()<!-- legion: {"session":"s1"} -->';
   assert(
-    serializeMarkdown(doc).trim() === source,
-    `Expected the document to write back unchanged, got ${JSON.stringify(serializeMarkdown(doc))}`
+    serializeMarkdown(doc).trim() === written,
+    `Expected the document to write back as ${JSON.stringify(written)}, got ${JSON.stringify(serializeMarkdown(doc))}`
   );
 });
 
