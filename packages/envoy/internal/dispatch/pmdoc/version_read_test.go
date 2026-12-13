@@ -2,9 +2,12 @@ package pmdoc
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -213,10 +216,11 @@ func readPair(t *testing.T, a, b string) []bool {
 	return same
 }
 
-// spellingInputs is the text each version of go-spelled-versions.json was rendered from, by its
-// name: each two-build spelling class in both its spellings, alone and in a quote, a list item and
-// two typed blocks, three versions of one document of every container, and each corpus text.
-func spellingInputs(t *testing.T) map[string]string {
+// spellingInputs is the text each version of go-spelled-versions.json was rendered from, and each
+// version TestWriteEngineSpellings writes, by its name: each two-build spelling class in both its
+// spellings, alone and in a quote, a list item and two typed blocks, three versions of one document
+// of every container, and each text of the directory corpus.
+func spellingInputs(t *testing.T, corpus string) map[string]string {
 	t.Helper()
 	pairs := [][2]string{
 		{"See [**RFC** [7231]](https://x.test) for details.\n", "See [**RFC** \\[7231\\]](https://x.test) for details.\n"},
@@ -253,7 +257,7 @@ func spellingInputs(t *testing.T) map[string]string {
 				"\nKept content before change.[^keep]\n::::::::\n\n[^keep]: Note.\n\nAn unrelated paragraph.\n"
 		}
 	}
-	paths, err := filepath.Glob("testdata/corpus/*.md")
+	paths, err := filepath.Glob(filepath.Join(corpus, "*.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,6 +271,80 @@ func spellingInputs(t *testing.T) map[string]string {
 	return inputs
 }
 
+// writeEngineSpellings and engineSpellingsCorpus make TestWriteEngineSpellings write the fixture
+// the comparator of block readings on main reads as the engine writer's spellings (its pmdoc
+// testdata/engine-spelled-versions.json), from that branch's corpus, so both builds render the
+// same texts:
+//
+//	go test ./internal/dispatch/pmdoc/ -run '^TestWriteEngineSpellings$' -args -write-engine-spellings=<file> -engine-spellings-corpus=<main's pmdoc testdata/corpus>
+var (
+	writeEngineSpellings  = flag.String("write-engine-spellings", "", "write this build's rendering of each spelling input to this file")
+	engineSpellingsCorpus = flag.String("engine-spellings-corpus", filepath.Join("testdata", "corpus"), "the directory of corpus texts TestWriteEngineSpellings renders")
+)
+
+// spellingIDs mints the block ids of one text from a counter, spelling-1 first. A reader that
+// mints them the same way gives each block of the same tree the same id, so a typed block whose
+// text names no id is written with the same id by both builds and two spellings of one tree read
+// the same.
+func spellingIDs() func() string {
+	minted := 0
+	return func() string {
+		minted++
+		return fmt.Sprintf("spelling-%d", minted)
+	}
+}
+
+// TestWriteEngineSpellings writes, only with -write-engine-spellings, each spelling input as this
+// build's writer, the editor's engine, writes it: read with ParseRenderingWithBlockIDs and the
+// text's own spellingIDs, written with RenderWithBlockOffsets, with the type and range of each
+// block the writer listed, in the order of the inputs' names, beside RendererVersion. A text the
+// engine refuses to read or write is left out.
+func TestWriteEngineSpellings(t *testing.T) {
+	if *writeEngineSpellings == "" {
+		t.Skip("writes its fixture only with -write-engine-spellings")
+	}
+	type spelledBlock struct {
+		Type string `json:"type"`
+		From int    `json:"from"`
+		To   int    `json:"to"`
+	}
+	type spelledVersion struct {
+		Name     string         `json:"name"`
+		Markdown string         `json:"markdown"`
+		Blocks   []spelledBlock `json:"blocks"`
+	}
+	inputs := spellingInputs(t, *engineSpellingsCorpus)
+	var versions []spelledVersion
+	for _, name := range slices.Sorted(maps.Keys(inputs)) {
+		tree, err := ParseRenderingWithBlockIDs(inputs[name], spellingIDs())
+		if err != nil {
+			t.Logf("%s: the engine refuses to read it: %v", name, err)
+			continue
+		}
+		markdown, offsets, err := RenderWithBlockOffsets(tree)
+		if err != nil {
+			t.Logf("%s: the engine refuses to write it: %v", name, err)
+			continue
+		}
+		version := spelledVersion{Name: name, Markdown: markdown}
+		for _, offset := range offsets {
+			version.Blocks = append(version.Blocks, spelledBlock{Type: offset.Type, From: offset.From, To: offset.To})
+		}
+		versions = append(versions, version)
+	}
+	bytes, err := json.Marshal(struct {
+		RendererVersion int              `json:"rendererVersion"`
+		Versions        []spelledVersion `json:"versions"`
+	}{RendererVersion, versions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(*writeEngineSpellings, bytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("inputs=%d written=%d refused=%d bytes=%d", len(inputs), len(versions), len(inputs)-len(versions), len(bytes))
+}
+
 // Two spellings of one tree read the same, block by block: this build's rendering and the Go
 // writer's of each text, read with this build's parser. Each two-build spelling class (escapes,
 // character references, table padding, bullet markers, rules, empty attributes, autolinks, blank
@@ -275,7 +353,7 @@ func spellingInputs(t *testing.T) map[string]string {
 // apart is counted. A strong mark's two delimiters read the same too.
 func TestTwoSpellingsOfOneTreeReadTheSame(t *testing.T) {
 	t.Parallel()
-	inputs := spellingInputs(t)
+	inputs := spellingInputs(t, filepath.Join("testdata", "corpus"))
 	required, corpus, corpusApart := 0, 0, 0
 	for _, version := range goSpelledVersions(t) {
 		input, known := inputs[version.Name]
