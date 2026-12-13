@@ -25,7 +25,7 @@ import {
   quotedListSpacingHandlers,
   quotedListSpacingJoin,
 } from "./quoted-list-spacing.js";
-import { tableContinuationJoin } from "./table-continuation.js";
+import { continuesTable, tableContinuationJoin } from "./table-continuation.js";
 import { writtenFootnoteHandlers } from "./written-footnotes.js";
 
 const directive = directiveToMarkdown().handlers?.containerDirective;
@@ -150,6 +150,27 @@ function sublistOnMarkerLineAfterTable(
   };
 }
 
+/** A table continuation needs a blank line, so the item already reads spread. Write its other
+ *  gaps as spread on the first pass too, without changing the document handed to the writer. */
+function spreadTableItems(
+  node: Parameters<typeof defaultHandlers.list>[0]
+): Parameters<typeof defaultHandlers.list>[0] {
+  let children: typeof node.children | undefined;
+  for (let index = 0; index < node.children.length; index++) {
+    const item = node.children[index];
+    if (item.spread === true) continue;
+    for (let block = 1; block < item.children.length; block++) {
+      if (item.children[block - 1].type !== "table" || !continuesTable(item.children[block])) {
+        continue;
+      }
+      children ??= node.children.slice();
+      children[index] = { ...item, spread: true };
+      break;
+    }
+  }
+  return children === undefined ? node : { ...node, children };
+}
+
 /** An ordered list's start as its marker can carry it: a whole number from 0 to the largest,
  *  else 1, as a list whose start no marker carries reads back from 1. CommonMark reads only the
  *  first marker's number, so where the numbers would pass the largest, every item repeats the
@@ -163,7 +184,7 @@ const list: Handle = (node, parent, state, info) => {
     index > 0 &&
     siblings[index] === node &&
     siblings[index - 1]?.type === "table";
-  const shaped = afterTable ? sublistOnMarkerLineAfterTable(node) : node;
+  const shaped = spreadTableItems(afterTable ? sublistOnMarkerLineAfterTable(node) : node);
   const beforeTable = afterTable ? siblings[index - 2] : undefined;
   const first = shaped.children[0];
   // A lone `-` ends a standalone table in older readers; `*` and `+` become refused body rows.

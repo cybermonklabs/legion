@@ -575,3 +575,26 @@ test("a single empty item after a standalone table uses a compatible bullet", ()
   }
   roundTrip("* intro\n  | a | b |\n  | - | - |\n  *\n\nNext.\n");
 });
+
+test("a required table gap is stable on the first write of an edited tight item", () => {
+  for (const rows of ["|   |   |\n| - | - |\n| a | b |", "| a | b |\n| - | - |\n|   |   |"]) {
+    const table = rows
+      .split("\n")
+      .map((line) => `    ${line}`)
+      .join("\n");
+    const settled = read(`- top\n  - Intro\n\n${table}\n\n    &#x20;end\n`);
+    const tighten = (node: DocumentJSON): DocumentJSON => ({
+      ...node,
+      ...(node.type === "list_item" && node.content?.some((child) => child.type === "table")
+        ? { attrs: { ...node.attrs, spread: false } }
+        : {}),
+      ...(node.content === undefined ? {} : { content: node.content.map(tighten) }),
+    });
+    const edited = tighten(settled);
+    const before = JSON.stringify(edited);
+    const first = write(edited);
+    expect(JSON.stringify(edited)).toBe(before);
+    expect(read(first)).toEqual(settled);
+    expect(write(read(first))).toBe(first);
+  }
+});

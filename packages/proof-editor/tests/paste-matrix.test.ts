@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { documentFromJSON } from "../src/document-json";
+import { createHeadlessProof } from "../src/lib-headless";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
 import {
@@ -287,7 +289,18 @@ test("a seeded column carries the alignment its spec spells", async () => {
   );
 });
 
-function runCase({ clipboard, copyCells, hardBreaks, rows, spec, stored, target }: PasteCase) {
+async function runCase({
+  clipboard,
+  copyCells,
+  hardBreaks,
+  reading,
+  rows,
+  spec,
+  stored,
+  target,
+}: PasteCase) {
+  const engine =
+    reading === undefined ? undefined : await createHeadlessProof({ blockSchema, blockId: null });
   return withMarksEditor(
     spec,
     ({ handle, view }) => {
@@ -301,7 +314,16 @@ function runCase({ clipboard, copyCells, hardBreaks, rows, spec, stored, target 
       // reset a column's alignment names the column here, before the markdown comparison reads
       // the same loss as a changed delimiter row.
       expect(columnAlignments(view)).toEqual(delimiterAlignments(stored));
-      expect(withoutWriterStyle(handle.getMarkdown())).toBe(withoutWriterStyle(stored));
+      const before = view.state.doc.toJSON();
+      const written = handle.getMarkdown();
+      expect(view.state.doc.toJSON()).toEqual(before);
+      if (reading === undefined || engine === undefined) {
+        expect(withoutWriterStyle(written)).toBe(withoutWriterStyle(stored));
+      } else {
+        const back = engine.parseMarkdown(written, "space", "refuse", false);
+        expect(back.eq(documentFromJSON(engine.schema, reading))).toBe(true);
+        expect(engine.serializeMarkdown(back)).toBe(written);
+      }
       if (hardBreaks !== undefined) expect(hardBreakCount(view)).toBe(hardBreaks);
       if (rows !== undefined) expect(drawnRows(view)).toEqual(rows as string[][]);
     },

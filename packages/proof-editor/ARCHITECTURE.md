@@ -17,6 +17,7 @@
 - `src/written-values.ts` and `src/quoted-list-spacing.ts`: serializer values and flow boundaries.
   Typed-block and footnote lines inside a tight item must not add blank lines that spread it, except where a blank line is necessary to keep two blocks apart.
   Empty list markers after tables also preserve reads by older server builds: two nested markers share one line, and a single empty bullet after a standalone table uses `-`.
+  When a table requires a blank line before its next block, its item already reads spread; the writer spaces the item's other blocks the same way on its first pass.
   These rules change only the writing, not the document or parser.
 
 - `src/engine-host.ts`: the request/answer interface embedded by the Go adapter.
