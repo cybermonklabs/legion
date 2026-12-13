@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type twoTreeBuild struct {
@@ -779,7 +781,18 @@ func writeTwoTreePairing(t *testing.T, input *twoTreeInputs, runs ...twoTreeRun)
 
 func (r *lateCompletionLive) observeTwoTreeRuntimeBuild() {
 	h := r.twoTree
-	before := h.pane(r.token(claim.RoleImplementer))
+	token := r.token(claim.RoleImplementer)
+	// After a daemon swap the implementer can still be in the relaunch the current daemon's own
+	// supervision started for a pane of another contract; its build is read once it has registered
+	// on the current helpers and its turn has ended.
+	r.await("the implementer to register on the current helpers", 2*time.Minute, func() bool {
+		return slices.ContainsFunc(h.daemon.claims(), func(c api.OperatorClaim) bool {
+			return c.Token == token && c.Session != "" && c.Locator != nil && c.Locator.Tmux != nil &&
+				c.PluginContract == h.helper.Contract &&
+				(c.State == string(supervise.StateIdle) || c.State == string(supervise.StateReady))
+		})
+	})
+	before := h.pane(token)
 	result, _ := r.repeatCompletion(claim.RoleImplementer, "record the actual plugin runtime build for this pairing", map[string]any{"op": "read_build"})
 	h.observe("read-build-result", map[string]any{"claim": twoTreeClaimEvidence(before.Claim),
 		"hostPID": before.HostPID, "hostStart": before.HostStart, "toolError": result.isError, "raw": result.text})
