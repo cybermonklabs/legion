@@ -6,22 +6,23 @@ package api
 import (
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// mountedRereadBuckets are the two stores' shared reread sizings at MinReplicas: cmd/cipherd
-// divides the Secret Manager fleet budget under gcp-secret-manager and the default one
-// otherwise, and RereadOverallFor derives each pod's own bucket from whichever of the two the
-// process has. Both rows below run over both of them, because the per-address limit is derived
-// from whichever one this process mounts, and a property that held for only one of the two
+// mountedRereadBuckets are the two stores' shared reread sizings at secretstore.MinReplicas:
+// cmd/cipherd divides the Secret Manager fleet budget under gcp-secret-manager and the default one
+// otherwise, and secretstore.RereadOverallFor derives each pod's own bucket from whichever of the
+// two the process has. Both rows below run over both of them, because the per-address limit is
+// derived from whichever one this process mounts, and a property that held for only one of the two
 // would be exactly the bug the derivation exists to fix.
 var mountedRereadBuckets = []struct {
 	name    string
 	overall ratelimit.Limit
 }{
 	{"DefaultRereadOverallLimit", DefaultRereadOverallLimit},
-	{"the GCP store's budget at MinReplicas", RereadOverallFor(gcp.RereadBudget, MinReplicas)},
+	{"the GCP store's budget at MinReplicas", secretstore.RereadOverallFor(gcp.RereadBudget, secretstore.MinReplicas)},
 }
 
 // TestOneAddressNeverSustainsMoreThanHalfTheMountedRereadBucket asserts the safety property on

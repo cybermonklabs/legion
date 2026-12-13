@@ -175,7 +175,7 @@ func TestSettingsNameTheGoogleExchangeAudienceOnEitherStore(t *testing.T) {
 
 // rereadsFreely is the broker-wide bucket a row about what a reread *answers* mounts, so that
 // row never meets the production sizing of a bucket it is not about. The production figure is
-// the store's whole fleet budget divided by the pods the process counts (api.RereadOverallFor):
+// the store's whole fleet budget divided by the pods the process counts (secretstore.RereadOverallFor):
 // a burst of ten refilled one a second at two pods, and slower above that. It is sized for the
 // fleet rather than for a test: a row driving several rereads back to back, and any row that
 // later drives one more, would be answered by a limiter rather than by the handler it is

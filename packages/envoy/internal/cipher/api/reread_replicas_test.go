@@ -36,8 +36,8 @@ func newRereadRate(budget ratelimit.Limit) (*api.RereadRate, *markedLog) {
 
 // TestRereadOverallForDividesTheBudgetAmongThePods pins the derivation itself: one pod's share of
 // the fleet's budget is the budget divided by the square of the replica count, because every
-// reread a pod accepts costs a store read on every pod. A count below api.MinReplicas is counted
-// as api.MinReplicas, so one pod alone never takes the whole fleet's budget.
+// reread a pod accepts costs a store read on every pod. A count below secretstore.MinReplicas is
+// counted as secretstore.MinReplicas, so one pod alone never takes the whole fleet's budget.
 func TestRereadOverallForDividesTheBudgetAmongThePods(t *testing.T) {
 	t.Parallel()
 	for _, budget := range rereadBudgets {
@@ -52,7 +52,7 @@ func TestRereadOverallForDividesTheBudgetAmongThePods(t *testing.T) {
 				{4, 16 * budget.budget.Every},
 				{5, 25 * budget.budget.Every},
 			} {
-				got := api.RereadOverallFor(budget.budget, row.replicas)
+				got := secretstore.RereadOverallFor(budget.budget, row.replicas)
 				if got.Every != row.every {
 					t.Errorf("RereadOverallFor(%s, %d).Every = %s, want %s",
 						budget.name, row.replicas, got.Every, row.every)
@@ -69,8 +69,8 @@ func TestRereadOverallForDividesTheBudgetAmongThePods(t *testing.T) {
 // TestTheMountedRereadLimitsAreTheBudgetAtTwoPods pins that deriving the rates left the two
 // constants every other test and every fixed-limit deployment reads exactly where they were: one
 // reread a second on the default store and one every four seconds on Secret Manager, each a
-// burst of ten. They are now the fleet budget at api.MinReplicas, and a budget edited without
-// meaning to change them goes red here.
+// burst of ten. They are now the fleet budget at secretstore.MinReplicas, and a budget edited
+// without meaning to change them goes red here.
 func TestTheMountedRereadLimitsAreTheBudgetAtTwoPods(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -79,7 +79,7 @@ func TestTheMountedRereadLimitsAreTheBudgetAtTwoPods(t *testing.T) {
 		want ratelimit.Limit
 	}{
 		{"DefaultRereadOverallLimit", api.DefaultRereadOverallLimit, ratelimit.Limit{Every: time.Second, Burst: 10}},
-		{"the GCP store's budget at MinReplicas", api.RereadOverallFor(gcp.RereadBudget, api.MinReplicas), ratelimit.Limit{Every: 4 * time.Second, Burst: 10}},
+		{"the GCP store's budget at MinReplicas", secretstore.RereadOverallFor(gcp.RereadBudget, secretstore.MinReplicas), ratelimit.Limit{Every: 4 * time.Second, Burst: 10}},
 	} {
 		if row.got != row.want {
 			t.Errorf("%s = %+v, want %+v unchanged", row.name, row.got, row.want)

@@ -84,7 +84,6 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
-        "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest",

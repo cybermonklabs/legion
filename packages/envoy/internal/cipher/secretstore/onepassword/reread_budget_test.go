@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
@@ -29,7 +28,7 @@ func TestOneDayStaysInTheBudgetWithRereads(t *testing.T) {
 			for _, s := range replicas {
 				list(t, s, secretstore.ReadOptions{})
 			}
-			every := api.RereadOverallFor(onepassword.RereadBudget, 2).Every
+			every := secretstore.RereadOverallFor(onepassword.RereadBudget, 2).Every
 			rereads, reloads := 0, 0
 			for at := time.Duration(0); at < 24*time.Hour; at += 10 * time.Second {
 				if at%(150*time.Second) == 0 {

@@ -353,7 +353,7 @@ const rereadAfterAnswerTimeout = 45 * time.Second
 // Notifying only when the live answer changed would need RefreshOne to report a change it does
 // not report, and would still leave a hole: a pod whose own five-minute reload had already caught
 // the retag would answer "unchanged" and tell nobody, leaving its peers stale for up to a reload.
-// Notifying always is also the arithmetic RereadOverallFor divides a store's fleet budget by, and
+// Notifying always is also the arithmetic secretstore.RereadOverallFor divides a store's fleet budget by, and
 // a reread a notification drives takes no token from any of this package's buckets - the pod that
 // served the original call already paid for it - so one accepted reread costs the fleet one store
 // read per pod, and the fleet's whole store traffic is one pod's derived rate times the replica

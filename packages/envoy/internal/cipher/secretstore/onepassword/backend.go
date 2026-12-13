@@ -15,8 +15,8 @@ import (
 )
 
 // RereadBudget is the whole fleet's budget of POST /v1/secrets/{name}/reread on the 1Password store:
-// one reread every 10 seconds. internal/cipher/api divides it among the pods by the replica count
-// squared (RereadOverallFor), since every pod rereads each accepted name, so the fleet makes at
+// one reread every 10 seconds. secretstore.RereadOverallFor divides it among the pods by the
+// replica count squared, since every pod rereads each accepted name, so the fleet makes at
 // most one reread Describe every 10 seconds, 8,640 a day. Each costs a Get for a title the store
 // has listed, and a List and a Get for one it has not, so rereads alone could spend up to 17,280
 // requests a day. Describe has its own cap of a tenth of
@@ -25,8 +25,8 @@ import (
 // This rate bounds POST /reread alone.
 // Miss-path rereads answer the last List with no call, even after a failed reload (Store.Describe,
 // secretstore.ReadOptions.FromLastList). Its burst is four, the measured
-// floor of one person's write sequence, which internal/cipher/api's RereadOverallFor never divides
-// (its limits.go says how that floor was measured).
+// floor of one person's write sequence, which secretstore.RereadOverallFor never divides
+// (internal/cipher/api/limits.go says how that floor was measured).
 var RereadBudget = ratelimit.Limit{Every: 10 * time.Second, Burst: 4}
 
 // Backend is the 1Password store's registry entry.

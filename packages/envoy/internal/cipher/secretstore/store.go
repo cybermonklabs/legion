@@ -2,7 +2,11 @@
 // secrets: Store, the interface the policy lists and describes them through and a grant's value
 // is read through, and Backend, a store's entry in the registry (secretstore/backends), which
 // cipherd opens its store from. Each store is one package under this one (aws, gcp, memory), and
-// secretstoretest holds the contract each of them runs.
+// secretstoretest holds the contract each of them runs. It also sizes the reread budget every
+// store states (Backend.RereadBudget): DefaultRereadBudget for a store that names none of its
+// own, and RereadOverallFor, one pod's share of a budget, which internal/cipher/api mounts as its
+// broker-wide reread bucket. The sizing lives here, beside the budgets it divides, so a store's
+// package can size its own budget without importing the broker's HTTP API.
 package secretstore
 
 import (
@@ -70,8 +74,26 @@ const DefaultName = "aws-secrets-manager"
 
 // DefaultRereadBudget is the whole fleet's budget of POST /v1/secrets/{name}/reread on a store
 // that names none of its own (Backend.RereadBudget): four rereads a second, a burst of ten.
-// internal/cipher/api divides it among the pods (RereadOverallFor), and says why it is this rate.
+// RereadOverallFor divides it among the pods, and internal/cipher/api's DefaultRereadOverallLimit
+// says why it is this rate.
 var DefaultRereadBudget = ratelimit.Limit{Every: 250 * time.Millisecond, Burst: 10}
+
+// MinReplicas is the smallest replica count the reread rates are ever derived at: a process that
+// counts fewer pods than this, or that has counted none yet, is held to the rate two pods get.
+// So no deployment serves rereads faster than it does today, and a lone development broker, a
+// pod before its first beat and a fleet whose peers' beats are failing all stay at that sizing
+// rather than taking the whole fleet's budget for themselves.
+const MinReplicas = 2
+
+// RereadOverallFor is one pod's share of budget when replicas pods serve: the shared reread
+// bucket a process of that fleet mounts. Every reread a pod accepts costs a store read on every
+// pod (the fan-out, internal/cipher/api's Deps.NotifyReread), so the fleet spends replicas² ×
+// this rate, and the budget is divided by that square. A count below MinReplicas is counted as
+// MinReplicas. The burst is the budget's own, undivided.
+func RereadOverallFor(budget ratelimit.Limit, replicas int) ratelimit.Limit {
+	n := max(replicas, MinReplicas)
+	return ratelimit.Limit{Every: budget.Every * time.Duration(n*n), Burst: budget.Burst}
+}
 
 // Reader answers a granted secret's value: what releasing a grant needs, and nothing more.
 type Reader interface {

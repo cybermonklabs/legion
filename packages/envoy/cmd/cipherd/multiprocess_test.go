@@ -63,6 +63,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -932,7 +933,7 @@ func TestTwoBrokers(t *testing.T) {
 	// The fan-out spends no rate-limit token on the pod it reaches. Every reread takes the
 	// policy's writer lock for one store read, so the public route is capped broker-wide as well
 	// as per address. Each pod divides its store's whole fleet budget by the pods it counts
-	// (api.RereadOverallFor), which at the two this pair runs is a burst of ten with one back
+	// (secretstore.RereadOverallFor), which at the two this pair runs is a burst of ten with one back
 	// every second, since one accepted reread costs a store read on every pod — the sizing
 	// TestABrokerFleetDerivesItsRereadRate's first row measures. That arithmetic holds only if a
 	// reread another pod's notification drives takes nothing from the receiving pod's bucket:
@@ -1276,7 +1277,7 @@ func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 		)
 		// Two pods is what the Deployment runs, four is the most a clean roll of them counts
 		// (api.MaxSupportedReplicas), and three is what every roll passes through.
-		for _, replicas := range []int{api.MinReplicas, 3, api.MaxSupportedReplicas} {
+		for _, replicas := range []int{secretstore.MinReplicas, 3, api.MaxSupportedReplicas} {
 			t.Run(fmt.Sprintf("%dPods", replicas), func(t *testing.T) {
 				fleet := startBrokerFleet(t, binary, make([]time.Duration, replicas), fastSweep)
 				every := awaitFleetRereadRate(t, fleet)
@@ -1327,7 +1328,7 @@ func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 					// process, in internal/cipher/api's reread_replicas_test.go. What this row
 					// adds to that arithmetic is the one thing only real processes can measure:
 					// what a single accepted reread costs the fleet.
-					{"the Secret Manager bucket api.RereadOverallFor derives", api.RereadOverallFor(gcp.RereadBudget, replicas).Every, onePodGCPRereadsPerSecond},
+					{"the Secret Manager bucket secretstore.RereadOverallFor derives", secretstore.RereadOverallFor(gcp.RereadBudget, replicas).Every, onePodGCPRereadsPerSecond},
 				} {
 					perPod := float64(time.Second) / float64(bucket.every)
 					fleetReads := float64(replicas) * perPod * float64(reads)
@@ -1426,7 +1427,7 @@ func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 			atThreePods = 3
 			atTwoPods   = 1
 		)
-		fleet := startBrokerFleet(t, binary, make([]time.Duration, api.MinReplicas), fastSweep)
+		fleet := startBrokerFleet(t, binary, make([]time.Duration, secretstore.MinReplicas), fastSweep)
 		caller := newRereadCaller(t, fleet.Processes[0])
 
 		surge := fleet.Start(t)

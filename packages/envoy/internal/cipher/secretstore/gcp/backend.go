@@ -19,16 +19,17 @@ import (
 // only the reread route does, while a miss-path reread, a reload and a release send nothing - so
 // they too grow with the replica count, and the route's share is not the place to find more room.
 //
-// internal/cipher/api divides it among the pods (RereadOverallFor) by the replica count squared,
-// for the reason its default bucket gives - each accepted reread costs a store read on every pod,
-// so the fleet spends replicas² × one pod's rate - which for two pods is 2 pods × 0.25 reread/s ×
+// secretstore.RereadOverallFor divides it among the pods by the replica count squared, for the
+// reason its comment gives - each accepted reread costs a store read on every pod, so the fleet
+// spends replicas² × one pod's rate - which for two pods is 2 pods × 0.25 reread/s ×
 // 2 store reads × 2 metadata reads = 2 metadata reads a second, the same 120 a minute. Three pods
 // divide the budget by nine rather than by four, one reread every 9 s each, and four by sixteen,
 // one every 16 s.
 //
-// Its burst is the default budget's ten, undivided by the replica count for the reason given
-// there: the depth a burst admits is one person's write burst, which the replica count does not
-// change, and what the depth guards is a pod's own writer lock rather than the project's quota.
+// Its burst is the default budget's ten, undivided by the replica count for the reason
+// internal/cipher/api's DefaultRereadOverallLimit gives: the depth a burst admits is one person's
+// write burst, which the replica count does not change, and what the depth guards is a pod's own
+// writer lock rather than the project's quota.
 // The whole fleet's transient at that depth is 2 pods × 10 rereads × 2 store reads × 2 metadata
 // reads = 80 metadata reads, eight seconds of the shared 600 a minute, after which the rate above
 // holds the traffic down again.

@@ -108,7 +108,7 @@ var DefaultAccountLimit = ratelimit.Limit{Every: 20 * time.Millisecond, Burst: 2
 // /v1/secrets/{name}/reread: a person's write burst passes; a flood cannot make the broker
 // hammer DescribeSecret. The bucket is per process, so a fleet of N broker pods allows one
 // address N times it; what bounds the fleet's reread traffic is the shared bucket
-// RereadOverallFor derives below, which divides the store's whole fleet budget by the pods
+// secretstore.RereadOverallFor derives, which divides the store's whole fleet budget by the pods
 // this process counts.
 //
 // A depth is not where the ordering between one address and the whole fleet is settled, and
@@ -160,19 +160,12 @@ const perAddressFactor = 2
 // trade was ruled not worth making.
 //
 // Reading the rate off the mounted bucket also leaves no third rate for RereadRate to move:
-// RereadOverallFor divides a store's whole fleet budget by the replica count squared (below),
+// secretstore.RereadOverallFor divides a store's whole fleet budget by the replica count squared,
 // and this follows whichever bucket the process mounted down with it, at each change of the
 // count.
 func RereadLimitFor(overall ratelimit.Limit) ratelimit.Limit {
 	return ratelimit.Limit{Every: perAddressFactor * overall.Every, Burst: DefaultRereadBurst}
 }
-
-// MinReplicas is the smallest replica count the reread rates are ever derived at: a process that
-// counts fewer pods than this, or that has counted none yet, is held to the rate two pods get.
-// So no deployment serves rereads faster than it does today, and a lone development broker, a
-// pod before its first beat and a fleet whose peers' beats are failing all stay at that sizing
-// rather than taking the whole fleet's budget for themselves.
-const MinReplicas = 2
 
 // MaxSupportedReplicas is the largest replica count this sizing was chosen for: the two pods the
 // deployment runs, plus the two more a clean roll of them counts while a terminating pod still
@@ -181,33 +174,24 @@ const MinReplicas = 2
 // (replicas² × burst store reads), which dividing the rate does not hold down.
 const MaxSupportedReplicas = 4
 
-// RereadOverallFor is one pod's share of budget when replicas pods serve: the shared reread
-// bucket a process of that fleet mounts. Every reread a pod accepts costs a store read on every
-// pod (the fan-out, Deps.NotifyReread), so the fleet spends replicas² × this rate, and the
-// budget is divided by that square. A count below MinReplicas is counted as MinReplicas. The
-// burst is the budget's own, undivided.
-func RereadOverallFor(budget ratelimit.Limit, replicas int) ratelimit.Limit {
-	n := max(replicas, MinReplicas)
-	return ratelimit.Limit{Every: budget.Every * time.Duration(n*n), Burst: budget.Burst}
-}
-
-// DefaultRereadOverallLimit is the default store's whole fleet budget divided among MinReplicas
-// pods: the bucket a process of that fleet mounts to bound POST /v1/secrets/{name}/reread
-// across every caller at once, whatever address each comes from. A process that counts more
-// pods runs at RereadOverallFor(secretstore.DefaultRereadBudget, n) instead, which RereadRate
-// moves it to at each count the serving clock gives. Every reread takes the policy's writer lock
-// for one DescribeSecret, so a per-address limit alone bounds nothing a flood spread over
-// addresses cannot pass: with no cap of its own it could keep that lock busy and hold up the
-// five-minute reload and the miss-path rereads a session's own request waits on.
+// DefaultRereadOverallLimit is the default store's whole fleet budget divided among
+// secretstore.MinReplicas pods: the bucket a process of that fleet mounts to bound POST
+// /v1/secrets/{name}/reread across every caller at once, whatever address each comes from. A
+// process that counts more pods runs at
+// secretstore.RereadOverallFor(secretstore.DefaultRereadBudget, n) instead, which RereadRate moves
+// it to at each count the serving clock gives. Every reread takes the policy's writer lock for one
+// DescribeSecret, so a per-address limit alone bounds nothing a flood spread over addresses cannot
+// pass: with no cap of its own it could keep that lock busy and hold up the five-minute reload and
+// the miss-path rereads a session's own request waits on.
 //
 // This bucket is per process, and every reread it accepts costs the fleet one read of the secret
 // store per pod rather than one in total: the pod that served the call reads the store, and the
 // fan-out (Deps.NotifyReread) makes every peer read it too. So the fleet's sustained store
-// traffic is replicas × this rate × replicas - replicas² × this rate - and RereadOverallFor
-// divides the whole fleet's budget by the replica count squared. The budget it divides is
-// secretstore.DefaultRereadBudget, four rereads a second. It is not the provider's quota: AWS
-// Secrets Manager serves DescribeSecret at 40,000 requests a second per Region
-// (docs.aws.amazon.com/general/latest/gr/asm.html), which nothing this route could do would
+// traffic is replicas × this rate × replicas - replicas² × this rate - and
+// secretstore.RereadOverallFor divides the whole fleet's budget by the replica count squared. The
+// budget it divides is secretstore.DefaultRereadBudget, four rereads a second. It is not the
+// provider's quota: AWS Secrets Manager serves DescribeSecret at 40,000 requests a second per
+// Region (docs.aws.amazon.com/general/latest/gr/asm.html), which nothing this route could do would
 // approach. What four a second is, is the policy writer lock above - one pod's worth of reread
 // traffic that still leaves that lock free for the five-minute reload and the miss-path
 // rereads - so the budget is the broker's own contention and not an external cap, and a
@@ -269,7 +253,7 @@ func RereadOverallFor(budget ratelimit.Limit, replicas int) ratelimit.Limit {
 // two pods (Retry-After follows Every, ratelimit.RetryAfterSeconds, and SetReplicas moves Every
 // with the count) - and its write stands in the store either way; only the narrowing of who may
 // read it waits for the next token.
-var DefaultRereadOverallLimit = RereadOverallFor(secretstore.DefaultRereadBudget, MinReplicas)
+var DefaultRereadOverallLimit = secretstore.RereadOverallFor(secretstore.DefaultRereadBudget, secretstore.MinReplicas)
 
 // RereadRate derives this process's two reread buckets from the replica count it can see, and
 // moves them whenever that count changes. The count comes from the serving clock, which counts
@@ -283,9 +267,9 @@ type RereadRate struct {
 	budget ratelimit.Limit
 	log    *slog.Logger
 	// perAddress and shared are the two live buckets POST /v1/secrets/{name}/reread is served
-	// from, built here at MinReplicas and handed to Register (Buckets). Nothing replaces either
-	// of them, so they are read without the lock; what changes under it is the rates they run
-	// at.
+	// from, built here at secretstore.MinReplicas and handed to Register (Buckets). Nothing
+	// replaces either of them, so they are read without the lock; what changes under it is the
+	// rates they run at.
 	perAddress *ratelimit.Keyed
 	shared     *ratelimit.Bucket
 
@@ -298,10 +282,10 @@ type RereadRate struct {
 
 // NewRereadRate is the reread rate of a process whose store's whole fleet budget is budget
 // (its store's registry entry's RereadBudget). Its two buckets are built here at
-// MinReplicas, which is the sizing the process serves at until its first beat counts the fleet.
-// It logs each rate it derives to log, which is required.
+// secretstore.MinReplicas, which is the sizing the process serves at until its first beat counts
+// the fleet. It logs each rate it derives to log, which is required.
 func NewRereadRate(budget ratelimit.Limit, log *slog.Logger) *RereadRate {
-	overall := RereadOverallFor(budget, MinReplicas)
+	overall := secretstore.RereadOverallFor(budget, secretstore.MinReplicas)
 	return &RereadRate{
 		budget:     budget,
 		log:        log,
@@ -319,22 +303,23 @@ func (r *RereadRate) Buckets() (perAddress *ratelimit.Keyed, shared *ratelimit.B
 }
 
 // SetReplicas moves this process's reread rates to the sizing for n pods, counting fewer than
-// MinReplicas as MinReplicas, and logs what it derived. A count that derives the sizing the
-// buckets already run at moves nothing and logs nothing, so a beat every sweep leaves one line
-// per change rather than one per beat; the first count always logs, whatever it is.
+// secretstore.MinReplicas as secretstore.MinReplicas, and logs what it derived. A count that
+// derives the sizing the buckets already run at moves nothing and logs nothing, so a beat every
+// sweep leaves one line per change rather than one per beat; the first count always logs, whatever
+// it is.
 //
 // Both buckets keep the tokens they hold (ratelimit.Keyed.SetRatesAt), so a change of the
 // replica count neither refills a bucket nor empties one, and the next refusal carries the new
 // rate.
 func (r *RereadRate) SetReplicas(n int) {
-	n = max(n, MinReplicas)
+	n = max(n, secretstore.MinReplicas)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if n == r.replicas {
 		return
 	}
 	r.replicas = n
-	overall := RereadOverallFor(r.budget, n)
+	overall := secretstore.RereadOverallFor(r.budget, n)
 	r.perAddress.SetRatesAt(time.Now(), RereadLimitFor(overall), r.shared, overall)
 	r.log.Info("broker reread rate", "replicas", n, "every", overall.Every, "burst", overall.Burst)
 	if n > MaxSupportedReplicas {

@@ -2,6 +2,9 @@ kind: Changed
 body: |-
   The listener's role lane and Dispatch's document rooms now live in packages of their own,
   `internal/bus/rolelane` and `internal/bus/rooms`, each with a Bazel test target of its own.
+  Shared reread-budget sizing (`RereadOverallFor` and `MinReplicas`) now lives in
+  `internal/cipher/secretstore` beside the store budgets it divides, so store-budget consumers no
+  longer depend on the broker's HTTP API or grant packages.
   Test helpers and hook callbacks in `cmd/listener` and `internal/bus` now pass each subtest's
   own `testing.T`, keep fixture lifetimes on their owning test, run worker and handler callbacks
   without calling `testing.T` failure methods, and read the reconnect connection through the
