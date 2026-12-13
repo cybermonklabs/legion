@@ -274,107 +274,158 @@ func TestASessionNamedInTheBodyWritesAPublicProjectWhileAProjectIsPrivate(t *tes
 		t.Errorf("of the viewers' reads SessionClause admitted %d and refused %d: the row needs a viewer of each to say what it says",
 			admitted, refusedSight)
 	}
-	t.Run("a retained reading by a hidden session", func(t *testing.T) {
-		trace := &refusedStatements{}
-		tour := newRouteTourTraced(t, trace)
-		ctx := t.Context()
-		const earlier, later = "ses_earlier_reader", "ses_later_decider"
-		for _, project := range []string{rlsOpen, rlsHush} {
-			created(t, "create "+project, dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/projects",
-				map[string]any{"key": project, "name": project}, rlsOwner))
+	// A later writer's edit restates the author of each retained block whose author facts the
+	// writer cannot read: a reading's authored_by, and a decision's node alone, whose decided_by its
+	// block_refs row already holds. The earlier session follows the document, so the edit's own
+	// event reaches it and only the answer's mask keeps its id out.
+	for _, row := range []struct {
+		name, content string
+		retained      []struct {
+			block, kind string
+			fresh       int
 		}
-		uploaded := sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/projects/"+rlsOpen+"/artifacts", map[string]any{
-			"name": "retained-reading.md", "actor": titledActor(earlier),
-			"content": "::::ask{#a1 urgency=\"high\" multiple=\"false\"}\nWhich store?\n\n" +
-				":::reading{#g1}\nUse Postgres.\n:::\n::::\n",
-		})
-		document := decodeBody[artifactUploadResponse](t, created(t, "upload the unanswered ask and reading", uploaded)).Artifact
-		awaitSettled(t, tour.database, document.ID)
-		if _, err := tour.database.Pool.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
-			t.Fatalf("fill the session ties: %v", err)
-		}
-		placeSessions(t, tour.database, rlsHush, earlier)
-		tour.listener.mu.Lock()
-		tour.listener.interests[earlier] = []string{documentSubscriberBase(rlsOpen, document.Slug) + ".>"}
-		tour.listener.mu.Unlock()
-		tour.served.deps.ResolveWriteDestinations = func(ctx context.Context, system *store.Store, ids []int64) ([]model.WriteEventDestinations, error) {
-			return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: system}, ids)
-		}
-		makeRLSPrivate(t, tour.database, tour.served.deps.Events, rlsHush)
-		viewer, err := access.Resolve(ctx, tour.database.Pool, model.Actor{Credential: &model.Credential{}})
-		if err != nil {
-			t.Fatalf("resolve the later writer's shared-token viewer: %v", err)
-		}
-		if _, held, err := graphstore.ReadAnyNode(ctx, tour.database.Pool, graphstore.KindSession, earlier); err != nil || !held {
-			t.Fatalf("the earlier author has no stored session node before the edit: held=%t, err=%v", held, err)
-		}
-		viewed := store.WithViewer(ctx, viewer)
-		var visible bool
-		if err := tour.served.deps.Store.Pool.QueryRow(viewed, `select dispatch_session_visible($1)`, earlier).Scan(&visible); err != nil {
-			t.Fatalf("read the earlier session's visibility before the edit: %v", err)
-		}
-		if visible {
-			t.Fatal("the later writer sees the earlier session before the edit, so the row has no hidden author")
-		}
-		var recorded model.Actor
-		if err := tour.database.Pool.QueryRow(ctx, `
-			select actor from doc_ask_block_authors where artifact_id = $1 and block_id = 'g1'
-		`, document.ID).Scan(&recorded); err != nil {
-			t.Fatalf("read the retained reading's recorded author: %v", err)
-		}
-		if recorded.Kind != "session" || recorded.ID != earlier {
-			t.Fatalf("the retained reading's recorded author is %+v, want %s", recorded, earlier)
-		}
-		var prior int
-		if err := tour.database.Pool.QueryRow(ctx, `
-			select count(*) from graph_tuples where from_kind = 'block' and from_id = $1 and kind = 'authored_by'
-		`, document.RefKey+"#g1").Scan(&prior); err != nil || prior != 0 {
-			t.Fatalf("the unanswered reading already holds %d author facts (%v), want none", prior, err)
-		}
-		before := trace.count()
-		edited := sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
-			"ops": []map[string]any{{"op": "retype", "block": "a1", "type": "decision"}}, "actor": titledActor(later),
-		})
-		if edited.Code != http.StatusOK {
-			t.Fatalf("retype the holder of the hidden session's retained reading: %d %s, want 200; refused:\n\t%s",
-				edited.Code, edited.Body.String(), trace.since(before))
-		}
-		if strings.Contains(edited.Body.String(), earlier) {
-			t.Errorf("the edit answer names the hidden earlier session: %s", edited.Body.String())
-		}
-		answer := decodeBody[struct {
-			Recipients *model.WriteRecipients `json:"write_recipients"`
-		}](t, edited).Recipients
-		if answer == nil || answer.Known {
-			t.Fatalf("the edit answers no masked, incomplete audience: %+v", answer)
-		}
-		unmasked, _ := tour.served.writeRecipients(ctx, answer.EventIDs)
-		if !unmasked.Known || !slices.ContainsFunc(unmasked.Items, func(item model.WriteRecipient) bool {
-			return item.Kind == "session" && item.ID == earlier && item.State == "subscribed"
-		}) {
-			t.Fatalf("the real edit event does not reach the hidden document follower: %+v", unmasked)
-		}
-		for _, fact := range []struct{ block, kind, session string }{
-			{"a1", graphstore.TupleDecidedBy, later},
-			{"g1", graphstore.TupleAuthoredBy, earlier},
-		} {
-			var count int
-			if err := tour.database.Pool.QueryRow(ctx, `
-				select count(*) from graph_tuples where from_kind = 'block' and from_id = $1 and kind = $2
-				and to_kind = 'session' and to_id = $3 and asserted and who->>'kind' = 'session'
-				and who->>'id' = $3 and source_event > 0
-			`, document.RefKey+"#"+fact.block, fact.kind, fact.session).Scan(&count); err != nil || count != 1 {
-				t.Errorf("the retype states %d %s facts of %s by %s (%v), want 1",
-					count, fact.kind, fact.block, fact.session, err)
+	}{
+		{
+			name: "a retained reading by a hidden session",
+			content: "::::decision{#a1}\nWe chose the store.\n\n" +
+				":::reading{#g1}\nUse Postgres.\n:::\n::::\n\nA later choice.\n",
+			retained: []struct {
+				block, kind string
+				fresh       int
+			}{{"a1", graphstore.TupleDecidedBy, 0}, {"g1", graphstore.TupleAuthoredBy, 1}},
+		},
+		{
+			name:    "a retained decision by a hidden session",
+			content: ":::decision{#a1}\nWe chose the store.\n:::\n\nA later choice.\n",
+			retained: []struct {
+				block, kind string
+				fresh       int
+			}{{"a1", graphstore.TupleDecidedBy, 0}},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			trace := &refusedStatements{}
+			tour := newRouteTourTraced(t, trace)
+			ctx := t.Context()
+			const earlier, later = "ses_earlier_reader", "ses_later_decider"
+			for _, project := range []string{rlsOpen, rlsHush} {
+				created(t, "create "+project, dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/projects",
+					map[string]any{"key": project, "name": project}, rlsOwner))
 			}
-		}
-		var nodes int
-		if err := tour.served.deps.Store.Pool.QueryRow(viewed, `
-			select count(*) from graph_nodes where kind = 'session' and id = $1
-		`, earlier).Scan(&nodes); err != nil || nodes != 0 {
-			t.Errorf("the later writer reads %d nodes of the earlier session after the edit (%v), want none", nodes, err)
-		}
-	})
+			uploaded := sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/projects/"+rlsOpen+"/artifacts", map[string]any{
+				"name": "retained-author.md", "actor": titledActor(earlier), "content": row.content,
+			})
+			document := decodeBody[artifactUploadResponse](t, created(t, "upload the earlier session's blocks", uploaded)).Artifact
+			awaitSettled(t, tour.database, document.ID)
+			paragraph := blockIDsByText(t, tour.handler, document.ID)["A later choice."]
+			if paragraph == "" {
+				t.Fatal("the uploaded document holds no paragraph to retype")
+			}
+			if _, err := tour.database.Pool.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
+				t.Fatalf("fill the session ties: %v", err)
+			}
+			placeSessions(t, tour.database, rlsHush, earlier)
+			tour.listener.mu.Lock()
+			tour.listener.interests[earlier] = []string{documentSubscriberBase(rlsOpen, document.Slug) + ".>"}
+			tour.listener.mu.Unlock()
+			tour.served.deps.ResolveWriteDestinations = func(ctx context.Context, system *store.Store, ids []int64) ([]model.WriteEventDestinations, error) {
+				return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: system}, ids)
+			}
+			makeRLSPrivate(t, tour.database, tour.served.deps.Events, rlsHush)
+			viewer, err := access.Resolve(ctx, tour.database.Pool, model.Actor{Credential: &model.Credential{}})
+			if err != nil {
+				t.Fatalf("resolve the later writer's shared-token viewer: %v", err)
+			}
+			if _, held, err := graphstore.ReadAnyNode(ctx, tour.database.Pool, graphstore.KindSession, earlier); err != nil || !held {
+				t.Fatalf("the earlier author has no stored session node before the edit: held=%t, err=%v", held, err)
+			}
+			viewed := store.WithViewer(ctx, viewer)
+			var visible bool
+			if err := tour.served.deps.Store.Pool.QueryRow(viewed, `select dispatch_session_visible($1)`, earlier).Scan(&visible); err != nil {
+				t.Fatalf("read the earlier session's visibility before the edit: %v", err)
+			}
+			if visible {
+				t.Fatal("the later writer sees the earlier session before the edit, so the row has no hidden author")
+			}
+			const blockAuthor = `select count(*) from graph_tuples
+				where from_kind = 'block' and from_id = $1 and kind = $2
+				and to_kind = 'session' and to_id = $3 and asserted`
+			for _, held := range row.retained {
+				var recorded model.Actor
+				if err := tour.database.Pool.QueryRow(ctx, `
+					select actor from doc_ask_block_authors where artifact_id = $1 and block_id = $2
+				`, document.ID, held.block).Scan(&recorded); err != nil {
+					t.Fatalf("read block %s's recorded author: %v", held.block, err)
+				}
+				if recorded.Kind != "session" || recorded.ID != earlier {
+					t.Fatalf("block %s's recorded author is %+v, want %s", held.block, recorded, earlier)
+				}
+				var prior int
+				if err := tour.database.Pool.QueryRow(ctx, blockAuthor, document.RefKey+"#"+held.block, held.kind, earlier).Scan(&prior); err != nil || prior != 1 {
+					t.Fatalf("block %s holds %d stored %s facts (%v), want 1", held.block, prior, held.kind, err)
+				}
+				if err := tour.served.deps.Store.Pool.QueryRow(viewed, blockAuthor, document.RefKey+"#"+held.block, held.kind, earlier).Scan(&prior); err != nil || prior != 0 {
+					t.Fatalf("the later writer reads %d of block %s's %s facts (%v), want none", prior, held.block, held.kind, err)
+				}
+			}
+			var priorSeq int64
+			if err := tour.database.Pool.QueryRow(ctx, `select coalesce(max(seq), 0) from graph_tuples`).Scan(&priorSeq); err != nil {
+				t.Fatalf("read the tuple sequence before the edit: %v", err)
+			}
+			before := trace.count()
+			edited := sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
+				"ops": []map[string]any{{"op": "retype", "block": paragraph, "type": "decision"}}, "actor": titledActor(later),
+			})
+			if edited.Code != http.StatusOK {
+				t.Fatalf("retype a paragraph beside the hidden session's retained blocks: %d %s, want 200; refused:\n\t%s",
+					edited.Code, edited.Body.String(), trace.since(before))
+			}
+			if strings.Contains(edited.Body.String(), earlier) {
+				t.Errorf("the edit answer names the hidden earlier session: %s", edited.Body.String())
+			}
+			answer := decodeBody[struct {
+				Recipients *model.WriteRecipients `json:"write_recipients"`
+			}](t, edited).Recipients
+			if answer == nil || answer.Known || len(answer.EventIDs) == 0 {
+				t.Fatalf("the edit answers no masked, incomplete audience with event ids: %+v", answer)
+			}
+			unmasked, _ := tour.served.writeRecipients(ctx, answer.EventIDs)
+			if !unmasked.Known || !slices.ContainsFunc(unmasked.Items, func(item model.WriteRecipient) bool {
+				return item.Kind == "session" && item.ID == earlier && item.State == "subscribed"
+			}) {
+				t.Fatalf("the real edit event does not reach the hidden document follower: %+v", unmasked)
+			}
+			const stated = `select count(*) filter (where seq <= $4),
+				count(*) filter (where seq > $4),
+				count(*) filter (where seq > $4 and source_event = any($5::bigint[]) and who->>'kind' = 'session' and who->>'id' = $3)
+				from graph_tuples where from_kind = 'block' and from_id = $1 and kind = $2
+				and to_kind = 'session' and to_id = $3 and asserted`
+			var prior, fresh, caused int
+			if err := tour.database.Pool.QueryRow(ctx, stated, document.RefKey+"#"+paragraph, graphstore.TupleDecidedBy, later, priorSeq, answer.EventIDs).Scan(&prior, &fresh, &caused); err != nil ||
+				prior != 0 || fresh != 1 || caused != 1 {
+				t.Errorf("the retyped paragraph holds %d prior, %d new and %d new caused by the edit decided_by facts to %s (%v), want 0, 1 and 1",
+					prior, fresh, caused, later, err)
+			}
+			for _, held := range row.retained {
+				if err := tour.database.Pool.QueryRow(ctx, stated, document.RefKey+"#"+held.block, held.kind, earlier, priorSeq, answer.EventIDs).Scan(&prior, &fresh, &caused); err != nil ||
+					prior != 1 || fresh != held.fresh || caused != held.fresh {
+					t.Errorf("retained block %s holds %d prior, %d new and %d new caused by the edit %s facts to %s (%v), want 1, %d and %d",
+						held.block, prior, fresh, caused, held.kind, earlier, err, held.fresh, held.fresh)
+				}
+				var seen int
+				if err := tour.served.deps.Store.Pool.QueryRow(viewed, blockAuthor, document.RefKey+"#"+held.block, held.kind, earlier).Scan(&seen); err != nil || seen != 0 {
+					t.Errorf("the later writer reads %d %s facts of %s to %s after the edit (%v), want none",
+						seen, held.kind, held.block, earlier, err)
+				}
+			}
+			var nodes int
+			if err := tour.served.deps.Store.Pool.QueryRow(viewed, `
+				select count(*) from graph_nodes where kind = 'session' and id = $1
+			`, earlier).Scan(&nodes); err != nil || nodes != 0 {
+				t.Errorf("the later writer reads %d nodes of the earlier session after the edit (%v), want none", nodes, err)
+			}
+		})
+	}
 }
 
 // sessionActorWrite is how TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic makes one
