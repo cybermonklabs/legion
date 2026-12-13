@@ -52,24 +52,24 @@ func NoTree(ctx context.Context) bool {
 // before the take, which resolves the scope under the barrier: a pull request recorded between the
 // two is in no key the take holds, and the handler's own read in the transaction finds it
 // (ErrConditionFailed). A pull request counts as recorded as legion_tree_scope resolves one: its
-// row, the repository compared without case, joined to its issue.
+// row, the repository compared without case, joined to its issue. Each is read by its repository
+// and number, one statement apiece, so the read binds one pull request's row, as the read fence's
+// walk requires of a read of tree state (record's TestEveryProjectReadOfTreeStateRefusesUnderATreeScope);
+// a scope names one (ForPullRequestIfRecorded).
 func recordedPullRequests(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error) {
 	if len(scope.OptionalPullRequests) == 0 {
 		return scope, nil
 	}
-	repos, numbers, err := pullRequestArgs(scope.OptionalPullRequests)
-	if err != nil {
-		return Scope{}, err
-	}
-	var recorded []int64
-	if err := tx.QueryRow(ctx, `select coalesce(array_agg(o.at order by o.at), '{}') from unnest($1::text[], $2::int[]) with ordinality as o(repo, number, at)
-		where exists (select 1 from pull_requests p join issues i on i.key = p.issue where lower(p.repo) = lower(o.repo) and p.number = o.number)`,
-		repos, numbers).Scan(&recorded); err != nil {
-		return Scope{}, fmt.Errorf("read which pull requests the scope names are recorded: %w", err)
-	}
 	prs := slices.Clone(scope.PullRequests)
-	for _, at := range recorded {
-		prs = append(prs, scope.OptionalPullRequests[at-1])
+	for _, ref := range scope.OptionalPullRequests {
+		var recorded bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from pull_requests p join issues i on i.key = p.issue
+			where lower(p.repo) = lower($1) and p.number = $2)`, ref.Repo, ref.Number).Scan(&recorded); err != nil {
+			return Scope{}, fmt.Errorf("read whether %s#%d is recorded: %w", ref.Repo, ref.Number, err)
+		}
+		if recorded {
+			prs = append(prs, ref)
+		}
 	}
 	scope.PullRequests, scope.OptionalPullRequests = prs, nil
 	return scope, nil
