@@ -73,15 +73,17 @@ At the Dispatch commit it builds what CI's jobs build, with their commands:
 - the dashboard, `bun run build:web` in `packages/dispatch`, as the `dashboard` job builds it, into the `web/dist` the harness serves
 
 - the verified profile's binaries into `packages/envoy/out/dispatch-verified-github`:
-  `dispatch`, `listener`, `fixturebuckets`, `dev-oidc-issuer` and `natsd` with `go build`, and `dispatch-iap-e2e`, the test-only signed-IAP server, with `go test -c ./cmd/dispatch`.
-  Where the commit holds `.github/scripts/dispatch-browser-verified-github-binaries.sh`, the script that builds them for the verified GitHub rows' CI job, the run builds them with it; where it does not, with that script's two lines
+  `dispatch`, `listener`, `dev-oidc-issuer` and `natsd` with `go build`, and `dispatch-iap-e2e`, the test-only signed-IAP server, with `go test -c ./cmd/dispatch`.
+  Where the commit holds `.github/scripts/dispatch-browser-verified-github-binaries.sh`, the script that builds them for the verified GitHub rows' CI job, the run builds them with it, and so builds `fixturebuckets` too where that script does; where it does not, with that script's two lines, which build no `fixturebuckets`: such a commit's harness provisions no bus.
 
 - the ordinary profile's binaries, the `binaries` job's two `CGO_ENABLED=0 go build -ldflags='-s -w'` lines (`dispatch`, `dev-oidc-issuer`, `requestseed` and `natsd`, then `cipherd` as `broker`), into `packages/envoy/out/dispatch-e2e-broker`, where the `shard` job places them and the only directory `e2e/run-broker.sh` serves its broker from
 
 - the connection limit of each browser stack's PostgreSQL, `go run ./internal/dispatch/store/cmd/connections`, as the `binaries` job reads it, which the specs get as `DISPATCH_E2E_PG_CONNECTIONS`
 
 At the listener commit it builds `packages/envoy/cmd/listener` with `go build`, the cache profile's `DISPATCH_E2E_LISTENER_BIN`, so the listener the snippet cache's rows run against is the one production serves even where the two commits differ.
-Beside it goes the `fixturebuckets` that `e2e/run-github-listener.sh` provisions the stack's bus with, since no listener creates a key-value bucket it copies: the listener commit's own where that commit holds `internal/testnats/cmd/fixturebuckets`, else the Dispatch commit's.
+Where the Dispatch commit's `e2e/run-github-listener.sh` provisions the stack's bus, since no listener creates a key-value bucket it copies, the `fixturebuckets` it runs goes beside that listener.
+It is the listener commit's own where that commit holds `internal/testnats/cmd/fixturebuckets`, else a copy of the Dispatch commit's from the verified binaries, which the step's log names; the step fails, naming why, where neither exists.
+Where that script provisions nothing, the step places no `fixturebuckets`.
 The Go builds, `verified-binaries`, `listener` and `static-binaries`, print the SHA-256 of each binary they made.
 
 ## Everything the run takes is its own
