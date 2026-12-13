@@ -122,9 +122,6 @@ GO_SCANNER = ".github/scripts/ci_citations_code.go"
 SCOPE = ".github/"
 BACKTICK = "\x60"
 
-# Each link to a Markdown file that is no tracked file and stays on purpose: (citing file, linked
-# path, anchor) and why. The link is written apart here, path and anchor, so this file's own text
-# holds no such link. An entry that matches no link of its citing file fails the check.
 DELETED_LINKS = {
     (".github/workflows/ci-image-build.yaml", ".github/ci-notes/ci.md",
      "the-daily-run-every-job-a-merge-group-can-run-at-mains-tip"):
@@ -493,10 +490,8 @@ def beside_problems(citing, repo):
 
 
 def deleted_link_problems(path, citing, repo, kept):
-    """Each link to a Markdown file that is no tracked file, outside a token: a word that ends in
-    .md, then a hash and an anchor, where the word names no tracked file. Such a word is no path
-    word, so no rule above reads it. A link DELETED_LINKS names for this citing file is added to
-    kept and passes."""
+    if ".md#" not in citing.text:
+        return
     for m in CANDIDATE.finditer(citing.text):
         word = m.group(2).rstrip(".")
         if not word.endswith(".md") or repo.names(word):
