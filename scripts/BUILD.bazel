@@ -60,6 +60,15 @@ harness_test(
     ],
 )
 
+# Job test (unit test/test): the fixtures of INFRA-9065's c-exclusive-by-type judge (`bash
+# scripts/e2e/fallback-census-judge-fixtures.sh`). It runs scripts/e2e/fallback-census-judge.sh
+# under jq over each census of scripts/e2e/testdata/fallback-census/ and holds its verdict line.
+harness_test(
+    name = "fallback_census_judge_fixtures_test",
+    src = "e2e/fallback-census-judge-fixtures.sh",
+    data = ["e2e/fallback-census-judge.sh"] + glob(["e2e/testdata/fallback-census/**"]),
+)
+
 # Job test (unit test/test): the red-at-base tool's test (`bash
 # scripts/red-at-base.test.sh`). The tool builds its two Go programs out of scripts/red-at-base
 # with the host go and runs go test and bun test over a scratch repository, with GOPROXY=off and
