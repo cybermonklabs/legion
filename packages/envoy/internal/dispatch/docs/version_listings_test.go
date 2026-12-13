@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -15,9 +16,9 @@ import (
 const listedClosing, listedReworded = "Closing paragraph.", "Closing paragraph, reworded."
 
 // listedDocument is a document whose version 1, this build's rendering of the engine fixture
-// "mixed v1", the block index holds, with the four spellings a test stores after it: this build's
-// rendering and the engine's of the tree as it is, and of the tree with its closing paragraph
-// reworded, each with its blocks placed in its own bytes.
+// "mixed v1" after a number of filler paragraphs, the block index holds, with the four spellings a
+// test stores after it: this build's rendering and the engine's of the tree as it is, and of the
+// tree with its closing paragraph reworded, each with its blocks placed in its own bytes.
 type listedDocument struct {
 	database                           *store.Store
 	service                            *Service
@@ -28,11 +29,17 @@ type listedDocument struct {
 	engineBlocks, engineRewordedBlocks []model.ArtifactBlock
 }
 
-func newListedDocument(t *testing.T) listedDocument {
+// newListedDocument is the listed document after filler paragraphs that both writers spell alike;
+// deferBlockIndexBlocks of them put it above the bound past which a write defers its block index.
+func newListedDocument(t *testing.T, filler int) listedDocument {
 	t.Helper()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
-	engine := refstest.EngineSpelling(t, "mixed v1")
+	var paragraphs strings.Builder
+	for index := range filler {
+		fmt.Fprintf(&paragraphs, "Filler paragraph %05d.\n\n", index)
+	}
+	engine := paragraphs.String() + refstest.EngineSpelling(t, "mixed v1")
 	tree, err := pmdoc.ParseRendering(engine)
 	if err != nil {
 		t.Fatal(err)
@@ -127,11 +134,11 @@ func storeDeferredVersion(t *testing.T, document listedDocument, number, stamp i
 	}
 }
 
-// changedVersions is the changed version of each block of this build's rendering, by block id.
-func changedVersions(t *testing.T, document listedDocument) map[string]int {
+// changedVersions is the changed version of each of blocks, by block id.
+func changedVersions(t *testing.T, document listedDocument, blocks []model.ArtifactBlock) map[string]int {
 	t.Helper()
 	versions := map[string]int{}
-	for _, block := range document.thisBuildBlocks {
+	for _, block := range blocks {
 		var version int
 		if err := document.database.Pool.QueryRow(context.Background(),
 			`select changed_version from document_blocks where artifact_id = $1 and block_id = $2`,
@@ -156,17 +163,21 @@ func listingCount(t *testing.T, document listedDocument) int {
 // The block-index reconciliation indexes each version a write left to it in order, with the
 // listing that write recorded, so each block's reading is compared between a version and the one
 // before it: versions that only respell keep a block's changed version, a real change takes the
-// version that made it, and a change followed by an exact revert takes the reverting version. A
-// version with no listing, an earlier build's, carries only the rows whose blocks read the same in
-// their places there; each other row takes a new version, dated by the version its text stands
-// since, even where the latest version holds the row's bytes again. Every row ends with the latest
-// version indexed and no listing left.
+// version that made it, and a change followed by an exact revert takes the reverting version. Those
+// three rows run on a document above the deferral bound, where this build's own uploads defer: each
+// leaves the block index owed and records its listing. A version with no listing, an earlier
+// build's, carries only the rows whose blocks read the same in their places there; each other row
+// takes a new version, dated by the version its text stands since, even where the latest version
+// holds the row's bytes again. Every row ends with the latest version indexed and no listing left.
 func TestTheReconciliationIndexesEachRecordedVersionInOrder(t *testing.T) {
 	t.Parallel()
+	// A version is either stored as a deferring write of a build of renderer version stamp stores
+	// it, or, where upload is set, uploaded through this build's own write path.
 	type stored struct {
 		markdown func(listedDocument) string
 		blocks   func(listedDocument) []model.ArtifactBlock
 		stamp    int
+		upload   func(listedDocument) string
 	}
 	thisBuild := func(d listedDocument) string { return d.thisBuild }
 	reworded := func(d listedDocument) string { return d.reworded }
@@ -180,75 +191,100 @@ func TestTheReconciliationIndexesEachRecordedVersionInOrder(t *testing.T) {
 	switchBuild := pmdoc.RendererVersion + 1
 	for _, row := range []struct {
 		name     string
+		filler   int
 		versions []stored
 		// closing is the changed version the closing paragraph takes, and others that of every
 		// other block.
 		closing, others int
 	}{
 		{
-			name: "two switch-written versions that only respell keep the version",
+			name:   "two switch-written versions that only respell keep the version",
+			filler: deferBlockIndexBlocks,
 			versions: []stored{
-				{engine, engineBlocks, switchBuild},
-				{engine, engineBlocks, switchBuild},
-				{thisBuild, thisBuildBlocks, pmdoc.RendererVersion},
+				{markdown: engine, blocks: engineBlocks, stamp: switchBuild},
+				{markdown: engine, blocks: engineBlocks, stamp: switchBuild},
+				{markdown: thisBuild, blocks: thisBuildBlocks, stamp: pmdoc.RendererVersion},
 			},
 			closing: 1, others: 1,
 		},
 		{
-			name: "a real change in a deferred version takes that version",
+			name:   "a real change in a deferred version takes that version",
+			filler: deferBlockIndexBlocks,
 			versions: []stored{
-				{engineReworded, engineRewordedBlocks, switchBuild},
-				{reworded, rewordedBlocks, pmdoc.RendererVersion},
+				{markdown: engineReworded, blocks: engineRewordedBlocks, stamp: switchBuild},
+				{markdown: reworded, blocks: rewordedBlocks, stamp: pmdoc.RendererVersion},
 			},
 			closing: 2, others: 1,
 		},
 		{
-			name: "a change and then its exact revert take the reverting version",
+			name:   "a change and then its exact revert take the reverting version",
+			filler: deferBlockIndexBlocks,
 			versions: []stored{
-				{reworded, rewordedBlocks, pmdoc.RendererVersion},
-				{thisBuild, thisBuildBlocks, pmdoc.RendererVersion},
+				{upload: reworded},
+				{upload: thisBuild},
 			},
 			closing: 3, others: 1,
 		},
 		{
 			name: "an unlisted version that changes a block, then its revert, gives the block a new version",
 			versions: []stored{
-				{reworded, unlisted, pmdoc.RendererVersion},
-				{thisBuild, thisBuildBlocks, pmdoc.RendererVersion},
+				{markdown: reworded, blocks: unlisted, stamp: pmdoc.RendererVersion},
+				{markdown: thisBuild, blocks: thisBuildBlocks, stamp: pmdoc.RendererVersion},
 			},
 			closing: 3, others: 1,
 		},
 		{
 			name: "an unlisted version keeps the blocks it leaves alone, and dates the one it changes",
 			versions: []stored{
-				{reworded, unlisted, pmdoc.RendererVersion},
-				{reworded, rewordedBlocks, pmdoc.RendererVersion},
+				{markdown: reworded, blocks: unlisted, stamp: pmdoc.RendererVersion},
+				{markdown: reworded, blocks: rewordedBlocks, stamp: pmdoc.RendererVersion},
 			},
 			closing: 2, others: 1,
 		},
 		{
 			name: "two unlisted versions carry only the rows both leave alone",
 			versions: []stored{
-				{reworded, unlisted, pmdoc.RendererVersion},
-				{thisBuild, unlisted, pmdoc.RendererVersion},
-				{thisBuild, thisBuildBlocks, pmdoc.RendererVersion},
+				{markdown: reworded, blocks: unlisted, stamp: pmdoc.RendererVersion},
+				{markdown: thisBuild, blocks: unlisted, stamp: pmdoc.RendererVersion},
+				{markdown: thisBuild, blocks: thisBuildBlocks, stamp: pmdoc.RendererVersion},
 			},
 			closing: 3, others: 1,
 		},
 		{
 			name: "an unlisted version that only respells carries every row",
 			versions: []stored{
-				{engine, unlisted, switchBuild},
-				{thisBuild, thisBuildBlocks, pmdoc.RendererVersion},
+				{markdown: engine, blocks: unlisted, stamp: switchBuild},
+				{markdown: thisBuild, blocks: thisBuildBlocks, stamp: pmdoc.RendererVersion},
 			},
 			closing: 1, others: 1,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			document := newListedDocument(t)
+			document := newListedDocument(t, row.filler)
 			for index, version := range row.versions {
-				storeDeferredVersion(t, document, index+2, version.stamp, version.markdown(document), version.blocks(document))
+				if version.upload == nil {
+					storeDeferredVersion(t, document, index+2, version.stamp, version.markdown(document), version.blocks(document))
+					continue
+				}
+				upload := version.upload(document)
+				var written WrittenText
+				token := liveDocumentToken(t, document.service, document.id)
+				if err := joinedWrite(document.service, func(ctx context.Context) (err error) {
+					written, err = WriteDocumentText(ctx, document.service, document.id, upload, model.Actor{Kind: "user", ID: "alice"}, nil, false, token)
+					return err
+				}); err != nil {
+					t.Fatalf("upload version %d: %v", index+2, err)
+				}
+				if written.Version.Number != index+2 || written.Markdown != upload {
+					t.Fatalf("the upload wrote version %d as %d bytes, want version %d as the %d bytes uploaded", written.Version.Number, len(written.Markdown), index+2, len(upload))
+				}
+				if at := blockIndexAt(t, document.database, document.id); at != nil {
+					t.Fatalf("this build's upload of version %d leaves the block index at version %d, want it owed with the write deferred", index+2, *at)
+				}
+				if listed := listingCount(t, document); listed != index+1 {
+					t.Fatalf("after this build's upload of version %d, %d listings are recorded, want %d", index+2, listed, index+1)
+				}
 			}
 			latest := len(row.versions) + 1
 			document.service.readings.take()
@@ -263,14 +299,26 @@ func TestTheReconciliationIndexesEachRecordedVersionInOrder(t *testing.T) {
 			if readings.Unknown != 0 || readings.Ambiguous != 0 {
 				t.Errorf("the versions answer %+v, want no Unknown or Ambiguous reading", readings)
 			}
-			versions := changedVersions(t, document)
-			for _, block := range document.thisBuildBlocks {
+			// An upload that rewords the closing paragraph gives it a new id; every other block
+			// keeps the id version 1 gave it.
+			rendering, live, err := document.service.TextWithBlocks(context.Background(), document.id)
+			if err != nil || len(live) != len(document.thisBuildBlocks) {
+				t.Fatalf("the live document holds %d blocks (%v), want version 1's %d", len(live), err, len(document.thisBuildBlocks))
+			}
+			closing := live[len(live)-1].ID
+			if row.versions[len(row.versions)-1].upload == nil && closing != document.closingID {
+				t.Fatalf("the live document's last block is %s, want the closing paragraph %s", closing, document.closingID)
+			}
+			versions := changedVersions(t, document, live)
+			for index, block := range live {
 				want := row.others
-				if block.ID == document.closingID {
+				if block.ID == closing {
 					want = row.closing
+				} else if block.ID != document.thisBuildBlocks[index].ID {
+					t.Errorf("block %d is %s, want version 1's %s", index, block.ID, document.thisBuildBlocks[index].ID)
 				}
 				if got := versions[block.ID]; got != want {
-					t.Errorf("the %s written %q at version 1 stands at version %d, want %d", block.Type, document.thisBuild[block.From:block.To], got, want)
+					t.Errorf("the %s written %q stands at version %d, want %d", block.Type, rendering[block.From:block.To], got, want)
 				}
 			}
 		})
@@ -283,7 +331,7 @@ func TestTheReconciliationIndexesEachRecordedVersionInOrder(t *testing.T) {
 // version from its listing, even while the live document has moved past it.
 func TestAWriteAfterAnUnindexedVersionLeavesItsBlocksToTheReconciliation(t *testing.T) {
 	t.Parallel()
-	document := newListedDocument(t)
+	document := newListedDocument(t, 0)
 	storeDeferredVersion(t, document, 2, pmdoc.RendererVersion, document.reworded, document.rewordedBlocks)
 	const twice = "Closing paragraph, reworded twice."
 	editLiveTree(t, document.service, document.id, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -308,7 +356,7 @@ func TestAWriteAfterAnUnindexedVersionLeavesItsBlocksToTheReconciliation(t *test
 	if at := blockIndexAt(t, document.database, document.id); at == nil || *at != 3 {
 		t.Fatalf("the reconciliation leaves the block index at %v with the live document ahead, want version 3", at)
 	}
-	for id, version := range changedVersions(t, document) {
+	for id, version := range changedVersions(t, document, document.thisBuildBlocks) {
 		want := 1
 		if id == document.closingID {
 			want = 3
@@ -324,7 +372,7 @@ func TestAWriteAfterAnUnindexedVersionLeavesItsBlocksToTheReconciliation(t *test
 // new version, and every block no version changed keeps version 1.
 func TestTheReconciliationWorksThroughALongChainOfOwedVersions(t *testing.T) {
 	t.Parallel()
-	document := newListedDocument(t)
+	document := newListedDocument(t, 0)
 	const last = 301
 	for number := 2; number <= last; number++ {
 		markdown, blocks := document.thisBuild, document.thisBuildBlocks
@@ -343,7 +391,7 @@ func TestTheReconciliationWorksThroughALongChainOfOwedVersions(t *testing.T) {
 	if left := listingCount(t, document); left != 0 {
 		t.Errorf("the reconciliation leaves %d listings, want none", left)
 	}
-	for id, version := range changedVersions(t, document) {
+	for id, version := range changedVersions(t, document, document.thisBuildBlocks) {
 		want := 1
 		if id == document.closingID {
 			want = 151
