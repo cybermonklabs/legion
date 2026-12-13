@@ -243,12 +243,18 @@ t -xf deref.tar -C hout || fail "tar -xf deref.tar exited $?"
 pass "a hard link is stored as a second file"
 
 # --one-top-level=envoy: packages/envoy/scripts/airlock-mutants.sh
-# (`tar -C … -cf - . | tar -C … -xf - --one-top-level=envoy`).
+# (`tar -C … -cf - . | tar -C … -xf - --one-top-level=envoy`). A hard link member's target must
+# land under envoy/ too (CVE-2026-18508): a tar without that fix links envoy/b to the a beside
+# envoy/, outside the folder the option names.
 option '--one-top-level'
-mkdir top
+mkdir top toplink
 t -C src -cf - . | t -C top -xf - --one-top-level=envoy || fail "tar -xf - --one-top-level=envoy exited $?"
 same_tree src top/envoy || fail "top/envoy does not hold src's tree: $(cd top && find . | tr '\n' ' ')"
-pass "the members land under envoy/"
+printf 'decoy\n' > toplink/a
+t -C toplink -xf linked.tar --one-top-level=envoy || fail "tar -xf linked.tar --one-top-level=envoy exited $?"
+{ [ "$(stat -c %i toplink/envoy/b)" = "$(stat -c %i toplink/envoy/a)" ] && cmp -s toplink/envoy/b hard/a && [ "$(stat -c %h toplink/a)" = 1 ]; } ||
+  fail "envoy/b is no hard link of envoy/a with a's bytes, or the a beside envoy/ was linked: $(cd toplink && find . -type f -exec stat -c '%n inode %i links %h' {} + | sort | tr '\n' ' ')"
+pass "the members land under envoy/, and a hard link's target does too (the a beside envoy/ stays unlinked)"
 
 # --sort=name: packages/envoy/scripts/lib/daemon-release-gate-harness.sh (`tar -czf - --sort=name`).
 option '--sort'
