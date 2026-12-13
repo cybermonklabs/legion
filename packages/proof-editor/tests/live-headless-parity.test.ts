@@ -1422,3 +1422,105 @@ test("a U+0020 at a mark's edge stays inside the mark in getMarkdown and in the 
     { blockSchema: serverBlockSchema }
   );
 });
+
+/** Each text run of `doc` with the names of its marks and the types of the nodes that hold it,
+ *  outermost first, in document order. */
+function heldRunsOf(doc: ProseMirrorNode): (EdgeRun & { readonly holders: readonly string[] })[] {
+  const runs: (EdgeRun & { readonly holders: readonly string[] })[] = [];
+  const walk = (node: ProseMirrorNode, holders: readonly string[]) => {
+    if (node.isText) {
+      runs.push({
+        text: node.text ?? "",
+        marks: node.marks.map((mark) => mark.type.name).sort(),
+        holders,
+      });
+      return;
+    }
+    node.forEach((child) => {
+      walk(child, [...holders, node.type.name]);
+    });
+  };
+  walk(doc, []);
+  return runs;
+}
+
+/** A run that opens with a U+0020 as the first text of an item: a bullet item, an ordered item,
+ *  a task item, and a bullet item whose paragraph a multi-line `<pre>` block follows. */
+const EDGE_SPACE_ITEMS: readonly (readonly [name: string, item: (paragraph: object) => object])[] =
+  [
+    [
+      "a bullet item",
+      (paragraph) => ({
+        type: "bullet_list",
+        content: [{ type: "list_item", content: [paragraph] }],
+      }),
+    ],
+    [
+      "an ordered item",
+      (paragraph) => ({
+        type: "ordered_list",
+        content: [{ type: "list_item", content: [paragraph] }],
+      }),
+    ],
+    [
+      "a task item",
+      (paragraph) => ({
+        type: "bullet_list",
+        content: [{ type: "list_item", attrs: { checked: false }, content: [paragraph] }],
+      }),
+    ],
+    [
+      "a bullet item followed by a multi-line <pre> block",
+      (paragraph) => ({
+        type: "bullet_list",
+        content: [
+          {
+            type: "list_item",
+            content: [
+              paragraph,
+              {
+                type: "paragraph",
+                content: [{ type: "html", attrs: { value: "<pre>\na\n\nb\n</pre>" } }],
+              },
+            ],
+          },
+        ],
+      }),
+    ],
+  ];
+
+test("a U+0020 that opens an item's first text stays inside its mark, in that item, in both writers", async () => {
+  const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  await withMarksEditor(
+    SENTINEL_INITIAL_TEXT,
+    ({ handle, view }) => {
+      for (const mark of ["strong", "emphasis", "link"]) {
+        const marks = [
+          mark === "link"
+            ? { type: "link", attrs: { href: "https://example.com" } }
+            : { type: mark },
+        ];
+        const paragraph = {
+          type: "paragraph",
+          content: [
+            { type: "text", text: " Zed", marks },
+            { type: "text", text: " after" },
+          ],
+        };
+        for (const [name, item] of EDGE_SPACE_ITEMS) {
+          const json = { type: "doc", content: [item(paragraph)] } as DocumentJSON;
+          handle.setDocumentJSON(json);
+          const held = heldRunsOf(view.state.doc);
+          const live = handle.getMarkdown();
+          const headless = engine.serializeMarkdown(documentFromJSON(engine.schema, json));
+          expect(headless, `the two writers write ${mark} over " Zed" in ${name} alike`).toBe(live);
+          expect(
+            heldRunsOf(engine.parseMarkdown(live)),
+            `${JSON.stringify(live)}, ${mark} over " Zed" in ${name}, reads back as the runs, marks and holders it was written from`
+          ).toEqual(held);
+        }
+      }
+    },
+    { blockSchema: serverBlockSchema }
+  );
+});
