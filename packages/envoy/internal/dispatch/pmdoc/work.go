@@ -12,7 +12,8 @@ var scanWork atomic.Uint64
 // ParseWork returns the retained parse-work counter. The engine's parser does not increment it.
 func ParseWork() uint64 { return parseWork.Load() }
 
-// RenderWork returns the retained render-work counter. The engine's serializer does not increment it.
+// RenderWork returns the bytes of Markdown the engine's writer has written in this process
+// (engineWrite): a write reaches at least every byte it writes, so the count grows with its output.
 func RenderWork() uint64 { return renderWork.Load() }
 
 // UpdateWork returns the items the process's writes reach in the fragment through pmdoc's own

@@ -114,6 +114,10 @@ type ReadPolicy struct {
 	// holds. pmdoc's ParseTypedDirectiveOpen and QuestionBlocks read with it, and typed blocks
 	// read as `none`.
 	SyntaxOnly bool `json:"syntaxOnly,omitempty"`
+	// Within is the typed block whose children the Markdown's top-level blocks are (pmdoc's
+	// ParseFragmentInto), or "" for a document's own blocks: a typed block whose schema parents
+	// name it may stand at the top level.
+	Within string `json:"within,omitempty"`
 	// Elements is the read's share of its write's element budget: the read weighs the syntax tree
 	// against it before it builds the document, refuses markdown past it (a Refusal of the kind
 	// "elements" whose Message is {"at": the byte offset that passed it}), and answers the weight

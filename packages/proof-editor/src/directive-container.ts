@@ -573,9 +573,9 @@ function tokenizeDirectiveContainerStart(
   let sizeOpen = 0;
   let depth = 0;
   let blocks = 0;
+  let hasAttributes = false;
   let opener: Token;
   return start;
-
   function start(code: Code): State | undefined {
     depth = directivesAround(self) + 1;
     if (depth > maxDirectiveNesting) return nok(code);
@@ -603,8 +603,13 @@ function tokenizeDirectiveContainerStart(
 
   function afterLabel(code: Code): State | undefined {
     return code === 123
-      ? effects.attempt(attributes, afterAttributes, afterAttributes)(code)
+      ? effects.attempt(attributes, afterParsedAttributes, afterAttributes)(code)
       : afterAttributes(code);
+  }
+
+  function afterParsedAttributes(code: Code): State | undefined {
+    hasAttributes = true;
+    return afterAttributes(code);
   }
 
   function afterAttributes(code: Code): State | undefined {
@@ -614,7 +619,10 @@ function tokenizeDirectiveContainerStart(
   function openAfter(code: Code): State | undefined {
     if (code !== null && !markdownLineEnding(code)) return nok(code);
     if (blocks > maxBlockNesting) {
-      recordBlockNestingRefusal(self, opener.start.offset);
+      // A bare `:::name` with no `{…}` is a malformed directive to the document service rather than
+      // a typed block opener: still refuse to open a container past the bound, without claiming the
+      // block bound before the malformed-directive refusal.
+      if (hasAttributes) recordBlockNestingRefusal(self, opener.start.offset);
       return nok(code);
     }
     effects.exit("directiveContainerFence");

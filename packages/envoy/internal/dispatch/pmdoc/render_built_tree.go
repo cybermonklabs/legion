@@ -65,7 +65,7 @@ func engineWriteWithin(doc *Node, ceiling int) (mdengine.WriteResult, error) {
 	if err != nil {
 		return mdengine.WriteResult{}, err
 	}
-	raw, err := doc.JSON()
+	raw, err := engineWriteJSON(doc)
 	if err != nil {
 		return mdengine.WriteResult{}, err
 	}

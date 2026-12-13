@@ -281,7 +281,10 @@ export function remarkWithoutEmptyTexts(
         : blocks.length === held.length
           ? readsAs(markdown as string)
           : undefined;
-    if (before === undefined) return markdown;
+    if (before === undefined) {
+      if (markdown === undefined) throw past;
+      return markdown;
+    }
     const replaced = new Map<MarkdownNode, MarkdownNode>();
     const tried: number[] = [];
     held.forEach((block, index) => {

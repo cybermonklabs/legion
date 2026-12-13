@@ -172,8 +172,14 @@ function escapeHeadRowPipes(
   if (held || ownSpaces) return;
   const siblings = { ...parent, children: parent.children.slice(index + 1, end) } as Parent;
   const lineAbove = (): string => {
-    const written = state.containerPhrasing(siblings, { ...info, before: "\n", after: first.charAt(0) });
-    return written.slice(Math.max(written.lastIndexOf("\n"), written.lastIndexOf("\r")) + 1) + first;
+    const written = state.containerPhrasing(siblings, {
+      ...info,
+      before: "\n",
+      after: first.charAt(0),
+    });
+    return (
+      written.slice(Math.max(written.lastIndexOf("\n"), written.lastIndexOf("\r")) + 1) + first
+    );
   };
   if (!changesParagraph(readSyntax, bare, lineAbove(), quoted)) return;
   for (const text of texts) escaping.texts.add(text);

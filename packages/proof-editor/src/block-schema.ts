@@ -353,17 +353,25 @@ function directiveAttrs(
         ? writtenDefault(attribute, version)
         : parseAttribute(type.name, name, attribute, value);
   }
-  for (const name of Object.keys(attrs ?? {})) {
-    if (name !== "id" && name !== "className" && !(name in type.attributes)) {
-      throw new Error(
-        `typed block ${JSON.stringify(type.name)} does not declare attribute ${JSON.stringify(name)}`
-      );
-    }
-    if (name === "className") {
-      throw new Error(
-        `typed block ${JSON.stringify(type.name)} does not declare attribute "class"`
-      );
-    }
+  // A tab inside an opening's attribute list lands inside a parsed attribute name (the directive
+  // attribute factory stops names on space alone), so any name holding whitespace is a malformed
+  // directive opening, not an undeclared attribute.
+  if (Object.keys(attrs ?? {}).some((name) => /\s/.test(name))) {
+    throw new Error(
+      "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported"
+    );
+  }
+  // Every undeclared name is refused at once, sorted, as a map's order would otherwise decide which
+  // one a refusal names. `className` is the directive's `.class`, which no typed block declares.
+  const undeclared = Object.keys(attrs ?? {})
+    .filter((name) => name !== "id" && (name === "className" || !(name in type.attributes)))
+    .map((name) => (name === "className" ? "class" : name))
+    .sort();
+  if (undeclared.length > 0) {
+    const quoted = undeclared.map((name) => JSON.stringify(name)).join(", ");
+    throw new Error(
+      `typed block ${JSON.stringify(type.name)} does not declare attribute${undeclared.length > 1 ? "s" : ""} ${quoted}`
+    );
   }
   if (attrs?.id) parsed.blockId = attrs.id;
   return parsed;

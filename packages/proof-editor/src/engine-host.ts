@@ -32,7 +32,7 @@ import {
 import { TYPED_BLOCK_OPENING } from "./paragraph-lines.js";
 import type { MarkdownParsedSpec } from "./proof-schema.js";
 import { withoutCommentsMeasured } from "./raw-html.js";
-import { closeUnchecked, type ParserStackLike, readRefusal } from "./server-checks.js";
+import { closeUnchecked, type ParserStackLike, readRefusal, setWithin } from "./server-checks.js";
 import { refusesTypedNesting } from "./strict-typed-refusals.js";
 import { type TableCodePipe, tableCodePipes } from "./table-code-pipes.js";
 import { closingFenceOf, markdownSource, openingLineOf } from "./typed-block-drawing.js";
@@ -64,6 +64,8 @@ export interface ReadPolicy extends EngineReadOptions {
   readonly typedBlocks: TypedBlocks;
   readonly mintIds: boolean;
   readonly syntaxOnly?: boolean;
+  /** The typed block whose children the markdown's top-level blocks are (./server-checks.ts). */
+  readonly within?: string;
   readonly elements?: ElementBudget;
 }
 
@@ -239,6 +241,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
       | { answer: EngineAnswer }
       | { stop: EarlyElementStop } => {
       tracer.read = trace;
+      setWithin(policy.within);
       try {
         // The assembly of the policy's `mintIds` mints or keeps ids itself (`blockId: null`), so
         // the parse's own `mintIds` stays at its default.
@@ -277,6 +280,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
         };
       } finally {
         tracer.read = undefined;
+        setWithin(undefined);
       }
     };
     const budget = policy.elements;

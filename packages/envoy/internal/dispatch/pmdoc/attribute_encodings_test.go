@@ -96,6 +96,7 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 	}
 	names := os.Getenv("PMDOC_CAPTURE_ROWS")
 	reason := os.Getenv("PMDOC_CAPTURE_REASON")
+	ledgerPath := os.Getenv("PMDOC_CAPTURE_LEDGER")
 	partial := names != ""
 	selected := make(map[string]bool)
 	if partial {
@@ -108,6 +109,10 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 			}
 			selected[name] = true
 		}
+	}
+	var ledgerGate map[spellingGateKey]spellingGateRow
+	if ledgerPath != "" {
+		ledgerGate = readSpellingLedgerGate(t, ledgerPath)
 	}
 	// Full captures are for comparing revisions by hand, not for committing.
 	full := path != "" && !partial && os.Getenv("PMDOC_CAPTURE_ENCODINGS_FULL") == "1"
@@ -124,6 +129,7 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 	} else {
 		if partial {
 			readAttributeCaptureJSON(t, path, &capture)
+			_, inputs = attributeWireInputs(t)
 			capture.recordRecapture(base, names, reason)
 		} else {
 			readAttributeCaptureJSON(t, attributeCapturePath, &capture)
@@ -153,10 +159,14 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 		}
 	}
 	seenBuilt := make(map[string]bool, len(built))
+	seenSelected := make(map[string]bool, len(selected))
 	for i := range capture.Inputs {
 		input := &capture.Inputs[i]
-		if partial && (input.Source != "in-memory-ygo" || !selected[input.Name]) {
+		if partial && !selected[input.Name] {
 			continue
+		}
+		if partial {
+			seenSelected[input.Name] = true
 		}
 		if path == "" && input.CapturedAt != "" {
 			named := slices.ContainsFunc(capture.RecaptureCommands, func(command string) bool {
@@ -226,6 +236,12 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 				t.Fatalf("unknown input source %q", input.Source)
 			}
 			if path != "" {
+				if partial && (ledgerPath != "" || input.Source != "in-memory-ygo" || strings.HasPrefix(reason, "spelling ledger:")) {
+					if ledgerGate == nil {
+						t.Fatalf("%s: wire or spelling recapture requires PMDOC_CAPTURE_LEDGER", input.Name)
+					}
+					verifySpellingRecapture(t, input, got, ledgerGate, reason)
+				}
 				if !full {
 					for field, value := range got {
 						if len(value) > 64 {
@@ -272,8 +288,8 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 	}
 	if partial {
 		for _, name := range slices.Sorted(maps.Keys(selected)) {
-			if !seenBuilt[name] {
-				t.Fatalf("no in-memory capture row %q", name)
+			if !seenSelected[name] {
+				t.Fatalf("no capture row %q", name)
 			}
 		}
 	} else if len(seenBuilt) != len(built) {
@@ -289,6 +305,115 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 		}
 		if err := os.WriteFile(path, output.Bytes(), 0o644); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// spellingGateKey is one field of one capture row, as the spelling ledger names it in its test
+// column: TestEveryAttributeEncodingIsTheBases/<source>/<name>/<field>.
+type spellingGateKey struct{ source, name, field string }
+
+// spellingGateRow is a spelling ledger row: the base's bytes, this build's, the ledger class of
+// their difference, and whether main's reading of the base's equals the engine's of this build's.
+type spellingGateRow struct{ old, new, class, mainEquality string }
+
+// approvedSpellingClasses are the spelling-only classes the spelling ledger approves.
+var approvedSpellingClasses = map[string]bool{
+	"URL autolink":                            true,
+	"backslash escape":                        true,
+	"blank line before sublist":               true,
+	"blank quote line without trailing space": true,
+	"bullet marker *":                         true,
+	"destination < escape":                    true,
+	"email autolink":                          true,
+	"empty attribute bare":                    true,
+	"reference to escape":                     true,
+	"rule ***":                                true,
+	"table cell padding":                      true,
+	"typed block fence length":                true,
+	"whitespace-only code line":               true,
+	"www explicit link":                       true,
+}
+
+// spellingClassApproved reports whether class is a non-empty comma-separated list of approved
+// spelling ledger classes.
+func spellingClassApproved(class string) bool {
+	if strings.TrimSpace(class) == "" {
+		return false
+	}
+	for part := range strings.SplitSeq(class, ",") {
+		if !approvedSpellingClasses[strings.TrimSpace(part)] {
+			return false
+		}
+	}
+	return true
+}
+
+// readSpellingLedgerGate reads the spelling ledger at path (a TSV of test, input, old bytes, new
+// bytes, class, main equality, the bytes as JSON strings) for its rows of this test.
+func readSpellingLedgerGate(t *testing.T, path string) map[spellingGateKey]spellingGateRow {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := make(map[spellingGateKey]spellingGateRow)
+	for _, line := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")[1:] {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 6 {
+			t.Fatalf("spelling ledger row of %d fields: %.80q", len(fields), line)
+		}
+		test, ours := strings.CutPrefix(fields[0], "TestEveryAttributeEncodingIsTheBases/")
+		if !ours {
+			continue
+		}
+		source, rest, _ := strings.Cut(test, "/")
+		cut := strings.LastIndex(rest, "/")
+		var old, next string
+		if cut < 0 || json.Unmarshal([]byte(fields[2]), &old) != nil || json.Unmarshal([]byte(fields[3]), &next) != nil {
+			t.Fatalf("spelling ledger row %q names no field or holds bytes that are not JSON strings", fields[0])
+		}
+		rows[spellingGateKey{source, rest[:cut], rest[cut+1:]}] = spellingGateRow{old: old, new: next, class: fields[4], mainEquality: fields[5]}
+	}
+	return rows
+}
+
+// verifySpellingRecapture refuses to recapture a row that differs from the base other than by a
+// markdown spelling the spelling ledger approves: each differing field must be a markdown field
+// with a ledger row whose old bytes are the base's, whose new bytes are this build's, whose class
+// the recapture's reason names, and whose main reading of the base's bytes equals the engine's of
+// this build's; every other field must be the base's.
+func verifySpellingRecapture(t *testing.T, input *attributeEncodingInput, got map[string]string, gate map[spellingGateKey]spellingGateRow, reason string) {
+	t.Helper()
+	same := func(want, actual string) bool {
+		if digest, hashed := strings.CutPrefix(want, "sha256:"); hashed {
+			return attributeEncodingSHA256([]byte(actual)) == digest
+		}
+		return want == actual
+	}
+	for field := range input.Fields {
+		if _, ok := got[field]; !ok {
+			t.Fatalf("%s: this build records no field %s", input.Name, field)
+		}
+	}
+	for _, field := range slices.Sorted(maps.Keys(got)) {
+		want, ok := input.Fields[field]
+		if ok && same(want, got[field]) {
+			continue
+		}
+		if field != "markdown" && !strings.HasSuffix(field, ".markdown") {
+			t.Fatalf("%s: field %s differs from the base, and only a markdown spelling is recaptured", input.Name, field)
+		}
+		row, ledgered := gate[spellingGateKey{input.Source, input.Name, field}]
+		switch {
+		case !ledgered:
+			t.Fatalf("%s: field %s differs from the base, and the spelling ledger holds no row for it", input.Name, field)
+		case !ok || !same(want, row.old) || row.new != got[field]:
+			t.Fatalf("%s: field %s: the spelling ledger's bytes are not the base's and this build's", input.Name, field)
+		case !spellingClassApproved(row.class) || reason != "spelling ledger: "+row.class:
+			t.Fatalf("%s: field %s: reason %q / class %q is not an approved spelling ledger class", input.Name, field, reason, row.class)
+		case !strings.HasPrefix(row.mainEquality, "true"):
+			t.Fatalf("%s: field %s: main's reading of the base's bytes is not the engine's of this build's", input.Name, field)
 		}
 	}
 }

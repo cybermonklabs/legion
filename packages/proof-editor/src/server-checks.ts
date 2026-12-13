@@ -13,6 +13,9 @@
  *   before its braces, which the service refuses as a malformed directive. A stored version's own
  *   bytes (`stored`) may hold a bare opening line of a type the block schema declares, which reads
  *   as that typed block holding no attributes.
+ *   Its attributes, as the parse's facts of its `{…}` place them (./syntax-facts.ts), are refused
+ *   as a malformed directive where the editor reads them otherwise than written
+ *   (`attributesReadOtherwise`).
  * - A footnote definition inside another is refused. A footnote reference that matches its
  *   definition only by the label as written, not by the labels the parse decodes (`[^&AUML;]`
  *   beside `[^&auml;]: `), is refused: both are stored decoded and would no longer match once
@@ -45,11 +48,20 @@ import {
   typedNestingBoundRefusal,
   unclosedTypedBlock,
 } from "./strict-typed-refusals.js";
+import type { DirectiveAttributesFacts } from "./syntax-facts.js";
 import { markdownSource, openingLineOf } from "./typed-block-drawing.js";
 
 /** The service's checks of one read: `stored` reads a stored version's own bytes. */
 export interface ServerChecks {
   readonly stored: boolean;
+}
+
+/** The typed block whose children a fragment read's top-level blocks are (pmdoc's
+ *  ParseFragmentInto), for the length of one read (./engine-host.ts); undefined for a document. */
+let readWithin: string | undefined;
+
+export function setWithin(parent: string | undefined): void {
+  readWithin = parent;
 }
 
 /** A refusal of the read, with the kind a caller tells it apart by. The engine host answers a
@@ -87,6 +99,7 @@ type BlockNode = {
   attributes?: Record<string, string>;
   children?: BlockNode[];
   position?: { start?: { offset?: number }; end?: { offset?: number } };
+  data?: { directiveLabel?: boolean; directiveAttributes?: DirectiveAttributesFacts };
 };
 
 /** The mdast nodes whose children are blocks. */
@@ -356,6 +369,7 @@ export function remarkServerRefusals(
               TYPED_BLOCK_OPENING.test(line) ||
               (checks.stored && bare !== undefined && declared.has(bare));
             if (!opens) throw new Error(MALFORMED_OPENING);
+            if (attributesReadOtherwise(child, source)) throw new Error(MALFORMED_OPENING);
             if (blockSchema !== undefined) {
               const reason = typedBlockRefusal(blockSchema, child);
               if (reason !== undefined) throw new Error(reason);
@@ -372,6 +386,36 @@ export function remarkServerRefusals(
       if (blockSchema !== undefined) refuseMisplaced(tree, blockSchema);
     });
   };
+}
+
+/**
+ * Whether a typed block's `{…}`, as the parse's facts place its attributes, uses a spelling the
+ * service refuses as a malformed directive: a name written twice (the editor keeps the last;
+ * `#…` and `id="…"` both name the id), an id
+ * written with no value or an empty one (the editor mints one), a `#…` id holding `&` (the editor
+ * decodes a character reference in it), or a value in other than double quotes.
+ */
+function attributesReadOtherwise(node: BlockNode, source: string): boolean {
+  const attributes = node.data?.directiveAttributes?.attributes;
+  if (attributes === undefined || attributes.length === 0) return false;
+  const seen = new Set<string>();
+  for (const { name, nameSpan, value } of attributes) {
+    // Classes join, and the schema refuses `class` as undeclared in its own words.
+    if (name !== "class" && seen.has(name)) return true;
+    seen.add(name);
+    const written = value === undefined ? undefined : source.slice(value.start, value.end);
+    const marker = source[nameSpan.start];
+    if (marker === "#" || marker === ".") {
+      if (written?.includes("&")) return true;
+      continue;
+    }
+    if (written === undefined) {
+      if (name === "id") return true;
+      continue;
+    }
+    if (!written.startsWith('"') || (name === "id" && written === '""')) return true;
+  }
+  return false;
 }
 
 /** A block type as the service names it in a refusal, with its article (pmdoc's blockName). */
@@ -399,6 +443,7 @@ function refuseMisplaced(tree: BlockNode, blockSchema: BlockSchema): void {
         child.type === "containerDirective" ? parentsOf.get(child.name ?? "") : undefined;
       if (
         parents !== undefined &&
+        !(node === tree && readWithin !== undefined && parents.includes(readWithin)) &&
         !(node.type === "containerDirective" && parents.includes(node.name ?? ""))
       ) {
         const id = JSON.stringify(child.attributes?.id ?? "");

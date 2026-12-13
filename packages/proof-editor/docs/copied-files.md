@@ -353,6 +353,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib.ts` sets `parserCtx` to that module's `assemblyParse` of its engine with soft breaks `'inline'` in place of its own closure, its `installCreationGate` wraps the parse through the module's `guardedParse`, and its handle's new `markdownAssembly` answers the module's `markdownAssemblyOf` for what `parserCtx` and `serializerCtx` hold: an identity a browser check reads (`packages/dispatch/e2e/one-markdown-engine.e2e.ts`), through which no parse or write is reached.
     It re-exports the module's `MarkdownAssembly`.
 
+91. `src/block-schema.ts`'s `directiveAttrs` refuses a parsed attribute name holding whitespace as a malformed directive, and names every undeclared attribute at once, sorted, rather than the first one in object-key order.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

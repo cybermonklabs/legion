@@ -68,7 +68,8 @@ func engineRead(markdown string, policy mdengine.ReadPolicy, syntax bool) (*Node
 	return doc, result, nil
 }
 
-// engineWrite writes doc as Markdown, with the span each block's own output takes in it.
+// engineWrite writes doc as Markdown, with the span each block's own output takes in it, and counts
+// the bytes it wrote in RenderWork.
 func engineWrite(doc *Node) (mdengine.WriteResult, error) {
 	e, err := engine()
 	if err != nil {
@@ -78,7 +79,12 @@ func engineWrite(doc *Node) (mdengine.WriteResult, error) {
 	if err != nil {
 		return mdengine.WriteResult{}, err
 	}
-	return writeShared(e, raw)
+	result, err := writeShared(e, raw)
+	if err != nil {
+		return mdengine.WriteResult{}, err
+	}
+	renderWork.Add(uint64(len(result.Markdown)))
+	return result, nil
 }
 
 // engineReadRefusal is a strict read's refusal: the reader's refusal, with its line and kind, and

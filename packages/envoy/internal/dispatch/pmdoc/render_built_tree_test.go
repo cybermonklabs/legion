@@ -249,19 +249,21 @@ func rowsWithin(t *testing.T, table func(rows int) *Node) int {
 	return 2 + (MaxDocumentBytes-two)/((twelve-two)/10)
 }
 
-// A strong mark that closes on U+0085 cannot be written as a strong mark, and the writer's
-// exception writes its words without it; no other spelling reads back as the tree. That writing is
-// the one kept, and RenderBuiltTree keeps it as Render does, at the size of a whole document: a tree
-// is refused by its size alone.
+// A strong mark that opens on U+000B cannot open there in either reader, and the writer's exception
+// writes its words without it; beside it stands a strong mark that closes on U+0085. Both are
+// written as Render writes them, at the size of a whole document: the writing kept, the one that
+// loses a mark included, is refused by its size alone.
 func TestRenderBuiltTreeKeepsTheWritingThatLosesAMarkBesideU0085(t *testing.T) {
 	t.Parallel()
-	paragraph := &Node{Type: "paragraph", Children: []*Node{
-		{Type: "text", Text: "x"},
-		{Type: "text", Text: "Zed\u0085", Marks: []Mark{{Type: "strong"}}},
-		{Type: "text", Text: "y"},
-	}}
+	strong := func(text string) *Node {
+		return &Node{Type: "paragraph", Children: []*Node{
+			{Type: "text", Text: "x"},
+			{Type: "text", Text: text, Marks: []Mark{{Type: "strong"}}},
+			{Type: "text", Text: "y"},
+		}}
+	}
 	filler := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: strings.Repeat("a", MaxDocumentBytes-1000)}}}
-	doc := &Node{Type: "doc", Children: []*Node{filler, paragraph}}
+	doc := &Node{Type: "doc", Children: []*Node{filler, strong("Zed\u0085"), strong("\vZed")}}
 	want, err := Render(doc)
 	if err != nil || len(want) > MaxDocumentBytes {
 		t.Fatalf("Render = %d bytes, %v; want a document within %d", len(want), err, MaxDocumentBytes)
@@ -270,8 +272,10 @@ func TestRenderBuiltTreeKeepsTheWritingThatLosesAMarkBesideU0085(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if last := read.Children[len(read.Children)-1]; len(last.Children) != 1 || len(last.Children[0].Marks) != 0 {
-		t.Fatalf("the paragraph reads back as %+v, want its words without the strong mark", last.Children)
+	for _, run := range read.Children[len(read.Children)-1].Children {
+		if len(run.Marks) != 0 {
+			t.Fatalf("the strong mark opening on U+000B reads back as %+v, want its words without it", run)
+		}
 	}
 	written, err := RenderBuiltTree(doc)
 	if err != nil || written != want {
@@ -301,4 +305,39 @@ func TestRenderBuiltTreeStoresALinkedTableBesideU0085AndRefusesItPastTheCap(t *t
 	if _, err := RenderBuiltTree(table(2 * rows)); !errors.Is(err, ErrRenderTooLarge) {
 		t.Fatalf("RenderBuiltTree of %d rows = %v, want ErrRenderTooLarge", 2*rows, err)
 	}
+}
+
+// A paragraph of adjacent code texts, two spaces then 38 one-letter texts with strong over every
+// other one, then 200,000 backticks: each code span is fenced by the runs in its own text, so the
+// long run at the end makes no earlier fence long. The tree is written as Render writes it, within
+// MaxDocumentBytes.
+func TestRenderBuiltTreeWritesCodeSpansEndingInManyBackticks(t *testing.T) {
+	t.Parallel()
+	code := map[string]any{"type": "inlineCode"}
+	runs := []any{map[string]any{"type": "text", "text": "  ", "marks": []any{code}}}
+	for index := range 38 {
+		marks := []any{code}
+		if index%2 == 1 {
+			marks = append(marks, map[string]any{"type": "strong"})
+		}
+		runs = append(runs, map[string]any{"type": "text", "text": "a", "marks": marks})
+	}
+	runs = append(runs, map[string]any{"type": "text", "text": strings.Repeat("`", 200_000), "marks": []any{code}})
+	encoded, err := json.Marshal(map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": runs}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := FromJSON(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := Render(doc)
+	if err != nil || len(want) > MaxDocumentBytes {
+		t.Fatalf("Render = %d bytes, %v; want a document within %d", len(want), err, MaxDocumentBytes)
+	}
+	written, err := RenderBuiltTree(doc)
+	if err != nil || written != want {
+		t.Fatalf("RenderBuiltTree = %d bytes, %v; want Render's %d bytes", len(written), err, len(want))
+	}
+	t.Logf("the tree writes %d bytes", len(written))
 }

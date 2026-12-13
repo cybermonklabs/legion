@@ -47,6 +47,15 @@ func readBackBudget() *WriteBudget {
 	return &WriteBudget{limit: maxSpanCells, scope: "this read-back", elements: newElementCount(0)}
 }
 
+// quoteBudget is the budget of a quote read as markdown (renderedMarkdownQuote), which matches by
+// text: the cells a short row is padded with hold none, so a quote pads none. A quote is a caller's
+// markdown as much as a write's is - the `find` of an edit, the quote of a comment or an ask - so
+// it makes at most MaxDocumentElements elements; past them it is no markdown at all, and the lookup
+// matches it by its text alone.
+func quoteBudget() *WriteBudget {
+	return &WriteBudget{limit: 0, scope: "a quote", elements: newElementCount(MaxDocumentElements)}
+}
+
 func (b *WriteBudget) add(padding tablePadding) error {
 	b.tables++
 	b.cells += padding.cells()

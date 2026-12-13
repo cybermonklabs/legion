@@ -200,6 +200,7 @@ func readEngineSource(markdown string, options readOptions, placeholder byte) (e
 	if policy == (mdengine.ReadPolicy{}) {
 		policy = serverRead
 	}
+	policy.Within = options.within
 	// The engine reads a closed front-matter block opening the markdown as front matter, and drops
 	// one U+FEFF the markdown starts with as a byte order mark. A piece of a text whose first
 	// character is U+FEFF, and a read that takes no front matter, read the markdown after a line
