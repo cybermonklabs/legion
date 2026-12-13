@@ -398,7 +398,7 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 	runCtx, cancel := context.WithCancel(context.Background())
 	deadline := time.Now().Add(3 * time.Second)
 	done := make(chan error, 1)
-	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 	o.strandedReportContext = func(ctx context.Context) context.Context {
 		return context.WithValue(ctx, strandedGateContextKey{}, true)
 	}

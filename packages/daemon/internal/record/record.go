@@ -696,13 +696,24 @@ const (
 // so the read carries that resolution as of the read, and the record does not outdate it. A read
 // is older only below the record's sequence, where the record took a later event since.
 func (i Issue) Outdates(kind SeqKind, seq int64) bool {
+	return Outdated(kind, i.LastDispatchSeq, seq)
+}
+
+// Outdated is the rule Issue.Outdates keeps, for an issue that took Dispatch's issue facts up to
+// sequence took: whether a fact of kind at sequence seq is older than what it took, so the fact
+// moves nothing of it. An event at took or below is outdated, a read only below took, and a seq of
+// 0 never is. A recorded issue's took is its record's sequence (Issue.LastDispatchSeq); an issue
+// the workflow records nothing of has the sequence of the newest issue fact of it the daemon
+// applied (Store.DispatchIssueApplied), which intake's settleObserved and admission's
+// unrecordedSummaryStale read it by.
+func Outdated(kind SeqKind, took, seq int64) bool {
 	if seq == 0 {
 		return false
 	}
 	if kind == EventSeq {
-		return seq <= i.LastDispatchSeq
+		return seq <= took
 	}
-	return seq < i.LastDispatchSeq
+	return seq < took
 }
 
 // Behind says whether Dispatch's log of the issue had run past the record's sequence where a fact
