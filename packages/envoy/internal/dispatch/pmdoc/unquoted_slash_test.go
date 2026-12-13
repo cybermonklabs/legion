@@ -1,12 +1,44 @@
 package pmdoc
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+// slashTreesPath is the shared definition of c-html-unquoted-slash's rollout trees, which the
+// browser rows and server two-build checks load as well.
+const slashTreesPath = "../../../../proof-editor/tests/fixtures/html-unquoted-slash-trees.json"
+
+type slashTree struct {
+	Name  string          `json:"name"`
+	Seed  string          `json:"seed"`
+	Input json.RawMessage `json:"input"`
+}
+
+func slashTreeSets(t *testing.T) map[string]slashTree {
+	t.Helper()
+	raw, err := os.ReadFile(slashTreesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sets struct {
+		HTMLNodeTrees    []slashTree `json:"htmlNodeTrees"`
+		LiteralTextTrees []slashTree `json:"literalTextTrees"`
+	}
+	if err := json.Unmarshal(raw, &sets); err != nil {
+		t.Fatal(err)
+	}
+	trees := map[string]slashTree{}
+	for _, tree := range append(sets.HTMLNodeTrees, sets.LiteralTextTrees...) {
+		trees[tree.Name] = tree
+	}
+	return trees
+}
 
 // slashValues are CommonMark 0.31.2's unquoted attribute values with a `/` after their first
 // character, which stays in the value, each with whether its tag name opens an HTML block of
@@ -186,21 +218,29 @@ func TestTheAdapterWritesSlashValueTreesBackThreeTimes(t *testing.T) {
 	t.Parallel()
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
 	hardBreak := &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
-	strong := Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}
+	shared := slashTreeSets(t)
 	for _, value := range slashValues {
 		for _, literal := range []bool{false, true} {
 			for _, firstLine := range []bool{false, true} {
 				leaf := &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value.tag)}}}
+				kind := "html node"
 				if literal {
 					leaf = text(value.tag)
+					kind = "literal text"
 				}
-				children := []*Node{text("before "), leaf, text(" "), text("Strong", strong), text(" tail")}
-				if firstLine {
-					children = []*Node{leaf, hardBreak, text("tail")}
-				} else if literal {
-					children = []*Node{text("before " + value.tag + " "), text("Strong", strong), text(" tail")}
+				authored := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{leaf, hardBreak, text("tail")}}}}
+				seed := ""
+				if !firstLine {
+					tree, ok := shared[kind+" mid-line "+value.tag]
+					if !ok {
+						t.Fatalf("%s holds no %s mid-line tree for %s", slashTreesPath, kind, value.tag)
+					}
+					var err error
+					if authored, err = FromJSON(tree.Input); err != nil {
+						t.Fatalf("%s: %v", tree.Name, err)
+					}
+					seed = tree.Seed
 				}
-				authored := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: children}}}
 				recorded := firstLine && !literal && value.basic
 				name := fmt.Sprintf("%s literal=%t first-line=%t", value.tag, literal, firstLine)
 				t.Run(name, func(t *testing.T) {
@@ -213,6 +253,9 @@ func TestTheAdapterWritesSlashValueTreesBackThreeTimes(t *testing.T) {
 							t.Fatalf("write %d: Render: %v", turn, err)
 						}
 						writes = append(writes, markdown)
+						if !firstLine && turn == 1 && markdown != seed {
+							t.Fatalf("shared tree writes %q, want seed %q", markdown, seed)
+						}
 						back, err := Parse(markdown)
 						t.Logf("write %d: %q reads back as %s (%v)", turn, markdown, slashOutlineOrNil(back), err)
 						if recorded {

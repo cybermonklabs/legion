@@ -1,8 +1,19 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { createEngineHost } from "../src/engine-host.js";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture.js";
+
+interface SlashTree {
+  name: string;
+  seed: string;
+  input: unknown;
+}
+
+const treeSets = JSON.parse(
+  readFileSync(new URL("./fixtures/html-unquoted-slash-trees.json", import.meta.url), "utf8")
+) as { htmlNodeTrees: SlashTree[]; literalTextTrees: SlashTree[] };
 
 const values = [
   ["<div class=a/b>", true],
@@ -191,20 +202,27 @@ for (const [tag, basic] of values) {
         const proof = await createHeadlessProof({ blockId: null, blockSchema: serverBlockSchema });
         const { schema } = proof;
         const leaf = literal ? schema.text(tag) : schema.nodes.html.create({ value: tag });
-        const children =
+        const member =
           position === "mid-line"
-            ? [
-                schema.text("before "),
-                leaf,
-                schema.text(" "),
-                schema.text("Strong", [schema.marks.strong.create()]),
-                schema.text(" tail"),
-              ]
-            : [leaf, schema.nodes.hardbreak.create(), schema.text("tail")];
-        const authored = schema.nodes.doc.create(
-          null,
-          schema.nodes.paragraph.create(null, children)
-        );
+            ? (literal ? treeSets.literalTextTrees : treeSets.htmlNodeTrees).find(
+                (tree) => tree.name === `${literal ? "literal text" : "html node"} mid-line ${tag}`
+              )
+            : undefined;
+        let authored: ProseMirrorNode;
+        if (position === "mid-line") {
+          if (member === undefined)
+            throw new Error(`no shared tree for ${tag}, literal=${literal}`);
+          authored = schema.nodeFromJSON(member.input);
+        } else {
+          authored = schema.nodes.doc.create(
+            null,
+            schema.nodes.paragraph.create(null, [
+              leaf,
+              schema.nodes.hardbreak.create(),
+              schema.text("tail"),
+            ])
+          );
+        }
         const excluded = position === "first-line" && !literal && basic;
         let current = authored;
         let adapterCurrent = authored.toJSON();
@@ -213,6 +231,7 @@ for (const [tag, basic] of values) {
         for (let turn = 1; turn <= 3; turn++) {
           const markdown = proof.serializeMarkdown(current);
           writes.push(markdown);
+          if (member !== undefined && turn === 1) expect(markdown).toBe(member.seed);
           current = proof.parseMarkdown(markdown);
           console.log(
             JSON.stringify({
