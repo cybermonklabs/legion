@@ -386,3 +386,58 @@ func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
 		})
 	}
 }
+
+// commitsBetweenReads is a record store that, once, after the launch read's read of the issue's own
+// pull request and before its read of the assignment, commits writes on another connection of pool.
+type commitsBetweenReads struct {
+	record.Store
+	t      *testing.T
+	pool   *store.Pool
+	writes []recordWrite
+	done   bool
+}
+
+func (c *commitsBetweenReads) PullRequest(ctx context.Context, tx pgx.Tx, issue string) (*record.PullRequest, error) {
+	pr, err := c.Store.PullRequest(ctx, tx, issue)
+	if !c.done && len(c.writes) > 0 {
+		c.done = true
+		writeRecords(c.t, c.pool, c.writes...)
+	}
+	return pr, err
+}
+
+// The launch read is one snapshot of the record: the issue's own open pull request and an
+// assignment, both committed between its two reads, give neither, the state before them, and the
+// next read gives the own pull request. Read at two snapshots, the first read answered the
+// assignment, a state no snapshot held. The control commits nothing between the reads.
+func TestTheLaunchReadIsOneSnapshot(t *testing.T) {
+	t.Parallel()
+	ownOpen := func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets",
+			Number: ownPullRequest, Branch: "legion/CAPTURE-1", HeadSHA: ownHead, Failing: []string{}, Generation: 1})
+	}
+	for _, tc := range []struct {
+		name          string
+		writes        []recordWrite
+		first, second string
+	}{
+		{name: "control: nothing commits between the reads"},
+		{name: "the own pull request and an assignment commit between the reads", writes: []recordWrite{ownOpen, assignReview("CAPTURE-1", 42, assignedHead)},
+			second: ownHead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			seedAssignedReview(t, pool)
+			w := readRuntime(pool, assignedReviewGitHub(t, assignedHead), quietLogger())
+			w.records = &commitsBetweenReads{Store: w.records, t: t, pool: pool, writes: tc.writes}
+			first, err := w.reviewHead(t.Context(), "CAPTURE-1")
+			if err != nil || first != tc.first {
+				t.Fatalf("the first read = %q, %v; want %q (own head %s, assigned %s)", first, err, tc.first, ownHead, assignedHead)
+			}
+			if second, err := w.reviewHead(t.Context(), "CAPTURE-1"); err != nil || second != tc.second {
+				t.Fatalf("the next read = %q, %v; want %q", second, err, tc.second)
+			}
+		})
+	}
+}
