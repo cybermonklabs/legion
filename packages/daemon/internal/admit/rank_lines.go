@@ -76,7 +76,7 @@ func rankTakenAttrs(project string, askID uint64, takenAt time.Time, decision re
 	attrs := make([]any, 0, 5)
 	attrs = append(attrs, slog.String("project", project), slog.Uint64("askId", askID), slog.Time("takenAt", takenAt),
 		slog.Any("decision", rankDecisionViewOf(decision)))
-	return deadlineAttrs(attrs, decision)
+	return redact.NestedValues(deadlineAttrs(attrs, decision))
 }
 
 // rankUnreadAttrs is the attributes of RankUnreadLine, in the line's order, for unread, the state
@@ -89,17 +89,14 @@ func rankUnreadAttrs(project string, askID uint64, at time.Time, unread record.R
 	if askID != 0 {
 		attrs = append(attrs, slog.Uint64("askId", askID))
 	}
-	return append(attrs, slog.Time("at", at), slog.String("reason", unread.Reason), slog.Time("since", unread.Since),
-		slog.Bool("setAside", setAside), slog.Bool("written", written))
+	return redact.NestedValues(append(attrs, slog.Time("at", at), slog.String("reason", unread.Reason), slog.Time("since", unread.Since),
+		slog.Bool("setAside", setAside), slog.Bool("written", written)))
 }
 
 // rankStartAttrs is the attributes of RankStartLine, in the line's order, for state, the rank
 // state the record holds at the daemon's start, read at at: its decision and that decision's
 // deadline only where it keeps one (the deadline only where it has hidden inputs), and its unread
-// state, under the keys the record stores it by, only where one stands. The unread state's reason
-// is free text that can hold a URL, and the production handler's options (redact.HandlerOptions)
-// redact only a top-level string, so the line writes a copy of the state with each URL's
-// credentials redacted in the reason (redact.URLCredentials).
+// state, under the keys the record stores it by, only where one stands.
 func rankStartAttrs(project string, at time.Time, state record.RankState) []any {
 	attrs := make([]any, 0, 6)
 	attrs = append(attrs, slog.String("project", project), slog.Time("at", at), slog.String("state", rankStartStateOf(state)))
@@ -108,9 +105,9 @@ func rankStartAttrs(project string, at time.Time, state record.RankState) []any 
 		attrs = deadlineAttrs(attrs, *d)
 	}
 	if u := state.Unread; u != nil {
-		attrs = append(attrs, slog.Any("unread", record.RankUnread{Reason: redact.URLCredentials(u.Reason), Since: u.Since}))
+		attrs = append(attrs, slog.Any("unread", *u))
 	}
-	return attrs
+	return redact.NestedValues(attrs)
 }
 
 // rankStartStateOf is the state RankStartLine names for state.

@@ -46,7 +46,9 @@ const (
 // may have a String or an Error method: the production handler's options (redact.HandlerOptions)
 // write a value that has one as a quoted string. A field that is absent carries omitempty (or
 // omitzero for a time), and a list that is present carries neither and is never nil (orEmpty), so
-// an absent value is a missing key and an empty list is [].
+// an absent value is a missing key and an empty list is []. Each line's attributes pass through
+// redact.NestedValues, so a URL's credentials in a check name or a text inside a nested value are
+// redacted in the logged copy alone, as the production handler redacts a top-level text.
 
 // mergeStateAnswer is the merge-state answer an evaluation of the conflict rule read
 // (intake.PullRequestMergeability): the head GitHub answered for, the base branch and the base
@@ -76,12 +78,10 @@ type unreadRulesView struct {
 }
 
 // rulesViewOf is rules as ConflictRuleLine writes them: unreadRulesView where their read failed,
-// else baseRulesView. The reason a read failed is free text that can hold a URL, and the production
-// handler's options (redact.HandlerOptions) redact only a top-level string, so it is written with
-// each URL's credentials redacted (redact.URLCredentials).
+// else baseRulesView.
 func rulesViewOf(rules record.BaseRules) any {
 	if rules.Unread != "" {
-		return unreadRulesView{Unread: redact.URLCredentials(rules.Unread)}
+		return unreadRulesView{Unread: rules.Unread}
 	}
 	return baseRulesView{Required: orEmpty(rules.Required), Strict: rules.Strict}
 }
@@ -116,18 +116,9 @@ type reviewerView struct {
 	Decision      *record.ReviewDecision `json:"decision,omitempty"`
 }
 
-// reviewerViewOf is row as ConflictRuleLine writes it. The decision's body and refusal are free
-// text that can hold a URL, and the production handler's options (redact.HandlerOptions) redact
-// only a top-level string, so the view holds a copy of the decision with each URL's credentials
-// redacted in both (redact.URLCredentials), and the record's decision is left as it is.
+// reviewerViewOf is row as ConflictRuleLine writes it.
 func reviewerViewOf(row record.PhaseRow) reviewerView {
-	view := reviewerView{HandoffRecord: row.HandoffRecord, HandoffCommit: row.HandoffCommit}
-	if d := row.Decision; d != nil {
-		decision := *d
-		decision.Body, decision.Refused = redact.URLCredentials(d.Body), redact.URLCredentials(d.Refused)
-		view.Decision = &decision
-	}
-	return view
+	return reviewerView{HandoffRecord: row.HandoffRecord, HandoffCommit: row.HandoffCommit, Decision: row.Decision}
 }
 
 // conflictRuleInputs is what one evaluation of the conflict rule read, as its call site holds it,
@@ -193,7 +184,7 @@ func conflictRuleAttrs(in conflictRuleInputs) []any {
 	if why == "" {
 		why = "none"
 	}
-	return append(attrs, slog.String("why", why))
+	return redact.NestedValues(append(attrs, slog.String("why", why)))
 }
 
 // enteredEntry is the phase entry the start after a write that changed an issue's phase raised in
@@ -238,7 +229,7 @@ func phaseEntryConflictAttrs(in phaseEntryInputs, entered enteredEntry) []any {
 		attrs = conflictStateAttrs(attrs, in.pr)
 	}
 	attrs = walkAttrs(attrs, in.walk)
-	return append(attrs, slog.Bool("treeLingers", in.lingers))
+	return redact.NestedValues(append(attrs, slog.Bool("treeLingers", in.lingers)))
 }
 
 // issueAttrs appends the issue's group of both lines: its project, key, tree and generation, and
