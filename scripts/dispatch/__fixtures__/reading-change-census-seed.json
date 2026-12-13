@@ -1,0 +1,268 @@
+{
+  "project": "SEED",
+  "items": [
+    {
+      "name": "doc-a",
+      "source": "document-version",
+      "artifact": "doc-a",
+      "versions": [
+        {
+          "markdown": "    code\n\n2. b\n",
+          "approved": true,
+          "reason": "    code\n2. b\n"
+        },
+        {
+          "markdown": "    code\n-\n"
+        }
+      ]
+    },
+    {
+      "name": "doc-control",
+      "source": "document-version",
+      "artifact": "doc-control",
+      "versions": [
+        {
+          "markdown": "    code\n\n1. b\n",
+          "reason": "Fine."
+        }
+      ]
+    },
+    {
+      "name": "doc-ask",
+      "source": "document-version",
+      "artifact": "doc-ask",
+      "versions": [
+        {
+          "markdown": "    code\n\n10. :::ask{#window}\n    Which?\n    :::\n"
+        }
+      ]
+    },
+    {
+      "name": "comment-ref",
+      "source": "issue-comment",
+      "body": "    code\n-\n      SEED-1\n"
+    },
+    {
+      "name": "comment-control",
+      "source": "issue-comment",
+      "body": "Plain comment about SEED-1.\n"
+    },
+    {
+      "name": "comment-answered",
+      "source": "issue-comment",
+      "body": "    code\n\n2. b\n\n   continued\n"
+    },
+    {
+      "name": "reply-moved",
+      "source": "issue-comment",
+      "body": "Agreed.\n",
+      "replies_to": "comment-answered#2"
+    },
+    {
+      "name": "reply-kept",
+      "source": "issue-comment",
+      "body": "Agreed too.\n",
+      "replies_to": "comment-answered#0"
+    },
+    {
+      "name": "doc-comment",
+      "source": "document-comment",
+      "artifact": "doc-a",
+      "body": "    code\n2. b\n"
+    },
+    {
+      "name": "doc-comment-control",
+      "source": "document-comment",
+      "artifact": "doc-a",
+      "body": "Looks good.\n"
+    },
+    {
+      "name": "message",
+      "source": "issue-message",
+      "body": "    code\n-\n"
+    },
+    {
+      "name": "message-control",
+      "source": "issue-message",
+      "body": "Status update.\n"
+    },
+    {
+      "name": "direct-ask",
+      "source": "direct-message",
+      "body": "    code\n10. :::ask{#window}\n    Which?\n    :::\n"
+    },
+    {
+      "name": "direct-control",
+      "source": "direct-message",
+      "body": "Hello.\n"
+    },
+    {
+      "name": "ask",
+      "source": "ask",
+      "question": "    code\n-\n",
+      "options": [
+        {
+          "id": "yes",
+          "label": "Yes",
+          "description": "    code\n2. b\n"
+        },
+        {
+          "id": "no",
+          "label": "    code\n-\n",
+          "description": "No change."
+        }
+      ],
+      "resolution": "    code\n2. b\n"
+    },
+    {
+      "name": "ask-second",
+      "source": "ask",
+      "question": "Which one?",
+      "options": [
+        {
+          "id": "a",
+          "label": "A",
+          "description": "First."
+        }
+      ],
+      "answer": "    code\n2. b\n"
+    },
+    {
+      "name": "ask-answered-control",
+      "source": "ask",
+      "question": "Ready?",
+      "options": [],
+      "answer": "Done."
+    },
+    {
+      "name": "ask-resolved-control",
+      "source": "ask",
+      "question": "Still needed?",
+      "options": [],
+      "resolution": "Settled."
+    },
+    {
+      "name": "priority",
+      "source": "priority-description",
+      "description": "    code\n2. b\n"
+    },
+    {
+      "name": "priority-control",
+      "source": "priority-description",
+      "description": "Ship it."
+    },
+    {
+      "name": "live-explained",
+      "source": "live-document",
+      "artifact": "live-explained",
+      "versions": [
+        {
+          "markdown": "    code\n\n2. b\n"
+        }
+      ]
+    },
+    {
+      "name": "live-ahead",
+      "source": "live-document",
+      "artifact": "live-ahead",
+      "versions": [
+        {
+          "markdown": "Plain.\n"
+        }
+      ],
+      "live_markdown": "Plain.\n\n    code\n\n2. b\n"
+    },
+    {
+      "name": "live-escaped",
+      "source": "live-document",
+      "artifact": "live-escaped",
+      "versions": [
+        {
+          "markdown": "    code\n\n2\\. b\n"
+        }
+      ]
+    },
+    {
+      "name": "live-control",
+      "source": "live-document",
+      "artifact": "live-control",
+      "versions": [
+        {
+          "markdown": "Plain live.\n"
+        }
+      ]
+    }
+  ],
+  "expected": {
+    "block type or nesting": {
+      "document-version": 4,
+      "issue-comment": 2,
+      "document-comment": 1,
+      "issue-message": 1,
+      "direct-message": 1,
+      "ask-question": 1,
+      "ask-option-label": 1,
+      "ask-option-description": 1,
+      "ask-resolution": 1,
+      "ask-answer": 1,
+      "approval-reason": 1,
+      "priority-description": 1
+    },
+    "list start number": {
+      "document-version": 3,
+      "issue-comment": 1,
+      "document-comment": 1,
+      "direct-message": 1,
+      "ask-option-description": 1,
+      "ask-resolution": 1,
+      "ask-answer": 1,
+      "approval-reason": 1,
+      "priority-description": 1
+    },
+    "block starts or rows": {
+      "document-version": 4,
+      "issue-comment": 2,
+      "document-comment": 1,
+      "issue-message": 1,
+      "direct-message": 1,
+      "ask-question": 1,
+      "ask-option-label": 1,
+      "ask-option-description": 1,
+      "ask-resolution": 1,
+      "ask-answer": 1
+    },
+    "reply whose block is removed or reworded": {
+      "issue-comment": 1
+    },
+    "reference or mention moved into or out of code": {
+      "issue-comment": 1
+    },
+    "ask recognized or no longer": {
+      "document-version": 1,
+      "direct-message": 1
+    },
+    "write refused or accepted": {
+      "direct-message": 1
+    },
+    "approved version": {
+      "document-version": 1
+    },
+    "earlier version": {
+      "document-version": 1
+    },
+    "live document": {
+      "live-document": 1
+    }
+  },
+  "expected_bounds": {
+    "live document": 2
+  },
+  "expected_readers": {
+    "go display": 16,
+    "go parse": 16,
+    "go write": 4,
+    "engine": 16,
+    "engine read-only": 16,
+    "askgate asks": 2
+  }
+}
