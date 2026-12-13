@@ -55,5 +55,12 @@ if [ -n "$evidence_dir" ]; then
     *) refuse 'WAKE_PACING_PLUGIN_EVIDENCE_DIR must be under the caller TMPDIR' ;;
   esac
 fi
+# WAKE_PACING_PLUGIN_CASE runs one case of the driver, such as loaded-old-plugin-registration.
+pattern='^TestWakePacingAndLoadedPluginCutoverLive$'
+case_name=${WAKE_PACING_PLUGIN_CASE:-}
+if [ -n "$case_name" ]; then
+  [[ $case_name =~ ^[a-z0-9-]+$ ]] || refuse 'WAKE_PACING_PLUGIN_CASE must be one case name of lower-case letters, digits and -'
+  pattern+="/^${case_name}\$"
+fi
 
-live_rig_proof 'wake pacing and loaded plugin' wake-pacing-plugin '^TestWakePacingAndLoadedPluginCutoverLive$' "$evidence_dir" pass standin
+live_rig_proof 'wake pacing and loaded plugin' wake-pacing-plugin "$pattern" "$evidence_dir" pass standin

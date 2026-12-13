@@ -38,6 +38,9 @@ Its inputs are:
 - `WAKE_PACING_PLUGIN_EVIDENCE_DIR`: optional evidence directory under `TMPDIR`.
   When unset, the library makes and keeps a fresh directory there.
 
+- `WAKE_PACING_PLUGIN_CASE`: optional single case, such as `explicit-rate-zero-pause` or `loaded-old-plugin-registration`.
+  Leave it unset for the full proof.
+
 - `LEGION_E2E_NATS_BIN`, `LIVE_RIG_TEST_TIMEOUT` and `LIVE_RIG_PREBUILT`: the existing [live-rig inputs](lib/live-rig.md).
   A prebuilt rig still needs the matching `LEGION_E2E_LEGION_BINARY` to avoid rebuilding the worker/CLI binary.
 
@@ -75,11 +78,14 @@ Its named steps check:
 1. Ten actual launch wakes from a configuration with no pacing key, all unpaced within one minute.
 
 2. HTTP pause/resume, termination and replacement of real worker processes, and reconciliation of held rows with the resume's released count.
+   A separate daemon loads an explicit `worker_wakes_per_minute: 0` and pauses and resumes over the same API.
 
 3. Genuine older loaded idle and working sessions at the measured restart, with a daemon-managed controller and separately with an operator-managed controller.
    An idle process/session/generation remains unchanged; the working process stays until its real held model request ends; the managed controller relaunches without waiting for that worker turn.
 
 4. Successful old-plugin activity, owed and turn-outcome calls before the idle session's next task.
+   A separate registration case resumes an idle session once more on the genuine old bundles after enabling the current plugin source.
+   The observer keeps that plugin's 409 registration answer, including the new sentence, and the driver checks that the refused process ends and its replacement registers on the current contract.
 
 5. Task-triggered replacement with a current registered plugin, for a fully reported idle worker and separately for one with a real asynchronous job.
    Before the task, the driver waits for the worker's own activity report of its last turn.
@@ -104,7 +110,11 @@ Run the same script with the same old-root input.
 The old plugin source declares contract 337, below both daemons' contracts.
 Read each daemon's contract and the loaded plugin versions from the run, and keep the control commit in the evidence.
 The pre-change configuration's omitted rate remains its valid default of 8; the driver does not reject that configuration before observing the real wave.
+The explicit-rate-zero case must reach the pause API and record `409 PAUSE_UNAVAILABLE`.
+The registration case starts two idle stale sessions with a one-wake-a-minute rate and burst 1.
+The old refresh gate admits only one at the boot, leaving another on its old plugin long enough for its activity call to reach the daemon before any relaunch.
+The driver keeps that refused activity answer even if the boot-preservation step failed.
 
-Accept the control only when it reaches the named runtime assertions and fails on the changed behavior: paced waits, eager idle relaunch, refused stale calls, a missing combined first prompt, or missing restored-row logging.
+Accept the control only when it reaches the named runtime assertions and fails on the changed behavior: paced waits, pause refused at explicit rate zero, eager idle relaunch, refused stale activity, the old registration sentence, a missing combined first prompt, or missing restored-row logging.
 A compile error, missing input, skipped test or nonzero wrapper status alone is not a behavioral control.
 Keep the complete positive and control evidence separately.
