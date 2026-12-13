@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
@@ -551,9 +552,9 @@ func TestMathBoundaryVerbSplitKeepsTypingAndMarkPositions(t *testing.T) {
 
 // TestWrittenByKeepsTheLinkOfAnAddressAFormulaDocumentWritesAsALink: a document holding a formula
 // writes an address the angle brackets cannot hold, one holding an ASCII control, as an explicit
-// link (writtenAsAddress), so the marks a replace's weighing reads for that text
-// (TextblockAt.WrittenBy) hold the link; a document with no formula writes the address as its text,
-// under no link of its own.
+// link (writtenAsAddress), so the marks a replace's weighing reads for that text written over
+// `see ` (TextblockAt.WrittenBy) hold the link; a document with no formula writes the address as
+// its text, under no link of its own.
 func TestWrittenByKeepsTheLinkOfAnAddressAFormulaDocumentWritesAsALink(t *testing.T) {
 	t.Parallel()
 	const address = "https://e.example/a\u0001b"
@@ -563,17 +564,116 @@ func TestWrittenByKeepsTheLinkOfAnAddressAFormulaDocumentWritesAsALink(t *testin
 	}{{"holding a formula", true}, {"with no formula", false}} {
 		t.Run(test.name, func(t *testing.T) {
 			link := &Node{Type: "text", Text: address, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(address), Title: Null[string]()}}}}}
-			children := []*Node{{Type: "text", Text: "see "}, link}
+			see := &Node{Type: "text", Text: "see "}
+			children := []*Node{see}
 			if test.formula {
 				children = append([]*Node{{Type: "math_inline", Children: mathText("x")}, {Type: "text", Text: " "}}, children...)
 			}
-			doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: children}}}
-			at, ok := ContainingTextblock(doc, 1)
-			if !ok {
-				t.Fatal("no textblock at 1")
+			from := 1
+			for _, node := range children[:len(children)-1] {
+				from += nodeSize(node)
 			}
-			if written := at.WrittenBy([]*Node{link}); containsMark(written.First, "link") != test.formula {
+			doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: children}}}
+			at, ok := ContainingTextblock(doc, from)
+			if !ok {
+				t.Fatalf("no textblock at %d", from)
+			}
+			if written := at.WrittenBy(Range{From: from, To: from + nodeSize(see)}, []*Node{link}); containsMark(written.First, "link") != test.formula {
 				t.Fatalf("WrittenBy(%q).First = %+v, want the link held: %t", address, written.First, test.formula)
+			}
+		})
+	}
+}
+
+// TestKeptOnSpaceFollowsTheWritersMarkOrder: a replace inside a bold or italic span keeps a part of
+// the span on a space (TextblockAt.KeptOnSpace) exactly where the writer then closes the span at
+// that space, which it writes as a character reference. A document holding a formula once the
+// replace is written keeps an open mark open into a text that carries it (continuingMarks), so a
+// link or a bold mark the written text opens inside the span leaves it whole; a document with no
+// formula writes a link outside bold and bold outside italic, and splits the span. The last rows
+// remove the document's only formula, and write its first.
+func TestKeptOnSpaceFollowsTheWritersMarkOrder(t *testing.T) {
+	t.Parallel()
+	const address = "https://e.example/a\u0001b"
+	text := func(value string, kinds ...string) *Node {
+		node := &Node{Type: "text", Text: value}
+		for _, kind := range kinds {
+			node.Marks = append(node.Marks, Mark{Type: kind})
+		}
+		return node
+	}
+	linked := func(node *Node, href string) *Node {
+		node.Marks = append(node.Marks, Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: Null[string]()}}})
+		return node
+	}
+	formula := func(kinds ...string) *Node {
+		node := &Node{Type: "math_inline", Children: mathText("x")}
+		for _, kind := range kinds {
+			node.Marks = append(node.Marks, Mark{Type: kind})
+		}
+		return node
+	}
+	plainLead := func() []*Node { return []*Node{text("y ")} }
+	formulaLead := func() []*Node { return []*Node{formula(), text(" ")} }
+	// replace is a paragraph, lead then the span's text before the find, under it and after it, and
+	// the text written over the find.
+	type replace struct{ lead, before, found, after, written []*Node }
+	inBold := func(lead []*Node, written ...*Node) replace {
+		return replace{lead, []*Node{text("Sami ", "strong")}, []*Node{text("said", "strong")}, []*Node{text(" bold", "strong")}, written}
+	}
+	inItalic := func(lead []*Node, written ...*Node) replace {
+		return replace{lead, []*Node{text("keep ", "emphasis")}, []*Node{text("this", "emphasis")}, []*Node{text(" text", "emphasis")}, written}
+	}
+	aroundTheFormula := func(written ...*Node) replace {
+		return replace{plainLead(), []*Node{text("left ", "strong")}, []*Node{text("A ", "strong"), formula("strong"), text(" B", "strong")}, []*Node{text(" right", "strong")}, written}
+	}
+	for _, row := range []struct {
+		name, mark string
+		edit       func() replace
+		splits     bool
+	}{
+		{"a link written bold in a bold span/no formula", "strong", func() replace { return inBold(plainLead(), linked(text("X", "strong"), "u")) }, true},
+		{"a link written bold in a bold span/beside a formula", "strong", func() replace { return inBold(formulaLead(), linked(text("X", "strong"), "u")) }, false},
+		{"bold written in an italic span/no formula", "emphasis", func() replace { return inItalic(plainLead(), text("that", "emphasis", "strong")) }, true},
+		{"bold written in an italic span/beside a formula", "emphasis", func() replace { return inItalic(formulaLead(), text("that", "emphasis", "strong")) }, false},
+		{"an address holding a control written bold in a bold span/no formula", "strong", func() replace { return inBold(plainLead(), linked(text(address, "strong"), address)) }, false},
+		{"an address holding a control written bold in a bold span/beside a formula", "strong", func() replace { return inBold(formulaLead(), linked(text(address, "strong"), address)) }, false},
+		{"plain text in a bold span/no formula", "strong", func() replace { return inBold(plainLead(), text("X")) }, true},
+		{"plain text in a bold span/beside a formula", "strong", func() replace { return inBold(formulaLead(), text("X")) }, true},
+		{"a link written bold over the only formula", "strong", func() replace { return aroundTheFormula(linked(text("X", "strong"), "u")) }, true},
+		{"an address holding a control written bold over the only formula", "strong", func() replace { return aroundTheFormula(linked(text(address, "strong"), address)) }, false},
+		{"a first formula and a link written bold in a bold span", "strong", func() replace { return inBold(plainLead(), formula("strong"), linked(text("X", "strong"), "u")) }, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			edit := row.edit()
+			document := func(parts ...[]*Node) *Node {
+				var children []*Node
+				for _, part := range parts {
+					children = append(children, part...)
+				}
+				return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: children}}}
+			}
+			size := func(nodes []*Node) int {
+				total := 0
+				for _, node := range nodes {
+					total += nodeSize(node)
+				}
+				return total
+			}
+			from := 1 + size(edit.lead)
+			span := Range{From: from, To: from + size(edit.before) + size(edit.found) + size(edit.after)}
+			r := Range{From: from + size(edit.before), To: from + size(edit.before) + size(edit.found)}
+			at, ok := ContainingTextblock(document(edit.lead, edit.before, edit.found, edit.after), r.From)
+			if !ok {
+				t.Fatalf("no textblock at %d", r.From)
+			}
+			kept := at.KeptOnSpace(Mark{Type: row.mark}, span, r, at.WrittenBy(r, edit.written))
+			markdown, err := Render(document(edit.lead, edit.before, edit.written, edit.after))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if splits := strings.Contains(markdown, "&#32;"); (len(kept) > 0) != row.splits || splits != row.splits {
+				t.Fatalf("kept %q, and the writer writes %q; want the span split: %t", kept, markdown, row.splits)
 			}
 		})
 	}

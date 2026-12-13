@@ -3212,7 +3212,7 @@ func writtenOver(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.
 		return pmdoc.Written{}
 	}
 	markInlineReplacement(tree, r, with, spelled)
-	return at.WrittenBy(with.Children[0].Children)
+	return at.WrittenBy(r, with.Children[0].Children)
 }
 
 // removedText is the text of the textblock at that op removes where its find matched r there, as
