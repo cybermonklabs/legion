@@ -54,5 +54,13 @@ exports_files(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
+# The engine reader of scripts/dispatch/reading-change-census-engine.ts, which the census's
+# typecheck and tests read beside their directory.
+# keep
+exports_files(
+    ["engine.ts"],
+    visibility = ["//scripts/dispatch:__pkg__"],
+)
+
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()

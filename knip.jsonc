@@ -26,6 +26,10 @@
         "scripts/conflicts/measure.ts",
         // scripts/dispatch/README.md gives its command.
         "scripts/dispatch/comment-delivery/report.ts",
+        // scripts/dispatch/README.md gives its commands; it runs the two readers in each tree.
+        "scripts/dispatch/reading-change-census.ts",
+        "scripts/dispatch/reading-change-census-asks.ts",
+        "scripts/dispatch/reading-change-census-engine.ts",
         // Each proof of scripts/e2e runs its client: handoff-records.sh, dispatch-broker.sh,
         // dispatch-claimant-delivery.sh, owner-steps-client.sh, plan-pointer-drive.sh,
         // verification-results.sh and codegraph-text.sh.

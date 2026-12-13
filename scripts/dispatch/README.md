@@ -139,6 +139,33 @@ another project, which is listed, beside one whose ancestor is of the same proje
 That Dispatch refused a parent of another project, so the fixture's links across projects were
 written in its database and reach the log in the `issue.updated` of a label write.
 
+## Reading-change census
+
+`reading-change-census.ts` counts the stored texts of a Dispatch database whose reading a change to
+Dispatch's Markdown readers changes, by class, and prints counts and kinds only. It reads every
+source in one read-only statement, then reads each text with each reader in a tree of the base and
+a tree of the change: Go's readers through `TestReadingCensusDump`
+(packages/envoy/internal/dispatch/readingcensus), the editor's engine through
+`reading-change-census-engine.ts`, and AskGate's question blocks through
+`reading-change-census-asks.ts`. The file's header says what each reader reads, what counts as a
+reading, and what the report lists as unknown exposure.
+
+```sh
+bun scripts/dispatch/reading-change-census.ts --print-sql > census.sql
+umask 077 && rows=$(mktemp "$TMPDIR/census-rows.XXXXXX") && \
+  PGOPTIONS='-c default_transaction_read_only=on' psql "$DSN" -X -At -v ON_ERROR_STOP=1 \
+  -f census.sql > "$rows"
+CC=clang CXX=clang++ bun scripts/dispatch/reading-change-census.ts --rows "$rows" \
+  --base <rev> --corrected <rev> [--corrected-patch <file>] [--json]
+```
+
+Each tree is the whole repository with its packages installed and its engine bundle built, so a run
+needs clang with libc++ for the cgo build, as scripts/engine-parity does, and a machine past the
+issue pod's size. `--seeded <seed.json> --server <postgres-url>` makes a database on that server
+from `__fixtures__/reading-change-census-seed.json` and holds the report to the counts the fixture
+expects; it writes, so never point `--server` at production. `__tests__/reading-change-census.test.ts`
+tests the classing, the report and the cleanup without a database or the engine.
+
 ## Comment delivery
 
 `comment-delivery/report.ts` answers which comments people wrote in Dispatch reached no agent
