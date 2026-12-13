@@ -1042,7 +1042,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	fact.StreamAt = at
 	if _, err := s.apply(ctx, "github", read, fact); err != nil {
 		s.logRequestFailure(r, err, "api: apply the open pull request a completing implementer's branch shows", "issue", issue.Key, "pullRequest", pull.Number)
-		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply the open pull request read from GitHub; this completion changed nothing")
+		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", openedApplyFailure(err, "could not apply the open pull request read from GitHub", "this completion changed nothing"))
 		return false, false
 	}
 	return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at), false
@@ -1117,11 +1117,24 @@ func (s *server) recordOtherPullRequests(ctx context.Context, w http.ResponseWri
 		opened.StreamAt = at
 		if _, err := s.apply(ctx, "github", read, opened); err != nil {
 			s.logRequestFailure(r, err, "api: apply an open pull request a completing implementer's branch shows beside the task's own", "issue", issue.Key, "pullRequest", other.Number)
-			s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", fmt.Sprintf("could not apply the open pull request #%d read from GitHub; the completion was not applied", other.Number))
+			s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", openedApplyFailure(err,
+				fmt.Sprintf("could not apply the open pull request #%d read from GitHub", other.Number), "the completion was not applied"))
 			return false
 		}
 	}
 	return true
+}
+
+// openedApplyFailure is the sentence of a FACT_APPLY_FAILED for an opened read the route could not
+// apply: failed, then outcome. A recording that a review kept for the pull request held back
+// (intake.KeptReviewHold) names the kept review and its read's error, so the implementer can tell
+// it from a fault of the database; the review stays kept and a later completion records it.
+func openedApplyFailure(err error, failed, outcome string) string {
+	var held *intake.KeptReviewHold
+	if errors.As(err, &held) {
+		return fmt.Sprintf("%s: %v. The review stays kept; %s. Complete again once GitHub answers the review's read.", failed, held, outcome)
+	}
+	return failed + "; " + outcome
 }
 
 // handoffPullRequestCaller is the caller kind of implementationPullRequest's GitHub calls, which

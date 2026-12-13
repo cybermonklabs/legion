@@ -124,16 +124,77 @@ func waitsForRecording(err error) bool {
 // before its transaction. Past the last, the recorder fails with a retryable error (keptReviewRetry).
 const keptReviewAttempts = 3
 
-// errKeptReviewUnresolved is the failure of a recorder's attempt whose transaction found a review
-// kept for the pull request it records that its reads before the transaction did not read. The
-// attempt rolls back, so it writes nothing, and the review stays kept.
+// errKeptReviewUnresolved is what a KeptReviewHold with no read error is: a recorder's attempt
+// whose transaction found a review kept for the pull request it records that its reads before the
+// transaction did not read. The attempt rolls back, so it writes nothing, and the review stays kept.
 var errKeptReviewUnresolved = errors.New("a review was kept for the pull request after the recorder read its kept reviews")
+
+// KeptReviewHold is the failure of a recording a review kept for its pull request holds back:
+// the read of the review's body or of its author's permission failed (Err), or the review was kept
+// after the recorder's reads of the kept reviews (Err nil; errKeptReviewUnresolved). The recording
+// wrote nothing, and the review stays kept until a recording applies it or the kept facts' bound
+// deletes it. Its text names the kept review and the read's error, so a caller that answers a
+// person (the handoff route) can tell it from a fault of the database.
+type KeptReviewHold struct {
+	// PullRequest is the pull request whose recording the review holds back, as the recorder
+	// names it.
+	PullRequest PullRequestLink
+	// Source and EventID are the kept review's event.
+	Source, EventID string
+	// Err is the read's error, nil for a review kept after the recorder's reads.
+	Err error
+	// names is PullRequest's repository under each name of its rename pair.
+	names []string
+}
+
+func (e *KeptReviewHold) Error() string {
+	if e.Err != nil {
+		return fmt.Sprintf("the review %s/%s kept for %s#%d could not be read before its recording: %v", e.Source, e.EventID, e.PullRequest.Repo,
+			e.PullRequest.Number, e.Err)
+	}
+	return fmt.Sprintf("%v: %s/%s of %s#%d", errKeptReviewUnresolved, e.Source, e.EventID, e.PullRequest.Repo, e.PullRequest.Number)
+}
+
+func (e *KeptReviewHold) Unwrap() error {
+	if e.Err != nil {
+		return e.Err
+	}
+	return errKeptReviewUnresolved
+}
 
 // keptReviewRetry is the retryable error of a recorder whose last local attempt still found a
 // review kept after its reads: a RetryLater that is Waiting, which a consumer naks at its delay and
 // records as no failure (waitsForRecording), and which a read job's row retries on its backoff.
 func keptReviewRetry(err error) error {
 	return &RetryLater{After: time.Second, Waiting: true, Err: err}
+}
+
+// bootWithout is the boot's fact without its read of the pull request held holds back, and true;
+// any other fact, and a boot that read no such pull request, answer false. The boot read every
+// pull request its running issues link, and one pull request whose kept review cannot be read
+// must not hold back the rest of the boot (the claims it starts, its sweep, the repair after it):
+// left out of the reads, it stays unrecorded with its facts kept, and the boot's take of its
+// links queues that pull request's link read, as it queues a link whose read failed
+// (workflow's takeBootLinks). That read records it, on its own schedule.
+func bootWithout(fact Fact, held *KeptReviewHold) (Fact, bool) {
+	booted, ok := fact.(DaemonBooted)
+	if !ok || booted.Links == nil {
+		return nil, false
+	}
+	names := held.names
+	if len(names) == 0 {
+		names = []string{held.PullRequest.Repo}
+	}
+	reads := slices.DeleteFunc(slices.Clone(booted.Links.Reads), func(read PullRequestLinkReadDone) bool {
+		return read.Number == held.PullRequest.Number && slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, read.Repo) })
+	})
+	if len(reads) == len(booted.Links.Reads) {
+		return nil, false
+	}
+	links := *booted.Links
+	links.Reads = reads
+	booted.Links = &links
+	return booted, true
 }
 
 // Kept fact kinds, as kept_pull_request_facts.kind names them.
@@ -366,35 +427,47 @@ func reviewResolverOf(handlers []Handler) ReviewResolver {
 // resolveKeptReviews reads, in a read-only transaction of its own, the reviews kept for prs, the
 // pull requests a fact can record, under each pull request's names, and resolves each with
 // resolver, outside any transaction. No pull requests, and handlers with no resolver, read nothing.
+// A read that fails answers a KeptReviewHold naming the pull request it holds back.
 func resolveKeptReviews(ctx context.Context, pool store.TxPool, prs []PullRequestLink, resolver ReviewResolver) (keptResolution, error) {
 	resolution := keptResolution{resolver: resolver, reviews: map[int64]PullRequestReview{}}
 	if resolver == nil || len(prs) == 0 {
 		return resolution, nil
 	}
-	var kept []record.KeptPullRequestFact
+	type keptOf struct {
+		pr    PullRequestLink
+		names []string
+		rows  []record.KeptPullRequestFact
+	}
+	var kept []keptOf
 	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		kept = kept[:0]
 		for _, pr := range prs {
-			rows, err := record.KeptReviews(ctx, tx, resolver.PullRequestNames(pr.Repo), pr.Number)
+			names := resolver.PullRequestNames(pr.Repo)
+			rows, err := record.KeptReviews(ctx, tx, names, pr.Number)
 			if err != nil {
 				return err
 			}
-			kept = append(kept, rows...)
+			if len(rows) > 0 {
+				kept = append(kept, keptOf{pr: pr, names: names, rows: rows})
+			}
 		}
 		return nil
 	}); err != nil {
 		return resolution, err
 	}
 	reading := context.WithValue(ctx, resolvingKeptReviewKey{}, true)
-	for _, row := range kept {
-		fact, err := decodeKept(row.Kind, row.Fact)
-		if err != nil {
-			return resolution, err
+	for _, of := range kept {
+		for _, row := range of.rows {
+			fact, err := decodeKept(row.Kind, row.Fact)
+			if err != nil {
+				return resolution, err
+			}
+			resolved, err := resolver.ResolveKeptReview(reading, fact.(PullRequestReview))
+			if err != nil {
+				return resolution, &KeptReviewHold{PullRequest: of.pr, Source: row.Source, EventID: row.EventID, Err: err, names: of.names}
+			}
+			resolution.reviews[row.ID] = resolved
 		}
-		resolved, err := resolver.ResolveKeptReview(reading, fact.(PullRequestReview))
-		if err != nil {
-			return resolution, fmt.Errorf("read the kept review %s/%s of %s#%d before its recording: %w", row.Source, row.EventID, row.Repo, row.Number, err)
-		}
-		resolution.reviews[row.ID] = resolved
 	}
 	return resolution, nil
 }
@@ -605,7 +678,11 @@ func replayRecorded(ctx context.Context, tx pgx.Tx, rec *recording, handlers []H
 			if row.Kind == keptReview && rec.resolved.resolver != nil {
 				resolved, ok := rec.resolved.reviews[row.ID]
 				if !ok {
-					return fmt.Errorf("%w: %s/%s of %s#%d", errKeptReviewUnresolved, row.Source, row.EventID, row.Repo, row.Number)
+					held := &KeptReviewHold{PullRequest: PullRequestLink{Number: pr.number}, Source: row.Source, EventID: row.EventID, names: pr.names}
+					if len(pr.names) > 0 {
+						held.PullRequest.Repo = pr.names[0]
+					}
+					return held
 				}
 				fact = resolved
 			}

@@ -1009,3 +1009,129 @@ func TestRuntimeAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 		}
 	})
 }
+
+// bootLinkRead is the boot's read of acme/widgets#number linked from CAPTURE-1, open at captureHead
+// on branch, recorded at stream sequence 11.
+func bootLinkRead(number int, branch string) intake.PullRequestLinkReadDone {
+	return intake.PullRequestLinkReadDone{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: number, State: record.PullRequestOpen, HeadSHA: captureHead,
+		HeadRepo: "acme/widgets", BaseRepo: "acme/widgets", Branch: branch, Base: "main",
+		URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number), StreamAt: intake.StreamPoint{Created: keptStream, Seq: 11}}
+}
+
+// queuedLinkReads is the pull request number of each link read queued for CAPTURE-1.
+func queuedLinkReads(t *testing.T, pool *store.Pool) []int {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select (payload->>'number')::int from outbox where issue = 'CAPTURE-1' and kind = $1 order by 1`,
+		record.OutboxKindPullRequestLinkRead)
+	if err != nil {
+		t.Fatalf("read CAPTURE-1's queued link reads: %v", err)
+	}
+	numbers, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return numbers
+}
+
+// A review kept for one of the pull requests the boot reads must not hold the boot back (the
+// architect's review of plan v5, dispatch://INFRA-9065/comment/08fa6f6d-512e-43a5-9a25-aabb4d4af84f).
+// CAPTURE-1 links #86, its own pull request, with a person's review kept for it, and #87, on a
+// branch of no task. The boot reads both. In the run read-fails the review's read fails; in the run
+// kept-every-attempt a new review of #86 is kept after each of the boot's reads of its kept
+// reviews. Either way the boot fact commits: #87 is recorded, #86 is left out (no row, its reviews
+// kept), and its link read is queued, as the boot queues a link whose read failed. That read, once
+// the review can be read, records #86 and applies its reviews.
+//
+// Control: let a kept review's failure roll the whole boot back, as any other recorder's does, and
+// the boot fact fails, so nothing is recorded.
+func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
+	// Not parallel: hooks of #86 would reach every other test's #86.
+	for _, tc := range []struct {
+		name      string
+		readFails bool
+	}{
+		{name: "read-fails", readFails: true},
+		{name: "kept-every-attempt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
+			seedReviewerSession(t, pool, "CAPTURE", "CAPTURE-1", "ses-reviewer")
+			forgetCapturePullRequest(t, pool)
+			var fails atomic.Bool
+			fails.Store(tc.readFails)
+			api := githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, req *http.Request) {
+				if req.URL.Path == "/repos/acme/widgets/collaborators/a-writer/permission" {
+					if fails.Load() {
+						http.Error(w, "GitHub is unwell", http.StatusBadGateway)
+						return
+					}
+					_, _ = w.Write([]byte(`{"permission":"write","user":{"login":"a-writer"}}`))
+					return
+				}
+				http.NotFound(w, req)
+			}}).URL
+			r := &replayRig{t: t, pool: pool}
+			r.w = keptFactsRuntime(pool, api)
+			if err := keepAt(r.w, 5, keptReviewOf(601, "approved", 0)); err != nil {
+				t.Fatalf("keep the review of #86: %v", err)
+			}
+			if _, err := pool.Exec(context.Background(), `insert into pull_request_links (issue, repo, number) values ('CAPTURE-1', 'acme/widgets', 86),
+				('CAPTURE-1', 'acme/widgets', 87)`); err != nil {
+				t.Fatalf("link #86 and #87 from CAPTURE-1: %v", err)
+			}
+			next := int64(602)
+			var planting atomic.Bool
+			planting.Store(!tc.readFails)
+			restore := intake.UseTestHooksFor(86, intake.TestHooks{AfterKeptReviewsResolved: func(_ context.Context, _, _ string, fact intake.Fact, _ int) {
+				booted, ok := fact.(intake.DaemonBooted)
+				if !ok || !planting.Load() || !slices.ContainsFunc(booted.Links.Reads, func(read intake.PullRequestLinkReadDone) bool { return read.Number == 86 }) {
+					return
+				}
+				if err := keepAt(r.w, uint64(next-590), keptReviewOf(next, "approved", int(next-600))); err != nil {
+					t.Errorf("keep review %d of #86 after the boot's reads: %v", next, err)
+				}
+				next++
+			}})
+			defer restore()
+			boot := intake.DaemonBooted{Boot: 1, Links: &intake.BootLinks{
+				Issues: map[string]intake.IssueLinks{"CAPTURE-1": {Links: []intake.PullRequestLink{{Repo: "acme/widgets", Number: 86}, {Repo: "acme/widgets", Number: 87}}}},
+				Reads:  []intake.PullRequestLinkReadDone{bootLinkRead(86, "legion/CAPTURE-1"), bootLinkRead(87, "contrib/widgets-87")},
+			}}
+			if _, err := intake.ApplyFact(context.Background(), r.w.pool, "daemon", "boot:1", boot, r.w.handlers...); err != nil {
+				t.Fatalf("the boot fact: %v; want it applied with #86 left out", err)
+			}
+			var recorded87 bool
+			if err := pool.QueryRow(context.Background(), `select exists (select 1 from pull_requests where repo = 'acme/widgets' and number = 87)`).Scan(&recorded87); err != nil {
+				t.Fatal(err)
+			}
+			if !recorded87 {
+				t.Fatal("#87 is not recorded by the boot")
+			}
+			if r.recorded86() {
+				t.Fatal("#86 is recorded by the boot, want it left out while a review kept for it is not read")
+			}
+			kept := keptOf(t, pool, 86)
+			if want := 1 + int(next-602); kept != want {
+				t.Fatalf("kept facts of #86 after the boot = %d, want %d: every review stays kept", kept, want)
+			}
+			if got := queuedLinkReads(t, pool); !slices.Equal(got, []int{86}) {
+				t.Fatalf("CAPTURE-1's queued link reads = %v, want #86's alone", got)
+			}
+			fails.Store(false)
+			planting.Store(false)
+			if err := r.linkRead("queued", "legion/CAPTURE-1", captureHead, intake.StreamPoint{Created: keptStream, Seq: 30}); err != nil {
+				t.Fatalf("the queued link read of #86: %v", err)
+			}
+			if !r.recorded86() || keptOf(t, pool, 86) != 0 {
+				t.Fatalf("after the queued read #86 recorded %v with %d kept facts, want it recorded with none", r.recorded86(), keptOf(t, pool, 86))
+			}
+			// The boot itself ends CAPTURE-1's round on this fixture (its reviewer completed), with or
+			// without a kept review, so the reviews are read off #86's row: the newest deciding one
+			// applied.
+			if _, pr := capturePhase(t, pool); pr == nil || pr.ReviewSeen.ID != next-1 {
+				t.Fatalf("#86 after the queued read = %+v, want its newest applied review %d", pr, next-1)
+			}
+		})
+	}
+}
