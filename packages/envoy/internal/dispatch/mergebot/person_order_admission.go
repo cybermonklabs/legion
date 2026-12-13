@@ -6,11 +6,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// personOrderAdmission returns the member's admission after any person's covered
-// order in force lifts a window hold. An error means the order state could not be
-// read, and the landing fails closed. The person-order change (INFRA-7964 R11)
-// supplies the reader; until it joins, no order is in force and the admission is
-// the window's own.
-func (b *Bot) personOrderAdmission(_ context.Context, _ string, _ evaluated, admission mergewindow.Admission) (mergewindow.Admission, error) {
-	return admission, nil
+// personOrderAdmission is admission with the window's hold lifted where a person's order covers
+// its head, read again from Dispatch at each call. An error means the orders or the head proof
+// could not be read, and the caller keeps the hold.
+func (b *Bot) personOrderAdmission(ctx context.Context, repo string, seen evaluated, admission mergewindow.Admission) (mergewindow.Admission, error) {
+	placements, results, err := b.readPersonOrders(ctx, repo, seen)
+	if err != nil {
+		return admission, err
+	}
+	lifted := false
+	if placement, ok := placements[admission.Number]; ok && admission.Kind == mergewindow.Held && placement.Head == admission.Head {
+		admission.Kind = mergewindow.Free
+		lifted = true
+	}
+	outcome := func(number int) (bool, string, bool) {
+		return lifted, "", number == admission.Number && lifted
+	}
+	return admission, b.journalPersonOrders(ctx, repo, results, placements, outcome)
 }

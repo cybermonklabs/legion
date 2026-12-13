@@ -442,8 +442,26 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 			return false
 		}
 	}
+	orders, orderResults, err := b.readPersonOrders(ctx, repo, seen)
+	if err != nil {
+		log.Error("dispatch: merge bot: read person orders", "error", err)
+		return false
+	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
-		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen), Size: b.GroupSizes[repo], Excluded: excluded})
+		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen, orders), Size: b.GroupSizes[repo], Excluded: excluded, PersonOrders: orders})
+	outcome := func(number int) (bool, string, bool) {
+		if slices.ContainsFunc(group.Members, func(m Member) bool { return m.Number == number && m.OrderLink != "" }) {
+			return true, "", true
+		}
+		if i := slices.IndexFunc(group.LeftOut, func(l LeftOut) bool { return l.Number == number }); i >= 0 {
+			return false, "left out of the group: " + string(group.LeftOut[i].Reason), true
+		}
+		return false, "", false
+	}
+	if err := b.journalPersonOrders(ctx, repo, orderResults, orders, outcome); err != nil {
+		log.Error("dispatch: merge bot: journal person orders", "error", err)
+		return false
+	}
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
@@ -465,7 +483,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 // request that every other fact of Ready admits, since Ready asks the results last and no other
 // pull request's are read. A pull request with no Dispatch issue has nothing to fail. One whose
 // read fails is left out of the map, which Build reads as results not read, and logged.
-func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated) map[int]IssueResults {
+func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated, orders map[int]PersonOrderPlacement) map[int]IssueResults {
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, p := range seen.snapshot.PullRequests {
 		prs[p.Number] = p
@@ -474,6 +492,9 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 	bases := mergewindow.BaseHeads(seen.snapshot)
 	for _, admission := range seen.evaluation.Admissions {
 		pr, held := prs[admission.Number]
+		if order, ok := orders[admission.Number]; ok && admission.Kind == mergewindow.Held && order.Head == admission.Head {
+			admission.Kind = mergewindow.Free
+		}
 		if !held || !Ready(repo, pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 			continue
 		}
@@ -495,7 +516,9 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 // decision times. A rank does not matter beside the member's resulting place.
 func SameGroup(a, b Group) bool {
 	return a.Mode == b.Mode && a.BaseSHA == b.BaseSHA && a.Size == b.Size &&
-		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool { return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower }) &&
+		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool {
+			return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower && x.OrderLink == y.OrderLink && slices.Equal(x.OrderHolders, y.OrderHolders)
+		}) &&
 		slices.EqualFunc(a.LeftOut, b.LeftOut, func(x, y LeftOut) bool {
 			return x.Number == y.Number && x.Reason == y.Reason && x.Check == y.Check && x.Behind == y.Behind && x.Fact == y.Fact
 		})
