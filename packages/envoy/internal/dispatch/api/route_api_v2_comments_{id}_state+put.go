@@ -51,7 +51,7 @@ var _ = declareRow(func(s *server) routeRow {
 		// replacement into the document (docs.AcceptSuggestion), a reject takes its mark out; a
 		// retired document refuses both of those writes.
 		Refusals: documentContentRefusals(
-			undeclaredKeyRefusal, commentMissingRefusal, commentInvalidRefusal, issueClosedRefusal, postDeletedRefusal,
+			undeclaredKeyRefusal, commentMissingRefusal, commentInvalidRefusal, issueClosedRefusal, postDeletedRefusal, documentDeletedRefusal,
 			editLostRefusal,
 			apicode.Refusal{Condition: apicode.SuggestionActionInvalid, Code: apicode.InvalidSuggestion},
 			apicode.Refusal{Condition: apicode.SuggestionDecided, Code: apicode.AlreadyActioned},
