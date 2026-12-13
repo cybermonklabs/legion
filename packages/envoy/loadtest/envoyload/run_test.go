@@ -307,6 +307,18 @@ func TestARunFileNamesItsBuildsPhasesEventsAndFault(t *testing.T) {
 			{"a nats user of another generation", `nats_user "listener-machine-0-a" is a duplicate`, func(rf *RunFile) {
 				rf.Programs[1].Generations[0].NATSUser = "listener-machine-0-a"
 			}},
+			{"a generation in the admin inbox", "overlaps the harness inbox", func(rf *RunFile) {
+				rf.Programs[0].Generations[0].InboxPrefix = "_INBOX.harness-admin.child"
+			}},
+			{"a generation in the census reader inbox", "overlaps the harness inbox", func(rf *RunFile) {
+				rf.Programs[0].Generations[0].InboxPrefix = "_INBOX.harness"
+			}},
+			{"a generation containing the harness inboxes", "overlaps the harness inbox", func(rf *RunFile) {
+				rf.Programs[0].Generations[0].InboxPrefix = "_INBOX"
+			}},
+			{"a generation containing another generation inbox", "overlaps inbox_prefix", func(rf *RunFile) {
+				rf.Programs[1].Generations[0].InboxPrefix = rf.Programs[0].Generations[0].InboxPrefix + ".child"
+			}},
 			{"an unknown event", `event "no_such_event" is not in the catalogues`, func(rf *RunFile) {
 				rf.Phases[0].Events[0].Event = "no_such_event"
 			}},
@@ -1596,6 +1608,35 @@ func TestTheWorkDeadlineEndsEachPreparationStep(t *testing.T) {
 				t.Fatalf("the steps started were %v, want %v", r.started, row.started)
 			}
 			r.requireEnd(t, end, row.status, row.kinds, row.builds)
+		})
+	}
+}
+
+func TestARunValidatesItsSessionPluginOffer(t *testing.T) {
+	t.Parallel()
+	for _, duplicate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("duplicate-%t", duplicate), func(t *testing.T) {
+			t.Parallel()
+			rf := runTestFile(t, runTestLoadRun)
+			offer := []any{
+				map[string]any{"plugin": "@sjawhar/pi-envoy", "plugin_version": "16.12.1"},
+				map[string]any{"plugin": "@sjawhar/claude-envoy", "plugin_version": "1.0.0"},
+			}
+			if duplicate {
+				offer[1] = offer[0]
+			}
+			rf.Knobs = map[string]any{"session_plugins": offer}
+			_, err := ValidateRunFile(rf, nil)
+			_, renderErr := RenderJobManifest(jobTestOptions(runTestYAML(t, rf)))
+			if duplicate {
+				for _, got := range []error{err, renderErr} {
+					if got == nil || !strings.Contains(got.Error(), "knobs.session_plugins") {
+						t.Errorf("a duplicate session plugin pair answered %v, want validation to name its knob", got)
+					}
+				}
+			} else if err != nil || renderErr != nil {
+				t.Errorf("a valid session plugin offer failed validation (%v) or rendering (%v)", err, renderErr)
+			}
 		})
 	}
 }
