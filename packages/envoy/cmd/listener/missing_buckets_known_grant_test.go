@@ -291,8 +291,16 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	if err != nil {
 		t.Fatalf("read the listener connection's ID: %v", err)
 	}
+	// The sweep's start pass collects chunks once the bucket opens, and that reads the bucket's
+	// stream state outside the watcher (kvchunk.CollectionReady), so EndWatch below does not wait
+	// for it. A Ready that answers only when the store stops holds that pass back, and the counts
+	// below are the watcher's and this test's own reads.
 	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(3),
-		session.WithKnownSessionLogger(logger.Slog()), session.WithKnownSessionTimers(fake))
+		session.WithKnownSessionLogger(logger.Slog()), session.WithKnownSessionTimers(fake),
+		session.WithKnownSessionTouches(session.KnownSessionTouches{Ready: func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}}))
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
@@ -407,7 +415,8 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 		t.Fatal("the granted bucket did not open and clear the backoff")
 	}
 
-	// EndWatch waits for the watcher's read of the stream in flight, so none is refused after the revoke.
+	// EndWatch waits for the watcher's reads in flight; the sweep's start pass is held above, so no
+	// background read of the stream is refused after the revoke.
 	known.EndWatch(t.Context())
 	if err := cluster.ReloadMember(t, 0, config(before)); err != nil {
 		t.Fatalf("revoke the known-session bucket: %v", err)
