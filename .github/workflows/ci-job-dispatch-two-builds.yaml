@@ -102,6 +102,8 @@ jobs:
       # commit, and the dispatch-builds job of .github/workflows/ci-caches.yaml reads it from here,
       # so its save is keyed on it as the restore below is.
       FIRST_ROLLOUT_COMMIT: edb69e0d7588ec037847182e74a04a343a0664c9
+      # A newer previous release cannot exercise the deployed rollback reader.
+      RETRY_ROLLBACK_COMMIT: 6cece6d2631cdcae657df24b08c873a9acc6e08d
       CONFIGURED_GROUP: dispatch-two-builds/dispatch-two-builds
       CONFIGURED_GROUP_2: dispatch-two-builds/dispatch-two-builds-go
       CONFIGURED_GROUP_3: dispatch-two-builds/browser
@@ -234,6 +236,24 @@ jobs:
             commit=$(packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve)
           fi
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      # The keyed-write rollback build's pin, RETRY_ROLLBACK_COMMIT above, as the output the restore
+      # below and ci-caches.yaml's dispatch-builds job both key the entry on, as base's is.
+      - name: Read the keyed-write rollback build's commit from the pin
+        id: retry-rollback-commit
+        if: inputs.dispatch_two_builds_go == 'true' && steps.previous.outputs.commit != env.RETRY_ROLLBACK_COMMIT
+        run: echo "commit=$RETRY_ROLLBACK_COMMIT" >> "$GITHUB_OUTPUT"
+      # The cache version includes its path, so stage the fixed reader at the previous-build path.
+      - name: Restore the keyed-write rollback build
+        id: retry-rollback
+        if: inputs.dispatch_two_builds_go == 'true' && steps.previous.outputs.commit != env.RETRY_ROLLBACK_COMMIT
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-previous
+          key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.retry-rollback-commit.outputs.commit }}
+      - name: Keep the restored rollback build apart from the previous release
+        if: steps.retry-rollback.outputs.cache-hit == 'true'
+        run: mv "$RUNNER_TEMP/dispatch-previous" "$RUNNER_TEMP/dispatch-retry-rollback"
       # Restored only: .github/workflows/ci-caches.yaml's dispatch-builds job builds this release on
       # a push to main and saves it in main's scope, which every pull request and merge group reads.
       # A save here would land in the run's own ref: a merge group's ref is read by no later run,
@@ -341,6 +361,13 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      # The keyed-write rollback build, at RETRY_ROLLBACK_COMMIT above.
+      # why: .github/ci-notes/ci-job-dispatch-two-builds.md#the-build-steps-budgets
+      - name: Build the keyed-write rollback build
+        # The earlier builds' arithmetic, 1075 + 1075 + 116 = 2266 s -> 38 min, cut to their 34.
+        timeout-minutes: 34
+        if: inputs.dispatch_two_builds_go == 'true' && steps.previous.outputs.commit != env.RETRY_ROLLBACK_COMMIT
+        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$RETRY_ROLLBACK_COMMIT" --out "$RUNNER_TEMP/dispatch-retry-rollback"
       # Only what the twobuild tag adds: envoy-go's unit step runs ./cmd/dispatch's untagged tests,
       # so the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
       - name: Two-build tests of the Dispatch server
@@ -348,6 +375,7 @@ jobs:
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
+          DISPATCH_RETRY_ROLLBACK_BUILD: ${{ steps.previous.outputs.commit == env.RETRY_ROLLBACK_COMMIT && format('{0}/dispatch-previous', runner.temp) || format('{0}/dispatch-retry-rollback', runner.temp) }}
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}

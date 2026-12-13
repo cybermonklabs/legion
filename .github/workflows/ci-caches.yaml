@@ -901,32 +901,36 @@ jobs:
     # why: .github/ci-notes/ci-caches.md#the-dispatch-builds-jobs-budget
     timeout-minutes: 30
     outputs:
-      # The key of each build's entry, which dispatch-builds-superseded keeps.
+      # The keys dispatch-builds-superseded keeps.
       previous: ${{ steps.previous-build.outputs.cache-primary-key }}
       first-rollout: ${{ steps.first-rollout-build.outputs.cache-primary-key }}
       base: ${{ steps.base-build.outputs.cache-primary-key }}
+      retry-rollback: ${{ steps.retry-rollback-build.outputs.cache-primary-key }}
     steps:
+      # build-dispatch-build.sh resolves the release from the history and tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
 
-      # dispatch-two-builds' step of this name, so the commit in the key is the one it restores.
+      # dispatch-two-builds' step of this name.
       - name: Resolve the previous build's commit
         id: previous
         run: |
           commit=$(packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve)
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
-      # The pin, read out of dispatch-two-builds' env, where that job's resolve step also checks
-      # that the release's tag names it.
-      - name: Read the first-rollout build's commit from dispatch-two-builds' pin
+      - name: Read the first-rollout build's pin
         id: first-rollout
         run: .github/scripts/dispatch-build-pin.sh FIRST_ROLLOUT_COMMIT commit >> "$GITHUB_OUTPUT"
 
-      - name: Read the base release's commit from dispatch-two-builds' pin
+      - name: Read the base release's pin
         id: base
         run: .github/scripts/dispatch-build-pin.sh BASE_COMMIT commit >> "$GITHUB_OUTPUT"
+
+      - name: Read the rollback build's pin
+        id: retry-rollback-commit
+        run: .github/scripts/dispatch-build-pin.sh RETRY_ROLLBACK_COMMIT commit >> "$GITHUB_OUTPUT"
 
       - id: previous-build
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -952,7 +956,15 @@ jobs:
           key: dispatch-base-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.base.outputs.commit }}
           lookup-only: true
 
-      - if: steps.previous-build.outputs.cache-hit != 'true' || steps.first-rollout-build.outputs.cache-hit != 'true' || steps.base-build.outputs.cache-hit != 'true'
+      - id: retry-rollback-build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-previous
+          key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.retry-rollback-commit.outputs.commit }}
+          lookup-only: true
+
+      - if: steps.previous-build.outputs.cache-hit != 'true' || steps.first-rollout-build.outputs.cache-hit != 'true' || steps.base-build.outputs.cache-hit != 'true' || steps.retry-rollback-build.outputs.cache-hit != 'true'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
@@ -960,11 +972,32 @@ jobs:
           token: ''
           cache: false
 
-      - if: steps.previous-build.outputs.cache-hit != 'true' || steps.first-rollout-build.outputs.cache-hit != 'true' || steps.base-build.outputs.cache-hit != 'true'
+      - if: steps.previous-build.outputs.cache-hit != 'true' || steps.first-rollout-build.outputs.cache-hit != 'true' || steps.base-build.outputs.cache-hit != 'true' || steps.retry-rollback-build.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-bun
         # why: .github/ci-notes/ci-caches.md#the-dispatch-builds-jobs-budget
         # 2 x 1708 = 3416 s -> 57 min.
         timeout-minutes: 23 # cut: other 403 s (run 47437117542); floor rule: .github/ci-budgets.md#the-budgets-note
+
+      - name: Build the keyed-write rollback build
+        if: steps.retry-rollback-build.outputs.cache-hit != 'true' && steps.retry-rollback-commit.outputs.commit != steps.previous.outputs.commit
+        # why: .github/ci-notes/ci-caches.md#the-dispatch-builds-jobs-budget
+        # 1075 + 1075 + 116 = 2266 s -> 38 min.
+        timeout-minutes: 23 # cut: other 406 s (run 47437117542); floor rule: .github/ci-budgets.md#the-budgets-note
+        env:
+          RETRY_ROLLBACK_COMMIT: ${{ steps.retry-rollback-commit.outputs.commit }}
+        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$RETRY_ROLLBACK_COMMIT" --out "$RUNNER_TEMP/dispatch-previous"
+
+      # Under the key the lookup computed, as every hashed key of this workflow is saved.
+      - if: steps.retry-rollback-build.outputs.cache-hit != 'true' && steps.retry-rollback-commit.outputs.commit != steps.previous.outputs.commit
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-previous
+          key: ${{ steps.retry-rollback-build.outputs.cache-primary-key }}
+
+      - name: Move the rollback build aside
+        if: steps.retry-rollback-build.outputs.cache-hit != 'true' && steps.retry-rollback-commit.outputs.commit != steps.previous.outputs.commit
+        run: mv "$RUNNER_TEMP/dispatch-previous" "$RUNNER_TEMP/dispatch-retry-rollback"
 
       - name: Build the previous build
         if: steps.previous-build.outputs.cache-hit != 'true'
@@ -1050,6 +1083,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           KEEP: ${{ needs.dispatch-builds.outputs[matrix.build] }}
+          ROLLBACK_KEEP: ${{ needs.dispatch-builds.outputs.retry-rollback }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
           STEP_TIMEOUT_MINUTES: 4 # equals timeout-minutes

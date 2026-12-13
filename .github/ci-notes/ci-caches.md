@@ -926,6 +926,14 @@ as dispatch-two-builds checks them out: the script resolves the previous release
 the history of origin/main, and refuses a commit older than its floor release, which it reads by
 its tag.
 
+The job resolves the previous build's commit with the same step as dispatch-two-builds, so its key names the commit that job restores.
+It reads the first-rollout, base and keyed-write rollback commits from dispatch-two-builds' pins; that job's resolve step also checks that the first-rollout release's tag names its pin.
+The keyed-write rollback build uses the previous-build cache family and path, because the cache version includes the path, so the restore and save keys match dispatch-two-builds' rollback restore.
+After a miss saves it, the job moves that directory aside so the previous build's own build starts from an empty path.
+When the previous release is the rollback pin, the two keys are one, so the job builds and saves that commit once, as the previous build.
+One release build on a miss took 107 s at the median and 118 s at the 90th percentile in dispatch-two-builds on 2026-11-22, and the base release took 84 s in job 149133679547 of run 48539021097.
+At most four builds miss in one run.
+
 ## What dispatch-builds-superseded deletes
 
 The job removes cache entries of a Dispatch build only after the kept key is present on main.
@@ -1106,21 +1114,21 @@ With no measured run in the sample, it is reported as unmeasured; `setup-bun`'s 
 
 ## The dispatch-builds job's budget
 
-The job builds, on a miss of its key, each of the three builds ci.yaml's dispatch-two-builds job
-restores (the previous build, the first-rollout build and the base release), with the script and
-the bounds that job's build steps run
+The job builds, on a miss of its key, each of the four builds ci.yaml's dispatch-two-builds job
+restores (the previous build, the keyed-write rollback build, the first-rollout build and the base
+release), with the script and the bounds that job's build steps run
 (.github/ci-notes/ci-job-dispatch-two-builds.md#the-build-steps-budgets): each build step's own
 retry arithmetic is 1075 + 1075 + 116 = 2266 s -> 38 min.
 
 `dispatch-builds` keeps `main`'s 30-minute limit (`.github/ci-budgets.md#the-budgets-note`),
-holding three cold builds on a miss: one release's build took 107 s at the median and 118 s at the
+holding four cold builds on a miss: one release's build took 107 s at the median and 118 s at the
 90th percentile in dispatch-two-builds (2026-11-22), and the base release's 84 s (job 149133679547
-of run 48539021097), about 320 s for all three, which no run has measured. Each retried step
-(`setup-bun` at 57 min arithmetic, the three builds at 38 min) is cut to the most that fits inside
+of run 48539021097), about 440 s for all four, which no run has measured. Each retried step
+(`setup-bun` at 57 min arithmetic, the four builds at 38 min) is cut to the most that fits inside
 30 minutes less the job's other measured work, read from job 145405017395 of run 47437117542
 (406 s): that run built the previous build (170 s), found the first-rollout build's key and had no
-step for the base release, so the whole 406 s is the other work of the first-rollout and base
-builds, each cut to 23 minutes.
+step for the base release or the rollback build, so the whole 406 s is the other work of the
+rollback, first-rollout and base builds, each cut to 23 minutes.
 
 ## The daemon job's budget
 

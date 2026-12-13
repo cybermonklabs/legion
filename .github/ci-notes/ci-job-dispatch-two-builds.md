@@ -32,5 +32,8 @@ minutes.
 `BASE_COMMIT`, so it has the same arithmetic. No run has measured it yet, and like the two Bazel
 steps that build the earlier releases it carries 34 minutes of the job's 45.
 
-Both builds are restored and never saved here: `.github/workflows/ci-caches.yaml#dispatch-builds`
+`Build the keyed-write rollback build` runs the same script over `RETRY_ROLLBACK_COMMIT`, so it
+has the same arithmetic and the same 34 minutes. No run has measured it yet.
+
+These builds are restored and never saved here: `.github/workflows/ci-caches.yaml#dispatch-builds`
 job builds them and saves them on a push to main, under the keys these restores read.

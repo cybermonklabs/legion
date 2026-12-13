@@ -1035,23 +1035,23 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     restore. A save's key is its own
     text, or the text of the restore step of its job whose computed key it names (saves_of says
     why a hashFiles() of its own is refused). A family is the key's text up to its first
-    expression, and it is what
-    pairs a save with the restores to hold it to; the keys are compared as text once each
-    `${{ env.NAME }}` in them is read as the value the env of its own step, else of its step's
-    job, else of its workflow, sets for NAME, in the save's document and in the restore's (a
-    reference none of them sets stays as text), and the paths as the ordered lists of lines they
-    name. Read as text alone, two keys that both say the same `${{ env.NAME }}` would agree while
-    their two documents set NAME apart, and every restore would miss (ci-caches.yaml's
-    dispatch-builds job once held its own copy of FIRST_ROLLOUT_COMMIT; since main's #5182 it
-    reads ci-job-dispatch-two-builds.yaml's pin with yq). A family ci.yaml restores that no fill
-    workflow saves is no fault when another workflow of the directory saves it:
-    docs-site.yaml saves go-docs. A family no save writes is one: its restore misses on every run
-    and nothing fails, as a restore whose family name is misspelled does (`go-envoy-tests-` for
-    go-envoy-test), so every restore of the directory names a family some save writes: a
-    workflow's own, and each restore of a composite action of .github/actions that a step of a
-    workflow's job uses, as that call runs it (action_restores). The saves read for it are those
-    of every workflow and of every composite action of .github/actions (save_families says how
-    a key's family is read). A save whose family cannot be read leaves
+    expression and groups possible counterparts, not interchangeable key templates. Each save
+    must serve a reader of ci.yaml's run, and each restore needs a serving save. The keys are
+    compared as text once each `${{ env.NAME }}` in them is read as the value the env of its own
+    step, else of its step's job, else of its workflow, sets for NAME, in the save's document and
+    in the restore's (a reference none of them sets stays as text), and the paths as the ordered
+    lists of lines they name, within those pairs. Read as text alone, two keys that both say the
+    same `${{ env.NAME }}` would agree while their two documents set NAME apart, and every restore
+    would miss (ci-caches.yaml's dispatch-builds job once held its own copy of
+    FIRST_ROLLOUT_COMMIT; since main's #5182 it reads ci-job-dispatch-two-builds.yaml's pin with
+    yq). A family ci.yaml restores that no fill workflow saves is no fault when another workflow
+    of the directory saves it: docs-site.yaml saves go-docs. A family no save writes is one: its
+    restore misses on every run and nothing fails, as a restore whose family name is misspelled
+    does (`go-envoy-tests-` for go-envoy-test), so every restore of the directory names a family
+    some save writes: a workflow's own, and each restore of a composite action of .github/actions
+    that a step of a workflow's job uses, as that call runs it (action_restores). The saves read
+    for it are those of every workflow and of every composite action of .github/actions
+    (save_families says how a key's family is read). A save whose family cannot be read leaves
     the refusal unable to say that no save writes the family, so the refusal then names each such
     save rather than saying none exists. The other way round is one too, a family nothing
     restores being a fill nobody reads.
@@ -1156,9 +1156,14 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                                          f"family nothing restores is a fill nobody reads: restore it there, "
                                          f"or drop the save"))
             continue
+        has_reader = any(serves(key, restored_key) for _, _, restored_key in restores[family]) or any(
+            serves(key, str(call[3].get("key", "")).rstrip()) for call in read_by_actions.get(family, []))
+        family_keys = [saved_key for _, _, saved_family, saved_key, _ in saves if saved_family == family]
         for restore_where, restored, restored_key in restores[family] + elsewhere.get(family, []):
             restored_paths = path_lines(restored.get("path", ""))
             expected = restored_key + COMMIT_SUFFIX if key.endswith(COMMIT_SUFFIX) else restored_key
+            if key != expected and has_reader and any(serves(saved_key, restored_key) for saved_key in family_keys):
+                continue
             if key != expected:
                 why = drift_why(key, restored_key)
                 problems.append(error(where, f"job {job_id} saves family {family} under key "
@@ -1206,10 +1211,10 @@ def drift_why(key: str, restored_key: str) -> str:
             "rebuilds from nothing instead")
 
 
-def serves(key: str, restored: dict) -> bool:
-    """Whether a fill's save under `key` writes the entry a restore (its with:) asks for: the save's
-    key is the restore's, or the restore's followed by COMMIT_SUFFIX."""
-    restored_key = str(restored.get("key", "")).rstrip()
+def serves(key: str, restored_key: str) -> bool:
+    """Whether a fill's save under `key` writes the entry a restore asks for under `restored_key`
+    (its key, each `${{ env.NAME }}` resolved where the caller resolves one): the save's key is
+    the restore's, or the restore's followed by COMMIT_SUFFIX."""
     return key in (restored_key, restored_key + COMMIT_SUFFIX)
 
 
@@ -1320,11 +1325,12 @@ def check_action_restores(saves: list, calls: dict, problems: list) -> None:
                                             f"hold the fill's save to it; give the input such a value"))
                 continue
             held.append((path, job_id, action, run))
-        unserved = [call for call in held if not any(serves(key, call[3]) for _, _, key, _ in filled)]
+        unserved = [call for call in held if not any(serves(key, str(call[3].get("key", "")).rstrip())
+                                                     for _, _, key, _ in filled)]
         stray = False
         for where, save_job, key, given in filled:
             paths = path_lines(given.get("path", ""))
-            paired = [call for call in held if serves(key, call[3])]
+            paired = [call for call in held if serves(key, str(call[3].get("key", "")).rstrip())]
             stray = stray or not paired
             for path, job_id, action, run in paired or unserved or held:
                 restored_key = str(run.get("key", "")).rstrip()

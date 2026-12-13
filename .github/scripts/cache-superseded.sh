@@ -22,7 +22,8 @@
 #                          created before KEEP's whose build commit is KEEP's, an ancestor of
 #                          KEEP's, or unreadable from the key, and keeps a later or diverged
 #                          commit's and one whose order cannot be read, since two runs at one head
-#                          can build two releases.
+#                          can build two releases. ROLLBACK_KEEP retains the fixed rollback
+#                          entry on REF across normal previous-release cache pruning.
 #   version <family>       bun-superseded: KEEP names the family, OS, architecture, optional
 #                          variant and dotted version. Deletes only other dotted versions
 #                          under the same prefix; a key of another shape is refused.
@@ -103,8 +104,9 @@ find_builds() {
   # jq's `$` also matches before a final newline, so a key of KEEP's shape ending in one would
   # split its record: the newline guard stands beside the anchored test for that reason.
   found=$(jq -r --arg keep "$KEEP" --arg ref "$REF" --arg base "$base" --arg shape "$shape" \
-    --arg keep_commit "$keep_commit" --argjson own "$own" "$INDEXED"'
+    --arg keep_commit "$keep_commit" --arg rollback_keep "${ROLLBACK_KEEP:-}" --argjson own "$own" "$INDEXED"'
     | select((.key | startswith($base)) and (.ref != $ref or ($own and $at > $kept)))
+    | select(.ref != $ref or .key != $rollback_keep)
     | (.id | if type == "number" then tostring else "invalid" end) as $id
     | if .ref == $ref and $id != "invalid" and (.key | (contains("\n") | not) and test($shape))
         and .key[-40:] != $keep_commit
