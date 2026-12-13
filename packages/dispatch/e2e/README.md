@@ -665,7 +665,9 @@ bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone 
 
 The Inbox's separate timing row measures its Dismissed view:
 `e2e/inbox-dismissed-timing.e2e.ts` measures the median time to the first drawn row with 5,000 dismissed
-threads: at most 1.25 times the median with 250, from eleven loads of each.
+threads: at most 1.25 times the median with 250, from thirty loads of each.
+The loads go in pairs, one of each list, and the pairs alternate which list goes first; four pairs
+before them warm up and are not counted.
 `chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
 issue larger than the largest in production to every card drawn within 10 s of the press, with no
 long task over 500 ms, at 1440 px and at 390 px, and to a failed comments read that the tab says.

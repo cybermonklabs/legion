@@ -27,8 +27,13 @@ import { type BrowserContext, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /** Run on one worker in `chromium-alone` so the two medians measure the page, not other tests. */
-const READINGS = 11;
 const SLOWER_AT_MOST = 1.25;
+/** Pairs loaded before the counted ones and left out of both medians: on CI's runners the first
+ *  loads of each list run slower than the loads after them. */
+const WARMUP_PAIRS = 4;
+/** Pairs whose loads the two medians are taken over. Both counts are even, so each list goes first
+ *  in as many pairs as it goes second. */
+const COUNTED_PAIRS = 30;
 
 /** Record the time from navigation until the first row is in the DOM. */
 async function noteFirstRow(page: Page): Promise<void> {
@@ -46,9 +51,17 @@ async function timedPage(context: BrowserContext): Promise<Page> {
   const page = await context.newPage();
   await page.setViewportSize(WIDE);
   await noteFirstRow(page);
-  // Fill the browser cache before the first timing.
-  await openDismissed(page);
   return page;
+}
+
+/** One list's line of the report: its counted loads, their first responses, then its warm-ups. */
+function readingsLine(label: string, counted: readonly Opening[], warmups: readonly Opening[]) {
+  const times = (openings: readonly Opening[]) =>
+    openings.map(({ ms }) => ms.toFixed(1)).join(", ");
+  const middle = median(counted.map(({ ms }) => ms));
+  return `${label}: median ${middle.toFixed(1)} ms to the first row over ${times(counted)}; first response ${counted
+    .map(({ bytes }) => bytes)
+    .join(", ")} bytes; warm-up ${times(warmups)}`;
 }
 
 async function expectEmptyInbox(login: string): Promise<void> {
@@ -61,7 +74,7 @@ async function expectEmptyInbox(login: string): Promise<void> {
 }
 
 // The two readers' Inboxes are empty, so the loads differ only in the size of their Dismissed lists.
-// SLOW(>=2s): 5,250 threads seeded and dismissed, 22 timed loads, three more pages and 30 selection steps.
+// SLOW(>=2s): 5,250 threads seeded and dismissed, 68 timed loads, three more pages and 30 selection steps.
 test("the Dismissed view draws a window of its rows over thousands dismissed", async ({
   browser,
 }, testInfo) => {
@@ -83,24 +96,27 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
   try {
     const page = await timedPage(alice);
     const bobPage = await timedPage(bob);
-    // After both warmups, alternate 5,000 then 250, one load at a time.
+    // Each pair loads both lists, one load at a time, and the pairs alternate which list goes first,
+    // so drift over the run and a load's place in its pair fall on both lists alike.
     const many: Opening[] = [];
     const few: Opening[] = [];
-    for (let reading = 0; reading < READINGS; reading += 1) {
-      many.push(await openDismissed(page));
-      few.push(await openDismissed(bobPage));
+    for (let pair = 0; pair < WARMUP_PAIRS + COUNTED_PAIRS; pair += 1) {
+      if (pair % 2 === 0) {
+        many.push(await openDismissed(page));
+        few.push(await openDismissed(bobPage));
+      } else {
+        few.push(await openDismissed(bobPage));
+        many.push(await openDismissed(page));
+      }
     }
     await bobPage.close();
 
-    const manyMedian = median(many.map(({ ms }) => ms));
-    const fewMedian = median(few.map(({ ms }) => ms));
+    const manyMedian = median(many.slice(WARMUP_PAIRS).map(({ ms }) => ms));
+    const fewMedian = median(few.slice(WARMUP_PAIRS).map(({ ms }) => ms));
     const report = [
-      `5,000 dismissed: median ${manyMedian.toFixed(1)} ms to the first row over ${many
-        .map(({ ms }) => ms.toFixed(1))
-        .join(", ")}; first response ${many.map(({ bytes }) => bytes).join(", ")} bytes`,
-      `250 dismissed: median ${fewMedian.toFixed(1)} ms to the first row over ${few
-        .map(({ ms }) => ms.toFixed(1))
-        .join(", ")}; first response ${few.map(({ bytes }) => bytes).join(", ")} bytes`,
+      readingsLine("5,000 dismissed", many.slice(WARMUP_PAIRS), many.slice(0, WARMUP_PAIRS)),
+      readingsLine("250 dismissed", few.slice(WARMUP_PAIRS), few.slice(0, WARMUP_PAIRS)),
+      `ratio of the medians ${(manyMedian / fewMedian).toFixed(3)}, at most ${SLOWER_AT_MOST}`,
     ].join("\n");
     console.log(report);
     await testInfo.attach("dismissed-window-timings", { body: report, contentType: "text/plain" });
