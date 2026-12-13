@@ -65,8 +65,8 @@ Change the source and regenerate; never edit these by hand.
 ## Webhook fixtures
 
 Envoy's `scripts/fixtures/github/recorded/` holds scrubbed upstream examples and real App captures.
-`SOURCES.md` records the provenance of each payload it lists; every other example and capture has
-its own `<file>.source.md` note.
+`SOURCES.md` beside them records the provenance of every payload in one entry each; no sidecar
+note stays in that directory.
 The coverage check requires each payload's own provenance and the scrub command it records.
 Envoy's `scripts/fixtures/github/actions/<event>.json` files retain the known actions from the
 pinned upstream schema directories,

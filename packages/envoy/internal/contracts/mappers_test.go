@@ -27,8 +27,8 @@ import (
 const emptyMapperRegistry = "the registry holds no mapper declaration: the GitHub mappers are not yet declared one per file (declareMapper), so this walk read nothing"
 
 // recordedGithubPayloads holds one scrubbed payload per event and action, <event>-<action>.json,
-// or <event>.json for a body with no action. Its provenance is in <file>.source.md or the file's
-// own SOURCES.md entry, with the scrub command (packages/envoy/scripts/scrub-github-fixture).
+// or <event>.json for a body with no action. Its provenance is its entry in the directory's one
+// SOURCES.md, with the scrub command (packages/envoy/scripts/scrub-github-fixture).
 var recordedGithubPayloads = filepath.Join("..", "..", "scripts", "fixtures", "github", "recorded")
 
 // githubScrub is the command whose run each recorded payload's provenance names.
@@ -118,18 +118,17 @@ func payloadProblemAt(directory, event, action string) string {
 	if _, err := os.Stat(payload); err != nil {
 		return fmt.Sprintf("no payload is recorded at %s (%v)", payload, err)
 	}
-	note, err := os.ReadFile(payload + ".source.md")
-	if os.IsNotExist(err) {
-		// The scrub applies to the aggregate, but provenance must name this exact file.
-		note, err = os.ReadFile(filepath.Join(directory, "SOURCES.md"))
-		if err == nil && !sourcesEntryNamesProvenance(string(note), name) {
-			return fmt.Sprintf("SOURCES.md has no provenance entry for the recorded payload %s", payload)
-		}
+	if notes, _ := filepath.Glob(filepath.Join(directory, "*.source.md")); len(notes) != 0 {
+		return fmt.Sprintf("the sidecar note %s stays beside the recorded payloads: each payload's provenance is its SOURCES.md entry alone", notes[0])
 	}
+	sources, err := os.ReadFile(filepath.Join(directory, "SOURCES.md"))
 	if err != nil {
-		return fmt.Sprintf("the recorded payload %s has no note of where it was recorded and how it was scrubbed (%v)", payload, err)
+		return fmt.Sprintf("the recorded payload %s has no SOURCES.md beside it to say where it was recorded and how it was scrubbed (%v)", payload, err)
 	}
-	if !strings.Contains(string(note), githubScrub) {
+	if !sourcesEntryNamesProvenance(string(sources), name) {
+		return fmt.Sprintf("SOURCES.md has no provenance entry for the recorded payload %s", payload)
+	}
+	if !strings.Contains(string(sources), githubScrub) {
 		return fmt.Sprintf("the provenance of the recorded payload %s names no run of %s, so nothing says it was scrubbed", payload, githubScrub)
 	}
 	return ""
@@ -154,8 +153,9 @@ func TestPayloadProblemAtRequiresPerPayloadProvenance(t *testing.T) {
 		name, sidecar, sources string
 		wantProblem            bool
 	}{
-		{"sidecar", githubScrub, "", false},
 		{"aggregate", "", scrub + target + entry, false},
+		{"a sidecar note alone", githubScrub, "", true},
+		{"a sidecar note beside a complete entry", githubScrub, scrub + target + entry, true},
 		{"missing provenance", "", "", true},
 		{"global scrub only", "", scrub, true},
 		{"unrelated filename", "", scrub + "### issues-closed.json\n" + entry, true},
@@ -166,7 +166,6 @@ func TestPayloadProblemAtRequiresPerPayloadProvenance(t *testing.T) {
 		{"missing source", "", scrub + target + "\n" + hash, true},
 		{"missing hash", "", scrub + target + source, true},
 		{"missing scrub", "", target + entry, true},
-		{"invalid sidecar is not bypassed", "no scrub recorded", scrub + target + entry, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			directory := t.TempDir()
