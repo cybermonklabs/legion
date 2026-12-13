@@ -63,6 +63,11 @@ export const MAIN_REFUSAL_CLASSES: RefusalClass[] = [
       "text directives (:name{...}) are not supported",
     ],
   },
+  {
+    name: "fence-info-decodes",
+    heading: "a fenced code info word changes under Markdown decoding",
+    words: ["a code block whose language holds a backslash escape or a character reference"],
+  },
 ];
 
 /** Main's answer to one field of a text in a class: the class's refusal, another refusal, a

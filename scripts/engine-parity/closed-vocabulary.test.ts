@@ -401,6 +401,25 @@ describe("main's refusal classes", () => {
     expect(mainRefusals({ "read:parse": tree }, { "read:parse": tree }, typedBlocks)).toEqual([]);
   });
 
+  test("a legacy fence decoding refusal remains a counted refusal, not a success", () => {
+    const guard = {
+      refusal: {
+        message:
+          "outside Proof schema: a code block whose language holds a backslash escape or a character reference",
+      },
+    };
+    expect(
+      mainRefusals(
+        { "read:parse": guard, "read:written": guard },
+        { "read:parse": { tree: { type: "doc", content: [{ type: "code_block" }] } } },
+        typedBlocks
+      )
+    ).toEqual([
+      ["fence-info-decodes", "read:parse", "refuses with the class's words", "answers"],
+      ["fence-info-decodes", "read:written", "refuses with the class's words", "no answer"],
+    ]);
+  });
+
   test("the mixed build counts main's refusal of the head's bytes apart from the original's", () => {
     const lazy = {
       refusal: {

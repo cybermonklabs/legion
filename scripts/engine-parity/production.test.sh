@@ -278,19 +278,27 @@ if row 8; then
   fi
 fi
 
-# 9. Each invocation within its budget: many short invocations give the whole run's totals.
+# 9. Each invocation within its budget: many short invocations give the whole run's totals. The
+# budget leaves room after the commit margin and the pipelines' start for more than one text: at a
+# 20 s budget the chunk target falls to the one text an invocation always reads, and the row takes
+# an invocation per seeded text. Each invocation prints its committed chunk, and the row stops at a
+# count of invocations that fits inside a Job's deadline.
 if row 9; then
   bounded=$(scratch_for bounded)
-  invocations=0 longest=0 status=3
-  while [ "$status" = 3 ] && [ "$invocations" -lt 300 ]; do
+  budget=60 invocations=0 longest=0 status=3
+  while [ "$status" = 3 ] && [ "$invocations" -lt 30 ]; do
     invocations=$((invocations + 1))
     begun=$SECONDS
-    invoke bounded "$bounded" ENGINE_PARITY_CHUNK_BYTES=150000 -- --budget 20
+    invoke bounded "$bounded" ENGINE_PARITY_CHUNK_BYTES=150000 -- --budget "$budget"
     status=$?
-    [ $((SECONDS - begun)) -gt "$longest" ] && longest=$((SECONDS - begun))
+    elapsed=$((SECONDS - begun))
+    [ "$elapsed" -gt "$longest" ] && longest=$elapsed
+    committed=none
+    [ -f "$bounded/state/checkpoint.json" ] && committed=$(jq -r .chunk "$bounded/state/checkpoint.json")
+    echo "production.test.sh: row 9 invocation $invocations: exit $status, $elapsed s, committed chunk $committed" >&2
   done
-  if [ "$status" = 0 ] && [ "$invocations" -ge 2 ] && [ "$longest" -le 40 ] && cmp -s "$root/whole.out" "$root/bounded.out"; then
-    ok "$invocations invocations of a 20 s budget, the longest $longest s, give the whole run's totals"
+  if [ "$status" = 0 ] && [ "$invocations" -ge 2 ] && [ "$longest" -le $((budget + 20)) ] && cmp -s "$root/whole.out" "$root/bounded.out"; then
+    ok "$invocations invocations of a $budget s budget, the longest $longest s, give the whole run's totals"
   else
     fail "invocation bound" "exit $status after $invocations invocations, the longest $longest s"
   fi

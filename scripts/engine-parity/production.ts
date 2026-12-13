@@ -463,6 +463,7 @@ function identity(): Record<string, string> {
         "block-cuts.ts",
         "main-refusals.ts",
         "data-proof.ts",
+        "feff-underscore.ts",
         "snippet-fence.ts",
         "rendering-limit.ts",
       ])
