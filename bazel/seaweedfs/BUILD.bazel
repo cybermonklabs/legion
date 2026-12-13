@@ -48,9 +48,6 @@ itest_service(
         "WEED": "$(rlocationpath :weed)",
     },
     exe = ":weed_server",
-    health_check = "//tools/testservices/seaweedready",
-    health_check_args = ["$${@@//bazel/seaweedfs:server.s3}"],
-    health_check_timeout = "120s",
     hygienic = False,
     named_ports = [
         "master",
