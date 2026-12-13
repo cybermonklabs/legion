@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -314,8 +316,8 @@ func attachAskBacklinkCounts(ctx context.Context, q queryer, who model.Actor, as
 }
 
 // applyAskBacklinkCounts stamps each ask with its count, zero included, from what the count
-// query answered: attachAskBacklinkCounts for one ask, and queueAskDetails for every list of
-// asks.
+// query answered: attachAskBacklinkCounts for one ask, queueAskDetails for every list of asks,
+// and countAskBacklinksInSlices for the Inbox's.
 func applyAskBacklinkCounts(asks []*model.Ask, counts map[string]int) {
 	for _, ask := range asks {
 		count := counts[ask.ID]
@@ -336,6 +338,13 @@ func applyAskBacklinkCounts(asks []*model.Ask, counts map[string]int) {
 // no record gives an ask's parts at a cut (reason P, leaveOutAskParts), and a past-time answer
 // leaves out the count and the parts (askFieldsAtTheCut, eventPageAtTheCut).
 func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask) func() error {
+	return queueAskDetailsCounted(ctx, b, who, asks, true)
+}
+
+// queueAskDetailsCounted is queueAskDetails with the asks' counts queued in b where counted is
+// set, and left to the caller where it is not: the Inbox counts its asks apart from its batch
+// (countAskBacklinksInSlices).
+func queueAskDetailsCounted(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, counted bool) func() error {
 	askIDs := distinctAskIDs(asks)
 	openedEventIDs := make(map[string]int64, len(askIDs))
 	events.QueueOpenedEventIDs(ctx, b, askIDs, openedEventIDs)
@@ -344,7 +353,10 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 	}
 	counts := map[string]int{}
 	partIDs := make([]refs.AskIDs, len(asks))
-	countsErr := refs.QueueBacklinkCounts(ctx, b, who, "ask", askIDs, refs.AskBacklinkExclusions, counts)
+	var countsErr error
+	if counted {
+		countsErr = refs.QueueBacklinkCounts(ctx, b, who, "ask", askIDs, refs.AskBacklinkExclusions, counts)
+	}
 	refs.QueueAskPartIDs(b, asks, partIDs)
 	return func() error {
 		if countsErr != nil {
@@ -353,10 +365,39 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 		if err := applyOpenedEventIDs(asks, openedEventIDs); err != nil {
 			return err
 		}
-		applyAskBacklinkCounts(asks, counts)
+		if counted {
+			applyAskBacklinkCounts(asks, counts)
+		}
 		applyAskPartIDs(asks, partIDs)
 		return nil
 	}
+}
+
+// inboxCountSlice is how many asks one statement of the Inbox's counts counts at most
+// (countAskBacklinksInSlices).
+var inboxCountSlice = 20
+
+// countAskBacklinksInSlices stamps each of asks with its count (applyAskBacklinkCounts), read by
+// refs.BacklinkCounts in statements of at most size asks each, each sent on q by itself. One
+// statement over every ask of the Inbox is one transaction whose reads grow with the asks, and
+// held its snapshot for 45 s cold under load; a slice holds its snapshot for one slice's reads.
+// Each slice reads its own snapshot, so two slices' counts can be from moments a few seconds
+// apart, which a display count can be. A read at a cut counts nothing, as queueAskDetails does.
+func countAskBacklinksInSlices(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask, size int) error {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return nil
+	}
+	askIDs := distinctAskIDs(asks)
+	counts := make(map[string]int, len(askIDs))
+	for slice := range slices.Chunk(askIDs, size) {
+		sliced, err := refs.BacklinkCounts(ctx, q, who, "ask", slice, refs.AskBacklinkExclusions)
+		if err != nil {
+			return err
+		}
+		maps.Copy(counts, sliced)
+	}
+	applyAskBacklinkCounts(asks, counts)
+	return nil
 }
 
 // queueAskReadDetails is queueAskDetails for a read of asks a person is shown - the Inbox's rows,
@@ -366,7 +407,13 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 // and whether it still runs is a read of now, so a past-time answer leaves the rewrite out
 // (askFieldsAtTheCut).
 func queueAskReadDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask) func() error {
-	apply := queueAskDetails(ctx, b, who, asks)
+	return queueAskReadDetailsCounted(ctx, b, who, asks, true)
+}
+
+// queueAskReadDetailsCounted is queueAskReadDetails with the counts queued where counted is set
+// (queueAskDetailsCounted).
+func queueAskReadDetailsCounted(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, counted bool) func() error {
+	apply := queueAskDetailsCounted(ctx, b, who, asks, counted)
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return apply
 	}

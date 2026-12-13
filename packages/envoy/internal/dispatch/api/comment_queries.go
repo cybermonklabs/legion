@@ -507,15 +507,23 @@ const focusedReplyChainQuery = `
 
 // inboxAskReplyChainsQuery hydrates every Inbox card's thread in one walk: the same recursion
 // as replyChainQuery, seeded from a set of asks and carrying the ask each row belongs to, so a
-// comment under two asks yields one row per ask. Planned by query_plan_test.go too.
+// comment under two asks yields one row per ask. Its recursive step reads the replies of each
+// comment it holds by a probe of comments_reply_to: the lateral subquery is kept from being
+// pulled up into a join by its `offset 0`. As a join, the planner, which guesses a walk ten times
+// its seed, chose a merge join that read the whole index and every replying comment's row: 31,596
+// rows for 653 replies, 45 s cold under load. Planned by query_plan_test.go too.
 const inboxAskReplyChainsQuery = `
 		with recursive replies as (
 			select c.ask_id as thread_id, ` + commentThreadColumns + `
 			from comments c
 			where c.ask_id = any($1::uuid[])
 			union
-			select r.thread_id, ` + commentThreadColumns + `
-			from comments c join replies r on c.reply_to = r.id
+			select r.thread_id, reply.*
+			from replies r cross join lateral (
+				select ` + commentThreadColumns + `
+				from comments c where c.reply_to = r.id
+				offset 0
+			) reply
 		)
 		select ` + commentColumns + `, thread_id::text
 		from replies

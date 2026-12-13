@@ -3,13 +3,17 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -108,6 +112,85 @@ func TestAskListsCarryBatchedBacklinkCounts(t *testing.T) {
 		t.Fatalf("list document asks: status=%d body=%s", artifactAsks.Code, artifactAsks.Body.String())
 	}
 	requireAskBacklinkCount(t, countsByAskID(decodeBody[[]askBacklinkCount](t, artifactAsks)), documentAsk.ID, 1)
+}
+
+// TestTheInboxCountsItsAsksInSlicesAsOneStatementCountsThem: the Inbox reads its asks' counts in
+// statements of inboxCountSlice asks each (countAskBacklinksInSlices), and every ask carries the
+// count that one statement over all of them answers. Seven asks are cited 0, 1 and 2 times in
+// turn. Read with one slice over all seven, the Inbox gives each ask the citations it has; read
+// with slices of three, which divide seven unevenly, it gives each ask the same count, from two
+// more statements counting the asks than the read of one slice built. At a cut the Inbox counts
+// nothing, as one statement did not: with slices of one, it builds no statement counting the
+// asks, no row gives a count and the answer names it absent. The statements are seen as they are
+// built (refs.WithCountStatement), whichever connection a read sends them on.
+func TestTheInboxCountsItsAsksInSlicesAsOneStatementCountsThem(t *testing.T) {
+	// Not parallel: it writes the package variable inboxCountSlice.
+	world, takeCut := newAsOfThreadWorld(t, "SLICE")
+	cited := map[string]int{}
+	for index := range 7 {
+		id := decodeBody[model.Ask](t, asOfSessionWrite(t, world.handler, http.MethodPost, "/api/v1/issues/"+world.issue+"/asks",
+			map[string]any{"question": fmt.Sprintf("Which slice counts ask %d?", index)})).ID
+		cited[id] = index % 3
+		for range index % 3 {
+			world.message(t, map[string]any{"body": "It waits on dispatch://" + world.issue + "/ask/" + id + "."}, "alice")
+		}
+	}
+	// read serves GET target as alice with inboxCountSlice at slice, and answers the response and
+	// how many statements counting the backlinks of asks the read built.
+	read := func(target string, slice int) (*httptest.ResponseRecorder, int) {
+		t.Helper()
+		bound := inboxCountSlice
+		inboxCountSlice = slice
+		defer func() { inboxCountSlice = bound }()
+		var counting atomic.Int64
+		ctx := refs.WithCountStatement(context.Background(), func(statement, toKind string, _ []string, _ bool) string {
+			if toKind == "ask" {
+				counting.Add(1)
+			}
+			return statement
+		})
+		request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		request.Header.Set("X-Dispatch-User", "alice")
+		response := httptest.NewRecorder()
+		world.handler.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s in slices of %d: status=%d body=%s", target, slice, response.Code, response.Body.String())
+		}
+		return response, int(counting.Load())
+	}
+	world.settle(t)
+	wholeResponse, wholeCounting := read("/api/v1/inbox", len(cited))
+	whole := countsByAskID(decodeBody[[]askBacklinkCount](t, wholeResponse))
+	for id, want := range cited {
+		requireAskBacklinkCount(t, whole, id, want)
+	}
+	slicedResponse, slicedCounting := read("/api/v1/inbox", 3)
+	sliced := countsByAskID(decodeBody[[]askBacklinkCount](t, slicedResponse))
+	for id := range cited {
+		requireAskBacklinkCount(t, sliced, id, *whole[id])
+	}
+	if wholeCounting < 1 || slicedCounting-wholeCounting != 2 {
+		t.Errorf("the inbox built %d statements counting the asks' backlinks in one slice and %d in slices of three, "+
+			"want at least one and two more: seven asks are three slices of at most three", wholeCounting, slicedCounting)
+	}
+
+	cut := takeCut()
+	atCut, counting := read(withAsOf(t, "/api/v1/inbox", cut), 1)
+	if counting != 0 {
+		t.Errorf("the inbox at the cut built %d statements counting the asks' backlinks, want none: the reference graph keeps no history", counting)
+	}
+	rows, _ := decodeAsOfAnswer(t, "/api/v1/inbox", atCut).([]any)
+	if len(rows) != len(cited) {
+		t.Fatalf("the inbox at the cut lists %d asks, want the %d open then", len(rows), len(cited))
+	}
+	for _, row := range rows {
+		if count, given := row.(map[string]any)["referenced_by_count"]; given {
+			t.Errorf("an ask of the inbox at the cut gives referenced_by_count %v: the reference graph keeps no history", count)
+		}
+	}
+	if absent := absentPointers(atCut.Header().Get(contracts.DispatchAsOfAbsentHeader)); !slices.Contains(absent, "/*/referenced_by_count") {
+		t.Errorf("the inbox at the cut names %v absent, want /*/referenced_by_count", absent)
+	}
 }
 
 // TestAV2AskWriteCountsItsBacklinksAsItsCaller: a /api/v2 write of an ask answers the ask's

@@ -228,9 +228,11 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 			issueKeys = append(issueKeys, issue.Key)
 		}
 	}
-	// Read gates for the same issues the Inbox listed, in its ask-details batch.
+	// Read gates for the same issues the Inbox listed, in its ask-details batch. A batch is one
+	// transaction, so the asks' counts stay out of it and are read in slices after it
+	// (countAskBacklinksInSlices).
 	batch := &pgx.Batch{}
-	applyAskDetails := queueAskReadDetails(r.Context(), batch, caller, askPointers)
+	applyAskDetails := queueAskReadDetailsCounted(r.Context(), batch, caller, askPointers, false)
 	gates := queueApprovalGates(r.Context(), batch, issueKeys)
 	if batch.Len() != 0 {
 		if err := s.deps.Store.Pool.SendBatch(r.Context(), batch).Close(); err != nil {
@@ -239,6 +241,10 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := applyAskDetails(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := countAskBacklinksInSlices(r.Context(), s.deps.Store.Pool, caller, askPointers, inboxCountSlice); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
