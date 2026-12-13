@@ -46,6 +46,9 @@ export type RenderSource = (typeof RENDER_SOURCE)[keyof typeof RENDER_SOURCE];
 export type RenderTiming =
   | { render_source: typeof RENDER_SOURCE.element }
   | { render_source: typeof RENDER_SOURCE.frameBound; render_bound_ms: number };
+/** Stands in the result for the part of it the page draws after its first frames, so an open is
+ *  not complete while it is in view. */
+export const INBOX_OPEN_LATER_ATTRIBUTE = "data-inbox-open-later";
 
 export type PressEventTiming = {
   readonly event_duration_ms: number;
