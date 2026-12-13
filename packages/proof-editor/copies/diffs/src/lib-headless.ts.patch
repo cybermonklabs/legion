@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib-headless.ts
 +++ b/src/lib-headless.ts
-@@ -13,43 +13,47 @@
+@@ -13,43 +13,52 @@
   * `createProofEditor`'s own shape.
   */
  
@@ -41,7 +41,12 @@
 +import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 +import { hardBreakHandlers } from "./hard-break-before-html.js";
 +import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
-+import { mathCreatable, withoutEmptyInlineMath, withTextGroupSoftBreaksAsSpaces } from "./math.js";
++import {
++  mathCreatable,
++  serializeKeepingMarkEdgeSpaces,
++  withoutEmptyInlineMath,
++  withTextGroupSoftBreaksAsSpaces,
++} from "./math.js";
 +import { proofMarkHandler } from "./proof-mark-writer.js";
 +import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
 +import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
@@ -80,7 +85,7 @@
    serializeMarkdown(doc: ProseMirrorNode): string;
  }
  
-@@ -59,109 +63,179 @@ export interface HeadlessProofOptions {
+@@ -59,109 +68,182 @@ export interface HeadlessProofOptions {
    blockId?: BlockIdGenerator;
    /** Typed block schema fetched from the document service before construction. */
    blockSchema?: BlockSchema;
@@ -305,7 +310,10 @@
    const serializeMarkdown = (doc: ProseMirrorNode): string => {
      currentDoc = doc;
 -    return serializer(doc);
-+    return serializer(withTextGroupSoftBreaksAsSpaces(withoutEmptyInlineMath(doc)));
++    return serializeKeepingMarkEdgeSpaces(
++      withTextGroupSoftBreaksAsSpaces(withoutEmptyInlineMath(doc)),
++      serializer
++    );
    };
  
    return { schema, parseMarkdown, serializeMarkdown };

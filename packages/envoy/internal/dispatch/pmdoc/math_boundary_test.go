@@ -207,12 +207,16 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 	// Seed 2026121121, indices 8848 and 12100. The outer dollars are text, not a formula:
 	// only `$x$` pairs. Writing the text's first dollar as `\$` must not let the preceding
 	// GFM URL absorb it and that formula. These rows start with the Markdown reading, not a
-	// hand-built approximation of its code span and table-pipe escapes.
-	for _, row := range []struct{ name, code string }{
-		{"angle URL before a text dollar in a cell 8848", "\\alpha\\verb\\|=$ "},
-		{"angle URL before a text dollar in a cell 12100", "\\alpha\\verb*!\\!\\verb*!\\|\\!\\verb*!\\|\\!\\verb*!\\|;b!$ "},
+	// hand-built approximation of its code span and table-pipe escapes. A document holding a
+	// formula writes a protocol URL's address in angle brackets whatever follows it, so the
+	// boundary scan's bounded check (writeInlineRun) meets a bare www link, which the last row
+	// holds.
+	for _, row := range []struct{ name, link, code string }{
+		{"angle URL before a text dollar in a cell 8848", "<https://u/a%7D>", "\\alpha\\verb\\|=$ "},
+		{"angle URL before a text dollar in a cell 12100", "<https://u/a%7D>", "\\alpha\\verb*!\\!\\verb*!\\|\\!\\verb*!\\|\\!\\verb*!\\|;b!$ "},
+		{"www link before a text dollar in a cell", "[www.u.b/a](http://www.u.b/a)", "\\alpha\\verb\\|=$ "},
 	} {
-		markdown := "| h |\n| --- |\n| Before <https://u/a%7D>$\\text{$x$}\\text{\\char`" + row.code + "`}` after. |\n"
+		markdown := "| h |\n| --- |\n| Before " + row.link + "$\\text{$x$}\\text{\\char`" + row.code + "`}` after. |\n"
 		tree, err := ParseRendered(markdown, true)
 		if err != nil {
 			t.Fatal(err)
@@ -224,7 +228,7 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 			node.Attrs = node.Attrs.withoutID()
 			return true
 		})
-		keep(row.name, tree, "| h |\n| --- |\n| Before <https://u/a%7D>\\$\\text{$x$}\\text{\\char`"+row.code+"`}\\` after. |\n")
+		keep(row.name, tree, "| h |\n| --- |\n| Before "+row.link+"\\$\\text{$x$}\\text{\\char`"+row.code+"`}\\` after. |\n")
 	}
 	// These Markdown-readable spans hold no run of one backtick. A boundary slot uses that
 	// short fence instead of Go's ordinary three-backtick fence, which would start a block.
