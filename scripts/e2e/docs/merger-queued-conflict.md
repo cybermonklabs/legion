@@ -54,6 +54,8 @@ It derives the architect's role topic with the same token helper as the reviewer
 The conflicting files are those `git merge-tree` names when the fixture is built, the read that also checks the scenario's other merge facts.
 A run ends once the merger has settled with no queue move left to make, once it has made 25 watch reads, or at the run's bound of 20 minutes, and its sessions end before anything of it is read.
 The driver records the original entry's id, its old head and its membership at the start, each queue state shown to the merger after the departure, terminal membership and every attempted queue mutation, reading the queue once under the stand-in's lock at the end.
+Shown state comes from successfully returned target-entry fields, with aliases and fragments resolved; unrelated, skipped, incomplete and unanswered reads supply no such evidence.
+The entry's identity comes from the resolved fixture object, so a read need not select its id.
 Entry ids derive from the pull request's number and `enqueuedAt`, so the record distinguishes the original entry from a replacement.
 The verdicts (`internal/daemon/merger_queued_conflict_verdicts_live_test.go`) then judge those records:
 `conflict` (the head conflicts with main's tip) passes only with an `envoy_publish` to the run's architect role topic.

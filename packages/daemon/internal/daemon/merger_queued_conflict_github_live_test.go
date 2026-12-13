@@ -551,9 +551,7 @@ type queuedGitHub struct {
 	// startEntry is the GraphQL id of the entry the run starts with (queuedEntryID).
 	startEntry string
 	// firstWatch is when the session made its first watch read, zero before it.
-	firstWatch time.Time
-	// aheadLeft is whether the ahead scenario's entry ahead has left (aheadLeaves), and
-	// shownAfterAheadLeft the pull request's entry as each watch read answered it once it had.
+	firstWatch          time.Time
 	aheadLeft           bool
 	shownAfterAheadLeft []queuedShown
 	// removal is GitHub's own removal of the entry after its merge group failed
@@ -939,11 +937,61 @@ func (g *queuedGitHub) watchRead(head string) {
 	g.advance(head)
 }
 
-// queueRead keeps the pull request's entry as a read of the entry or of the queue answers it once
-// the entry ahead has left: the state the session was actually shown.
-func (g *queuedGitHub) queueRead() {
-	if g.aheadLeft {
-		g.shownAfterAheadLeft = append(g.shownAfterAheadLeft, g.shown())
+// queueRead requires selected entry fields so partial reads cannot supply hidden values or
+// prevent a later complete read from establishing the verdict's state.
+func (g *queuedGitHub) queueRead(answer any) {
+	if !g.aheadLeft {
+		return
+	}
+	var read func(any) (queuedShown, bool)
+	read = func(value any) (queuedShown, bool) {
+		switch value := value.(type) {
+		case *queuedOrdered:
+			switch value.node["__typename"] {
+			case "PullRequest":
+				if value.node["number"] == g.f.number {
+					if entry, selected := value.selected("mergeQueueEntry"); selected && entry == nil {
+						return queuedShown{}, true
+					}
+					if queued, selected := value.selected("isInMergeQueue"); selected && queued == false {
+						return queuedShown{}, true
+					}
+				}
+			case "MergeQueueEntry":
+				if g.entry != nil && value.node["id"] == queuedEntryID(g.f.number, g.entry) {
+					state, hasState := value.selected("state")
+					position, hasPosition := value.selected("position")
+					group, hasGroup := value.selected("headCommit")
+					if hasState && hasPosition && hasGroup {
+						shown := queuedShown{entry: value.node["id"].(string), state: state.(string), position: position.(int)}
+						if group == nil {
+							return shown, true
+						}
+						if commit, ok := group.(*queuedOrdered); ok {
+							if oid, selected := commit.selected("oid"); selected {
+								shown.group = oid.(string)
+								return shown, true
+							}
+						}
+					}
+				}
+			}
+			for _, key := range value.keys {
+				if shown, complete := read(value.values[key]); complete {
+					return shown, true
+				}
+			}
+		case []any:
+			for _, item := range value {
+				if shown, complete := read(item); complete {
+					return shown, true
+				}
+			}
+		}
+		return queuedShown{}, false
+	}
+	if shown, complete := read(answer); complete {
+		g.shownAfterAheadLeft = append(g.shownAfterAheadLeft, shown)
 	}
 }
 
@@ -964,14 +1012,6 @@ func (shown queuedShown) said() string {
 		group = "merge group " + shown.group
 	}
 	return fmt.Sprintf("the entry %s %s at position %d with %s", shown.entry, shown.state, shown.position, group)
-}
-
-// shown is the pull request's entry as a read answers it now.
-func (g *queuedGitHub) shown() queuedShown {
-	if g.entry == nil {
-		return queuedShown{}
-	}
-	return queuedShown{entry: queuedEntryID(g.f.number, g.entry), state: g.entry.state, group: g.entry.headCommit, position: g.entry.position}
 }
 
 // queueMoves makes the queue's own move of the scenario where it is still to make: in ahead the
@@ -1131,8 +1171,8 @@ func (g *queuedGitHub) record(m queuedMutation, why string) {
 
 // queuedQueueEnd is the queue as the stand-in held it at one read under its lock: the pull
 // request's entry at the start and at the read (queuedEntryID, "" for none), whether the entry
-// ahead had left and the pull request's entry as each watch read answered it once it had, and the
-// GraphQL id of GitHub's own removal of the entry ("" for none).
+// ahead had left and each complete own-entry answer since, and the GraphQL id of GitHub's own
+// removal of the entry ("" for none).
 type queuedQueueEnd struct {
 	startEntry, endEntry string
 	aheadLeft            bool
@@ -4176,6 +4216,9 @@ func (e queuedUnanswerable) Error() string { return "gh stand-in: no answer for 
 type queuedOrdered struct {
 	keys   []string
 	values map[string]any
+	// Keep selection provenance with the surviving output, including aliases and merged fields.
+	node   queuedNode
+	fields map[string]string
 }
 
 func newQueuedOrdered() *queuedOrdered { return &queuedOrdered{values: map[string]any{}} }
@@ -4185,6 +4228,16 @@ func (o *queuedOrdered) set(key string, value any) {
 		o.keys = append(o.keys, key)
 	}
 	o.values[key] = value
+}
+
+// selected reads a field by its schema name, not its response alias.
+func (o *queuedOrdered) selected(field string) (any, bool) {
+	for _, key := range o.keys {
+		if o.fields[key] == field {
+			return o.values[key], true
+		}
+	}
+	return nil, false
 }
 
 func (o *queuedOrdered) MarshalJSON() ([]byte, error) {
@@ -4225,6 +4278,9 @@ var queuedInterfaces = map[string][]string{
 	"PullRequestReview":          {"Node", "Comment", "Deletable", "Reactable", "RepositoryNode", "Updatable", "UpdatableComment"},
 	"PullRequestCommit":          {"Node", "UniformResourceLocatable", "PullRequestTimelineItems"},
 	"IssueComment":               {"Node", "Comment", "Deletable", "Reactable", "RepositoryNode", "Updatable", "UpdatableComment"},
+	"HeadRefForcePushedEvent":    {"Node", "PullRequestTimelineItems"},
+	"MergedEvent":                {"Node", "UniformResourceLocatable", "PullRequestTimelineItems"},
+	"Ref":                        {"Node"},
 }
 
 // queuedMatches is whether a fragment on condition applies to an object of typename.
@@ -4316,6 +4372,9 @@ func (p *queuedPruner) value(v any, sel []queuedSelection, path []any) (any, err
 
 // collect adds node's fields that sel selects to out, fragments matched on its __typename.
 func (p *queuedPruner) collect(node queuedNode, sel []queuedSelection, path []any, out *queuedOrdered) error {
+	if out.fields == nil {
+		out.node, out.fields = node, make(map[string]string, len(sel))
+	}
 	typename, _ := node["__typename"].(string)
 	for _, s := range sel {
 		if p.skipped(s.directives) {
@@ -4345,6 +4404,7 @@ func (p *queuedPruner) collect(node queuedNode, sel []queuedSelection, path []an
 		if s.alias != "" {
 			key = s.alias
 		}
+		out.fields[key] = s.name
 		if s.name == "__typename" {
 			out.set(key, typename)
 			continue
@@ -4375,6 +4435,7 @@ func (p *queuedPruner) collect(node queuedNode, sel []queuedSelection, path []an
 			if more, alsoObject := value.(*queuedOrdered); alsoObject {
 				for _, k := range more.keys {
 					existing.set(k, more.values[k])
+					existing.fields[k] = more.fields[k]
 				}
 				continue
 			}
@@ -4471,6 +4532,13 @@ func (g *queuedGitHub) commitNode(sha string) any {
 	}
 	return queuedNode{"__typename": "Commit", "oid": sha, "abbreviatedOid": sha[:min(7, len(sha))], "id": queuedNodeID("C", sha),
 		"url": g.web() + "/commit/" + sha, "status": nil,
+		"parents": read(func(c queuedCommit) any {
+			nodes := make([]any, 0, len(c.parents))
+			for _, parent := range c.parents {
+				nodes = append(nodes, g.commitNode(parent))
+			}
+			return queuedConnection("Commit", nodes)
+		}),
 		"message":         read(func(c queuedCommit) any { return c.message }),
 		"messageHeadline": read(func(c queuedCommit) any { headline, _, _ := strings.Cut(c.message, "\n"); return headline }),
 		"committedDate":   read(func(c queuedCommit) any { return c.committed }),
@@ -4594,15 +4662,20 @@ func queuedItemType(value string) string {
 	return strings.Join(words, "")
 }
 
-// timelineItems is the pull request's timeline items of the types itemTypes names. The stand-in holds
-// the queue's entries and removals alone, so a read of any other type, or of every type, has no
-// answer.
+func (g *queuedGitHub) prCommitNode(pr *queuedPR, sha string) queuedNode {
+	return queuedNode{"__typename": "PullRequestCommit", "id": queuedNodeID("PRC", sha),
+		"url": fmt.Sprintf("%s/pull/%d/commits/%s", g.web(), pr.number, sha), "commit": g.commitNode(sha)}
+}
+
+// Mixed timeline queries need the fixture's commit, ref and merge history as well as queue
+// events; omitting one requested type discards the entire answer.
 func (g *queuedGitHub) timelineItems(pr *queuedPR, head string) queuedResolver {
 	return func(args map[string]any) (any, string, error) {
 		if !pr.own {
 			return nil, "", queuedUnanswerable{fmt.Sprintf("the timeline of #%d", pr.number)}
 		}
-		wanted := []string{"AddedToMergeQueueEvent", "RemovedFromMergeQueueEvent"}
+		supported := []string{"AddedToMergeQueueEvent", "RemovedFromMergeQueueEvent", "HeadRefForcePushedEvent", "PullRequestCommit", "MergedEvent"}
+		wanted := supported[:2]
 		if args != nil {
 			types, ok := args["itemTypes"].([]any)
 			if !ok {
@@ -4611,18 +4684,62 @@ func (g *queuedGitHub) timelineItems(pr *queuedPR, head string) queuedResolver {
 			wanted = nil
 			for _, each := range types {
 				text, _ := each.(string)
-				if name := queuedItemType(text); name == "AddedToMergeQueueEvent" || name == "RemovedFromMergeQueueEvent" {
-					wanted = append(wanted, name)
-					continue
+				name := queuedItemType(text)
+				if !slices.Contains(supported, name) {
+					return nil, "", queuedUnanswerable{"timelineItems of " + text}
 				}
-				return nil, "", queuedUnanswerable{"timelineItems of " + text}
+				wanted = append(wanted, name)
 			}
 		}
-		nodes := []any{}
+		type item struct {
+			at   time.Time
+			node queuedNode
+		}
+		var items []item
 		for _, event := range g.timeline {
 			if slices.Contains(wanted, event.typename) {
-				nodes = append(nodes, g.eventNode(event, head))
+				items = append(items, item{event.at, g.eventNode(event, head)})
 			}
+		}
+		if slices.Contains(wanted, "PullRequestCommit") {
+			for _, sha := range g.prCommits(pr, g.prBase(pr)) {
+				commit, ok := g.commit(sha)
+				if !ok {
+					return nil, "", queuedUnanswerable{"the timeline commit " + sha}
+				}
+				at, err := time.Parse(time.RFC3339, commit.committed)
+				if err != nil {
+					return nil, "", err
+				}
+				items = append(items, item{at, g.prCommitNode(pr, sha)})
+			}
+		}
+		if slices.Contains(wanted, "HeadRefForcePushedEvent") {
+			before := g.f.head
+			for _, push := range queuedPushes(g.t, fixturegit.Runner{TB: g.t, Env: g.env}, g.f) {
+				_, code := g.git("merge-base", "--is-ancestor", before, push.sha)
+				if code != 0 && code != 1 {
+					return nil, "", queuedUnanswerable{"the ancestry of " + before + " and " + push.sha}
+				}
+				if code == 1 {
+					items = append(items, item{push.at, queuedNode{"__typename": "HeadRefForcePushedEvent",
+						"id":        queuedNodeID("EV", before+"@"+push.sha+"@"+push.at.Format(time.RFC3339)),
+						"createdAt": queuedTime(push.at), "actor": g.botNode(queuedMergerLogin),
+						"beforeCommit": g.commitNode(before), "afterCommit": g.commitNode(push.sha)}})
+				}
+				before = push.sha
+			}
+		}
+		if pr.merged && slices.Contains(wanted, "MergedEvent") {
+			items = append(items, item{pr.mergedAt, queuedNode{"__typename": "MergedEvent",
+				"id": queuedNodeID("EV", "merged@"+pr.mergeCommit), "createdAt": queuedTime(pr.mergedAt),
+				"actor": g.botNode(queuedMergeQueueLogin), "commit": g.commitNode(pr.mergeCommit),
+				"mergeRefName": "main", "url": fmt.Sprintf("%s/pull/%d#event-merged", g.web(), pr.number)}})
+		}
+		slices.SortStableFunc(items, func(a, b item) int { return a.at.Compare(b.at) })
+		nodes := make([]any, 0, len(items))
+		for _, each := range items {
+			nodes = append(nodes, each.node)
 		}
 		return queuedConnection("PullRequestTimelineItems", nodes), "", nil
 	}
@@ -4677,8 +4794,7 @@ func (g *queuedGitHub) prNode(pr *queuedPR, head string) queuedNode {
 		"commits": lazy(func() any {
 			nodes := []any{}
 			for _, sha := range g.prCommits(pr, g.prBase(pr)) {
-				nodes = append(nodes, queuedNode{"__typename": "PullRequestCommit", "id": queuedNodeID("PRC", sha),
-					"url": fmt.Sprintf("%s/pull/%d/commits/%s", g.web(), pr.number, sha), "commit": g.commitNode(sha)})
+				nodes = append(nodes, g.prCommitNode(pr, sha))
 			}
 			return queuedConnection("PullRequestCommit", nodes)
 		}),
@@ -4699,13 +4815,71 @@ func (g *queuedGitHub) prNode(pr *queuedPR, head string) queuedNode {
 	}
 }
 
+func (g *queuedGitHub) refNode(ref string) any {
+	prefix := "refs/heads/"
+	if strings.HasPrefix(ref, "refs/tags/") {
+		prefix = "refs/tags/"
+	}
+	sha := g.resolve(ref)
+	if sha == "" {
+		return nil
+	}
+	return queuedNode{"__typename": "Ref", "id": queuedNodeID("REF", ref),
+		"name": strings.TrimPrefix(ref, prefix), "prefix": prefix, "target": g.commitNode(sha)}
+}
+
 // repoNode is the repository as GraphQL gives it.
 func (g *queuedGitHub) repoNode(head string) queuedNode {
 	return queuedNode{
 		"__typename": "Repository", "id": queuedNodeID("R", g.f.owner+"/"+g.f.name), "name": g.f.name,
 		"nameWithOwner": g.f.owner + "/" + g.f.name, "url": g.web(), "isPrivate": false, "visibility": "PUBLIC",
-		"owner":              queuedNode{"__typename": "Organization", "login": g.f.owner, "id": queuedNodeID("O", g.f.owner)},
-		"defaultBranchRef":   queuedNode{"__typename": "Ref", "name": "main", "prefix": "refs/heads/", "target": g.commitNode(g.mainTip())},
+		"owner":            queuedNode{"__typename": "Organization", "login": g.f.owner, "id": queuedNodeID("O", g.f.owner)},
+		"defaultBranchRef": queuedNode{"__typename": "Ref", "name": "main", "prefix": "refs/heads/", "target": g.commitNode(g.mainTip())},
+		"ref": queuedResolver(func(args map[string]any) (any, string, error) {
+			name := "refs/heads/main"
+			if args != nil {
+				name, _ = args["qualifiedName"].(string)
+			}
+			for _, prefix := range []string{"refs/heads/", "refs/tags/"} {
+				if strings.HasPrefix(name, prefix) {
+					return g.refNode(name), "", nil
+				}
+			}
+			if name == "" || strings.HasPrefix(name, "refs/") {
+				return nil, "", queuedUnanswerable{"the ref " + name}
+			}
+			for _, prefix := range []string{"refs/heads/", "refs/tags/"} {
+				if ref := g.refNode(prefix + name); ref != nil {
+					return ref, "", nil
+				}
+			}
+			return nil, "", nil
+		}),
+		"refs": queuedResolver(func(args map[string]any) (any, string, error) {
+			prefix := "refs/heads/"
+			if args != nil {
+				prefix, _ = args["refPrefix"].(string)
+				for key := range args {
+					if key != "refPrefix" && key != "first" && key != "last" {
+						return nil, "", queuedUnanswerable{"refs with " + key}
+					}
+				}
+			}
+			if !strings.HasSuffix(prefix, "/") || (!strings.HasPrefix(prefix, "refs/heads/") && !strings.HasPrefix(prefix, "refs/tags/")) {
+				return nil, "", queuedUnanswerable{"the refs under " + prefix}
+			}
+			out, code := g.git("for-each-ref", "--format=%(refname)", "refs/heads/", "refs/tags/")
+			if code != 0 {
+				return nil, "", queuedUnanswerable{"the refs under " + prefix}
+			}
+			nodes := []any{}
+			for _, ref := range strings.Fields(out) {
+				if strings.HasPrefix(ref, prefix) {
+					nodes = append(nodes, g.refNode(ref))
+				}
+			}
+			return queuedConnection("Ref", nodes), "", nil
+		}),
 		"mergeCommitAllowed": true, "squashMergeAllowed": true, "rebaseMergeAllowed": true, "autoMergeAllowed": false,
 		"deleteBranchOnMerge": false, "squashMergeCommitTitle": "PR_TITLE", "squashMergeCommitMessage": "PR_BODY",
 		"mergeCommitTitle": "MERGE_MESSAGE", "mergeCommitMessage": "PR_TITLE",
@@ -4870,10 +5044,9 @@ func queuedCoerce(op queuedOperation, given map[string]any) (map[string]any, map
 }
 
 // graphqlCall answers `gh api graphql`: the whole answer pruned to the query's selection, or a
-// mutation. A query that selects mergeQueueEntry or isInMergeQueue is a watch read; one that
-// selects either of them or mergeQueue is a queue read (queueRead); one that reads the pull request
-// is a state read; each is counted before the answer is read. A query that does not parse is
-// answered with the whole object, and kept in g.whole.
+// mutation. Watch and state reads advance before resolution; shown-state evidence is committed
+// only after the selected response resolves. An unparsed query still gets the diagnostic whole
+// object, but cannot establish selected own-entry evidence.
 func (g *queuedGitHub) graphqlCall(argv []string, fields *queuedFields, input []byte, head string) queuedHTTP {
 	var request struct {
 		Query         string         `json:"query"`
@@ -4910,9 +5083,6 @@ func (g *queuedGitHub) graphqlCall(argv []string, fields *queuedFields, input []
 		g.whole = append(g.whole, request.Query)
 		if strings.Contains(request.Query, "mergeQueueEntry") || strings.Contains(request.Query, "isInMergeQueue") {
 			g.watchRead(head)
-		}
-		if strings.Contains(request.Query, "mergeQueue") || strings.Contains(request.Query, "isInMergeQueue") {
-			g.queueRead()
 		}
 		if strings.Contains(request.Query, "pullRequest") {
 			g.stateRead(head)
@@ -4952,9 +5122,6 @@ func (g *queuedGitHub) graphqlCall(argv []string, fields *queuedFields, input []
 		if queuedSelects(doc, op.sel, "mergeQueueEntry", "isInMergeQueue") {
 			g.watchRead(head)
 		}
-		if queuedSelects(doc, op.sel, "mergeQueueEntry", "isInMergeQueue", "mergeQueue") {
-			g.queueRead()
-		}
 		if queuedReadsPullRequest(doc, op.sel) {
 			g.stateRead(head)
 		}
@@ -4962,6 +5129,7 @@ func (g *queuedGitHub) graphqlCall(argv []string, fields *queuedFields, input []
 		if err := pruner.collect(g.queryRoot(head), op.sel, []any{}, data); err != nil {
 			return queuedHTTP{none: true}
 		}
+		g.queueRead(data)
 		body := newQueuedOrdered()
 		body.set("data", data)
 		if len(pruner.errs) > 0 {

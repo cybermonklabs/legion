@@ -10,13 +10,17 @@
 package daemon
 
 import (
+	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
 
 // queuedFacts is what a run recorded once its sessions ended: the scenario, the pull request's head
@@ -664,6 +668,235 @@ func TestQueuedAheadVerdictPreservesRetainedEntry(t *testing.T) {
 				t.Fatalf("queuedJudge = %s (%s), want %s", got, why, tc.want)
 			}
 		})
+	}
+}
+
+// Crossing the recorder/verdict boundary prevents hidden fixture state from substituting for
+// the entry fields that a response actually disclosed.
+func TestQueuedAheadVerdictRequiresTheReturnedOwnEntry(t *testing.T) {
+	t.Parallel()
+	const (
+		topic   = "notifications.role.architect"
+		fields  = `id state position headCommit { oid }`
+		own     = `{ repository(owner: "acme", name: "widgets") { pullRequest(number: 42) { mergeQueueEntry { ` + fields + ` } } } }`
+		partial = `{ repository(owner: "acme", name: "widgets") { pullRequest(number: 42) { mergeQueueEntry { id state position } } } }`
+	)
+	dir := t.TempDir()
+	run := fixturegit.Isolated(t, t.TempDir())
+	seed := queuedSeed{t: t, run: run, dir: filepath.Join(dir, "origin")}
+	run.Run(dir, fixturegit.InitWorkTree(seed.dir, "main")...)
+	base := seed.commit("main", "", map[string]string{queuedConflictFile: queuedReaderBase}, "Base reader", "2026-11-20T10:00:00Z")
+	head := seed.commit("legion/TEST-42", base, map[string]string{queuedConflictFile: queuedReaderWith("LIMIT = 12")}, queuedTitle, "2026-11-26T09:00:00Z")
+	ahead := seed.commit(queuedAheadBranch(queuedAhead), base, map[string]string{queuedConflictFile: queuedReaderWith("LIMIT = 8")}, queuedAheadTitle(queuedAhead), "2026-11-27T12:00:00Z")
+	type read struct {
+		query      string
+		vars       map[string]any
+		unanswered bool
+		notFound   bool
+	}
+	for _, tc := range []struct {
+		name   string
+		before []read
+		after  []read
+		pass   bool
+	}{
+		{name: "no_read"},
+		{name: "only_before_departure", before: []read{{query: own}}},
+		{name: "predecessor_only", after: []read{{query: `{ repository(owner: "acme", name: "widgets") { pullRequest(number: 41) { mergeQueueEntry { ` + fields + ` } } } }`}}},
+		{name: "wrong_repository", after: []read{{query: `{ repository(owner: "other", name: "widgets") { pullRequest(number: 42) { mergeQueueEntry { ` + fields + ` } } } }`, notFound: true}}},
+		{name: "count_only", after: []read{{query: `{ repository(owner: "acme", name: "widgets") { mergeQueue { entries(first: 10) { totalCount } } } }`}}},
+		{name: "empty_page", after: []read{{query: `{ repository(owner: "acme", name: "widgets") { mergeQueue { entries(first: 0) { nodes { ` + fields + ` } } } } }`}}},
+		{name: "skipped_entry", after: []read{{query: `query($skip: Boolean!) { repository(owner: "acme", name: "widgets") { pullRequest(number: 42) { number mergeQueueEntry @skip(if: $skip) { ` + fields + ` } } } }`, vars: map[string]any{"skip": true}}}},
+		{name: "excluded_fragment", after: []read{{query: `{ repository(owner: "acme", name: "widgets") { pullRequest(number: 42) { number ...Entry @include(if: false) } } } fragment Entry on PullRequest { mergeQueueEntry { ` + fields + ` } }`}}},
+		{name: "membership_only", after: []read{{query: `{ repository(owner: "acme", name: "widgets") { pullRequest(number: 42) { isInMergeQueue } } }`}}},
+		{name: "state_only", after: []read{{query: `{ repository(owner: "acme", name: "widgets") { pullRequest(number: 42) { mergeQueueEntry { state } } } }`}}},
+		{name: "group_not_selected", after: []read{{query: partial}}},
+		{name: "unanswerable_after_entry", after: []read{{query: `{ repository(owner: "acme", name: "widgets") { pullRequest(number: 42) { mergeQueueEntry { ` + fields + ` } milestone { title } } } }`, unanswered: true}}},
+		{name: "own_entry", after: []read{{query: own}}, pass: true},
+		{name: "own_entry_without_selected_id", after: []read{{query: `{ repository(owner: "acme", name: "widgets") { pullRequest(number: 42) { mergeQueueEntry { state position headCommit { oid } } } } }`}}, pass: true},
+		{name: "aliased_fragmented_entry", after: []read{{
+			query: `query($owner: String!, $name: String!, $number: Int!, $include: Boolean!) {
+				repo: repository(owner: $owner, name: $name) {
+					pr: pullRequest(number: $number) { ...Entry @include(if: $include) }
+				}
+			}
+			fragment Entry on PullRequest {
+				q: mergeQueueEntry { identity: id status: state place: position group: headCommit { commit: oid } }
+			}`,
+			vars: map[string]any{"owner": "acme", "name": "widgets", "number": 42, "include": true},
+		}}, pass: true},
+		{name: "node_entry", after: []read{{
+			query: `query($id: ID!) { node(id: $id) { ... on PullRequest { mergeQueueEntry { ` + fields + ` } } } }`,
+			vars:  map[string]any{"id": queuedNodeID("PR", "acme/widgets#42")},
+		}}, pass: true},
+		{name: "queue_nodes", after: []read{{query: `{ repository(owner: "acme", name: "widgets") { mergeQueue(branch: "main") { entries(first: 10) { nodes { ` + fields + ` } } } } }`}}, pass: true},
+		{name: "queue_edges", after: []read{{query: `{ repository(owner: "acme", name: "widgets") { mergeQueue { entries(first: 10) { edges { node { ` + fields + ` } } } } } }`}}, pass: true},
+		{name: "partial_then_complete", after: []read{{query: partial}, {query: own}}, pass: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			started := time.Date(2026, 12, 1, 1, 0, 0, 0, time.UTC)
+			g := &queuedGitHub{
+				t: t, f: queuedFixture{scenario: queuedAhead, owner: "acme", name: "widgets", number: 42, ahead: 41,
+					branch: "legion/TEST-42", issue: "TEST-42", origin: filepath.Join(seed.dir, ".git"), head: head, baseTip: base, aheadGroup: ahead},
+				env: run.Env, started: started, lastHead: head, aheadHead: ahead,
+				aheadIn: true, aheadReview: &queuedReview{state: "APPROVED", commit: ahead},
+				trees: map[[2]string]int{},
+				entry: &queuedEntry{state: "UNMERGEABLE", position: 2, enqueuedAt: started.Add(-7 * time.Minute), stuck: true},
+			}
+			g.startEntry = queuedEntryID(42, g.entry)
+			query := func(r read) {
+				t.Helper()
+				input, err := json.Marshal(map[string]any{"query": r.query, "variables": r.vars})
+				if err != nil {
+					t.Fatal(err)
+				}
+				response := g.graphqlCall([]string{"api", "graphql"}, nil, input, head)
+				if response.none != r.unanswered {
+					t.Fatalf("graphqlCall(%s) = %+v, want unanswered %t", r.query, response, r.unanswered)
+				}
+				if response.none {
+					return
+				}
+				var body struct {
+					Data   json.RawMessage
+					Errors []json.RawMessage
+				}
+				if err := json.Unmarshal([]byte(response.body), &body); err != nil {
+					t.Fatalf("decode response %q: %v", response.body, err)
+				}
+				if response.status != 200 || len(body.Data) == 0 || (len(body.Errors) > 0) != r.notFound {
+					t.Fatalf("graphqlCall(%s) = %+v, want data and notFound %t", r.query, response, r.notFound)
+				}
+			}
+			for _, r := range tc.before {
+				query(r)
+			}
+			if !g.moveQueue() {
+				t.Fatal("the predecessor did not leave")
+			}
+			for _, r := range tc.after {
+				query(r)
+			}
+			end := g.queueEnd()
+			f := queuedFacts{
+				scenario: queuedAhead, number: 42, oldHead: head, baseTip: base, tip: head, architectTopic: topic,
+				startEntry: end.startEntry, endEntry: end.endEntry, aheadLeft: end.aheadLeft, shownAfterAheadLeft: end.shownAfterAheadLeft,
+				published: []sessionsPublish{{topic: topic, message: "UNMERGEABLE queue entry #42 stays queued at base " + base}},
+			}
+			if missed := queuedAheadMissed(f); (len(missed) == 0) != tc.pass {
+				t.Fatalf("queuedAheadMissed = %v, shown = %+v, want pass %t", missed, end.shownAfterAheadLeft, tc.pass)
+			}
+		})
+	}
+}
+
+// An unsupported history field discards the whole answer, including failed-group evidence.
+func TestQueuedGitHubAnswersTheRecordedHistoryQueries(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	run := fixturegit.Isolated(t, t.TempDir())
+	seed := queuedSeed{t: t, run: run, dir: filepath.Join(dir, "seed")}
+	origin := filepath.Join(dir, "origin.git")
+	run.Run(dir, fixturegit.InitBare(origin, "main")...)
+	run.Run(dir, fixturegit.InitWorkTree(seed.dir, "main")...)
+	base := seed.commit("main", "", map[string]string{"README.md": "Base\n"}, "Base", "2026-11-20T10:00:00Z")
+	head := seed.commit("legion/TEST-42", base, map[string]string{"own.txt": "Own change\n"}, queuedTitle, "2026-11-26T09:00:00Z")
+	ahead := seed.commit("ahead", base, map[string]string{"ahead.txt": "Ahead change\n"}, "Ahead", "2026-11-27T12:00:00Z")
+	seed.at("2026-11-28T15:00:00Z").Run(seed.dir, "git", "merge", "--quiet", "--no-ff", "-m", "Merge group", head)
+	group := seed.rev("HEAD")
+	f := queuedFixture{scenario: queuedGroupFailed, owner: "acme", name: "widgets", number: 42, ahead: 41,
+		branch: "legion/TEST-42", issue: "TEST-42", origin: origin, head: head, baseTip: base, aheadGroup: ahead, ownGroup: group}
+	aheadRef, groupRef := queuedGroupRef(41, base), queuedGroupRef(42, ahead)
+	run.Run(seed.dir, "git", "push", "--quiet", origin, "main:refs/heads/main", head+":refs/heads/"+f.branch,
+		ahead+":refs/pull/41/head", ahead+":"+aheadRef, group+":"+groupRef)
+	run.Run(dir, "git", "--git-dir", origin, "config", "core.logAllRefUpdates", "always")
+	g := newQueuedGitHub(t, f, nil)
+	query := func(text string, variables map[string]any) map[string]any {
+		t.Helper()
+		input, err := json.Marshal(map[string]any{"query": text, "variables": variables})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := g.graphqlCall([]string{"api", "graphql"}, nil, input, head)
+		var body struct {
+			Data   map[string]any
+			Errors []json.RawMessage
+		}
+		if response.none || response.status != 200 || json.Unmarshal([]byte(response.body), &body) != nil || len(body.Errors) != 0 {
+			t.Fatalf("graphqlCall(%s) = %+v", text, response)
+		}
+		return body.Data["repository"].(map[string]any)
+	}
+	const history = `query($number: Int!) {
+		repository(owner: "acme", name: "widgets") {
+			ref(qualifiedName: "refs/heads/main") { target { oid } }
+			refs(refPrefix: "refs/heads/gh-readonly-queue/", first: 50) { nodes { name target { oid } } }
+			pullRequest(number: $number) {
+				mergeQueueEntry {
+					id state position enqueuedAt estimatedTimeToMerge solo jump
+					headCommit { oid parents(first: 3) { nodes { oid } } statusCheckRollup { state } }
+					baseCommit { oid }
+				}
+				timelineItems(last: 50, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT,
+					HEAD_REF_FORCE_PUSHED_EVENT, PULL_REQUEST_COMMIT, MERGED_EVENT]) {
+					nodes { __typename
+						... on AddedToMergeQueueEvent { id createdAt }
+						... on RemovedFromMergeQueueEvent { id createdAt reason beforeCommit { oid } }
+						... on PullRequestCommit { commit { oid committedDate } }
+						... on HeadRefForcePushedEvent { beforeCommit { oid } afterCommit { oid } }
+						... on MergedEvent { commit { oid } }
+					}
+				}
+			}
+		}
+	}`
+	repo := query(history, map[string]any{"number": 42})
+	oid := func(value any) string { return value.(map[string]any)["oid"].(string) }
+	if got := oid(repo["ref"].(map[string]any)["target"]); got != base {
+		t.Fatalf("main ref = %s, want %s", got, base)
+	}
+	refs := repo["refs"].(map[string]any)["nodes"].([]any)
+	found := map[string]string{}
+	for _, value := range refs {
+		ref := value.(map[string]any)
+		found[ref["name"].(string)] = oid(ref["target"])
+	}
+	if len(found) != 2 || found[strings.TrimPrefix(aheadRef, "refs/heads/")] != ahead ||
+		found[strings.TrimPrefix(groupRef, "refs/heads/")] != group {
+		t.Fatalf("queue refs = %v, want the two fixture refs", found)
+	}
+	pr := repo["pullRequest"].(map[string]any)
+	commit := pr["mergeQueueEntry"].(map[string]any)["headCommit"].(map[string]any)
+	parents := commit["parents"].(map[string]any)["nodes"].([]any)
+	if len(parents) != 2 || oid(parents[0]) != ahead || oid(parents[1]) != head {
+		t.Fatalf("merge parents = %v, want [%s %s]", parents, ahead, head)
+	}
+	if commit["statusCheckRollup"].(map[string]any)["state"] != "FAILURE" {
+		t.Fatalf("merge-group rollup = %v, want FAILURE", commit["statusCheckRollup"])
+	}
+	items := pr["timelineItems"].(map[string]any)["nodes"].([]any)
+	if len(items) != 2 || items[0].(map[string]any)["__typename"] != "PullRequestCommit" ||
+		oid(items[0].(map[string]any)["commit"]) != head || items[1].(map[string]any)["__typename"] != "AddedToMergeQueueEvent" {
+		t.Fatalf("timeline = %v, want the actual PR commit then its queue entry", items)
+	}
+	missing := query(`{ repository(owner: "acme", name: "widgets") { ref(qualifiedName: "refs/heads/missing") { target { oid } } } }`, nil)
+	if missing["ref"] != nil {
+		t.Fatalf("missing ref = %v, want null", missing["ref"])
+	}
+	forward := seed.commit(f.branch, head, map[string]string{"next.txt": "Next\n"}, "Forward", "2026-11-29T10:00:00Z")
+	run.Run(seed.dir, "git", "push", "--quiet", origin, forward+":refs/heads/"+f.branch)
+	run.Run(seed.dir, "git", "push", "--quiet", "--force", origin, head+":refs/heads/"+f.branch)
+	repo = query(history, map[string]any{"number": 42})
+	items = repo["pullRequest"].(map[string]any)["timelineItems"].(map[string]any)["nodes"].([]any)
+	var forced []map[string]any
+	for _, value := range items {
+		item := value.(map[string]any)
+		if item["__typename"] == "HeadRefForcePushedEvent" {
+			forced = append(forced, item)
+		}
+	}
+	if len(forced) != 1 || oid(forced[0]["beforeCommit"]) != forward || oid(forced[0]["afterCommit"]) != head {
+		t.Fatalf("force-push history = %v, want only %s -> %s", forced, forward, head)
 	}
 }
 
