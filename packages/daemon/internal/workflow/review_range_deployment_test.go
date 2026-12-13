@@ -43,13 +43,31 @@ func reportsAtEntry(t *testing.T, pool *pgxpool.Pool, engine *Engine, id, key st
 	}
 }
 
-// stepReviewedHead reads the report of task a's second step, not another task's row of this role.
+// A clear folds the report into a row of no step; the stored run still identifies task a's step 2.
 func stepReviewedHead(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) string {
 	t.Helper()
 	var head string
-	if err := pool.QueryRow(t.Context(), `select reviewed_head from phases where issue = $1 and role = $2 and step_task = 'a' and step_place = 2`, key, string(role)).Scan(&head); err != nil {
-		t.Fatalf("read the reviewed commit of the %s's step of %s: %v", role, key, err)
-	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		runs, err := records.EntryRuns(t.Context(), tx, []string{key})
+		if err != nil {
+			return err
+		}
+		run, found := record.RoleEntryRun(runs, key, role)
+		if !found || run.Ref.Kind() != record.PlaceStep || run.Ref.Task().String() != "a" || run.Ref.Position() != 2 {
+			t.Fatalf("the %s's entry run of %s = %+v, want task a's step 2", role, key, run)
+		}
+		rows, err := records.Phases(t.Context(), tx, key)
+		if err != nil {
+			return err
+		}
+		row, foundRow := record.StepRowOf(rows, role, run.Ref.Task().String(), run.Ref.Position())
+		if foundRow != record.RowOfTheStep && foundRow != record.RowOfNoStep {
+			t.Fatalf("the %s's run %+v has no stored report row among %+v", role, run.Ref, rows)
+		}
+		head = row.ReviewedHead
+		return nil
+	})
 	return head
 }
 
@@ -114,7 +132,8 @@ func TestAReviewStepOfADeploymentRoleGetsTheCommitItsRunBeforeRead(t *testing.T)
 // `implementer critic`, the critic (review) running on entry resetEntry with its task on its open
 // run and the reviewed commit W on its step's report row (a round of the generation before read
 // it), and the pull request at head X; then clears the root's tree's generation
-// (record.Store.ClearTreeGeneration), and fails unless the critic's row holds no commit right after.
+// (record.Store.ClearTreeGeneration). The clear must retain the run's identity and entry while
+// clearing its task and the reviewed commit on the report row that now stands for that step.
 func resetCritic(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -127,15 +146,24 @@ func resetCritic(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 		Branch: "legion/LEGION-208", HeadSHA: stepCommitX})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: "critic", Claim: wakeTokenOf(t, "LEGION-208", "critic"),
 		StepTask: "a", StepPlace: 2, ReviewedHead: stepCommitW})
-	seedStandingEntry(t, pool, "LEGION-208", "critic",
+	before := seedStandingEntry(t, pool, "LEGION-208", "critic",
 		record.RunEntry{Entry: resetEntry, Task: "Continue child. Issue: LEGION-208. Phase: step."}, stepClock)
+	if head := stepReviewedHead(t, pool, "LEGION-208", "critic"); head != stepCommitW {
+		t.Fatalf("the critic's report before the clear holds %q, want %q", head, stepCommitW)
+	}
+	engine := deploymentEngine()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return deploymentEngine().ClearTreeGeneration(t.Context(), tx, "LEGION-207", 1, time.Now().UTC())
+		return engine.ClearTreeGeneration(t.Context(), tx, "LEGION-207", 1, time.Now().UTC())
 	})
+	after := roleEntryOf(t, pool, engine, "LEGION-208", "critic")
+	if after.Ref != before.Ref || after.Entry.Entry != resetEntry || after.Entry.Task != "" || after.Entry.Given != "" {
+		t.Fatalf("the critic's run after the clear = %+v, want the same run %v at entry %d with no task",
+			after, before.Ref, resetEntry)
+	}
 	if head := stepReviewedHead(t, pool, "LEGION-208", "critic"); head != "" {
 		t.Fatalf("the critic's row holds the commit %q right after the clear of its tree's generation, want none", head)
 	}
-	return pool, deploymentEngine(), *issueRecord(t, pool, "LEGION-208")
+	return pool, engine, *issueRecord(t, pool, "LEGION-208")
 }
 
 // Only a completion of the entry that stands, on a row that holds that entry's task, moves a review
