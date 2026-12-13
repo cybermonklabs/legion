@@ -21,7 +21,7 @@ The rows run on the admitted shards, the three `-alone` projects, the `chromium-
 The merge job combines the reports from the admitted shard and alone legs and publishes the run's flake rate.
 
 Two lanes, one input.
-`pull-request` runs the projects a pull request is held to (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the fake-embedder job, which holds a check of the pull request it is on, and the ask-card job, which runs the ask card's rows the full real-stack share of the `@pr` rows cannot hold ([its section](#ask-card)); `full` runs every parallel project, the three `-alone` ones, `chromium-bus`, the two-process job, the visual review and that same embedder job, over every row, the ask card's among them.
+`pull-request` runs the projects a pull request is held to over the rows tagged `@pr` and no others, with the fake-embedder job, which holds a check of the pull request it is on, and the ask-card job, which runs the ask card's rows the full real-stack share of the `@pr` rows cannot hold ([its section](#ask-card)); `full` runs every parallel project, the three `-alone` ones, `chromium-bus`, the two-process job, the visual review and that same embedder job, over every row, the ask card's among them.
 The pull-request lane stays admitted when the full lane's fast jobs run on the same pull request: those jobs do not cover the held shard rows.
 Scheduled main also runs that caller alongside the full lane for the daily target pairs.
 Its grouped pull-request-or-schedule gate is read by the central ci-ok classifier, so a selected caller that skips, fails, is cancelled or is absent fails the daily verdict too.
@@ -122,6 +122,7 @@ This is below the 14 minutes the component sections derive (5 + 7 + 2) and above
 The job sum counts the fetch, two downloads, retention, install, connections and combined browser step at their budgets.
 Those budgets give (2 + 2 + 2 + 3 + 4 + 2 + 12) min plus 280 + 120 + 2 + 43 s = 2,065 s.
 This is budget arithmetic from the recorded component measurements, not a measured job runtime.
+Actual Actions timing of the combined target is still required in the merge group.
 The 33-minute ceiling is 1,980 s, 85 s below that sum, so the job timeout can fire before the browser guard or uploads.
 The shard, alone, multiprocess and visual jobs do not fit.
 The shard job's browser step has 34 minutes, the hang guard its own section derives, and not the 33 the ceiling leaves: 33 minutes, 1,980 s, are under the 2,000 s that guard reads before it rounds up to whole minutes (a p90 leg on the slowest runner seen, under a table up to a week old), so they would cut such a leg, and 21 minutes (the longest plus 15 per cent) is under both.
@@ -161,7 +162,7 @@ names and the nine of the reading list's walk, with main's parse-count walk besi
 request that changes the reference framework gets those rows from CI at its head rather than from
 a run by hand.
 They run only where the pull-request lane runs; the full lane's held shards do not replace them on a pull request.
-They gate nothing, as .github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs explains.
+They gate nothing.
 The selection's spec files are written in one place, the `references)` arm of
 .github/scripts/dispatch-browser-shard-suite.sh, the script the leg's browser steps run.
 
@@ -1525,7 +1526,7 @@ production ran before this change, which `build-dispatch-build.sh --previous-rel
 prints without building it, so the restore after it can key the entry on its commit. It is the
 release the dispatch-two-builds job takes as its previous build on every run that names none. This
 job names no other: a dispatch that names another previous build runs the dispatch-two-builds job
-alone (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+alone.
 
 ## Previous build
 
@@ -1536,8 +1537,7 @@ push to main and again once a release is tagged, and every pull request and merg
 .github/scripts/ci_workflow_rules.py holds this restore to that save as it holds that job's. A save
 here would land in the run's own ref, which no later run reads. The build step after it leaves a
 complete restored build as it is, and builds the release on a miss, a release tagged since the
-last push to main among them. Both stand after the go-envoy-test restore, since the build runs go
-(.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names).
+last push to main among them. Both stand after the go-envoy-test restore, since the build runs go.
 The build's `web/` is the dist the two-builds command serves as B; the job runs neither the release's
 server nor its `dispatch` command, which the script builds with it, so a miss pays for those too.
 
@@ -2032,9 +2032,8 @@ failed row", names both as it names the rest.
 
 ## Merge runner
 
-arm64, for the reason .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
-gives (INFRA-4222). This job
-runs JavaScript actions, `bunx playwright merge-reports` and two scripts over gh and jq, with
+This job runs on arm64. It runs JavaScript actions, `bunx playwright merge-reports` and two
+scripts over gh and jq, with
 the runner image's own node, python3, gh and jq. The one toolchain it installs is Bun, from
 the aarch64 row of .github/actions/setup-bun that ci.yaml's tool-fallback-arm job proves.
 Playwright's report merge starts no browser. At busy

@@ -41,8 +41,7 @@ test added later, under the rules in
 [ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs): each test
 in one target, held by `.github/scripts/go_name_lists.py` (rules 1 and 4); an anchored `-test.run`
 on each part; `bazel-shards plan` spreading the sorted targets across the unit's three legs;
-and ci-ok reads the legs through ci.yaml's caller
-([ci.md](ci.md#a-job-split-into-legs-is-judged-through-its-caller)).
+and ci-ok reads the legs through ci.yaml's caller.
 
 What is new here, beside the daemon's: each leg runs under `.github/actions/bazel-test` with
 `-test.v=test2json`, and the job `envoy-go-race-api-database-skips`, once every leg passed, feeds
@@ -60,3 +59,30 @@ each package no other unit runs (it subtracts the packages of the others, such a
 infra module's, so a package added later is picked up without a hand edit;
 `bazel/test-inventory.sh` holds every test file to a test target, and
 `.github/scripts/ci-bazel-jobs.test.sh` every test target to a unit.
+
+## The marked-bound proof
+
+The check `envoy-go-race-api / unit envoy-go-race-api/marked-bound` proves the read-ahead bound independently of which physical share runs its tests.
+Its declaration in `.github/ci/stable-proofs.json#marked-bound` consumes the configured unit `envoy-go-race-api/legs`.
+It requires `//packages/envoy/internal/dispatch/api:api_test` to report both `TestTheReadAheadMarksNoMorePastItsLimit` and `TestTheReadAheadCountsOpenGapsAgainstItsLimit` as passed.
+A passing physical share, a neighbouring unit or `ci-ok` cannot replace this fixed-case proof.
+
+The job `unit-marked-bound` depends on `envoy-go-race-api-legs` and has no `if:` of its own.
+The caller's combined result remains a gate of `ci-ok`.
+So the proof runs after every producer leg passed, and skips after a failed leg or cancellation.
+That skip supplies no passing proof.
+Merge groups, the daily run and ordinary dispatches request the full eligible population; `.github/ci/pull-request-held-back.json` holds this caller back on pull requests.
+If the proof job nevertheless receives an absent or incomplete plan, it fails rather than producing a green fixed-case proof.
+
+The job keeps its five-minute limit and calls `.github/actions/ci-unit-result` with `proof: marked-bound` and the producer's matrix result.
+That action runs `.github/scripts/ci_unit_results.py` against the immutable `configured-plan` artifact and each planned leg's `bazel-bep-envoy-go-race-api-legs-<leg>` artifact.
+It requires every planned leg to pass and reads the required target's own rules_go `test.xml`; missing, skipped or failed required cases refuse the proof.
+The declaration also sets `refuse_name_filters`, which rejects the filter spellings the evaluator's `reject_component_filter` names; a test target's own arguments are outside that command-line check.
+No test runs again in this consumer, and its own Actions job check is the result; it posts no separate check.
+
+Each leg must match the head, run, plan digest, plan-producer attempt, workflow, entry and configuration.
+Its execution attempt must be between the plan-producer attempt and the evaluator's current attempt, inclusive.
+A retained passing leg keeps its original execution attempt.
+Bazel-executed and Bazel-reused passing results remain supported, with the result recording which supplied the evidence.
+These checks are distinct from the executed-report profiles in [the shared Actions proof reader](../../docs/testing/shared-actions-proof-reader.md).
+That guide defines those readers' input bindings and limits; their reports do not replace this job's declared proof.
