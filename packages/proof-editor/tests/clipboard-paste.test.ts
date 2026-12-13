@@ -3,15 +3,20 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import { inertCells } from "../src/clipboard-html";
+import { roleAt } from "../src/html-atom-facts";
+import { endOfTask } from "../src/progressive-build";
 import { serverBlockSchema as blockSchema, blocks } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
-import { clipboardOfCells, withMarksEditor } from "./marks-editor";
+import { clipboardOfCells, typeText, withMarksEditor } from "./marks-editor";
 import {
   cellAlignments,
   cellHolding,
   cellPositions,
+  DOM_GLOBALS,
   delimiterAlignments,
+  endOfText,
   pasteClipboard,
   pasteHtml,
   pastePlainText,
@@ -19,6 +24,7 @@ import {
   selectCells,
   storedAlignments,
   tableRows,
+  withDomGlobals,
   withHTMLElementGlobal,
 } from "./paste";
 
@@ -160,6 +166,157 @@ test("pasting plain text with a soft line break preserves a visible hardbreak", 
     ]);
   });
 });
+
+// Copied byte for byte from packages/dispatch/e2e/fixtures/html-flow-holder-correspondence.md,
+// which this package's Bazel test target does not hold.
+const ORDERED_HOLDERS =
+  "1. first ordered holder\n\n   <!--\n   equal value\n   -->\n\nBetween ordered lists.\n\n1. second ordered holder\n\n   inline <!--\n   equal value\n   --> suffix\n";
+
+const HOLDER_COMMENT = "<!--\nequal value\n-->";
+
+function outline(node: ProseMirrorNode): unknown {
+  if (node.isText) return { text: node.text, marks: node.marks.map((mark) => mark.type.name) };
+  if (node.type.name === "html") return { html: node.attrs.value };
+  return [node.type.name, ...node.children.map(outline)];
+}
+
+const PASTED_HOLDERS = [
+  "doc",
+  [
+    "ordered_list",
+    [
+      "list_item",
+      ["paragraph", { text: "first ordered holder", marks: [] }],
+      ["paragraph", { html: HOLDER_COMMENT }],
+    ],
+  ],
+  ["paragraph", { text: "Between ordered lists.", marks: [] }],
+  [
+    "ordered_list",
+    [
+      "list_item",
+      ["paragraph", { text: "second ordered holder", marks: [] }],
+      [
+        "paragraph",
+        { text: "inline ", marks: [] },
+        { html: HOLDER_COMMENT },
+        { text: " suffix", marks: [] },
+      ],
+    ],
+  ],
+];
+
+function orderedItems(doc: ProseMirrorNode): unknown[][][] {
+  const lists: unknown[][][] = [];
+  doc.descendants((node) => {
+    if (node.type.name === "ordered_list") {
+      lists.push(node.children.map((item) => [item.attrs.label, item.attrs.listType]));
+    }
+  });
+  return lists;
+}
+
+function htmlAtoms(doc: ProseMirrorNode): { node: ProseMirrorNode; pos: number }[] {
+  const atoms: { node: ProseMirrorNode; pos: number }[] = [];
+  doc.descendants((node, pos) => {
+    if (node.type.name === "html") atoms.push({ node, pos });
+  });
+  return atoms;
+}
+
+// Milkdown's syncListOrderPlugin numbers ordered items only in a batch whose transactions carry no
+// metadata and are kept in history; the editor's Markdown parse leaves them as bullets.
+for (const undo of ["local", "shared"] as const) {
+  test(`a Markdown paste of ordered holders numbers each item with it, and a caret move or a Markdown write after it stores nothing (${undo})`, async () => {
+    await withMarksEditor(
+      "",
+      async ({ handle, view, ydoc }) => {
+        withDomGlobals(DOM_GLOBALS, () => pastePlainText(view, ORDERED_HOLDERS));
+
+        expect(outline(view.state.doc)).toEqual(PASTED_HOLDERS);
+        expect(htmlAtoms(view.state.doc).map(({ pos }) => roleAt(view.state, pos))).toEqual([
+          "flow",
+          "inline",
+        ]);
+        expect(orderedItems(view.state.doc)).toEqual([[["1.", "ordered"]], [["1.", "ordered"]]]);
+        const pasted = view.state.doc;
+        expect(
+          yXmlFragmentToProseMirrorRootNode(
+            ydoc.getXmlFragment("prosemirror"),
+            view.state.schema
+          ).toJSON()
+        ).toEqual(pasted.toJSON());
+
+        let updates = 0;
+        ydoc.on("update", () => {
+          updates += 1;
+        });
+        placeCaret(view, endOfText(view.state.doc, "Between ordered lists."));
+        expect(view.state.doc, "the caret move changed the document").toBe(pasted);
+        expect(updates, "the caret move wrote to the shared document").toBe(0);
+        handle.getMarkdown();
+        expect(view.state.doc, "the Markdown write changed the document").toBe(pasted);
+        expect(updates, "the Markdown write wrote to the shared document").toBe(0);
+        await endOfTask();
+        expect(view.state.doc, "a later task changed the document").toBe(pasted);
+        expect(updates, "a later task wrote to the shared document").toBe(0);
+      },
+      { proofMarks: false, undo }
+    );
+  });
+
+  test(`a Markdown paste of ordered holders is one Undo step, whose Redo keeps each holder's source role (${undo})`, async () => {
+    await withMarksEditor(
+      "",
+      ({ depths, press, view }) => {
+        const stack = undo === "local" ? "history" : "yjs";
+        const before = view.state.doc.toJSON();
+        withDomGlobals(DOM_GLOBALS, () => pastePlainText(view, ORDERED_HOLDERS));
+        const pasted = view.state.doc.toJSON();
+        expect(depths()[stack]).toBe(1);
+
+        press("Mod-z");
+        expect(view.state.doc.toJSON()).toEqual(before);
+        expect(depths()[stack]).toBe(0);
+        press("Mod-Shift-z");
+        expect(view.state.doc.toJSON()).toEqual(pasted);
+        expect(htmlAtoms(view.state.doc).map(({ pos }) => roleAt(view.state, pos))).toEqual([
+          "flow",
+          "inline",
+        ]);
+
+        const flow = htmlAtoms(view.state.doc)[0]!;
+        const block = view.state.doc.resolve(flow.pos).parent;
+        placeCaret(view, flow.pos);
+        typeText(view, "Zed");
+        const first = view.state.doc.child(0).child(0);
+        expect(outline(first)).toEqual([
+          "list_item",
+          ["paragraph", { text: "first ordered holder", marks: [] }],
+          ["paragraph", { text: "Zed", marks: [] }],
+          ["paragraph", { html: HOLDER_COMMENT }],
+        ]);
+        expect(first.child(2).toJSON()).toEqual(block.toJSON());
+
+        const inline = htmlAtoms(view.state.doc)[1]!;
+        const $inline = view.state.doc.resolve(inline.pos);
+        view.dispatch(
+          view.state.tr
+            .delete(inline.pos + inline.node.nodeSize, $inline.end())
+            .delete($inline.start(), inline.pos)
+        );
+        placeCaret(view, htmlAtoms(view.state.doc)[1]!.pos);
+        typeText(view, "Zed");
+        expect(outline(view.state.doc.child(2).child(0))).toEqual([
+          "list_item",
+          ["paragraph", { text: "second ordered holder", marks: [] }],
+          ["paragraph", { text: "Zed", marks: [] }, { html: HOLDER_COMMENT }],
+        ]);
+      },
+      { proofMarks: false, undo }
+    );
+  });
+}
 
 test("pasting TSV onto selected table cells writes each cell into the grid", async () => {
   await withMarksEditor(

@@ -60,13 +60,15 @@ export interface AtomFactsState {
 }
 
 export const htmlAtomFactsKey = new PluginKey<AtomFactsState>("html-atom-facts");
-export const atomTransfersKey = new PluginKey<readonly AtomTransfer[]>("html-atom-transfers");
-export const incomingAtomsKey = new PluginKey<readonly IncomingAtoms[]>("incoming-html-atoms");
 const parsedSources = new WeakMap<Node, readonly Seed[]>();
 const parsedLeaves = new WeakMap<Node, { pos: number; seed: Seed }>();
 const sliceSources = new WeakMap<Slice, readonly Seed[]>();
+// Facts ride beside a transaction, not in its metadata: metadata makes it non-generic, and
+// Milkdown's syncListOrderPlugin then leaves the whole batch's ordered items unnumbered.
+const incomingAtoms = new WeakMap<Transaction, readonly IncomingAtoms[]>();
+const atomTransfers = new WeakMap<Transaction, readonly AtomTransfer[]>();
+const roleSeeds = new WeakMap<Transaction, readonly FactAt[]>();
 const tombstonesKey = Symbol("html-occurrence-tombstones");
-const roleSeedsKey = new PluginKey<readonly FactAt[]>("html-role-seeds");
 type Tombstone = { element: Y.XmlElement; node: Node; fact: RoleFact };
 
 export function factAt(state: EditorState, atomPos: number): RoleFact | undefined {
@@ -86,20 +88,39 @@ export function roleAt(state: EditorState, atomPos: number): "flow" | "inline" |
   return factAt(state, atomPos)?.role ?? "unknown";
 }
 
+function annotate<T>(
+  notes: WeakMap<Transaction, readonly T[]>,
+  tr: Transaction,
+  note: T
+): Transaction {
+  notes.set(tr, [...(notes.get(tr) ?? []), note]);
+  return tr;
+}
+
 export function seedHtmlRole(
   tr: Transaction,
   atomPos: number,
   role: RoleFact["role"]
 ): Transaction {
   if (tr.before.nodeAt(atomPos)?.type.name !== "html") return tr;
-  return tr.setMeta(roleSeedsKey, [
-    ...(tr.getMeta(roleSeedsKey) ?? []),
-    { pos: atomPos, fact: { role, token: {} } },
-  ]);
+  return annotate(roleSeeds, tr, { pos: atomPos, fact: { role, token: {} } });
 }
 
 export function recordAtomTransfer(tr: Transaction, transfer: AtomTransfer): Transaction {
-  return tr.setMeta(atomTransfersKey, [...(tr.getMeta(atomTransfersKey) ?? []), transfer]);
+  return annotate(atomTransfers, tr, transfer);
+}
+
+export function atomTransfersOf(tr: Transaction): readonly AtomTransfer[] {
+  return atomTransfers.get(tr) ?? [];
+}
+
+export function recordIncomingStep(
+  tr: Transaction,
+  step: number,
+  source: Slice,
+  roles: readonly Seed[]
+): Transaction {
+  return annotate(incomingAtoms, tr, { step, source, roles });
 }
 
 function htmlAtoms(fragment: Fragment): { node: Node; pos: number }[] {
@@ -188,9 +209,8 @@ export function recordIncomingHtml(
   roles: readonly Seed[],
   insert: (tr: Transaction) => void
 ): Transaction {
-  const step = tr.steps.length;
   // Keep the source witness before the fitter can add, open or discard wrappers.
-  tr.setMeta(incomingAtomsKey, [...(tr.getMeta(incomingAtomsKey) ?? []), { step, source, roles }]);
+  recordIncomingStep(tr, tr.steps.length, source, roles);
   insert(tr);
   return tr;
 }
@@ -204,10 +224,7 @@ export function seedParsedHtml(tr: Transaction, sourceDoc: Node): Transaction {
   if (steps.length !== 1) return tr;
   const { step, index } = steps[0]!;
   if (!(step instanceof ReplaceStep)) return tr;
-  return tr.setMeta(incomingAtomsKey, [
-    ...(tr.getMeta(incomingAtomsKey) ?? []),
-    { step: index, source, roles },
-  ]);
+  return recordIncomingStep(tr, index, source, roles);
 }
 
 export function withParsedHtmlInsertion<T>(
@@ -223,12 +240,7 @@ export function withParsedHtmlInsertion<T>(
       const roles = htmlAtoms(step.slice.content).map(
         ({ node }) => parsedLeaves.get(node)?.seed ?? { node, fact: null }
       );
-      if (roles.some(({ fact }) => fact)) {
-        tr.setMeta(incomingAtomsKey, [
-          ...(tr.getMeta(incomingAtomsKey) ?? []),
-          { step: index, source: step.slice, roles },
-        ]);
-      }
+      if (roles.some(({ fact }) => fact)) recordIncomingStep(tr, index, step.slice, roles);
       if (!range) continue;
       const mappedFrom = tr.mapping.slice(0, index).mapResult(range.from, -1);
       const mappedTo = tr.mapping.slice(0, index).mapResult(range.to, 1);
@@ -296,7 +308,7 @@ function recordNativeAtomTransfer(tr: Transaction, step: number, from: number, t
     destination.attrs.value !== source.attrs.value
   )
     return;
-  const explicit = (tr.getMeta(atomTransfersKey) ?? []) as readonly AtomTransfer[];
+  const explicit = atomTransfersOf(tr);
   if (
     explicit.some(
       ({ destination: at }) => "step" in at && at.step === step && at.from <= to && to < at.to
@@ -315,10 +327,10 @@ function applyFacts(
   before: EditorState,
   after: EditorState
 ): AtomFactsState {
-  const seeds = (tr.getMeta(roleSeedsKey) ?? []) as readonly FactAt[];
+  const seeds = roleSeeds.get(tr) ?? [];
   if (!tr.docChanged && seeds.length === 0) return previous;
-  const transfers = (tr.getMeta(atomTransfersKey) ?? []) as readonly AtomTransfer[];
-  const incoming = (tr.getMeta(incomingAtomsKey) ?? []) as readonly IncomingAtoms[];
+  const transfers = atomTransfersOf(tr);
+  const incoming = incomingAtoms.get(tr) ?? [];
   const detached = new Map(previous.detached);
   const captured = new Map<AtomTransfer, readonly CapturedAtom[]>();
   const restore = restoredHistoryFacts(tr, before, previous.history);
@@ -522,15 +534,12 @@ export function createHtmlAtomFactsPlugin(context: HtmlReadingContext): Plugin<A
           for (let index = tr.steps.length - 1; index >= 0; index--) {
             const step = tr.steps[index];
             if (!(step instanceof ReplaceStep) || step.slice.content.size === 0) continue;
-            tr.setMeta(incomingAtomsKey, [
-              ...(tr.getMeta(incomingAtomsKey) ?? []),
-              {
-                step: index,
-                source: drop.slice,
-                roles: drop.roles,
-                keepTokens: drop.move,
-              },
-            ]);
+            annotate(incomingAtoms, tr, {
+              step: index,
+              source: drop.slice,
+              roles: drop.roles,
+              keepTokens: drop.move,
+            });
             break;
           }
         }

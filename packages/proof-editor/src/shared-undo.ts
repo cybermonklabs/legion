@@ -22,7 +22,7 @@ import {
 } from "y-prosemirror";
 import * as Y from "yjs";
 import { blockIdOf } from "./editor/schema/block-ids";
-import { type AtomTransfer, atomTransfersKey, recordAtomTransfer } from "./html-atom-facts";
+import { type AtomTransfer, atomTransfersOf, recordAtomTransfer } from "./html-atom-facts";
 import { captureFolds, restoreFolds } from "./outliner-folds";
 import { hasMod } from "./outliner-keys";
 import {
@@ -173,7 +173,7 @@ function dispatchMove(
   tr: Transaction,
   localHistory: boolean
 ): MoveBack[] | undefined {
-  const transfers = (tr.getMeta(atomTransfersKey) ?? []) as readonly AtomTransfer[];
+  const transfers = atomTransfersOf(tr);
   const tokens = new Map(transfers.map((transfer) => [transfer, {}]));
   let probe = view.state;
   let probeFirst: Transaction | undefined;

@@ -38,10 +38,10 @@ import {
   classifyHtmlSlice,
   factAt,
   htmlSliceSeeds,
-  incomingAtomsKey,
   parsedHtmlSeeds,
   recordHtmlSlice,
   recordIncomingHtml,
+  recordIncomingStep,
   type Seed,
 } from "./html-atom-facts";
 import type { CellAlignment } from "./table-cell-alignment";
@@ -460,13 +460,12 @@ function insertClipboardCells(
     (tr) => {
       // The pinned native producer appends one fitted replacement per source row, in order.
       const first = tr.steps.length - sources.length;
-      const records = sources.flatMap((source, index) => {
+      for (const [index, { source, roles }] of sources.entries()) {
         const step = tr.steps[first + index];
-        return step instanceof ReplaceStep && step.slice.content.eq(source.source.content)
-          ? [{ ...source, step: first + index }]
-          : [];
-      });
-      tr.setMeta(incomingAtomsKey, [...(tr.getMeta(incomingAtomsKey) ?? []), ...records]);
+        if (step instanceof ReplaceStep && step.slice.content.eq(source.content)) {
+          recordIncomingStep(tr, first + index, source, roles);
+        }
+      }
       dispatch(tr);
     },
     tableStart,
