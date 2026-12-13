@@ -99,6 +99,7 @@ type controllerExchangeRun struct {
 	tools                                                *roleProfileRun
 	origin                                               *upgradeOrigin
 	broker, brokerCA, registrar, subject, controlSubject string
+	dispatchAccount                                      string
 	identityPods                                         map[string]authv1.BoundObjectReference
 	dispatch                                             *scratchDispatch
 	front                                                string
@@ -204,21 +205,18 @@ func newControllerExchangeRun(t *testing.T) *controllerExchangeRun {
 			t.Fatal(err)
 		}
 	}
-	r.registrar = r.token(controllerExchangeDaemonAccount, controllerExchangeEnrollment)
-	r.subject = r.token(controllerExchangeDaemonAccount, controllerExchangeAudience)
-	r.controlSubject = r.token(controllerExchangeControlAccount, controllerExchangeAudience)
+	r.renewTokens()
 	r.startBroker()
 	r.origin = serveUpgradeOrigin(t, r.work, r.evidence, "0.0.0.0", r.host, ghrepo.MustParse("example/controller-exchange"))
 	r.model = &controllerExchangeModel{t: t}
 	modelURL := serveRoleProfileHTTP(t, "0.0.0.0", r.host, r.model)
 	r.tools.apply(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "controller-exchange-route", Namespace: controllerExchangeNamespace},
 		Data: map[string]string{"models.yml": roleProfileModels(modelURL), "overlay.yml": roleProfileOverlay(roleProfileModel), "ca.pem": r.brokerCA}})
-	account := r.token("fixture-dispatch", controllerExchangeEnrollment)
 	var forward http.Handler
 	r.front = serveRoleProfileHTTP(t, "0.0.0.0", r.host, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { forward.ServeHTTP(w, req) }))
 	r.dispatch = startScratchDispatchOn(t, scratchDispatchOptions{root: r.root, binary: roleProfileEnv(t, "CONTROLLER_EXCHANGE_DISPATCH_BIN"),
 		natsURL: r.tools.natsURL, log: evidenceFile(t, filepath.Join(r.evidence, "dispatch.log")), env: []string{
-			"DISPATCH_AGENT_SECRETS_URL=" + r.broker, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + account,
+			"DISPATCH_AGENT_SECRETS_URL=" + r.broker, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + r.dispatchAccount,
 			"DISPATCH_PROOF_ORIGINS=" + r.front, "DISPATCH_SERVER_URL=" + r.front,
 			"ENVOY_URL=" + r.tools.listener, "ENVOY_API_TOKEN=" + r.tools.envoyToken, "ENVOY_ALLOW_REMOTE_NATS=1",
 		}})
@@ -256,6 +254,18 @@ func newControllerExchangeRun(t *testing.T) *controllerExchangeRun {
 	return r
 }
 
+// renewTokens writes the four ServiceAccount tokens that the daemon, its exchange and Dispatch
+// read, at the same paths each time. A token lives an hour, the longest the broker takes
+// (machine.MaxTokenLoginLifetime), and the head arm's legs together can run longer, so each leg
+// starts with tokens minted for it. The daemon reads its files at each call, and Dispatch reads
+// its own again within ciphertoken.AccountTokenCacheTTL.
+func (r *controllerExchangeRun) renewTokens() {
+	r.registrar = r.token(controllerExchangeDaemonAccount, controllerExchangeEnrollment)
+	r.subject = r.token(controllerExchangeDaemonAccount, controllerExchangeAudience)
+	r.controlSubject = r.token(controllerExchangeControlAccount, controllerExchangeAudience)
+	r.dispatchAccount = r.token("fixture-dispatch", controllerExchangeEnrollment)
+}
+
 func (r *controllerExchangeRun) token(account, audience string) string {
 	r.t.Helper()
 	if r.identityPods == nil {
@@ -285,7 +295,11 @@ func (r *controllerExchangeRun) token(account, audience string) string {
 		r.t.Fatalf("request a real cluster token for %s: %v", account, err)
 	}
 	path := filepath.Join(r.work, account+"-"+audience)
-	if err := os.WriteFile(path, []byte(issued.Status.Token), 0o600); err != nil {
+	// A rename replaces the file whole, so a reader never sees it half written when a leg renews it.
+	if err := os.WriteFile(path+".next", []byte(issued.Status.Token), 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.Rename(path+".next", path); err != nil {
 		r.t.Fatal(err)
 	}
 	return path
@@ -466,6 +480,7 @@ type controllerExchangeLeg struct {
 func (r *controllerExchangeRun) leg(t *testing.T, c controllerExchangeConfiguration, keep **controllerExchangeLeg) controllerExchangeObservation {
 	t.Helper()
 	fmt.Printf("== configuration-%d\n", c.number)
+	r.renewTokens()
 	var l *controllerExchangeLeg
 	if c.resumes {
 		l = *keep
