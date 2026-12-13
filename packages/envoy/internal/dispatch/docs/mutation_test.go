@@ -571,11 +571,11 @@ func TestSnapshotVersionWritesNoVersionForAnotherRenderersMarkdownOfUnchangedCon
 	if err := service.store.Pool.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1 and number = $2`, artifactID, latest.Version.Number).Scan(&stored); err != nil {
 		t.Fatalf("read the latest version: %v", err)
 	}
-	if stored != "snake_case here\n" {
-		t.Fatalf("latest version markdown = %q, want %q", stored, "snake_case here\n")
+	if stored != "snake\\_case here\n" {
+		t.Fatalf("latest version markdown = %q, want %q", stored, "snake\\_case here\n")
 	}
-	// An older renderer escaped every underscore.
-	if _, err := service.store.Pool.Exec(ctx, `update artifact_versions set markdown = $3 where artifact_id = $1 and number = $2`, artifactID, latest.Version.Number, `snake\_case here`+"\n"); err != nil {
+	// An older renderer wrote the underscore bare.
+	if _, err := service.store.Pool.Exec(ctx, `update artifact_versions set markdown = $3 where artifact_id = $1 and number = $2`, artifactID, latest.Version.Number, "snake_case here\n"); err != nil {
 		t.Fatalf("store an older renderer's markdown: %v", err)
 	}
 

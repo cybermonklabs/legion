@@ -25,7 +25,7 @@ const (
 		"- The first check passes (the gate on v46).\n- The errors are read last.\n\n" +
 		"Nothing ships before (the gate on v46).\n"
 	// planLists is the two list items both versions hold, which no row below changes.
-	planLists = "- The first check passes (the gate on v46).\n- The errors are read last.\n"
+	planLists = "* The first check passes (the gate on v46).\n* The errors are read last.\n"
 )
 
 // A quote-anchored edit - a replace's find, a delete's find, an insert's anchor - whose quote has

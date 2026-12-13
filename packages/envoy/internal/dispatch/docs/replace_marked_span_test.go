@@ -52,7 +52,7 @@ func TestReplaceInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 			markdown: "Sami wrote [this](https://example.com/Sami) and **Sami said bold** now.\n",
 			find:     "said",
 			with:     "answered (https://example.com/x)",
-			want:     "Sami wrote [this](https://example.com/Sami) and **Sami answered (https://example.com/x) bold** now.\n",
+			want:     "Sami wrote [this](https://example.com/Sami) and **Sami answered (<https://example.com/x>) bold** now.\n",
 			text:     "Sami wrote this and Sami answered (https://example.com/x) bold now.",
 		},
 		{
@@ -156,7 +156,7 @@ func TestReplaceInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 			markdown: "I wrote [this](https://a.example/1 \"say \\\"hi\\\" \\\\ now\") today.\n",
 			find:     "wrote [this](https://a.example/1 \"say \\\"hi\\\" \\\\ now\") today",
 			with:     "wrote [that](https://a.example/1 \"say \\\"hi\\\" \\\\ now\") today",
-			want:     "I wrote [that](https://a.example/1 \"say \\\"hi\\\" \\\\ now\") today.\n",
+			want:     "I wrote [that](https://a.example/1 \"say \\\"hi\\\" \\ now\") today.\n",
 			text:     "I wrote that today.",
 		},
 		{
@@ -196,7 +196,7 @@ func TestReplaceInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 			markdown: "Read the docs at https://example.com/x today.\n",
 			find:     "docs at https://example.com/x",
 			with:     "docs at https://example.com/y",
-			want:     "Read the docs at https://example.com/y today.\n",
+			want:     "Read the docs at <https://example.com/y> today.\n",
 			text:     "Read the docs at https://example.com/y today.",
 		},
 		{
@@ -204,7 +204,7 @@ func TestReplaceInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 			markdown: "See www.example.com now.\n",
 			find:     "See www.example.com",
 			with:     "See www.example.org",
-			want:     "See www.example.org now.\n",
+			want:     "See [www.example.org](http://www.example.org) now.\n",
 			text:     "See www.example.org now.",
 		},
 		{
@@ -430,8 +430,12 @@ func TestReplaceAcrossAMarkedSpansEdgeIsRefused(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
 			seedServiceText(t, service, artifactID, test.markdown)
+			read, err := service.Text(context.Background(), artifactID)
+			if err != nil {
+				t.Fatalf("read the document: %v", err)
+			}
 			before, _ := latestVersionOf(t, service.store, artifactID)
-			_, err := joinedApplyOps(service, artifactID, []model.EditOp{
+			_, err = joinedApplyOps(service, artifactID, []model.EditOp{
 				{Op: "replace", Find: test.find, With: test.with},
 			}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
 			var crossed *ErrFindCrossesSpan
@@ -441,7 +445,7 @@ func TestReplaceAcrossAMarkedSpansEdgeIsRefused(t *testing.T) {
 			if message := err.Error(); (test.says != "" && !strings.Contains(message, test.says)) || (test.unsaid != "" && strings.Contains(message, test.unsaid)) {
 				t.Fatalf("refusal = %q, want it to say %q and not %q", message, test.says, test.unsaid)
 			}
-			requireUnchanged(t, service, artifactID, before, test.markdown, fmt.Sprintf("the refused replace %q", test.find))
+			requireUnchanged(t, service, artifactID, before, read, fmt.Sprintf("the refused replace %q", test.find))
 		})
 	}
 }
@@ -636,8 +640,8 @@ func TestADeleteOrAnAnchorAcrossASpansEdgeIsTaken(t *testing.T) {
 		// deleted is the paragraph the delete of quote leaves.
 		deleted string
 	}{
-		{name: "a quote across a bold span's end", paragraph: "**Sami said bold** now.", quote: "bold now", deleted: "**Sami said&#32;**."},
-		{name: "a quote across an italic span's end", paragraph: "*Sami said it* now.", quote: "it now", deleted: "*Sami said&#32;*."},
+		{name: "a quote across a bold span's end", paragraph: "**Sami said bold** now.", quote: "bold now", deleted: "**Sami said&#x20;**."},
+		{name: "a quote across an italic span's end", paragraph: "*Sami said it* now.", quote: "it now", deleted: "*Sami said&#x20;*."},
 		{name: "a quote across a code span's end", paragraph: "Run `make said all` now.", quote: "all now", deleted: "Run `make said `."},
 		{name: "plain text over a link", paragraph: "I wrote [this](https://a.example/1) today.", quote: "wrote this", deleted: "I  today."},
 	}
@@ -768,8 +772,8 @@ func TestAnAcceptedSuggestionOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *test
 		{name: "inside an email address", markdown: email, quote: "ada", accepted: "bob", link: "ada@example.com"},
 		{name: "across a bare URL's start", markdown: bare, quote: "See https://a.example/docs", accepted: "Read https://a.example/docs", link: "https://a.example/docs/1"},
 		{name: "inside an email address, accepted empty", markdown: email, quote: "ada", accepted: "", link: "ada@example.com"},
-		{name: "over a bare URL's whole text", markdown: bare, quote: "https://a.example/docs/1", accepted: "https://a.example/docs/2", want: "See https://a.example/docs/2 for it.\n"},
-		{name: "over an email address's whole text", markdown: email, quote: "ada@example.com", accepted: "bob@example.com", want: "Mail [bob@example.com](mailto:bob@example.com) now.\n"},
+		{name: "over a bare URL's whole text", markdown: bare, quote: "https://a.example/docs/1", accepted: "https://a.example/docs/2", want: "See <https://a.example/docs/2> for it.\n"},
+		{name: "over an email address's whole text", markdown: email, quote: "ada@example.com", accepted: "bob@example.com", want: "Mail <bob@example.com> now.\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)

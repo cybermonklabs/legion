@@ -13,6 +13,7 @@ import (
 // opening line split over two lines are outside the Proof schema, so no version range is
 // answered.
 func TestAVersionsTypedBlocksCarryTheRangeOfTheirContent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, stored string
 		want         map[string]string
