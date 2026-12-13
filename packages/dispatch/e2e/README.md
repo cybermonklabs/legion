@@ -705,6 +705,8 @@ A separate control folds and unfolds a deep list through its real outline contro
 Room measurements omit undrawn text, but line blockers keep hidden or transparent boxes that still consume space.
 Each level's widest-font calculation still includes every stored text block, including empty and undrawn descendants.
 Shallow stored-tree and block-box comparisons retain those nodes and compare their drawn bits, so hiding a base-drawn block at the head is a difference, never an eligibility exclusion.
+Only the head must match the stored tree: a real base's layout and text room alone decide eligibility, and its actual drawn blocks are the geometry reference.
+An always-run shallow control opens an independent gate-free page with a different rendered source tree and requires a 2 px head shift to remain a comparison failure, including without an optional base build.
 After typing, the caret reading requires editor focus and a collapsed DOM selection synchronized with the model at the required last/deepest target's end.
 It measures that DOM range's own exposed rectangle inside the column and does not substitute model coordinates or an earlier visible target.
 `e2e/deep-layout.e2e.ts` also holds two independently selectable ask rows: `an open ask in a 33-deep list keeps twenty characters of room` and `an open ask in 60 nested quotes keeps twenty characters of room`.

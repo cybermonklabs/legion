@@ -47,6 +47,8 @@
  *  `tasks` is kept as drawn and that step 3 reports its inline paragraphs where a box beside them
  *  leaves their line short of twenty zeros in an item that is wide enough. The load control holds
  *  that `checkLoad` refuses a page loaded at 1280 by 720 and then resized to 390 by 844.
+ *  The independent-base control covers the real-base branch the head-as-base mode cannot: a
+ *  fitting base's different source tree must not hide a 2 px change of the head's geometry.
  *
  *  @stack real each row stores its documents through the server's API, and each page fetches the
  *  version it draws from the server
@@ -341,12 +343,8 @@ async function compareDocument(
     }
     await checkLoad(basePage, viewport, reading, baseSide, baseLoads);
     const settled = await settledBlocks(editorOf(basePage, "version"), DRAW_MS);
-    if (!(await drawsStored(basePage))) {
-      if (base === undefined) {
-        reading.problems.push("the head draws a tree other than the one the server stores");
-      } else {
-        reading.reasons.push("the base draws a tree other than the one the server stores");
-      }
+    if (base === undefined && !(await drawsStored(basePage))) {
+      reading.problems.push("the head draws a tree other than the one the server stores");
       continue;
     }
     if (base !== undefined) {
@@ -881,5 +879,151 @@ test(LOAD_CONTROL_TITLE, async ({ browser }, testInfo) => {
   } finally {
     await attachRecord(testInfo, LOAD_CONTROL_TITLE, readings);
     await head.context.close();
+  }
+});
+
+const REAL_BASE_TITLE =
+  "a fitting real base with a different source tree still exposes a 2 px head geometry change";
+
+// SLOW(>=2s): a stored corpus version loaded afresh on two independent pages before and after a
+// 2 px change, with the real base-selection and block-comparison path run on each pair of loads.
+test(REAL_BASE_TITLE, async ({ browser }, testInfo) => {
+  test.setTimeout(2 * DOCUMENT_MS + 60_000);
+  await seedProject();
+  const entry = fixture(ONE_PARAGRAPH);
+  const version = await seedView("version", entry.markdown, REAL_BASE_TITLE);
+  const pages: LayoutPage[] = [];
+  const readings: ShallowReading[] = [];
+  const steps: StepRecord[] = [];
+  const preparations: unknown[] = [];
+  const record: Record<string, unknown> = {
+    base: "an independent current-build page without nesting gates",
+    fixture: entry.name,
+    preparations,
+    readings,
+    steps,
+  };
+  try {
+    const stored = await version.stored();
+    if (stored === undefined) throw new Error("the server stores no tree for emphasis");
+    const storedSignature = treeSignature(stored);
+    record.storedSignature = storedSignature;
+    const { head } = await openPages(browser, { kind: "gates-removed" });
+    pages.push(head);
+    const { head: base } = await openPages(browser, { kind: "gates-removed" });
+    pages.push(base);
+    const versionRequest = "**/api/v1/artifacts/*/versions/1";
+    await base.page.route(versionRequest, async (route) => {
+      const response = await route.fetch();
+      expect(response.ok(), "the real version response").toBe(true);
+      const body = (await response.json()) as { readonly markdown_tree: DocumentJSON };
+      expect(treeSignature(body.markdown_tree), "the unmodified version response").toEqual(
+        storedSignature
+      );
+      await route.fulfill({
+        json: {
+          ...body,
+          markdown_tree: {
+            ...body.markdown_tree,
+            content: body.markdown_tree.content?.map((block) => ({
+              ...block,
+              content: block.content?.map((inline) =>
+                inline.type === "text" && inline.text === "strong"
+                  ? { ...inline, text: "STRONG" }
+                  : inline
+              ),
+            })),
+          },
+        },
+        response,
+      });
+    });
+    let shifted = false;
+    await head.page.route(versionRequest, async (route) => {
+      if (shifted) {
+        await head.page.addStyleTag({
+          content: ".milkdown .editor > p { transform: translateX(2px) !important; }",
+        });
+      }
+      await route.continue();
+    });
+    for (const move of [false, true]) {
+      shifted = move;
+      const stage = move ? "shifted" : "baseline";
+      // The editor's CSS loads lazily. awaitEditor's visibility assertion waits for this
+      // handler, so each fresh base is gate-free before compareDocument settles its blocks.
+      await base.page.addLocatorHandler(
+        editorOf(base.page, "version"),
+        async () => {
+          const gates = await setNestingGates(base.page, "remove");
+          preparations.push({
+            gates,
+            load: await base.page.evaluate(() => window.__dispatchShallowLoad),
+            stage,
+          });
+          expect(gates.count, "the gates removed from the current-build base").toBe(
+            NESTING_GATE_RULES
+          );
+        },
+        { noWaitAfter: true, times: 1 }
+      );
+      const reading = readingOf(entry.name, WINDOW);
+      readings.push(reading);
+      const outcome = await deadlineStep(steps, stage, DOCUMENT_MS, () =>
+        compareDocument(head.page, base.page, version, [{ reading, viewport: WINDOW }], false)
+      );
+      if (!outcome.ok) reading.problems.push(outcome.error);
+      expect(reading.problems, stage).toEqual([]);
+      const observation = {
+        base: {
+          blocks: await readBlocks(editorOf(base.page, "version")),
+          gates: await setNestingGates(base.page, "count"),
+          reasons: await baseReasons(base.page),
+          signature: treeSignature(await editorTree(editorOf(base.page, "version"))),
+        },
+        head:
+          reading.loads.head === undefined
+            ? undefined
+            : {
+                blocks: await readBlocks(editorOf(head.page, "version")),
+                gates: await setNestingGates(head.page, "count"),
+                signature: treeSignature(await editorTree(editorOf(head.page, "version"))),
+              },
+        failures: readingFailures([reading]),
+        reading,
+      };
+      record[stage] = observation;
+      expect(observation.base.gates.count, stage).toBe(0);
+      expect(observation.base.signature, stage).toContain("2 text STRONG");
+      expect(observation.base.signature, stage).not.toEqual(storedSignature);
+      expect(observation.base.reasons, "the base passes layout and twenty-zero room").toEqual([]);
+      expect(reading.kept, `${stage}: ${reading.reasons.join("\n")}`).toBe(true);
+      expect(reading.reasons, stage).toEqual([]);
+      expect(reading.blocks, stage).toBe(1);
+      expect(reading.control, stage).toBe("draws no list or quote");
+      expect(observation.head?.signature, "head integrity is unchanged").toEqual(storedSignature);
+      expect(observation.head?.gates.count, stage).toBe(NESTING_GATE_RULES);
+      expect(
+        observation.base.blocks.boxes.map(([type, , , , , drawn]) => ({ drawn, type }))
+      ).toEqual([{ drawn: true, type: "paragraph" }]);
+      expect(observation.head?.blocks.boxes).toHaveLength(1);
+      const baseBox = observation.base.blocks.boxes[0];
+      const headBox = observation.head?.blocks.boxes[0];
+      if (baseBox === undefined || headBox === undefined)
+        throw new Error("a paragraph box is missing");
+      expect(headBox[0], stage).toBe("paragraph");
+      expect(headBox[1] - baseBox[1], "the native horizontal displacement").toBe(move ? 2 : 0);
+      expect(headBox.slice(2), "only the paragraph's left edge changes").toEqual(baseBox.slice(2));
+      expect(reading.differences, stage).toHaveLength(move ? 1 : 0);
+      expect(observation.failures, stage).toHaveLength(move ? 1 : 0);
+    }
+    expect(readings[1]?.loads.base?.timeOrigin).not.toBe(readings[0]?.loads.base?.timeOrigin);
+    expect(readings[1]?.loads.head?.timeOrigin).not.toBe(readings[0]?.loads.head?.timeOrigin);
+  } finally {
+    try {
+      await attachRecord(testInfo, REAL_BASE_TITLE, record);
+    } finally {
+      await Promise.all(pages.map(({ context }) => context.close()));
+    }
   }
 });

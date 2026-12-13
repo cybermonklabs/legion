@@ -1401,8 +1401,8 @@ Every full-lane caller runs it: a merge group, the nightly, an ordinary `workflo
 The complete measured PR population puts this job above the ten-minute p90 threshold, so `.github/ci/pull-request-held-back.json` holds `dispatch-browser/layout` on pull requests through the existing configured-plan projection.
 The complete census read at 2026-12-13T14:42:47Z covers all 26 CI pull-request runs of this new job's branch and all 2,991 job records, not only runs that uploaded a blob.
 The live seven-day interval ending at that capture contains 19 completed success/failure jobs with no pending layout producer: nearest-rank p90 is rank 18, 664 s, so the caller-qualified producer guard excludes layout on pull requests while retaining every full-lane event.
-The report-default settled cohort, 2026-12-06 through 2026-12-12, separately has seven jobs at 326, 369, 395, 417, 418, 438 and 472 s and p90 472 s.
-That settled-report endpoint does not require a live API placement decision to exclude today's already-completed jobs; neither percentile predicts its next value.
+The CI report's default settled UTC window (`spend/ci-report/report.py`, `Settings.day`), 2026-12-06 through 2026-12-12, separately has seven jobs at 326, 369, 395, 417, 418, 438 and 472 s and p90 472 s.
+The PR hold uses the live seven-day API snapshot including 2026-12-13, not that report-default window; neither percentile predicts its next value.
 Two started jobs cancelled by newer pushes and one cancelled before any step are excluded; skipped companion jobs ran nothing.
 The census pages `actions/workflows/ci.yaml/runs?branch=<url-encoded-branch>&event=pull_request&created=%3E%3D2026-12-06&per_page=100`, then every run's `actions/runs/<run>/jobs?filter=all&per_page=100`, retaining every page.
 The planner removes a held layout unit from the PR's admitted `bazel_units`, so the aggregate does not read it as selected; an admitted full-lane layout job must still succeed.
@@ -1435,6 +1435,7 @@ Each reading is the browser step of `dispatch-browser / layout` on `ubuntu-24.04
 Readings 49032894800 and 49036906227 run the expanded target: the six deep-heading rows, the second ask row and the margin regression took it from 31 to 39 rows.
 The 45-row target adds the shape, caret, boxless, task-line and load controls, and opens each shallow document at each window; the 46-row target adds the drawn-visibility control.
 The 47-row target adds the real outliner-fold control and extends the visibility, caret and room controls to content skipping and hidden line blockers.
+The 48-row target adds the fitting real-base source-mismatch control, which also runs without an optional base build.
 The cut attempt is a lower bound only.
 Readings 49053790462 and 49057308741 ended with a failed caret-control assertion, not a timeout, and ran every row; their durations include the Bazel action and evidence writing, not only Playwright.
 The longest completed action used for this bound is 518 s: 518 × 1.15 = 595.7 s, rounded up to 10 minutes, so both browser steps carry that bound.
@@ -1466,31 +1467,31 @@ The three uploads have identical action names in that API, so their order and ar
   Build the legs' data with Bazel                              62   47006401693/143920240461
   Read the lanes' PostgreSQL and time its provider             10   44495468251/135462529348 (four copies)
   Browser-test the complete nesting-layout specs              600   either browser step, not both; 49115373119/151086112702 gives 518 × 1.15 = 595.7 s -> 10 min
-  upload-artifact, blob-layout                                  2   49032894800/150825430054
+  upload-artifact, blob-layout                                  5   44495468251/135462529269
   What the run left behind                                     1   49050104436/150879840317
-  upload-artifact, record-layout                                2   49115373119/151086112702
+  upload-artifact, record-layout                                3   44318690162/134858314626
   upload-artifact, test-results-layout                         76   49050104436/150879840317
   Post Set up Bazel                                            1   48986818911/150681838284; queue wait counted separately below
-  Post Run ./.github/actions/setup-bun                          1   42481269619/128733889053
-  Post Run actions/checkout                                    1   42483357068/128740246905
-  Stop containers                                              2   49050104436/150879840317
+  Post Run ./.github/actions/setup-bun                          6   44869329727/136741454057
+  Post Run actions/checkout                                    5   44759465127/136370617001
+  Stop containers                                              5   44490607323/135446360115
   Complete job                                                 1   42483357068/128740246905
   Remote cache queue wait                                     60   `.github/actions/setup-bazel/remote-cache.sh#drain`, BAZEL_REMOTE_DRAIN_SECONDS default
 
-The shared install retains the alone job's 18 s, above the layout jobs' 16 s.
+The shared install retains the matching alone job's 18 s, above the layout jobs' 16 s.
+That source's reusable workflow at `935ff6bdbe9ff9986ea475c5e4eea352e282f8af` runs `bun install --frozen-lockfile --ignore-scripts`, as this layout job does.
+The shard census's 52 s install at `46795520eb6b5bb95238364f8122d65dfcd8af41` omits `--ignore-scripts`, so it belongs to a different command population.
 The contracts build retains the shard census's 2 s, above the layout jobs' 1 s in 49039266368/150842694625 and the browser-cancelled 49070890950/150945284911.
 The PostgreSQL reading uses that census's four-copy 10 s, not the alone job's one-copy 3 s.
 The 355 s image pull and 62 s cold data build remain above the layout jobs' maxima of 47 s and 56 s, from 49050104436/150879840317 and 49011821507/150754501843, respectively.
 The setup maximum remains 27 s, reached in both 49050104436/150879840317 and 49094990714/151022180512.
 The cache's 60 s bounds only its queue wait; the sum also keeps the measured 1 s post step for its other work, including hit counting ([the remote cache](ci-caches.md#the-remote-cache)).
 
-Excluding the two Bazel setup/build steps and that queue wait, the unbudgeted remainder is 2 + 355 + 26 + 1 + 1 + 20 + 18 + 2 + 1 + 10 + 2 + 1 + 2 + 76 + 1 + 1 + 1 + 2 + 1 = 523 s.
-The inherited 408 s already includes dashboard placement's 1 s; it is counted once, not added again.
-That remainder becomes 408 + 17 + 1 + 9 + 75 + 7 + 1 + 2 + 1 + 1 + 1 = 523 s: checkout, executable bits, install, traces, four-copy PostgreSQL, binary placement, contracts, record collection, container teardown and the Bazel post step, respectively.
+Excluding the two Bazel setup/build steps and that queue wait, the unbudgeted remainder is 2 + 355 + 26 + 1 + 1 + 20 + 18 + 2 + 1 + 10 + 5 + 1 + 3 + 76 + 1 + 6 + 5 + 5 + 1 = 539 s.
 The four sequential download attempts contribute 4 × 120 s even though their second attempts have not run in these layout jobs.
 Only one browser step runs because their `ci-ok-changes` conditions are mutually exclusive.
 The dashboard build belongs to its producer, and this job has no file-store steps, so none belongs in this sum.
-The sum is 600 + 4 × 120 + 523 + 27 + 62 + 60 = 1,752 s, 29 min 12 s, so the job's ceiling and catalog deadline are 30 minutes, leaving 48 s.
+The sum is 600 + 4 × 120 + 539 + 27 + 62 + 60 = 1,768 s, 29 min 28 s, so the job's ceiling and catalog deadline are 30 minutes, leaving 32 s.
 The other jobs' ceilings and the shard browser guard do not change.
 
 ## Multiprocess rows
