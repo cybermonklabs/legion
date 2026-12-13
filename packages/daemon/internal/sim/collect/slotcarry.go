@@ -17,7 +17,10 @@ type carriedSlotSource struct {
 }
 
 type carriedSlotMove struct {
-	at     time.Time
+	at time.Time
+	// seq is the gathered place of the move that stands: among moves at at, the latest-gathered
+	// one stands, whatever order the carry receives them in.
+	seq    int
 	source *carriedSlotSource // nil is a release, retained to fence older grants in later files
 	// Only identities at at are needed: older copies cannot change the latest move. The two
 	// bits distinguish a pass's release and grant without deduplicating its other issues.
@@ -25,9 +28,10 @@ type carriedSlotMove struct {
 }
 
 // carrySlots keeps only the latest move of each issue, comparing recorded times rather than
-// traversal order. Equal-time moves retain the native stable order, with releases before grants
-// within a pass. Passed candidates move no slot. A surviving pass payload is copied only once.
-func (c *collection) carrySlots(line []byte, parsed raw.LogLine, digest *string) error {
+// traversal order. Equal-time moves retain the gathered order, seq being the line's place in it,
+// with releases before grants within a pass. Passed candidates move no slot. A surviving pass
+// payload is copied only once.
+func (c *collection) carrySlots(line []byte, parsed raw.LogLine, digest *string, seq int) error {
 	var source *carriedSlotSource
 	var identity [sha256.Size]byte
 	identified := false
@@ -50,7 +54,7 @@ func (c *collection) carrySlots(line []byte, parsed raw.LogLine, digest *string)
 		}
 		if at.After(held.at) {
 			clear(held.seen)
-			held.at = at
+			held.at, held.seq = at, seq
 		}
 		mask := uint8(1)
 		if given {
@@ -63,6 +67,11 @@ func (c *collection) carrySlots(line []byte, parsed raw.LogLine, digest *string)
 			held.seen = map[[sha256.Size]byte]uint8{}
 		}
 		held.seen[identity] |= mask
+		if seq < held.seq {
+			c.slots[issue] = held
+			return nil
+		}
+		held.seq = seq
 		held.source = nil
 		if given {
 			if source == nil {

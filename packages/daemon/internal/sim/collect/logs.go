@@ -139,7 +139,9 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 // A line that names an observation (raw.Observations) goes to them, or to keep, only once every
 // file is read and only where it is the earliest-written line of its observation, the gathered
 // order breaking a tie, so a repeat written after a stop reaches neither, before the reach or
-// after it, whatever the order of the files. A nil keep gathers the carried files alone.
+// after it, whatever the order of the files. Such a line keeps its gathered place among the
+// lines of its moment: the slot and history carries and readDaemonLogs order a moment's lines by
+// it. A nil keep gathers the carried files alone.
 // audit, where set, takes each file's whole-file sha256 as the one pass over it reads it, and
 // each pre-reach line before the carries take it (a native-evidence migration's preflight).
 func (c *collection) eachDaemonLine(digests gatheredDigests,
@@ -154,9 +156,9 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 	seq := 0
 	c.gatheredGates = c.cfg.RefreshLogs || !c.takes(raw.RawCarriedGatesFile)
 	c.gatheredSlots = c.cfg.RefreshLogs || !c.takes(raw.RawCarriedSlotsFile)
-	carry := func(line []byte, parsed raw.LogLine, sum *string, historyListed bool) error {
+	carry := func(line []byte, parsed raw.LogLine, sum *string, historyListed bool, seq int) error {
 		if historyListed {
-			if err := c.history.keep(line, parsed, sum, c.reach); err != nil {
+			if err := c.history.keep(line, parsed, sum, c.reach, seq); err != nil {
 				return err
 			}
 		}
@@ -164,7 +166,7 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 			c.carryGate(raw.SourcedLine{Line: line}, parsed)
 		}
 		if c.gatheredSlots {
-			if err := c.carrySlots(line, parsed, sum); err != nil {
+			if err := c.carrySlots(line, parsed, sum, seq); err != nil {
 				return err
 			}
 		}
@@ -201,7 +203,8 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 			}
 			if parsed == nil {
 				if historyListed {
-					return c.history.keep(line, nil, &sum, c.reach)
+					seq++
+					return c.history.keep(line, nil, &sum, c.reach, seq)
 				}
 				return nil
 			}
@@ -225,7 +228,7 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 				return nil
 			}
 			if preReach {
-				err = carry(line, parsed, &sum, historyListed)
+				err = carry(line, parsed, &sum, historyListed, seq)
 			} else {
 				err = hand(line, parsed, seq)
 			}
@@ -260,7 +263,7 @@ func (c *collection) eachDaemonLine(digests gatheredDigests,
 			continue
 		}
 		if held.parsed.Head().Time.Before(c.reach) {
-			err = carry(held.line, held.parsed, held.sum, held.historyListed)
+			err = carry(held.line, held.parsed, held.sum, held.historyListed, held.seq)
 		} else {
 			err = hand(held.line, held.parsed, held.seq)
 		}

@@ -20,10 +20,11 @@ body: |-
     observation they record in `observation`, which the daemon writes again under the same id,
     message and meaning after a stop between the observation's commit and its line; another line's
     attribute of that name is no id. `collect` takes the earliest-written line of each id as the
-    observation, whatever the order of its files, and drops each later line before the carries and
-    the log, after the reach too. `build` reads the first line of each id in that order, drops each
-    later line before anything reads it, and refuses a window in which one id names two messages
-    or two meanings, naming both lines. A line with no `observation` is one observation, as before.
+    observation, whatever the order of its files, keeps its gathered place among the lines of its
+    moment, and drops each later line before the carries and the log, after the reach too. `build`
+    reads the first line of each id in that order, drops each later line before anything reads it,
+    and refuses a window in which one id names two messages or two meanings, naming both lines. A
+    line with no `observation` is one observation, as before.
 time: 2026-12-12T02:13:54.593207638Z
 custom:
     Issue: pr6735

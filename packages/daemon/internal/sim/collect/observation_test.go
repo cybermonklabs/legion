@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -150,6 +152,86 @@ func TestTheOrderOfTheGatheredFilesChangesNoObservation(t *testing.T) {
 				if diff := windowDiff(t, got, want); diff != "" {
 					t.Errorf("with %s, the window differs: %s", order.name, diff)
 				}
+			}
+		})
+	}
+}
+
+// tiedCollection collects the fixture's daemon lines without their slot lines and lines as the
+// one retained file of a history scope of ACME-1. It answers the window Build gives the
+// collection, the collection's slot carry and the msg of each line of its history carry, in the
+// carry's order.
+func tiedCollection(t *testing.T, lines []string) (window.Window, []byte, []string) {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "raw")
+	fixture := newFixture(t, out)
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "logs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fixture.cfg.Logs = []string{slotlessDaemonInput(t, fixture),
+		writeInput(t, filepath.Join(root, "logs"), "tied.jsonl", strings.Join(lines, "\n")+"\n")}
+	scope, err := json.Marshal(map[string]any{"retained_root": root, "issues": []string{"ACME-1"},
+		"union": map[string]any{"file_list": []string{"logs/tied.jsonl"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.cfg.HistoryScope, fixture.cfg.HistoryScopeSHA256 = writeInput(t, t.TempDir(), "scope.json", string(scope)), historySHA(scope)
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatal(err)
+	}
+	w, err := raw.Build(out, raw.BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := rawFiles(t, out)
+	var msgs []string
+	for record := range bytes.SplitSeq(bytes.TrimSpace(files[raw.RawCarriedHistoryFile]), []byte("\n")) {
+		var carried struct {
+			Line struct {
+				Msg string `json:"msg"`
+			} `json:"line"`
+		}
+		decodeRaw(t, record, &carried)
+		msgs = append(msgs, carried.Line.Msg)
+	}
+	return w, bytes.TrimSpace(files[slotCarryPath]), msgs
+}
+
+// A line that names an observation keeps its gathered place among the lines of its moment, though
+// the collection hands it to the carries only once every file is read: a pass that grants ACME-1
+// and a release of ACME-1 written at the same moment leave the slot as the later-gathered of the
+// two leaves it, in the slot carry and the window, and the history carry keeps them in that order.
+func TestAHeldObservationKeepsItsGatheredPlaceAmongTheLinesOfItsMoment(t *testing.T) {
+	t.Parallel()
+	const pass, release = "admission: a pass moved slots", "admission: slot released"
+	for _, row := range []struct {
+		name  string
+		lines []string
+		held  bool
+		order []string
+	}{
+		{"the grant first", []string{observedPass("08:40:00"), observedRelease("08:40:00")}, false, []string{pass, release}},
+		{"the release first", []string{observedRelease("08:40:00"), observedPass("08:40:00")}, true, []string{release, pass}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w, carried, history := tiedCollection(t, row.lines)
+			if row.held {
+				requireCarriedSlot(t, w, "ACME-1", "queued_root")
+				if !bytes.Contains(carried, []byte(`"observation":"obs-1"`)) {
+					t.Errorf("the slot carry holds %s; want the pass's grant", carried)
+				}
+			} else {
+				if got := w.Issues["ACME-1"].Timeline.Slots; len(got) != 0 {
+					t.Errorf("the slot the later release freed is carried as held: %+v", got)
+				}
+				if len(carried) != 0 {
+					t.Errorf("the slot carry holds %s; want no grant", carried)
+				}
+			}
+			if !slices.Equal(history, row.order) {
+				t.Errorf("the history carry holds %q, want %q", history, row.order)
 			}
 		})
 	}

@@ -2,6 +2,7 @@ package collect
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,10 +17,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 )
 
+// historyObservation is one line the history carry keeps, with its place in the gathered order,
+// which orders the lines of one moment.
 type historyObservation struct {
 	source raw.SourcedLine
 	digest *string
 	at     time.Time
+	seq    int
 }
 
 // historyCarry is an explicitly bounded read of the already-gathered files. A listed source
@@ -129,7 +133,7 @@ func (h *historyCarry) source(file string) (string, bool, error) {
 	return relative, true, nil
 }
 
-func (h *historyCarry) keep(line []byte, parsed raw.LogLine, digest *string, reach time.Time) error {
+func (h *historyCarry) keep(line []byte, parsed raw.LogLine, digest *string, reach time.Time, seq int) error {
 	kind, head, subjects, err := raw.HistoryFact(line, parsed)
 	if err != nil || kind == "" || !head.Time.Before(reach) {
 		return err
@@ -143,7 +147,7 @@ func (h *historyCarry) keep(line []byte, parsed raw.LogLine, digest *string, rea
 		return err
 	}
 	h.seen[identity] = true
-	h.lines = append(h.lines, historyObservation{source: raw.SourcedLine{Line: bytes.Clone(line)}, digest: digest, at: head.Time})
+	h.lines = append(h.lines, historyObservation{source: raw.SourcedLine{Line: bytes.Clone(line)}, digest: digest, at: head.Time, seq: seq})
 	for _, issue := range subjects {
 		coverage := h.record.Coverage[kind][issue]
 		if coverage.Lines == 0 || head.Time.Before(coverage.First) {
@@ -160,7 +164,8 @@ func (h *historyCarry) keep(line []byte, parsed raw.LogLine, digest *string, rea
 
 // writeCarriedHistory leaves an existing history and scope byte-for-byte intact without the
 // option, on resumes and refreshes alike. With the option it writes only the supplied scope's
-// observations, in stable recorded-time order, under the raw directory's ordinary digests.
+// observations, in recorded-time order with the gathered order breaking a tie, under the raw
+// directory's ordinary digests.
 func (c *collection) writeCarriedHistory() error {
 	history := c.history
 	if history == nil {
@@ -171,7 +176,7 @@ func (c *collection) writeCarriedHistory() error {
 		}
 		return nil
 	}
-	slices.SortStableFunc(history.lines, func(a, b historyObservation) int { return a.at.Compare(b.at) })
+	slices.SortFunc(history.lines, func(a, b historyObservation) int { return cmp.Or(a.at.Compare(b.at), cmp.Compare(a.seq, b.seq)) })
 	lines := make([]json.RawMessage, 0, len(history.lines))
 	for _, line := range history.lines {
 		line.source.SourceSHA256 = *line.digest
