@@ -142,8 +142,13 @@ func hookReaches(s TaskScope, role claim.Role) bool {
 	return !hookReachesTaskAlone(s) || taskWorks(s.walk, role)
 }
 
-// taskWorks says whether role works a phase of w's line, its retro and its merge among them where
-// the line holds them (phase.RoleFor).
+// taskWorks says whether role works a step of w's task, the role the plan names for it
+// (Walk.placeOfRole), or its retro or its merge where the line holds them (phase.RoleFor). A step
+// of a role the deployment defines runs as step, for which phase.RoleFor names no role, so the
+// role of a step is read on the step and not on its phase.
 func taskWorks(w Walk, role claim.Role) bool {
-	return slices.ContainsFunc(w.Line, func(p phase.Phase) bool { return phase.RoleFor(p) == role })
+	if _, ok := w.placeOfRole(role); ok {
+		return true
+	}
+	return slices.ContainsFunc(w.Line, func(p phase.Phase) bool { return (p == phase.Retro || p == phase.Merging) && phase.RoleFor(p) == role })
 }

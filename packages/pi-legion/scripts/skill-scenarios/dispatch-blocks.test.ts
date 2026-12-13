@@ -602,7 +602,8 @@ const DECLARATIONS = {
 // Catches: one name's lookup answering for another's, which a module that plants each name alone
 // tells apart; or a declaration read from a test file of the api package. The modules are planted
 // here, none a served commit's; the control is this repository's envoy module, the tests' parser's,
-// which declares the role refusal, writer check and conversion, but no file-precondition refusal.
+// which declares the role refusal and conversion, but no writer check and no file-precondition
+// refusal.
 test("parserDeclarations reads each name from the api package's own Go files, each alone", () => {
   const names = Object.keys(DECLARATIONS) as (keyof typeof DECLARATIONS)[];
   for (const planted of [[], ...names.map((name) => [name]), names]) {
@@ -623,7 +624,7 @@ test("parserDeclarations reads each name from the api package's own Go files, ea
   }
   expect(built.declares).toEqual({
     fileUnderRoleNameRefusal: true,
-    specWriter: true,
+    specWriter: false,
     roleFileConversion: true,
     filePreconditionRefusal: false,
     fileVersionTokens: true,
