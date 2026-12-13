@@ -836,25 +836,27 @@ func writeReadStart(ctx context.Context, db Execer, project string, started time
 // resetCursor is what settingWritten does to project's cursor for a write of stateURL, inside tx,
 // where before is the daemon the project's read source named before the write (its address, or
 // BusIdentity where it had none) and stateURL is "" for a delete. With cursor.reset it holds the
-// whole rule of what a write of the setting, a delete included, does to the cursor (read-rule-cases
-// rows 6.1 to 6.5): it locks the cursor, and then either leaves it as it is or writes the cursor the
-// write resets it to (cursor.reset, writeCursor) and deletes the parts held for it and the pending
-// snapshot of a read that kept the cursor where it stood (dropPending), whose events the reset
-// cursor no longer takes.
+// whole rule of what a write of the setting, a delete included, does to the cursor: it locks the
+// cursor, and then either leaves it where it stands or writes the cursor the write resets it to
+// (cursor.reset, writeCursor) and deletes the parts held for it and the pending snapshot of a read
+// that kept the cursor where it stood (dropPending), whose events the reset cursor no longer takes.
 //   - It writes nothing for a project with no cursor, which has no starting point already. The
 //     write took the project's read-source lock before it read the setting (PutSettings,
 //     DeleteSettings), so no transaction that inserts a cursor (lockCursor) is open meanwhile: it
 //     finds a cursor such a transaction committed.
-//   - It leaves the cursor as it is for a write of the URL the setting named already (before)
-//     while a message holds the owed read, whether the cursor follows that URL or no daemon yet
-//     (rows 6.1 and 6.1b): the cursor keeps its holder, its count of hand-backs, its reasons, its
-//     skipped record and its held parts. The held read is a whole read of the same URL, so it is
-//     the read the write calls for: the holder's redelivery makes it, the write's wake joins it
-//     and defers no call (cursor.readFor, Intake.startingPoint), and the hold's bound
-//     (stateMaxHolds) stands.
-//   - It resets the cursor for every other write: a write of the same URL that finds no holder
-//     (row 6.2), a write of another URL (rows 6.3, 6.3b and 6.4), a write of an address onto a
-//     project recorded from a snapshot, and a delete (row 6.5), which forgets the project's daemon
+//   - It leaves the cursor where it stands for a write of the URL the setting named already
+//     (before), typed or retired, whoever holds the read and whatever read is in flight: the
+//     cursor keeps its sequence, store, run and stream position, its reasons, its holder and its
+//     count of hand-backs, its skipped record, its held parts and its pending snapshot, so no move
+//     the stream holds past the cursor is lost. Where the cursor follows that URL, the write owes
+//     the read of the address (ReadReasonAddress) once, after the reasons it owes (oweAgain): a
+//     message that holds the owed read makes it at its redelivery, a read in flight that lands good
+//     answers it (cursor.afterRead), and otherwise the write's wake makes it once it is due or
+//     defers one call to the end of the minute (Intake.startingPoint, cursor.readFor). That read is
+//     made where no sequence gap stands, so it keeps the cursor where it stands (cursor.keeps). A
+//     cursor that follows no daemon yet still owes its starting read, which reads that URL.
+//   - It resets the cursor for every other write: a write of another URL, a write of an address
+//     onto a project recorded from a snapshot, and a delete, which forgets the project's daemon
 //     whoever held the read. The cursor it leaves follows no daemon, so it is no starting point
 //     (cursor.follows), until a whole read of the source the write leaves is recorded: the read the
 //     write's wake makes once it is due (ReadReasonStart), the read of a message that holds it
@@ -864,8 +866,11 @@ func writeReadStart(ctx context.Context, db Execer, project string, started time
 //     read source's, and the project's next message makes its starting read, of the bus.
 func resetCursor(ctx context.Context, tx pgx.Tx, project, before, stateURL string) error {
 	current, err := scanCursor(tx.QueryRow(ctx, lockedCursorQuery, project))
-	if err != nil || !current.exists || (stateURL != "" && before == stateURL && current.readHolder != nil) {
+	if err != nil || !current.exists {
 		return err
+	}
+	if stateURL != "" && before == stateURL {
+		return oweAgain(ctx, tx, project, stateURL, []string{ReadReasonAddress})
 	}
 	if err := writeCursor(ctx, tx, project, current.reset(stateURL)); err != nil {
 		return err

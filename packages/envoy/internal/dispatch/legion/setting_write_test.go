@@ -572,72 +572,78 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForNoReadBeforeTheOwedReadIsD
 	}
 }
 
-// TestAWriteOfTheSameURLDeletesTheHeldPartsOfASplitTransaction: R3 applies a transaction the daemon
-// split over several messages whole, once every part has arrived, and a write of the project's
-// setting that no message's hold keeps leaves the project no starting point (resetCursor). INFRA's
-// daemon is read at 10, and the first part of a transaction of 11 and 12 is held
-// (legion_event_parts). A write of the same URL, while no message holds a read, resets the cursor
-// and deletes the held part, and its wake reads the daemon whole. A minute later on the intake's
-// clock, so that a read the last part calls for is due at once, the transaction's last part
-// arrives and writes nothing of the transaction:
-//   - where the write's read holds the transaction (it serves 12), the last part is at or below the
-//     read's snapshot, and no read follows;
-//   - where the write's read is older than the transaction (it serves 10), the last part is past
-//     the read's next sequence, so it calls for a gap read, which serves 12, and is at or below it.
-func TestAWriteOfTheSameURLDeletesTheHeldPartsOfASplitTransaction(t *testing.T) {
+// TestAWriteOfTheSameURLKeepsEveryMoveAndReadsTheAddressWhenDue: a write of the URL the setting
+// names already loses no move the stream holds past the cursor, and still has the address read
+// (resetCursor, Intake.startingPoint). INFRA's daemon is read at 10, and the first part of a
+// transaction of 11 and 12 is held (legion_event_parts). A write of the same URL, inside the
+// starting read's minute and while no message holds a read, keeps the cursor at 10 in its store,
+// keeps the held part and owes the read of the address. Its wake finds that read not due and held by
+// no message, so it defers one call. With no message meanwhile, that call reads the address at the
+// end of the minute: the read keeps the cursor where it stands, since no sequence gap stands, and
+// its snapshot at 12 waits. The transaction's last part and a message at 13 then arrive, and INFRA-1's
+// phase records every move once, in order: the starting read's planning, 11's merging, 12's testing
+// and 13's reviewing.
+func TestAWriteOfTheSameURLKeepsEveryMoveAndReadsTheAddressWhenDue(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		// writeRead is the stateSeq the write's read serves, and reasons the whole reads INFRA's
-		// daemon serves in all.
-		writeRead int
-		reasons   []string
-	}{
-		{"the write's read holds the transaction", 12, []string{ReadReasonStart, ReadReasonStart}},
-		{"the write's read is older than the transaction", 10, []string{ReadReasonStart, ReadReasonStart, ReadReasonGap}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newIntakeRig(t)
-			daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
-			seedLegionProject(t, rig.database, "INFRA", daemon.URL)
-			rig.start()
-			rig.awaitStartingRead("INFRA")
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+	started := lastReadStartedAt(t, rig, "INFRA")
 
-			at := time.Now().UTC().Truncate(time.Microsecond)
-			rig.publishIn("INFRA", rig.run, rigStateID, at, true, change(11, "INFRA-1", moved("phase", "merging")))
-			rig.settled()
-			if held := heldPartCount(t, rig.database, "INFRA"); held != 1 {
-				t.Fatalf("%d parts held after the first part, want 1", held)
-			}
-			daemon.serves(daemonState("INFRA", tc.writeRead, inPhase("implementing")))
-			if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", daemon.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
-				t.Fatalf("write INFRA's setting again: %v", err)
-			}
-			if held := heldPartCount(t, rig.database, "INFRA"); held != 0 {
-				t.Fatalf("%d parts held after the write of the same URL, want none", held)
-			}
-			rig.wakeUp()
-			rig.awaitWholeReads(2)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	rig.publishIn("INFRA", rig.run, rigStateID, at, true, change(11, "INFRA-1", moved("phase", "merging")))
+	rig.settled()
+	if held := heldPartCount(t, rig.database, "INFRA"); held != 1 {
+		t.Fatalf("%d parts held after the first part, want 1", held)
+	}
+	daemon.serves(daemonState("INFRA", 12, inPhase("testing")))
+	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", daemon.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+		t.Fatalf("write INFRA's setting again with its own URL: %v", err)
+	}
+	if c := cursorOf(t, rig.database, "INFRA"); c.stateURL != daemon.URL || c.stateID == nil || *c.stateID != rigStateID || c.lastSeq == nil || *c.lastSeq != 10 ||
+		!slices.Equal(c.readReasons, []string{ReadReasonAddress}) || c.readHolder != nil || c.readHolds != 0 {
+		t.Fatalf("INFRA's cursor after the write of its own URL is %s, want it following %s in the store %s at 10, owing the address read alone, with no holder", c, daemon.URL, rigStateID)
+	}
+	if held := heldPartCount(t, rig.database, "INFRA"); held != 1 {
+		t.Fatalf("%d parts held after the write of the same URL, want the one held before it", held)
+	}
+	rig.wakeUp()
+	rig.awaitDeferredCalls(1, "the wake of the write of INFRA's own URL")
+	rig.wakeLanded("INFRA")
+	if served := daemon.served(); served != 1 {
+		t.Fatalf("INFRA's daemon served %d reads by the write's wake, want the starting read alone: the address read was not due", served)
+	}
 
-			rig.clock.advance(ReadRetryAfter + time.Second)
-			daemon.serves(daemonState("INFRA", 12, inPhase("implementing")))
-			rig.publishIn("INFRA", rig.run, rigStateID, at, false, change(12, "INFRA-1", claimMoved("tester", "working")))
-			rig.settled()
-			if reasons := rig.wholeReadReasons("INFRA"); !slices.Equal(reasons, tc.reasons) {
-				t.Errorf("INFRA's whole reads %v, want %v", reasons, tc.reasons)
-			}
-			if got := history(t, rig.database, "INFRA", "INFRA-1", FieldPhase); slices.Contains(got, `"merging"`) {
-				t.Errorf("the phase's history is %v: the first part was applied", got)
-			}
-			if claim, written := currentValues(t, rig.database, "INFRA")["INFRA-1/claim.tester"]; written {
-				t.Errorf("the tester's claim is %s: the last part was applied", claim)
-			}
-			requireLastSeq(t, rig.database, "INFRA", 12)
-			if held := heldPartCount(t, rig.database, "INFRA"); held != 0 {
-				t.Errorf("%d parts held after the last part, want none", held)
-			}
-		})
+	rig.clock.advance(ReadRetryAfter + time.Second)
+	rig.waitFor(10*time.Second, func() bool { return len(wholeReadsOf(t, rig.database, "INFRA")) >= 2 }, func() string {
+		return fmt.Sprintf("the deferred call did not read INFRA's address once the minute had ended: INFRA's cursor is %s", cursorOf(t, rig.database, "INFRA"))
+	})
+	rig.drained("INFRA")
+	requireWholeRead(t, wholeReadsOf(t, rig.database, "INFRA")[1], ReadReasonAddress, true)
+	if apart := lastReadStartedAt(t, rig, "INFRA").Sub(started); apart < ReadRetryAfter {
+		t.Errorf("the address read started %s after the starting read on the intake's clock, want at least %s", apart, ReadRetryAfter)
+	}
+	if c := cursorOf(t, rig.database, "INFRA"); c.lastSeq == nil || *c.lastSeq != 10 || c.readOwed || c.readHolder != nil {
+		t.Errorf("INFRA's cursor after the address read is %s, want it kept at 10, with nothing owed and no holder", c)
+	}
+	if held := heldPartCount(t, rig.database, "INFRA"); held != 1 {
+		t.Errorf("%d parts held after the address read, want the one held before it", held)
+	}
+
+	rig.publishIn("INFRA", rig.run, rigStateID, at, false, change(12, "INFRA-1", moved("phase", "testing")))
+	rig.publish("INFRA", change(13, "INFRA-1", moved("phase", "reviewing")))
+	rig.settled()
+	if got, want := history(t, rig.database, "INFRA", "INFRA-1", FieldPhase), []string{`"planning"`, `"merging"`, `"testing"`, `"reviewing"`}; !slices.Equal(got, want) {
+		t.Errorf("the phase's history is %v, want %v: every move once, in order", got, want)
+	}
+	requireLastSeq(t, rig.database, "INFRA", 13)
+	if held := heldPartCount(t, rig.database, "INFRA"); held != 0 {
+		t.Errorf("%d parts held after the last part, want none", held)
+	}
+	if reasons := rig.wholeReadReasons("INFRA"); !slices.Equal(reasons, []string{ReadReasonStart, ReadReasonAddress}) {
+		t.Errorf("INFRA's whole reads %v, want the starting read and the address read", reasons)
 	}
 }
 
