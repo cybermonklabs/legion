@@ -94,12 +94,11 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 	return &anchor, artifact.Name, nil, nil
 }
 
-// loadAnchorArtifact reads the document an anchor targets, which must be one of owner's. The caller
-// holds owner's lock; the read takes no row lock, since nothing deletes an artifact or changes its
-// key, and the only update an artifact row takes, its event sequence, moves nothing read here.
-func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner, artifactRef string) (model.Artifact, error) {
+// An artifact's owner is immutable, so the delegation gate can check this same lookup before
+// the write takes its owner's lock.
+func (s *server) loadAnchorArtifact(ctx context.Context, q queryer, owner owner, artifactRef string) (model.Artifact, error) {
 	if owner.IssueKey != nil {
-		return docs.ScanArtifact(tx.QueryRow(ctx, `
+		return docs.ScanArtifact(q.QueryRow(ctx, `
 			select `+docs.ArtifactColumns+`
 			from artifacts
 			where issue_key = $1 and (id::text = $2 or slug = $2)
@@ -108,7 +107,7 @@ func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner,
 	if owner.ArtifactID == nil {
 		return model.Artifact{}, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
-	artifact, err := docs.ScanArtifact(tx.QueryRow(ctx, `
+	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
 		from artifacts
 		where id = $1 and issue_key is null

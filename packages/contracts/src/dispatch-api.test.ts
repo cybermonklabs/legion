@@ -52,6 +52,9 @@ import {
   IDEMPOTENCY_KEY_PATTERN,
   IDEMPOTENCY_KEY_REUSED,
   type IdempotencyLandedCode,
+  InboundActorSchema,
+  InboundBySchema,
+  InboundWriterSchema,
   type IssueClaimEventPayload,
   IssueClaimEventPayloadSchema,
   IssueDeployedEventPayloadSchema,
@@ -62,9 +65,6 @@ import {
   IssueSchema,
   type ItemBlocks,
   inboxThreadRow,
-  InboundActorSchema,
-  InboundBySchema,
-  InboundWriterSchema,
   type Message,
   MessageDeliveryEventPayloadSchema,
   type MessageDeliveryMode,
@@ -434,6 +434,7 @@ describe("delegated actor wire readers", () => {
   const message = {
     id: "22222222-2222-4222-8222-222222222222",
     issue_key: "ACME-1",
+    broadcast_id: null,
     author: actor,
     body: "The answer is in this thread.",
     target: null,
@@ -488,7 +489,7 @@ describe("delegated actor wire readers", () => {
       kind: "session",
       proven: true,
       act: { session: "legion-daemon:ACME", session_proven: true },
-    };
+    } as const;
     expect(InboundBySchema.parse(withoutID)).toEqual(withoutID);
     expect(InboundActorSchema.safeParse(withoutID).success).toBe(false);
     expect(InboundWriterSchema.safeParse(withoutID).success).toBe(false);
@@ -613,10 +614,10 @@ describe("delegated actor wire readers", () => {
 
   test("an ordinary person-agent act still credits the person and names their agent", () => {
     const person = {
-      kind: "user",
+      kind: "user" as const,
       id: "ada@example.com",
       proven: true,
-      act: { session: "ses_delegated", session_proven: true, scopes: ["person"] },
+      act: { session: "ses_delegated", session_proven: true, scopes: ["person" as const] },
     } satisfies Actor;
     expect(ActorSchema.parse(person)).toEqual(person);
     for (const schema of [InboundActorSchema, InboundWriterSchema, InboundBySchema]) {

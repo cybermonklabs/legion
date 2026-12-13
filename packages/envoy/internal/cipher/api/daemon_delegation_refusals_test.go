@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"encoding/json"
 	"log/slog"
@@ -10,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -358,4 +361,70 @@ func TestDaemonDelegationRefusals(t *testing.T) {
 			t.Errorf("unsupported actor/subject pair changed token rows from %v to %v", before, after)
 		}
 	})
+}
+
+func TestDaemonDelegationPrehandlerRefusals(t *testing.T) {
+	// The pre-provider refusal log uses the process-wide logger.
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	adjust := withOAuth(t, func(context.Context, url.Values, string) error { return nil })
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		adjust(d)
+		d.TokenLimit = &ratelimit.Limit{Every: time.Hour, Burst: 1}
+	})
+	form := ciphertest.DelegationForm("acme-early-agent", "not-logged-actor-token")
+	for _, row := range []struct {
+		name, body, code, subject string
+		status                    int
+	}{
+		{"malformed_form", form.Encode() + "&broken=%ZZ", "REQUEST_INVALID", "acme-early-agent", http.StatusBadRequest},
+		{"rate_before_form", form.Encode(), "RATE_LIMITED", "unavailable", http.StatusTooManyRequests},
+		{"ordinary_subject_is_not_logged", url.Values{
+			"grant_type":         {"urn:ietf:params:oauth:grant-type:token-exchange"},
+			"subject_token_type": {oauthwire.SubjectTokenTypeAccessToken},
+			"subject_token":      {"not-logged-subject-token"},
+		}.Encode(), "RATE_LIMITED", "unavailable", http.StatusTooManyRequests},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			seen := len(capture.Records())
+			request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, ts.URL+"/v1/oauth/token", strings.NewReader(row.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			request.Header.Set("DPoP", "not-logged-proof")
+			response, err := http.DefaultClient.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			var body daemonDelegationRefusal
+			if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if response.StatusCode != row.status || body.Error != "invalid_request" || body.Code != row.code {
+				t.Fatalf("prehandler refusal = %d %+v, want %d %s", response.StatusCode, body, row.status, row.code)
+			}
+			if row.status == http.StatusTooManyRequests && response.Header.Get("Retry-After") == "" {
+				t.Error("rate-limited token request lost Retry-After")
+			}
+			matched := false
+			for _, record := range capture.Records()[seen:] {
+				fields := map[string]any{}
+				record.Attrs(func(attr slog.Attr) bool { fields[attr.Key] = attr.Value.Any(); return true })
+				if fields["code"] == row.code && fields["actor"] == "unverified" && fields["subject"] == row.subject {
+					matched = true
+				}
+				for _, value := range fields {
+					if text, ok := value.(string); ok && (strings.Contains(text, "not-logged-actor-token") ||
+						strings.Contains(text, "not-logged-subject-token") || strings.Contains(text, "not-logged-proof")) {
+						t.Error("prehandler refusal log exposed token or proof bytes")
+					}
+				}
+			}
+			if !matched {
+				t.Errorf("prehandler refusal log lacks code=%s actor=unverified subject=%s", row.code, row.subject)
+			}
+		})
+	}
 }

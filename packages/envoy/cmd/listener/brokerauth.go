@@ -207,10 +207,11 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		return fmt.Errorf("%s needs the spent-proof bucket %s, which this bus did not open: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
 	}
 	verifier, err := ciphertoken.New(ciphertoken.Options{
-		BrokerURL: b.config.BrokerURL,
-		Account:   b.config.account(),
-		Origins:   []string{strings.TrimSuffix(b.config.Origin, "/")},
-		Replay:    spentProofs{kv: kv},
+		BrokerURL:        b.config.BrokerURL,
+		Account:          b.config.account(),
+		Origins:          []string{strings.TrimSuffix(b.config.Origin, "/")},
+		Replay:           spentProofs{kv: kv},
+		ServesDelegation: true,
 		// The listener trusts a forwarding header for this only where it is the edge behind
 		// Google's load balancer, and only from that balancer's own proxies (edgeCallerAddress,
 		// which apiAuth reads): a bucket keyed on a header any caller writes bounds nothing.

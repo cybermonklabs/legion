@@ -47,6 +47,19 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - `cmd/mcp` and `internal/mcpbridge` turn a configured MCP server's resource notifications into Envoy envelopes.
   WhatsApp delivery needs a configured `whatsapp` MCP server as that source, rather than a WhatsApp-specific listener webhook.
 
+## Delegated credentials
+
+- The secrets broker keeps verified pod-account evidence with each permanent session-to-registrar binding.
+  Registration release ends the pod's own exchanges, not its registrar's authority to delegate for that session.
+  Issuance checks the current account policy and the ordinary claim on the subject's session name in the token-storage transaction.
+
+- `internal/ciphertoken` interprets the distinct delegated token shape and requires each service to opt in.
+  Dispatch owns its route, body and project restrictions; the listener owns its direct-send restriction.
+  A service that does not understand the shape refuses it rather than treating it as an ordinary session credential.
+
+- Dispatch's existing actor record keeps the subject session as author and the acting daemon in `act`.
+  Ownership and reviewer readers credit the subject, not the daemon.
+
 ## The Dispatch server
 
 - `cmd/dispatch` builds `envoy-dispatch`: the Dispatch API, document rooms, sign-in and the GitHub read proxy.

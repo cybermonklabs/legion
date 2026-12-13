@@ -1,0 +1,6 @@
+kind: Added
+body: >-
+  The secrets broker can delegate a registered session's short-lived credential to its Legion daemon. Dispatch limits it to reads and text replies in that project, records the subject and acting daemon, and the listener permits only a direct send as the subject. Permanent verified account evidence survives pod release and transient-registration expiry; older services refuse the distinct delegated token shape.
+time: 2026-12-13T04:04:32Z
+custom:
+  Issue: pr9341

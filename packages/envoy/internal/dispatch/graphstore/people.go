@@ -181,12 +181,12 @@ func AuthorFacts(kind, id string, actor model.Actor, at time.Time, event int64) 
 	return nodes, tuples, true
 }
 
-// provedOwner is the person a session author's credential proved the session belongs to: a token
-// the secrets broker scoped to a person, recorded as the session it proved with that session on
-// its Act and the person as its Owner (api.bearerSessionActor). A session named in a body carries
-// no Act, and so has no owner here.
+// Proven subject and owner evidence survives an act by a different session. The self-act
+// path also preserves historical ownership records written before proof marks existed.
 func provedOwner(session string, actor model.Actor) (string, bool) {
-	if actor.Act == nil || actor.Act.Session != session || actor.Owner == nil {
+	provenSubject := actor.Kind == "session" && actor.ID == session && actor.Proven
+	selfAct := actor.Act != nil && actor.Act.Session == session
+	if actor.Owner == nil || (!provenSubject && !selfAct) {
 		return "", false
 	}
 	owner := model.CanonicalLogin(*actor.Owner)

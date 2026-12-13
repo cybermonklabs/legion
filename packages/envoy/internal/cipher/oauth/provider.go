@@ -344,9 +344,9 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		factories = append(factories, compose.DPoPDeviceAuthorizeFactory)
 	}
 	factories = append(factories, compose.DPoPTokenFactory,
-		compose.RFC8693TokenExchangeGrantFactory, compose.RFC8693AccessTokenTypeFactory,
+		compose.RFC8693TokenExchangeGrantFactory, exchangeAccessTokenTypeFactory,
 		compose.RFC8693RefreshTokenTypeFactory, c.Exchange.customJWTTypeFactory,
-		compose.RFC8693ActorTokenValidationFactory)
+		c.Exchange.registeredSessionTypeFactory, compose.RFC8693ActorTokenValidationFactory)
 	provider := compose.Compose(cfg, store, strategy, factories...)
 	reservations := map[string]string{}
 	for _, reservation := range c.Exchange.Registry.Policy().Reservations() {
@@ -517,7 +517,8 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHook
 	// Read before the library does, because the two kinds of request need different sessions and
 	// the exchange needs its whole request in one transaction; a body the library cannot parse
 	// is left for it to refuse in its own words.
-	if err := r.ParseForm(); err == nil && r.PostForm.Get("grant_type") == string(oauth2.GrantTypeTokenExchange) {
+	if err := r.ParseForm(); err == nil && (r.PostForm.Get("grant_type") == string(oauth2.GrantTypeTokenExchange) ||
+		slices.Contains(r.PostForm[FormSubjectTokenType], oauthwire.SubjectTokenTypeRegisteredSession)) {
 		p.exchangeGrant(w, r, hooks.Trade)
 		return
 	}
@@ -673,7 +674,7 @@ func (p *Provider) RegisterPodSession(ctx context.Context, registrar, account, p
 	if err := pods.Registration(account, podUID, session); err != nil {
 		return oauthstore.PodSessionRegistration{}, err
 	}
-	return p.store.RegisterPodSession(ctx, registrar, podUID, session, jkt, generation)
+	return p.store.RegisterPodSession(ctx, registrar, account, podUID, session, jkt, generation)
 }
 
 // ReleasePodSessions marks released every live registration of each of the session names

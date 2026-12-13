@@ -61,10 +61,9 @@ type ExchangeSession struct {
 	// token, a person's own Google identity token, or a machine access token.
 	SubjectToken map[string]any `json:"subject_token,omitempty"`
 
-	// ActorToken is the verified claims of the actor token of a delegation: the Google identity
-	// token of the machine a person signed in on, which the exchange client is registered for
-	// and no other kind of token is. It is empty for every other trade, none of which has an
-	// actor, and it is stored because an introspection of the token answers from the row.
+	// ActorToken is the verified claims of the actor token: a machine's Google identity token
+	// beside a person's sign-in, or the daemon's own access token beside a registered session.
+	// It is stored because an introspection of the issued token answers from the row.
 	ActorToken map[string]any `json:"actor_token,omitempty"`
 
 	// Principal is who the session name the exchange decided on belongs to
@@ -88,6 +87,10 @@ type ExchangeSession struct {
 	// is not stored.
 	Registrar string `json:"-"`
 
+	// DelegatingSession is set only by the checked registered-session trade. The library builds
+	// act from the account principal, but this profile attributes the act to the daemon session.
+	DelegatingSession string `json:"-"`
+
 	// Fleet is the service the machine's Google account is listed for
 	// (exchange.Claims.Fleet), empty for every other kind of caller. The provider records it on
 	// the launcher credential it mints for that machine in the exchange's own transaction, which
@@ -95,12 +98,12 @@ type ExchangeSession struct {
 	// is not stored.
 	Fleet string `json:"-"`
 
-	// AccessLifetime is the longest the access token this exchange issues may live
-	// (exchange.Claims.Lifetime): a restricted member's machine login's is held to
-	// exchange.RestrictedLifetime, and zero leaves every other token the provider's own lifetime.
-	// The library sets the issued token's expiry through SetExpiresAt below, before it stores the
-	// token or answers expires_in, so the row, the introspection's exp and the answer all carry
-	// the shorter expiry. Like Principal it is no claim of the token and is not stored.
+	// AccessLifetime bounds an exchanged token: a restricted member's machine login is held to
+	// exchange.RestrictedLifetime and a registered-session delegation to its own cap, and zero
+	// leaves every other token the provider's own lifetime. The library sets the issued token's
+	// expiry through SetExpiresAt below, before it stores the token or answers expires_in, so the
+	// row, the introspection's exp and the answer all carry the shorter expiry. Like Principal it
+	// is no claim of the token and is not stored.
 	AccessLifetime time.Duration `json:"-"`
 
 	// AccessDeadline is the latest the access token may expire: AccessLifetime counted from the
@@ -184,6 +187,9 @@ func (s *ExchangeSession) SetClaimActor(act map[string]any) {
 	if s.Extra == nil {
 		s.Extra = map[string]any{}
 	}
+	if s.DelegatingSession != "" {
+		act = map[string]any{"sub": s.DelegatingSession}
+	}
 	s.Extra[claimActor] = act
 }
 
@@ -207,16 +213,17 @@ func (s *ExchangeSession) Clone() oauth2.Session {
 		return nil
 	}
 	cloned := &ExchangeSession{
-		SubjectToken:     maps.Clone(s.SubjectToken),
-		ActorToken:       maps.Clone(s.ActorToken),
-		Principal:        s.Principal,
-		Instance:         s.Instance,
-		Registrar:        s.Registrar,
-		Fleet:            s.Fleet,
-		AccessLifetime:   s.AccessLifetime,
-		AccessDeadline:   s.AccessDeadline,
-		SubjectSignature: s.SubjectSignature,
-		SubjectExpiresAt: s.SubjectExpiresAt,
+		SubjectToken:      maps.Clone(s.SubjectToken),
+		ActorToken:        maps.Clone(s.ActorToken),
+		Principal:         s.Principal,
+		Instance:          s.Instance,
+		Registrar:         s.Registrar,
+		Fleet:             s.Fleet,
+		DelegatingSession: s.DelegatingSession,
+		AccessLifetime:    s.AccessLifetime,
+		AccessDeadline:    s.AccessDeadline,
+		SubjectSignature:  s.SubjectSignature,
+		SubjectExpiresAt:  s.SubjectExpiresAt,
 	}
 	if s.DefaultSession != nil {
 		cloned.DefaultSession, _ = s.DefaultSession.Clone().(*oauth2.DefaultSession)
@@ -396,7 +403,9 @@ type PodSessionRegistration struct {
 // (SQLSTATE 40001) once the write it waited on commits, as the one statement's update of a row
 // committed after its snapshot does. So a ctx already carrying a transaction, whose level and
 // lifetime the write would not choose, is refused; no caller passes one.
-func (s *Store) RegisterPodSession(ctx context.Context, registrar, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
+// account is the verified pod account, retained with the permanent name binding only when the
+// transient write applies. Old broker writers omit that column and neither require nor erase it.
+func (s *Store) RegisterPodSession(ctx context.Context, registrar, account, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
 	if registrar == "" {
 		return PodSessionRegistration{}, errors.New("register the pod's session name: the write names no registrar, and a registration naming none admits nothing")
 	}
@@ -413,6 +422,10 @@ func (s *Store) RegisterPodSession(ctx context.Context, registrar, podUID, sessi
 	var stored PodSessionRegistration
 	if err == nil {
 		stored, err = s.writePodSession(txCtx, registrar, podUID, session, jkt, generation)
+	}
+	if err == nil && stored.Applied {
+		_, err = s.db(txCtx).Exec(txCtx, `update pod_session_registrars set verified_account = $3
+			where session_name = $1 and registrar = $2`, session, registrar, account)
 	}
 	if err == nil {
 		err = tx.Commit(ctx)

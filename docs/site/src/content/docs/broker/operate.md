@@ -841,6 +841,14 @@ name keeps it. The broker logs the refusal at WARN, `broker: a pod's session reg
 refused: another registrar holds the session name`, naming the registrar, the holder, the pod and
 the session.
 
+An applied registration also records the pod token's verified account in the nullable
+`verified_account` column of that permanent binding (migration 0061).
+The broker updates it in the same read-committed transaction, after the generation/key write
+applies.
+Ignored lower generations and refused or failed registrations preserve the previous evidence.
+There is no guessed account backfill.
+Older broker writers omit the column and do not erase evidence a newer writer stored.
+
 So two daemons listed for one pod account register no pod, their own or each other's, under a name
 the other holds, and the exchange admits a pod under a name only when the registrar that holds the
 name registered that pod. Of two daemons' first writes of one name at the same moment, exactly one
@@ -929,6 +937,10 @@ that pod and name takes the registration whole: its key, its generation and its 
 write's, so a later claim may count its generations from lower. A registrar stops every write of
 the names it releases before it releases them, its renewal and any write in flight included, since
 a registration write after the release makes that registration live again.
+Release ends pod exchanges only.
+It does not remove the permanent verified account or end the daemon's registered-session
+delegation authority.
+Transient expiry and sweep preserve that evidence too.
 
 A release revokes no access token. A token minted before the release commits, or by an exchange
 that read the registration just before, lives to its own expiry, at most
@@ -1580,6 +1592,68 @@ That file is per user: change `BROKER_GOOGLE_OIDC_AUDIENCE` on a deployed broker
 with removing `agent-secrets/machine/google-exchange-audience` from each user's state directory
 (`$XDG_STATE_HOME`, else `~/.local/state`) on each machine whose `agent-secrets` has used its own
 identity.
+
+## Registered-session delegation
+
+On the in-cluster `POST /v1/oauth/token`, a daemon may request this RFC 8693 profile:
+
+| Field | Value |
+| --- | --- |
+| `grant_type` | `urn:ietf:params:oauth:grant-type:token-exchange` |
+| `client_id` | `dispatch-token-exchange` (`oauthwire.ExchangeClientID`) |
+| `subject_token` | The registered session name |
+| `subject_token_type` | `urn:envoy:params:oauth:token-type:registered-session` |
+| `actor_token` | The daemon's own live ordinary broker access token |
+| `actor_token_type` | `urn:ietf:params:oauth:token-type:access_token` |
+| `requested_token_type` | Omit, or `urn:ietf:params:oauth:token-type:access_token` |
+| `session` | Omit, or the same name as `subject_token` |
+
+Use the exchange client id `oauthwire.ExchangeClientID` from the broker's wire contract.
+The request needs a DPoP proof from the key bound to `actor_token`.
+Send each form field at most once.
+No `scope`, `projects`, `as_of`, `approve`, `launcher_credential`, audience, resource or other
+profile fields are accepted, and no `DPoP-Holder` header is accepted.
+The response contains a DPoP-bound access token, not a refresh token or launcher credential.
+Its lifetime is at most the configured access-token lifetime and at most 15 minutes.
+
+The actor's current entry must still fix `legion-daemon:<PROJECT>` for its own account and
+project.
+The permanent registration must belong to that account, and its verified pod account must have
+a current exchange entry for the same project.
+The broker claims the session name for that subject account under the ordinary reservation,
+account-pair and declared-handover rules, in the same transaction that stores the token.
+No transient registration or live pod is required.
+
+| Cause | OAuth error | Code |
+| --- | --- | --- |
+| Missing, inactive or non-daemon actor token | `invalid_grant` | `DELEGATION_ACTOR_NOT_A_DAEMON` |
+| No permanent registration by the actor's account | `invalid_grant` | `DELEGATION_SUBJECT_NOT_REGISTERED` |
+| Permanent binding has no verified pod account | `invalid_grant` | `DELEGATION_SUBJECT_EVIDENCE_MISSING` |
+| Verified account has no current entry | `invalid_grant` | `DELEGATION_SUBJECT_ACCOUNT_UNLISTED` |
+| Subject's current project differs | `invalid_grant` | `DELEGATION_SUBJECT_PROJECT_MISMATCH` |
+| Ordinary claim refuses a held or reserved name | `invalid_grant` | `DELEGATION_SUBJECT_NAME_HELD` |
+| Unsupported, duplicate or conflicting profile field | `invalid_request` | `DELEGATION_REQUEST_INVALID` |
+| Any actor-token trade through the edge | `unsupported_grant_type` | `EDGE_GRANT_REFUSED` |
+
+Each refusal's `error_description` names the same cause as its `code`.
+Proof/key failures retain their OAuth cause, and infrastructure failures are not recast as
+delegation authorization failures.
+The refusal log names `code`, the authenticated actor session or `unverified`, and the untrusted
+requested subject, never token, proof or key bytes.
+
+A permanent binding written before migration 0061 has a NULL verified account.
+`DELEGATION_SUBJECT_EVIDENCE_MISSING` tells the daemon to register the session again with a pod
+token the existing offline verifier verifies.
+Only a successful applied registration fills that evidence; an ignored lower-generation renewal
+does not.
+Do not infer the account from a session name, claim holder, registrar project or cluster lookup.
+
+The column is additive and older writers leave it intact.
+During a mixed-version rollout an older broker can refuse the new subject type or omit the new
+introspection fields; verifiers refuse an incomplete delegation.
+An older Dispatch or listener also refuses the unknown `delegated` project scope instead of
+serving the token as ordinary authority.
+This feature requires no deployment credential or project-configuration change.
 
 ## Earlier clients' github_app field
 

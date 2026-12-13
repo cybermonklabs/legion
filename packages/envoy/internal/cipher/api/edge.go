@@ -206,9 +206,11 @@ func edgeDeviceScope(w http.ResponseWriter, form url.Values) bool {
 // own, and their callers reach the broker on its own address.
 func edgeTokenGate(_ Edge, w http.ResponseWriter, r *http.Request) bool {
 	if !edgeFormGate(w, r) {
+		logOAuthTokenRefusal(r, "REQUEST_INVALID")
 		return false
 	}
 	if !edgeGrant(r.PostForm) {
+		logOAuthTokenRefusal(r, "EDGE_GRANT_REFUSED")
 		oauth.WriteRefusal(w, &oauth.Refusal{Status: http.StatusBadRequest, OAuthError: "unsupported_grant_type", Code: "EDGE_GRANT_REFUSED",
 			Message: "the broker's edge takes the device code, a refresh token and the trade of one of its own access tokens with no actor token, and no other grant"})
 		return false

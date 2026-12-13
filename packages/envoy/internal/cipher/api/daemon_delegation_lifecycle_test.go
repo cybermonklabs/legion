@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -168,9 +169,28 @@ func TestDaemonDelegationTradeCannotEscalate(t *testing.T) {
 }
 
 func TestDaemonDelegationEdgeRefusal(t *testing.T) {
-	t.Parallel()
+	// The edge gate's refusal uses the process-wide logger.
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
 	f := ciphertest.NewDelegationRig(t, ciphertest.WithEdge())
+	seen := len(capture.Records())
 	assertDelegationEdgeRefusal(t, f)
+	matched := false
+	for _, record := range capture.Records()[seen:] {
+		fields := map[string]any{}
+		record.Attrs(func(attr slog.Attr) bool { fields[attr.Key] = attr.Value.Any(); return true })
+		if fields["code"] == "EDGE_GRANT_REFUSED" && fields["actor"] == "unverified" && fields["subject"] == f.Subject.Session {
+			matched = true
+		}
+		for _, value := range fields {
+			if text, ok := value.(string); ok && strings.Contains(text, f.Daemon.AccessToken) {
+				t.Error("edge refusal log exposed the actor token")
+			}
+		}
+	}
+	if !matched {
+		t.Error("edge refusal log lacks code EDGE_GRANT_REFUSED, actor unverified and the requested subject session")
+	}
 }
 
 func TestDaemonDelegationTradeEdgeControl(t *testing.T) {

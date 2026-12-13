@@ -181,6 +181,40 @@ const dispatchFrameSchemaJSON = `{
                 },
                 "id": {
                   "type": "string"
+                },
+                "proven": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "act": {
+                  "type": "object",
+                  "properties": {
+                    "session": {
+                      "type": "string"
+                    },
+                    "session_proven": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "token_id": {
+                      "type": "string"
+                    },
+                    "token_name": {
+                      "type": "string"
+                    },
+                    "scopes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "person",
+                          "approve",
+                          "p0",
+                          "issue-create"
+                        ]
+                      }
+                    }
+                  }
                 }
               },
               "required": [
@@ -201,6 +235,40 @@ const dispatchFrameSchemaJSON = `{
             },
             "id": {
               "type": "string"
+            },
+            "proven": {
+              "type": "boolean",
+              "const": true
+            },
+            "act": {
+              "type": "object",
+              "properties": {
+                "session": {
+                  "type": "string"
+                },
+                "session_proven": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "token_id": {
+                  "type": "string"
+                },
+                "token_name": {
+                  "type": "string"
+                },
+                "scopes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "person",
+                      "approve",
+                      "p0",
+                      "issue-create"
+                    ]
+                  }
+                }
+              }
             }
           },
           "required": [
@@ -257,6 +325,9 @@ const dispatchFrameSchemaJSON = `{
                         "session": {
                           "type": "string"
                         },
+                        "session_proven": {
+                          "type": "boolean"
+                        },
                         "token_id": {
                           "type": "string"
                         },
@@ -304,6 +375,9 @@ const dispatchFrameSchemaJSON = `{
                     },
                     "project": {
                       "type": "string"
+                    },
+                    "proven": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -525,6 +599,40 @@ const dispatchFrameSchemaJSON = `{
             },
             "id": {
               "type": "string"
+            },
+            "proven": {
+              "type": "boolean",
+              "const": true
+            },
+            "act": {
+              "type": "object",
+              "properties": {
+                "session": {
+                  "type": "string"
+                },
+                "session_proven": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "token_id": {
+                  "type": "string"
+                },
+                "token_name": {
+                  "type": "string"
+                },
+                "scopes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "person",
+                      "approve",
+                      "p0",
+                      "issue-create"
+                    ]
+                  }
+                }
+              }
             }
           },
           "required": [
@@ -555,6 +663,40 @@ const dispatchFrameSchemaJSON = `{
                 },
                 "id": {
                   "type": "string"
+                },
+                "proven": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "act": {
+                  "type": "object",
+                  "properties": {
+                    "session": {
+                      "type": "string"
+                    },
+                    "session_proven": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "token_id": {
+                      "type": "string"
+                    },
+                    "token_name": {
+                      "type": "string"
+                    },
+                    "scopes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "person",
+                          "approve",
+                          "p0",
+                          "issue-create"
+                        ]
+                      }
+                    }
+                  }
                 }
               },
               "required": [
@@ -755,6 +897,9 @@ const dispatchFrameSchemaJSON = `{
                         "session": {
                           "type": "string"
                         },
+                        "session_proven": {
+                          "type": "boolean"
+                        },
                         "token_id": {
                           "type": "string"
                         },
@@ -802,6 +947,9 @@ const dispatchFrameSchemaJSON = `{
                     },
                     "project": {
                       "type": "string"
+                    },
+                    "proven": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
