@@ -38,8 +38,16 @@ func wantScopes() map[string][]scopeCase {
 	// not, which its handler reads again in its transaction.
 	ifRecorded := treelock.ForPullRequestIfRecorded(treelock.PullRequestRef{Repo: scopeRepo, Number: 7})
 	issue := treelock.ForIssues(scopeIssue)
-	restingOnIssue := treelock.Scope{Kind: treelock.KindTrees, Issues: []string{scopeIssue}, Resting: &treelock.RestingRef{Issues: []string{scopeIssue}}}
+	// A labelled update reads before its take whether its issue is recorded (an admission grant where
+	// it is not), and a labelled todo whether it moves its issue out of an ended tree.
+	admits := treelock.ForIssues(scopeIssue)
+	admits.Admits = scopeIssue
+	moves := admits
+	moves.Moves = scopeIssue
+	restingOnIssue := treelock.Scope{Kind: treelock.KindTrees, Issues: []string{scopeIssue}, Admits: scopeIssue,
+		Resting: &treelock.RestingRef{Issues: []string{scopeIssue}}}
 	exclusive := treelock.Exclusive()
+	claims := treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{scopeIssue}, ClaimsOfIssues: []string{scopeIssue}, IssueKeys: []string{scopeIssue}}
 	one := func(fact Fact, want treelock.Scope) []scopeCase { return []scopeCase{{fact: fact, want: want}} }
 	return map[string][]scopeCase{
 		// The ten pull request events, each by its repository and number.
@@ -97,8 +105,8 @@ func wantScopes() map[string][]scopeCase {
 		// update that shows its issue leaving is a cue that writes onto the steps of other trees
 		// resting on it, so it holds their trees too (treelock.Scope.Resting).
 		"DispatchIssue": {
-			{name: "a labelled issue at work", fact: DispatchIssue{Key: scopeIssue, Status: "in_progress", HandedOver: true}, want: issue},
-			{name: "a labelled issue in todo", fact: DispatchIssue{Key: scopeIssue, Status: "todo", HandedOver: true}, want: issue},
+			{name: "a labelled issue at work", fact: DispatchIssue{Key: scopeIssue, Status: "in_progress", HandedOver: true}, want: admits},
+			{name: "a labelled issue in todo", fact: DispatchIssue{Key: scopeIssue, Status: "todo", HandedOver: true}, want: moves},
 			{name: "an issue without the label", fact: DispatchIssue{Key: scopeIssue, Status: "in_progress"},
 				want: treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{scopeIssue}, IssueKeys: []string{scopeIssue},
 					Resting: &treelock.RestingRef{Issues: []string{scopeIssue}}}},
@@ -154,19 +162,21 @@ func wantScopes() map[string][]scopeCase {
 		"RestartPhase":              one(RestartPhase{Issue: scopeIssue}, issue),
 		// A sign-off that accepts reads the news told in its tree (record.TreeTold), which counts the
 		// credits standing deliveries of other trees' claims carry: its scope takes those trees too.
-		"SignOff":           one(SignOff{Issue: scopeIssue}, treelock.Scope{Kind: treelock.KindTrees, Issues: []string{scopeIssue}, NewsOfIssues: []string{scopeIssue}}),
-		"GateRegistered":    one(GateRegistered{Issue: scopeIssue}, issue),
-		"PlanGiven":         one(PlanGiven{Issue: scopeIssue}, issue),
+		"SignOff":        one(SignOff{Issue: scopeIssue}, treelock.Scope{Kind: treelock.KindTrees, Issues: []string{scopeIssue}, NewsOfIssues: []string{scopeIssue}}),
+		"GateRegistered": one(GateRegistered{Issue: scopeIssue}, issue),
+		// A claim fact writes its claim's rows: the claims' trees of its issue, read before the take,
+		// and the issue's tree where it is recorded (an operator tree's root is not).
+		"PlanGiven":         one(PlanGiven{Issue: scopeIssue}, claims),
 		"TaskStopped":       one(TaskStopped{Issue: scopeIssue}, issue),
 		"CloseRoot":         one(CloseRoot{Issue: scopeIssue}, issue),
-		"ClaimFailed":       one(ClaimFailed{Issue: scopeIssue}, issue),
+		"ClaimFailed":       one(ClaimFailed{Issue: scopeIssue}, claims),
 		"SessionLost":       one(SessionLost{Issue: scopeIssue}, issue),
 		"SessionStoreFault": one(SessionStoreFault{Issue: scopeIssue}, issue),
 		"ClaimWriteRefused": one(ClaimWriteRefused{Issue: scopeIssue}, issue),
 		"MemoryGuardKill":   one(MemoryGuardKill{Issue: scopeIssue}, issue),
 		"VolumeNearFull":    one(VolumeNearFull{Issue: scopeIssue}, issue),
-		"ClaimLaunched":     one(ClaimLaunched{Issue: scopeIssue}, issue),
-		"ClaimReady":        one(ClaimReady{Issue: scopeIssue}, issue),
+		"ClaimLaunched":     one(ClaimLaunched{Issue: scopeIssue}, claims),
+		"ClaimReady":        one(ClaimReady{Issue: scopeIssue}, claims),
 		"TaskConfirmed":     one(TaskConfirmed{Issue: scopeIssue}, issue),
 		"GateRequestFound":  one(GateRequestFound{Issue: scopeIssue}, issue),
 		// The end of a root's catch-up runs admission's promotion pass in its own transaction.
@@ -297,7 +307,7 @@ func TestAScopeOverrideAnswersOnlyTheFactsItAccepts(t *testing.T) {
 	if got := ScopeOf(Push{Repo: scopeRepo, Branch: "legion/" + scopeIssue}); !reflect.DeepEqual(got, treelock.Exclusive()) {
 		t.Errorf("ScopeOf(Push) under the override = %+v, want exclusive", got)
 	}
-	if got := ScopeOf(DispatchIssue{Key: scopeIssue, Status: "in_progress", HandedOver: true}); !reflect.DeepEqual(got, treelock.ForIssues(scopeIssue)) {
+	if got, want := ScopeOf(DispatchIssue{Key: scopeIssue, Status: "in_progress", HandedOver: true}), typeScope(DispatchIssue{Key: scopeIssue, Status: "in_progress", HandedOver: true}); !reflect.DeepEqual(got, want) || got.Admits != scopeIssue {
 		t.Errorf("ScopeOf(DispatchIssue) under the override = %+v, want its own rule", got)
 	}
 	restore()
