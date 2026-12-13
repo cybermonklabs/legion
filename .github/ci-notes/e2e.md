@@ -67,3 +67,7 @@ broker-boot-recovery.sh, a `dispatch_only` row, came after that sample too: its
 issue-create-clients.sh also came after the sample: its `run_timeout_minutes` is 44, one minute
 below its `timeout_minutes` of 45, by the same rule.
 Its off-pod elapsed reading is not a measurement of a hosted job's setup steps.
+
+consumer-lag-judge-fixtures.sh, trees-in-flight-judge-fixtures.sh and pane-environment-tmux.sh
+also came after the sample: their `run_timeout_minutes` are 4, 4 and 19, one minute below their
+`timeout_minutes` of 5, 5 and 20, by the same rule.
