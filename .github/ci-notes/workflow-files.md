@@ -17,13 +17,9 @@ The check's own header says what an oversized workflow file does: above GitHub's
 no run at all, and it says so with a run that holds no jobs, no annotation and no error. Turn
 that on ci.yaml itself and the pull request is stuck with nothing to read.
 The Bazel target `//.github/scripts:check_workflow_files` carries the same check in ci.yaml's test legs, but an oversized ci.yaml starts none of them.
-Then `ci-ok` is never reported, main's ruleset holds the pull request on a check that
-will never arrive, and nothing on the pull request says why. A check that lives only inside the
-file it measures cannot report on the one change that breaks it. This workflow is a few
-kilobytes, so it runs whatever ci.yaml weighs, and it reports the reason in words.
-
-It is not a required check and nothing adds it to a ruleset: it reports, and a person reads the
-failure and acts on it. The verdict main requires is still `ci-ok`.
+Then `ci-ok` is never reported and the workflow-file check reports the reason.
+This workflow is a few kilobytes, so it runs whatever ci.yaml weighs.
+The merge bot reads the CI verdict before it enters a pull request into the queue.
 
 A pull request touching .github/workflows runs it, draft or not. The trigger names no `types:`,
 so it is GitHub's default of `opened, synchronize, reopened`, which a draft's own pushes arrive
@@ -31,8 +27,7 @@ as; and no job or step here reads `github.event.pull_request.draft`, because a d
 where an oversized ci.yaml is written, and a draft whose CI has otherwise gone quiet is the head
 this check has to speak on.
 
-No `merge_group` trigger: ci.yaml remains the one workflow that starts for a merge group.
-Its selected test legs already carry the same workflow-file check, so a separate run would repeat the work.
+No `merge_group` trigger: the staging run carries the same workflow-file check in its selected test legs.
 
 ## What a newer push cancels
 

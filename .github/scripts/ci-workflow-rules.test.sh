@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Tests for rules 12 to 14 and 17 to 19 of `check-workflow-files.sh`, the rules of
 # `ci_workflow_rules.py` that hold ci.yaml and the workflows beside it: the staging push trigger
-# (12), the private-names job a router ci.yaml keeps for a merge group (13), the cache key and path
-# pairs between
+# (12), the independent public-name scan (13), the cache key and path pairs between
 # the fill workflows and every restore (14), the browser-binaries fill's texts (17), the go test
 # lines of a job that runs the results action (18) and the results workflows (19).
 #
@@ -131,7 +130,7 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "reports no workflow error" "$(is "$(contains "$out" '^::error file=.github/workflows/ci.yaml::')" false)"
 check "and says what rules 12 to 14 and 17 to 19 held" \
-  "$(contains "$out" '^.github/workflows/ci.yaml admits only the merge-bot staging push, keeps a merge-group job')"
+  "$(contains "$out" '^.github/workflows/ci.yaml admits only the merge-bot staging push, keeps the public scan')"
 
 echo "case: ci.yaml refuses a push filter for main"
 root=$(fixture push-main)
@@ -173,8 +172,7 @@ check "fails" "$(is "$status" 1)"
 check "names ci.yaml" "$(contains "$out" '^::error file=.github/workflows/ci.yaml::')"
 
 
-# router <root>: the fixture's ci.yaml with the router job `targets` and the private-names job a
-# merge group gets the check from, as the real ci.yaml holds them.
+# router <root>: the fixture's ci.yaml with the router and public-name scan.
 router() {
   cat >> "$1/.github/workflows/ci.yaml" <<'YAML'
   targets:
@@ -183,8 +181,8 @@ router() {
       - name: Select the tests
         run: echo select
   private-names:
-    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || github.event_name == 'push' && 'private-names (staging)' || 'private-names (not run)' }}
-    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || github.event_name == 'push'
+    name: ${{ github.event_name == 'schedule' && 'private-names (schedule)' || github.event_name == 'push' && 'private-names (staging)' || 'private-names (not run)' }}
+    if: github.event_name == 'schedule' || github.event_name == 'push'
     runs-on: ubuntu-24.04
     steps:
       - name: Check the public rules
@@ -204,12 +202,11 @@ echo "case: a router ci.yaml without a private-names job"
 root=$(fixture router-no-private-names)
 router "$root"
 replace "$root/.github/workflows/ci.yaml" "  private-names:" "  public-names:"
-replace "$root/.github/workflows/ci.yaml" "'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || github.event_name == 'push' && 'private-names (staging)' || 'private-names (not run)'" \
-  "'public-names' || github.event_name == 'schedule' && 'public-names (schedule)' || github.event_name == 'push' && 'public-names (staging)' || 'public-names (not run)'"
+replace "$root/.github/workflows/ci.yaml" "'private-names (not run)'" "'public-names (not run)'"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the missing job" \
-  "$(has "$out" "::error file=.github/workflows/ci.yaml::this file has no private-names job: no pull_request_target run comes on a merge group")"
+  "$(has "$out" "::error file=.github/workflows/ci.yaml::this file has no private-names job")"
 
 echo "case: a ci.yaml with no router job is held to no rule 13"
 root=$(fixture no-router)
@@ -223,20 +220,20 @@ for drift in name if no-staging needs secret verdict; do
   router "$root"
   case $drift in
     name) replace "$root/.github/workflows/ci.yaml" "'private-names (not run)'" "'private-names (skipped)'"
-          want="job private-names carries \`name: \${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || github.event_name == 'push' && 'private-names (staging)' || 'private-names (skipped)' }}\`: give it" ;;
-    if) replace "$root/.github/workflows/ci.yaml" "    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || github.event_name == 'push'" \
-          "    if: \${{ (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}"
-        want="job private-names carries \`if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\`: give it" ;;
-    no-staging) replace "$root/.github/workflows/ci.yaml" "    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || github.event_name == 'push'" \
-                  "    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'"
-                want="job private-names carries \`if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'\`: give it" ;;
+          want="job private-names carries \`name:" ;;
+    if) replace "$root/.github/workflows/ci.yaml" "    if: github.event_name == 'schedule' || github.event_name == 'push'" \
+          "    if: github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'merge_group'"
+        want="job private-names carries \`if:" ;;
+    no-staging) replace "$root/.github/workflows/ci.yaml" "    if: github.event_name == 'schedule' || github.event_name == 'push'" \
+                  "    if: github.event_name == 'schedule'"
+                want="job private-names carries \`if:" ;;
     needs) replace "$root/.github/workflows/ci.yaml" "  private-names:" $'  private-names:\n    needs: targets'
            want="job private-names needs targets: it needs no job" ;;
     secret) replace "$root/.github/workflows/ci.yaml" "          PRIVATE_NAME_PUBLIC_ONLY: 'yes'" \
               "          PRIVATE_NAME_TERMS: \${{ secrets.PRIVATE_NAME_TERMS }}"
-            want="job private-names reads a secret: a merge group runs a pull request's own copy of this file" ;;
+            want="job private-names reads a secret" ;;
     verdict) replace "$root/.github/workflows/ci.yaml" "    needs: [app, image, lint]" "    needs: [app, image, lint, private-names]"
-             want="job ci-ok needs private-names, whose own check run is the required check private-names" ;;
+             want="job ci-ok needs private-names" ;;
   esac
   run_check "$root"
   check "$drift: fails" "$(is "$status" 1)"

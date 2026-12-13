@@ -1,34 +1,15 @@
 #!/usr/bin/env bash
 # main-bypass-check is the decision half of the bypass check
 # (.github/workflows/main-bypass-check.yaml) and performs none of it: given the head of a push to
-# main, the ci.yaml merge-group runs at that head and its ci-ok check runs, it says whether the
+# main, the ci.yaml merge-group runs at that head and its merge-bot check runs, it says whether the
 # head reached main untested. The workflow's step starts ci.yaml on that line; this script makes
 # no GitHub call and reads every fact from its environment, so a test drives it from fixtures
 # with no network.
 #
-# What there is to catch: the merge queue tests every change on the tree it lands as, and ci.yaml
-# runs on no push to main, only on a merge-bot staging ref
-# (.github/ci-notes/ci-job-targets.md#routes-and-events says why), so a commit that reached main
-# another way — an admin
-# merge, a direct push, a ruleset bypass — was tested by nothing at its push. This decision is what
-# finds one, and the run the workflow then starts is what tests it.
+# The queue lands the tree the bot attested; a direct push or bypass needs its own CI run.
 #
-# Why the push's head alone answers for the whole push: a ci.yaml merge-group run at the head
-# tested the tree that head names, which holds every commit under it, so nothing a push whose
-# head the queue tested carries went untested. And the queue lands a group by pushing that
-# group's head onto main, every commit it lands being the head of a group it tested, so a push
-# that came from the queue has such a head. A push carrying anything the queue never saw
-# therefore arrives with a head that is the head of no passing merge-group run, which is what
-# this reads.
-#
-# When the head counts as tested, both of:
-#   1. it is the head of a ci.yaml merge-group run, and
-#   2. it carries a ci-ok check run that concluded success.
-# Neither alone is enough: a merge-group run that failed or was cancelled leaves no passing ci-ok,
-# and a passing ci-ok on a commit that is the head of no merge-group run came from somewhere else.
-# A ci-ok posted by the bypass check's own dispatched run never satisfies rule 1, because such a
-# run's commit is the head of no merge-group run. That is deliberate, and it starts no second
-# dispatch, because this check runs on a push alone and the run it dispatches pushes nothing.
+# A passing check from the merge bot's GitHub App attests the exact group head.
+# A matching merge-group run establishes that the head was a group, not a direct push.
 #
 # A head whose own message carries a skip marker is passed over, whatever its checks. GitHub
 # reads those markers on the push's head too, and starts no workflow at all for such a push, this
@@ -78,20 +59,10 @@
 #                     --commit "$HEAD_SHA" --json conclusion,headSha,workflowName
 #                 The `--workflow ci.yaml` is what holds that list to this repository's router;
 #                 this script reads each run's headSha and puts its workflowName in the reasoning.
-#   CI_OK         a JSON array of HEAD_SHA's ci-ok check runs, each {"name": "…", "conclusion":
-#                 "success|failure|…|null"}; a head with no ci-ok is []. From:
-#                   gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=ci-ok&filter=all&per_page=100" \
-#                     --jq '[.check_runs[] | {name, conclusion}]'
-#                 `filter=all` is required: the default, `latest`, returns one check run per name,
-#                 and a commit can carry two — a failing one from the run whose job failed, and a
-#                 passing one from a later run of the same group. `per_page=100` is required too:
-#                 the default page holds the 30 newest check runs of the commit, and a commit the
-#                 queue tested more than once can carry more than that.
+#   BOT_CHECKS    a JSON array of HEAD_SHA's merge-bot check runs, including name, conclusion,
+#                 head_sha and app.id. The workflow reads every page with filter=all.
 #
-# What it reads is the push's head and nothing else: no other commit of the push, no merge-group
-# run or ci-ok check run at one, and no compare route for a payload GitHub cut at its documented
-# 2048-commit cap. The head answers for all of them, so the check costs two API calls per push
-# however many commits the push carries.
+# It reads only the push's head, which contains the push.
 #
 # It prints one line on stdout, `dispatch <sha>`, naming the head when it reached main untested;
 # a head the queue tested, or one carrying a skip marker, prints nothing. The reasoning — what
@@ -100,7 +71,7 @@
 # input, which it names.
 #
 # Run from anywhere:
-#   HEAD_SHA=... HEAD_MESSAGE=... RUNS=... CI_OK=... .github/scripts/main-bypass-check.sh
+#   HEAD_SHA=... HEAD_MESSAGE=... RUNS=... BOT_CHECKS=... .github/scripts/main-bypass-check.sh
 # Its tests are in main-bypass-check.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -110,7 +81,7 @@ fail() {
   exit 1
 }
 
-for input in HEAD_SHA RUNS CI_OK; do
+for input in HEAD_SHA RUNS BOT_CHECKS; do
   if [ -z "${!input:-}" ]; then
     fail "main-bypass-check.sh needs $input in its environment"
   fi
@@ -121,7 +92,7 @@ HEAD_MESSAGE=${HEAD_MESSAGE:-}
 
 [[ $HEAD_SHA =~ ^[0-9a-f]{7,40}$ ]] || fail "HEAD_SHA is no commit sha: $HEAD_SHA"
 
-for input in RUNS CI_OK; do
+for input in RUNS BOT_CHECKS; do
   jq -e 'type == "array" and all(.[]; type == "object")' <<<"${!input}" >/dev/null 2>&1 ||
     fail "$input is not a JSON array of what was read at the push's head: ${!input}"
 done
@@ -173,30 +144,31 @@ def runs_said($heads):
 
 def checks_said($checks):
   if ($checks | length) == 0 then
-    "it carries no ci-ok check run"
+    "it carries no merge-bot check run"
   else
-    "its \($checks | length) ci-ok check run(s) concluded \($checks
+    "its \($checks | length) merge-bot check run(s) concluded \($checks
       | map(.conclusion // "not finished") | join(", "))"
   end;
 
 ($message | skip_marker) as $marker
 | [$runs[] | select(.headSha == $sha)] as $heads
-| (($heads | length) > 0 and ($ci_ok | any(.conclusion == "success"))) as $tested
+| (($heads | length) > 0 and ($checks | any(.name == "merge-bot" and .head_sha == $sha
+    and .app.id == 5341240 and .conclusion == "success"))) as $tested
 | if $marker != null then
     ["log", "commit \($sha) (\($message | subject)) carries the skip marker \($marker), so no run was ever expected for it: passed over"],
     ["log", "this push's head carries a skip marker, so no run is started"]
   elif $tested then
-    ["log", "commit \($sha) (\($message | subject)): \(runs_said($heads)) and \(checks_said($ci_ok)): tested"],
+    ["log", "commit \($sha) (\($message | subject)): \(runs_said($heads)) and \(checks_said($checks)): tested"],
     ["log", "this push's head was tested on the merge queue: no run is started"]
   else
-    ["log", "commit \($sha) (\($message | subject)): \(runs_said($heads)) and \(checks_said($ci_ok)): not tested"],
+    ["log", "commit \($sha) (\($message | subject)): \(runs_said($heads)) and \(checks_said($checks)): not tested"],
     ["log", "commit \($sha) reached this branch untested, so ci.yaml is started on this branch by workflow_dispatch: that run tests the branch's tip, which contains it."],
     ["out", "dispatch \($sha)"]
   end
 | @tsv
 JQ
 rows=$(jq -rn --arg sha "$HEAD_SHA" --arg message "$HEAD_MESSAGE" \
-  --argjson runs "$RUNS" --argjson ci_ok "$CI_OK" "$program")
+  --argjson runs "$RUNS" --argjson checks "$BOT_CHECKS" "$program")
 
 while IFS=$'\t' read -r kind text; do
   case $kind in

@@ -4,7 +4,7 @@
 #
 # main-bypass-check.sh reads only its environment, so each case hands it the head `github.event`
 # would carry for a push of its own — its sha and its whole message — the merge-group runs
-# `gh run list` would give at that head, and the ci-ok check runs the check-runs read would give.
+# `gh run list` would give at that head, and the merge-bot check runs the check-runs read would give.
 # The fixtures carry the real shapes: 40-character shas, whole commit messages with their bodies,
 # and the fields of each read. The script under test is the file CI runs, and every case runs it
 # under `timeout`, so a decision that hung would fail its case instead of hanging the job.
@@ -42,14 +42,15 @@ mg_run() {
       workflowName: "CI"}'
 }
 
-ci_ok_run() {
-  jq -n --arg conclusion "$1" \
-    '{name: "ci-ok", conclusion: (if $conclusion == "" then null else $conclusion end)}'
+bot_check() {
+  jq -n --arg conclusion "$1" --arg head "$2" --argjson app "${3:-5341240}" \
+    '{name: "merge-bot", head_sha: $head, app: {id: $app},
+      conclusion: (if $conclusion == "" then null else $conclusion end)}'
 }
 
 run_bypass() {
   set +e
-  out=$(HEAD_SHA=$1 HEAD_MESSAGE=$2 RUNS=$3 CI_OK=$4 timeout 60 "$script_dir/main-bypass-check.sh" 2>"$work/err")
+  out=$(HEAD_SHA=$1 HEAD_MESSAGE=$2 RUNS=$3 BOT_CHECKS=$4 timeout 60 "$script_dir/main-bypass-check.sh" 2>"$work/err")
   status=$?
   set -e
   err=$(cat "$work/err")
@@ -60,48 +61,53 @@ run_bypass "$bypassed" "fix(ci): an admin merge, pushed past the queue" '[]' '[]
 check "decides" "$(is "$status" 0)"
 check "names the head" "$(is "$out" "dispatch $bypassed")"
 check "says what is missing" \
-  "$(contains "$err" "^commit $bypassed (fix(ci): an admin merge, pushed past the queue): it is the head of no ci.yaml merge-group run and it carries no ci-ok check run: not tested\$")"
+  "$(contains "$err" "^commit $bypassed (fix(ci): an admin merge, pushed past the queue): it is the head of no ci.yaml merge-group run and it carries no merge-bot check run: not tested\$")"
 check "says what the one run it starts tests" \
   "$(contains "$err" "^commit $bypassed reached this branch untested, so ci.yaml is started on this branch by workflow_dispatch: that run tests the branch's tip, which contains it[.]\$")"
 
-echo "case: a head whose merge-group run posted a failing ci-ok starts a run"
+echo "case: a head with a failing bot check starts a run"
 run_bypass "$bypassed" "fix(daemon): the rescue test reads the pod's workspace" \
   "$(list "$(mg_run "$bypassed" failure)")" \
-  "$(list "$(ci_ok_run failure)")"
+  "$(list "$(bot_check failure "$bypassed")")"
 check "decides" "$(is "$status" 0)"
 check "the head is not tested" "$(is "$out" "dispatch $bypassed")"
 check "says both readings" \
-  "$(contains "$err" "^commit $bypassed (fix(daemon): the rescue test reads the pod's workspace): it is the head of 1 ci.yaml merge-group run(s) (CI failure) and its 1 ci-ok check run(s) concluded failure: not tested\$")"
+  "$(contains "$err" "^commit $bypassed (fix(daemon): the rescue test reads the pod's workspace): it is the head of 1 ci.yaml merge-group run(s) (CI failure) and its 1 merge-bot check run(s) concluded failure: not tested\$")"
 
-echo "case: a head whose only passing ci-ok came from the check's own dispatched run starts a run"
-# What a run of this very check leaves behind: the ci.yaml run it dispatches posts a passing
-# ci-ok on a commit the merge queue never built a group for, so the head is the head of no
-# merge-group run and that ci-ok answers for nothing.
+echo "case: a bot check without a merge-group run starts a run"
 run_bypass "$bypassed" "fix(ci): an admin merge, pushed past the queue" \
   '[]' \
-  "$(list "$(ci_ok_run success)")"
+  "$(list "$(bot_check success "$bypassed")")"
 check "the head is not tested" "$(is "$out" "dispatch $bypassed")"
-check "says the ci-ok is there and the merge-group run is not" \
-  "$(contains "$err" "^commit $bypassed (fix(ci): an admin merge, pushed past the queue): it is the head of no ci.yaml merge-group run and its 1 ci-ok check run(s) concluded success: not tested\$")"
+check "says the bot check is there and the merge-group run is not" \
+  "$(contains "$err" "^commit $bypassed (fix(ci): an admin merge, pushed past the queue): it is the head of no ci.yaml merge-group run and its 1 merge-bot check run(s) concluded success: not tested\$")"
 
-echo "case: a head that is the head of a merge-group run with a passing ci-ok starts nothing"
+echo "case: a head that is the head of a merge-group run with a passing bot check starts nothing"
 # The negative control of the three above: the shape every push from the queue has.
 run_bypass "$queued" "feat(daemon): the keeper retries the claim" \
   "$(list "$(mg_run "$queued" success)")" \
-  "$(list "$(ci_ok_run success)")"
+  "$(list "$(bot_check success "$queued")")"
 check "decides" "$(is "$status" 0)"
 check "starts nothing" "$(is "$out" "")"
 check "says what it read of the head" \
-  "$(contains "$err" "^commit $queued (feat(daemon): the keeper retries the claim): it is the head of 1 ci.yaml merge-group run(s) (CI success) and its 1 ci-ok check run(s) concluded success: tested\$")"
+  "$(contains "$err" "^commit $queued (feat(daemon): the keeper retries the claim): it is the head of 1 ci.yaml merge-group run(s) (CI success) and its 1 merge-bot check run(s) concluded success: tested\$")"
 check "says the push needs no run" \
   "$(contains "$err" "^this push's head was tested on the merge queue: no run is started\$")"
+
+echo "case: a check from another app or another head cannot attest the merged head"
+for check in "$(bot_check success "$queued" 1)" "$(bot_check success "$elsewhere")" \
+             "$(jq -nc --arg head "$queued" '{name:"merge-bot", head_sha:$head, conclusion:"success"}')" \
+             "$(jq -nc --arg head "$queued" '{name:"ci-ok", head_sha:$head, app:{id:5341240}, conclusion:"success"}')"; do
+  run_bypass "$queued" "feat: one" "$(list "$(mg_run "$queued" success)")" "$(list "$check")"
+  check "untrusted evidence starts the run" "$(is "$out" "dispatch $queued")"
+done
 
 echo "case: a head whose message carries a skip marker in its subject is passed over"
 for marker in '[skip ci]' '[ci skip]' '[no ci]' '[skip actions]' '[actions skip]'; do
   # The marker is a bracket expression to grep -E, so it is escaped once and read twice below.
   escaped=$(sed 's/[][]/\\&/g' <<<"$marker")
   run_bypass "$bypassed" "chore(release): pi-legion 18.16.0 $marker" '[]' '[]'
-  check "$marker in the subject starts nothing, though the head has no run and no ci-ok" \
+  check "$marker in the subject starts nothing, though the head has no run and no bot check" \
     "$(is "$out" "")"
   check "  and the marker is named" \
     "$(contains "$err" "^commit $bypassed (chore(release): pi-legion 18.16.0 $escaped) carries the skip marker $escaped, so no run was ever expected for it: passed over\$")"
@@ -117,31 +123,31 @@ done
 run_bypass "$bypassed" "docs: say what skip-checks: true does" '[]' '[]'
 check "the trailer's words inside a subject line are no trailer" "$(is "$out" "dispatch $bypassed")"
 
-echo "case: of two ci-ok check runs on one head, the passing one is what counts"
+echo "case: of two merge-bot check runs on one head, the passing one is what counts"
 # `filter=all` is what returns both: the failing one the run whose job failed posted, and the
 # passing one a later run of the same group posted.
 run_bypass "$queued" "feat(daemon): the keeper retries the claim" \
   "$(list "$(mg_run "$queued" failure)" "$(mg_run "$queued" success)")" \
-  "$(list "$(ci_ok_run failure)" "$(ci_ok_run success)")"
+  "$(list "$(bot_check failure "$queued")" "$(bot_check success "$queued")")"
 check "the head is tested" "$(is "$out" "")"
 check "and both check runs are in the reasoning" \
-  "$(contains "$err" "its 2 ci-ok check run(s) concluded failure, success: tested\$")"
+  "$(contains "$err" "its 2 merge-bot check run(s) concluded failure, success: tested\$")"
 
 echo "case: a merge-group run of another commit is no run of this head"
 run_bypass "$bypassed" "fix(ci): an admin merge, pushed past the queue" \
   "$(list "$(mg_run "$elsewhere" success)")" \
-  "$(list "$(ci_ok_run success)")"
+  "$(list "$(bot_check success "$bypassed")")"
 check "the head is not tested" "$(is "$out" "dispatch $bypassed")"
 check "says it is the head of no merge-group run" \
-  "$(contains "$err" "it is the head of no ci.yaml merge-group run and its 1 ci-ok check run(s) concluded success: not tested\$")"
+  "$(contains "$err" "it is the head of no ci.yaml merge-group run and its 1 merge-bot check run(s) concluded success: not tested\$")"
 
 echo "case: a run that has not finished carries no conclusion, and is read as it comes"
 run_bypass "$bypassed" "fix(ci): an admin merge, pushed past the queue" \
   "$(list "$(mg_run "$bypassed" "")")" \
-  "$(list "$(ci_ok_run "")")"
+  "$(list "$(bot_check "" "$bypassed")")"
 check "the head is not tested" "$(is "$out" "dispatch $bypassed")"
 check "and the reasoning says neither finished" \
-  "$(contains "$err" "it is the head of 1 ci.yaml merge-group run(s) (CI not finished) and its 1 ci-ok check run(s) concluded not finished: not tested\$")"
+  "$(contains "$err" "it is the head of 1 ci.yaml merge-group run(s) (CI not finished) and its 1 merge-bot check run(s) concluded not finished: not tested\$")"
 
 echo "case: a push payload that carried no head message is read, not passed over"
 # `github.event.head_commit` is what the message comes from, and a payload carrying none leaves
@@ -151,7 +157,7 @@ run_bypass "$bypassed" "" '[]' '[]'
 check "decides" "$(is "$status" 0)"
 check "the head is read rather than passed over" "$(is "$out" "dispatch $bypassed")"
 check "and the reasoning says there was no message to quote" \
-  "$(contains "$err" "^commit $bypassed (no commit message in the push payload): it is the head of no ci.yaml merge-group run and it carries no ci-ok check run: not tested\$")"
+  "$(contains "$err" "^commit $bypassed (no commit message in the push payload): it is the head of no ci.yaml merge-group run and it carries no merge-bot check run: not tested\$")"
 
 echo "case: a bad input is named and nothing is decided"
 run_bypass '' 'feat: one' '[]' '[]'
@@ -170,9 +176,9 @@ check "a RUNS that is no array fails" "$(is "$status" 1)"
 check "names it" \
   "$(contains "$err" "^::error::RUNS is not a JSON array of what was read at the push's head")"
 run_bypass "$queued" 'feat: one' '[]' '["ci-ok"]'
-check "a CI_OK holding something other than a check run fails" "$(is "$status" 1)"
+check "a BOT_CHECKS holding something other than a check run fails" "$(is "$status" 1)"
 check "names it" \
-  "$(contains "$err" "^::error::CI_OK is not a JSON array of what was read at the push's head")"
+  "$(contains "$err" "^::error::BOT_CHECKS is not a JSON array of what was read at the push's head")"
 
 echo "case: the skip-checks words on a line no trailer block holds are no trailer"
 # GitHub reads skip-checks only as a trailer: at the end of the message, after two empty lines

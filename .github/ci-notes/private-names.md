@@ -35,19 +35,14 @@ The types are the ones on which the head or the text can change: `opened`, `sync
 `reopened`, `ready_for_review` (ci.yaml's four) and `edited` (pr-title.yaml's one). A draft is
 checked too: the run is seconds long. `branches: [main]` keeps it to pull requests into main.
 
-From 2026-12-02 GitHub blocks `pull_request_target` in a public repository unless an Actions
-event policy allows it (GitHub's changelog of 2026-11-02, "pull_request_target blocked by default
-December 2"). A repository policy that targets this file alone and allows that one event lets it
-run. Without one, each run fails at its start with an annotation, no job runs, and the head gets
-no `private-names` check run. That stops a merge only once main's ruleset requires
-`private-names` (the next section but one); until then a run that does not start, for that or any
-other reason (a disabled workflow, a changed policy), lets the pull request merge unchecked.
+The repository's Actions policy must allow this `pull_request_target` workflow.
+If the run does not start, the merge bot sees no successful `private-names` check on the pull request's head and does not admit it.
 
 ## What a newer event cancels
 
-No run of this workflow cancels a run of it that is in progress: the job reports
-`private-names`, which main's ruleset is to require, and a cancelled check run of a required name
-is no pass (pr-title.yaml's concurrency comment holds the measurement). A run here is seconds
+No run of this workflow cancels a run of it that is in progress: the merge bot reads the
+`private-names` check on the head, and a cancelled check is no pass.
+A run here is seconds
 long, so letting two finish costs a runner for those seconds. A run that has not started is
 GitHub's to drop: of the runs waiting on the group's running one it keeps the newest pending and
 cancels the one before it, which costs nothing here, since the newer run checks the head its own
@@ -56,52 +51,18 @@ number is the whole key.
 
 ## Why the job has a check name of its own, and skips a fork's pull request
 
-The job's check run is named `private-names`, and rule 9 of
-.github/scripts/check-workflow-files.sh refuses every other job that can carry that name, plainly
-or as a literal of its name expression, but ci.yaml's merge-group job (a job of a workflow that
-runs only when another calls it posts its check under the caller job's name, so it carries none),
-and that check fails a pull request's ci-ok. The rule holds in a pull request that leaves rule 9
-as main has it: a pull request runs its own copy of the rule, and a name built another way (a
-`format()` call, a matrix value) is not read, so the review of a pull request's workflow files
-holds back a hostile one.
-ci.yaml's job of that name runs on a merge group's first attempt, and on the daily run as
-`private-names (schedule)`, and on every other run GitHub skips it and its check run carries its
-name expression's text. So once main's ruleset requires
-`private-names`, a term this job finds holds the pull request out of the merge queue, and so does
-a run that never starts, since the required check is then missing rather than passed by another
-workflow's row. Under the name `pr-title`, which ci.yaml's and pr-title.yaml's public-only jobs
-also report, a run that never started would leave only their passing rows
-(docs/solutions/github/a-head-is-green-by-the-newest-run-of-each-check-name-workflow-and-event-INFRA-256.md).
-Until the ruleset requires the name, a failed run here is a red check that blocks nothing.
-
-The same rule holds back every open pull request whose head saw none of this workflow's events
-since it merged: such a head has no `private-names` row, and a required check with no row never
-passes. .github/scripts/private-names-sweep.sh, run with --dry-run before the ruleset requires the
-name and without it right after, lists the open pull requests into main whose ready,
-same-repository head carries no `private-names` check run and edits each body once (an HTML
-comment appended, or removed where the body ends with it). That `edited` event runs this
-workflow and pr-title.yaml, not ci.yaml, so no suite runs
-again and no pull request leaves the queue. It passes over a pull request on a `legion/<KEY>`
-branch, the one a Legion daemon tracks, until it is approved: a new check run there wakes or
-messages that issue's Legion roles, and such a pull request takes the check at the push or edit
-that answers its review. An approved one is edited all the same: main keeps an approval across
-pushes (`dismiss_stale_reviews_on_push` is false), and nothing else would start the check on its
-head before the merge. A tracked pull request approved after the sweep with no push since this
-workflow merged takes the check from a second run of the sweep, so the sweep is run again until
-its `--dry-run` would edit none. Its header says what it reads and when it stops.
+The merge bot requires a successful `private-names` check on each pull request's exact head.
+The separate name prevents the public-only `pr-title` check from standing in for the secret-list scan.
+Rule 9 of `.github/scripts/check-workflow-files.sh` refuses other jobs that can carry that name, subject to workflow review.
+The public scan in ci.yaml runs separately on staging pushes as `private-names (staging)` and on the daily schedule as `private-names (schedule)`.
+The merge bot reads the staging check separately from `ci-ok (staging)`.
 
 A fork's pull request is skipped, by the same-event id pair
 (docs/solutions/github/a-same-event-id-pair-answers-is-this-a-fork-and-needs-a-partner-clause-pr2734.md):
 actions/checkout refuses a fork's head under `pull_request_target`, and the job's verdict would let
 a fork's author probe the list one guess at a time. The name is an expression whose condition is
-the job's `if:`, so a skipped run posts the expression's text, not `private-names`, and a fork's
-head carries no `private-names` check from this workflow. Once the ruleset requires the name, a
-fork's pull request therefore waits out of the queue until its branch is taken into this
-repository, unless a job of its own workflow files carries the name: rule 9 refuses that in its
-ci-ok while the pull request leaves the rule as main has it, and the review of its workflow files
-holds back one that does not. Until the ruleset requires the name, a fork's change gets the public
-rules alone before it merges (its own pull-request jobs and the merge group's), and no term of the
-list is checked against it.
+the job's `if:`, so a skipped run posts the expression's text, not `private-names`.
+The merge bot therefore cannot admit the fork's head until it has a successful trusted check.
 
 ## What is checked when
 

@@ -28,7 +28,7 @@ import yaml
 SCRIPTS = Path(sys.argv[1])
 sys.path.insert(0, str(SCRIPTS))
 from workflow_expressions import Evaluator, expression_of, interpolate, matrix_rows, runs  # noqa: E402
-from workflow_paths import REQUIRED_CHECKS  # noqa: E402
+from workflow_paths import PROTECTED_CHECKS  # noqa: E402
 
 REPO = SCRIPTS.parent.parent
 CI_PATH = REPO / ".github/workflows/ci.yaml"
@@ -231,13 +231,11 @@ def mismatches(document, case):
         if begun & WORK_JOBS:
             faults.append(f"a refused route starts work jobs {sorted(begun & WORK_JOBS)}")
         return faults
-    want = set(ROUTE_JOBS.get(case.route) or {"targets", case.job})
-    # pr-title keeps its own condition: every event but a draft pull request.
+    want = {"pr-title"} if case.event == "merge_group" else set(ROUTE_JOBS.get(case.route) or {"targets", case.job})
     want.discard("pr-title")
     if not case.draft:
         want.add("pr-title")
-    # private-names runs on a group's first attempt, the daily run and staging pushes.
-    if (case.event == "merge_group" and case.attempt == "1") or case.event in ("schedule", "push"):
+    if case.event in ("schedule", "push"):
         want.add("private-names")
     if begun != want:
         faults.append(f"the conditions start {sorted(begun)}, the route {case.route} starts {sorted(want)}")
@@ -273,15 +271,19 @@ class Routes(unittest.TestCase):
             ("test-browser widened to every dispatch",
              [("|| inputs.job == 'test-browser' }}", "|| github.event_name == 'workflow_dispatch' }}")],
              "named test-arm64 on a branch"),
-            ("private-names on every merge-group attempt",
-             [("    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || github.event_name == 'push'",
-               "    if: github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'push'")], "merge group re-run"),
+            ("targets starts on a merge group",
+             [("  targets:\n    if: github.event_name != 'merge_group'", "  targets:")], "merge group"),
+            ("ci-ok starts on a merge group",
+             [("always() && github.event_name != 'merge_group' && (", "always() && (")], "merge group"),
+            ("private-names starts on a merge group",
+             [("    if: github.event_name == 'schedule' || github.event_name == 'push'",
+               "    if: github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'push'")], "merge group"),
             ("private-names off the scheduled run",
-             [("    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || github.event_name == 'push'",
-               "    if: (github.event_name == 'merge_group' && github.run_attempt == '1' || github.event_name == 'push')")], "schedule"),
+             [("    if: github.event_name == 'schedule' || github.event_name == 'push'",
+               "    if: github.event_name == 'push'")], "schedule"),
             ("private-names off staging",
-             [("    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || github.event_name == 'push'",
-               "    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'")], "staging push"),
+             [("    if: github.event_name == 'schedule' || github.event_name == 'push'",
+               "    if: github.event_name == 'schedule'")], "staging push"),
             ("a test job that reads a job's output",
              [("|| inputs.job == 'test-arm64' }}", "|| inputs.job == 'test-arm64' || needs.targets.outputs.timeouts != '' }}")],
              "pull request"),
@@ -335,7 +337,7 @@ class Shape(unittest.TestCase):
         triggers = load(CI_TEXT).get("on", load(CI_TEXT).get(True)) or {}
         self.assertEqual(triggers.get("push"), {"branches": ["automation/merge-bot/**"]})
 
-    def test_the_staging_run_posts_no_required_name(self):
+    def test_the_staging_run_posts_no_protected_name(self):
         document = load(CI_TEXT)
         staging = next(case for case in CASES if case.name == "staging push")
         tree = next(case for case in CASES if case.name == "merge-bot tree check")
@@ -354,7 +356,7 @@ class Shape(unittest.TestCase):
                     names.extend(caller_names)
             self.assertTrue(names, case.name)
             for name in names:
-                self.assertNotIn(name, REQUIRED_CHECKS, f"{case.name} job posts required name {name}")
+                self.assertNotIn(name, PROTECTED_CHECKS, f"{case.name} job posts protected name {name}")
         context = staging.context(document)
         self.assertEqual(list(job_names("ci-ok", document["jobs"]["ci-ok"], context)), ["ci-ok (staging)"])
         self.assertEqual(list(job_names("pr-title", document["jobs"]["pr-title"], context)), ["pr-title (staging)"])
@@ -374,6 +376,20 @@ class Shape(unittest.TestCase):
             for step in (checkout, check):
                 with self.subTest(case=case_name, step=step.get("name", "checkout")):
                     self.assertEqual(runs(step, Evaluator(case.context(document)), "pr-title"), expected)
+
+    def test_replaced_group_cancellation_runs_only_on_first_group_attempt(self):
+        document = load(CI_TEXT)
+        job = document["jobs"]["pr-title"]
+        step = next(step for step in job["steps"] if "cancel-started-act.sh" in str(step.get("run", "")))
+        for case_name, expected in (("merge group", True), ("merge group re-run", False),
+                                    ("pull request", False), ("staging push", False)):
+            case = next(case for case in CASES if case.name == case_name)
+            with self.subTest(case=case_name):
+                self.assertEqual(runs(step, Evaluator(case.context(document)), "cancel"), expected)
+        broken = copy.deepcopy(step)
+        broken["if"] = "github.event_name != 'merge_group'"
+        case = next(case for case in CASES if case.name == "merge group")
+        self.assertFalse(runs(broken, Evaluator(case.context(document)), "cancel"))
 
     def test_the_intent_names_its_run(self):
         document = load(CI_TEXT)
@@ -491,7 +507,6 @@ class Shape(unittest.TestCase):
         self.assertEqual(docs["jobs"]["envoy-go-race-docs-legs"]["strategy"]["matrix"], {"leg": [1, 2]})
 
     def test_ci_ok_needs_every_other_job_and_no_job_writes_checks(self):
-        # private-names is outside the verdict: its own check run is the required check.
         document = load(CI_TEXT)
         self.assertEqual(set(document["jobs"]) - EVERY_JOB, {"private-names"})
         self.assertEqual(set(document["jobs"]["ci-ok"]["needs"]), EVERY_JOB - {"ci-ok"})
@@ -504,7 +519,7 @@ class Shape(unittest.TestCase):
     # here why it does not, so a job added to ci.yaml cannot fall outside the verdict unseen.
     VERDICT_EXEMPT = {
         "ci-ok": "the verdict itself",
-        "private-names": "its own check run is the required check (.github/ci-notes/private-names.md)",
+        "private-names": "the merge bot reads its staging check separately",
     }
 
     def verdict_faults(self, document):

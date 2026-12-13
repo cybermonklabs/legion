@@ -12,11 +12,9 @@
 # without the targets tagged native-envoy-go, whose tests a retained native leg job runs:
 #   pull_request  a pull_request event: the tests bazel-diff finds impacted against the base,
 #                 without the targets tagged slow or merge-group-placement. Every job starts.
-#   group         a merge_group event, a merge-bot staging push or tree-check dispatch, or a
-#                 workflow_dispatch of a refs/heads/force-march/ ref that sjawhar or
-#                 sjawhar-agent[bot] started (the train), first attempt or re-run: every required
-#                 test, slow included, without the targets tagged merge-group-excluded; Bazel's
-#                 test cache answers the tests the change did not touch. Every job starts.
+#   group         a merge-bot staging push or tree-check dispatch, or a workflow_dispatch of a
+#                 refs/heads/force-march/ ref by an authorized train actor: every required test,
+#                 slow included, without targets tagged merge-group-excluded.
 #   full          a schedule event, or a workflow_dispatch of refs/heads/main naming neither a job
 #                 nor two-builds-previous (the dispatch main-bypass-check.yaml makes): every test.
 #                 Every job starts.

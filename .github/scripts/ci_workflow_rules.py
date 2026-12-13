@@ -1,6 +1,6 @@
 """The rules about ci.yaml and the workflows beside it that check-workflow-files.sh runs as its rules
 12 to 14 and 17 to 19 (its header numbers and says each): ci.yaml's staging push trigger, the
-job ci.yaml keeps for each check another workflow posts on a pull request's head, what the cache
+public scan ci.yaml keeps for staging pushes and scheduled runs, what the cache
 fill workflows (CACHE_WORKFLOWS) must save for the entries ci.yaml restores, what
 ci-caches.yaml's browser-binaries fill must run, what a job that runs the results action may run go
 test with, and what .github/workflows/ci-results.yaml, the workflow that reports CI results, with
@@ -8,7 +8,7 @@ ci-results-push.yaml, which calls it, and the program checks of .dispatch/spec m
 them reads which files a change touched.
 
 check() runs them all over the tree at the working directory, the repository root: the staging
-trigger rule over ci.yaml, the merge-group job rule over a ci.yaml that holds the router job,
+trigger rule over ci.yaml, the scan rule over a ci.yaml that holds the router job,
 the cache rule over ci.yaml and every workflow its jobs call, and the others over the workflow
 directory, which directory_workflows reads once for every rule that walks it. Each refusal is an
 Annotation naming the file it is about; check-workflow-files.sh prints each as a workflow command.
@@ -32,8 +32,8 @@ import yaml
 from workflow_expressions import (STRING, Evaluator, Refused, Unknown, Unresolved, embedded_expressions, interpolate,
                                   resolved_matrix, runs, substitute_embedded, text_of, workflow_inputs)
 
-from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, UniqueKeyLoader, events,
-                            merge_group_check_name, one_line)
+from workflow_paths import (HEAD_CHECK_WORKFLOWS, PUBLIC_SCAN_JOB_IF, UniqueKeyLoader, events,
+                            public_scan_name, one_line)
 
 WORKFLOW = ".github/workflows/ci.yaml"
 # The job of WORKFLOW that names a run's route and selects its tests, which every work job needs,
@@ -388,52 +388,43 @@ def check_staging_push_trigger(document: dict, problems: list) -> None:
 SECRETS_EXPRESSION = re.compile(r"\$\{\{[^}]*(?<![\w.'\"-])secrets(?![\w-])", re.I)
 
 
-def check_merge_group_jobs(document: dict, problems: list) -> None:
-    """Rule 13. No pull_request_target run comes on a merge group, so for each MERGE_GROUP_CHECKS
-    check (workflow_paths.py), which another workflow posts on a pull request's head, the router
-    ci.yaml holds the job that posts it on a group: a job of the check's id, named by
-    merge_group_check_name's expression, with `if: MERGE_GROUP_CHECK_JOB_IF` (a group's first
-    attempt, the scheduled run and a staging push), needing no job, and reading no secret, through
-    the secrets context or a `secrets:` key, since a merge group runs a pull request's own copy.
-    VERDICT_JOB does not need it: its own check run is the required check, so the job is outside
-    ci-ok's accounting. A ci.yaml without ROUTER_JOB is held to none of this."""
+def check_public_scan_job(document: dict, problems: list) -> None:
+    """Rule 13. Keep the public scan independent on staging pushes and scheduled runs.
+    The trusted pull-request-head check stays in the separate pull_request_target workflow."""
     jobs = document.get("jobs") or {}
     if not isinstance(jobs, dict) or ROUTER_JOB not in jobs:
         return
     verdict = jobs.get(VERDICT_JOB) if isinstance(jobs.get(VERDICT_JOB), dict) else {}
     needed = verdict.get("needs") or []
     needed = {str(needed)} if isinstance(needed, str) else {str(need) for need in needed}
-    for check in MERGE_GROUP_CHECKS:
+    for check in HEAD_CHECK_WORKFLOWS:
         job = jobs.get(check)
         if not isinstance(job, dict):
-            problems.append(error(WORKFLOW, f"this file has no {check} job: no pull_request_target run comes on a "
-                                            f"merge group, so a group gets the check {check}, which main's ruleset "
-                                            f"and the merge bot read, only from a job of this file of that id"))
+            problems.append(error(WORKFLOW, f"this file has no {check} job: staging pushes and scheduled runs "
+                                            f"need the public scan independently of the trusted head check"))
             continue
         name = str(job.get("name", check))
-        if name != merge_group_check_name(check):
+        if name != public_scan_name(check):
             problems.append(error(WORKFLOW, f"job {check} carries `name: {squash(name)}`: give it "
-                                            f"`name: {merge_group_check_name(check)}`, so its check run is {check} "
-                                            f"on a merge group's first attempt alone"))
+                                            f"`name: {public_scan_name(check)}`"))
         condition = squash(str(job.get("if", "")))
         if condition.startswith("${{") and condition.endswith("}}"):
             condition = squash(condition[3:-2])
-        if condition != MERGE_GROUP_CHECK_JOB_IF:
+        if condition != PUBLIC_SCAN_JOB_IF:
             problems.append(error(WORKFLOW, f"job {check} carries `if: {condition}`: give it "
-                                            f"`if: {MERGE_GROUP_CHECK_JOB_IF}`, the conditions its name holds, so it "
-                                            f"runs on a merge group's first attempt, a scheduled run and a staging "
-                                            f"push, and nowhere else"))
+                                            f"`if: {PUBLIC_SCAN_JOB_IF}` so the scan runs on staging "
+                                            f"pushes and schedules, not on merge groups"))
         if job.get("needs"):
             problems.append(error(WORKFLOW, f"job {check} needs {job.get('needs')}: it needs no job, so no failure "
-                                            f"or skip elsewhere in the run withholds the check {check} from a group"))
+                                            f"or skip elsewhere withholds the staging scan"))
         if "secrets" in job or SECRETS_EXPRESSION.search(json.dumps(job)):
-            problems.append(error(WORKFLOW, f"job {check} reads a secret: a merge group runs a pull request's own "
+            problems.append(error(WORKFLOW, f"job {check} reads a secret: staging runs a branch's own "
                                             f"copy of this file, which could print it; the job runs the public "
                                             f"rules alone, and the deployment's list stays with "
-                                            f"{MERGE_GROUP_CHECKS[check]}"))
+                                            f"{HEAD_CHECK_WORKFLOWS[check]}"))
         if check in needed:
-            problems.append(error(WORKFLOW, f"job {VERDICT_JOB} needs {check}, whose own check run is the required "
-                                            f"check {check}: the verdict waits for nothing of it"))
+            problems.append(error(WORKFLOW, f"job {VERDICT_JOB} needs {check}, whose staging check the merge bot "
+                                            f"reads independently: the verdict waits for nothing of it"))
 
 
 
@@ -2193,7 +2184,7 @@ def check(documents: dict | None = None, reported_inputs: set[str] | None = None
     try:
         workflows = directory_workflows()
         if WORKFLOW in workflows:
-            check_merge_group_jobs(workflows[WORKFLOW], problems)
+            check_public_scan_job(workflows[WORKFLOW], problems)
             run_documents = workflow_documents(problems)
             check_staging_push_trigger(workflows[WORKFLOW], problems)
             check_cache_round_trip(run_documents, problems)

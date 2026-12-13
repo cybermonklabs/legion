@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for cancel-started-act.sh in each of its uses. For the `targets` step of ci.yaml that
+# Tests for cancel-started-act.sh in each of its uses. For the `pr-title` step of ci.yaml that
 # runs it over the merge-group runs the queue has replaced: what it does with a run list GitHub
 # refuses. It reads the list through gh-read.sh's gh_read, so a refusal the next attempt gets past
 # leaves it doing its work, and a list refused at every attempt still fails the step. Merge-group
@@ -193,7 +193,7 @@ reads() { cat "$work/$1.count" 2> /dev/null || echo 0; }
 # repository's name in place of that one's.
 runs_500="failed to get runs: HTTP 500 (https://api.github.com/repos/o/r/actions/workflows/397779729/runs?event=merge_group&exclude_pull_requests=true&per_page=100)"
 
-# The merge-group run list that the `targets` step of ci.yaml that cancels replaced runs reads:
+# The merge-group run list that the `pr-title` step of ci.yaml that cancels replaced runs reads:
 # the asking run, and the group of the same pull request the queue replaced with it, whose
 # branches carry the real shapes
 # (`gh-readonly-queue/main/pr-<n>-<parent sha>`).

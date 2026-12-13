@@ -29,29 +29,18 @@ import yaml
 # The directories walk does not enter. .codegraph is the launcher's CodeGraph index, which no
 # check reads.
 SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor", ".codegraph"}
-# The checks main's ruleset requires, by check run name, and the one list every checker reads them
-# from: ci-ok and pr-title, which .github/workflows/ci.yaml posts on every pull request and merge
-# group, and private-names, which .github/workflows/private-names.yaml posts on a pull request's
-# head and ci.yaml's private-names job on a merge group's first attempt.
-REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
-# The required checks another workflow posts on a pull request's head, each mapped to that
-# workflow, whose job of the check's own id is, with a ci.yaml job of that id, the only job that may
-# carry the check's name (check-workflow-files.sh, rule 9). A ci.yaml job of that id would run
-# where MERGE_GROUP_CHECK_JOB_IF holds, on a group's first attempt (MERGE_GROUP_CHECK_IF), a
-# scheduled run (SCHEDULE_IF), and a staging push (STAGING_PUSH_IF). It carries the name
-# merge_group_check_name gives it: the check on a group's first attempt, `<check> (schedule)` on
-# a scheduled run, and `<check> (staging)` on a staging push. GitHub evaluates no name for a
-# skipped job, which posts the expression's text instead. ci_workflow_rules.py's rule 13 holds
-# ci.yaml to that job.
-MERGE_GROUP_CHECKS = {"private-names": ".github/workflows/private-names.yaml"}
+# The ruleset checks and the additional check names the merge bot reads.
+REQUIRED_CHECKS = ("pr-title", "merge-bot")
+PROTECTED_CHECKS = (*REQUIRED_CHECKS, "ci-ok", "private-names")
+HEAD_CHECK_WORKFLOWS = {"private-names": ".github/workflows/private-names.yaml"}
 MERGE_GROUP_CHECK_IF = "github.event_name == 'merge_group' && github.run_attempt == '1'"
 SCHEDULE_IF = "github.event_name == 'schedule'"
 STAGING_PUSH_IF = "github.event_name == 'push'"
-MERGE_GROUP_CHECK_JOB_IF = f"({MERGE_GROUP_CHECK_IF}) || {SCHEDULE_IF} || {STAGING_PUSH_IF}"
+PUBLIC_SCAN_JOB_IF = f"{SCHEDULE_IF} || {STAGING_PUSH_IF}"
 
 
-def merge_group_check_name(check: str) -> str:
-    return (f"${{{{ {MERGE_GROUP_CHECK_IF} && '{check}' || {SCHEDULE_IF} && '{check} (schedule)' || "
+def public_scan_name(check: str) -> str:
+    return (f"${{{{ {SCHEDULE_IF} && '{check} (schedule)' || "
             f"{STAGING_PUSH_IF} && '{check} (staging)' || '{check} (not run)' }}}}")
 
 

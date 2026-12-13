@@ -24,7 +24,7 @@ Its `WORK_JOBS`, `TRAIN_PREFIX` and `TRAIN_ACTORS` declarations define the named
 | Route | Trigger | Selected population |
 | --- | --- | --- |
 | `pull_request` | Pull request | Impacted tests, except `slow` and `merge-group-placement` |
-| `group` | Merge group, merge-bot staging push or tree-check dispatch, or authorized train dispatch | Every required test, including `slow` and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
+| `group` | Merge-bot staging push or tree-check dispatch, or authorized train dispatch | Every required test, including `slow` and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
 | `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
 | `named` | Dispatch naming a work job | That class's whole eligible population, including `slow` and `merge-group-placement`; a native caller selects no Bazel tests |
@@ -32,12 +32,12 @@ Its `WORK_JOBS`, `TRAIN_PREFIX` and `TRAIN_ACTORS` declarations define the named
 Every route excludes `native-envoy-go` targets because a retained native caller runs every test they contain.
 No route selects `ci-inner` tests directly: their wrappers run them.
 The ask-card exclusions use these existing routes; they add no route.
-Ask-card runs on a reached pull-request selection, scheduled full and named `test-x86_64`, but not a merge group, train or manual-main full dispatch.
+Ask-card runs on a reached pull-request selection, scheduled full and named `test-x86_64`, but not staging, train or manual-main full dispatch.
 
 There are no workflow-level path filters: every change starts the workflow and the graph selects its tests.
 An edit of a pull request's title or body is checked by pr-title.yaml without rerunning CI.
-The only push trigger is for a merge-bot staging ref; the merge queue already tests a push to main on the tree it merges.
-The bypass checker dispatches main with `migration-base` when a push has no passing merge-group verdict.
+The only push trigger is for a merge-bot staging ref; the bot tests the staged tree before entering the merge queue.
+The bypass checker dispatches main with `migration-base` when the pushed head has no successful merge-bot check from the expected App on a merge group.
 The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
 
@@ -64,7 +64,7 @@ The [shared leg steps](ci-job-test-arm64.md#the-merge-bots-leg-evidence) bind an
 ## Graph selection and partitioning
 
 `.github/scripts/ci-targets/targets.py#select` queries tests in the impacted universe on pull requests, and `//...` on every other route.
-A merge group and the train request every required test, and Bazel's test cache answers the tests the change did not touch (root R6), so bazel-diff serves pull requests alone.
+Staging and train runs request every required test, and Bazel's test cache answers the tests the change did not touch, so bazel-diff serves pull requests alone.
 The impacted universe comes from bazel-diff over the base and head, each hashed in the current run.
 A base with no MODULE.bazel or a different .bazelversion uses `//...` instead.
 
@@ -90,8 +90,8 @@ A measured family limit includes setup, and a longer target deadline plus setup 
 
 ## Slow tests and placements
 
-Pull requests run the fast checks and merge groups run the slow ones.
-A test whose pull-request 90th percentile is above 600 seconds is `slow`: it runs in merge groups, not on pull requests.
+Pull requests run the fast checks and staging runs the slow ones.
+A test whose pull-request 90th percentile is above 600 seconds is `slow`: it runs on staging, not on pull requests.
 That is its placement, not a stopgap: `slow` names no fix issue and does not expire.
 Its table row must carry `slow: true` with the readings it was measured at while it still ran on pull requests: a `pr_p90_s` above 600 seconds, the source `pr_runs` and `pr_samples`, which the row keeps as evidence.
 `.github/scripts/ci-targets/targets.py#check_slow` refuses a `slow` tag whose row is not slow, a slow row whose test lacks the tag, a slow row missing that evidence, and a `pull_request` row read above 600 seconds that is not slow.
@@ -106,7 +106,7 @@ A pull-request sample must come from a completed success or failure leg in the c
 
 `merge-group-placement` is not a measured slow placement and needs no table row evidence.
 It preserves the placement of the two-build work and the worker image build.
-The real-cluster sandbox rigs that need a head-built image also keep their merge-group and daily placement.
+The real-cluster sandbox rigs that need a head-built image also keep their staging and daily placement.
 Nine targets have that placement; `slow` and `merge-group-placement` together are refused.
 The worker image is not a pull-request build; other image targets keep their own graph reach and any slow rows.
 
@@ -133,12 +133,12 @@ A ceiling is a bound, not a measured time: a check past it is stopped and fails 
 ## The comparison base
 
 The base is the commit the change merges onto, not an older branch-point commit and not the group ahead's head.
-`targets` writes `.github/scripts/edited-migrations-base.sh`'s answer to `base.txt`: the checked-out merge commit's first parent on a pull request, main's merge base under a group or staging push, or the dispatch's `migration-base` or merge base with main.
+`targets` writes `.github/scripts/edited-migrations-base.sh`'s answer to `base.txt`: the checked-out merge commit's first parent on a pull request, main's merge base under a staging push, or the dispatch's `migration-base` or merge base with main.
 A main dispatch must supply `migration-base`.
 The clone gate reads `inputs.migration-base` from the event payload as well, so a bypass run compares the pushed change's baseline with the commit before the push.
 Each leg exports the result as `LEGION_BASE_SHA` and points origin/main there for tests that read that ref.
-A group must check all entries from main through its head because the queue can merge preceding entries on that group's passing verdict.
-The priority check and pr-title's payload reader use that same range through .github/scripts/merge-group-entries.sh.
+The staging selection covers all entries from main through its head.
+The priority check and pr-title's payload reader use that range through .github/scripts/merge-group-entries.sh.
 
 `CI_COMPARISON_KIND=none` explicitly means there is no base.
 `.github/scripts/edited-migrations-base.sh` alone writes it, in place of a commit, for a run outside GitHub Actions that names no event; `.github/scripts/ci-leg.sh` exports it in place of `LEGION_BASE_SHA` and refuses it in Actions, since a run of ci.yaml always has its base.
@@ -161,7 +161,7 @@ On a schedule pr-title is named `pr-title (schedule)` and checks no pull-request
 Staging pushes name these checks `ci-ok (staging)`, `pr-title (staging)` and `private-names (staging)`.
 The `private-names` staging check uses public rules only and does not hold a private term-list secret.
 A skipped job's check is a pass, so the required-check name must not be attached to an event that checks nothing.
-The independent private-names check keeps the [merge-group shape](private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request) rather than joining the aggregate verdict.
+The independent private-names check runs on staging pushes and schedules, outside the aggregate verdict.
 
 ## Reading a scheduled run's coverage
 
@@ -176,13 +176,13 @@ The slow-tag check asks about the whole graph, so it runs in `targets`, which al
 Ordinary lint and harness checks are test targets instead.
 The inventory holds every test file to a target and each `ci-inner` target to its wrapper.
 
-The priority-conflicts step fails `targets` on a new conflict with an approved or queued `priority` pull request for a pull request, merge group or staging push.
+The priority-conflicts step fails `targets` on a new conflict with an approved or queued `priority` pull request for a pull request or staging push.
 It does not fail on a conflict already present between that pull request and main.
-The merge-group cancellation step reclaims replaced groups on their first attempt; the separate merge-group-removed workflow handles a group leaving without a replacement.
+The pr-title job cancels replaced merge-group runs on their first attempt; the separate merge-group-removed workflow handles a group leaving without a replacement.
 Changelog-fragment warnings and the [quality report](ci-job-lint.md#the-quality-report) are nonblocking.
 The quality report runs in its own harness pool; its wait is not the graph checks' verdict.
 
-`targets` uses `actions: write` for queue cancellation, `pull-requests: read` for priority conflicts and `contents: read` for checkout.
+`targets` uses `pull-requests: read` for priority conflicts and `contents: read` for checkout.
 It uses arm64 because querying the graph does not need x86_64 and the runner pools queue separately.
 
 ## The selection and the verdict

@@ -89,14 +89,13 @@ jobs:
   # The route, the base, the selection and its partition, and the checks that ask Bazel about the
   # whole tree. Every work job needs it, so a refused route (its first step fails) starts none.
   targets:
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
       JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       contents: read
-      # The cancel act (.github/scripts/cancel-started-act.sh) cancels the runs the queue replaced.
-      actions: write
       # priority-conflicts.sh reads the open pull requests labelled priority.
       pull-requests: read
     outputs:
@@ -115,16 +114,6 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/ci-targets"
           .github/scripts/ci-route.sh > "$RUNNER_TEMP/route"
-      # It decides nothing this run tests, so a failure of it fails no check.
-      # why: .github/ci-notes/ci-job-targets.md#whole-graph-checks-and-other-targets-steps
-      - name: Cancel the merge-group runs the queue replaced
-        if: github.event_name == 'merge_group' && github.run_attempt == '1'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_BRANCH: ${{ github.ref_name }}
-          RUN_ID: ${{ github.run_id }}
-        run: .github/scripts/cancel-started-act.sh
       # why: .github/ci-notes/ci-job-targets.md#whole-graph-checks-and-other-targets-steps
       - name: Check this change against every approved or queued priority pull request
         env:
@@ -240,6 +229,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       contents: read
+      actions: write
       issues: read
       pull-requests: read
     steps:
@@ -256,6 +246,17 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      # why: .github/ci-notes/ci-job-targets.md#whole-graph-checks-and-other-targets-steps
+      - name: Cancel the merge-group runs the queue replaced
+        if: github.event_name == 'merge_group' && github.run_attempt == '1'
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          STEP_TIMEOUT_MINUTES: 2
+          GH_TOKEN: ${{ github.token }}
+          HEAD_BRANCH: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+        run: .github/scripts/cancel-started-act.sh
 
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
         if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule' && github.event_name != 'push' # why: .github/ci-notes/ci-job-targets.md#the-merge-bots-staging-run
@@ -267,8 +268,8 @@ jobs:
   # why: .github/ci-notes/private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request
   private-names:
     # why: .github/ci-notes/ci-job-targets.md#routes-and-events
-    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || github.event_name == 'push' && 'private-names (staging)' || 'private-names (not run)' }} # why: .github/ci-notes/ci-job-targets.md#the-merge-bots-staging-run
-    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || github.event_name == 'push'
+    name: ${{ github.event_name == 'schedule' && 'private-names (schedule)' || github.event_name == 'push' && 'private-names (staging)' || 'private-names (not run)' }}
+    if: github.event_name == 'schedule' || github.event_name == 'push'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
@@ -721,7 +722,7 @@ jobs:
   ci-ok:
     name: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || github.event_name == 'push' && 'ci-ok (staging)' || 'ci-ok' }} # why: .github/ci-notes/ci-job-targets.md#the-merge-bots-staging-run
     needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, envoy-go-legs, envoy-go-race-docs]
-    if: ${{ always() && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || (github.event_name == 'workflow_dispatch' && inputs.merge-bot-intent != '')) }} # why: .github/ci-notes/ci-job-targets.md#the-merge-bots-staging-run
+    if: ${{ always() && github.event_name != 'merge_group' && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || (github.event_name == 'workflow_dispatch' && inputs.merge-bot-intent != '')) }} # why: .github/ci-notes/ci-job-targets.md#the-merge-bots-staging-run
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:

@@ -10,13 +10,9 @@ In the text moved here, "this workflow" and "here" refer to that workflow.
 Main's merge queue builds each group on top of the group below it, and keeps the group's branch,
 `gh-readonly-queue/<base>/pr-<n>-<parent sha>`, at the group's head while the group is in the
 queue; it deletes that branch when the group leaves, merged or removed (a failing check, a
-conflict, a person's dequeue). A removed group's ci.yaml merge-group run tests a tree that will
-not land, and nothing else ends it: it keeps its runners to the end and decides nothing. That
-runner time is what this workflow takes back, for the case ci.yaml's own cancel act cannot see.
-That act, the `targets` step "Cancel the merge-group runs the queue replaced", cancels the older
-groups of a pull request when a new group of it starts
-([targets' queue step](ci-job-targets.md#whole-graph-checks-and-other-targets-steps)), and a
-pull request that left the queue builds no new group.
+conflict, a person's dequeue). A removed group's ci.yaml run no longer gates a merge.
+The `pr-title` job cancels older runs of a pull request when its next group starts.
+This workflow handles a group that leaves without a replacement.
 
 The workflow this one replaces ran on `pull_request_target` with the activity
 type `dequeued`. GitHub stops starting `pull_request_target` runs under its default Actions
@@ -49,10 +45,9 @@ group:
   both succeed and both show the group's branch gone or at a commit other than the run's head.
   A branch the queue made again under the same name keeps its new run.
 - It never posts a conclusion that decides a group: a `delete` run's checks attach to the default
-  branch's commit, never to the group's head, and a force-cancel leaves the cancelled run's
-  `if: always()` steps skipped, so that run posts no ci-ok.
-- A merged group's run is never cancelled: it tested the tree that landed, and its ci-ok is what
-  let the merge happen. The act counts a run merged when the base's tip contains its head.
+  branch's commit, never to the group's head.
+- A merged group's run is never cancelled: the act counts a run merged when the base's tip
+  contains its head.
 - It does not poll: it is one short job per deleted branch.
 - A read GitHub still refuses after gh-read.sh's ladder cancels nothing and ends the job red, with
   an `::error::` line that starts with `UNKNOWN: read refused:` and names the read.

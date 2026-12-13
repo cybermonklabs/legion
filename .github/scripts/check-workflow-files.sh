@@ -58,7 +58,7 @@
 #      a scope added to a called workflow alone stops every run of its caller with no signal on the
 #      head. A caller with no `permissions` anywhere passes GitHub's
 #      default, which this check cannot read, so it is refused too.
-#   9. a job that a check main's ruleset requires is named for, read from its `name:` or, where it
+#   9. a job named for a check the ruleset or merge bot reads, from its `name:` or, where it
 #      has none, its job id, as GitHub names it: named so as a plain word while it carries an
 #      `if:` (where the `if:` skips it, its check run, of that name, reads as a pass); named so by
 #      a name expression whose first arm yields the check and whose job `if:` is not the first
@@ -76,15 +76,15 @@
 #      condition) is held to its `if:` as any other is but sets no condition for the other jobs of its
 #      file, since such a check holds no pull request out of the queue. A job that can carry such a
 #      check's name, plainly or as a literal of its name expression, is refused unless it is that
-#      check's job in the workflow workflow_paths.MERGE_GROUP_CHECKS maps it to (private-names.yaml
+#      check's job in the workflow workflow_paths.HEAD_CHECK_WORKFLOWS maps it to (private-names.yaml
 #      for private-names) or ci.yaml's job of that id, or its workflow runs only when another calls
 #      it, whose check runs carry the caller job's name in front: any other job a pull request runs,
 #      if: or none, would post a passing check of that name. A name built another way (a format()
 #      call, a matrix value, `private-${{ 'names' }}`) is not read, and a pull request runs its own
 #      copy of this rule, so the rule holds for a pull request that leaves it as main has it, and the
-#      review of a pull request's workflow files holds back a hostile one. And a workflow
-#      that calls ci.yaml must name a job for ci-ok: its call posts `<job> / ci-ok`, which no
-#      ruleset reads, so only a job of its own holds the queue while the call runs.
+#      review of a pull request's workflow files holds back a hostile one. A workflow that calls
+#      ci.yaml must name a job for ci-ok: its call posts `<job> / ci-ok`, which the merge bot does
+#      not read as the caller's verdict.
 #  10. in ci.yaml and every workflow of this repository it reaches through its calls (the run a
 #      pull request and the merge queue get), a line of a step's `run:` that runs `bun test`, or
 #      `bun run` of a script whose name starts with `test`, other than under
@@ -122,10 +122,8 @@
 # The numbers 15 and 16 are not used.
 #  12. ci.yaml's push trigger when it is not exactly the branch filter automation/merge-bot/**:
 #      extra filters could suppress a staging run or start CI for another push;
-#  13. a ci.yaml with no job of the id of a check another workflow posts on a pull request's head
-#      (workflow_paths.MERGE_GROUP_CHECKS: private-names), which a merge group gets from no other
-#      run, and such a job named other than merge_group_check_name gives, with another `if:` than
-#      MERGE_GROUP_CHECK_JOB_IF, with needs, reading a secret, or needed by ci-ok;
+#  13. a ci.yaml without the private-names public scan for staging pushes and scheduled runs, or
+#      with a different name or condition, with needs, reading a secret, or needed by ci-ok;
 #  14. a cache family the fill workflow (ci-caches.yaml) saves under
 #      another key or other paths than its restores name, one no workflow but a fill workflow
 #      restores (a composite action's restore counts), a restore of a family no save writes, a
@@ -176,7 +174,7 @@ import yaml
 import ci_workflow_rules
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
 from postgres_service_steps import SETTINGS, check_postgres_services, service_command
-from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, KeyMarkLoader, events,
+from workflow_paths import (HEAD_CHECK_WORKFLOWS, MERGE_GROUP_CHECK_IF, PROTECTED_CHECKS, KeyMarkLoader, events,
                             key_mark, mapping_get, one_line, repeated_keys, scalar)
 
 WORKFLOWS = Path(".github/workflows")
@@ -445,21 +443,21 @@ def name_arms(name: str) -> list[tuple[str, str]] | None:
 
 
 def check_check_posters(path: Path, jobs: dict) -> None:
-    """Rule 9's poster rule, which the header says: of the jobs that can carry a MERGE_GROUP_CHECKS
-    name, only that check's job in the workflow MERGE_GROUP_CHECKS maps it to, and ci.yaml's job of
+    """Rule 9's poster rule, which the header says: of the jobs that can carry a HEAD_CHECK_WORKFLOWS
+    name, only that check's job in the workflow HEAD_CHECK_WORKFLOWS maps it to, and ci.yaml's job of
     the same id, may; any other job a pull request runs would post a passing check of that name. A
     workflow that runs only when another calls it is not read: its check runs carry the caller
     job's name in front."""
     for job_id, job in jobs.items():
         if not isinstance(job, dict):
             continue
-        for check in sorted(carried_names(job_name(job_id, job)) & set(MERGE_GROUP_CHECKS)):
-            posters = {(MERGE_GROUP_CHECKS[check], check), (str(WORKFLOWS / "ci.yaml"), check)}
+        for check in sorted(carried_names(job_name(job_id, job)) & set(HEAD_CHECK_WORKFLOWS)):
+            posters = {(HEAD_CHECK_WORKFLOWS[check], check), (str(WORKFLOWS / "ci.yaml"), check)}
             if (path.as_posix(), str(job_id)) not in posters:
                 problem(path, f"{path}: job '{job_id}' can carry the name {check}, which only "
-                              f"{MERGE_GROUP_CHECKS[check]}'s job {check} and .github/workflows/ci.yaml's job "
+                              f"{HEAD_CHECK_WORKFLOWS[check]}'s job {check} and .github/workflows/ci.yaml's job "
                               f"{check} may post: a job of any other workflow a pull request runs would post "
-                              f"a passing check of that name, which main's ruleset requires." + limits(path))
+                              f"a passing check of that name, which the merge bot reads." + limits(path))
 
 
 def check_one_condition(path: Path, jobs: dict) -> None:
@@ -477,21 +475,21 @@ def check_one_condition(path: Path, jobs: dict) -> None:
         name = job_name(job_id, job)
         given = "its `name:`" if "name" in job else "its job id, which GitHub names a job by when it has no `name:`"
         if "${{" not in name:
-            if name in REQUIRED_CHECKS and own:
-                problem(path, f"{path}: job '{job_id}' is named {name} by {given}, a check main's "
-                              f"ruleset requires, as a plain word, and carries an `if:`, so where "
+            if name in PROTECTED_CHECKS and own:
+                problem(path, f"{path}: job '{job_id}' is named {name} by {given}, a check the "
+                              f"ruleset or merge bot reads, as a plain word, and carries an `if:`, so where "
                               f"that `if:` skips the job its check run {name} reads as a pass. Write "
                               f"the `if:` into the name: `${{{{ <if> && '{name}' || '<another "
                               f"name>' }}}}`." + limits(path))
             continue
-        yields = carried_names(name) & set(REQUIRED_CHECKS)
+        yields = carried_names(name) & set(PROTECTED_CHECKS)
         if not yields:
             continue
         arms = name_arms(name)
-        required = {i for i, (_, named) in enumerate(arms or []) if named in REQUIRED_CHECKS}
+        required = {i for i, (_, named) in enumerate(arms or []) if named in PROTECTED_CHECKS}
         if arms is None or required - {0, len(arms) - 1} or (0 in required and len(arms) > 4):
             problem(path, f"{path}: job '{job_id}' carries `name: {name}`, which can evaluate to "
-                          f"{', '.join(sorted(yields))}, a check main's ruleset requires, in a form "
+                          f"{', '.join(sorted(yields))}, a check the ruleset or merge bot reads, in a form "
                           f"this rule does not read. Write it as `${{{{ <if> && '<check>' || "
                           f"'<another name>' }}}}`, with the job's `if:` as its condition, or as "
                           f"`${{{{ <condition> && '<check>' || <second condition> && '<another name>' "
@@ -508,8 +506,8 @@ def check_one_condition(path: Path, jobs: dict) -> None:
         runs = wanted if not middle else f"({wanted}) || " + " || ".join(condition for condition, _ in middle)
         if runs != own:
             named_else = "".join(f", and {named} where `{condition}` holds" for condition, named in middle)
-            problem(path, f"{path}: job '{job_id}' is named {check}, a check main's ruleset "
-                          f"requires, where `{wanted}` holds{named_else}, and runs where "
+            problem(path, f"{path}: job '{job_id}' is named {check}, a check the ruleset or merge "
+                          f"bot reads, where `{wanted}` holds{named_else}, and runs where "
                           f"{f'`{own}` holds' if own else 'nothing skips it (it has no `if:`)'}. "
                           f"GitHub evaluates the name only where the job runs, so its `if:` must be "
                           f"`{runs}`, or the check is posted where it should not be, or "
@@ -522,9 +520,8 @@ def check_one_condition(path: Path, jobs: dict) -> None:
     calls_ci = any(isinstance(job, dict) and str(job.get("uses", "")).strip() == CI_WORKFLOW for job in jobs.values())
     if calls_ci and not verdict_named:
         problem(path, f"{path}: a job of this workflow calls {CI_WORKFLOW[2:]}, whose own verdict is "
-                      f"posted as `<job> / {CI_VERDICT}`, which main's ruleset does not read, and no "
-                      f"job of this workflow is named for {CI_VERDICT}, so nothing holds the pull "
-                      f"request out of the queue while the call runs. Name the job that holds it "
+                      f"posted as `<job> / {CI_VERDICT}`, which is not the caller's verdict, and no "
+                      f"job of this workflow is named for {CI_VERDICT}. Name the job that holds it "
                       f"`${{{{ <if> && '{CI_VERDICT}' || '<another name>' }}}}`." + limits(path))
     if holder is None:
         return
@@ -943,8 +940,8 @@ print(
     f"rule 11 read none"
 )
 print(
-    f"{ROUTER} admits only the merge-bot staging push, keeps a merge-group job for "
-    f"each check another workflow posts on a pull request, and its workflows restore only what a "
+    f"{ROUTER} admits only the merge-bot staging push, keeps the public scan for staging and "
+    f"schedules, and its workflows restore only what a "
     f"fill saves under the same key and paths; ci-caches.yaml fills only what a workflow restores and "
     f"runs the browser-binaries fill's texts; " + "; ".join(rule_report)
     + "; and the results workflows hold rule 19"
