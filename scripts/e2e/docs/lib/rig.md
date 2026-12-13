@@ -10,7 +10,7 @@ Some call sites that [`lib/loopback-dsn.py`](./loopback-dsn.md#libloopback-dsnpy
 ```
 
 The caller sets `root` (the checkout), `work` (the run's scratch directory), `evidence` (each service started by `start_process` logs to `$evidence/logs/<name>.log`) and `timeout_hook` (empty, or a function a timed-out wait runs before it fails), and defines `note` and `fail`, which exits.
-A caller that sweeps, or checks that no process of its run remains, also exports `LEGION_E2E_RUN=$work` once its transcript runs, and names it in every start that gives its program exactly the settings it names (`env -i`, a `--setting` list, `start_with_settings`): the processes that carry that mark, or a daemon pane's `XDG_CONFIG_HOME` under `$work`, are the run's ([`marked_processes`](./process-tree.md#libprocess-treesh)), and no process that only works under `$work` or names it on its command line is.
+A caller that sweeps, or checks that no process of its run remains, also exports `LEGION_E2E_RUN=$work` once its transcript runs, names it in every start that gives its program exactly the settings it names (`env -i`, a `--setting` list, `start_with_settings`), and gives it to every pane of a tmux daemon it starts (`runtime.tmux.pane_env`, since a pane inherits no `LEGION_*` name of the daemon's): the processes that carry that mark are the run's ([`marked_processes`](./process-tree.md#libprocess-treesh)), and no process that only works under `$work` or names it on its command line is.
 Stage 1 calls `real_bin_path`, `keep_port`, `start_kept` and `held_only_by`.
 
 Each item below names a function, then what it does.
@@ -119,11 +119,19 @@ Each item below names a function, then what it does.
   symlinks `DEST/NAME` to the real `NAME` binary `mise which NAME` resolves in the caller's own environment, for every `NAME`, and prints `DEST`:
   a devbox's own `jj` resolves through a shim chain that a pane's relocated `HOME` (`make_omp_home`) breaks, since mise has no pin for a directory whose global config a relocated `HOME` hides
   — `jj`'s own shim hands the call straight back to itself, exit 127.
-  tmux also breaks for the daemon itself, which runs it with the pane environment's allow-list alone:
-  under the daemon's tmux environment, which moves the XDG directories under the state directory (a relocated `HOME` has the same effect), a shimmed tmux run from a directory under the operator's real `HOME` finds that `HOME`'s mise config as a parent directory's config with no trust record, and exits 1, which the daemon's boot reads as a failed scrub of its private server's environment, not as no server, so boot refuses.
-  Where mise pins no `NAME`, as on a host whose mise pins none of these tools, such as a Legion issue pod, `DEST/NAME` links to the first `NAME` on `PATH` that is the program itself ([`first_native`](./process-tree.md#libprocess-treesh)), past the wrapper scripts such a host puts first (a pod's `/opt/legion/bin/gh` and `jj`), since the daemon's boot refuses a first `gh` that is a script;
+  tmux also breaks for the daemon itself, which runs the first tmux on its own PATH past its launcher directory, under the pane environment:
+  under a relocated `HOME`, a shimmed tmux run from a directory under the operator's real `HOME` finds that `HOME`'s mise config as a parent directory's config with no trust record, and exits 1, which the daemon's boot reads as a failed scrub of its private server's environment, not as no server, so boot refuses.
+  Where mise pins no `NAME`, as on a host whose mise pins none of these tools, such as a Legion issue pod, `DEST/NAME` links to the first `NAME` on `PATH` that is the program itself ([`first_native`](./process-tree.md#libprocess-treesh)), past the wrapper scripts such a host puts first (a pod's `/opt/legion/bin/gh` and `jj`), since the daemon's boot refuses a `gh` past its launcher directory that is a script;
   it refuses, naming both reasons, where no `NAME` on `PATH` is the program itself either.
   mise pins no `NAME` where `mise which NAME` fails saying `NAME is not a mise bin` and `mise ls --current --missing` names no pin mise has not installed, since mise says the same words for a pin it has not installed.
   Every other failure of `mise which NAME`, as under a config mise does not trust or cannot read, and a pin not installed each stop the run, naming `NAME` and mise's own words, with no link made, so a host whose mise pins `NAME` never takes another `NAME`; mise's stderr never reaches a link, whose target is what mise prints on stdout.
-  Stage 1 prepends `real_bin_path "$work/realbin" tmux` to its daemon's PATH when its first tmux is a script or mise itself, and keeps a real tmux binary, such as CI's apt tmux, otherwise.
-  The Claude Code backend proof prepends the directory returned by `real_bin_path "$work/realbin" gh jj tmux bun` to its daemon's PATH.
+  A tmux daemon's own PATH must lead with its launcher directory, `<state_dir>/bin` (`legion_path`, `tmux.CheckLauncherFirst`), so this directory goes behind that one and ahead of the rest of the caller's PATH, which stays (`PATH="$(legion_path "$state_dir" "$(real_bin_path "$work/realbin" gh jj tmux):$PATH")"`):
+  Stage 1 adds `real_bin_path "$work/realbin" tmux` to its daemon's PATH when its first tmux is a script or mise itself, and keeps a real tmux binary, such as CI's apt tmux, otherwise;
+  the Claude Code backend proof adds `real_bin_path "$work/realbin" gh jj tmux bun` behind its launcher directory
+
+- `legion_path STATE_DIR [PATH]`
+
+  prints the PATH a daemon whose `state_dir` is STATE_DIR starts under: its launcher directory, `STATE_DIR/bin`, and then PATH, the caller's own `$PATH` where it names none.
+  A tmux daemon's boot and `legion config check` both refuse a PATH that does not lead with that directory (`tmux.CheckLauncherFirst`), since every pane's gh, git and jj are the wrappers the daemon writes there and an agent finds them on PATH, and a `runtime.tmux.pane_env` PATH is held to the same rule.
+  It makes no directory: the daemon writes its own at its first boot.
+  The operator walkthrough recorder (`docs/site/media/walkthroughs/legion-operator/record-casts.sh`) starts its daemon under it, with its own tools behind the launcher directory, and names `LEGION_E2E_RUN` and the panes' XDG directories in its `runtime.tmux.pane_env`.

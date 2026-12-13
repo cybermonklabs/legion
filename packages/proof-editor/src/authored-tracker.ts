@@ -252,8 +252,9 @@ export function markAsTyped(state: EditorState, tr: Transaction, from: number, t
  * start from the document the keystroke was typed into, change it, and be the reader's own
  * edit; a keystroke no edit followed is dropped there, so it never marks a later change's text.
  *
- * A one-line `insertText` over a selection inside one text block is the browser's edit, but its DOM
- * diff can keep letters shared with the selected text and offer only part of the input to
+ * A one-line `insertText` over a selection inside one text block is the browser's edit, except
+ * over the selections `./trailing-newline-input.ts` types through `handleTextInput` itself, but
+ * its DOM diff can keep letters shared with the selected text and offer only part of the input to
  * `handleTextInput`. The plugin records that beforeinput's full text and marks exactly the run it
  * leaves at the selection's mapped start (`selectedInputRange`), without preventing the edit.
  * A typed key's data there is its one character. An inserted `pa` over `pha` inside `Alpha` marks
