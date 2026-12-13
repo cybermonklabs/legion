@@ -11,4 +11,7 @@ paths:
   - packages/envoy/internal/dispatch/prompttags
   - packages/envoy/internal/dispatch/writingcheck/plainwords
   - packages/envoy/dispatchwire
+  - packages/envoy/dispatchwire/blocks
+  - packages/envoy/dispatchwire/doctree
+  - packages/envoy/dispatchwire/events
 ---
