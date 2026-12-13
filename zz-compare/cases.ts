@@ -533,16 +533,20 @@ export function item37Texts(): TextSpec[] {
 
 /** Plan item 37's closed-family gate over the generated plans: each combination of the declared
  *  piece dimensions (`PIECE_*`), of the empty-first-block ones (`EMPTY_FIRST_*`), of spec v92's
- *  after-code ones (`AFTER_CODE_*`) and of plan v156's definition and tight-quote ones
- *  (`DEFINITION_*`, `TIGHT_QUOTE_*`) is one cell, each cell is one text of the set, and each text
- *  has a caret Enter, Tab and Shift+Tab case, and Tab and Shift+Tab selections where two of its
- *  items have places. `coverage` in run.ts and the fixtures fail on any error. */
+ *  after-code ones (`AFTER_CODE_*`), of plan v156's definition and tight-quote ones
+ *  (`DEFINITION_*`, `TIGHT_QUOTE_*`), of plan v161's chain-held descendants (`H_CHAIN_SHAPES`)
+ *  and of plan v165's raw-intent inputs (`RAW_INTENT_INPUTS`) is one cell, each cell is one text
+ *  of the set, and each text has a caret Enter, Tab and Shift+Tab case, and Tab and Shift+Tab
+ *  selections where two of its items have places; and each raw-intent row's exact offset has an
+ *  Enter case of its text. `coverage` in run.ts and the fixtures fail on any error. */
 export function pieceFamilyErrors(plans: readonly TextPlan[]): string[] {
   const errors: string[] = [];
   const pieceCells = pieceMatrix().cells;
   const emptyCells = emptyFirstMatrix().cells;
   const afterCodeCells = afterCodeMatrix().cells;
   const definitionQuoteCells = definitionQuoteMatrix().cells;
+  const hChainCells = hChainMatrix().cells;
+  const rawIntentCells = rawIntentMatrix().cells;
   for (const layout of PIECE_LAYOUTS)
     for (const piece of PIECE_KINDS)
       for (const padding of PIECE_PADDINGS)
@@ -571,7 +575,13 @@ export function pieceFamilyErrors(plans: readonly TextPlan[]): string[] {
         for (const padding of TIGHT_QUOTE_PADDINGS)
           if (definitionQuoteCells.filter((cell) => cell.family === "quote" && cell.holder === holder && cell.marker === marker && cell.spacing === spacing && cell.padding === padding).length !== 1)
             errors.push(`tight-quote cell ${holder}/${marker}/${spacing}/${padding} is not one cell`);
-  const cells = [...pieceCells, ...emptyCells, ...afterCodeCells, ...definitionQuoteCells];
+  for (const shape of H_CHAIN_SHAPES)
+    if (hChainCells.filter((cell) => cell.shape === shape).length !== 1)
+      errors.push(`h-chain cell ${shape} is not one cell`);
+  for (const input of RAW_INTENT_INPUTS)
+    if (rawIntentCells.filter((cell) => cell.input === input).length !== 1)
+      errors.push(`raw-intent cell ${input} is not one cell`);
+  const cells = [...pieceCells, ...emptyCells, ...afterCodeCells, ...definitionQuoteCells, ...hChainCells, ...rawIntentCells];
   const seen = new Set<string>();
   for (const { textId } of cells) {
     if (seen.has(textId)) errors.push(`piece-family cell repeated: ${textId}`);
@@ -587,6 +597,12 @@ export function pieceFamilyErrors(plans: readonly TextPlan[]): string[] {
     for (const family of required)
       if (!plan.cases.some((each) => `${each.key} ${each.scope}` === family))
         errors.push(`piece-family cell has no ${family}: ${textId}`);
+  }
+  for (const { caret, input, row } of RAW_INTENT_ROWS) {
+    const textId = rawIntentCells.find((cell) => cell.input === input)?.textId;
+    const plan = plans.find(({ spec }) => spec.id === textId);
+    if (plan !== undefined && !plan.cases.some((each) => each.key === "Enter" && each.scope !== "selection" && offsetOf(plan.items, each.from) === caret))
+      errors.push(`raw-intent row ${row} has no Enter at ${caret}: ${textId}`);
   }
   return errors;
 }
@@ -868,6 +884,101 @@ export function definitionQuoteMatrix(): { readonly cells: DefinitionQuoteCell[]
             text: `${holder === "item" ? "- " : ""}>${spacing === "space" ? " " : ""}${token}${padding === "tab" ? "\t" : " "}> ${token} b`,
           });
         }
+  return { cells, texts };
+}
+
+/** Plan v161's family, after plan v156's group so that every earlier id stays: an empty marker
+ *  line right under Alpha's words, which the box reads as an empty item that holds Bravo
+ *  (difference (2)) and raw GFM as Alpha's heading underline, then Bravo's own sublist holding
+ *  Charlie (`H_CHAIN_SHAPES`): bullets (`plain`), numbered descendants (`numbered`), in a quote
+ *  (`quoted`) and with a blank line before Charlie (`blank`). Reviewer fixture v39's H-chain-end,
+ *  H-chain-end-num, H-chain-end-quote, H-chain-end-blank and H-chain-start rows are keys at
+ *  places of these texts byte for byte. */
+export const H_CHAIN_SHAPES = ["plain", "numbered", "quoted", "blank"] as const;
+export interface HChainCell {
+  readonly shape: (typeof H_CHAIN_SHAPES)[number];
+  readonly textId: string;
+}
+
+export function hChainMatrix(): { readonly cells: HChainCell[]; readonly texts: TextSpec[] } {
+  const cells: HChainCell[] = [];
+  const texts: TextSpec[] = [];
+  for (const shape of H_CHAIN_SHAPES) {
+    const numbered = shape === "numbered";
+    const kind: Kind = numbered ? "mixed" : "bullet";
+    const textId = `${kind}/dimensions/h-chain/${shape}`;
+    const lines = [
+      "- Alpha",
+      "  - ",
+      numbered ? "    1. Bravo" : "    - Bravo",
+      ...(shape === "blank" ? [""] : []),
+      numbered ? "       1. Charlie" : "      - Charlie",
+    ];
+    cells.push({ shape, textId });
+    texts.push({
+      id: textId,
+      kind,
+      shape: "dimensions-h-chain",
+      text: lines.map((line) => (shape === "quoted" ? `> ${line}` : line)).join("\n"),
+    });
+  }
+  return { cells, texts };
+}
+
+/** Plan v164 and v165's family, after plan v161's group so that every earlier id stays: reviewer
+ *  fixture v43's N1 and N2 inputs (`RAW_INTENT_INPUTS`), where the box reads an item at the
+ *  newline key's marker that raw GFM reads in another item, or as words or a heading underline
+ *  of the item above. Each of the fourteen N rows (`RAW_INTENT_ROWS`) is the newline key at an
+ *  exact offset of one of these texts; an offset at no named place of its text is one of that
+ *  text's exact carets. */
+export const RAW_INTENT_INPUTS = [
+  "num", "bul-num", "star-num", "chain-para", "chain-para-star", "num-quote",
+  "dash-chain", "num-start", "star-start", "plus-start", "star-chain-dash", "para-sublist",
+] as const;
+export const RAW_INTENT_ROWS: readonly { readonly row: string; readonly input: (typeof RAW_INTENT_INPUTS)[number]; readonly caret: number }[] = [
+  { caret: 19, input: "num", row: "N1-num-end" },
+  { caret: 16, input: "bul-num", row: "N1-bul-num-end" },
+  { caret: 15, input: "bul-num", row: "N1-bul-num-start" },
+  { caret: 14, input: "star-num", row: "N1-star-num-end" },
+  { caret: 14, input: "chain-para", row: "N1-chain-para-end" },
+  { caret: 13, input: "chain-para-star", row: "N1-chain-para-star" },
+  { caret: 25, input: "num-quote", row: "N1-num-end-quote" },
+  { caret: 18, input: "dash-chain", row: "N1-dash-chain-end" },
+  { caret: 17, input: "dash-chain", row: "N1-dash-chain-start" },
+  { caret: 21, input: "num-start", row: "N2-num-start" },
+  { caret: 15, input: "star-start", row: "N2-star-start" },
+  { caret: 15, input: "plus-start", row: "N2-plus-start" },
+  { caret: 14, input: "star-chain-dash", row: "N2-star-chain-dash" },
+  { caret: 21, input: "para-sublist", row: "N2-para-sublist" },
+];
+export interface RawIntentCell {
+  readonly input: (typeof RAW_INTENT_INPUTS)[number];
+  readonly textId: string;
+}
+
+export function rawIntentMatrix(): { readonly cells: RawIntentCell[]; readonly texts: TextSpec[] } {
+  const inputs: Record<(typeof RAW_INTENT_INPUTS)[number], readonly [kind: Kind, text: string, carets: readonly { readonly item: number; readonly offset: number }[]]> = {
+    "bul-num": ["mixed", "- A\n  1. \n  2. C", [{ item: 0, offset: 15 }]],
+    "chain-para": ["bullet", "- A\n  - \n    C", [{ item: 0, offset: 14 }]],
+    "chain-para-star": ["bullet", "- A\n  *\n    C", []],
+    "dash-chain": ["mixed", "- A\n  - -\n    2. C", [{ item: 1, offset: 17 }]],
+    num: ["numbered", "1. A\n   1. \n   2. C", []],
+    "num-quote": ["numbered", "> 1. A\n>    1. \n>    2. C", []],
+    "num-start": ["numbered", "1. A\n   1. \n      1. C", []],
+    "para-sublist": ["bullet", "- A\n  - \n    B\n    - D", []],
+    "plus-start": ["bullet", "+ A\n  + \n    + C", []],
+    "star-chain-dash": ["bullet", "- A\n  *\n    - C", []],
+    "star-num": ["mixed", "- A\n  *\n  2. C", []],
+    "star-start": ["bullet", "* A\n  * \n    * C", []],
+  };
+  const cells: RawIntentCell[] = [];
+  const texts: TextSpec[] = [];
+  for (const input of RAW_INTENT_INPUTS) {
+    const [kind, text, carets] = inputs[input];
+    const textId = `${kind}/dimensions/raw-intent/${input}`;
+    cells.push({ input, textId });
+    texts.push({ ...(carets.length > 0 ? { carets } : {}), id: textId, kind, shape: "dimensions-raw-intent", text });
+  }
   return { cells, texts };
 }
 
@@ -1479,7 +1590,7 @@ export function generateTexts(): TextSpec[] {
     texts.push(spec);
   }
   // No spec v92 text is dropped as a repeat: checks outside this tool name each by its id.
-  texts.push(...afterCodeMatrix().texts, ...specV92Texts(), ...sameLineQuoteTexts(), ...definitionQuoteMatrix().texts);
+  texts.push(...afterCodeMatrix().texts, ...specV92Texts(), ...sameLineQuoteTexts(), ...definitionQuoteMatrix().texts, ...hChainMatrix().texts, ...rawIntentMatrix().texts);
   return texts;
 }
 
@@ -1924,8 +2035,10 @@ export function planSet(placesOfText: (text: string) => ItemPlaces[]): {
   const v92 = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/spec-v92/"));
   const sameLineQuote = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/same-line-quote/"));
   const definitionQuote = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/definition-quote/"));
-  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote].includes(-1)) throw new Error("the first text of an appended group is missing");
-  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, plans.length];
+  const hChain = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/h-chain/"));
+  const rawIntent = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/raw-intent/"));
+  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent].includes(-1)) throw new Error("the first text of an appended group is missing");
+  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, v92, sameLineQuote, definitionQuote, hChain, rawIntent, plans.length];
   for (const group of starts.slice(1).map((end, index) => plans.slice(starts[index], end))) {
     for (const casesOf of phases) {
       for (const plan of group) {

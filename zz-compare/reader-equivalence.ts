@@ -1,0 +1,700 @@
+// The box's reading of a list's Markdown source (`textarea-list-source.ts`) at a checkout,
+// compared with the readings of two pinned references, the sequential reader of e8f39140 and the
+// reader of 3b38c073, and the checkout's whole-text reads on outlines of growing length:
+//
+//   bun reader-equivalence.ts --root <checkout> --reference-sequential <file> \
+//     --reference-current <file> --out <report.json> [--control raw]
+//
+// <checkout> holds the reader under test at `SOURCE`, with its dependencies installed. Each
+// reference is `SOURCE`'s bytes at its pinned commit, a file anywhere: the run imports it from a
+// copy beside the checkout's own `SOURCE`, and refuses a file whose git blob id is not the pinned
+// one, so no other code stands in for a reference.
+//
+// For each text the run compares what the keys read: `boxBlocks`, every node with its kind,
+// fields and place; the lines `isEmptyItemChain` holds; and every line's `sourceLine`, with
+// `codeBlanks.columnsAt` read at each offset of the line up to the blanks' end. A reading that
+// throws is never equal to another: a reference's throw stops the run, and the checkout's is a
+// difference. The sets, each read whole, repeats included:
+//
+// - `audit`: the 51,864 texts the audit's `chains-fuzz.ts` read with seed 1, regenerated here
+//   (`auditTexts`), and `generated`: `generateTexts()` of cases.ts. The checkout must read each
+//   as both references do.
+// - `known`: the two texts the references read otherwise (`KNOWN`), and `stairs`: the outlines of
+//   `FAMILIES` at 10 and 40 units. The checkout must read each as 3b38c073 does, and as e8f39140
+//   does wherever e8f39140 reads it as 3b38c073 does; each text it reads otherwise is listed.
+//
+// The run also counts the whole texts the checkout's reader reads for each family at 10, 20
+// and 40 units. Each count must be above 0. A family whose count rises from 10 to 20 to 40 units
+// fails, and so does a throw while the reads are counted; a count that changes otherwise is
+// listed as `varying`.
+//
+// `--control raw` reads one chain text, `CONTROL_WITNESS`, with the checkout's `readerBlocks` in
+// place of its `boxBlocks`, a reading that leaves out the box's empty item, against both
+// references' `boxBlocks`, and nothing else: it must find that the text reads otherwise.
+//
+// Exit 0: every text reads the same and no family grows. Exit 1: some text reads otherwise, the
+// first printed and written with both readings, or some family grows, or the checkout's reader
+// throws while counted. Exit 2: the run could not judge, for a bad argument, a reference that is
+// not the pinned one or that throws, a failed import, a set that is empty or not wholly compared,
+// or a family with no whole-text read counted.
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import type { spyOn } from "bun:test";
+import { generateTexts } from "./cases.ts";
+
+const SOURCE = "packages/dispatch/web/src/features/conversation/textarea-list-source.ts";
+
+const REFERENCES = {
+  sequential: {
+    blob: "dc1ee17b3f234ad48b50d0fc044267a0950bb700",
+    commit: "e8f39140b364326075a801a3c4406358cf9fbea8",
+    flag: "--reference-sequential",
+  },
+  current: {
+    blob: "3b6ea64c52eda2bfa676e45a3cb77bc57da5870d",
+    commit: "3b38c0733bad81450ac7569ea781d99db5e4c17a",
+    flag: "--reference-current",
+  },
+} as const;
+type ReferenceName = keyof typeof REFERENCES;
+const REFERENCE_NAMES = ["sequential", "current"] as const satisfies readonly ReferenceName[];
+type ReaderName = "head" | ReferenceName;
+
+const AUDIT_TEXTS = 51_864;
+
+const USAGE =
+  "usage: bun reader-equivalence.ts --root <checkout> --reference-sequential <file> --reference-current <file> --out <report.json> [--control raw]";
+const FLAGS = ["--root", "--reference-sequential", "--reference-current", "--out", "--control"];
+
+/** A failure that leaves the readings unjudged, which must never read as a verdict on them. */
+class SetupError extends Error {}
+
+/** The checkout's reader threw while its whole-text reads were counted: a failure of the reader,
+ *  not of the run. */
+class HeadThrow extends Error {}
+
+interface Args {
+  readonly root: string;
+  readonly sequential: string;
+  readonly current: string;
+  readonly out: string;
+  readonly control: "raw" | undefined;
+}
+
+function parseArgs(argv: readonly string[]): Args {
+  const values = new Map<string, string>();
+  for (let index = 0; index < argv.length; index += 2) {
+    const flag = argv[index];
+    const value = argv[index + 1];
+    if (!FLAGS.includes(flag)) throw new SetupError(`unknown argument ${flag}; ${USAGE}`);
+    if (value === undefined || value.startsWith("--")) throw new SetupError(`${flag} takes a value; ${USAGE}`);
+    if (values.has(flag)) throw new SetupError(`${flag} is given twice; ${USAGE}`);
+    values.set(flag, value);
+  }
+  const required = (flag: string) => {
+    const value = values.get(flag);
+    if (value === undefined) throw new SetupError(`${flag} is required; ${USAGE}`);
+    return resolve(value);
+  };
+  const control = values.get("--control");
+  if (control !== undefined && control !== "raw") throw new SetupError(`--control takes only raw, not ${control}`);
+  return {
+    control,
+    current: required("--reference-current"),
+    out: required("--out"),
+    root: required("--root"),
+    sequential: required("--reference-sequential"),
+  };
+}
+
+interface Line {
+  readonly start: number;
+  readonly codeBlanks?: {
+    readonly end: number;
+    readonly columns: number;
+    readonly columnsAt: (offset: number) => number;
+  };
+  readonly [fact: string]: unknown;
+}
+
+/** The exports of `SOURCE` this run reads, which every pinned version has. */
+interface Reader {
+  boxBlocks(text: string): readonly unknown[];
+  readerBlocks(text: string): readonly unknown[];
+  isEmptyItemChain(text: string, start: number): boolean;
+  sourceLine(text: string, offset: number): Line;
+}
+const READER_EXPORTS = ["boxBlocks", "readerBlocks", "isEmptyItemChain", "sourceLine"] as const;
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** The git blob id of the file at `path`, as `git hash-object` gives it. */
+function blobId(path: string): string {
+  const bytes = readFileSync(path);
+  return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+}
+
+async function load(path: string): Promise<Reader> {
+  if (!existsSync(path)) throw new SetupError(`no reader source at ${path}`);
+  let module: Record<string, unknown>;
+  try {
+    module = await import(path);
+  } catch (error) {
+    throw new SetupError(`cannot import ${path}: ${message(error)}`);
+  }
+  for (const name of READER_EXPORTS) {
+    if (typeof module[name] !== "function") throw new SetupError(`${path} exports no ${name}`);
+  }
+  return module as unknown as Reader;
+}
+
+interface Text {
+  readonly id: string;
+  readonly text: string;
+}
+
+/** The texts the audit of 3b38c073 compared with e8f39140's reading, `chains-fuzz.ts` with
+ *  SEED=1 and MIXQ and CRLF unset: its loop read 51,864 texts before its time ran out, and the
+ *  generator draws each text from the seed alone, so its first 51,864 texts are those. The
+ *  arithmetic is the probe's own, floating-point rounding of the product included, since the
+ *  texts are whatever that arithmetic draws. */
+function auditTexts(): Text[] {
+  let seed = 1;
+  const rand = () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed / 2147483648;
+  };
+  const pick = <T>(choices: readonly T[]): T => choices[Math.floor(rand() * choices.length)];
+  const quotes = ["", "", "", "> ", ">", "> > ", ">>"];
+  const indents = ["", "", "  ", "  ", "    ", "      ", "   ", " ", "\t", "        "];
+  const bodies = [
+    "- a", "- b", "1. a", "* a", "+ a", "a", "b", "",
+    "-", "- ", "*", "+", "1.", "2.", "1)", "- -", "- - ", "* -", "1. -", "- 1.", "-\t", "- - -",
+    "- [ ]", "    code", "# h",
+  ];
+  const texts: Text[] = [];
+  for (let index = 0; index < AUDIT_TEXTS; index++) {
+    const lines: string[] = [];
+    const count = 3 + Math.floor(rand() * 6);
+    const quote = rand() < 0.3 ? pick(quotes) : "";
+    for (let line = 0; line < count; line++) {
+      const indent = pick(indents);
+      const body = pick(bodies);
+      lines.push(`${quote}${indent}${body}`.replace(/[ \t]+$/, (blanks) => (rand() < 0.5 ? blanks : "")));
+    }
+    texts.push({ id: `audit/${index}`, text: lines.join("\n") });
+  }
+  return texts;
+}
+
+/** The units whose copies made 3b38c073's reader take a whole-text read per copy, and those that
+ *  did not, from the audit's `stair-natural.ts`: a head line, then the unit repeated. The fourth
+ *  is the alternating outline of the parse-count row in `textarea-list-source-reading.test.ts`. */
+const STAIRS: readonly (readonly [head: string, unit: string])[] = [
+  ["- a", "  - -\n   a"], ["- a", "  - -\n  a"], ["- a", "  - -\n    a"], ["- a", "  - - \n  b"], ["- a", "  - \n  b"],
+  ["- a", "  -\n  b"], ["- a", "  *\n  b"], ["- a", "  - -\n  - b"], ["- a", "  - - \n  - b"], ["- a", "  - \n    - b\n  - c"],
+  ["1. a", "   - -\n    a"], ["1. a", "   - -\n   a"], ["1. a", "   1. 1.\n   a"], ["1. a", "   1.\n   b"],
+  ["- a", "  - -\n   a\n"], ["- a", "  - -\n\n   a"], ["> - a", ">   - -\n>    a"], ["- a", "  - -\n   a b c"],
+  ["- a", "  * *\n   a"], ["- a", "  - 1.\n   a"], ["- a", "  1. -\n   a"], ["- a", "  - -\n     a"], ["- a", "  - -\n      a"],
+];
+
+interface Family {
+  readonly id: string;
+  readonly text: (units: number, salt: string) => string;
+}
+
+/** Each outline ends with an item whose words carry `salt`, as the parse-count row's do, so a
+ *  fresh salt gives a text no reader has read. */
+const FAMILIES: readonly Family[] = [
+  ...STAIRS.map(([head, unit]) => ({
+    id: `stair ${JSON.stringify(head)} ${JSON.stringify(unit)}`,
+    text: (units: number, salt: string) =>
+      `${head}\n${Array.from({ length: units }, () => unit).join("\n")}\n- Last ${salt}`,
+  })),
+  {
+    id: "topics",
+    text: (units: number, salt: string) =>
+      `${Array.from({ length: units }, (_, index) => `- Topic ${index}\n  - `).join("\n")}\n- Last ${salt}`,
+  },
+  // Each `\t- 1.` goes on lazily with the words of the quoted `* a` above it, and its own blank
+  // line would take it out of the quote: the shape of line 5 of the seed-7 text, repeated.
+  {
+    id: "lazy-quote",
+    text: (units: number, salt: string) =>
+      `>* a\n${Array.from({ length: units }, () => "\t- 1.\n>* a").join("\n")}\n- Last ${salt}`,
+  },
+];
+
+/** The texts on which the references read otherwise, from the audit: its quality review's text,
+ *  and the one text of `chains-fuzz.ts` with seed 7, quotes mixed per line and CRLF. The audit
+ *  found 3b38c073's reading of each the right one, so the checkout must keep it. */
+const KNOWN: readonly Text[] = [
+  { id: "quality-review", text: "> - a\n>   > - b\n>       code\n>       -\n>   +\n>     +\n>   \t-\n>     1." },
+  {
+    id: "seed-7-mixed-quotes-crlf",
+    text: "\t- [ ]\r\n- -\r\n   - 1.\r\n>* a\r\n\t- 1.\r\n>     + a\r\n>         +\r\n        1. -",
+  },
+];
+
+/** A line of markers alone under an item's words, which the box reads as an empty item and
+ *  Dispatch's readers as a setext underline, so `readerBlocks` and `boxBlocks` differ on it. */
+const CONTROL_WITNESS: Text = { id: "chain-witness", text: "- Alpha\n  - " };
+
+function lineStarts(text: string): number[] {
+  const starts = [0];
+  for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) starts.push(at + 1);
+  return starts;
+}
+
+/** `value` with every object's keys in order and nothing undefined, so two readings that hold the
+ *  same facts serialize alike whichever path built their nodes. */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value === null || typeof value !== "object") return value;
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(value).sort()) {
+    const each = (value as Record<string, unknown>)[key];
+    if (each !== undefined && typeof each !== "function") sorted[key] = canonical(each);
+  }
+  return sorted;
+}
+
+function lineFacts(line: Line): unknown {
+  const { codeBlanks, ...facts } = line;
+  return canonical({
+    ...facts,
+    codeBlanks: codeBlanks && {
+      columns: codeBlanks.columns,
+      columnsAt: Array.from({ length: Math.max(0, codeBlanks.end - line.start) + 1 }, (_, offset) =>
+        codeBlanks.columnsAt(line.start + offset)
+      ),
+      end: codeBlanks.end,
+    },
+  });
+}
+
+interface Reading {
+  readonly blocks: string;
+  readonly chains: readonly number[];
+  readonly lines: readonly string[];
+}
+type Facts = Reading | { readonly throws: string };
+
+function factsOf(reader: Reader, text: string, starts: readonly number[], raw: boolean): Facts {
+  try {
+    const blocks = raw ? reader.readerBlocks(text) : reader.boxBlocks(text);
+    return {
+      blocks: JSON.stringify(canonical(blocks)),
+      chains: starts.filter((start) => reader.isEmptyItemChain(text, start)),
+      lines: starts.map((start) => JSON.stringify(lineFacts(reader.sourceLine(text, start)))),
+    };
+  } catch (error) {
+    return { throws: message(error) };
+  }
+}
+
+function sameReading(left: Reading, right: Reading): boolean {
+  return (
+    left.blocks === right.blocks &&
+    left.chains.join() === right.chains.join() &&
+    left.lines.every((line, index) => line === right.lines[index])
+  );
+}
+
+/** The first place, as a path, where `expected` and `actual` hold different values, and those
+ *  values. */
+function divergence(expected: unknown, actual: unknown, path: string): { path: string; expected: unknown; actual: unknown } {
+  const isObject = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === "object" && !Array.isArray(value);
+  if (Array.isArray(expected) && Array.isArray(actual)) {
+    for (let index = 0; index < Math.max(expected.length, actual.length); index++) {
+      if (JSON.stringify(expected[index]) !== JSON.stringify(actual[index])) {
+        return divergence(expected[index], actual[index], `${path}[${index}]`);
+      }
+    }
+  } else if (isObject(expected) && isObject(actual)) {
+    for (const key of [...new Set([...Object.keys(expected), ...Object.keys(actual)])].sort()) {
+      if (JSON.stringify(expected[key]) !== JSON.stringify(actual[key])) {
+        return divergence(expected[key], actual[key], `${path}.${key}`);
+      }
+    }
+  }
+  return { actual, expected, path };
+}
+
+/** What differs first between a reference's reading (`expected`) and the checkout's (`actual`),
+ *  with the chain lines each reads, which decide where every later block stands. */
+function difference(expected: Reading, actual: Facts, starts: readonly number[]) {
+  const lineOf = (start: number) => starts.indexOf(start) + 1;
+  if ("throws" in actual) {
+    return {
+      actual: { throws: actual.throws },
+      chainLines: { expected: expected.chains.map(lineOf) },
+      expected: { boxBlocks: JSON.parse(expected.blocks) },
+      fact: "throws",
+    };
+  }
+  const chainLines = { actual: actual.chains.map(lineOf), expected: expected.chains.map(lineOf) };
+  if (expected.blocks !== actual.blocks) {
+    const before = JSON.parse(expected.blocks);
+    const after = JSON.parse(actual.blocks);
+    return { actual: after, chainLines, expected: before, fact: "boxBlocks", first: divergence(before, after, "boxBlocks") };
+  }
+  if (expected.chains.join() !== actual.chains.join()) {
+    return { actual: chainLines.actual, chainLines, expected: chainLines.expected, fact: "isEmptyItemChain" };
+  }
+  const index = expected.lines.findIndex((line, at) => line !== actual.lines[at]);
+  const before = JSON.parse(expected.lines[index]);
+  const after = JSON.parse(actual.lines[index]);
+  return {
+    actual: after,
+    chainLines,
+    expected: before,
+    fact: "sourceLine",
+    first: divergence(before, after, `sourceLine(${starts[index]})`),
+    line: index + 1,
+    start: starts[index],
+  };
+}
+
+/** Which reference readings a set holds the checkout to. */
+type Policy = "both" | "current";
+const POLICIES: Record<Policy, string> = {
+  both: "the checkout must read every text as e8f39140 and as 3b38c073 do",
+  current:
+    "the checkout must read every text as 3b38c073 does, and as e8f39140 does wherever e8f39140 reads it as 3b38c073 does; each text e8f39140 reads otherwise is listed in sequentialDisagrees",
+};
+
+interface Mismatch {
+  readonly corpus: string;
+  readonly index: number;
+  readonly id: string;
+  readonly reference: ReferenceName;
+  readonly text: string;
+  readonly fact: string;
+}
+
+interface Run {
+  readonly readers: Record<ReaderName, Reader>;
+  readonly raw: boolean;
+  firstDifference: (Mismatch & Record<string, unknown>) | undefined;
+  readonly mismatches: Mismatch[];
+}
+
+const KEPT_MISMATCHES = 20;
+
+/** What one set's comparison found, with each count the report prints. */
+interface CorpusResult {
+  readonly name: string;
+  readonly source: string;
+  readonly policy: string;
+  readonly texts: number;
+  readonly distinct: number;
+  readonly compared: Record<ReferenceName, number>;
+  readonly mismatches: Record<ReferenceName, number>;
+  readonly chainLines: Record<ReaderName, number>;
+  lines: number;
+  textsWithChains: number;
+  headThrows: number;
+  referencesDisagree: number;
+  readonly sequentialDisagrees: Text[];
+  seconds: number;
+}
+
+/** The checkout's whole-text reads of one family at 10, 20 and 40 units. */
+interface FamilyWork {
+  readonly id: string;
+  readonly counts: { readonly 10: number; readonly 20: number; readonly 40: number };
+  readonly grows: boolean;
+  readonly varies: boolean;
+}
+
+interface Work {
+  readonly families: readonly FamilyWork[];
+  readonly growing: readonly string[];
+  readonly varying: readonly string[];
+  readonly throwing: readonly { readonly id: string; readonly throws: string }[];
+  readonly verdict: "bounded" | "grows" | "throws";
+}
+
+/** Reads every text of `texts` at the three readers and counts, for each reference `policy`
+ *  holds the checkout to on the text, whether the checkout reads it otherwise. */
+function compareCorpus(run: Run, name: string, source: string, texts: readonly Text[], policy: Policy): CorpusResult {
+  if (texts.length === 0) throw new SetupError(`the ${name} set is empty`);
+  const started = performance.now();
+  const result: CorpusResult = {
+    chainLines: { current: 0, head: 0, sequential: 0 },
+    compared: { current: 0, sequential: 0 },
+    distinct: new Set(texts.map(({ text }) => text)).size,
+    headThrows: 0,
+    lines: 0,
+    mismatches: { current: 0, sequential: 0 },
+    name,
+    policy: POLICIES[policy],
+    referencesDisagree: 0,
+    seconds: 0,
+    sequentialDisagrees: [],
+    source,
+    texts: texts.length,
+    textsWithChains: 0,
+  };
+  for (const [index, { id, text }] of texts.entries()) {
+    const starts = lineStarts(text);
+    const references = {} as Record<ReferenceName, Reading>;
+    for (const reference of REFERENCE_NAMES) {
+      const read = factsOf(run.readers[reference], text, starts, false);
+      if ("throws" in read) {
+        throw new SetupError(
+          `${REFERENCES[reference].flag} throws on ${name} text ${id} ${JSON.stringify(text)}: ${read.throws}`
+        );
+      }
+      references[reference] = read;
+      result.chainLines[reference] += read.chains.length;
+    }
+    const head = factsOf(run.readers.head, text, starts, run.raw);
+    result.lines += starts.length;
+    if ("throws" in head) {
+      result.headThrows++;
+    } else {
+      result.chainLines.head += head.chains.length;
+      if (head.chains.length > 0) result.textsWithChains++;
+    }
+    const agree = sameReading(references.sequential, references.current);
+    if (!agree) {
+      result.referencesDisagree++;
+      if (policy === "current") result.sequentialDisagrees.push({ id, text });
+    }
+    for (const reference of REFERENCE_NAMES) {
+      if (policy === "current" && reference === "sequential" && !agree) continue;
+      result.compared[reference]++;
+      if (!("throws" in head) && sameReading(references[reference], head)) continue;
+      result.mismatches[reference]++;
+      if (run.mismatches.length === KEPT_MISMATCHES) continue;
+      const found = difference(references[reference], head, starts);
+      const mismatch = { corpus: name, fact: found.fact, id, index, reference, text };
+      run.mismatches.push(mismatch);
+      run.firstDifference ??= { ...mismatch, ...found };
+    }
+    if ((index + 1) % 10_000 === 0) console.log(`PROGRESS ${name} ${index + 1}/${texts.length}`);
+  }
+  const sequentialTexts = policy === "both" ? texts.length : texts.length - result.referencesDisagree;
+  if (result.compared.current !== texts.length || result.compared.sequential !== sequentialTexts) {
+    throw new SetupError(
+      `${name}: compared ${result.compared.current} of ${texts.length} texts with 3b38c073 and ${result.compared.sequential} of ${sequentialTexts} with e8f39140`
+    );
+  }
+  result.seconds = Math.round((performance.now() - started) / 100) / 10;
+  return result;
+}
+
+/** How many times the checkout's reader reads a whole text, a read of `fromMarkdown` over more
+ *  than half of it, for each family at 10, 20 and 40 units, each on a text it has not read. A
+ *  family whose count rises at each step grows with its chain lines, which the N3 decision
+ *  refuses; a count that changes otherwise is listed apart, as `varying`. */
+async function work(head: Reader, headPath: string): Promise<Work> {
+  let tools: {
+    readonly markdown: { fromMarkdown: (value: unknown) => unknown };
+    readonly spyOn: typeof spyOn;
+  };
+  try {
+    tools = {
+      markdown: (await import(Bun.resolveSync("mdast-util-from-markdown", dirname(headPath)))) as {
+        fromMarkdown: (value: unknown) => unknown;
+      },
+      // A literal module, imported here so that its failure reads as a setup error, not a crash.
+      spyOn: (await import("bun:test")).spyOn,
+    };
+  } catch (error) {
+    throw new SetupError(`cannot count whole-text reads: ${message(error)}`);
+  }
+  const reads = (text: string) => {
+    const spy = tools.spyOn(tools.markdown, "fromMarkdown");
+    let thrown: unknown;
+    try {
+      head.boxBlocks(text);
+    } catch (error) {
+      thrown = error;
+    }
+    const count = spy.mock.calls.filter(([value]) => String(value).length > text.length / 2).length;
+    spy.mockRestore();
+    if (thrown !== undefined) throw new HeadThrow(message(thrown));
+    return count;
+  };
+  const families: FamilyWork[] = [];
+  const throwing: { readonly id: string; readonly throws: string }[] = [];
+  // The first outline is read once more, uncounted, before all, so that no count holds work the
+  // reader does only on its first use.
+  for (const [index, { id, text }] of [FAMILIES[0], ...FAMILIES].entries()) {
+    let counts: number[];
+    try {
+      counts = (index === 0 ? [2] : [10, 20, 40]).map((units) => reads(text(units, crypto.randomUUID())));
+    } catch (error) {
+      if (!(error instanceof HeadThrow)) throw error;
+      throwing.push({ id: index === 0 ? `${id}, first read` : id, throws: error.message });
+      continue;
+    }
+    if (index === 0) continue;
+    const [at10, at20, at40] = counts;
+    if (Math.min(at10, at20, at40) <= 0) {
+      throw new SetupError(`no whole-text read was counted for ${id}: ${at10} at 10 units, ${at20} at 20, ${at40} at 40`);
+    }
+    const grows = at10 < at20 && at20 < at40;
+    families.push({ counts: { 10: at10, 20: at20, 40: at40 }, grows, id, varies: !grows && !(at10 === at20 && at20 === at40) });
+  }
+  const growing = families.filter(({ grows }) => grows).map(({ id }) => id);
+  return {
+    families,
+    growing,
+    throwing,
+    varying: families.filter(({ varies }) => varies).map(({ id }) => id),
+    verdict: growing.length > 0 ? "grows" : throwing.length > 0 ? "throws" : "bounded",
+  };
+}
+
+async function main(args: Args) {
+  const headPath = `${args.root}/${SOURCE}`;
+  if (!existsSync(headPath)) throw new SetupError(`the checkout has no ${SOURCE}: ${headPath}`);
+  const pins = Object.fromEntries(
+    REFERENCE_NAMES.map((name) => {
+      const path = args[name];
+      if (!existsSync(path)) throw new SetupError(`no ${REFERENCES[name].flag} file at ${path}`);
+      const blob = blobId(path);
+      if (blob !== REFERENCES[name].blob) {
+        throw new SetupError(
+          `${REFERENCES[name].flag} ${path} has blob ${blob}, not ${REFERENCES[name].blob}, ${SOURCE} at ${REFERENCES[name].commit}`
+        );
+      }
+      return [name, { blob, commit: REFERENCES[name].commit, path }];
+    })
+  );
+  const headBlob = blobId(headPath);
+  // Each reference is imported from a copy beside the checkout's own `SOURCE`, so that its bare
+  // imports resolve to the modules the checkout's reader uses: the parser and its extensions live
+  // in the dispatch package's node_modules, and a reader on another parser build would differ for
+  // that alone.
+  const copies = mkdtempSync(join(dirname(headPath), ".reader-equivalence-"));
+  let readers: Record<ReaderName, Reader>;
+  try {
+    for (const name of REFERENCE_NAMES) copyFileSync(args[name], join(copies, `${name}.ts`));
+    readers = {
+      current: await load(join(copies, "current.ts")),
+      head: await load(headPath),
+      sequential: await load(join(copies, "sequential.ts")),
+    };
+  } finally {
+    rmSync(copies, { force: true, recursive: true });
+  }
+
+  const run: Run = { firstDifference: undefined, mismatches: [], raw: args.control === "raw", readers };
+  let corpora: CorpusResult[];
+  let measured: Work | null = null;
+  if (run.raw) {
+    corpora = [
+      compareCorpus(
+        run,
+        "control-raw-witness",
+        "one chain text, read by the checkout's readerBlocks in place of its boxBlocks; not the audit or generated set",
+        [CONTROL_WITNESS],
+        "both"
+      ),
+    ];
+  } else {
+    measured = await work(readers.head, headPath);
+    const audit = auditTexts();
+    if (audit.length !== AUDIT_TEXTS) throw new SetupError(`the audit set has ${audit.length} texts, not ${AUDIT_TEXTS}`);
+    corpora = [
+      compareCorpus(
+        run,
+        "audit",
+        `chains-fuzz.ts of the 3b38c073 audit with SEED=1, MIXQ and CRLF unset: its first ${AUDIT_TEXTS} texts, in order, repeats kept`,
+        audit,
+        "both"
+      ),
+      compareCorpus(
+        run,
+        "generated",
+        "generateTexts() of zz-compare/cases.ts: every text, in order",
+        generateTexts().map(({ id, text }) => ({ id, text })),
+        "both"
+      ),
+      compareCorpus(run, "known", "KNOWN: the two texts the references read otherwise", KNOWN, "current"),
+      compareCorpus(
+        run,
+        "stairs",
+        "FAMILIES at 10 and 40 units, each ending in `- Last census`",
+        FAMILIES.flatMap(({ id, text }) => [10, 40].map((units) => ({ id: `${id} ×${units}`, text: text(units, "census") }))),
+        "current"
+      ),
+    ];
+  }
+  const failures = [
+    ...(corpora.some(({ mismatches }) => mismatches.sequential + mismatches.current > 0) ? ["reading"] : []),
+    ...(measured !== null && measured.growing.length > 0 ? ["growth"] : []),
+    ...(measured !== null && measured.throwing.length > 0 ? ["throws-while-measured"] : []),
+  ];
+  return {
+    control: args.control ?? null,
+    corpora,
+    exit: failures.length > 0 ? 1 : 0,
+    failures,
+    firstDifference: run.firstDifference ?? null,
+    head: { blob: headBlob, blobIsCurrent: headBlob === REFERENCES.current.blob, path: headPath },
+    known: run.raw ? null : { inputs: KNOWN, policy: POLICIES.current },
+    mismatches: run.mismatches,
+    references: pins,
+    verdict: failures.length > 0 ? "fails" : "equal",
+    work: measured,
+  };
+}
+
+const argv = process.argv.slice(2);
+const outAt = argv.indexOf("--out");
+const out = outAt === -1 || argv[outAt + 1] === undefined ? undefined : resolve(argv[outAt + 1]);
+try {
+  const report = await main(parseArgs(argv));
+  if (out !== undefined) writeFileSync(out, `${JSON.stringify(report, null, 1)}\n`);
+  for (const [name, pin] of Object.entries(report.references)) console.log(`PIN ${name} ${pin.commit} blob ${pin.blob}`);
+  console.log(`HEAD ${report.head.path} blob ${report.head.blob}${report.head.blobIsCurrent ? " (3b38c073's own)" : ""}`);
+  for (const corpus of report.corpora) {
+    const { chainLines, compared, mismatches } = corpus;
+    console.log(
+      `CORPUS ${corpus.name} texts=${corpus.texts} distinct=${corpus.distinct} compared.sequential=${compared.sequential} compared.current=${compared.current} lines=${corpus.lines} textsWithChains=${corpus.textsWithChains} chainLines=${chainLines.head}/${chainLines.sequential}/${chainLines.current} headThrows=${corpus.headThrows} referencesDisagree=${corpus.referencesDisagree} mismatches.sequential=${mismatches.sequential} mismatches.current=${mismatches.current} seconds=${corpus.seconds}`
+    );
+    for (const each of corpus.sequentialDisagrees) {
+      console.log(`SEQUENTIAL_DISAGREES ${corpus.name} ${each.id} ${JSON.stringify(each.text)}`);
+    }
+  }
+  if (report.work !== null) {
+    for (const family of report.work.families) {
+      const shape = family.grows ? " grows" : family.varies ? " varies" : "";
+      console.log(`WORK ${family.id} 10=${family.counts[10]} 20=${family.counts[20]} 40=${family.counts[40]}${shape}`);
+    }
+    for (const each of report.work.throwing) console.log(`WORK_THROWS ${each.id} ${JSON.stringify(each.throws)}`);
+    console.log(
+      `N3 verdict=${report.work.verdict} growing=${report.work.growing.length} varying=${report.work.varying.length} throwing=${report.work.throwing.length}`
+    );
+  }
+  if (report.firstDifference !== null) {
+    const { expected, actual, ...where } = report.firstDifference;
+    console.log(`FIRST_DIFFERENCE ${JSON.stringify(where)}`);
+    console.log(`EXPECTED ${JSON.stringify(expected)}`);
+    console.log(`ACTUAL ${JSON.stringify(actual)}`);
+  }
+  console.log(
+    `READER_EQUIVALENCE verdict=${report.verdict} failures=${report.failures.join(",") || "none"} control=${report.control ?? "none"} exit=${report.exit}`
+  );
+  process.exit(report.exit);
+} catch (error) {
+  const setup = error instanceof SetupError;
+  const report = { error: setup ? error.message : String((error as Error)?.stack ?? error), exit: 2, verdict: "setup-error" };
+  console.error(`READER_EQUIVALENCE verdict=setup-error exit=2 ${report.error}`);
+  try {
+    if (out !== undefined) writeFileSync(out, `${JSON.stringify(report, null, 1)}\n`);
+  } catch (writeError) {
+    console.error(`cannot write ${out}: ${message(writeError)}`);
+  }
+  process.exit(2);
+}

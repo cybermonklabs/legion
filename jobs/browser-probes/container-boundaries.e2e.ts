@@ -1,7 +1,7 @@
 /** @stack real */
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { blockValues, gfmItems, gfmTree, type MarkdownNode } from "../web/src/__tests__/markdown-list-items";
-import { expect, test } from "./test";
+import { expect, test, type Locator } from "./test";
 import { caret, openBox } from "./textarea-lists";
 import { seedWritingBoxes } from "./writing-boxes";
 
@@ -630,3 +630,409 @@ test("empty marker padding keeps an unmoved equal-column tab", async ({ page }) 
   await expect(field).toHaveValue("  -\tZed\n    - kid");
   expect(gfmItems(await field.inputValue())).toEqual([["Zed", null, 1, null], ["kid", "Zed", 2, null]]);
 });
+
+for (const [id, before, at, after, placed, words] of [
+  ["H-chain-end", "- Alpha\n  - \n    - Bravo\n      - Charlie", 40, "- Alpha\n  - \n    - Bravo\n      - Charlie\n      - ", 49, ["Charlie", ""]],
+  ["H-chain-end-num", "- Alpha\n  - \n    1. Bravo\n       1. Charlie", 43, "- Alpha\n  - \n    1. Bravo\n       1. Charlie\n       2. ", 54, ["Charlie", ""]],
+  ["H-chain-end-quote", "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie", 48, "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie\n>       - ", 59, ["Charlie", ""]],
+  ["H-chain-end-blank", "- Alpha\n  - \n    - Bravo\n\n      - Charlie", 41, "- Alpha\n  - \n    - Bravo\n\n      - Charlie\n      - ", 50, ["Charlie", ""]],
+  ["H-chain-start", "- Alpha\n  - \n    - Bravo\n      - Charlie", 33, "- Alpha\n  - \n    - Bravo\n\n      - \n      - Charlie", 43, ["", "Charlie"]],
+] as const) {
+  // SLOW(>=2s): The comment textarea's selection and native undo require the real stack.
+  test(`newline preserves a chain-held raw sublist: ${id}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, at);
+    await expect(field).toHaveValue(before);
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([at, at]);
+    expect(gfmItems(before).filter(([, parent]) => parent === "Bravo").map(([word]) => word)).toEqual(["Charlie"]);
+    await field.press("Enter");
+    const actual = await field.inputValue();
+    expect(actual).toBe(after);
+    await expect(field).toBeFocused();
+    const selection = await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd]);
+    expect(selection).toEqual([placed, placed]);
+    const items = gfmItems(actual);
+    expect(items.filter(([, parent]) => parent === "Bravo").map(([word]) => word)).toEqual(words);
+    console.log("H_CHAIN_NEWLINE " + JSON.stringify({ id, before, actual, selection, items }));
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+  });
+}
+
+for (const [id, before, at, after, placed] of [
+  ["H-lift-bullet-marker", "- Alpha\n  - \n    - Bravo\n      - Charlie", 10, "- Alpha\n- \n  - Bravo\n    - Charlie", 10],
+  ["H-lift-bullet-end", "- Alpha\n  - \n    - Bravo\n      - Charlie", 12, "- Alpha\n- \n  - Bravo\n    - Charlie", 10],
+  ["H-lift-num-marker", "- Alpha\n  - \n    1. Bravo\n       1. Charlie", 10, "- Alpha\n- \n  1. Bravo\n     1. Charlie", 10],
+  ["H-lift-num-end", "- Alpha\n  - \n    1. Bravo\n       1. Charlie", 12, "- Alpha\n- \n  1. Bravo\n     1. Charlie", 10],
+  ["H-lift-quote-marker", "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie", 14, "> - Alpha\n> - \n>   - Bravo\n>     - Charlie", 14],
+  ["H-lift-quote-end", "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie", 16, "> - Alpha\n> - \n>   - Bravo\n>     - Charlie", 14],
+  ["H-lift-blank-marker", "- Alpha\n  - \n    - Bravo\n\n      - Charlie", 10, "- Alpha\n- \n  - Bravo\n\n    - Charlie", 10],
+  ["H-lift-blank-end", "- Alpha\n  - \n    - Bravo\n\n      - Charlie", 12, "- Alpha\n- \n  - Bravo\n\n    - Charlie", 10],
+] as const) {
+  // SLOW(>=2s): Only the real textarea owns the trusted key, returned caret and native undo steps.
+  test(`newline lifts a chain-held ancestor with its descendants: ${id}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, at);
+    await expect(field).toHaveValue(before);
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([at, at]);
+    const keydown = await field.evaluateHandle((element: HTMLTextAreaElement) => {
+      const observation = { trusted: false };
+      element.addEventListener("keydown", (event) => {
+        observation.trusted = event.key === "Enter" && event.isTrusted;
+      }, { capture: true, once: true });
+      return observation;
+    });
+    await field.press("Enter");
+    const reading = await field.evaluate((element: HTMLTextAreaElement) => ({
+      actual: element.value,
+      selection: [element.selectionStart, element.selectionEnd],
+      focused: element.ownerDocument.activeElement === element,
+    }));
+    expect(reading.actual).toBe(after);
+    expect(reading.selection).toEqual([placed, placed]);
+    expect(reading.focused).toBe(true);
+    expect(await keydown.evaluate((observation) => observation.trusted)).toBe(true);
+    await keydown.dispose();
+    const items = gfmItems(reading.actual);
+    expect(items).toEqual([
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["Bravo", "", 2, null],
+      ["Charlie", "Bravo", 3, null],
+    ]);
+    await page.keyboard.type("Zed");
+    const typed = await field.inputValue();
+    expect(typed).toBe(after.slice(0, placed) + "Zed" + after.slice(placed));
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([placed + 3, placed + 3]);
+    const typedItems = gfmItems(typed).map(([words, , depth]) => [words, depth]);
+    expect(typedItems).toEqual([
+      ["Alpha", 1],
+      ["Zed", 1],
+      ["Bravo", 2],
+      ["Charlie", 3],
+    ]);
+    console.log("H_CHAIN_LIFT " + JSON.stringify({ id, before, at, ...reading, items, typed, typedItems }));
+    // React's write of the controlled box's defaultValue ends each run of typing, so every typed
+    // character is a native undo step of its own, before the Enter's one step.
+    for (const left of ["Ze", "Z", ""]) {
+      await field.press("ControlOrMeta+z");
+      await expect(field).toHaveValue(after.slice(0, placed) + left + after.slice(placed));
+    }
+    await expect(field).toBeFocused();
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+    await expect(field).toBeFocused();
+  });
+}
+
+/** Each list item as its first paragraph's words, soft line breaks kept, and its depth, in
+ *  document order: the reading `zz-compare/preflight.ts` checks a contract's `typedItems` with. */
+function rawItemDepths(text: string): [string, number][] {
+  const items: [string, number][] = [];
+  const visit = (node: MarkdownNode, depth: number) => {
+    const inner = node.type === "listItem" ? depth + 1 : depth;
+    if (node.type === "listItem") {
+      const first = node.children?.[0];
+      items.push([first?.type === "paragraph" ? rawWords(first) : "", inner]);
+    }
+    for (const child of node.children ?? []) visit(child, inner);
+  };
+  visit(gfmTree(text), 0);
+  return items;
+}
+
+function rawWords(node: MarkdownNode): string {
+  return node.value ?? (node.children ?? []).map(rawWords).join("");
+}
+
+function rawHeadings(text: string): string[] {
+  const headings: string[] = [];
+  const visit = (node: MarkdownNode) => {
+    if (node.type === "heading") headings.push(rawWords(node));
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(gfmTree(text));
+  return headings;
+}
+
+type ItemDepths = readonly (readonly [string, number])[];
+
+interface RawContextRow {
+  readonly id: string;
+  readonly before: string;
+  readonly at: number;
+  readonly after: string;
+  readonly placed: number;
+  readonly items: ItemDepths;
+  /** Where `Zed` is typed after the key: `keys` are the real keys that take the caret there from
+   *  `placed`, and `items` is the reading the typed text must have. */
+  readonly typed: { readonly keys: readonly string[]; readonly at: number; readonly items: ItemDepths } | null;
+}
+
+/** The newline key in the comment textarea where Dispatch's raw reader can read the box's chain of
+ *  empty items as words, so the row requires that reader's exact items, the new empty item among
+ *  them. A heading appearing or going would change a block outside the new item, so the headings
+ *  must be those of `before`. */
+async function newlineInRawContext(field: Locator, row: RawContextRow) {
+  const { id, before, at, after, placed, items, typed } = row;
+  const selection = () => field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd]);
+  await field.fill(before);
+  await caret(field, at);
+  await expect(field).toHaveValue(before);
+  await expect(field).toBeFocused();
+  expect(await selection()).toEqual([at, at]);
+  const keydown = await field.evaluateHandle((element: HTMLTextAreaElement) => {
+    const observation = { trusted: false };
+    element.addEventListener("keydown", (event) => {
+      observation.trusted = event.key === "Enter" && event.isTrusted;
+    }, { capture: true, once: true });
+    return observation;
+  });
+  await field.press("Enter");
+  const reading = await field.evaluate((element: HTMLTextAreaElement) => ({
+    actual: element.value,
+    selection: [element.selectionStart, element.selectionEnd],
+    focused: element.ownerDocument.activeElement === element,
+  }));
+  const read = rawItemDepths(reading.actual);
+  console.log("RAW_CONTEXT_NEWLINE " + JSON.stringify({ id, before, at, ...reading, items: read }));
+  expect(reading.actual).toBe(after);
+  expect(reading.selection).toEqual([placed, placed]);
+  expect(reading.focused).toBe(true);
+  expect(await keydown.evaluate((observation) => observation.trusted)).toBe(true);
+  await keydown.dispose();
+  expect(read).toEqual(items);
+  expect(rawHeadings(reading.actual)).toEqual(rawHeadings(before));
+  if (typed !== null) {
+    for (const key of typed.keys) await field.press(key);
+    expect(await selection()).toEqual([typed.at, typed.at]);
+    await field.page().keyboard.type("Zed");
+    const text = await field.inputValue();
+    const typedItems = rawItemDepths(text);
+    console.log("RAW_CONTEXT_TYPED " + JSON.stringify({ id, keys: typed.keys, at: typed.at, typed: text, typedItems }));
+    expect(text).toBe(after.slice(0, typed.at) + "Zed" + after.slice(typed.at));
+    await expect(field).toBeFocused();
+    expect(await selection()).toEqual([typed.at + 3, typed.at + 3]);
+    expect(typedItems).toEqual(typed.items);
+    // React's write of the controlled box's defaultValue ends each run of typing, so every typed
+    // character is a native undo step of its own, before the Enter's one step.
+    for (const left of ["Ze", "Z", ""]) {
+      await field.press("ControlOrMeta+z");
+      await expect(field).toHaveValue(after.slice(0, typed.at) + left + after.slice(typed.at));
+    }
+  }
+  await field.press("ControlOrMeta+z");
+  await expect(field).toHaveValue(before);
+  await expect(field).toBeFocused();
+}
+
+for (const [id, before, at, after, placed, items, typedItems] of [
+  ["N1-num-end", "1. A\n   1. \n   2. C", 19, "1. A\n   1. \n   2. C\n\n   3. ", 27, [["A\n1.\n2. C", 1], ["", 2]], [["A\n1.\n2. C", 1], ["Zed", 2]]],
+  ["N1-bul-num-end", "- A\n  1. \n  2. C", 16, "- A\n  1. \n  2. C\n\n  3. ", 23, [["A\n1.\n2. C", 1], ["", 2]], [["A\n1.\n2. C", 1], ["Zed", 2]]],
+  ["N1-bul-num-start", "- A\n  1. \n  2. C", 15, "- A\n  1. \n\n  2. \n  3. C", 22, [["A\n1.", 1], ["", 2], ["C", 2]], null],
+  ["N1-star-num-end", "- A\n  *\n  2. C", 14, "- A\n  *\n  2. C\n\n  3. ", 21, [["A\n*\n2. C", 1], ["", 2]], [["A\n*\n2. C", 1], ["Zed", 2]]],
+  ["N1-chain-para-end", "- A\n  - \n    C", 14, "- A\n  - \n    C\n\n  - ", 20, [["", 1], ["", 2]], [["", 1], ["Zed", 2]]],
+  ["N1-chain-para-star", "- A\n  *\n    C", 13, "- A\n  *\n    C\n\n  * ", 19, [["A\n*\nC", 1], ["", 2]], [["A\n*\nC", 1], ["Zed", 2]]],
+  ["N1-num-end-quote", "> 1. A\n>    1. \n>    2. C", 25, "> 1. A\n>    1. \n>    2. C\n>\n>    3. ", 36, [["A\n1.\n2. C", 1], ["", 2]], [["A\n1.\n2. C", 1], ["Zed", 2]]],
+  ["N1-dash-chain-end", "- A\n  - -\n    2. C", 18, "- A\n  - -\n    2. C\n\n    3. ", 27, [["A", 1], ["-\n2. C", 2], ["", 3]], [["A", 1], ["-\n2. C", 2], ["Zed", 3]]],
+  ["N1-dash-chain-start", "- A\n  - -\n    2. C", 17, "- A\n  - -\n\n    2. \n    3. C", 26, [["A", 1], ["-", 2], ["", 3], ["C", 3]], null],
+  ["N2-num-start", "1. A\n   1. \n      1. C", 21, "1. A\n\n   1. \n      1. \n      2. C", 32, [["A", 1], ["", 2], ["", 3], ["C", 3]], null],
+  ["N2-star-start", "* A\n  * \n    * C", 15, "* A\n\n  * \n    * \n    * C", 23, [["A", 1], ["", 2], ["", 3], ["C", 3]], null],
+  ["N2-plus-start", "+ A\n  + \n    + C", 15, "+ A\n\n  + \n    + \n    + C", 23, [["A", 1], ["", 2], ["", 3], ["C", 3]], null],
+  ["N2-star-chain-dash", "- A\n  *\n    - C", 14, "- A\n\n  *\n    - \n    - C", 22, [["A", 1], ["", 2], ["", 3], ["C", 3]], null],
+  ["N2-para-sublist", "- A\n  - \n    B\n    - D", 21, "- A\n  - \n    B\n\n    - \n    - D", 29, [["", 1], ["", 2], ["D", 2]], null],
+] as const) {
+  // SLOW(>=2s): Only the real textarea owns the trusted key, returned caret, typing and native undo steps.
+  test(`newline keeps a new item in its raw context: ${id}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await newlineInRawContext(field, {
+      id,
+      before,
+      at,
+      after,
+      placed,
+      items,
+      typed: typedItems === null ? null : { keys: [], at: placed, items: typedItems },
+    });
+  });
+}
+
+for (const at of [10, 16, 17]) {
+  // SLOW(>=2s): Only the real textarea owns the trusted key, the caret keys, typing and native undo steps.
+  test(`newline separates a new chain item with a blank line: N-chain-num-${at}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await newlineInRawContext(field, {
+      id: `N-chain-num-${at}`,
+      before: "- a\n  1.\t\n     - kid",
+      at,
+      after: "- a\n\n  1.\t\n     - \n     - kid",
+      placed: 26,
+      items: [["a", 1], ["", 2], ["", 3], ["kid", 3]],
+      // Words typed at the returned caret, before kid, would join kid's item, so Home and
+      // ArrowLeft take the caret to the end of the new empty item's line.
+      typed: { keys: ["Home", "ArrowLeft"], at: 18, items: [["a", 1], ["", 2], ["Zed", 3], ["kid", 3]] },
+    });
+  });
+}
+
+type OutlineKey = "Enter" | "Tab";
+
+function outlineText(topics: number, salt: string): string {
+  const lines: string[] = [];
+  for (let i = 0; i < topics; i++) lines.push(`- Topic ${i}`, "  - ");
+  lines.push(`- Last ${salt}`);
+  return lines.join("\n");
+}
+
+interface OutlineWorkload {
+  readonly name: "topic" | "alternating";
+  readonly text: (count: number, salt: string) => string;
+  readonly lines: (count: number) => number;
+}
+
+const topicOutline: OutlineWorkload = { name: "topic", text: outlineText, lines: (topics) => topics * 2 + 1 };
+// Each `  - - ` line reads as a chain only once the line above it is read, so a reader that
+// settles one chain line per whole-text read reads this outline once per copy.
+const alternatingOutline: OutlineWorkload = {
+  name: "alternating",
+  text: (copies, salt) => ["- a", ...Array.from({ length: copies }, () => "  - - \n  b"), `- Last ${salt}`].join("\n"),
+  lines: (copies) => copies * 2 + 2,
+};
+
+function outlineAfter(before: string, key: OutlineKey): string {
+  if (key === "Enter") return before + "\n- ";
+  const last = before.lastIndexOf("\n") + 1;
+  return before.slice(0, last) + "  " + before.slice(last);
+}
+
+async function warmOutline(field: Locator, workload: OutlineWorkload) {
+  for (const [key, salt] of [["Enter", "warm"], ["Tab", "warm2"]] as const) {
+    const before = workload.text(2, salt);
+    const after = outlineAfter(before, key);
+    await field.fill(before);
+    await caret(field, before.length);
+    await field.press(key);
+    expect(await field.inputValue()).toBe(after);
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([after.length, after.length]);
+  }
+}
+
+async function measureOutlineKey(field: Locator, workload: OutlineWorkload, count: number, key: OutlineKey) {
+  const before = workload.text(count, key === "Enter" ? "a" : "b");
+  const lines = before.split("\n").length;
+  expect(lines).toBe(workload.lines(count));
+  const after = outlineAfter(before, key);
+  await field.fill(before);
+  await caret(field, before.length);
+  await expect(field).toHaveValue(before);
+  await expect(field).toBeFocused();
+  expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([before.length, before.length]);
+  const measurement = await field.evaluateHandle((element: HTMLTextAreaElement, key) => {
+    const { promise, resolve } = Promise.withResolvers<{
+      startedAt: number;
+      inputAt: number;
+      finishedAt: number;
+      elapsedMs: number;
+      trusted: boolean;
+      actual: string;
+      selection: number[];
+      focused: boolean;
+    }>();
+    let startedAt: number | undefined;
+    let trusted = false;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.target !== element || event.key !== key || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      startedAt = performance.now();
+      trusted = event.isTrusted;
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+    const onInput = (event: Event) => {
+      if (event.target !== element || startedAt === undefined) return;
+      const keyAt = startedAt;
+      const inputAt = performance.now();
+      window.removeEventListener("input", onInput, true);
+      requestAnimationFrame(() => {
+        const actual = element.value;
+        const selection = [element.selectionStart, element.selectionEnd];
+        const focused = element.ownerDocument.activeElement === element;
+        const finishedAt = performance.now();
+        resolve({ startedAt: keyAt, inputAt, finishedAt, elapsedMs: finishedAt - keyAt, trusted, actual, selection, focused });
+      });
+    };
+    // Window capture precedes React's delegated key handler; the frame observes its final caret.
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("input", onInput, true);
+    return { result: promise };
+  }, key);
+  await field.press(key);
+  expect(await field.inputValue()).toBe(after);
+  await expect(field).toBeFocused();
+  expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([after.length, after.length]);
+  const reading = await measurement.evaluate(({ result }) => result);
+  await measurement.dispose();
+  console.log("OUTLINE_KEY_TIMING " + JSON.stringify({ workload: workload.name, count, lines, key, ...reading }));
+  expect(reading.trusted).toBe(true);
+  expect(reading.actual).toBe(after);
+  expect(reading.selection).toEqual([after.length, after.length]);
+  expect(reading.focused).toBe(true);
+  await field.press("ControlOrMeta+z");
+  await expect(field).toHaveValue(before);
+  return reading;
+}
+
+for (const topics of [20, 40, 80]) {
+  for (const key of ["Enter", "Tab"] as const) {
+    const claim = topics === 40 ? "within 200 ms" : "observation";
+    // SLOW(>=2s): Seeds and warms a real textarea before measuring only the trusted key response.
+    test(`outline key response ${claim}: ${topics} topics, ${key}`, async ({ page }) => {
+      const world = await seedWritingBoxes();
+      const { field } = await openBox(page, world, "comment");
+      await warmOutline(field, topicOutline);
+      const reading = await measureOutlineKey(field, topicOutline, topics, key);
+      if (topics === 40) expect(reading.elapsedMs).toBeLessThanOrEqual(200);
+    });
+  }
+}
+
+for (const topics of [20, 40, 80]) {
+  for (const key of ["Enter", "Tab"] as const) {
+    // SLOW(>=2s): Gives each old-client sample the current client's fresh page and two-key warm-up.
+    test(`outline key response baseline observation: ${topics} topics, ${key}`, async ({ page }) => {
+      const world = await seedWritingBoxes();
+      const { field } = await openBox(page, world, "comment");
+      await warmOutline(field, topicOutline);
+      await measureOutlineKey(field, topicOutline, topics, key);
+    });
+  }
+}
+
+for (const key of ["Enter", "Tab"] as const) {
+  // SLOW(>=2s): Seeds and warms a real textarea before measuring only the trusted key response.
+  test(`outline key response on alternating chains within 200 ms: 40 copies, ${key}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await warmOutline(field, alternatingOutline);
+    const reading = await measureOutlineKey(field, alternatingOutline, 40, key);
+    expect(reading.elapsedMs).toBeLessThanOrEqual(200);
+  });
+}
+
+for (const key of ["Enter", "Tab"] as const) {
+  // SLOW(>=2s): Gives each old-client sample the current client's fresh page and two-key warm-up.
+  test(`outline key response on alternating chains, baseline observation: 40 copies, ${key}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await warmOutline(field, alternatingOutline);
+    await measureOutlineKey(field, alternatingOutline, 40, key);
+  });
+}

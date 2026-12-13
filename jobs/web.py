@@ -22,12 +22,17 @@ HELPER_FILES = [
     'textarea-list-tab-lift', 'textarea-list-typing', 'textarea-list-readback', 'list-item-writers', 'textarea-list-newline',
     'textarea-list-newline-empty', 'textarea-list-newline-sublist', 'textarea-list-newline-flow', 'textarea-list-newline-markers',
     'textarea-list-newline-marks', 'textarea-list-newline-blanks', 'textarea-list-newline-units', 'textarea-list-newline-kept-task',
+    'textarea-list-source-reading',
 ]
 AGENT_VIEW_FILES = [
     'AgentConversationPage.test.tsx', 'AgentConversationPage.boundary.test.tsx', 'AgentThread.boundary.test.tsx',
     'AgentThread.refs.test.tsx', 'MountedLiveViews.test.tsx',
 ]
-PROOF_FILES = ['task-enter.test.ts', 'list-tab.test.ts', 'list-tab-exit.test.ts', 'empty-list-paragraph.test.ts']
+PROOF_FILES = [
+    'task-enter.test.ts', 'list-tab.test.ts', 'list-tab-exit.test.ts', 'empty-list-paragraph.test.ts',
+    'emptied-task-before-a-block.test.ts', 'hard-break-before-html.test.ts', 'trailing-hard-break-run.test.ts',
+    'typing-over-task-words.test.ts', 'span-escape.test.ts',
+]
 WRITER_TESTS = '^(TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt|TestRenderMatchesMilkdownForFixtures|TestBrowserListSpacingRefusesWhatItCannotRead)$'
 
 
@@ -38,11 +43,15 @@ def body(job):
     job.run('contracts', ['bun', 'run', 'build:contracts'], dispatch)
     job.run('lint', ['bun', 'run', 'lint'], dispatch)
     job.run('harness-metadata', ['bun', 'run', 'test:harness', 'e2e/__tests__/zero-wait-probes.test.ts', 'e2e/__tests__/row-map.test.ts'], dispatch)
+    shutil.copy2(Path(__file__).resolve().parent / 'browser-probes/container-boundaries.e2e.ts',
+                 dispatch / 'e2e/container-boundaries.e2e.ts')
     job.run('typecheck', ['bun', 'run', 'typecheck'], dispatch)
     for name in HELPER_FILES:
         job.run('helper-' + name, ['bun', 'run', 'test:web', 'web/src/features/conversation/' + name + '.test.ts'], dispatch)
     for name in AGENT_VIEW_FILES:
         job.run('agent-view-' + name, ['bun', 'run', 'test:web', 'web/src/features/agent-view/' + name], dispatch)
+    for name in ['conversation/MentionComposer.test.tsx', 'issue-page/IssueComposer.test.tsx', 'issue-page/threads/MessageBox.test.tsx']:
+        job.run('merged-composer-' + Path(name).stem, ['bun', 'run', 'test:web', 'web/src/features/' + name], dispatch)
     job.run('rows-driver-tests', ['bun', 'test', 'scripts/e2e/lib/dispatch-browser-rows-job.test.ts', 'scripts/e2e/lib/start-settings.test.ts'], src)
     job.run('web-build', ['bun', 'run', 'build:web'], dispatch)
     proof = src / 'packages/proof-editor'

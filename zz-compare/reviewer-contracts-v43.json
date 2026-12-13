@@ -1793,23 +1793,457 @@
     "key": "nl",
     "text": "- a\n  1.\t\n     - kid",
     "caret": 10,
-    "expect": "- a\n  1.\t\n     - \n     - kid",
-    "expectCaret": 25
+    "expect": "- a\n\n  1.\t\n     - \n     - kid",
+    "expectCaret": 26
   },
   {
     "id": "N-chain-num-16",
     "key": "nl",
     "text": "- a\n  1.\t\n     - kid",
     "caret": 16,
-    "expect": "- a\n  1.\t\n     - \n     - kid",
-    "expectCaret": 25
+    "expect": "- a\n\n  1.\t\n     - \n     - kid",
+    "expectCaret": 26
   },
   {
     "id": "N-chain-num-17",
     "key": "nl",
     "text": "- a\n  1.\t\n     - kid",
     "caret": 17,
-    "expect": "- a\n  1.\t\n     - \n     - kid",
-    "expectCaret": 25
+    "expect": "- a\n\n  1.\t\n     - \n     - kid",
+    "expectCaret": 26
+  },
+  {
+    "id": "H-chain-end",
+    "key": "nl",
+    "text": "- Alpha\n  - \n    - Bravo\n      - Charlie",
+    "caret": 40,
+    "expect": "- Alpha\n  - \n    - Bravo\n      - Charlie\n      - ",
+    "expectCaret": 49
+  },
+  {
+    "id": "H-chain-end-num",
+    "key": "nl",
+    "text": "- Alpha\n  - \n    1. Bravo\n       1. Charlie",
+    "caret": 43,
+    "expect": "- Alpha\n  - \n    1. Bravo\n       1. Charlie\n       2. ",
+    "expectCaret": 54
+  },
+  {
+    "id": "H-chain-end-quote",
+    "key": "nl",
+    "text": "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie",
+    "caret": 48,
+    "expect": "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie\n>       - ",
+    "expectCaret": 59
+  },
+  {
+    "id": "H-chain-end-blank",
+    "key": "nl",
+    "text": "- Alpha\n  - \n    - Bravo\n\n      - Charlie",
+    "caret": 41,
+    "expect": "- Alpha\n  - \n    - Bravo\n\n      - Charlie\n      - ",
+    "expectCaret": 50
+  },
+  {
+    "id": "H-chain-start",
+    "key": "nl",
+    "text": "- Alpha\n  - \n    - Bravo\n      - Charlie",
+    "caret": 33,
+    "expect": "- Alpha\n  - \n    - Bravo\n\n      - \n      - Charlie",
+    "expectCaret": 43
+  },
+  {
+    "id": "H-lift-bullet-marker",
+    "key": "nl",
+    "text": "- Alpha\n  - \n    - Bravo\n      - Charlie",
+    "caret": 10,
+    "expect": "- Alpha\n- \n  - Bravo\n    - Charlie",
+    "expectCaret": 10,
+    "typedItems": [
+      [
+        "Alpha",
+        1
+      ],
+      [
+        "Zed",
+        1
+      ],
+      [
+        "Bravo",
+        2
+      ],
+      [
+        "Charlie",
+        3
+      ]
+    ]
+  },
+  {
+    "id": "H-lift-bullet-end",
+    "key": "nl",
+    "text": "- Alpha\n  - \n    - Bravo\n      - Charlie",
+    "caret": 12,
+    "expect": "- Alpha\n- \n  - Bravo\n    - Charlie",
+    "expectCaret": 10,
+    "typedItems": [
+      [
+        "Alpha",
+        1
+      ],
+      [
+        "Zed",
+        1
+      ],
+      [
+        "Bravo",
+        2
+      ],
+      [
+        "Charlie",
+        3
+      ]
+    ]
+  },
+  {
+    "id": "H-lift-num-marker",
+    "key": "nl",
+    "text": "- Alpha\n  - \n    1. Bravo\n       1. Charlie",
+    "caret": 10,
+    "expect": "- Alpha\n- \n  1. Bravo\n     1. Charlie",
+    "expectCaret": 10,
+    "typedItems": [
+      [
+        "Alpha",
+        1
+      ],
+      [
+        "Zed",
+        1
+      ],
+      [
+        "Bravo",
+        2
+      ],
+      [
+        "Charlie",
+        3
+      ]
+    ]
+  },
+  {
+    "id": "H-lift-num-end",
+    "key": "nl",
+    "text": "- Alpha\n  - \n    1. Bravo\n       1. Charlie",
+    "caret": 12,
+    "expect": "- Alpha\n- \n  1. Bravo\n     1. Charlie",
+    "expectCaret": 10,
+    "typedItems": [
+      [
+        "Alpha",
+        1
+      ],
+      [
+        "Zed",
+        1
+      ],
+      [
+        "Bravo",
+        2
+      ],
+      [
+        "Charlie",
+        3
+      ]
+    ]
+  },
+  {
+    "id": "H-lift-quote-marker",
+    "key": "nl",
+    "text": "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie",
+    "caret": 14,
+    "expect": "> - Alpha\n> - \n>   - Bravo\n>     - Charlie",
+    "expectCaret": 14,
+    "typedItems": [
+      [
+        "Alpha",
+        1
+      ],
+      [
+        "Zed",
+        1
+      ],
+      [
+        "Bravo",
+        2
+      ],
+      [
+        "Charlie",
+        3
+      ]
+    ]
+  },
+  {
+    "id": "H-lift-quote-end",
+    "key": "nl",
+    "text": "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie",
+    "caret": 16,
+    "expect": "> - Alpha\n> - \n>   - Bravo\n>     - Charlie",
+    "expectCaret": 14,
+    "typedItems": [
+      [
+        "Alpha",
+        1
+      ],
+      [
+        "Zed",
+        1
+      ],
+      [
+        "Bravo",
+        2
+      ],
+      [
+        "Charlie",
+        3
+      ]
+    ]
+  },
+  {
+    "id": "H-lift-blank-marker",
+    "key": "nl",
+    "text": "- Alpha\n  - \n    - Bravo\n\n      - Charlie",
+    "caret": 10,
+    "expect": "- Alpha\n- \n  - Bravo\n\n    - Charlie",
+    "expectCaret": 10,
+    "typedItems": [
+      [
+        "Alpha",
+        1
+      ],
+      [
+        "Zed",
+        1
+      ],
+      [
+        "Bravo",
+        2
+      ],
+      [
+        "Charlie",
+        3
+      ]
+    ]
+  },
+  {
+    "id": "H-lift-blank-end",
+    "key": "nl",
+    "text": "- Alpha\n  - \n    - Bravo\n\n      - Charlie",
+    "caret": 12,
+    "expect": "- Alpha\n- \n  - Bravo\n\n    - Charlie",
+    "expectCaret": 10,
+    "typedItems": [
+      [
+        "Alpha",
+        1
+      ],
+      [
+        "Zed",
+        1
+      ],
+      [
+        "Bravo",
+        2
+      ],
+      [
+        "Charlie",
+        3
+      ]
+    ]
+  },
+  {
+    "id": "N1-num-end",
+    "key": "nl",
+    "text": "1. A\n   1. \n   2. C",
+    "caret": 19,
+    "expect": "1. A\n   1. \n   2. C\n\n   3. ",
+    "expectCaret": 27,
+    "typedItems": [
+      [
+        "A\n1.\n2. C",
+        1
+      ],
+      [
+        "Zed",
+        2
+      ]
+    ]
+  },
+  {
+    "id": "N1-bul-num-end",
+    "key": "nl",
+    "text": "- A\n  1. \n  2. C",
+    "caret": 16,
+    "expect": "- A\n  1. \n  2. C\n\n  3. ",
+    "expectCaret": 23,
+    "typedItems": [
+      [
+        "A\n1.\n2. C",
+        1
+      ],
+      [
+        "Zed",
+        2
+      ]
+    ]
+  },
+  {
+    "id": "N1-bul-num-start",
+    "key": "nl",
+    "text": "- A\n  1. \n  2. C",
+    "caret": 15,
+    "expect": "- A\n  1. \n\n  2. \n  3. C",
+    "expectCaret": 22
+  },
+  {
+    "id": "N1-star-num-end",
+    "key": "nl",
+    "text": "- A\n  *\n  2. C",
+    "caret": 14,
+    "expect": "- A\n  *\n  2. C\n\n  3. ",
+    "expectCaret": 21,
+    "typedItems": [
+      [
+        "A\n*\n2. C",
+        1
+      ],
+      [
+        "Zed",
+        2
+      ]
+    ]
+  },
+  {
+    "id": "N1-chain-para-end",
+    "key": "nl",
+    "text": "- A\n  - \n    C",
+    "caret": 14,
+    "expect": "- A\n  - \n    C\n\n  - ",
+    "expectCaret": 20,
+    "typedItems": [
+      [
+        "",
+        1
+      ],
+      [
+        "Zed",
+        2
+      ]
+    ]
+  },
+  {
+    "id": "N1-chain-para-star",
+    "key": "nl",
+    "text": "- A\n  *\n    C",
+    "caret": 13,
+    "expect": "- A\n  *\n    C\n\n  * ",
+    "expectCaret": 19,
+    "typedItems": [
+      [
+        "A\n*\nC",
+        1
+      ],
+      [
+        "Zed",
+        2
+      ]
+    ]
+  },
+  {
+    "id": "N1-num-end-quote",
+    "key": "nl",
+    "text": "> 1. A\n>    1. \n>    2. C",
+    "caret": 25,
+    "expect": "> 1. A\n>    1. \n>    2. C\n>\n>    3. ",
+    "expectCaret": 36,
+    "typedItems": [
+      [
+        "A\n1.\n2. C",
+        1
+      ],
+      [
+        "Zed",
+        2
+      ]
+    ]
+  },
+  {
+    "id": "N1-dash-chain-end",
+    "key": "nl",
+    "text": "- A\n  - -\n    2. C",
+    "caret": 18,
+    "expect": "- A\n  - -\n    2. C\n\n    3. ",
+    "expectCaret": 27,
+    "typedItems": [
+      [
+        "A",
+        1
+      ],
+      [
+        "-\n2. C",
+        2
+      ],
+      [
+        "Zed",
+        3
+      ]
+    ]
+  },
+  {
+    "id": "N1-dash-chain-start",
+    "key": "nl",
+    "text": "- A\n  - -\n    2. C",
+    "caret": 17,
+    "expect": "- A\n  - -\n\n    2. \n    3. C",
+    "expectCaret": 26
+  },
+  {
+    "id": "N2-num-start",
+    "key": "nl",
+    "text": "1. A\n   1. \n      1. C",
+    "caret": 21,
+    "expect": "1. A\n\n   1. \n      1. \n      2. C",
+    "expectCaret": 32
+  },
+  {
+    "id": "N2-star-start",
+    "key": "nl",
+    "text": "* A\n  * \n    * C",
+    "caret": 15,
+    "expect": "* A\n\n  * \n    * \n    * C",
+    "expectCaret": 23
+  },
+  {
+    "id": "N2-plus-start",
+    "key": "nl",
+    "text": "+ A\n  + \n    + C",
+    "caret": 15,
+    "expect": "+ A\n\n  + \n    + \n    + C",
+    "expectCaret": 23
+  },
+  {
+    "id": "N2-star-chain-dash",
+    "key": "nl",
+    "text": "- A\n  *\n    - C",
+    "caret": 14,
+    "expect": "- A\n\n  *\n    - \n    - C",
+    "expectCaret": 22
+  },
+  {
+    "id": "N2-para-sublist",
+    "key": "nl",
+    "text": "- A\n  - \n    B\n    - D",
+    "caret": 21,
+    "expect": "- A\n  - \n    B\n\n    - \n    - D",
+    "expectCaret": 29
   }
 ]

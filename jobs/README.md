@@ -65,21 +65,22 @@ The origin URL goes only to git's transport: `set_origin` in `lib/job.py` writes
 Each step must exit 0; the first that does not ends the run.
 
 1. `install-head`, `contracts`: `bun install --frozen-lockfile`; `bun run build:contracts` in `packages/dispatch`.
-2. `lint`, `harness-metadata` (`e2e/__tests__/zero-wait-probes.test.ts` and `row-map.test.ts`), `typecheck`.
-3. `helper-<file>`: `bun run test:web` on each of the 17 helper files under `web/src/features/conversation/`, one file a step, `textarea-list-newline-kept-task.test.ts` among them.
+2. `lint`, `harness-metadata` (`e2e/__tests__/zero-wait-probes.test.ts` and `row-map.test.ts`), `typecheck`. Before typecheck, copy the tools' `container-boundaries.e2e.ts` into the checkout, so Dispatch's normal project build checks the added browser rows with their referenced programs.
+3. `helper-<file>`: `bun run test:web` on each of the 18 helper files under `web/src/features/conversation/`, one file a step, `textarea-list-newline-kept-task.test.ts` and the deterministic parser-count test `textarea-list-source-reading.test.ts` among them.
 4. `agent-view-<file>`: the same on the five agent-view files.
-5. `rows-driver-tests`: `scripts/e2e/lib/dispatch-browser-rows-job.test.ts` and `start-settings.test.ts`.
-6. `web-build`: Dispatch's web build of the tested tree.
-7. `proof-typecheck`, `proof-<file>`, `proof-copies`: the Proof editor's typecheck, `task-enter`, `list-tab`, `list-tab-exit` and `empty-list-paragraph` tests, and `check:copies`.
-8. `writer-rows`, `fixture-check`: pmdoc's three named writer tests (`go test -count=1`) and `gen.ts --check`.
-9. `checkout-base`, `install-base`, `compare-writers`: a checkout of `--base`, its install, and `gen/compare-writers.ts --base <base checkout> --head /work/src`.
+5. `merged-composer-<stem>`: the same on the three composer files `conversation/MentionComposer.test.tsx`, `issue-page/IssueComposer.test.tsx` and `issue-page/threads/MessageBox.test.tsx`, one file a step.
+6. `rows-driver-tests`: `scripts/e2e/lib/dispatch-browser-rows-job.test.ts` and `start-settings.test.ts`.
+7. `web-build`: Dispatch's web build of the tested tree.
+8. `proof-typecheck`, `proof-<file>`, `proof-copies`: the Proof editor's typecheck, its nine test files `task-enter`, `list-tab`, `list-tab-exit`, `empty-list-paragraph`, `emptied-task-before-a-block`, `hard-break-before-html`, `trailing-hard-break-run`, `typing-over-task-words` and `span-escape`, one file a step, and `check:copies`.
+9. `writer-rows`, `fixture-check`: pmdoc's three named writer tests (`go test -count=1`) and `gen.ts --check`.
+10. `checkout-base`, `install-base`, `compare-writers`: a checkout of `--base`, its install, and `gen/compare-writers.ts --base <base checkout> --head /work/src`.
 
 ### browser
 
 Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
 
 1. `install-head`, `contracts`.
-2. Fourteen control clients, each `bun run build:web` with helper changes that are restored afterward, the build moved to `web/dist-<name>`:
+2. Sixteen control clients, each `bun run build:web` with helper changes that are restored afterward, the build moved to `web/dist-<name>`:
    - `nopaste`: without the two lines `"insertFromPaste",` and `"insertFromPasteAsQuotation",`;
    - `nodrop`: without the line that keeps a drop's data (`dropping = { data, value: field.value }`);
    - `blank`: replaced by `textarea-list-tab.ts` of `50d32843f4c13983c0836f815f4b9cf5de7b706f`;
@@ -93,6 +94,8 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
    - `pre-indented-code`: all non-test `textarea-list-*.ts` helper modules from `8c7ffe1002e448c3f0050447a8c52f8da7c16fad`, without the newline key's empty-item read-back after indented code.
    - `pre-same-line-quote`: all non-test `textarea-list-*.ts` helper modules from `807dc7b5de8a8a2c993a08cbf612975b9200be82`, before the same-line quote kept its preceding block.
    - `pre-reader-operation`: all non-test `textarea-list-*.ts` helper modules from `85c61a7c9833495eb41e67d04e479c1321df1c30`, before the newline key read the whole candidate for an empty marker after a definition and kept the space after each quote.
+   - `pre-raw-baseline`: all non-test `textarea-list-*.ts` helper modules from `e8f39140b364326075a801a3c4406358cf9fbea8`, whose newline check compares the raw reader's depth with the box reader's depth under a chain-held item.
+   - `pre-chain-lift`: all non-test `textarea-list-*.ts` helper modules from `3b38c0733bad81450ac7569ea781d99db5e4c17a`, whose newline key refuses the empty chain-held ancestor instead of lifting it with its descendants.
    - `overbroad-indented-code`: the tested helper with an empty marker refused wherever its line opens right after code, before Dispatch's readers are asked, even where they read the empty item as an item.
 
    Each passage must be in the file exactly once; each control commit is fetched by its SHA (`fetch-control-<name>`).
@@ -100,7 +103,40 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
 3. `initdb`, `pg-start`: a PostgreSQL of the run's own at `127.0.0.1:5433`, its data and socket under `$RUNNER_TEMP/pg`, with `pg_textsearch` preloaded, from `/usr/lib/postgresql/18/bin`.
 4. The files of `browser-probes/` copied into `packages/dispatch/e2e/` (the run stops where one would replace a file of the checkout): `tester-r17-probe.e2e.ts`, last round's probes; `tester-kept-task-red.e2e.ts`, the tester's five kept-task cases, as they were written; `marker-padding.e2e.ts`, which drives Enter and Tab on marker lines whose padding or block indent holds tabs; `new-item-marker.e2e.ts`, which checks later blocks after padded markers and outer-quote padding; and `container-boundaries.e2e.ts`, which checks nested markers, literal quote tabs, Enter before a tab-padded empty sublist, and plain moves without added blank lines. Its Tab rows move an empty item before a fence, a quote, indented code, a heading, HTML, a table, a thematic break or a list from 2. Its Shift+Tab rows cover the five lift shapes and preserve tab bytes on nonempty adopted lines whose columns do not change, with and without an outer quote. Empty moved marker lines instead get one space, with empty nested descendants included; an unmoved tab ending at the content column keeps its bytes and its child when words follow. The HTML rows check the block's exact value and item owner after typing at a marker moved by Tab or Shift+Tab. The newline rows check outside-block refusals at the end of words and at a line end inside a continued paragraph, and their inside-block and no-later-block move controls.
    A line whose column, marker and words do not change keeps its bytes, even when an empty sibling enters a different item; the nested-adopted row checks this without converting its tabs.
-5. Rows that must pass, against the tested tree's client: the 30 groups of `browser-groups.json` and the four of `browser-probe-groups.json`: `kept-task-cases` (`e2e/tester-kept-task-red.e2e.ts`), `marker-padding-cases` (`e2e/marker-padding.e2e.ts`), `new-item-marker-cases` (`e2e/new-item-marker.e2e.ts`) and `container-boundary-cases` (`e2e/container-boundaries.e2e.ts`).
+   The five `newline preserves a chain-held raw sublist: H-chain-*` rows drive the comment textarea with the exact end, numbered-end, quoted-end, blank-separated-end and start inputs.
+   Each checks the actual text, focus, collapsed selection, the raw GFM sublist held by Bravo and one native Undo restoring the original text.
+   The start case requires a blank line before the new empty marker; Alpha already reads as a heading before the key, so the rows assert Bravo's sublist rather than the absence of headings throughout the text.
+   The eight `newline lifts a chain-held ancestor with its descendants: H-lift-*` rows cover Enter at the marker and end of the empty ancestor line, with bullet, numbered, quoted and internally blank-separated descendants.
+   Each asserts the initial input and offset, observes the real keydown's `isTrusted`, and immediately reads the actual text, both selection ends and focus after Enter.
+   The raw GFM item tree must contain Alpha and the lifted empty item at depth 1, Bravo under the empty item at depth 2 and Charlie under Bravo at depth 3.
+   Real keyboard typing of `Zed` at the returned caret must give exactly the v40 `typedItems` reading: Alpha and Zed at depth 1, Bravo at depth 2 and Charlie at depth 3, with the same parent links.
+   Native Undo removes the typed characters and then restores the complete pre-Enter text in one further step.
+   The blank variant keeps the blank line inside Bravo; no blank is added between the lifted item and Bravo.
+   The tested client must pass all thirteen H rows, including the five existing descendant moves.
+   The fourteen `newline keeps a new item in its raw context: N1-*` and `N2-*` rows drive v43's exact N1 and N2 inputs and offsets, and the three `newline separates a new chain item with a blank line: N-chain-num-*` rows drive v43's N-chain rows.
+   Each asserts the initial input, offset and focus, observes the real keydown's `isTrusted`, and immediately reads the actual text, both selection ends and focus after Enter.
+   Dispatch's raw reading of the result must give the row's items, each as its first paragraph's words with their soft line breaks and its depth, the projection with which `zz-compare/preflight.ts` checks `typedItems`.
+   Its headings must be the input's, so `B` of `N2-para-sublist` stays a paragraph.
+   At the seven end rows, real keyboard typing of `Zed` at the returned caret must give exactly v43's `typedItems`; native Undo removes each typed character and then restores the input in one further step.
+   At the seven start rows the caret stays before the later item's words, and one native Undo restores the input.
+   Where the new marker is held by an empty chain item that Dispatch's reader would read as words, the blank line goes before that chain item's line: in `N2-num-start`, `N2-star-start`, `N2-plus-start`, `N2-star-chain-dash` and the N-chain rows, the reader then reads the chain item, the new empty item under it and the later item beside the new one, as the box does.
+   The N-chain rows require `- a` / blank / `  1.<TAB>` / `     - ` / `     - kid` and caret 26 before `kid`; v43 gives them no `typedItems`, since words typed at that caret join `kid`.
+   Home and ArrowLeft then take the caret to the end of the new empty item's line, where typed `Zed` must read as an item beside `kid` under the chain item `1.`, before the same Undo steps.
+   The tested client must pass all seventeen of these rows.
+   Six separate outline key-response rows cover Enter and Tab at 20, 40 and 80 topics: the two 40-topic titles say `within 200 ms`, and the four 20/80-topic titles say `observation`.
+   Each warms both keys on two-topic inputs, then fills a fresh outline of `- Topic i` / `  - ` pairs, followed by `- Last a` for Enter or `- Last b` for Tab.
+   The 40-topic input has exactly 81 lines.
+   Two more rows, `outline key response on alternating chains within 200 ms: 40 copies, Enter` and `…, Tab`, time the alternating outline: `- a`, then 40 copies of the lines `  - - ` and `  b`, then `- Last a` for Enter or `- Last b` for Tab, 82 lines.
+   They warm both keys on two-copy inputs ending in `- Last warm` and `- Last warm2`.
+   On either outline, Enter at the end must add `\n- `; Tab must indent only the final `- Last b` line by two spaces.
+   Both must keep focus, put both selection ends at the new end and permit one native Undo to restore the original text.
+   A window-capture listener starts the page's `performance.now()` clock on that trusted keydown, before React handles it; the matching textarea input schedules one animation-frame reading of the actual text, selection and focus.
+   The `OUTLINE_KEY_TIMING` JSON record holds `workload` (`topic` or `alternating`), `count` (its topics or copies), `lines` (the measured input's actual line count, which each row requires to be 41, 81 or 161 topic lines, or 82 alternating lines), `key`, the event/frame times, elapsed milliseconds and the actual field state.
+   Each row asserts the measured state and native Undo; only the current client's two 40-topic rows and its two alternating rows require elapsed time at most 200 ms.
+   The 20/80-topic readings are reporting evidence, not extra latency limits.
+   Timing includes neither seeding nor Playwright transport, and the rows add no sleep or timing-unit test.
+   The browser Job runs each row alone with one worker and no retries; the deterministic old-client parse-count control belongs to the web tests, not to an old-client timing assertion.
+5. Rows that must pass, against the tested tree's client: the 30 groups of `browser-groups.json` and the six of `browser-probe-groups.json`: `kept-task-cases` (`e2e/tester-kept-task-red.e2e.ts`), `marker-padding-cases` (`e2e/marker-padding.e2e.ts`), `new-item-marker-cases` (`e2e/new-item-marker.e2e.ts`), `container-boundary-cases` (`e2e/container-boundaries.e2e.ts`, excluding the timing titles), `outline-key-response` (that spec's six current-client topic timing titles) and `alternating-key-response` (its two current-client alternating timing titles).
    In `new-item-marker-cases`, the eight padded bullet/numbered indented-code rows require the original value, focus and caret: a word at the proposed empty marker would change the code's reading under R7.
    The other 43 rows retain their move, block and native-undo assertions.
 6. The control rows of `browser-controls.json`, each against its control client (`DISPATCH_E2E_SERVER_WEB_DIST`): `expect` 0 must pass and 1 must fail. The marker-padding client must still continue a bullet list but must fail the Enter-code, Tab-code and Enter-quote block-preservation assertions. The new-item-marker client must keep task-item code but must fail the rows the file names for it, among them bullet-item code, numbered-item fences, outer-quote padding, Tab at a tab-padded nested marker, Tab over a lazy literal quote tab, Enter before a tab-padded empty sublist, Tab moving an empty item before its first fence or quote without adding a blank (`control-container-boundary-fence-blank`, `control-container-boundary-quote-blank`), each of Shift+Tab's five lift shapes (`control-lift-*`), which the old helper fails by adding one, both typed-HTML empty-marker rows, the empty-quote tab row, which it fails by keeping the tab, and Shift+Tab on the inner item of an indented line of two markers, which it fails by adding a blank line before the emptied outer item.
@@ -115,6 +151,20 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
    The pre-same-line-quote client, the application head right before the same-line quote fix, must fail `Q-code-same-line`, where the quote opens on the same line as the marker after indented code, and `P-para-quote`, where the split needs the existing blank-line rule after a paragraph.
    The tested client's earlier-line code and paragraph controls must still move.
    The pre-reader-operation client must fail each of the ten `D-def-*` and `Q-nospace-*` rows (`control-reader-operation-*`), where it leaves an empty item that reads as words or outside its quote; the tested client must pass them and keep the exact `D-def-blank` and `Q-space-start` moves.
+   The pre-raw-baseline client must fail each of those five `H-chain-*` rows on an assertion (`control-raw-baseline-h-chain-*`), not on an error or timeout.
+   Their entries select each exact title with an end-anchored grep and use `dist-pre-raw-baseline`.
+   The separate `pre-chain-lift` client must fail each of the eight `H-lift-*` rows on an assertion (`control-chain-lift-h-lift-*`), not on an error or timeout.
+   Each entry selects one exact title with an end-anchored grep and uses `dist-pre-chain-lift`; the immediate actual-text assertion rejects its unchanged value.
+   The five existing E8 controls remain bound to `dist-pre-raw-baseline`, independently of these eight controls.
+   The same `pre-chain-lift` client must fail each of the fourteen N1/N2 rows and the three N-chain rows on an assertion (`control-chain-lift-n1-*`, `control-chain-lift-n2-*` and `control-chain-lift-n-chain-num-*`), not on an error or timeout.
+   Each entry selects one exact title with an end-anchored grep and uses `dist-pre-chain-lift`, the client already built for the H-lift controls.
+   That client makes no edit at the N1 rows and writes the N2 and N-chain rows' new marker with no blank line before it, so the immediate actual-text assertion rejects its value.
+   The two `observe-outline-key-response-*` rows select only the six `outline key response baseline observation: <topics> topics, <key>` titles, with `expect` 0 and all six titles frozen.
+   Each sample gets a fresh page and the same two-key warm-up, fresh input, page-clock measurement and value/caret/focus/Undo assertions as its current-client counterpart, but no latency limit.
+   `observe-outline-key-response-85c61a7c` uses `dist-pre-reader-operation` (`85c61a7c9833495eb41e67d04e479c1321df1c30`); `observe-outline-key-response-e8f39140` uses `dist-pre-raw-baseline` (`e8f39140b364326075a801a3c4406358cf9fbea8`).
+   `observe-alternating-key-response-3b38c073` selects only the two `outline key response on alternating chains, baseline observation: 40 copies, <key>` titles with `dist-pre-chain-lift` (`3b38c0733bad81450ac7569ea781d99db5e4c17a`), `expect` 0 and both titles frozen: the alternating rows' warm-up, fresh input, measurement and assertions, but no latency limit.
+   One browser Job therefore records, on the same runner, the six topic readings of each of those two old clients, the two alternating readings of `3b38c073`, and the current client's six topic and two alternating readings, with a latency limit only on the current client's four readings at 40.
+   Row labels and client bindings identify each log's head; no environment flag can disable the current client's 200 ms assertions.
 
 Each row (`row-<label>`) is one spec file, with the grep after `::` in its entry, run by `bunx playwright test --workers=1 --retries=0 --reporter=line,json` on a database of its own.
 `row_verdict` of `scripts/e2e/lib/dispatch-browser-rows-job.py` in the tools checkout checks the exit and line report.
@@ -130,10 +180,13 @@ The run prints one `ROW <label> exit=… expect=… held=…` line per row and `
 Each step must answer as stated; the first that does not ends the run.
 
 1. `install-head`, `contracts`.
-2. `preflight`: `zz-compare/preflight.ts /work/src zz-compare/reviewer-contracts-v38.json` in `packages/proof-editor`, the plan v157 ledger's bounded controls and all 213 reviewer contracts; exit 0. `reader-steps`: `zz-compare/reader-steps.ts /work/src /work/out/compare/reader-steps.json`, the count of plan v159's reader steps over every generated Enter case, with each step-5 case named; exit 0.
-3. `fixtures`: `bun $RUNNER_TEMP/tools/zz-compare/fixtures.ts /work/src` in `packages/proof-editor`, the tool's fixtures and classifier controls; exit 0.
-4. For each negative control below: `checkout-<stem>` (the control commit), `install-<stem>`, `<stem>-expected-failure` (`run-job.sh` on the control's texts with `SHARDS=1`, which must exit 1; its observed exit goes to `compare/<name>/run-job-exit`), and `<stem>-proof` (`lib/compare_proofs.py <name>`, which must find that exit, a failing gate and the failures the control is for).
-5. `compare`: `run-job.sh /work/src` with `SHARDS=<shards>`. Over the whole generated set it must exit 0 (`GATE: PASS`). With `--texts`, over those texts alone, it must exit 3 (`GATE: PARTIAL` with no failing case among them).
+2. `preflight`: `zz-compare/preflight.ts /work/src zz-compare/reviewer-contracts-v43.json` in `packages/proof-editor`, the bounded controls and all 240 reviewer contracts, their actual typed-item readings and independent model/coverage controls; exit 0.
+3. `fetch-reader-sequential`, `fetch-reader-current`: exact source bytes at e8f39140 and 3b38c073. `reader-equivalence-control` runs `reader-equivalence.ts --control raw` on one real chain witness and must exit 1 with different expected/actual readings, not a setup error.
+4. `reader-equivalence`: the 51,864 audit texts and every generated text against both pinned readers, the two known disagreement texts and 50 supplemental outline texts against the current reader, and whole-text work counts at 10/20/40; exit 0. Reference disagreement, current-reader mismatches, exceptions and growing work are recorded distinctly in `compare/reader-equivalence.json`.
+5. `reader-steps`: `zz-compare/reader-steps.ts /work/src /work/out/compare/reader-steps.json`, the five reader steps over every generated Enter case, each step-5 case named; exit 0.
+6. `fixtures`: `bun $RUNNER_TEMP/tools/zz-compare/fixtures.ts /work/src` in `packages/proof-editor`, the tool's fixtures and classifier controls; exit 0.
+7. For each negative control below: `checkout-<stem>` (the control commit), `install-<stem>`, `<stem>-expected-failure` (`run-job.sh` on the control's texts with `SHARDS=1`, which must exit 1; its observed exit goes to `compare/<name>/run-job-exit`), and `<stem>-proof` (`lib/compare_proofs.py <name>`, which must find that exit, a failing gate and the failures the control is for).
+8. `compare`: `run-job.sh /work/src` with `SHARDS=<shards>`. Over the whole generated set it must exit 0 (`GATE: PASS`). With `--texts`, over those texts alone, it must exit 3 (`GATE: PARTIAL` with no failing case among them).
 
 | Name | Stem | Commit | Texts | The proof requires |
 | --- | --- | --- | --- | --- |
@@ -234,13 +287,13 @@ These scripts keep its steps and controls, fetch every commit by SHA from GitHub
 | --- | --- |
 | source archive, `checkout-head`, the head check | the runner's checkout of `--head`; `lib/job.py` checks it and merges `--merge-with` |
 | `install-head`, `contracts` (every kind) | the same, in each kind |
-| web: `lint`, `harness-metadata`, `typecheck`, `helper-*` (16 files), `agent-view-*`, `rows-driver-tests`, `proof-*`, `proof-copies`, `writer-rows`, `fixture-check`, `checkout-base`, `install-base`, `compare-writers` | the same; `helper-textarea-list-newline-kept-task` added |
+| web: `lint`, `harness-metadata`, `typecheck`, `helper-*` (16 files), `agent-view-*`, `rows-driver-tests`, `proof-*`, `proof-copies`, `writer-rows`, `fixture-check`, `checkout-base`, `install-base`, `compare-writers` | the same; `helper-textarea-list-newline-kept-task`, `helper-textarea-list-source-reading`, the three `merged-composer-*` steps and five more `proof-*` files added |
 | web: `web-build-nopaste`, `-nodrop`, `-blank`, `-r14`, `helper-restored` (clients for the browser check) | moved to the browser check, which builds its own control clients |
 | web: `web-build` | the same |
 | browser: the web job's client archive, `harness-server` | `web-build-<control>`, `helper-restored`, `web-build`, `harness-server` |
 | browser: `initdb`, `pg-start` | the same |
 | browser: the probe file written from the payload | `browser-probes/tester-r17-probe.e2e.ts`, byte for byte |
-| browser: the 30 groups, judged by exit 0 | the same 30 (`browser-groups.json`), judged by the line verdict plus the exact frozen-title JSON check; `kept-task-cases`, `marker-padding-cases`, `new-item-marker-cases` and `container-boundary-cases` added (`browser-probe-groups.json`) |
+| browser: the 30 groups, judged by exit 0 | the same 30 (`browser-groups.json`), judged by the line verdict plus the exact frozen-title JSON check; `kept-task-cases`, `marker-padding-cases`, `new-item-marker-cases`, `container-boundary-cases`, `outline-key-response` and `alternating-key-response` added (`browser-probe-groups.json`) |
 | browser: the 11 control rows, judged by exit 0 or not | the same 11 (`browser-controls.json`), judged by `row_verdict`, those that must pass also by their frozen titles, plus the marker-padding, new-item-marker and container-boundary control rows |
 | compare: `checkout-control*`, `install-control*`, `control*-expected-failure`, `control*-proof` for 4dfd60d8, 10a030c2, 50d32843 and 16fbb6d4 | the same steps, texts and proofs (`lib/compare_proofs.py`), the typed comparisons read at the key's caret |
 | — | compare: `fixtures`, and the kept-task control at d464bd56 |

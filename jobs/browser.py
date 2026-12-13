@@ -4,19 +4,20 @@
 At the checkout under test (/work/src, JOB_HEAD merged with JOB_MERGE_WITH where that is set):
 
 1. the install and Dispatch's contracts;
-2. fourteen control clients: nopaste and nodrop omit their respective input paths; blank and r14
+2. sixteen control clients: nopaste and nodrop omit their respective input paths; blank and r14
    use an earlier helper; marker-padding, new-item-marker, reader-boundaries, kept-task-state,
-   pre-v90, v87-rule, pre-indented-code, pre-same-line-quote and pre-reader-operation use other
-   helper modules;
+   pre-v90, v87-rule, pre-indented-code, pre-same-line-quote, pre-reader-operation,
+   pre-raw-baseline and pre-chain-lift use other helper modules;
    overbroad-indented-code refuses an empty marker after code without reading it. Restore the
    modules after each build, then build the checkout's own client and dispatch-e2e server;
 3. a PostgreSQL of the run's own, its data and socket under $RUNNER_TEMP/pg, at 127.0.0.1:5433;
 4. the probe files of browser-probes/ copied into packages/dispatch/e2e/;
 5. each group of browser-groups.json and of browser-probe-groups.json (the tester's kept-task
-   cases, marker-padding cases, new-item-marker cases and container-boundary cases) against the
-   checkout's own client: each must pass;
+   cases, marker-padding cases, new-item-marker cases, container-boundary cases, the separate
+   key-response rows at 20, 40 and 80 topics and the separate key-response rows on the 40-copy
+   alternating outline) against the checkout's own client: each must pass;
 6. each control row of browser-controls.json against its control client: `expect` 0 must pass
-   and 1 must fail.
+   and 1 must fail, including the three timing observations with no latency limit.
 
 Each group and control row is one spec file run by Playwright alone (--workers=1, --retries=0), on
 a database of its own, with the line and JSON reporters. The application's own browser-rows
@@ -74,6 +75,8 @@ CONTROL_CLIENTS = [
     ('pre-indented-code', 'helpers', '8c7ffe1002e448c3f0050447a8c52f8da7c16fad'),
     ('pre-same-line-quote', 'helpers', '807dc7b5de8a8a2c993a08cbf612975b9200be82'),
     ('pre-reader-operation', 'helpers', '85c61a7c9833495eb41e67d04e479c1321df1c30'),
+    ('pre-raw-baseline', 'helpers', 'e8f39140b364326075a801a3c4406358cf9fbea8'),
+    ('pre-chain-lift', 'helpers', '3b38c0733bad81450ac7569ea781d99db5e4c17a'),
     ('overbroad-indented-code', 'replace', (
         'packages/dispatch/web/src/features/conversation/textarea-list-newline.ts',
         '  const { at, found, token } = marker;\n',

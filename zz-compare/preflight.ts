@@ -10,8 +10,8 @@
 import { dirname, resolve } from "node:path";
 import { definitionsOf, linkSplitAlike, listBlocks, listItems, markdownLeaves, asTasks, blocksAsTasks } from "./items.ts";
 import { classify } from "./named.ts";
-import { generateTexts, itemPlaces, offsetOf, type ItemPlaces } from "./cases.ts";
-import { noOpOf, plainNewlineAt, readBackRefusalAt } from "./noop.ts";
+import { itemPlaces, offsetOf, planSet, type ItemPlaces } from "./cases.ts";
+import { noOpOf, plainMoveAt, plainNewlineAt, readBackRefusalAt } from "./noop.ts";
 
 const [root, contractsFile, helpersArg] = process.argv.slice(2);
 if (root === undefined || contractsFile === undefined) throw new Error("usage: bun preflight.ts <root> <contracts.json> [<helpers dir>]");
@@ -24,6 +24,7 @@ const { decodeNamedCharacterReference } = await import(Bun.resolveSync("decode-n
 const helpers = resolve(helpersArg ?? `${root}/packages/dispatch/web/src/features/conversation`);
 const newline = await import(`${helpers}/textarea-list-newline.ts`);
 const tab = await import(`${helpers}/textarea-list-tab.ts`);
+const typing = await import(`${helpers}/textarea-list-typing.ts`);
 
 type Node = { type: string; value?: string; url?: string; children?: Node[] };
 const parse = (text: string): Node => fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
@@ -87,7 +88,7 @@ function row(id: string, failed: string[]) {
 }
 
 // Application rows: the reviewer's contracts, each judged by its own `expect`.
-type Contract = { id: string; key: "nl" | "tab" | "stab"; text: string; caret?: number | null; selection?: [number, number] | null; expect: string; expectCaret?: number | null; expectItems?: [string, number][] | null };
+type Contract = { id: string; key: "nl" | "tab" | "stab"; text: string; caret?: number | null; selection?: [number, number] | null; expect: string; expectCaret?: number | null; expectItems?: [string, number][] | null; typedItems?: [string, number][] | null };
 const contracts = JSON.parse(await Bun.file(contractsFile).text()) as Contract[];
 function judge(contract: Contract): string | undefined {
   const { key, text } = contract;
@@ -153,6 +154,15 @@ function judge(contract: Contract): string | undefined {
   if (expect === text && outcome !== "no edit") return outcome;
   if (expect === text && (marks[0] !== from || marks.at(-1) !== to)) return `caret ${JSON.stringify(marks)}`;
   if (contract.expectCaret != null && (marks.length !== 1 || marks[0] !== contract.expectCaret)) return `caret ${JSON.stringify(marks)}`;
+  if (contract.typedItems != null) {
+    const at = marks[0];
+    const edit = typing.listTypingEdit(after, at, "Zed");
+    const typed = edit === undefined
+      ? `${after.slice(0, at)}Zed${after.slice(at)}`
+      : after.slice(0, edit.start) + edit.text + after.slice(edit.end);
+    if (JSON.stringify(itemDepths(typed)) !== JSON.stringify(contract.typedItems))
+      return `typedItems ${JSON.stringify(itemDepths(typed))}`;
+  }
   return undefined;
 }
 /** Each list item's text, its inline code left out and trimmed. */
@@ -249,7 +259,8 @@ const specAt = (text: string, caret: number) => {
   const item = items.findLastIndex((each) => each.lineStart <= caret);
   return { items, spec: { from: { item, name: `at-${caret}` }, key: "Enter" as const, scope: "caret" as const } };
 };
-const generated = new Map(generateTexts().map((spec) => [spec.id, spec.text]));
+const planned = planSet(placesOf).plans;
+const generated = new Map(planned.map(({ spec }) => [spec.id, spec.text]));
 const named = (id: string, item: number, place: string) => {
   const text = generated.get(id);
   if (text === undefined) throw new Error(`no generated text ${id}`);
@@ -283,6 +294,61 @@ row(
     return move?.text === expected && refusal?.reason === reason
       ? []
       : [`${name}: ${JSON.stringify({ move, refusal })}`];
+  })
+);
+
+row(
+  "H-model",
+  ([
+    ["H-chain-end", "bullet/dimensions/h-chain/plain", "line-end"],
+    ["H-chain-end-num", "mixed/dimensions/h-chain/numbered", "line-end"],
+    ["H-chain-end-quote", "bullet/dimensions/h-chain/quoted", "line-end"],
+    ["H-chain-end-blank", "bullet/dimensions/h-chain/blank", "line-end"],
+    ["H-chain-start", "bullet/dimensions/h-chain/plain", "words-start"],
+  ] as const).flatMap(([id, textId, place]) => {
+    const contract = contracts.find((each) => each.id === id);
+    const text = generated.get(textId);
+    if (contract === undefined || text === undefined) return [`${id}: missing contract or generated text`];
+    const { items, spec } = named(textId, placesOf(text).length - 1, place);
+    if (text !== contract.text || offsetOf(items, spec.from as never) !== contract.caret)
+      return [`${id}: generated input or place differs`];
+    const move = modelMove(text, items, spec as never);
+    if (typeof move === "string") return [`${id}: ${move}`];
+    const children = read(move.text).filter(([, parent]) => parent === "Bravo").map(([word]) => word);
+    const expected = id === "H-chain-start" ? ["", "Charlie"] : ["Charlie", ""];
+    return move.text === contract.expect && move.caret === contract.expectCaret &&
+      JSON.stringify(children) === JSON.stringify(expected) ? [] : [`${id}: ${JSON.stringify({ move, children })}`];
+  })
+);
+
+row(
+  "H-lift-model",
+  contracts.filter(({ id }) => id.startsWith("H-lift-")).flatMap((contract) => {
+    const textId = [...generated].find(([id, text]) => id.includes("/h-chain/") && text === contract.text)?.[0];
+    if (textId === undefined) return [`${contract.id}: missing generated text`];
+    const { items, spec } = specAt(contract.text, contract.caret!);
+    const move = modelMove(contract.text, items, spec as never);
+    if (typeof move === "string") return [`${contract.id}: ${move}`];
+    const typed = `${move.text.slice(0, move.caret)}Zed${move.text.slice(move.caret)}`;
+    return move.text === contract.expect && move.caret === contract.expectCaret &&
+      JSON.stringify(itemDepths(typed)) === JSON.stringify(contract.typedItems)
+      ? [] : [`${contract.id}: ${JSON.stringify({ move, typedItems: itemDepths(typed) })}`];
+  })
+);
+
+const rawContextRows = /^(N[12]-|N-chain-num-)/;
+row(
+  "N-model",
+  contracts.filter(({ id }) => rawContextRows.test(id)).flatMap((contract) => {
+    const { items, spec } = specAt(contract.text, contract.caret!);
+    const move = modelMove(contract.text, items, spec as never);
+    if (typeof move === "string") return [`${contract.id}: ${move}`];
+    if (move.text !== contract.expect || move.caret !== contract.expectCaret)
+      return [`${contract.id}: ${JSON.stringify(move)}`];
+    const typed = `${move.text.slice(0, move.caret)}Zed${move.text.slice(move.caret)}`;
+    return contract.typedItems == null ||
+      JSON.stringify(itemDepths(typed)) === JSON.stringify(contract.typedItems)
+      ? [] : [`${contract.id}: typedItems ${JSON.stringify(itemDepths(typed))}`];
   })
 );
 const typedAt = (move: { text: string; caret: number }) => `${move.text.slice(0, move.caret)}Zed${move.text.slice(move.caret)}`;
@@ -345,8 +411,13 @@ modelRow(
   }
 );
 // The typed-word read-back that `modelMove` runs types the word as R7's typing rule writes it there.
-modelRow("M3", [["mixed/dimensions/pieces/newline-widens-bullet-space-empty-indented-code", 0, "line-end"]], (move) =>
-  /^[-+*] /.test(move.text.slice(move.caret)) ? undefined : "caret not before the inner marker"
+modelRow("M3", [
+  ["mixed/dimensions/pieces/newline-widens-bullet-space-empty-indented-code", 0, "line-end"],
+  ["bullet/blank-deep-child", 0, "line-end"],
+  ["mixed/newline-nested-9-nested-fence", 0, "line-end"],
+  ["mixed/newline-nested-9-fence-tab", 0, "line-end"],
+], (move) =>
+  /^(?:[-+*]|\d+[.)]) /.test(move.text.slice(move.caret)) ? undefined : "caret not before the inner marker"
 );
 modelRow("M4", [["bullet/readback-v78-padded-empty-para", 0, "line-end"]], (move) =>
   move.text.split("\n").some((line) => /^\s*[-+*] +[-+*] *$/.test(line)) ? "joined markers" : undefined
@@ -380,27 +451,33 @@ row(
   })
 );
 
-// Coverage rows (G1, G2): each reviewer shape is a generated text whose places hold its caret.
+row("M7", ["1.", "01.", "10."].flatMap((token) => {
+  const text = `- Alpha\n- \n  ${token} kid`;
+  const caret = text.indexOf("\n  ");
+  const { items, spec } = specAt(text, caret);
+  const key = { ...spec, key: "Tab" as const };
+  const move = plainMoveAt(text, parse as never, items, key as never);
+  const expected = token === "1." ? "- Alpha\n  - 1. kid" : `- Alpha\n  - \n    ${token} kid`;
+  const refusal = readBackRefusalAt(text, parse as never, items, key as never);
+  return move === expected && refusal === undefined && read(move).some(([word]) => word === "kid")
+    ? [] : [`${token}: ${JSON.stringify({ move, refusal })}`];
+}));
+
+// Coverage rows: each reviewer shape is a generated text whose places hold its caret.
 const coverage = (pattern: RegExp, texts: Map<string, string>) =>
   contracts
     .filter((contract) => pattern.test(contract.id))
     .filter((contract) => {
       const ids = [...texts].filter(([, text]) => text === contract.text).map(([id]) => id);
       return !ids.some((id) => {
-        const items = placesOf(texts.get(id)!);
-        return items.some((_, index) =>
-          ["line-end", "words-start", "line-start", "marker"].some((name) => {
-            try {
-              return offsetOf(items, { item: index, name } as never) === contract.caret;
-            } catch {
-              return false;
-            }
-          })
+        const plan = planned.find(({ spec }) => spec.id === id);
+        return plan?.cases.some((spec) =>
+          spec.key === "Enter" && offsetOf(plan.items, spec.from) === contract.caret
         );
       });
     })
     .map((contract) => contract.id);
-for (const [id, pattern] of [["G1", /^D-def-/], ["G2", /^Q-(nospace|space)-/]] as const) {
+for (const [id, pattern] of [["G1", /^D-def-/], ["G2", /^Q-(nospace|space)-/], ["G3", /^H-(chain|lift)-/], ["G4", rawContextRows]] as const) {
   const missing = coverage(pattern, generated);
   const dropped = new Map([...generated].filter(([, text]) => !contracts.some((contract) => pattern.test(contract.id) && contract.text === text)));
   const control = coverage(pattern, dropped);

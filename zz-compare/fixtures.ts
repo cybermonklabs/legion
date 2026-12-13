@@ -57,6 +57,7 @@ import {
   dimensionMatrix,
   DIMENSIONS,
   emptyFirstMatrix,
+  hChainMatrix,
   pieceFamilyErrors,
   pieceMatrix,
   type ItemPlaces,
@@ -65,6 +66,8 @@ import {
   offsetOf,
   placeLabel,
   planSet,
+  RAW_INTENT_ROWS,
+  rawIntentMatrix,
   r7Offset,
   seededPlaces,
   withPlaceholders,
@@ -3324,7 +3327,7 @@ const planById = new Map(allPlans.map((plan) => [plan.spec.id, plan]));
 want(
   "M every kind × shape × dimension cell names a generated text: 3 × 16 × 16 cells, 48 + 6 + 3 reused, 711 appended",
   [matrix.cells.length, matrix.cells.filter((cell) => !planById.has(cell.textId)).length, matrix.cells.filter((cell) => cell.reused).length,
-    dimensionPlans.length - tabAfterPlans.length - item34Plans.length - dimensionPlans.filter((plan) => /\/(reviewer-item37|empty-first-block|pieces|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17|spec-v92|same-line-quote|definition-quote)\//.test(plan.spec.id)).length],
+    dimensionPlans.length - tabAfterPlans.length - item34Plans.length - dimensionPlans.filter((plan) => /\/(reviewer-item37|empty-first-block|pieces|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17|spec-v92|same-line-quote|definition-quote|h-chain|raw-intent)\//.test(plan.spec.id)).length],
   [768, 0, 57, 711]
 );
 want(
@@ -3845,7 +3848,7 @@ want("L3 paragraph ownership is named without changing the comparison's class", 
 ], [["Para"], []]);
 // The item 37 families are read the same way, apart: a text whose editor document differs from
 // GFM before any key fails the gate, so none may be generated; their carried count is printed.
-const item37Family = (id: string) => /\/dimensions\/(reviewer-item37|empty-first-block|pieces|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17|spec-v92|same-line-quote|definition-quote)\//.test(id);
+const item37Family = (id: string) => /\/dimensions\/(reviewer-item37|empty-first-block|pieces|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17|spec-v92|same-line-quote|definition-quote|h-chain|raw-intent)\//.test(id);
 const dimensionBaselines: string[] = [];
 const item37Baselines: string[] = [];
 const linkSplitBaselines: string[] = [];
@@ -4072,11 +4075,9 @@ want(
   classOf({ afterTyping: true, beforeKey: codeStays, beforeTyping: { caret: codeStays.indexOf("- \n") + 2, text: codeStays }, box: "- a\n- Zed\n\n      more", editor: "* a\n* Zed\n\n```\n  more\n```\n", key: "Enter", typing: { path: "keys", pathDiffers: false, words: "Zed" } }),
   "differs"
 );
-// Plan v139 (the parent's approved fix inside (2)): the numbered child's newline key at kid's line
-// start, inside its marker and at its words writes a new empty item at kid's column, right under
-// the box's empty `1.` item and so its child. The box's own (2) reading puts a blank line before the
-// marker line under a's words only, and reads as the real seeded editor's tree; a blank line before
-// the child line too, as the spacing wrote it before, ends the `1.` item and reads otherwise.
+// A physical blank before the empty chain parent makes the new and retained children read at
+// their original depth in both the box and the real seeded editor. A second blank before the
+// children closes that parent, so that form must still differ.
 const childPlan = planOf("mixed/dimensions/spec-v84/numbered-child");
 const childSeed = boxReadingSeed(numberedChild, parse);
 assert.ok(childSeed !== undefined, "the numbered child is seeded");
@@ -4101,8 +4102,9 @@ for (const name of ["line-start", "in-marker", "words-start"] as const) {
   const [atKey, typed] = states;
   const spaced = blankBeforeMarkerOnlyLines(box, parse);
   const doubled = "- a\n\n  1.\t\n\n     - \n     - kid";
-  want(`P v139 the numbered child's Enter at 2:${name}: one blank, before the line under a's words, reads as the box's (2) reading and the real seeded editor at the key and after typing; the old double blank does not`, [
+  want(`P v139 the numbered child's Enter at 2:${name}: one physical blank before the chain parent matches the real seeded editor at the key and after typing; a second blank before its children does not`, [
     box,
+    edit.caret,
     spaced,
     sameItems(read(spaced), atKey.items) && sameItems(read(spaced), read(atKey.stored)),
     sameItems(read(doubled), read(atKey.stored)),
@@ -4112,12 +4114,13 @@ for (const name of ["line-start", "in-marker", "words-start"] as const) {
       editor: typed.stored, key: "Enter", scope: "mid-line", typing: { path: "keys", pathDiffers: false, words: "Zed" },
     }),
   ], [
-    "- a\n  1.\t\n     - \n     - kid",
+    "- a\n\n  1.\t\n     - \n     - kid",
+    26,
     "- a\n\n  1.\t\n     - \n     - kid",
     true,
     false,
-    "tab-empty-under-words",
-    "tab-empty-under-words",
+    "same",
+    "same",
   ]);
 }
 want("P v139 the spacing keeps a blank before a same-level sibling, a line short of the empty item's content column, a thematic break and code, and never touches a marker line with words", [
@@ -5294,21 +5297,22 @@ for (const [text, caret, moved] of [
   ], [moved, undefined]);
 }
 // Plan v156's group: a definition right before an item and a `>` right before a marker, closed
-// families whose cells hold reviewer fixture v37's twelve rows byte for byte, appended last so that
-// the 335716 earlier case ids stay; a missing cell of either family fails the family gate.
+// families whose cells hold reviewer fixture v37's twelve rows byte for byte, appended right after
+// the 335716 earlier case ids, which stay; plan v161's group follows it. A missing cell of either
+// family fails the family gate.
 const definitionQuote = definitionQuoteMatrix();
 const definitionQuoteIds = definitionQuote.cells.map(({ textId }) => textId);
 const definitionQuotePlans = allPlans.filter(({ spec }) => spec.id.includes("/dimensions/definition-quote/"));
 const definitionQuoteCases = definitionQuotePlans.flatMap(({ specs }) => specs.map(({ id }) => id)).sort((a, b) => a - b);
-const earlierCases = allPlans.filter(({ spec }) => !spec.id.includes("/dimensions/definition-quote/")).flatMap(({ specs }) => specs.map(({ id }) => id));
-want("v156 the group is last, its cells in order, its case ids after the 335716 earlier ones", [
+const definitionQuoteStart = allPlans.findIndex(({ spec }) => spec.id === definitionQuoteIds[0]);
+const earlierCases = allPlans.slice(0, definitionQuoteStart).flatMap(({ specs }) => specs.map(({ id }) => id));
+want("v156 the group follows every earlier text in one run, its cells in order, its case ids right after the 335716 earlier ones", [
   definitionQuotePlans.map(({ spec }) => spec.id),
-  allPlans.slice(-definitionQuoteIds.length).map(({ spec }) => spec.id),
+  allPlans.slice(definitionQuoteStart, definitionQuoteStart + definitionQuoteIds.length).map(({ spec }) => spec.id),
   definitionQuoteCases.every((id, index) => id === 335716 + index),
-  definitionQuoteCases.at(-1),
   earlierCases.length,
   earlierCases.reduce((most, id) => Math.max(most, id), -1),
-], [definitionQuoteIds, definitionQuoteIds, true, total - 1, 335716, 335715]);
+], [definitionQuoteIds, definitionQuoteIds, true, 335716, 335715]);
 want("v156 the families are closed: 26 cells, none repeated; a missing definition or tight-quote cell fails the family gate", [
   new Set(definitionQuoteIds).size,
   pieceFamilyErrors(set.plans.filter(({ spec }) => spec.id !== definitionQuoteIds[0])),
@@ -5353,5 +5357,215 @@ for (const [row, text, caret, moved] of [
     plainNewlineAt(text, parse, plan.items, spec),
     readBackRefusalAt(text, parse, plan.items, spec),
   ], [moved, undefined]);
+}
+// Plan v161's group, right after plan v156's, so every earlier case id stays: a closed family of
+// four texts at whose places reviewer fixture v39's five H-chain rows are keys. Plan v165's group
+// follows it, so its span stays where it was: one run of case ids right after plan v156's, ending
+// right before plan v165's first. A missing cell fails the family gate.
+const hChain = hChainMatrix();
+const hChainIds = hChain.cells.map(({ textId }) => textId);
+const hChainPlans = allPlans.filter(({ spec }) => spec.id.includes("/dimensions/h-chain/"));
+const hChainCases = hChainPlans.flatMap(({ specs }) => specs.map(({ id }) => id)).sort((a, b) => a - b);
+const hChainStart = allPlans.findIndex(({ spec }) => spec.id === hChainIds[0]);
+const rawIntent = rawIntentMatrix();
+const rawIntentIds = rawIntent.cells.map(({ textId }) => textId);
+const rawIntentPlans = allPlans.filter(({ spec }) => spec.id.includes("/dimensions/raw-intent/"));
+const rawIntentCases = rawIntentPlans.flatMap(({ specs }) => specs.map(({ id }) => id)).sort((a, b) => a - b);
+want("v161 the group follows plan v156's in one run, its cells in order, its case ids right after plan v156's and right before plan v165's", [
+  hChainPlans.map(({ spec }) => spec.id),
+  allPlans.slice(hChainStart, hChainStart + hChainIds.length).map(({ spec }) => spec.id),
+  hChainStart === definitionQuoteStart + definitionQuoteIds.length,
+  hChainCases.every((id, index) => id === (definitionQuoteCases.at(-1) ?? 0) + 1 + index),
+  allPlans[hChainStart + hChainIds.length]?.spec.id,
+  rawIntentCases[0],
+], [hChainIds, hChainIds, true, true, rawIntentIds[0], (hChainCases.at(-1) ?? 0) + 1]);
+console.log(`v161 H-chain group: case ids ${hChainCases[0]}–${hChainCases.at(-1)}, ${hChainCases.length} cases over ${hChainPlans.length} texts`);
+want("v161 the family is closed: 4 cells, none repeated; a missing first or last cell fails the family gate", [
+  new Set(hChainIds).size,
+  pieceFamilyErrors(set.plans.filter(({ spec }) => spec.id !== hChainIds[0])),
+  pieceFamilyErrors(set.plans.filter(({ spec }) => spec.id !== hChainIds[hChainIds.length - 1])),
+], [4, [`piece-family cell has 0 texts: ${hChainIds[0]}`], [`piece-family cell has 0 texts: ${hChainIds[hChainIds.length - 1]}`]]);
+// The five rows, each the model's own move at a generated place of its text: at the end of
+// Charlie's words a new empty item of Charlie's list; at their start Charlie's marker left empty
+// with a blank line before it, since no empty item can interrupt Bravo's words in raw GFM. Raw GFM
+// then reads Bravo's own sublist in each result, and the key changes something.
+for (const [row, id, text, caret, moved, words] of [
+  ["H-chain-end", "bullet/dimensions/h-chain/plain", "- Alpha\n  - \n    - Bravo\n      - Charlie", 40,
+    { caret: 49, text: "- Alpha\n  - \n    - Bravo\n      - Charlie\n      - " }, ["Charlie", ""]],
+  ["H-chain-end-num", "mixed/dimensions/h-chain/numbered", "- Alpha\n  - \n    1. Bravo\n       1. Charlie", 43,
+    { caret: 54, text: "- Alpha\n  - \n    1. Bravo\n       1. Charlie\n       2. " }, ["Charlie", ""]],
+  ["H-chain-end-quote", "bullet/dimensions/h-chain/quoted", "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie", 48,
+    { caret: 59, text: "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie\n>       - " }, ["Charlie", ""]],
+  ["H-chain-end-blank", "bullet/dimensions/h-chain/blank", "- Alpha\n  - \n    - Bravo\n\n      - Charlie", 41,
+    { caret: 50, text: "- Alpha\n  - \n    - Bravo\n\n      - Charlie\n      - " }, ["Charlie", ""]],
+  ["H-chain-start", "bullet/dimensions/h-chain/plain", "- Alpha\n  - \n    - Bravo\n      - Charlie", 33,
+    { caret: 43, text: "- Alpha\n  - \n    - Bravo\n\n      - \n      - Charlie" }, ["", "Charlie"]],
+] as const) {
+  const { plan, spec } = v92Case(id, "Enter", caret);
+  const result = plainNewlineAt(plan.spec.text, parse, plan.items, spec);
+  want(`v161 ${row}: the key moves to the row's exact text and caret, and raw GFM reads Bravo's sublist`, [
+    plan.spec.text,
+    result,
+    result === undefined ? undefined : read(result.text).filter(([, parent]) => parent === "Bravo").map(([word]) => word),
+    readBackRefusalAt(plan.spec.text, parse, plan.items, spec),
+  ], [text, moved, words, undefined]);
+}
+for (const [row, id, text, caret, moved] of [
+  ["H-lift-bullet-marker", "bullet/dimensions/h-chain/plain", "- Alpha\n  - \n    - Bravo\n      - Charlie", 10,
+    { caret: 10, text: "- Alpha\n- \n  - Bravo\n    - Charlie" }],
+  ["H-lift-bullet-end", "bullet/dimensions/h-chain/plain", "- Alpha\n  - \n    - Bravo\n      - Charlie", 12,
+    { caret: 10, text: "- Alpha\n- \n  - Bravo\n    - Charlie" }],
+  ["H-lift-num-marker", "mixed/dimensions/h-chain/numbered", "- Alpha\n  - \n    1. Bravo\n       1. Charlie", 10,
+    { caret: 10, text: "- Alpha\n- \n  1. Bravo\n     1. Charlie" }],
+  ["H-lift-num-end", "mixed/dimensions/h-chain/numbered", "- Alpha\n  - \n    1. Bravo\n       1. Charlie", 12,
+    { caret: 10, text: "- Alpha\n- \n  1. Bravo\n     1. Charlie" }],
+  ["H-lift-quote-marker", "bullet/dimensions/h-chain/quoted", "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie", 14,
+    { caret: 14, text: "> - Alpha\n> - \n>   - Bravo\n>     - Charlie" }],
+  ["H-lift-quote-end", "bullet/dimensions/h-chain/quoted", "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie", 16,
+    { caret: 14, text: "> - Alpha\n> - \n>   - Bravo\n>     - Charlie" }],
+  ["H-lift-blank-marker", "bullet/dimensions/h-chain/blank", "- Alpha\n  - \n    - Bravo\n\n      - Charlie", 10,
+    { caret: 10, text: "- Alpha\n- \n  - Bravo\n\n    - Charlie" }],
+  ["H-lift-blank-end", "bullet/dimensions/h-chain/blank", "- Alpha\n  - \n    - Bravo\n\n      - Charlie", 12,
+    { caret: 10, text: "- Alpha\n- \n  - Bravo\n\n    - Charlie" }],
+] as const) {
+  const { plan, spec } = v92Case(id, "Enter", caret);
+  const result = plainNewlineAt(plan.spec.text, parse, plan.items, spec);
+  const typed = result === undefined ? undefined : `${result.text.slice(0, result.caret)}Zed${result.text.slice(result.caret)}`;
+  want(`v163 ${row}: the empty ancestor lifts whole, with its exact text and caret and its descendants held after Zed`, [
+    plan.spec.text,
+    offsetOf(plan.items, spec.from),
+    result,
+    plainMoveAt(plan.spec.text, parse, plan.items, spec),
+    readBackRefusalAt(plan.spec.text, parse, plan.items, spec),
+    result === undefined ? undefined : read(result.text).map(([words, parent, depth]) => [words, parent, depth]),
+    typed === undefined ? undefined : read(typed).map(([words, parent, depth]) => [words, parent, depth]),
+  ], [
+    text,
+    caret,
+    moved,
+    moved.text,
+    undefined,
+    [["Alpha", null, 1], ["", null, 1], ["Bravo", "", 2], ["Charlie", "Bravo", 3]],
+    [["Alpha", null, 1], ["Zed", null, 1], ["Bravo", "Zed", 2], ["Charlie", "Bravo", 3]],
+  ]);
+}
+for (const [number, text, expected] of [
+  ["1", "- Alpha\n- \n  1. kid", "- Alpha\n  - 1. kid"],
+  ["01", "- Alpha\n- \n  01. kid", "- Alpha\n  - \n    01. kid"],
+  ["10", "- Alpha\n- \n  10. kid", "- Alpha\n  - \n    10. kid"],
+] as const) {
+  const { items } = adHoc(text);
+  const spec = caretAt(1, "Tab");
+  const plain = plainMoveAt(text, parse, items, spec);
+  want(`v163 Tab with numbered child ${number}: only a lone 1 joins the marker line, and kid stays an item`, [
+    offsetOf(items, spec.from),
+    plain,
+    readBackRefusalAt(text, parse, items, spec),
+    read(blankBeforeMarkerOnlyLines(plain, parse)).map(([words, parent, depth]) => [words, parent, depth]),
+  ], [
+    10,
+    expected,
+    undefined,
+    [["Alpha", null, 1], ["", "Alpha", 2], ["kid", "", 3]],
+  ]);
+}
+// Plan v165's group, last, right after plan v161's, so every earlier case id stays: reviewer
+// fixture v43's twelve N1 and N2 inputs, a closed family at whose exact offsets its fourteen rows
+// are the newline key. A missing cell, or a row's offset with no Enter case, fails the family gate.
+want("v165 the group is last, its cells in order, its case ids right after plan v161's", [
+  rawIntentPlans.map(({ spec }) => spec.id),
+  allPlans.slice(-rawIntentIds.length).map(({ spec }) => spec.id),
+  rawIntentCases.every((id, index) => id === (hChainCases.at(-1) ?? 0) + 1 + index),
+  rawIntentCases.at(-1),
+], [rawIntentIds, rawIntentIds, true, total - 1]);
+console.log(`v165 raw-intent group: case ids ${rawIntentCases[0]}–${rawIntentCases.at(-1)}, ${rawIntentCases.length} cases over ${rawIntentPlans.length} texts`);
+const bulNumId = rawIntent.cells.find(({ input }) => input === "bul-num")?.textId ?? "";
+const withoutExactCaret = set.plans.map((plan) =>
+  plan.spec.id !== bulNumId ? plan : { ...plan, cases: plan.cases.filter((each) => !(each.key === "Enter" && offsetOf(plan.items, each.from) === 15)) });
+want("v165 the family is closed: 12 inputs, none repeated, for 14 rows; a missing first or last cell, or a row's missing exact offset, fails the family gate", [
+  new Set(rawIntentIds).size,
+  RAW_INTENT_ROWS.length,
+  pieceFamilyErrors(set.plans.filter(({ spec }) => spec.id !== rawIntentIds[0])),
+  pieceFamilyErrors(set.plans.filter(({ spec }) => spec.id !== rawIntentIds[rawIntentIds.length - 1])),
+  pieceFamilyErrors(withoutExactCaret),
+], [
+  12,
+  14,
+  [`piece-family cell has 0 texts: ${rawIntentIds[0]}`],
+  [`piece-family cell has 0 texts: ${rawIntentIds[rawIntentIds.length - 1]}`],
+  [`raw-intent row N1-bul-num-start has no Enter at 15: ${bulNumId}`],
+]);
+// Raw GFM's items as reviewer fixture v43's rows read them: each item's first paragraph's words
+// with their line breaks, or "" where its first block is no paragraph, and its depth.
+const rawItemDepths = (text: string): [string, number][] => {
+  const words = (node: MdNode): string => node.value ?? (node.children ?? []).map(words).join("");
+  const out: [string, number][] = [];
+  const visit = (node: MdNode, depth: number) => {
+    const inner = depth + Number(node.type === "listItem");
+    const first = node.children?.[0];
+    if (node.type === "listItem") out.push([first?.type === "paragraph" ? words(first) : "", inner]);
+    for (const child of node.children ?? []) visit(child, inner);
+  };
+  visit(parse(text), 0);
+  return out;
+};
+// Each row is the model's own newline key at a generated case of its text: the exact text and
+// caret, the same plain text read back, no refusal, raw GFM's items right after the key, and, for
+// a row that has them, after Zed is typed at its caret. Steps 1 and 2 judge the new or emptied
+// item in raw GFM, at its own raw item's place or, where raw GFM reads none at the marker, in the
+// raw block that holds it; where an empty chain item that difference (2) reads holds its list,
+// step 2's blank line goes before that chain item's line (plan v166); the box's chain form comes
+// last.
+const rawIntentRows: Record<string, readonly [text: string, expect: string, expectCaret: number, items: readonly (readonly [string, number])[], typed: readonly (readonly [string, number])[] | null]> = {
+  "N1-num-end": ["1. A\n   1. \n   2. C", "1. A\n   1. \n   2. C\n\n   3. ", 27, [["A\n1.\n2. C", 1], ["", 2]], [["A\n1.\n2. C", 1], ["Zed", 2]]],
+  "N1-bul-num-end": ["- A\n  1. \n  2. C", "- A\n  1. \n  2. C\n\n  3. ", 23, [["A\n1.\n2. C", 1], ["", 2]], [["A\n1.\n2. C", 1], ["Zed", 2]]],
+  "N1-bul-num-start": ["- A\n  1. \n  2. C", "- A\n  1. \n\n  2. \n  3. C", 22, [["A\n1.", 1], ["", 2], ["C", 2]], null],
+  "N1-star-num-end": ["- A\n  *\n  2. C", "- A\n  *\n  2. C\n\n  3. ", 21, [["A\n*\n2. C", 1], ["", 2]], [["A\n*\n2. C", 1], ["Zed", 2]]],
+  "N1-chain-para-end": ["- A\n  - \n    C", "- A\n  - \n    C\n\n  - ", 20, [["", 1], ["", 2]], [["", 1], ["Zed", 2]]],
+  "N1-chain-para-star": ["- A\n  *\n    C", "- A\n  *\n    C\n\n  * ", 19, [["A\n*\nC", 1], ["", 2]], [["A\n*\nC", 1], ["Zed", 2]]],
+  "N1-num-end-quote": ["> 1. A\n>    1. \n>    2. C", "> 1. A\n>    1. \n>    2. C\n>\n>    3. ", 36, [["A\n1.\n2. C", 1], ["", 2]], [["A\n1.\n2. C", 1], ["Zed", 2]]],
+  "N1-dash-chain-end": ["- A\n  - -\n    2. C", "- A\n  - -\n    2. C\n\n    3. ", 27, [["A", 1], ["-\n2. C", 2], ["", 3]], [["A", 1], ["-\n2. C", 2], ["Zed", 3]]],
+  "N1-dash-chain-start": ["- A\n  - -\n    2. C", "- A\n  - -\n\n    2. \n    3. C", 26, [["A", 1], ["-", 2], ["", 3], ["C", 3]], null],
+  "N2-num-start": ["1. A\n   1. \n      1. C", "1. A\n\n   1. \n      1. \n      2. C", 32, [["A", 1], ["", 2], ["", 3], ["C", 3]], null],
+  "N2-star-start": ["* A\n  * \n    * C", "* A\n\n  * \n    * \n    * C", 23, [["A", 1], ["", 2], ["", 3], ["C", 3]], null],
+  "N2-plus-start": ["+ A\n  + \n    + C", "+ A\n\n  + \n    + \n    + C", 23, [["A", 1], ["", 2], ["", 3], ["C", 3]], null],
+  "N2-star-chain-dash": ["- A\n  *\n    - C", "- A\n\n  *\n    - \n    - C", 22, [["A", 1], ["", 2], ["", 3], ["C", 3]], null],
+  "N2-para-sublist": ["- A\n  - \n    B\n    - D", "- A\n  - \n    B\n\n    - \n    - D", 29, [["", 1], ["", 2], ["D", 2]], null],
+};
+want("v165 every N1 and N2 row of reviewer fixture v43 has its model row", RAW_INTENT_ROWS.map(({ row }) => row).sort(), Object.keys(rawIntentRows).sort());
+for (const { caret, input, row } of RAW_INTENT_ROWS) {
+  const [text, expect, expectCaret, items, typed] = rawIntentRows[row];
+  const { plan, spec } = v92Case(rawIntent.cells.find((cell) => cell.input === input)?.textId ?? "", "Enter", caret);
+  const result = plainNewlineAt(plan.spec.text, parse, plan.items, spec);
+  want(`v165 ${row}: the key moves to the row's exact text and caret, raw GFM reads its new item, and typed words stay in it`, [
+    plan.spec.text,
+    result,
+    plainMoveAt(plan.spec.text, parse, plan.items, spec),
+    readBackRefusalAt(plan.spec.text, parse, plan.items, spec),
+    result === undefined ? undefined : rawItemDepths(result.text),
+    typed === null || result === undefined ? null : rawItemDepths(`${result.text.slice(0, result.caret)}Zed${result.text.slice(result.caret)}`),
+  ], [text, { caret: expectCaret, text: expect }, expect, undefined, items, typed]);
+}
+// Plan v166 settles plan v160's three N-chain rows: raw GFM reads the plain form's `     - ` as a
+// heading underline of a's words, and the new empty item is lost; a blank line before the emptied
+// marker would end the `1.` chain item in the box's reading and move kid out of it. So the blank
+// line goes before the chain line, and both readings hold the new item and kid in the `1.` item.
+// The caret stands before kid, where typed words would join kid.
+for (const caret of [10, 16, 17]) {
+  const { plan, spec } = v92Case("mixed/dimensions/spec-v84/numbered-child", "Enter", caret);
+  const result = plainNewlineAt(plan.spec.text, parse, plan.items, spec);
+  want(`v165 N-chain-num-${caret}: the key writes a blank line before the chain line, and raw GFM reads the new item and kid in the 1. item`, [
+    plan.spec.text,
+    result,
+    plainMoveAt(plan.spec.text, parse, plan.items, spec),
+    readBackRefusalAt(plan.spec.text, parse, plan.items, spec),
+    result === undefined ? undefined : rawItemDepths(result.text),
+  ], [
+    numberedChild,
+    { caret: 26, text: "- a\n\n  1.\t\n     - \n     - kid" },
+    "- a\n\n  1.\t\n     - \n     - kid",
+    undefined,
+    [["a", 1], ["", 2], ["", 3], ["kid", 3]],
+  ]);
 }
 console.log(`${rows} fixtures passed (fixtures, not a Go run)`);

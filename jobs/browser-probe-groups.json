@@ -99,7 +99,7 @@
   },
   {
     "label": "container-boundary-cases",
-    "entry": "e2e/container-boundaries.e2e.ts",
+    "entry": "e2e/container-boundaries.e2e.ts::^(?!.*outline key response).*$",
     "titles": [
       "container boundary move: Tab after a marker before a tab and another marker",
       "container boundary move: Tab joins an empty marker with its first list item",
@@ -233,7 +233,57 @@
       "empty marker padding: moved numbered",
       "empty marker padding: moved nested descendants",
       "empty marker padding: unchanged adopted descendants",
-      "empty marker padding keeps an unmoved equal-column tab"
+      "empty marker padding keeps an unmoved equal-column tab",
+      "newline preserves a chain-held raw sublist: H-chain-end",
+      "newline preserves a chain-held raw sublist: H-chain-end-num",
+      "newline preserves a chain-held raw sublist: H-chain-end-quote",
+      "newline preserves a chain-held raw sublist: H-chain-end-blank",
+      "newline preserves a chain-held raw sublist: H-chain-start",
+      "newline lifts a chain-held ancestor with its descendants: H-lift-bullet-marker",
+      "newline lifts a chain-held ancestor with its descendants: H-lift-bullet-end",
+      "newline lifts a chain-held ancestor with its descendants: H-lift-num-marker",
+      "newline lifts a chain-held ancestor with its descendants: H-lift-num-end",
+      "newline lifts a chain-held ancestor with its descendants: H-lift-quote-marker",
+      "newline lifts a chain-held ancestor with its descendants: H-lift-quote-end",
+      "newline lifts a chain-held ancestor with its descendants: H-lift-blank-marker",
+      "newline lifts a chain-held ancestor with its descendants: H-lift-blank-end",
+      "newline keeps a new item in its raw context: N1-num-end",
+      "newline keeps a new item in its raw context: N1-bul-num-end",
+      "newline keeps a new item in its raw context: N1-bul-num-start",
+      "newline keeps a new item in its raw context: N1-star-num-end",
+      "newline keeps a new item in its raw context: N1-chain-para-end",
+      "newline keeps a new item in its raw context: N1-chain-para-star",
+      "newline keeps a new item in its raw context: N1-num-end-quote",
+      "newline keeps a new item in its raw context: N1-dash-chain-end",
+      "newline keeps a new item in its raw context: N1-dash-chain-start",
+      "newline keeps a new item in its raw context: N2-num-start",
+      "newline keeps a new item in its raw context: N2-star-start",
+      "newline keeps a new item in its raw context: N2-plus-start",
+      "newline keeps a new item in its raw context: N2-star-chain-dash",
+      "newline keeps a new item in its raw context: N2-para-sublist",
+      "newline separates a new chain item with a blank line: N-chain-num-10",
+      "newline separates a new chain item with a blank line: N-chain-num-16",
+      "newline separates a new chain item with a blank line: N-chain-num-17"
+    ]
+  },
+  {
+    "label": "outline-key-response",
+    "entry": "e2e/container-boundaries.e2e.ts::outline key response (within 200 ms|observation):",
+    "titles": [
+      "outline key response observation: 20 topics, Enter",
+      "outline key response observation: 20 topics, Tab",
+      "outline key response within 200 ms: 40 topics, Enter",
+      "outline key response within 200 ms: 40 topics, Tab",
+      "outline key response observation: 80 topics, Enter",
+      "outline key response observation: 80 topics, Tab"
+    ]
+  },
+  {
+    "label": "alternating-key-response",
+    "entry": "e2e/container-boundaries.e2e.ts::outline key response on alternating chains within 200 ms:",
+    "titles": [
+      "outline key response on alternating chains within 200 ms: 40 copies, Enter",
+      "outline key response on alternating chains within 200 ms: 40 copies, Tab"
     ]
   }
 ]

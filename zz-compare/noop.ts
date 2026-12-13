@@ -48,6 +48,9 @@ interface ListItem {
 /** A line's quotes, which a line's indent is counted after. */
 const LEAD = /^(?:[ \t]*>[ \t]?)*/;
 
+/** A list number by which micromark lets no paragraph be interrupted: any but a lone `1`. */
+const NO_INTERRUPTING_NUMBER = /^(?!1[.)]$)\d/;
+
 /** The width of `blanks`, a tab to the next multiple of four. */
 export function widthOf(blanks: string): number {
   let width = 0;
@@ -363,8 +366,8 @@ export interface ReadBackRefusal {
   readonly actual: string | null;
 }
 
-function readingOf(unit: Unit, container: string | null): string {
-  return JSON.stringify([unit.kind, unit.words, container, unit.depth, unit.quotes, unit.checked]);
+function readingOf(unit: Unit, container: string | null, depth = unit.depth): string {
+  return JSON.stringify([unit.kind, unit.words, container, depth, unit.quotes, unit.checked]);
 }
 
 /** A key's plain move on the box's reading lines: the lines after it, the lines it moved and
@@ -381,9 +384,14 @@ interface PlainMove {
   readonly separators: ReadonlySet<number>;
   readonly taken: readonly TakenBlocks[];
   readonly preserved: ReadonlySet<number>;
+  /** The newline key's new line after each line, with a blank line before it where raw GFM reads
+   *  the new item only after one (plan v165). */
   readonly inserted: ReadonlyMap<number, string>;
   readonly newItemEnd?: number;
   readonly above?: boolean;
+  /** Raw GFM may read no item at this marker before its lift, so read-back checks the box's
+   *  intended destination and the units it holds, not a raw-before empty item. */
+  readonly heldLift?: MdNode;
 }
 
 /** The plain move's lines as the read-back reads them, each with its original source line:
@@ -394,7 +402,7 @@ function plainLinesOf(reading: BoxReading, { lines, removed, separators, inserte
     const source = reading.sourceLines[index];
     if (source !== undefined && !removed.has(index)) for (const text of line.split("\n")) result.push({ source, text });
     const next = inserted.get(index);
-    if (next !== undefined) result.push({ source: undefined, text: next });
+    if (next !== undefined) for (const text of next.split("\n")) result.push({ source: undefined, text });
   }
   // R7 separates the emptied line from neighbouring list lines; repeated blanks read the same. The
   // separator before the line keeps its source: a quote the line opened now opens there.
@@ -431,7 +439,7 @@ function readBack(reading: BoxReading, parse: (text: string) => MdNode, move: Pl
     if (source !== undefined) movedSources.add(source);
   }
   if (captureOnly) {
-    const insertedAt = result.findIndex((line) => line.source === undefined);
+    const insertedAt = result.findLastIndex((line) => line.source === undefined);
     const made = listItemsOf(afterText.text, afterTree).find((item) => afterText.sourceLines[item.startLine] === insertedAt);
     if (made === undefined) return undefined;
     const afterStarts = lineStarts(afterText.text);
@@ -478,6 +486,19 @@ function readBack(reading: BoxReading, parse: (text: string) => MdNode, move: Pl
     return { actual: readingOf(extra, extra.container), expected: null, reason: "outside-block-changed", unit: extra.id };
   const afterById = new Map(after.map((unit) => [unit.id, unit]));
   const beforeByNode = new Map(before.map((unit) => [unit.node, unit]));
+  if (move.heldLift !== undefined) {
+    const holders = new Set<string>();
+    for (const unit of before) {
+      const root = unit.node === move.heldLift;
+      if (!root && (unit.container === null || !holders.has(unit.container))) continue;
+      holders.add(unit.id);
+      const container = root ? (before.find((each) => each.id === unit.container)?.container ?? null) : unit.container;
+      const wanted = readingOf(unit, container, unit.depth - 1);
+      const other = afterById.get(unit.id);
+      const got = other === undefined ? null : readingOf(other, other.container);
+      if (got !== wanted) return { actual: got, expected: wanted, reason: "moved-item-not-preserved", unit: unit.id };
+    }
+  }
   for (const blocks of taken) {
     const parent = beforeByNode.get(blocks.parent)?.id;
     const lifted = beforeByNode.get(blocks.into);
@@ -653,15 +674,20 @@ interface BoxReading extends BoxText {
   readonly units: readonly Unit[];
   /** Its list items (`listItemsOf`). */
   readonly items: readonly ListItem[];
+  /** The original text's own reading, with no line that the box puts in: the text, its list items
+   *  and its units, each unit by its line in that text. */
+  readonly raw: { readonly text: string; readonly items: readonly ListItem[]; readonly units: readonly Unit[] };
   /** Each line inside a code or HTML AST span, with its block's content boundary (`literalLinesOf`). */
   readonly literalLines: ReadonlyMap<number, number>;
   readonly containerPadding: ReadonlyMap<number, readonly { readonly from: number; readonly boundary: number }[]>;
-  /** For each item of the original text's GFM reading, in document order, its index in `items`. */
+  /** For each item of the original text's GFM reading, in document order, its index in `items`:
+   *  the box's item at the same marker, since the box only puts blank lines in. */
   readonly kept: readonly number[];
-  /** For each line of the original text that the box reads as empty items, the innermost one's
-   *  index in `items`, the item a caret there acts on. */
+  /** For each line of the original text where an item of `ownItems` starts, the innermost item
+   *  that starts there, the item a caret there acts on. */
   readonly added: ReadonlyMap<number, number>;
-  /** Every item the box reads on those lines that CommonMark does not. */
+  /** Every item the box reads that CommonMark does not: difference (2)'s empty items, and an item
+   *  that only they let start, as `2. C` right under an empty `1.` that stands under words. */
   readonly ownItems: ReadonlySet<number>;
   /** The line of an offset of the original text. */
   readonly lineAt: (offset: number) => number;
@@ -706,13 +732,21 @@ function boxReadingOf(text: string, parse: (text: string) => MdNode): BoxReading
   const boxStarts = lineStarts(boxText);
   const tree = parse(boxText);
   const items = listItemsOf(boxText, tree);
+  const rawTree = ownLines.size === 0 ? undefined : parse(text);
+  const rawItems = rawTree === undefined ? items : listItemsOf(text, rawTree);
+  const kept = rawItems.map((raw) => {
+    const at = items.findIndex((item) => item.startLine === lineIn[raw.startLine] && item.markerIndex === raw.markerIndex);
+    if (at === -1) throw new Error(`no item at the marker on line ${raw.startLine} of ${JSON.stringify(boxText)}`);
+    return at;
+  });
+  for (const [line, started] of ownLines)
+    if (items.filter((item) => item.startLine === lineIn[line]).length <= started) throw new Error(`no empty item on line ${line} of ${JSON.stringify(boxText)}`);
+  const ownItems = new Set(items.flatMap((_, index) => (kept.includes(index) ? [] : [index])));
   const added = new Map<number, number>();
-  const ownItems = new Set<number>();
-  for (const [line, started] of ownLines) {
-    const onLine = items.flatMap((item, index) => (item.startLine === lineIn[line] ? [index] : []));
-    if (onLine.length <= started) throw new Error(`no empty item on line ${line} of ${JSON.stringify(boxText)}`);
-    added.set(line, onLine[onLine.length - 1]);
-    for (const index of onLine.slice(started)) ownItems.add(index);
+  for (const index of ownItems) {
+    const { startLine } = items[index];
+    const source = box.sourceLines[startLine];
+    if (source !== undefined) added.set(source, items.findLastIndex((item) => item.startLine === startLine));
   }
   const literalLines = literalLinesOf(boxText, tree, items);
   const containerPadding = new Map<number, { from: number; boundary: number }[]>();
@@ -744,6 +778,7 @@ function boxReadingOf(text: string, parse: (text: string) => MdNode): BoxReading
       if (padding.length > 0) containerPadding.set(index, padding);
     }
   }
+  const units = unitsOf(boxText, tree, box.sourceLines);
   return {
     ...box,
     added,
@@ -751,14 +786,17 @@ function boxReadingOf(text: string, parse: (text: string) => MdNode): BoxReading
     literalLines,
     containerPadding,
     items,
-    kept: items.flatMap((_, index) => (ownItems.has(index) ? [] : [index])),
+    kept,
     lineAt: (offset) => lineOf(starts, offset),
     offsetIn: (offset) => {
       const line = lineOf(starts, offset);
       return boxStarts[lineIn[line]] + offset - starts[line];
     },
     ownItems,
-    units: unitsOf(boxText, tree, box.sourceLines),
+    raw: rawTree === undefined
+      ? { items, text, units }
+      : { items: rawItems, text, units: unitsOf(text, rawTree, text.split("\n").map((_, line) => line)) },
+    units,
   };
 }
 
@@ -804,10 +842,23 @@ function keyModel(
   readings.set(text, reading);
   const { items, kept } = reading;
   if (kept.length !== places.length) throw new Error(`items and places differ in count in ${JSON.stringify(text)}`);
-  // The empty item the box reads on the place's line, a line that continues an item's words: a
-  // continuation place, or an exact caret (`at-<offset>`) such as that line's start.
-  const ownItem = (place: Place) =>
-    place.name.startsWith("cont-") || place.name.startsWith("at-") ? reading.added.get(reading.lineAt(offsetOf(places, place))) : undefined;
+  // The item the box alone reads where a place stands on a line that continues an item's words, a
+  // continuation place or an exact caret (`at-<offset>`): the innermost one that starts on the
+  // place's line, such as the empty item of a marker line under words; else the one whose first
+  // paragraph, which opens under its marker line, holds the place (`C` of `- A` / `  - ` / `    C`).
+  const ownItem = (place: Place) => {
+    if (!place.name.startsWith("cont-") && !place.name.startsWith("at-")) return undefined;
+    const offset = offsetOf(places, place);
+    const onLine = reading.added.get(reading.lineAt(offset));
+    if (onLine !== undefined) return onLine;
+    const at = reading.offsetIn(offset);
+    return [...reading.ownItems].findLast((index) => {
+      const first = items[index].node.children?.[0];
+      const start = first?.position?.start.offset;
+      const end = first?.position?.end?.offset;
+      return first?.type === "paragraph" && start !== undefined && end !== undefined && start <= at && at <= end;
+    });
+  };
   const acting = (place: Place) => {
     const own = ownItem(place);
     if (own !== undefined) return own;
@@ -1450,6 +1501,118 @@ function readAsWords(
   return current;
 }
 
+/** Plan v165 (steps 1 and 2 of the newline key's empty item): what Dispatch's reader, raw GFM,
+ *  must read the key's new or emptied item as, for the item `item` of the box's reading whose
+ *  marker stands on line `source` of the text before the key. Where raw GFM reads an item at that
+ *  marker, the emptied item is that item and the new one its sibling: that raw item's own
+ *  container, depth and quotes, whatever item the box holds it in. Where it reads none there, the
+ *  new item goes into the container of the innermost raw block that holds the marker, one level
+ *  deeper than that block. Every unit on a line before `limit` must read as before the key: as in
+ *  the whole text where raw GFM reads an item at the marker, and as in the text cut before
+ *  `limit` where it reads none, since the key takes the marker's line out of that block. */
+interface RawIntent {
+  readonly container: string | null;
+  readonly depth: number;
+  readonly quotes: number;
+  readonly limit: number;
+  readonly above: string;
+}
+
+function aboveOf(units: readonly Unit[], limit: number): string {
+  return JSON.stringify(units.filter((each) => each.line < limit).map((each) => [each.id, readingOf(each, each.container)]));
+}
+
+function rawIntentOf(reading: BoxReading, item: ListItem, source: number, limit: number, parse: (text: string) => MdNode): RawIntent {
+  const { items, text, units } = reading.raw;
+  const rawItem = items.find((each) => each.startLine === source && each.markerIndex === item.markerIndex);
+  const own = rawItem === undefined ? undefined : units.find((each) => each.node === rawItem.node);
+  if (own !== undefined) return { above: aboveOf(units, limit), container: own.container, depth: own.depth, limit, quotes: own.quotes };
+  const lines = text.split("\n").slice(0, limit);
+  const cut = lines.join("\n");
+  const above = aboveOf(unitsOf(cut, parse(cut), lines.map((_, line) => line)), limit);
+  const at = lineStarts(text)[source] + item.markerIndex;
+  const holder = units.filter((each) => {
+    const start = each.node.position?.start.offset;
+    const end = each.node.position?.end?.offset;
+    return start !== undefined && end !== undefined && start <= at && at < end;
+  }).at(-1);
+  if (holder === undefined) return { above, container: null, depth: 1, limit, quotes: 0 };
+  const opens = holder.kind === "item" || holder.kind === "blockquote";
+  return { above, container: opens ? holder.id : holder.container, depth: holder.depth + 1, limit, quotes: holder.quotes + Number(holder.kind === "blockquote") };
+}
+
+/** Whether raw GFM reads `texts`, a newline key's result, as `intent` needs (`RawIntent`): an
+ *  item at offset `marker` of line `line`, and every unit above as before the key. `sourceOf`
+ *  gives each line down to `line` its line in the text before the key; a line it gives none, as
+ *  a blank line the key puts in, holds no unit, so an item that opened on it reads in another. */
+function readsAsIntended(
+  texts: readonly string[],
+  line: number,
+  marker: number,
+  sourceOf: (line: number) => number | undefined,
+  intent: RawIntent,
+  parse: (text: string) => MdNode
+): boolean {
+  const text = texts.join("\n");
+  const tree = parse(text);
+  const found = listItemsOf(text, tree).find((each) => each.startLine === line && each.markerIndex === marker);
+  if (found === undefined) return false;
+  const units = unitsOf(text, tree, texts.map((_, index) => (index > line ? undefined : sourceOf(index))));
+  const unit = units.find((each) => each.node === found.node);
+  return unit !== undefined && unit.container === intent.container && unit.depth === intent.depth && unit.quotes === intent.quotes &&
+    aboveOf(units, intent.limit) === intent.above;
+}
+
+/** Plan v166: the empty chain item that holds the newline key's new or emptied item `item` in
+ *  the box's reading, the item before whose line step 2 puts its blank line: an item that
+ *  difference (2) reads on a marker line under words, which raw GFM reads as words of the item
+ *  above (or their heading underline), and whose first block is `item`'s list. Undefined where
+ *  `item`'s parent is none such. */
+function chainHolderOf(reading: BoxReading, item: ListItem): ListItem | undefined {
+  const holder = reading.items[item.parent];
+  const source = holder === undefined ? undefined : reading.sourceLines[holder.startLine];
+  return holder !== undefined && source !== undefined && reading.ownLines.has(source) && reading.ownItems.has(item.parent) &&
+    holder.node.children?.[0] === item.list ? holder : undefined;
+}
+
+/** Plan v166's step 2 under an empty chain item (`chainHolderOf`): `texts`, a newline key's
+ *  result whose new or emptied item stands at offset `marker` of line `line`, with a blank line in
+ *  the chain line's quotes before the chain item's line, where both readings keep the items. Raw
+ *  GFM reads the chain item and each item after it as the box reads them; the box reads every item
+ *  of the text before the key with its words, depth, quotes and box, and one more: that new or
+ *  emptied item, empty, at `item`'s depth. Undefined where either reading differs. A blank line
+ *  before the marker's own line would end the chain item in the box's reading and move its items
+ *  out of it. */
+function chainRepair(
+  reading: BoxReading,
+  holder: ListItem,
+  item: ListItem,
+  texts: readonly string[],
+  line: number,
+  marker: number,
+  sourceOf: (line: number) => number | undefined,
+  parse: (text: string) => MdNode
+): { readonly texts: readonly string[]; readonly at: number } | undefined {
+  const source = reading.sourceLines[holder.startLine];
+  const at = texts.findIndex((_, index) => index < line && sourceOf(index) === source);
+  if (at === -1) return undefined;
+  const spaced = [...texts.slice(0, at), indentOf(texts[at]).lead.trimEnd(), ...texts.slice(at)];
+  const text = spaced.join("\n");
+  const box = boxTextOf(text, parse);
+  const boxTree = parse(box.text);
+  const found = listItemsOf(box.text, boxTree).find((each) => each.startLine === box.lineIn[line + 1] && each.markerIndex === marker);
+  const own = reading.units.find((each) => each.node === item.node);
+  if (found === undefined || own === undefined) return undefined;
+  const shape = (units: readonly Unit[]) => JSON.stringify(units.map((each) => [each.words, each.depth, each.quotes, each.checked]));
+  const boxItems = unitsOf(box.text, boxTree, box.sourceLines).filter((each) => each.kind === "item");
+  const added = boxItems.find((each) => each.node === found.node);
+  if (added === undefined || added.words !== "" || added.depth !== own.depth ||
+    shape(boxItems.filter((each) => each !== added)) !== shape(reading.units.filter((each) => each.kind === "item")))
+    return undefined;
+  const rawItems = unitsOf(text, parse(text), spaced.map((_, index) => index)).filter((each) => each.kind === "item" && each.line > at);
+  return shape(rawItems) === shape(boxItems.filter((each) => each.line > at)) ? { at, texts: spaced } : undefined;
+}
+
 /** Spec v86 R7 with plan v140: the newline key inside an item's words, as the box's reader must
  *  read it. The rest of the caret's line goes to a new item of the split item's list on the next
  *  line, its marker at the split item's marker column with the split item's padding as spaces (one
@@ -1465,14 +1628,19 @@ function readAsWords(
  *  or make it a table's header. Where the split takes all of the item's words (`emptied`), its
  *  marker line keeps only containers: where the markers from one of them on are three or more of
  *  one bullet, a thematic break that CommonMark reads before a list item, the split item and the
- *  new one take the other bullet (`- - - b` gives `- - * ` / `    * b`); and where the box's
- *  reader, reading the whole result, reads no item at the emptied marker in its own container,
- *  depth and quotes, a blank line goes before that line, inside only the quotes that go on to it
- *  from the line above, where the reader then reads it so and reads every block above it as
- *  before the key, as after a paragraph's line or a link reference definition, which an item with
- *  nothing after its marker cannot interrupt (plan v156); else, as after indented code, which the
- *  reader holds open across a blank line (`    code` / `> - b`), the result stays for the refusals
- *  to judge. Its caret is right before that rest. */
+ *  new one take the other bullet (`- - - b` gives `- - * ` / `    * b`); and where micromark,
+ *  reading the whole result, reads no item at the emptied marker as plan v165 intends it
+ *  (`RawIntent`), a blank line goes before that line, inside only the quotes that go on to it
+ *  from the line above, where micromark then reads it so, as after a paragraph's line or a link
+ *  reference definition, which an item with nothing after its marker cannot interrupt (plan v156;
+ *  `- Alpha` / `  - ` / `    - Bravo` / `      - Charlie` before Charlie's words gives a blank line
+ *  before the emptied marker). Where the emptied item's list is the first block of an empty chain
+ *  item that difference (2) reads (`chainHolderOf`), the blank line goes before that chain item's
+ *  line instead, where both readings keep the items (`chainRepair`, plan v166: `- a` /
+ *  `  1.<TAB>` / `     - kid` before kid's words gives `- a` / blank / `  1.<TAB>` / `     - ` /
+ *  `     - kid`). Else, as after indented code, which the reader holds open across a blank line
+ *  (`    code` / `> - b`), the box's chain form stays for the refusals to judge. Its caret is right
+ *  before that rest. */
 function splitCandidate(
   reading: BoxReading,
   item: ListItem,
@@ -1561,36 +1729,34 @@ function splitCandidate(
     }
   }
   let made = at;
-  if (emptied) {
-    const left = reading.units.find((each) => each.node === item.node);
-    const headSource = result[at - 1].source;
-    // Each line down to the item's own as its source line in the text before the key. The blank
-    // line has none: a block that opened on it is no unit, so an item it held reads in another.
-    const reads = (texts: readonly string[], line: number, sourceOf: (each: number) => number | undefined) => {
-      const read = boxTextOf(texts.join("\n"), parse);
-      const tree = parse(read.text);
-      const found = listItemsOf(read.text, tree).find((each) => each.startLine === read.lineIn[line] && each.markerIndex === item.markerIndex);
-      if (found === undefined || left === undefined || headSource === undefined) return false;
-      const units = unitsOf(read.text, tree, read.sourceLines.map((each) => (each === undefined || each > line ? undefined : sourceOf(each))));
-      const unit = units.find((each) => each.node === found.node);
-      const above = (all: readonly Unit[]) => JSON.stringify(all.filter((each) => each.line < headSource).map((each) => [each.id, readingOf(each, each.container)]));
-      return unit?.container === left.container && unit.depth === left.depth && unit.quotes === left.quotes && above(units) === above(reading.units);
-    };
-    if (!reads(written, at - 1, (each) => result[each].source)) {
-      // Opening a quote on this blank line would end the block held open at the item's marker.
-      // Keep only quote ancestors that began before the item's line.
-      let quotes = 0;
-      if (left !== undefined)
-        for (let holder: Unit | undefined = left; holder !== undefined; ) {
-          if (holder.kind === "blockquote" && holder.line < left.line) quotes++;
-          const container: string | null = holder.container;
-          holder = reading.units.find((each) => each.id === container);
+  const headSource = result[at - 1].source;
+  if (emptied && headSource !== undefined) {
+    const intent = rawIntentOf(reading, item, headSource, headSource, parse);
+    if (!readsAsIntended(written, at - 1, item.markerIndex, (each) => result[each].source, intent, parse)) {
+      const holder = chainHolderOf(reading, item);
+      if (holder !== undefined) {
+        const repaired = chainRepair(reading, holder, item, written, at - 1, item.markerIndex, (each) => result[each].source, parse);
+        if (repaired !== undefined) {
+          written = repaired.texts;
+          made = at + 1;
         }
-      const blank = quotes === 0 ? "" : `${indentOf(written[at - 1]).lead.split(">").slice(0, quotes).join(">")}>`;
-      const spaced = [...written.slice(0, at - 1), blank, ...written.slice(at - 1)];
-      if (reads(spaced, at, (each) => (each === at - 1 ? undefined : result[Math.min(each, at - 1)].source))) {
-        written = spaced;
-        made = at + 1;
+      } else {
+        // Opening a quote on this blank line would end the block held open at the item's marker.
+        // Keep only quote ancestors that began before the item's line.
+        const left = reading.units.find((each) => each.node === item.node);
+        let quotes = 0;
+        if (left !== undefined)
+          for (let ancestor: Unit | undefined = left; ancestor !== undefined; ) {
+            if (ancestor.kind === "blockquote" && ancestor.line < left.line) quotes++;
+            const container: string | null = ancestor.container;
+            ancestor = reading.units.find((each) => each.id === container);
+          }
+        const blank = quotes === 0 ? "" : `${indentOf(written[at - 1]).lead.split(">").slice(0, quotes).join(">")}>`;
+        const spaced = [...written.slice(0, at - 1), blank, ...written.slice(at - 1)];
+        if (readsAsIntended(spaced, at, item.markerIndex, (each) => (each === at - 1 ? undefined : result[Math.min(each, at - 1)].source), intent, parse)) {
+          written = spaced;
+          made = at + 1;
+        }
       }
     }
   }
@@ -1610,13 +1776,14 @@ const STAND_IN = "Qx";
  *  the box reads them, judged from the blocks before the word is typed. Typed at the start of the
  *  outer item of a line of two markers, right before its inner marker, the word goes in as R7's
  *  typing rule writes it: in that outer item, with the inner marker on a line of its own at its
- *  column (`newItemStart`), a line that stands for the caret's source line. The one block that may
- *  change is a paragraph already in the caret's item in `candidate`, on the caret's line or the
- *  item's first paragraph on the next line, that the typed words begin and join as one paragraph
- *  of the same item; the typed text's paragraph that holds the word is left out with it. Every
- *  other block but the items keeps its unit, kind, value and holding item exactly, by its source
- *  lines, so a paragraph outside that item swallowed into the typed one, or any block turned into
- *  a heading or code's words, refuses. */
+ *  column (`newItemStart`), a line that stands for the caret's source line, after a blank line
+ *  inside the line's quotes where that inner item cannot interrupt the typed words' paragraph.
+ *  The one block that may change is a paragraph already in the caret's item in `candidate`, on
+ *  the caret's line or the item's first paragraph on the next line, that the typed words begin
+ *  and join as one paragraph of the same item; the typed text's paragraph that holds the word is
+ *  left out with it. Every other block but the items keeps its unit, kind, value and holding item
+ *  exactly, by its source lines, so a paragraph outside that item swallowed into the typed one,
+ *  or any block turned into a heading or code's words, refuses. */
 function typedWordRefusal(candidate: string, caret: number, parse: (text: string) => MdNode): ReadBackRefusal | undefined {
   const caretLine = lineOf(lineStarts(candidate), caret);
   const lineEnd = candidate.indexOf("\n", caret);
@@ -1628,10 +1795,14 @@ function typedWordRefusal(candidate: string, caret: number, parse: (text: string
       outer.markerAt + outer.token.length <= caret && caret <= each.markerAt && candidate.slice(caret, each.markerAt).trim() === "";
   });
   const own = inner === undefined ? undefined : newItemStart(candidate.split("\n"), items, inner);
+  // R7's typing rule puts that blank line in where micromark starts no item right under the typed
+  // words' line: where nothing follows the inner marker on its line, or it is a number but a lone 1.
+  const gap = inner !== undefined &&
+    (/^[ \t]*$/.test(candidate.slice(inner.markerAt + inner.token.length, lineEnd === -1 ? undefined : lineEnd)) || NO_INTERRUPTING_NUMBER.test(inner.token));
   const typed = inner === undefined || own === undefined
     ? `${candidate.slice(0, caret)}${STAND_IN}${candidate.slice(caret)}`
-    : `${candidate.slice(0, caret)}${STAND_IN}\n${own.lead}${" ".repeat(own.column)}${candidate.slice(inner.markerAt)}`;
-  const read = (text: string, sourceOf: (line: number) => number) => {
+    : `${candidate.slice(0, caret)}${STAND_IN}\n${gap ? `${own.lead.trimEnd()}\n` : ""}${own.lead}${" ".repeat(own.column)}${candidate.slice(inner.markerAt)}`;
+  const read = (text: string, sourceOf: (line: number) => number | undefined) => {
     const box = boxTextOf(text, parse);
     const starts = lineStarts(box.text);
     const sources = box.sourceLines.map((line) => (line === undefined ? undefined : sourceOf(line)));
@@ -1645,7 +1816,8 @@ function typedWordRefusal(candidate: string, caret: number, parse: (text: string
     return unit.kind === "paragraph" && from !== undefined && to !== undefined && from <= caretLine && caretLine <= to;
   });
   const kept = read(candidate, (line) => line);
-  const after = read(typed, (line) => (own !== undefined && line > caretLine ? line - 1 : line));
+  // The blank line the typing rule puts in has no source line.
+  const after = read(typed, (line) => (own === undefined || line <= caretLine ? line : gap && line === caretLine + 1 ? undefined : line - 1 - Number(gap)));
   const caretItem = kept.units.filter((unit) => unit.kind === "item" && unit.line === caretLine).at(-1);
   const onLine = holding(kept);
   const standsIn = onLine !== undefined && onLine.container === caretItem?.id
@@ -1715,7 +1887,7 @@ function newlineResult(
   if (item === undefined || (move.moved.size === 0 && move.inserted.size === 0)) return undefined;
   const result = plainLinesOf(reading, move);
   const source = reading.sourceLines[item.startLine];
-  const at = wordless !== undefined ? result.findIndex((line) => line.source === undefined) : result.findLastIndex((line) => line.source === source);
+  const at = wordless !== undefined ? result.findLastIndex((line) => line.source === undefined) : result.findLastIndex((line) => line.source === source);
   if (at === -1) return undefined;
   const lifted = wordless === undefined && move.separators.size === 0 && move.above !== true;
   const lineStart = result.slice(0, at).reduce((sum, line) => sum + line.text.length + 1, 0);
@@ -1831,10 +2003,13 @@ function plainMoveFor(
   const taken: TakenBlocks[] = [];
   let newItemEnd: number | undefined;
   let above = false;
+  let heldLift: MdNode | undefined;
   // The later siblings Shift+Tab puts under each lifted item, which the v122 join reads as roots.
   const adopted: number[] = [];
   // Plan v133's new item that takes the rest of the split item's paragraph: its words' first line.
   let continued: { readonly column: number; readonly lead: string; readonly marker: number } | undefined;
+  // The newline key's new empty item after the words: its quotes and the offset of its marker.
+  let fresh: { readonly lead: string; readonly marker: number } | undefined;
   if (spec.key === "Tab") {
     for (const run of runsOf(items, roots)) {
       const head = items[run[0]];
@@ -1875,6 +2050,7 @@ function plainMoveFor(
       const { column, lead, token } = newItemStart(lines, items, item);
       const opening = `${lead}${" ".repeat(column)}${token} ${typeof item.node.checked === "boolean" ? "[ ] " : ""}`;
       inserted.set(wordless, opening);
+      fresh = { lead, marker: lead.length + column };
       newItemEnd = opening.length;
       moveLaterLines(lines, literalLines, wordless + 1, item.endLine, lead, column + item.width, column + token.length + 1, moved);
       // R2: the blank lines between the new empty item's marker line and the first block it takes
@@ -1882,16 +2058,17 @@ function plainMoveFor(
       for (let line = wordless + 1; line <= item.endLine && !literalLines.has(line) && indentOf(lines[line]).rest === ""; line++)
         if (lines.slice(line + 1, item.endLine + 1).some((each) => indentOf(each).rest !== "")) removed.add(line);
       // A first list item the new item takes that could not interrupt a paragraph (an empty one,
-      // or a number other than 1), after a blank line of the text that R2 takes out above it, goes
-      // on the new item's marker line (`- 2. `), as the box writes it, its later lines keeping its
-      // content column, and the caret stays before it, in the new item. A blank line that only the
-      // box's reading puts before a marker line under words is none of the text's.
+      // or a number other than a lone 1, as micromark reads one), after a blank line of the text
+      // that R2 takes out above it, goes on the new item's marker line (`- 2. `), as the box writes
+      // it, its later lines keeping its content column, and the caret stays before it, in the new
+      // item. A blank line that only the box's reading puts before a marker line under words is
+      // none of the text's.
       let first = wordless + 1;
       while (first <= item.endLine && removed.has(first)) first++;
       const blankStood = Array.from({ length: first - wordless - 1 }, (_, at) => reading.sourceLines[wordless + 1 + at]).some((source) => source !== undefined);
       const nested = !blankStood || literalLines.has(first) ? undefined : items.find((each) => each.startLine === first && each.parent === index);
       const marker = nested === undefined ? null : /^((?:[ \t]*>[ \t]?)*)([ \t]*)((?:[-+*]|\d{1,9}[.)]))([ \t]*)(.*)$/.exec(lines[first]);
-      if (nested !== undefined && marker !== null && (marker[5] === "" || /^(?!0*1[.)])\d/.test(marker[3]))) {
+      if (nested !== undefined && marker !== null && (marker[5] === "" || NO_INTERRUPTING_NUMBER.test(marker[3]))) {
         const [, quotes, indent, nestedToken, padding, words] = marker;
         const delta = column + token.length + 1 - (widthOf(quotes + indent) - widthOf(quotes));
         inserted.set(wordless, `${inserted.get(wordless) ?? ""}${nestedToken}${words === "" ? " " : `${padding}${words}`}`);
@@ -1918,10 +2095,14 @@ function plainMoveFor(
       moved.add(item.startLine);
       above = true;
     } else {
-      if (onContinuation || !empty) return { inserted, lines: originalLines, moved, preserved: new Set(), removed, separators, taken };
       const last = item.index === (item.list.children ?? []).length - 1;
-      if (item.depth > 1 && last) lift(lines, literalLines, items, [index], moved, removed);
-      else {
+      const holdsList = content[0]?.type === "list" && last && items[item.parent]?.endLine === item.endLine &&
+        originalLines[item.startLine].slice(reading.items[index].markerIndex + item.token.length).trim() === "";
+      if (onContinuation || (!empty && !holdsList)) return { inserted, lines: originalLines, moved, preserved: new Set(), removed, separators, taken };
+      if (item.depth > 1 && last) {
+        lift(lines, literalLines, items, [index], moved, removed);
+        if (holdsList) heldLift = item.node;
+      } else {
         lines[item.startLine] = item.depth > 1 ? removedMarkerLine(lines, items, item) : indentOf(lines[item.startLine]).lead.trimEnd();
         moved.add(item.startLine);
         separators.add(item.startLine);
@@ -1943,7 +2124,7 @@ function plainMoveFor(
       const item = items[root];
       const first = item.node.children?.[0];
       const at = first?.position?.start.offset ?? item.markerAt;
-      const opensList = first?.type === "list" && /^(?:[-+*]|0*1[.)])/.test(reading.text.slice(at));
+      const opensList = first?.type === "list" && /^(?:[-+*]|1[.)])/.test(reading.text.slice(at));
       if (first?.type !== "paragraph" && !opensList) continue;
       const blockLine = lineOf(starts, at);
       if (blockLine !== item.startLine + 1 || removed.has(blockLine) || !moved.has(blockLine) || !wordsEndAt.has(item.startLine - 1)) continue;
@@ -1998,8 +2179,36 @@ function plainMoveFor(
       if (source !== undefined && text !== result[index].text) final[reading.sourceLines.indexOf(source)] = text;
     }
   }
+  // Plan v165: the new item reads as its raw intent (`RawIntent`) where the plain move writes it,
+  // else after a blank line inside its quotes where that reads so, or, where an empty chain item
+  // holds its list (plan v166, `chainRepair`), after a blank line before that chain item's line;
+  // else the box's chain form stays for the refusals to judge.
+  if (fresh !== undefined && wordless !== undefined) {
+    const item = reading.items[touched[0]];
+    const source = reading.sourceLines[item.startLine];
+    const caretSource = reading.sourceLines[wordless];
+    if (source !== undefined && caretSource !== undefined) {
+      const intent = rawIntentOf(reading, item, source, caretSource + 1, parse);
+      const result = plainLinesOf(reading, { inserted, lines: final, moved, preserved, removed, separators, taken });
+      const texts = result.map((line) => line.text);
+      const at = result.findIndex((line) => line.source === undefined);
+      if (!readsAsIntended(texts, at, fresh.marker, (line) => (line === at ? intent.limit : result[line].source), intent, parse)) {
+        const holder = chainHolderOf(reading, item);
+        if (holder !== undefined) {
+          const repaired = chainRepair(reading, holder, item, texts, at, fresh.marker, (line) => result[line].source, parse);
+          if (repaired !== undefined) final[holder.startLine] = `${repaired.texts[repaired.at]}\n${final[holder.startLine]}`;
+        } else {
+          const blank = fresh.lead.trimEnd();
+          const spaced = [...texts.slice(0, at), blank, ...texts.slice(at)];
+          if (readsAsIntended(spaced, at + 1, fresh.marker, (line) => (line === at ? undefined : line === at + 1 ? intent.limit : result[line].source), intent, parse))
+            inserted.set(wordless, `${blank}\n${inserted.get(wordless)}`);
+        }
+      }
+    }
+  }
   return {
     above,
+    heldLift,
     inserted,
     lines: final,
     moved,

@@ -420,5 +420,223 @@
     "entry": "e2e/container-boundaries.e2e.ts::newline keeps empty items and quote holders: Q-nospace-tab$",
     "dist": "dist-pre-reader-operation",
     "expect": 1
+  },
+  {
+    "label": "control-raw-baseline-h-chain-end",
+    "entry": "e2e/container-boundaries.e2e.ts::newline preserves a chain-held raw sublist: H-chain-end$",
+    "dist": "dist-pre-raw-baseline",
+    "expect": 1
+  },
+  {
+    "label": "control-raw-baseline-h-chain-end-num",
+    "entry": "e2e/container-boundaries.e2e.ts::newline preserves a chain-held raw sublist: H-chain-end-num$",
+    "dist": "dist-pre-raw-baseline",
+    "expect": 1
+  },
+  {
+    "label": "control-raw-baseline-h-chain-end-quote",
+    "entry": "e2e/container-boundaries.e2e.ts::newline preserves a chain-held raw sublist: H-chain-end-quote$",
+    "dist": "dist-pre-raw-baseline",
+    "expect": 1
+  },
+  {
+    "label": "control-raw-baseline-h-chain-end-blank",
+    "entry": "e2e/container-boundaries.e2e.ts::newline preserves a chain-held raw sublist: H-chain-end-blank$",
+    "dist": "dist-pre-raw-baseline",
+    "expect": 1
+  },
+  {
+    "label": "control-raw-baseline-h-chain-start",
+    "entry": "e2e/container-boundaries.e2e.ts::newline preserves a chain-held raw sublist: H-chain-start$",
+    "dist": "dist-pre-raw-baseline",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-h-lift-bullet-marker",
+    "entry": "e2e/container-boundaries.e2e.ts::newline lifts a chain-held ancestor with its descendants: H-lift-bullet-marker$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-h-lift-bullet-end",
+    "entry": "e2e/container-boundaries.e2e.ts::newline lifts a chain-held ancestor with its descendants: H-lift-bullet-end$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-h-lift-num-marker",
+    "entry": "e2e/container-boundaries.e2e.ts::newline lifts a chain-held ancestor with its descendants: H-lift-num-marker$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-h-lift-num-end",
+    "entry": "e2e/container-boundaries.e2e.ts::newline lifts a chain-held ancestor with its descendants: H-lift-num-end$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-h-lift-quote-marker",
+    "entry": "e2e/container-boundaries.e2e.ts::newline lifts a chain-held ancestor with its descendants: H-lift-quote-marker$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-h-lift-quote-end",
+    "entry": "e2e/container-boundaries.e2e.ts::newline lifts a chain-held ancestor with its descendants: H-lift-quote-end$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-h-lift-blank-marker",
+    "entry": "e2e/container-boundaries.e2e.ts::newline lifts a chain-held ancestor with its descendants: H-lift-blank-marker$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-h-lift-blank-end",
+    "entry": "e2e/container-boundaries.e2e.ts::newline lifts a chain-held ancestor with its descendants: H-lift-blank-end$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "observe-outline-key-response-85c61a7c",
+    "entry": "e2e/container-boundaries.e2e.ts::outline key response baseline observation:",
+    "dist": "dist-pre-reader-operation",
+    "expect": 0,
+    "titles": [
+      "outline key response baseline observation: 20 topics, Enter",
+      "outline key response baseline observation: 20 topics, Tab",
+      "outline key response baseline observation: 40 topics, Enter",
+      "outline key response baseline observation: 40 topics, Tab",
+      "outline key response baseline observation: 80 topics, Enter",
+      "outline key response baseline observation: 80 topics, Tab"
+    ]
+  },
+  {
+    "label": "observe-outline-key-response-e8f39140",
+    "entry": "e2e/container-boundaries.e2e.ts::outline key response baseline observation:",
+    "dist": "dist-pre-raw-baseline",
+    "expect": 0,
+    "titles": [
+      "outline key response baseline observation: 20 topics, Enter",
+      "outline key response baseline observation: 20 topics, Tab",
+      "outline key response baseline observation: 40 topics, Enter",
+      "outline key response baseline observation: 40 topics, Tab",
+      "outline key response baseline observation: 80 topics, Enter",
+      "outline key response baseline observation: 80 topics, Tab"
+    ]
+  },
+  {
+    "label": "control-chain-lift-n1-num-end",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps a new item in its raw context: N1-num-end$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-n1-bul-num-end",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps a new item in its raw context: N1-bul-num-end$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-n1-bul-num-start",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps a new item in its raw context: N1-bul-num-start$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-n1-star-num-end",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps a new item in its raw context: N1-star-num-end$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-n1-chain-para-end",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps a new item in its raw context: N1-chain-para-end$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-n1-chain-para-star",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps a new item in its raw context: N1-chain-para-star$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-n1-num-end-quote",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps a new item in its raw context: N1-num-end-quote$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-n1-dash-chain-end",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps a new item in its raw context: N1-dash-chain-end$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-n1-dash-chain-start",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps a new item in its raw context: N1-dash-chain-start$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-n2-num-start",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps a new item in its raw context: N2-num-start$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-n2-star-start",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps a new item in its raw context: N2-star-start$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-n2-plus-start",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps a new item in its raw context: N2-plus-start$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-n2-star-chain-dash",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps a new item in its raw context: N2-star-chain-dash$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-n2-para-sublist",
+    "entry": "e2e/container-boundaries.e2e.ts::newline keeps a new item in its raw context: N2-para-sublist$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-n-chain-num-10",
+    "entry": "e2e/container-boundaries.e2e.ts::newline separates a new chain item with a blank line: N-chain-num-10$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-n-chain-num-16",
+    "entry": "e2e/container-boundaries.e2e.ts::newline separates a new chain item with a blank line: N-chain-num-16$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "control-chain-lift-n-chain-num-17",
+    "entry": "e2e/container-boundaries.e2e.ts::newline separates a new chain item with a blank line: N-chain-num-17$",
+    "dist": "dist-pre-chain-lift",
+    "expect": 1
+  },
+  {
+    "label": "observe-alternating-key-response-3b38c073",
+    "entry": "e2e/container-boundaries.e2e.ts::outline key response on alternating chains, baseline observation:",
+    "dist": "dist-pre-chain-lift",
+    "expect": 0,
+    "titles": [
+      "outline key response on alternating chains, baseline observation: 40 copies, Enter",
+      "outline key response on alternating chains, baseline observation: 40 copies, Tab"
+    ]
   }
 ]

@@ -740,7 +740,7 @@ async function collect(args: Args) {
     const byId = new Map(plans.map((plan) => [plan.spec.id, plan]));
     const cells = [
       ...dimensionMatrix().cells,
-      ...plans.filter((plan) => /\/(tab-after-nested-marker|new-item-marker|outer-quote-tab|move-regressions|reviewer-item37|empty-first-block|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17|spec-v92|same-line-quote|definition-quote)\//.test(plan.spec.id)).map((plan) => ({
+      ...plans.filter((plan) => /\/(tab-after-nested-marker|new-item-marker|outer-quote-tab|move-regressions|reviewer-item37|empty-first-block|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17|spec-v92|same-line-quote|definition-quote|h-chain|raw-intent)\//.test(plan.spec.id)).map((plan) => ({
         kind: plan.spec.kind,
         shape: plan.spec.id.split("/").at(-1) ?? plan.spec.shape,
         dimension: plan.spec.id.split("/")[2],
