@@ -38,7 +38,10 @@ import (
 //     that base's read of the open pull requests on it; a stacked pull request of another tree
 //     trips the write fence and the push runs again exclusive.
 //   - A listener's report of a role message takes the tree of the claim it names, or no tree where
-//     no claim of that token is recorded.
+//     no claim of that token is recorded; an agent's message and a followed topic take the tree of
+//     the claim that holds their session (treelock.ForSessions).
+//   - A listener's ready report and a foreign issue's rank input write no tree's row (the
+//     project's listener_reports row; admission's rank journal), so they take no tree (None()).
 //   - A fact that names its issue (IssueOf) takes that issue's tree; an unrecorded issue raises
 //     LGT03 and the fact runs exclusive. A Dispatch update that shows its issue leaving (ShowsLeave)
 //     runs exclusive, and so does a review that approves.
@@ -121,6 +124,11 @@ func typeScope(fact Fact) treelock.Scope {
 			return treelock.None()
 		}
 		return treelock.Exclusive()
+	case ForeignIssue:
+		// A rank input of another project's issue, which no tree of this daemon's holds: only
+		// admission observes it, for its rank (the rank journal and admission_rank, of record's
+		// open class), so it takes no tree.
+		return treelock.None()
 	case CatchUpApplied:
 		// Its own transaction runs admission's promotion pass (admit's passFact), which reads the
 		// whole project.
