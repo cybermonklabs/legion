@@ -110,6 +110,8 @@
 # Run from anywhere: .github/scripts/priority-conflicts.sh
 # Its tests are in priority-conflicts.test.sh, which ci.yaml's test job runs.
 set -euo pipefail
+echo '::error::transient same-head failed-verdict control' >&2
+exit 1
 shopt -s inherit_errexit
 # sort compares the NUL-separated path lists byte for byte.
 export LC_ALL=C
