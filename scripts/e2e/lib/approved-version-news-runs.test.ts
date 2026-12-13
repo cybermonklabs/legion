@@ -171,8 +171,10 @@ const partOneDriverFiles = [
 // package (control_compat), at the path the script copies it from.
 const controlSeamFiles = [
   "transact",
+  "transact-store",
   "task",
   "contract",
+  "contract-getter",
   "verifying",
   "promoted",
   "fact",
@@ -354,6 +356,9 @@ function scratchCheckout(dir: string, history: History) {
   }
   write({
     [join("packages", "envoy", "go.mod")]: "module fixture/envoy\n",
+    "packages/daemon/internal/store/commit.go": "package store\n\nfunc Transact() {}\n",
+    "packages/daemon/internal/api/contracts.go":
+      "package api\n\nfunc DaemonAPIVersion() int { return 1 }\n",
     [reviewerPrompt]: unmarked,
     [workerPrompt]: unmarked,
   });

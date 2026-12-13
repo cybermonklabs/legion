@@ -1,11 +1,7 @@
 //go:build e2e
 
-// This file is scripts/e2e/approved-version-news.sh's: its negative control writes it into a
-// scratch copy of the base commit alone, whose package daemon defines no seedTransact, the seam
-// the head's part-one seed takes its transaction through. It does what that seed did before
-// #4533 (78a2a9692d) moved it onto store.Transact, which the base lacks: it opens a commit scope
-// (intake.WithCommitHooks), runs write in one transaction on the base's Pool, and runs the hooks
-// the writes registered once the transaction committed, never when it rolled back.
+// The base's fact path owns its commit hooks outside the transaction. Seed writes must do
+// the same, running those hooks only after a successful commit, never after a rollback.
 package daemon
 
 import (

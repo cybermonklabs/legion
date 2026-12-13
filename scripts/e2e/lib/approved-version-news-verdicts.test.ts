@@ -669,6 +669,9 @@ function controlCompat(transact: boolean, task: boolean, contract: boolean) {
   const tree = scratch();
   writeTree(tree, headSeams);
   writeTree(tree, {
+    "packages/daemon/internal/store/pool.go": "package store\n\nfunc (p *Pool) Begin() {}\n",
+    "packages/daemon/internal/intake/facts.go": "package intake\n\nfunc WithCommitHooks() {}\n",
+    "packages/daemon/internal/api/version.go": "package api\n\nconst DaemonAPIVersion = 1\n",
     "packages/daemon/internal/daemon/store_test.go": `package daemon\n\n${transact ? "func seedTransact() error { return nil }\n" : "func seed() {}\n"}`,
     "packages/daemon/internal/daemon/seed_test.go": `package daemon\n\n${task ? "func recordTaskAt() error { return nil }\n" : "func startRoles() {}\n"}`,
     "packages/daemon/internal/daemon/claims_test.go": `package daemon\n\n${contract ? "func versionNewsPluginContract() int { return 0 }\n" : "func registerClaims() {}\n"}`,

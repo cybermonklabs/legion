@@ -441,15 +441,14 @@ news_base() {
 # head defines all three beside the basis tests (basis_stays_scratch_dispatch_test.go), a file the
 # control does not copy. Each seam's Go is a file under scripts/e2e/lib whose name ends .go.txt,
 # which no Go tool reads there, and the control copies it where TREE's package daemon defines no
-# function of that name. seedTransact, the seed's transaction
-# (approved-version-news-control-transact.go.txt), opens a commit scope
-# (intake.WithCommitHooks), runs the write in one transaction on the base's Pool and runs the hooks
-# once it committed, as the seed did before #4533 moved it onto store.Transact, which the base
-# lacks. recordTaskAt, which keeps a member's plan task where its recorded phase stands
-# (approved-version-news-control-task.go.txt), does nothing, since the base records no task place,
-# so a record the seed writes in a phase needs no move there. versionNewsPluginContract, the
-# contract the driver's claims register with (approved-version-news-control-contract.go.txt),
-# returns the base's constant api.DaemonAPIVersion, which #5399 made a function of the registry.
+# function of that name. A missing test helper does not identify the base's production APIs:
+# seedTransact uses store.Transact where it exists (approved-version-news-control-transact-store.go.txt),
+# otherwise intake.WithCommitHooks and Pool.Begin must both exist for the commit-hook adapter
+# (approved-version-news-control-transact.go.txt). Both forms keep hooks tied to the real commit.
+# recordTaskAt (approved-version-news-control-task.go.txt) does nothing, since the base records no
+# task place, so a record the seed writes in a phase needs no move there. versionNewsPluginContract
+# reads the base's own contract through its getter (approved-version-news-control-contract-getter.go.txt)
+# or its constant (approved-version-news-control-contract.go.txt), according to the base's API.
 # The transcript names each file written and each seam TREE already defines.
 #
 # The other seams the copied files call belong to another package (phase, workflow, api) or to a
@@ -476,8 +475,10 @@ news_base() {
 # so where TREE's Dispatch still does, approved-version-news-control-repository.go.txt maps each
 # boot's repository to its project just before the boot's fixture creates the trees.
 control_compat() {
-  local tree=$1 daemon_dir seam fn source file use
+  local tree=$1 daemon_dir store_dir api_dir seam fn source file use
   daemon_dir=$tree/packages/daemon/internal/daemon
+  store_dir=$tree/packages/daemon/internal/store
+  api_dir=$tree/packages/daemon/internal/api
   for seam in \
     "seedTransact approved-version-news-control-transact.go.txt approved_version_news_control_transact_live_test.go takes its transaction through" \
     "recordTaskAt approved-version-news-control-task.go.txt approved_version_news_control_task_live_test.go calls" \
@@ -486,6 +487,25 @@ control_compat() {
     if grep -q -E "^func $fn\\(" "$daemon_dir"/*.go 2>/dev/null; then
       note "the base's package daemon defines $fn, so the control writes no file for it"
     else
+      case "$fn" in
+        seedTransact)
+          if grep -q -E '^func Transact\(' "$store_dir"/*.go 2>/dev/null; then
+            source=approved-version-news-control-transact-store.go.txt
+          else
+            grep -q -E '^func WithCommitHooks\(' "$tree"/packages/daemon/internal/intake/*.go 2>/dev/null &&
+              grep -q -E '^func \(p \*Pool\) Begin\(' "$store_dir"/*.go 2>/dev/null ||
+              fail "the base lacks store.Transact and the intake.WithCommitHooks with store.Pool.Begin API the control's transaction adapter needs"
+          fi
+          ;;
+        versionNewsPluginContract)
+          if grep -q -E '^func DaemonAPIVersion\(\)' "$api_dir"/*.go 2>/dev/null; then
+            source=approved-version-news-control-contract-getter.go.txt
+          else
+            grep -q -E '^const[[:space:]]+DaemonAPIVersion[[:space:]]*=' "$api_dir"/*.go 2>/dev/null ||
+              fail "the base declares api.DaemonAPIVersion as neither a getter nor a constant the control's contract adapter supports"
+          fi
+          ;;
+      esac
       cp "$root/scripts/e2e/lib/$source" "$daemon_dir/$file" || fail "could not write $daemon_dir/$file"
       note "wrote $daemon_dir/$file: the base's package daemon defines no $fn, which part one's driver $use"
     fi
@@ -496,7 +516,6 @@ control_compat() {
     note "wrote $tree/$settlement_admission_file: the base's admission pass runs in the fact transaction, with no owed-pass timer"
   fi
   local phase_dir=$tree/packages/daemon/internal/phase workflow_dir=$tree/packages/daemon/internal/workflow
-  local api_dir=$tree/packages/daemon/internal/api
   grep -q -E '^[[:space:]]*Verifying[[:space:]]+Phase[[:space:]]*=' "$phase_dir"/*.go 2>/dev/null ||
     control_adapt "$tree" verifying "the base lacks phase.Verifying" 'phase\.Verifying\b' 'versionNewsVerifying'
   grep -q -E '^func \(e \*Engine\) PromotedScope\(' "$workflow_dir"/*.go 2>/dev/null ||

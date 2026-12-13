@@ -1,0 +1,8 @@
+//go:build e2e
+
+// Claims must register with the base's own registry-derived contract, not the head's.
+package daemon
+
+import "github.com/sjawhar/legion/daemon/internal/api"
+
+func versionNewsPluginContract() int { return api.DaemonAPIVersion() }

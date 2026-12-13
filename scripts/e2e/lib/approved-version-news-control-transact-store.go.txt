@@ -1,0 +1,16 @@
+//go:build e2e
+
+// The base's store owns the commit scope, so seed writes use its transaction boundary too.
+package daemon
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+func seedTransact(ctx context.Context, pool *store.Pool, write func(ctx context.Context, tx pgx.Tx) error) error {
+	return store.Transact(ctx, pool, write)
+}
