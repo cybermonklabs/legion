@@ -50,6 +50,10 @@ func (r *lateCompletionLive) initTwoTreeWorkspace(work string) {
 	}
 	r.run.Run(located.Clone, "jj", "git", "remote", "add", "origin", origin)
 	r.run.Run(located.Clone, "jj", "git", "fetch", "--remote", "origin")
+	// A clone the daemon makes names GitHub as its origin (workspace.GitHubURL), and the daemon's
+	// provision fetches that origin over https alone (workspace's GIT_ALLOW_PROTOCOL), which the
+	// loopback GitHub bootTwoTree starts serves from its mirror of this clone.
+	r.run.Run(located.Clone, "jj", "git", "remote", "set-url", "origin", workspace.GitHubURL(repo))
 	if err := os.MkdirAll(filepath.Dir(r.workspace), 0700); err != nil {
 		t.Fatal(err)
 	}
