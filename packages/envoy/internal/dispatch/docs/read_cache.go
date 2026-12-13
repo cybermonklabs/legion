@@ -63,8 +63,8 @@ func readDocumentStamp(ctx context.Context, q store.Queryer, room string) (Docum
 const (
 	// ColdReadBudgetDefault is the cache budget in bytes without a Go memory limit.
 	ColdReadBudgetDefault = 256 << 20
-	// ColdReadBudgetDivisor is the divisor applied to the Go memory limit.
-	ColdReadBudgetDivisor = 16
+	// ColdReadBudgetDivisor is the divisor applied to the Go memory limit (memorybudget.Share).
+	ColdReadBudgetDivisor = memorybudget.Divisor
 	// ColdReadBudgetMin is the floor in bytes. It lets the cache hold an 8 MiB document.
 	ColdReadBudgetMin = 64 << 20
 	// ColdReadBudgetMax is the ceiling in bytes.

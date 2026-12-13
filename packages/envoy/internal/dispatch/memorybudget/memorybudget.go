@@ -15,6 +15,9 @@ import (
 // Ceiling caps each Dispatch cache's share so larger processes still leave room for other work.
 const Ceiling = 1 << 30
 
+// Divisor sets each cache's share of the process's memory: one sixteenth.
+const Divisor = 16
+
 // cgroupMemoryMax is the memory limit of the process's own cgroup under cgroup v2, which a
 // container sees at its cgroup's root.
 const cgroupMemoryMax = "/sys/fs/cgroup/memory.max"
@@ -44,11 +47,11 @@ func limitOf(goLimit int64, readCgroup func() ([]byte, error)) int64 {
 	return bytes
 }
 
-// Share is a cache's bound in a process that may use limit bytes: a sixteenth of it, at least
-// floor and at most ceiling, and floor where no limit is known.
+// Share is a cache's bound in a process that may use limit bytes: limit / Divisor, at least floor
+// and at most ceiling, and floor where no limit is known.
 func Share(limit, floor, ceiling int64) int64 {
 	if limit <= 0 {
 		return floor
 	}
-	return min(max(limit/16, floor), ceiling)
+	return min(max(limit/Divisor, floor), ceiling)
 }
