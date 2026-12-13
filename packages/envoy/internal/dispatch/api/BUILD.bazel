@@ -1376,6 +1376,7 @@ go_test(
         "markdown_display_tree_hook_test.go",
         "markdown_parse_hook_test.go",
         "markdown_round_trip_test.go",
+        "markdown_writes_code_test.go",
         "markdown_writes_test.go",
         "merge_bot_groups_test.go",
         "merge_bot_rank_test.go",

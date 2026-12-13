@@ -1,0 +1,191 @@
+--- a/parser/link.go
++++ b/parser/link.go
+@@ -11,6 +11,26 @@
+ 
+ var linkLabelStateKey = NewContextKey()
+ 
++// LinkValueSourcesKey is a parser context key. When a context holds a LinkValueSourceObserver
++// under it, the link parser reports, for each Link or Image it returns, where the node's
++// Destination and Title values were materialized from.
++var LinkValueSourcesKey = NewContextKey()
++
++// LinkValueSources describes how a returned Link's or Image's Destination and Title were
++// materialized. Destination is Destination's segment, with the padding the line it came from
++// held before it; Title holds Title's segments in order, Title being their values joined. Both
++// are unset when the values were copied from a link reference definition (Reference).
++type LinkValueSources struct {
++	Destination    text.Segment
++	HasDestination bool
++	Title          *text.Segments
++	Reference      bool
++}
++
++// LinkValueSourceObserver receives the value sources of each Link or Image the link parser
++// returns.
++type LinkValueSourceObserver func(node ast.Node, sources LinkValueSources)
++
+ type linkLabelState struct {
+ 	ast.BaseInline
+ 
+@@ -165,12 +185,14 @@
+ 	c := block.Peek()
+ 	l, pos := block.Position()
+ 	var link *ast.Link
++	var sources LinkValueSources
+ 	var hasValue bool
+ 	switch c {
+ 	case '(':
+-		link = s.parseLink(parent, last, block, pc)
++		link, sources = s.parseLink(parent, last, block, pc)
+ 	case '[':
+ 		link, hasValue = s.parseReferenceLink(parent, last, block, pc)
++		sources.Reference = true
+ 		if link == nil && hasValue {
+ 			ast.MergeOrReplaceTextSegment(last.Parent(), last, last.Segment)
+ 			_ = popLinkBottom(pc)
+@@ -202,6 +224,7 @@
+ 		link.Title = ref.Title()
+ 		link.Destination = ref.Destination()
+ 		link.Reference = ast.NewReferenceLink(ast.ReferenceLinkShortcut, maybeReference)
++		sources = LinkValueSources{Reference: true}
+ 	}
+ 	var n ast.Node
+ 	if last.IsImage {
+@@ -212,6 +235,9 @@
+ 		n = link
+ 	}
+ 	n.(interface{ SetPos(int) }).SetPos(last.Segment.Start)
++	if observe, ok := pc.Get(LinkValueSourcesKey).(LinkValueSourceObserver); ok {
++		observe(n, sources)
++	}
+ 	return n
+ }
+ 
+@@ -302,32 +328,35 @@
+ 	return link, true
+ }
+ 
+-func (s *linkParser) parseLink(parent ast.Node, last *linkLabelState, block text.Reader, pc Context) *ast.Link {
++func (s *linkParser) parseLink(parent ast.Node, last *linkLabelState, block text.Reader,
++	pc Context) (*ast.Link, LinkValueSources) {
+ 	block.Advance(1) // skip '('
+ 	block.SkipSpaces()
+ 	var title []byte
+ 	var destination []byte
++	var sources LinkValueSources
+ 	var ok bool
+ 	if block.Peek() == ')' { // empty link like '[link]()'
+ 		block.Advance(1)
+ 	} else {
+-		destination, ok = parseLinkDestination(block)
++		destination, sources.Destination, ok = parseLinkDestination(block)
+ 		if !ok {
+-			return nil
++			return nil, sources
+ 		}
++		sources.HasDestination = true
+ 		block.SkipSpaces()
+ 		if block.Peek() == ')' {
+ 			block.Advance(1)
+ 		} else {
+-			title, ok = parseLinkTitle(block)
++			title, sources.Title, ok = parseLinkTitle(block)
+ 			if !ok {
+-				return nil
++				return nil, sources
+ 			}
+ 			block.SkipSpaces()
+ 			if block.Peek() == ')' {
+ 				block.Advance(1)
+ 			} else {
+-				return nil
++				return nil, sources
+ 			}
+ 		}
+ 	}
+@@ -336,12 +365,19 @@
+ 	s.processLinkLabel(parent, link, last, pc)
+ 	link.Destination = destination
+ 	link.Title = title
+-	return link
++	return link, sources
+ }
+ 
+-func parseLinkDestination(block text.Reader) ([]byte, bool) {
++// lineValueSegment is the segment whose value is line[from:to], where line is segment's value:
++// the padding segment holds before its source bytes stays before them.
++func lineValueSegment(segment text.Segment, from, to int) text.Segment {
++	return text.NewSegmentPadding(segment.Start+max(from-segment.Padding, 0),
++		segment.Start+max(to-segment.Padding, 0), max(segment.Padding-from, 0))
++}
++
++func parseLinkDestination(block text.Reader) ([]byte, text.Segment, bool) {
+ 	block.SkipSpaces()
+-	line, _ := block.PeekLine()
++	line, segment := block.PeekLine()
+ 	if block.Peek() == '<' {
+ 		i := 1
+ 		for i < len(line) {
+@@ -351,11 +387,11 @@
+ 				continue
+ 			} else if c == '>' {
+ 				block.Advance(i + 1)
+-				return line[1:i], true
++				return line[1:i], lineValueSegment(segment, 1, i), true
+ 			}
+ 			i++
+ 		}
+-		return nil, false
++		return nil, text.Segment{}, false
+ 	}
+ 	opened := 0
+ 	i := 0
+@@ -377,14 +413,14 @@
+ 		i++
+ 	}
+ 	block.Advance(i)
+-	return line[:i], len(line[:i]) != 0
++	return line[:i], lineValueSegment(segment, 0, i), len(line[:i]) != 0
+ }
+ 
+-func parseLinkTitle(block text.Reader) ([]byte, bool) {
++func parseLinkTitle(block text.Reader) ([]byte, *text.Segments, bool) {
+ 	block.SkipSpaces()
+ 	opener := block.Peek()
+ 	if opener != '"' && opener != '\'' && opener != '(' {
+-		return nil, false
++		return nil, nil, false
+ 	}
+ 	closer := opener
+ 	if opener == '(' {
+@@ -394,16 +430,16 @@
+ 	segments, found := block.FindClosure(opener, closer, linkFindClosureOptions)
+ 	if found {
+ 		if segments.Len() == 1 {
+-			return block.Value(segments.At(0)), true
++			return block.Value(segments.At(0)), segments, true
+ 		}
+ 		var title []byte
+ 		for i := range segments.Len() {
+ 			s := segments.At(i)
+ 			title = append(title, block.Value(s)...)
+ 		}
+-		return title, true
++		return title, segments, true
+ 	}
+-	return nil, false
++	return nil, nil, false
+ }
+ 
+ func pushLinkBottom(pc Context) {
+--- a/parser/link_ref.go
++++ b/parser/link_ref.go
+@@ -97,7 +97,7 @@
+ 	}
+ 	block.Advance(1)
+ 	block.SkipSpaces()
+-	destination, ok := parseLinkDestination(block)
++	destination, _, ok := parseLinkDestination(block)
+ 	if !ok {
+ 		return nil, -1, -1
+ 	}

@@ -4,14 +4,13 @@ name: CI job dispatch-memory
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so each job of this file carries only the
 # `if:` that reads its own unit's presence in `bazel_units`, which skips a unit the tool reached no
-# target of (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
+# target of.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # The steps are in two jobs that run beside each other, each the runner of one unit:
 # dispatch-memory, the Dispatch server's memory tests, on Postgres (unit dispatch-memory), and
@@ -82,8 +81,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # why: .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -115,7 +113,6 @@ jobs:
           export-go-env: 'true'
       # Only what the memory tag adds: envoy-go runs untagged tests of cmd/dispatch, so
       # the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
-      # why: .github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
       - name: Memory tests of the Dispatch server
         env:
           DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@${{ steps.service-address.outputs.address }}:5432/postgres?sslmode=disable
@@ -164,7 +161,6 @@ jobs:
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # Only what the memory tag adds: envoy-go runs untagged tests of internal/cistore, so
       # the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
-      # why: .github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
       - name: Memory tests of the CI store
         uses: ./.github/actions/bazel-test
         with:

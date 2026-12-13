@@ -473,6 +473,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	segment := 0
+	var codeSpans []codeSuffix
 	for index, n := range nodes {
 		if r.err != nil {
 			return fused
@@ -512,7 +513,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 					fusesRuns(active, next, common) && writtenWith(next[common:], markDelimiter(next[common])) && first.flankingFused
 				flankFirst = afterRun && r.closesAfterPunctuation() && !flankingNeutral(firstRune(n.Text))
 				for _, mark := range next[common:] {
-					r.openInlineMark(mark, nodes, index, spelling.codeAlone)
+					r.openInlineMark(mark, nodes, index, spelling.codeAlone, &codeSpans)
 				}
 				r.recordMarkRuns(marksFrom, closed)
 				wroteRun := r.b.Len() > marksFrom && (r.endsWith('*') || r.endsWith('~'))
@@ -697,8 +698,8 @@ func (r *renderer) endLine(continues bool) {
 	}
 	tail := line[candidate.at-lineFrom+width:]
 	r.b.Truncate(candidate.at)
-	r.append(escape)
-	r.append(tail)
+	r.writeSyntax(escape)
+	r.writeText(tail)
 	r.shiftOffsets(candidate.at, len(escape)-width)
 }
 
@@ -748,7 +749,10 @@ func (r *renderer) closeMarks(marks []Mark, escapePipes bool) {
 	r.recordMarkRuns(from, r.b.Len())
 }
 
-func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone bool) {
+// openInlineMark writes mark's opener before nodes[index]. A code span's fence and padding are sized
+// over the code text from nodes[index] on (codeSuffix), or over nodes[index] alone; codeSpans holds
+// the run's codeSuffixes, built at the first code span that needs them.
+func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone bool, codeSpans *[]codeSuffix) {
 	if mark.Type == "link" {
 		r.labelBrackets = linkLabelBrackets(linkLabel(nodes, index, mark))
 	}
@@ -756,10 +760,16 @@ func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone boo
 		r.writeSyntax(openMark(mark))
 		return
 	}
+	var text codeSuffix
 	if alone {
-		nodes, index = nodes[index:index+1], 0
+		text = codeSuffix{}.after(nodes[index].Text)
+	} else {
+		if *codeSpans == nil {
+			*codeSpans = codeSuffixes(nodes)
+		}
+		text = (*codeSpans)[index]
 	}
-	r.inlineCodeFence, r.inlineCodePadded = inlineCodeFence(nodes, index)
+	r.inlineCodeFence, r.inlineCodePadded = text.fence(), text.padded()
 	r.writeSyntax(r.inlineCodeFence)
 	if r.inlineCodePadded {
 		r.writeSyntax(" ")
@@ -777,28 +787,6 @@ func (r *renderer) closeInlineMark(mark Mark, escapePipes bool) {
 	r.writeSyntax(r.inlineCodeFence)
 	r.inlineCodeFence = ""
 	r.inlineCodePadded = false
-}
-
-func inlineCodeFence(nodes []*Node, index int) (string, bool) {
-	var content strings.Builder
-	for _, node := range nodes[index:] {
-		if node.Type != "text" || !HasMark(node, "inlineCode") {
-			break
-		}
-		content.WriteString(node.Text)
-	}
-	value := content.String()
-	return strings.Repeat("`", longestRun(value, '`')+1), inlineCodePadding(value)
-}
-
-// inlineCodePadding reports whether a code span's text is written with a space inside each
-// backtick fence: text that begins or ends with a backtick, and text the parser would take a
-// space or a line ending off each end of (codeSpanPadded).
-func inlineCodePadding(value string) bool {
-	if strings.HasPrefix(value, "`") || strings.HasSuffix(value, "`") {
-		return true
-	}
-	return codeSpanPadded(value)
 }
 
 // takesCodeLineIndent reports whether the containers around a code span would take columns off the
@@ -845,29 +833,10 @@ func codeLineOpensHTML(rest string) bool {
 	return htmlFlowKind(line, 0) == ast.HTMLBlockType7
 }
 
-func (r *renderer) writeSyntax(value string) {
-	r.append(value)
-}
-
-func (r *renderer) endsWith(char byte) bool {
-	rendered := r.b.Bytes()
-	return len(rendered) > 0 && rendered[len(rendered)-1] == char
-}
-
-func (r *renderer) writeText(value string) {
-	r.append(value)
-}
-
-// append writes value to the markdown. In a bounded render a write past byteLimit is never made:
-// it panics with pastByteLimit, which unwinds the whole walk to the render's entry point, so no
-// step after it reads a rendering that lacks what it wrote, and recoverPanic answers it as the
-// render's error.
-func (r *renderer) append(value string) {
-	if r.byteLimit > 0 && r.b.Len()+len(value) > r.byteLimit {
-		panic(pastByteLimit{limit: r.byteLimit})
-	}
-	r.b.WriteString(value)
-}
+// leadingMarkReference is what the renderer writes for a U+FEFF of a text where it would be the
+// rendering's first character (writeInlineText): a character reference, which a whole text's
+// reader reads as the character, where it drops a U+FEFF written as itself.
+const leadingMarkReference = "&#xFEFF;"
 
 func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix string, context escapeContext) {
 	if HasMark(node, "inlineCode") {
@@ -946,8 +915,25 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 			r.writeText(value[segmentStart:byteOffset])
 			r.writeSyntax(textEscape(char, context.tildeBackslash))
 			segmentStart = byteOffset + width
-		} else if char == '<' {
-			r.openers = append(r.openers, angleOpener{at: r.b.Len() + byteOffset - segmentStart, node: node, offset: byteOffset})
+		} else {
+			// One switch for the two characters left, so a character that is neither costs the one
+			// comparison it cost before either was read here.
+			switch char {
+			case '\ufeff':
+				if r.b.Len()+byteOffset-segmentStart == 0 {
+					// A whole text's reader drops the U+FEFF it starts with as a byte order mark
+					// (text.WithoutLeadingMark), as the browser editor's parser does, so a U+FEFF of
+					// the text that would be the markdown's first byte is written as the reference
+					// `&#xFEFF;`, which that reader reads back as the character. Every spelling of the
+					// run writes it from the same byte (inlineWithEscapes), so each writes it so, and
+					// the run's read-back, which drops no U+FEFF (readsBackUnder), reads the character
+					// too. A U+FEFF anywhere else is written as it is: no reader drops it there.
+					r.writeSyntax(leadingMarkReference)
+					segmentStart = byteOffset + width
+				}
+			case '<':
+				r.openers = append(r.openers, angleOpener{at: r.b.Len() + byteOffset - segmentStart, node: node, offset: byteOffset})
+			}
 		}
 		lineEnd := char == '\n'
 		if lineEnd {
