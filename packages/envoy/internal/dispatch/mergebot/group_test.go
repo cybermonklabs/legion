@@ -190,4 +190,20 @@ func TestBuildRecordsTheJudgedHeadOnEachLeftOutRow(t *testing.T) {
 			}
 		})
 	}
+	t.Run("beyond size", func(t *testing.T) {
+		pulls := []mergewindow.PullRequest{readyPull(1, 1), readyPull(7, 1)}
+		got := mergebot.Build(botInput(pulls, 1))
+		if len(got.LeftOut) != 1 || got.LeftOut[0].Reason != mergebot.LeftOutBeyondSize || got.LeftOut[0].Head != pulls[1].Head {
+			t.Fatalf("beyond size = %+v", got.LeftOut)
+		}
+	})
+	t.Run("not judged", func(t *testing.T) {
+		pull := readyPull(7, 1)
+		in := botInput([]mergewindow.PullRequest{pull}, 1)
+		in.Snapshot.PullRequests = nil
+		got := mergebot.Build(in)
+		if len(got.LeftOut) != 1 || got.LeftOut[0].Reason != mergebot.LeftOutNotJudged || got.LeftOut[0].Head != "" {
+			t.Fatalf("unheld pull request = %+v", got.LeftOut)
+		}
+	})
 }
