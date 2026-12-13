@@ -58,6 +58,9 @@ type Scope struct {
 	// key of an issue that is not recorded, which a resting step's writers and readers of an
 	// unrecorded ancestor all hold (ProjectReadOfAncestors, the design_gates fence).
 	IssueKeys []string
+	// Sessions are agent sessions whose claims' trees the take holds: a session no claim of the
+	// project holds gives no tree, as an unknown claim gives none (ForClaims).
+	Sessions []string
 	// Projects are projects whose barriers the take holds beside its own and those of the trees
 	// it resolves: the projects an earlier attempt of the same write resolved (spec R2), and for
 	// an exclusive take every project whose barrier it takes, in exclusive mode.
@@ -70,7 +73,8 @@ type Scope struct {
 // needsResolve is whether the scope names something other than tree roots, which a take reads
 // the issues, pull requests, heads or claims to resolve.
 func (s Scope) needsResolve() bool {
-	return len(s.Issues) != 0 || len(s.OptionalIssues) != 0 || len(s.PullRequests) != 0 || len(s.Claims) != 0 || len(s.Heads) != 0
+	return len(s.Issues) != 0 || len(s.OptionalIssues) != 0 || len(s.PullRequests) != 0 || len(s.Claims) != 0 || len(s.Heads) != 0 ||
+		len(s.Sessions) != 0
 }
 
 // Exclusive is the scope of a write that crosses trees: the barrier exclusive.
@@ -94,6 +98,10 @@ func ForPullRequests(refs ...PullRequestRef) Scope { return Scope{Kind: KindTree
 
 // ForClaims is the scope of the trees of claims; an unknown claim gives no tree.
 func ForClaims(tokens ...string) Scope { return Scope{Kind: KindTrees, Claims: tokens} }
+
+// ForSessions is the scope of the trees of the claims that hold sessions (claim_sessions); a
+// session no claim holds gives no tree.
+func ForSessions(sessions ...string) Scope { return Scope{Kind: KindTrees, Sessions: sessions} }
 
 // ForIssueIfRecorded is the scope of issue's tree, or of no tree where the issue has no record, as
 // an unknown claim gives none.
@@ -284,6 +292,11 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	if err != nil {
 		return err
 	}
+	if len(scope.Sessions) != 0 {
+		if scope, err = withSessionClaims(ctx, tx, h.project, scope); err != nil {
+			return err
+		}
+	}
 	if current := h.taken; current != nil {
 		if current.kind == KindExclusive {
 			return runAfterTake(ctx, scope, current.roots)
@@ -336,6 +349,20 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	h.taken = &hold{kind: scope.Kind, roots: roots, issueKeys: scope.IssueKeys, projects: projects, base: scope.Base, unfenced: scope.unfenced}
 	startFlight(scope.Kind, roots)
 	return runAfterTake(ctx, scope, roots)
+}
+
+// withSessionClaims is scope naming, beside its claims, the claim of project that holds each of
+// its sessions (claim_sessions, as record's SessionClaim reads one), read before the take. A claim
+// that moves to another tree between this read and the take is caught where the fact writes: the
+// write fence refuses a row of a tree the take does not hold, and the fact runs again exclusive.
+func withSessionClaims(ctx context.Context, tx pgx.Tx, project string, scope Scope) (Scope, error) {
+	var claims []string
+	if err := tx.QueryRow(ctx, `select coalesce(array_agg(distinct claim), '{}') from claim_sessions
+		where lower(project) = lower($1) and kind = 'session' and name = any($2::text[]) and claim <> ''`, project, scope.Sessions).Scan(&claims); err != nil {
+		return scope, fmt.Errorf("read the claims of the sessions %v: %w", scope.Sessions, err)
+	}
+	scope.Claims = append(slices.Clone(scope.Claims), claims...)
+	return scope, nil
 }
 
 // nonNil is values, or an empty slice for nil, which PostgreSQL reads as '{}' and never as null.
