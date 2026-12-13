@@ -1,0 +1,13 @@
+{
+  "name": "@legion/quality-tools",
+  "private": true,
+  "description": "The linters of the quality report (tools/quality) that ship on npm, installed from this directory's bun.lock with `bun install --frozen-lockfile` into the report's own cache, outside the root workspace. Each version here is the report's pin for its tool; typescript is the root bun.lock's, so dependency-cruiser and Knip load the TypeScript the tsc row runs.",
+  "devDependencies": {
+    "@owenlamont/ryl": "0.30.0",
+    "dependency-cruiser": "18.9.0",
+    "knip": "6.49.0",
+    "markdownlint-cli2": "0.24.2",
+    "markdownlint-cli2-formatter-json": "0.0.10",
+    "typescript": "5.9.3"
+  }
+}

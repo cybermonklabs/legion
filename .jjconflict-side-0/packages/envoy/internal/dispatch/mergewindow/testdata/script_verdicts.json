@@ -1,0 +1,1514 @@
+[
+  {
+    "case": "m_conflict",
+    "protected": "p11",
+    "verdict": "conflict",
+    "files": ["s.txt"],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_conflict",
+    "protected": "p12",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_conflict",
+    "protected": "p14",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_conflict",
+    "protected": "p15",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_conflict",
+    "protected": "p16",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_conflict",
+    "protected": "p17",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_conflict",
+    "protected": "p18",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_conflict",
+    "protected": "p19",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_conflict",
+    "protected": "p40",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_conflict",
+    "protected": "p41",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_conflict",
+    "protected": "p50",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_conflict",
+    "protected": "p60",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_new",
+    "protected": "p11",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_new",
+    "protected": "p12",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_new",
+    "protected": "p14",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_new",
+    "protected": "p15",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_new",
+    "protected": "p16",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_new",
+    "protected": "p17",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_new",
+    "protected": "p18",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_new",
+    "protected": "p19",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_new",
+    "protected": "p40",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_new",
+    "protected": "p41",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_new",
+    "protected": "p50",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_new",
+    "protected": "p60",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_far",
+    "protected": "p11",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_far",
+    "protected": "p12",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_far",
+    "protected": "p14",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_far",
+    "protected": "p15",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_far",
+    "protected": "p16",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_far",
+    "protected": "p17",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_far",
+    "protected": "p18",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_far",
+    "protected": "p19",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_far",
+    "protected": "p40",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_far",
+    "protected": "p41",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_far",
+    "protected": "p50",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_far",
+    "protected": "p60",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_apart",
+    "protected": "p11",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_apart",
+    "protected": "p12",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_apart",
+    "protected": "p14",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_apart",
+    "protected": "p15",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_apart",
+    "protected": "p16",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_apart",
+    "protected": "p17",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_apart",
+    "protected": "p18",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_apart",
+    "protected": "p19",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_apart",
+    "protected": "p40",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_apart",
+    "protected": "p41",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_apart",
+    "protected": "p50",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_apart",
+    "protected": "p60",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_inside",
+    "protected": "p11",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_inside",
+    "protected": "p12",
+    "verdict": "conflict",
+    "files": ["t.txt"],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_inside",
+    "protected": "p14",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_inside",
+    "protected": "p15",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_inside",
+    "protected": "p16",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_inside",
+    "protected": "p17",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_inside",
+    "protected": "p18",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_inside",
+    "protected": "p19",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_inside",
+    "protected": "p40",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_inside",
+    "protected": "p41",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_inside",
+    "protected": "p50",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_inside",
+    "protected": "p60",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_moved",
+    "protected": "p11",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_moved",
+    "protected": "p12",
+    "verdict": "conflict",
+    "files": ["t.txt"],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_moved",
+    "protected": "p14",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_moved",
+    "protected": "p15",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_moved",
+    "protected": "p16",
+    "verdict": "conflict",
+    "files": ["t.txt"],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_moved",
+    "protected": "p17",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_moved",
+    "protected": "p18",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_moved",
+    "protected": "p19",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_moved",
+    "protected": "p40",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_moved",
+    "protected": "p41",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_moved",
+    "protected": "p50",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_moved",
+    "protected": "p60",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shared",
+    "protected": "p11",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shared",
+    "protected": "p12",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shared",
+    "protected": "p14",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shared",
+    "protected": "p15",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shared",
+    "protected": "p16",
+    "verdict": "conflict",
+    "files": ["w.txt"],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shared",
+    "protected": "p17",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shared",
+    "protected": "p18",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shared",
+    "protected": "p19",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shared",
+    "protected": "p40",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shared",
+    "protected": "p41",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shared",
+    "protected": "p50",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shared",
+    "protected": "p60",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_rename",
+    "protected": "p11",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_rename",
+    "protected": "p12",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_rename",
+    "protected": "p14",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_rename",
+    "protected": "p15",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_rename",
+    "protected": "p16",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_rename",
+    "protected": "p17",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_rename",
+    "protected": "p18",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_rename",
+    "protected": "p19",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_rename",
+    "protected": "p40",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_rename",
+    "protected": "p41",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_rename",
+    "protected": "p50",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_rename",
+    "protected": "p60",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_samename",
+    "protected": "p11",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_samename",
+    "protected": "p12",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_samename",
+    "protected": "p14",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_samename",
+    "protected": "p15",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_samename",
+    "protected": "p16",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_samename",
+    "protected": "p17",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_samename",
+    "protected": "p18",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_samename",
+    "protected": "p19",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_samename",
+    "protected": "p40",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_samename",
+    "protected": "p41",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_samename",
+    "protected": "p50",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_samename",
+    "protected": "p60",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortedit",
+    "protected": "p11",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortedit",
+    "protected": "p12",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortedit",
+    "protected": "p14",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortedit",
+    "protected": "p15",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortedit",
+    "protected": "p16",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortedit",
+    "protected": "p17",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortedit",
+    "protected": "p18",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortedit",
+    "protected": "p19",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortedit",
+    "protected": "p40",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortedit",
+    "protected": "p41",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortedit",
+    "protected": "p50",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortedit",
+    "protected": "p60",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortsame",
+    "protected": "p11",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortsame",
+    "protected": "p12",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortsame",
+    "protected": "p14",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortsame",
+    "protected": "p15",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortsame",
+    "protected": "p16",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortsame",
+    "protected": "p17",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortsame",
+    "protected": "p18",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortsame",
+    "protected": "p19",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortsame",
+    "protected": "p40",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortsame",
+    "protected": "p41",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortsame",
+    "protected": "p50",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortsame",
+    "protected": "p60",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortinside",
+    "protected": "p11",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortinside",
+    "protected": "p12",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortinside",
+    "protected": "p14",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortinside",
+    "protected": "p15",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortinside",
+    "protected": "p16",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortinside",
+    "protected": "p17",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortinside",
+    "protected": "p18",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortinside",
+    "protected": "p19",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortinside",
+    "protected": "p40",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortinside",
+    "protected": "p41",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortinside",
+    "protected": "p50",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_shortinside",
+    "protected": "p60",
+    "verdict": "conflict",
+    "files": ["n.txt"],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_literal",
+    "protected": "p11",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_literal",
+    "protected": "p12",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_literal",
+    "protected": "p14",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_literal",
+    "protected": "p15",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_literal",
+    "protected": "p16",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_literal",
+    "protected": "p17",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_literal",
+    "protected": "p18",
+    "verdict": "conflict",
+    "files": ["k.txt"],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_literal",
+    "protected": "p19",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_literal",
+    "protected": "p40",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_literal",
+    "protected": "p41",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_literal",
+    "protected": "p50",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_literal",
+    "protected": "p60",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binedit",
+    "protected": "p11",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binedit",
+    "protected": "p12",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binedit",
+    "protected": "p14",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binedit",
+    "protected": "p15",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binedit",
+    "protected": "p16",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binedit",
+    "protected": "p17",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binedit",
+    "protected": "p18",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binedit",
+    "protected": "p19",
+    "verdict": "conflict",
+    "files": ["b.bin"],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binedit",
+    "protected": "p40",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binedit",
+    "protected": "p41",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binedit",
+    "protected": "p50",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binedit",
+    "protected": "p60",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binary",
+    "protected": "p11",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binary",
+    "protected": "p12",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binary",
+    "protected": "p14",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binary",
+    "protected": "p15",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binary",
+    "protected": "p16",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binary",
+    "protected": "p17",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binary",
+    "protected": "p18",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binary",
+    "protected": "p19",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binary",
+    "protected": "p40",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binary",
+    "protected": "p41",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binary",
+    "protected": "p50",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binary",
+    "protected": "p60",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binsame",
+    "protected": "p11",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binsame",
+    "protected": "p12",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binsame",
+    "protected": "p14",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binsame",
+    "protected": "p15",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binsame",
+    "protected": "p16",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binsame",
+    "protected": "p17",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binsame",
+    "protected": "p18",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binsame",
+    "protected": "p19",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binsame",
+    "protected": "p40",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binsame",
+    "protected": "p41",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binsame",
+    "protected": "p50",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_binsame",
+    "protected": "p60",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_file",
+    "protected": "p11",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_file",
+    "protected": "p12",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_file",
+    "protected": "p14",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_file",
+    "protected": "p15",
+    "verdict": "conflict",
+    "files": ["d"],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_file",
+    "protected": "p16",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_file",
+    "protected": "p17",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_file",
+    "protected": "p18",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_file",
+    "protected": "p19",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_file",
+    "protected": "p40",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_file",
+    "protected": "p41",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_file",
+    "protected": "p50",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_file",
+    "protected": "p60",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_dep",
+    "protected": "p11",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_dep",
+    "protected": "p12",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_dep",
+    "protected": "p14",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_dep",
+    "protected": "p15",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_dep",
+    "protected": "p16",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_dep",
+    "protected": "p17",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_dep",
+    "protected": "p18",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_dep",
+    "protected": "p19",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_dep",
+    "protected": "p40",
+    "verdict": "conflict",
+    "files": ["x.txt"],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_dep",
+    "protected": "p41",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_dep",
+    "protected": "p50",
+    "verdict": "conflict",
+    "files": ["x.txt"],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  },
+  {
+    "case": "m_dep",
+    "protected": "p60",
+    "verdict": "clean",
+    "files": [],
+    "about": "priority-conflicts.sh at e14a564d8d5c08dda14f01d6018967eddab45278; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
+  }
+]

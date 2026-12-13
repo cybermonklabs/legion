@@ -1,0 +1,55 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "manifest",
+    srcs = [
+        "depth.go",
+        "family.go",
+        "fault.go",
+        "legs.go",
+        "manifest.go",
+        "models.go",
+        "reads.go",
+        "routing.go",
+        "validate.go",
+        "workspace.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/models/internal/manifest",
+    visibility = ["//tools/models:__subpackages__"],
+)
+
+go_test(
+    name = "manifest_test",
+    srcs = [
+        "depth_budget_test.go",
+        "entries_test.go",
+        "family_stages_test.go",
+        "family_test.go",
+        "fault_module_test.go",
+        "fault_test.go",
+        "go_test.go",
+        "imports_test.go",
+        "legs_test.go",
+        "manifest_test.go",
+        "reads_test.go",
+        "stages_test.go",
+        "test_backend_test.go",
+        "witness_stages_test.go",
+        "workspace_test.go",
+    ],
+    data = [
+        # The workspace and module files: TestRepositoryManifest validates the repository's
+        # manifest, whose walk of each Go test's workspace reads the modules the root go.work uses.
+        "//:go_work",  # keep
+        "//:.github/ci-tools.yaml",  # keep
+        "//packages/envoy:go.mod",  # keep
+        "//packages/envoy/internal/cipher/proxyrules:tree",  # keep
+        "//packages/envoy/internal/fold:tree",  # keep
+        "//packages/envoy/modelreplay/fixturelock:tree",  # keep
+        "//packages/envoy/scripts:airlock-lean-axioms.sh",  # keep
+        "//tests/models:tree",  # keep
+        "//tools:go.mod",  # keep
+    ],
+    embed = [":manifest"],
+    deps = ["//tools/internal/testcheckout"],
+)

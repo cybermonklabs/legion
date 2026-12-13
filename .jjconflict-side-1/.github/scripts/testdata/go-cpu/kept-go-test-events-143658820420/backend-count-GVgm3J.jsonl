@@ -1,0 +1,12 @@
+{"Time":"2026-12-02T18:19:43.026358045Z","Action":"start","Package":"github.com/sjawhar/envoy/internal/cipher/api"}
+{"Time":"2026-12-02T18:19:43.0729505Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"}
+{"Time":"2026-12-02T18:19:43.072993458Z","Action":"pause","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"}
+{"Time":"2026-12-02T18:19:43.07305459Z","Action":"cont","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"}
+{"Time":"2026-12-02T18:19:43.073060918Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestSettingsNameTheGoogleExchangeAudienceOnEitherStore/aws"}
+{"Time":"2026-12-02T18:19:43.076074466Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestSettingsNameTheGoogleExchangeAudienceOnEitherStore/aws","Elapsed":0}
+{"Time":"2026-12-02T18:19:43.076080065Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestSettingsNameTheGoogleExchangeAudienceOnEitherStore/gcp"}
+{"Time":"2026-12-02T18:19:43.079794339Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestSettingsNameTheGoogleExchangeAudienceOnEitherStore/gcp","Elapsed":0}
+{"Time":"2026-12-02T18:19:43.07980817Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestSettingsNameTheGoogleExchangeAudienceOnEitherStore/memory"}
+{"Time":"2026-12-02T18:19:43.081274043Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestSettingsNameTheGoogleExchangeAudienceOnEitherStore/memory","Elapsed":0}
+{"Time":"2026-12-02T18:19:43.081280946Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestSettingsNameTheGoogleExchangeAudienceOnEitherStore","Elapsed":0.01}
+{"Time":"2026-12-02T18:19:43.08470115Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/cipher/api","Elapsed":0.058}

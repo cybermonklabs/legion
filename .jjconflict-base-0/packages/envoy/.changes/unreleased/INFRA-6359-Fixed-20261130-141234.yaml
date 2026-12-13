@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `legacy-subjects-gate.sh` reads the `--since` record from a file.
+  It used to pass the whole record to jq as one argument. Linux refuses arguments over 128 KiB,
+  so a second reading with a record that large exited with status 126 without writing a record.
+  The gate now refuses a `--since` file with more than one JSON document before the reading
+  starts. If the first document was not a record, the gate could run its Job and then
+  stop with a jq error without writing a record.
+time: 2026-11-30T14:12:34Z
+custom:
+    Issue: INFRA-6359

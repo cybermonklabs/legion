@@ -1,0 +1,65 @@
+2026-12-02T18:19:41.3953392Z ##[group]Run packages/envoy/scripts/backend-count.sh ./cmd/cipher/ ./internal/cipher/api/ -- TestEverySecretFormNamesTheSourceItUses TestNoSecretFormAsksTheBrokerForACredential TestUseCommandOutsideASessionReachesTheMachineSource TestTheChainSkipsAbsenceAndStopsOnABrokenSource TestSettingsNameTheGoogleExchangeAudienceOnEitherStore
+2026-12-02T18:19:46.1661908Z go_test_exit=0
+2026-12-02T18:19:46.1712953Z ##[group]Run packages/envoy/scripts/database-skips.test.sh
+2026-12-02T18:19:50.9292421Z PASS: control 1: a test planted in ./internal/cipher/api/ that skips is counted, and fails the counter — exit 1, printed SKIP github.com/sjawhar/envoy/internal/cipher/api TestPlantedSkip|database_skips=1|go_test_exit=0|
+2026-12-02T18:19:52.5148958Z PASS: control 1: the same run of ./internal/cipher/api/ without the planted test passes — exit 0, printed database_skips=0|go_test_exit=0|
+2026-12-02T18:19:57.5241906Z PASS: control 1: a test planted in ./cmd/cipherd/ that skips is counted, and fails the counter — exit 1, printed SKIP github.com/sjawhar/envoy/cmd/cipherd TestPlantedSkip|database_skips=1|go_test_exit=0|
+2026-12-02T18:20:00.3335897Z PASS: control 1: the same run of ./cmd/cipherd/ without the planted test passes — exit 0, printed database_skips=0|go_test_exit=0|
+2026-12-02T18:20:03.6962764Z PASS: control 1: a test planted in ./internal/holdrecord/ that skips is counted, and fails the counter — exit 1, printed SKIP github.com/sjawhar/envoy/internal/holdrecord TestPlantedSkip|database_skips=1|go_test_exit=0|
+2026-12-02T18:20:05.2481184Z PASS: control 1: the same run of ./internal/holdrecord/ without the planted test passes — exit 0, printed database_skips=0|go_test_exit=0|
+2026-12-02T18:20:42.5481417Z PASS: control 1: a test planted in ./internal/dispatch/api/ that skips is counted, and fails the counter — exit 1, printed SKIP github.com/sjawhar/envoy/internal/dispatch/api TestPlantedSkip|database_skips=1|go_test_exit=0|
+2026-12-02T18:20:45.5898300Z PASS: control 1: the same run of ./internal/dispatch/api/ without the planted test passes — exit 0, printed database_skips=0|go_test_exit=0|
+2026-12-02T18:20:45.9136938Z PASS: control 2: with BROKER_TEST_DATABASE_URL unset the counter prints UNKNOWN naming it and runs no test — exit 1, printed database_skips=UNKNOWN|
+2026-12-02T18:20:46.2419340Z PASS: control 2: with BROKER_TEST_DATABASE_URL empty the counter prints UNKNOWN naming it and runs no test — exit 1, printed database_skips=UNKNOWN|
+2026-12-02T18:20:46.7752483Z PASS: control 3: a report holding no test of a package the patterns name is UNKNOWN — exit 1, printed database_skips=UNKNOWN|
+2026-12-02T18:20:47.8090428Z PASS: control 3: an empty and a missing report are UNKNOWN — empty: exit 1, printed database_skips=UNKNOWN|; missing: exit 1, printed database_skips=UNKNOWN|
+2026-12-02T18:20:47.8910264Z PASS: control 3: a report whose only tests are expected skips is UNKNOWN — exit 1, printed database_skips=UNKNOWN|
+2026-12-02T18:20:48.1290584Z PASS: control 3: a package that passed with no test, beside one whose tests ran, is UNKNOWN — exit 1, printed database_skips=UNKNOWN|
+2026-12-02T18:20:48.3719035Z PASS: control 3: a named package the report does not hold, beside one whose tests ran, is UNKNOWN — exit 1, printed database_skips=UNKNOWN|
+2026-12-02T18:20:48.5301373Z PASS: control 3: a report holding a failed test fails, naming it — exit 1, printed database_skips=0|
+2026-12-02T18:20:48.7116215Z PASS: control 3: a data race report filed under a subtest that passed is printed, and a passed test's own output is not — exit 1, printed database_skips=0|
+2026-12-02T18:20:48.9071719Z PASS: control 3: a test run twice under one name that fails in run 1 and passes in the other has its failure's lines printed, and none of the passing run's own — exit 1, printed database_skips=0|
+2026-12-02T18:20:49.0985656Z PASS: control 3: a test run twice under one name that fails in run 2 and passes in the other has its failure's lines printed, and none of the passing run's own — exit 1, printed database_skips=0|
+2026-12-02T18:20:49.2716854Z PASS: control 3: a test that passed in the first run and was running when the second run's binary timed out is printed as unfinished — exit 1, printed database_skips=0|
+2026-12-02T18:20:49.5238092Z PASS: control 3: a skip in a package spelled ./cmd/./cipherd/ is counted — exit 1, printed SKIP github.com/sjawhar/envoy/cmd/cipherd TestPlantedSkip|database_skips=1|
+2026-12-02T18:20:49.7665012Z PASS: control 3: a skip in a package spelled .//cmd/cipherd/ is counted — exit 1, printed SKIP github.com/sjawhar/envoy/cmd/cipherd TestPlantedSkip|database_skips=1|
+2026-12-02T18:20:50.0081871Z PASS: control 3: a skip in a package spelled ./cmd/cipherd/../cipherd/ is counted — exit 1, printed SKIP github.com/sjawhar/envoy/cmd/cipherd TestPlantedSkip|database_skips=1|
+2026-12-02T18:20:50.2905988Z PASS: control 3: a report of the broker's tests whose only skips are the expected ones passes — exit 0, printed database_skips=0|
+2026-12-02T18:20:50.5401423Z PASS: control 3: an EXPECTED_SKIPS line whose test a report of its package does not hold is UNKNOWN — exit 1, printed database_skips=UNKNOWN|
+2026-12-02T18:20:55.8615603Z PASS: control 4: --timeout 1s ends the binary of a package whose test runs three seconds, fails the counter and prints the timeout's panic though a passed test's line came last — exit 1, printed database_skips=0|go_test_exit=1|
+2026-12-02T18:21:00.3580820Z PASS: control 4: the same run without --timeout passes — exit 0, printed database_skips=0|go_test_exit=0|
+2026-12-02T18:21:01.9163546Z PASS: control 5: the copy differs from the counter by exactly the deleted line — 1 lines fewer
+2026-12-02T18:21:52.9052639Z PASS: control 5: without its EXPECTED_SKIPS line, TestSearchLatencyOnCorpus's skip is counted — exit 1, printed SKIP github.com/sjawhar/envoy/internal/dispatch/api TestSearchLatencyOnCorpus|database_skips=1|go_test_exit=0|
+2026-12-02T18:21:55.9224839Z PASS: control 5: the counter itself passes the same run, the table's tests skipping as expected — exit 0, printed database_skips=0|go_test_exit=0|
+2026-12-02T18:21:55.9472741Z PASS: control 5: a copy whose EXPECTED_SKIPS line gives no reason is refused when it starts — exit 1, printed database_skips=UNKNOWN|
+2026-12-02T18:21:55.9745584Z PASS: control 5: with DISPATCH_TEST_DATABASE_URL unset beside the other variable set, the counter prints UNKNOWN naming it and runs no test — exit 1, printed database_skips=UNKNOWN|
+2026-12-02T18:21:56.0015290Z PASS: control 5: with DISPATCH_TEST_DATABASE_URL empty beside the other variable set, the counter prints UNKNOWN naming it and runs no test — exit 1, printed database_skips=UNKNOWN|
+2026-12-02T18:21:56.0286352Z PASS: control 5: with BROKER_TEST_DATABASE_URL unset beside the other variable set, the counter prints UNKNOWN naming it and runs no test — exit 1, printed database_skips=UNKNOWN|
+2026-12-02T18:21:56.0554945Z PASS: control 5: with BROKER_TEST_DATABASE_URL empty beside the other variable set, the counter prints UNKNOWN naming it and runs no test — exit 1, printed database_skips=UNKNOWN|
+2026-12-02T18:21:58.1112078Z PASS: control 6: a skip planted in a package of the run outside the table is not counted, and both packages' times are printed — exit 0, printed database_skips=0|go_test_exit=0|; stderr pass github.com/sjawhar/envoy/internal/fold 0.029s|pass github.com/sjawhar/envoy/internal/cipher/api 0.141s|
+2026-12-02T18:22:00.2488444Z PASS: control 6: a skip planted in the table's package among the run's is counted, and fails the counter — exit 1, printed SKIP github.com/sjawhar/envoy/internal/cipher/api TestPlantedSkip|database_skips=1|go_test_exit=0|
+2026-12-02T18:22:02.3567525Z PASS: control 6: a failure planted in a package of the run outside the table fails the counter, which prints it — exit 1, printed database_skips=0|go_test_exit=1|
+2026-12-02T18:22:02.9386100Z PASS: control 6: a run with no package of the table prints database_skips=NONE, not a zero, and passes on go test's pass — exit 0, printed database_skips=NONE|go_test_exit=0|
+2026-12-02T18:22:03.5250141Z PASS: control 6: a run with no package of the table still fails on a failed test, which it prints — exit 1, printed database_skips=NONE|go_test_exit=1|
+2026-12-02T18:22:03.5501901Z PASS: control 6: --count-table is refused beside --report — exit 1, printed 
+2026-12-02T18:22:03.5750842Z PASS: control 6: --count-table with no package is refused — exit 1, printed 
+2026-12-02T18:22:09.3802218Z PASS: control 7: under a -run, an EXPECTED_SKIPS line whose test the package has and the pattern leaves out is another leg's, and the run passes — exit 0, printed database_skips=0|go_test_exit=0|
+2026-12-02T18:22:09.3913229Z PASS: control 7: the stale copy differs from the counter by exactly the planted line — 1 lines more
+2026-12-02T18:22:15.1877599Z PASS: control 7: under a -run, an EXPECTED_SKIPS line whose test the package does not have still reads UNKNOWN and fails — exit 1, printed database_skips=UNKNOWN|go_test_exit=0|
+2026-12-02T18:22:15.1948378Z PASS: control 7: and it names only that line, not the lines whose tests the package has and the pattern leaves out — exit 1, printed database_skips=UNKNOWN|go_test_exit=0|
+2026-12-02T18:22:15.2211332Z PASS: control 7: -run=^(.*)$, no list of whole test names, is refused before any test runs — exit 1, printed 
+2026-12-02T18:22:15.2475685Z PASS: control 7: -run=^(TestA)|(TestB)$, no list of whole test names, is refused before any test runs — exit 1, printed 
+2026-12-02T18:22:15.2727402Z PASS: control 7: -run=TestA, no list of whole test names, is refused before any test runs — exit 1, printed 
+2026-12-02T18:22:21.0256674Z PASS: control 7: a -run name holding a non-ASCII letter is taken, as go_legs.py takes it — exit 0, printed database_skips=0|go_test_exit=0|
+2026-12-02T18:22:21.0519253Z PASS: control 7: -run is refused beside --report — exit 1, printed 
+2026-12-02T18:22:21.1107206Z PASS: control 8: a control whose property held fails, and is counted as failed, when what it saw holds a test failure, for each marker wherever a run's printed lines put it — 0 of 18 missed
+2026-12-02T18:22:21.1217985Z PASS: control 8: evidence of a skip, a count or a package's time fails no control — 0 of 3 failed
+2026-12-02T18:22:21.1303650Z PASS: control 8: a control that passes prints none of its planted tests' failure, on either stream — judge's verdict PASS
+2026-12-02T18:22:21.1326571Z PASS: control 8: a control that fails prints its planted tests' failure — judge's verdict FAIL
+2026-12-02T18:22:21.1420975Z PASS: control 8: a grep of a log for failed tests finds a real failure by its own name, and a planted one only as TestPlanted..., beside a control that failed — found TestPlantedMarker TestTheRealFailure
+2026-12-02T18:22:21.1621862Z PASS: control 8: the scan finds a real test's failure beside a planted one in each form it is printed in, past a NUL byte, takes no name from a package's FAIL line, and reads an unreadable file as no read — 0 of 4 missed
+2026-12-02T18:22:21.1744000Z PASS: control 8: every failed or unfinished test that any run of controls 1 to 7 printed is named TestPlanted..., and they printed some — runs.log read; tests: TestPlantedFail TestPlantedFailure TestPlantedRace TestPlantedSlow TestPlantedTwice TestPlantedWait; not named TestPlanted...: none
+2026-12-02T18:22:21.2572363Z PASS: the artifact holds one byte-for-byte copy of the report the counter read — exit 0, printed database_skips=0|go_test_exit=0|
+2026-12-02T18:22:21.3097479Z PASS: --report writes no events — exit 0, printed database_skips=0|
+2026-12-02T18:22:21.3742880Z PASS: a local run leaves no events file behind — exit 0, printed database_skips=0|go_test_exit=0|
+2026-12-02T18:22:21.4141120Z PASS: a failed tee fails the counter even when go test passed — exit 1, printed database_skips=UNKNOWN|go_test_exit=0|

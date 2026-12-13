@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    A broker started with `BROKER_PROXY_TEST_CLOCK_OFFSET_FILE`, which only a local stack sets, reads its clock file every 20 ms while its proxy waits for a moment on that clock, where it read it every second. So a check that moves the clock sees the broker act within 20 ms. When an intermediate request fails, the broker now fixes the moment of its retry before it logs the failure, so a check that moves the clock after it reads that line moves it past the retry. A production broker, which refuses the setting, is unchanged.
+time: 2026-11-30T13:55:30Z
+custom:
+    Issue: INFRA-6791

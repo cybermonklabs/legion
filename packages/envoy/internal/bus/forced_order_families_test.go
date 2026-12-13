@@ -75,7 +75,9 @@ func (r *forcedRig) pendingSession(t *testing.T, id string) *pendingSession {
 // is gone: every row that removes a consumer reads its control here. On a cluster the delete answers
 // before every server has applied it, and for a moment the consumer's own replicas still answer its
 // info (the R3 topology of the lost-state row read one so at a load of 900), so the read is repeated
-// until the cluster answers that the consumer is gone, within removalApplied.
+// until the cluster answers that the consumer is gone, within removalApplied. Each read is sent
+// again while no member answers it (consumerInfoWithin), so one send the server leaves unanswered
+// does not take the rest of removalApplied.
 func (r *forcedRig) removeFromOutside(t *testing.T, name string) {
 	t.Helper()
 	js, err := r.conn.JetStream()
@@ -85,15 +87,27 @@ func (r *forcedRig) removeFromOutside(t *testing.T, name string) {
 	if err := js.DeleteConsumer(Stream, name); err != nil {
 		t.Fatalf("remove %s from outside: %v", name, err)
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), removalApplied)
+	defer cancel()
+	reads := testnats.NewReadLimit()
 	var last error
-	for deadline := time.Now().Add(removalApplied); ; time.Sleep(20 * time.Millisecond) {
-		if _, last = js.ConsumerInfo(Stream, name); errors.Is(last, natsgo.ErrConsumerNotFound) {
+	for ; ; time.Sleep(20 * time.Millisecond) {
+		if _, last = consumerInfoWithin(ctx, js, reads, name); errors.Is(last, natsgo.ErrConsumerNotFound) {
 			return
 		}
-		if time.Now().After(deadline) {
+		if ctx.Err() != nil {
 			t.Fatalf("control: %s read %v %s after its removal, want no consumer", name, last, removalApplied)
 		}
 	}
+}
+
+// consumerInfoWithin reads consumer name of Stream on js within ctx, each send bounded by reads' run
+// and sent again while no member answers it (testnats.ReadAgain), so a send the server leaves
+// unanswered costs one bound of the run rather than the rest of the caller's window.
+func consumerInfoWithin(ctx context.Context, js natsgo.JetStreamContext, reads *testnats.ReadLimit, name string) (*natsgo.ConsumerInfo, error) {
+	return testnats.ReadAgain(ctx, reads, func(ctx context.Context) (*natsgo.ConsumerInfo, error) {
+		return js.ConsumerInfo(Stream, name, natsgo.Context(ctx))
+	})
 }
 
 // removalApplied bounds how long a consumer's removal may take to reach every server of a cluster.
@@ -437,11 +451,14 @@ func aRegistrationWhoseHeldCandidateReadsAbsent(t *testing.T, r *forcedRig, othe
 	if got.start.Name != fresh {
 		t.Fatalf("the registration answered %s, want the fresh candidate %s", got.start.Name, fresh)
 	}
-	for deadline := time.Now().Add(forcedLed); ; time.Sleep(20 * time.Millisecond) {
-		if _, err = js.ConsumerInfo(Stream, held); err == nil {
+	applied, cancelApplied := context.WithTimeout(context.Background(), forcedLed)
+	defer cancelApplied()
+	reads := testnats.NewReadLimit()
+	for ; ; time.Sleep(20 * time.Millisecond) {
+		if _, err = consumerInfoWithin(applied, js, reads, held); err == nil {
 			break
 		}
-		if time.Now().After(deadline) {
+		if applied.Err() != nil {
 			t.Fatalf("the held candidate %s was not applied within %s of the release: %v", held, forcedLed, err)
 		}
 	}

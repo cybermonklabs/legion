@@ -1,0 +1,42 @@
+{
+  "properties": {
+    "change_failure_rate": {
+      "$ref": "#/components/schemas/ChangeFailureRate"
+    },
+    "daily": {
+      "items": {
+        "$ref": "#/components/schemas/DeliveryDailyPoint"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "deploy_frequency": {
+      "$ref": "#/components/schemas/DeployFrequency"
+    },
+    "deploy_run_success": {
+      "$ref": "#/components/schemas/DeployRunSuccess"
+    },
+    "lead_time": {
+      "$ref": "#/components/schemas/LeadTime"
+    },
+    "rework_share": {
+      "format": "double",
+      "type": "number"
+    },
+    "time_to_restore": {
+      "$ref": "#/components/schemas/TimeToRestore"
+    }
+  },
+  "required": [
+    "deploy_frequency",
+    "lead_time",
+    "change_failure_rate",
+    "time_to_restore",
+    "rework_share",
+    "deploy_run_success",
+    "daily"
+  ],
+  "type": "object"
+}

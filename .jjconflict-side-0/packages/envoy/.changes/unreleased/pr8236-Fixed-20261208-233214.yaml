@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `bus.Client.closeStopped` unlocks `c.mu` before calling `nc.Stats().Reconnects`, so a stopped client's reconnect callback does not hold the client mutex while waiting on `nats.go`'s connection lock.
+time: 2026-12-08T23:32:14Z
+custom:
+    Issue: pr8236

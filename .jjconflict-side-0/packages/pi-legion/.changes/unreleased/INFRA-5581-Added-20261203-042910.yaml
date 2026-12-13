@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The skill-scenario rig gains `rebuild.ts`, which rebuilds a recorded case of cybermonklabs/legion for a scored run: it checks out the case's commit, reads Dispatch through a read-only token cut at the case's time, takes the task text from the session store entry the case names, keeps every write of the agent in the run's record, stages the case only after a credential scan, and deletes the staged object when its runs end.
+time: 2026-12-03T04:29:10Z
+custom:
+  Issue: INFRA-5581

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A document's block-reference count no longer covers the first line of its paragraph, on every
+  document page: an issue's Spec page, a project document and the Inbox's reading pane.
+time: 2026-12-01T07:42:06Z
+custom:
+  Issue: pr6626

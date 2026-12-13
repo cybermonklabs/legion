@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  A read at a past time (`as_of`) of a comment, an issue message or an ask, of an ask's edits,
+  answers, followers and opening event id, of a post's body history, of a session's answers, and
+  of a document's text with its asks, reads the events of each item it reads through that item's
+  own index, a few blocks for each item, at any past time. Before, the database could read every
+  post's edits and deletes to find that one post's: on production, about 13,000 blocks for each
+  comment hit on the page of a search at a past time. At a time near the start of the event log,
+  it could also read every event written before that time for each comment, message or ask, and
+  near the end of the log, every event written after it. A phrase search at a past time reads the
+  stored text of the versions at that time alone. Before, it read again the stored text of every
+  version that held the phrase's words, whenever written: on production, about 95,000 blocks for
+  one search's issues, comments, asks and messages. The answer is the one a read at that time
+  gave before.
+time: 2026-12-03T17:35:55Z
+custom:
+    Issue: INFRA-3786

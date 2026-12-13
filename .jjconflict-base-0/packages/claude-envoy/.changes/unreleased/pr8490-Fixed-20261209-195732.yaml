@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    The held-poll tests observe the original socket response at the hold boundary instead of
+    judging first-poll delivery latency on the parent clock.
+time: 2026-12-09T19:57:32Z
+custom:
+    Issue: pr8490

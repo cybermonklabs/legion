@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The descriptions of `GET /api/v1/issues/{key}/results` in `schemas/dispatch-openapi.json` and of
+  `GET /api/v2/issues/{key}/checks` in `schemas/dispatch-openapi-v2.json` say what `ci` answers in
+  a read at a commit (`at`): the read at the head that commit is, or, where it is none of the
+  heads read, `no_result` for the case `not_derived_at`.
+time: 2026-11-30T14:07:13Z
+custom:
+    Issue: INFRA-4303

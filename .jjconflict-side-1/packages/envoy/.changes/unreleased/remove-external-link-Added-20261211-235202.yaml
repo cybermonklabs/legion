@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    The going catalogue's `GoingCaller` answers a `dispatch_issue_update` call that names
+    `remove_external_link` with `400 GOING_INPUT` before any request. The answer names
+    `dispatch issue-update --remove-external-link`, the command that removes the link, so the
+    catalogue never answers 200 while it ignores the argument.
+time: 2026-12-11T23:52:02Z
+custom:
+    Issue: remove-external-link

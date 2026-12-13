@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+    `plan.Merging` identifies the tasks whose work merges by itself: any task with
+    `merges="true"` and any top-level task that no task needs. `StoredPlan.Merging` applies the
+    same rule after excluding tasks that left the workflow. The workflow does not use either
+    read to decide which tasks to merge yet. `register_plan` still accepts only one-task plans.
+    If more than one task merges under the rule, `plan.Supported` refuses the plan and lists
+    the merging tasks.
+time: 2026-11-30T08:41:05Z
+custom:
+    Issue: INFRA-4116

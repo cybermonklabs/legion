@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "from": {
+      "type": "integer"
+    },
+    "id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "type": "object"
+}

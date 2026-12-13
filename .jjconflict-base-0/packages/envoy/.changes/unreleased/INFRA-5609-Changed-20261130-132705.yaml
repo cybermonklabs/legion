@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Dispatch's issue list (`GET /api/v1/issues` and `GET /api/v2/issues`, a priority's list
+  `?advances=<id>` among them, whole, open and as pages) sorts and groups issue keys in byte order
+  where it resolves each issue's components, rather than under the database's collation
+  (`en_US.UTF8`), which every comparison of two keys went through. The answers are the same, byte
+  for byte: the collation is deterministic, and each issue's component ids still sort under it.
+  Measured in production, the largest priority's whole and open lists answer 20 to 28 ms faster at
+  p50, and its page of 50 no slower. The single issue read and every other read of components keep
+  their statements: one issue's few keys gain nothing, and the byte order made that read about 1 ms
+  slower.
+time: 2026-11-30T13:27:05Z
+custom:
+    Issue: INFRA-5609

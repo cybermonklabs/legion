@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+    Under Oh My Pi `18.18.6-sami.20261128-225428`, which can publish a second, terminal `agent_end`
+    for a run whose background wait ended with no wake or whose scheduled retry or next model it
+    dropped, a role reports one turn outcome for that run, and the model fallback steps the session
+    down once for its refusal: not twice, also where the host walked its own chain for that refusal
+    and then dropped its retry, and once where the host dropped a retry it scheduled without a walk.
+    A run that appends no reply of its own, as when the cost cap or an expired deadline stops it
+    before its model call, is reported with no refusal, and the model fallback takes no step for
+    it: before, both read the reply of an earlier run. The one exception is such a run whose end
+    comes with no `session_stop` pass before it and whose context ends on a reply that no earlier
+    end the plugin recorded for the role's claim carried, such as the last reply of a restored
+    session: it reads that reply as its own. The cyber_policy ladder climbs no rung for a refused
+    reply that carries a tool call, nor at the `session_stop` pass that build runs once a background
+    wait ends with no wake, after it published the run's end, refusal and all, to the daemon. Where
+    the ladder climbs a rung and the host takes no continuation for it, the turn still ends with its
+    activity report and its reminder, and Oh My Pi's cyber_policy hold stays on: the ladder ends the
+    hold only from the first request of a rung the host took. So the host still holds each OpenAI
+    request of that rung's pre-prompt compaction: a held method fails and the host tries the next
+    one, and a local method or an armed speculative summary can still compact with no request.
+time: 2026-11-29T00:02:30Z
+custom:
+    Issue: INFRA-6514

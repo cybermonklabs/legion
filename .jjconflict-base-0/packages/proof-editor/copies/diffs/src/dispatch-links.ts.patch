@@ -1,0 +1,15 @@
+# copy: src/dispatch-links.ts
+# source: sjawhar/proof-sdk:src/dispatch-links.ts
+# revision: 24a5fc94915cda5704897c497af6312c140db40d
+--- a/src/dispatch-links.ts
++++ b/src/dispatch-links.ts
+@@ -9,8 +9,8 @@
+  * own route from that attribute. Any other scheme is left to the sanitizer alone.
+  */
+ 
+-import { linkAttr } from "@milkdown/preset-commonmark";
+ import type { Ctx } from "@milkdown/kit/ctx";
++import { linkAttr } from "@milkdown/preset-commonmark";
+ 
+ const DISPATCH_HREF = /^\s*dispatch:\/\//i;
+ 

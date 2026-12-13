@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'An issue pod that Kubernetes makes again with no launch, after its repository cache was made again or the cache''s Secret was lost, now fills its workspace. Only a launch used to write the cache''s bearer token into the pod''s boot Secret, so such a pod presented the old token and its `workspace-init` looped on the cache''s 401 (`it is not the cache whose token this pod holds`) until its next launch. The gh refresher''s minute now brings each live issue pod''s boot Secret to the token the cache''s own Secret holds, beside the implement App''s lease, and logs `sandbox runtime: repository cache token refreshed` for each such write. A pod that already loops on the 401 reads the new token at its first start of `workspace-init` after the kubelet updates the mounted file, with no launch.'
+time: 2026-11-29T19:37:03.000000000Z
+custom:
+    Issue: pr6341

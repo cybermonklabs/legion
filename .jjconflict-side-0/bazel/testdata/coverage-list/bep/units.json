@@ -1,0 +1,59 @@
+{
+  "text-checks": {
+    "repository-walks": {
+      "legs": 1,
+      "patterns": [
+        "//packages/envoy/internal/dispatch/api:api_repository_walk_test"
+      ],
+      "runs": [
+        {
+          "job": "text-checks-repository-walks",
+          "restore_cache": true,
+          "runs_on": "ubuntu-24.04-arm",
+          "setup_bazel": true,
+          "steps": [
+            {
+              "command": "test",
+              "flags": [
+                "--config=race",
+                "--test_timeout=900"
+              ]
+            }
+          ],
+          "workflow": ".github/workflows/ci-job-text-checks.yaml"
+        }
+      ]
+    },
+    "text-checks": {
+      "legs": 1,
+      "patterns": [
+        "//packages/envoy/internal/textcheck:textcheck_test",
+        "//packages/envoy/infra/internal/textcheck:textcheck_test",
+        "//packages/daemon/internal/textcheck:textcheck_test",
+        "//packages/daemon/internal/textcheck:textcheck_go_list_test",
+        "//tools/...",
+        "//packages/envoy/internal/dispatch/api:api_source_guards_test",
+        "//packages/daemon/internal/supervise:supervise_table_pins_test",
+        "//packages/daemon/internal/api:api_census_test",
+        "//.github/ci/jobs:text-checks_steps"
+      ],
+      "runs": [
+        {
+          "job": "text-checks",
+          "restore_cache": true,
+          "runs_on": "ubuntu-24.04-arm",
+          "setup_bazel": true,
+          "steps": [
+            {
+              "command": "test",
+              "flags": [
+                "--test_timeout=900"
+              ]
+            }
+          ],
+          "workflow": ".github/workflows/ci-job-text-checks.yaml"
+        }
+      ]
+    }
+  }
+}

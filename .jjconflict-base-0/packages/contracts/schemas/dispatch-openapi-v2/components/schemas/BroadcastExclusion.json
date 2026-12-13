@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "reason": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "title",
+    "reason"
+  ],
+  "type": "object"
+}
