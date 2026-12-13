@@ -698,6 +698,10 @@ func openSmallCoverageCorpus(t *testing.T) *store.Store {
 		if err := database.Migrate(ctx); err != nil {
 			return fmt.Errorf("migrate the corpus's template: %w", err)
 		}
+		// As a boot does after its migrations on a table this small (store.BuildSearchIndexes).
+		if _, err := database.BuildSearchIndexes(ctx); err != nil {
+			return fmt.Errorf("build the search indexes on the corpus's template: %w", err)
+		}
 		mustExec(t, database.Pool, `alter table embeddings set (autovacuum_enabled = false)`)
 		loadCoverageCorpus(t, databaseURL, coverageScale{value: 0.005, text: "0.005"}, repositoryProse(t), string(script))
 		testwait.Until(t, "every row of embeddings frozen in the corpus's template (the rows counted unfrozen last)", func() (int64, bool) {

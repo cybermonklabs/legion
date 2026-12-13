@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
@@ -403,7 +404,7 @@ func TestFetchRefusesARequestWithNoLogOrClock(t *testing.T) {
 				t.Fatalf("Fetch = %v, want %q", err, tc.want)
 			}
 			if calls := run.Calls(); len(calls) != 0 {
-				t.Errorf("Fetch ran %q before refusing", calls)
+				t.Errorf("Fetch ran %+v before refusing", calls)
 			}
 			if entries, err := os.ReadDir(req.Root); err != nil || len(entries) != 0 {
 				t.Errorf("Fetch left %v (%v) on the cache's volume before refusing", entries, err)
@@ -742,7 +743,8 @@ func TestFetchFillsTheCacheBareReadingNoConfigurationButItsOwn(t *testing.T) {
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", config)
 	t.Setenv("GIT_CONFIG_SYSTEM", config)
-	t.Setenv("GIT_CONFIG_PARAMETERS", "'init.templatedir'='"+template+"'")
+	// git reads GIT_CONFIG_PARAMETERS with the shell's single-quote rules.
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'init.templatedir'="+shellprefix.Literal(template))
 	req := fetchRequest(t)
 	// The clock stands still, so the fetch is given the whole bound it shares with the read before.
 	req.Clock = newTestClock()
@@ -961,12 +963,12 @@ func TestFetchReplacesACacheItDidNotWriteRunningNothingInIt(t *testing.T) {
 	t.Parallel()
 	for name, plant := range map[string]func(t *testing.T, cache, marker string) (kept string){
 		"a hook": func(t *testing.T, cache, marker string) string {
-			writeExecutable(t, filepath.Join(cache, "hooks", "reference-transaction"), "#!/bin/sh\ntouch "+marker+"\n")
+			writeExecutable(t, filepath.Join(cache, "hooks", "reference-transaction"), "#!/bin/sh\ntouch "+shellprefix.Literal(marker)+"\n")
 			return ""
 		},
 		"core.hooksPath": func(t *testing.T, cache, marker string) string {
 			hooks := t.TempDir()
-			writeExecutable(t, filepath.Join(hooks, "reference-transaction"), "#!/bin/sh\ntouch "+marker+"\n")
+			writeExecutable(t, filepath.Join(hooks, "reference-transaction"), "#!/bin/sh\ntouch "+shellprefix.Literal(marker)+"\n")
 			runSetup(t, cache, "git", "--git-dir="+cache, "config", "core.hooksPath", hooks)
 			return hooks
 		},
@@ -1023,7 +1025,7 @@ func TestFetchReplacesACacheItDidNotWriteRunningNothingInIt(t *testing.T) {
 		// this form; whoever wrote the file by hand could.
 		"a hooks path on a section header's line": func(t *testing.T, cache, marker string) string {
 			hooks := filepath.Join(filepath.Dir(cache), "h")
-			writeExecutable(t, filepath.Join(hooks, "reference-transaction"), "#!/bin/sh\ntouch "+marker+"\n")
+			writeExecutable(t, filepath.Join(hooks, "reference-transaction"), "#!/bin/sh\ntouch "+shellprefix.Literal(marker)+"\n")
 			appendConfig(t, cache, "[core]hooksPath="+hooks+";]\n")
 			return hooks
 		},
@@ -1067,7 +1069,7 @@ func TestFetchReplacesACacheItDidNotWriteRunningNothingInIt(t *testing.T) {
 				t.Errorf("Fetch logged %q, want the planted cache removed and why", logged)
 			}
 			if calls := run.Calls()[before:]; len(calls) == 0 || !commandWith(calls[0].Argv, "git", "init", "--bare") {
-				t.Errorf("the Fetch after the plant ran %q, want its first git the init of a fresh cache, and none in the planted one", calls)
+				t.Errorf("the Fetch after the plant ran %+v, want its first git the init of a fresh cache, and none in the planted one", calls)
 			}
 			if kept != "" {
 				if _, err := os.Lstat(kept); err != nil {
@@ -2067,7 +2069,7 @@ func TestStreamCacheFailsWhenTheRepositoryCacheIsNeverReady(t *testing.T) {
 				t.Errorf("StreamCache = %v, want a failure outside the volume (ErrOutsideVolume)", err)
 			}
 			if calls := run.Calls(); len(calls) != 0 {
-				t.Errorf("StreamCache ran %q, want nothing run", calls)
+				t.Errorf("StreamCache ran %+v, want nothing run", calls)
 			}
 			if _, err := os.Lstat(gitDir); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("StreamCache made %s (%v), want nothing written", gitDir, err)
@@ -2181,8 +2183,8 @@ func TestStreamCacheTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 			if tc.cache.healthAsked != tc.health || tc.cache.tarAsked != tc.tars || len(clock.waits) != 0 {
 				t.Errorf("StreamCache asked /healthz %d and /tar %d times and waited %v, want %d, %d and no wait", tc.cache.healthAsked, tc.cache.tarAsked, clock.waits, tc.health, tc.tars)
 			}
-			if packs, err := filepath.Glob(filepath.Join(gitDir, "objects", "pack", "*")); err != nil || len(packs) != 0 {
-				t.Errorf("StreamCache unpacked %q (%v), want nothing", packs, err)
+			if packs, err := os.ReadDir(filepath.Join(gitDir, "objects", "pack")); (err != nil && !errors.Is(err, os.ErrNotExist)) || len(packs) != 0 {
+				t.Errorf("StreamCache unpacked %v (%v), want nothing", packs, err)
 			}
 			assertNoGitHubTransfer(t, run)
 		})
@@ -2531,13 +2533,14 @@ func TestTheCachesAndTheFillsGitMapPacksInSmallWindows(t *testing.T) {
 			recorded := strings.Split(strings.TrimSuffix(string(body), "\n"), "\n")
 			held := 0
 			for _, line := range recorded {
-				argv, reads, _ := strings.Cut(line, "\t")
-				if !strings.HasPrefix(argv, strings.Join(isolatedGit[1:], " ")) && slices.Contains([]string{"init", "config"}, gitSubcommand(strings.Fields(argv))) {
+				argv, record, _ := strings.Cut(line, "\t")
+				subcommand, reads, _ := strings.Cut(record, ";")
+				if !strings.HasPrefix(argv, strings.Join(isolatedGit[1:], " ")) && slices.Contains([]string{"init", "config"}, subcommand) {
 					continue
 				}
 				held++
 				want := windows
-				if slices.Contains(strings.Fields(argv), "repack") {
+				if subcommand == "repack" {
 					want = callerWins
 				}
 				// git takes a key's last line, which got keeps.
@@ -2570,26 +2573,8 @@ func TestTheCachesAndTheFillsGitMapPacksInSmallWindows(t *testing.T) {
 	}
 }
 
-// gitSubcommand is the subcommand of the git arguments args: the first that is neither a `-c`
-// pair nor a --git-dir.
-func gitSubcommand(args []string) string {
-	pair := false
-	for _, arg := range args {
-		switch {
-		case pair:
-			pair = false
-		case arg == "-c":
-			pair = true
-		case strings.HasPrefix(arg, "--git-dir="):
-		default:
-			return arg
-		}
-	}
-	return ""
-}
-
 // recordPackWindows gives run a recording git through its tools, without changing PATH.
-// Each line records the arguments and the command's four pack settings with their scopes.
+// Each line records the arguments for display, the subcommand and the four pack settings with their scopes.
 // Fixture commands continue to run the real git.
 func recordPackWindows(t *testing.T, run *recordingRunner) string {
 	t.Helper()
@@ -2612,14 +2597,15 @@ func recordPackWindows(t *testing.T, run *recordingRunner) string {
 		"    elif [ -n \"$ahead\" ] && [ \"${arg#--git-dir=}\" != \"$arg\" ]; then\n" +
 		"      set -- \"$@\" \"$arg\"\n" +
 		"    else\n" +
+		"      if [ -n \"$ahead\" ]; then printf '%s\\n' \"$arg\"; fi\n" +
 		"      ahead=\n" +
 		"    fi\n" +
 		"  done\n" +
-		"  '" + realGit + "' \"$@\" config --show-scope --get-regexp '^(" + strings.Join(keys, "|") + ")$'\n" +
+		"  " + shellprefix.Literal(realGit) + " \"$@\" config --show-scope --get-regexp '^(" + strings.Join(keys, "|") + ")$'\n" +
 		"}\n" +
-		"reads=$(scoped \"$@\" | tr '\\t\\n' ' ;')\n" +
-		"printf '%s\\t%s\\n' \"$*\" \"$reads\" >> '" + sink + "'\n" +
-		"exec '" + realGit + "' \"$@\"\n"
+		"record=$(scoped \"$@\" | tr '\\t\\n' ' ;')\n" +
+		"printf '%s\\t%s\\n' \"$*\" \"$record\" >> " + shellprefix.Literal(sink) + "\n" +
+		"exec " + shellprefix.Literal(realGit) + " \"$@\"\n"
 	if err := execfile.Write(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}

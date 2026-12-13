@@ -54,10 +54,10 @@ func unlabelledTodo(key string) intake.DispatchIssue {
 	return intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: key, Rank: "M"}
 }
 
-// An issue nobody handed to Legion moving into todo wakes a registered controller, which takes
-// nothing for it (skill://legion-controller, "Free slots"). It wakes a registered controller
-// while a slot stands free, and never while every slot is taken or held for a waiting root. The
-// wake is due todoWakeDelay after the event, and until then every later event finds it pending,
+// An issue nobody handed to Legion moving into todo wakes a registered controller.
+// It wakes a registered controller while a slot stands free, and never while every slot is taken
+// or held for a waiting root. The wake is due todoWakeDelay after the event, and until then every
+// later event finds it pending,
 // so an edit burst is one wake even though the outbox publishes whatever is due at once.
 func TestATodoIssueNotHandedToLegionWakesTheControllerWhileASlotIsFree(t *testing.T) {
 	t.Parallel()

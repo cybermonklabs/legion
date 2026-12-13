@@ -78,11 +78,11 @@ func TestAConcurrentDetachWaitsForDrainInitiationBeforeConfirming(t *testing.T) 
 	}
 
 	first := make(chan error, 1)
-	firstCtx := forgedWait(t)
+	firstCtx := rowWait(t)
 	go func() { first <- pull.Detach(firstCtx) }()
 	testwait.Receive(t, "the first Detach to reach the held Drain initiation", drainEntered)
 
-	waiting, cancelWaiting := context.WithCancelCause(forgedWait(t))
+	waiting, cancelWaiting := context.WithCancelCause(rowWait(t))
 	t.Cleanup(func() { cancelWaiting(nil) })
 	waitingCtx := &detachContextEntry{Context: waiting, entered: make(chan string, 1)}
 	cancelled := make(chan error, 1)
@@ -96,7 +96,7 @@ func TestAConcurrentDetachWaitsForDrainInitiationBeforeConfirming(t *testing.T) 
 		t.Fatalf("the waiting Detach returned %v, want its caller's cause (%v) before Drain begins", err, errTestCallerStopped)
 	}
 
-	liveCtx := &detachContextEntry{Context: forgedWait(t), entered: make(chan string, 1)}
+	liveCtx := &detachContextEntry{Context: rowWait(t), entered: make(chan string, 1)}
 	live := make(chan error, 1)
 	go func() { live <- pull.Detach(liveCtx) }()
 	if entry := testwait.Receive(t, "the live concurrent Detach to wait or begin flushing", liveCtx.entered); entry == "Deadline" {
@@ -126,7 +126,7 @@ func TestAConcurrentDetachWaitsForDrainInitiationBeforeConfirming(t *testing.T) 
 		}
 	}
 
-	if returned, err := pull.Release(forgedWait(t)); err != nil || returned != 1 {
+	if returned, err := pull.Release(rowWait(t)); err != nil || returned != 1 {
 		t.Fatalf("Release after concurrent Detach returned %d messages, %v; want the one held message and no error", returned, err)
 	}
 	again := pullSession(t, consumers, session)
@@ -174,13 +174,13 @@ func TestAConcurrentDetachThatEndsLastAnswersTheOutcomeAlreadyRecorded(t *testin
 	}
 
 	first := make(chan error, 1)
-	firstCtx := forgedWait(t)
+	firstCtx := rowWait(t)
 	go func() { first <- pull.Detach(firstCtx) }()
 	if end := testwait.Receive(t, "the first Detach's flush to end and be held", held); end != SessionPullFlushAnswered {
 		t.Fatalf("the first Detach's flush ended %s, want answered before the row holds it", end)
 	}
 	second := make(chan error, 1)
-	secondCtx := forgedWait(t)
+	secondCtx := rowWait(t)
 	go func() { second <- pull.Detach(secondCtx) }()
 	if err := testwait.Receive(t, "the second Detach to end the drain while the first is held", second); err != nil {
 		t.Fatalf("the second Detach returned %v while the first was held; want the drain it confirmed to end with nil", err)
@@ -195,7 +195,7 @@ func TestAConcurrentDetachThatEndsLastAnswersTheOutcomeAlreadyRecorded(t *testin
 	if err := testwait.Receive(t, "the held Detach to end once released", first); err != nil {
 		t.Fatalf("the held Detach returned %v once released, over the outcome the concurrent Detach recorded first (nil); want that recorded outcome", err)
 	}
-	if err := pull.Detach(forgedWait(t)); err != nil {
+	if err := pull.Detach(rowWait(t)); err != nil {
 		t.Fatalf("a later Detach returned %v; want the outcome recorded first (nil)", err)
 	}
 }

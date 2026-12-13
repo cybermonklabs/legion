@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -82,10 +83,10 @@ type PermanentError interface{ Permanent() bool }
 type ExpiredTokenError interface{ TokenExpired() bool }
 
 // Registrar is the secrets broker's pod-session registration as the machine uses it (Deps.Registrar):
-// KeepPodSession writes r's registration now, answering that first write's outcome, and keeps it
-// written, again and again on r.After, until stop is called or ctx ends. stop returns only once a
-// write in flight has been answered, without cancelling it. The daemon's is cipher.Client's
-// own KeepPodSession, which logs each write naming the pod and the session.
+// KeepPodSession writes a binding registration in the call; another may wait for its paced turn
+// on r.After. It answers the first write's outcome where it ran in the call, and nil where queued,
+// and keeps it written until stop or ctx ends. stop drops a queued write and waits for a write
+// in flight without cancelling it. The daemon's client logs each write's outcome.
 //
 // ReleasePodSessions is the broker's release of session names (Machine.ReleaseNames, envoy's POST
 // /v1/oauth/exchange/pod-sessions/release): nil only once the broker answered that every name is
@@ -108,15 +109,19 @@ type Registrar interface {
 // one this daemon never made. It reads the view each decision publishes, never the machine's lock,
 // since a renewal's answer comes back on the clock's goroutine while a decision may hold that lock
 // waiting on it (stopRegistration). Token answers the pod's own projected token for the broker's
-// audience, which is what names the pod to the broker; it is asked once per write, and the first
-// time inside the decision that starts the registration. After is the machine's clock, and Bound
-// the longest one write may take.
+// audience, which is what names the pod to the broker; it is asked once per write, after any
+// paced wait. Binding bypasses that wait until the first success. Taken reports that success
+// once, including inline success, and must not block or take the machine's lock. Now and After
+// read and arm the same clock, and Bound is the longest one write may take.
 type PodSession struct {
 	PodUID, Session, Thumbprint string
 	Generation                  uint64
+	Binding                     bool
+	Taken                       func()
 	Latest                      func() uint64
 	Token                       func(ctx context.Context) (string, error)
 	After                       func(d time.Duration, f func()) (stop func() bool)
+	Now                         func() time.Time
 	Bound                       time.Duration
 }
 
@@ -187,7 +192,9 @@ type heldIdentity struct {
 // every path that may enroll may register, and the registration's first write presents the
 // hello's token before the enrollment drops it.
 func (m *Machine) ensureEnrolled(ctx context.Context) error {
-	m.ensureRegistered(ctx)
+	if err := m.ensureRegistered(ctx); err != nil {
+		return err
+	}
 	if m.deps.Secrets == nil || m.claim.Locator == nil {
 		return nil
 	}
@@ -330,11 +337,11 @@ func (m *Machine) revokeUnheld(ctx context.Context, refused error) error {
 // exchange identity, registered at its shim's hello, before its agent registers. An Oh My Pi
 // role's fresh session the runtime named no id for (a launch into a kept pod that trades nothing)
 // is known at its registration, which its agent makes after its shim's hello, and is registered
-// there before the registration is answered (register). The first write is made in this decision,
-// bounded by the RPC timeout, and its refusal changes nothing the machine decides; the renewal
-// goes on on the machine's clock until the process is let go (letGo, stopRegistration) or the
-// claim moves to another session or key. Each pod, session and key is registered once per
-// incarnation: a later hello or observation of the same one starts nothing.
+// there before the registration is answered (register). A binding write is made in this decision,
+// bounded by the RPC timeout; a rewrite may wait for its paced turn. A refusal changes nothing
+// the machine decides. A successful binding write's marker is persisted here, independently of
+// enrollment. The renewal goes on until the process is let go or the claim moves to another
+// session or key. A later hello or observation of the same incarnation starts nothing.
 //
 // The session is held to the claim before the first write, as an enrollment's is (holdRecorded,
 // plan E's t-e-54): every name the claim's record gives it, or, for the id
@@ -346,16 +353,16 @@ func (m *Machine) revokeUnheld(ctx context.Context, refused error) error {
 // registration the machine kept for another session is stopped first either way, since the claim
 // has moved off that session. A name of the claim's own session it holds already asks nothing
 // (Machine.heldNames), so a registration after the agent's own registration costs no store call.
-func (m *Machine) ensureRegistered(ctx context.Context) {
+func (m *Machine) ensureRegistered(ctx context.Context) error {
 	loc := m.claim.Locator
 	if m.deps.Registrar == nil || loc == nil || loc.Runtime != runtime.RuntimeSandbox || loc.Sandbox == nil {
-		return
+		return nil
 	}
 	if m.identity == nil || m.identity.incarnation != loc.Incarnation {
-		return
+		return nil
 	}
 	if m.helloKey.incarnation != loc.Incarnation || m.helloKey.thumbprint == "" {
-		return
+		return nil
 	}
 	thumbprint := m.helloKey.thumbprint
 	session := m.claim.Session
@@ -365,10 +372,10 @@ func (m *Machine) ensureRegistered(ctx context.Context) {
 		}
 	}
 	if session == "" {
-		return
+		return nil
 	}
 	if r := m.registration; r != nil && r.incarnation == loc.Incarnation && r.session == session {
-		return
+		return nil
 	}
 	m.stopRegistration()
 	file := ""
@@ -382,26 +389,76 @@ func (m *Machine) ensureRegistered(ctx context.Context) {
 			m.log.Warn("supervise: agent-secrets: the store did not hold the session; registering it at the next decision",
 				"incarnation", loc.Incarnation, "session", session, "error", err)
 		case m.registrationRefused != registrationKey{loc.Incarnation, session}:
-			// Once per incarnation and session (review round 14 of #4220, note 42): a contained
-			// claim keeps its hello identity, so every observation reaches here and is refused
-			// again, and each such line says nothing the first did not.
+			// Keep the identity for the next observation, but log the same refusal only once.
 			m.registrationRefused = registrationKey{loc.Incarnation, session}
 			m.log.Error("supervise: agent-secrets: not registering a session this claim may not take for its pod to trade",
 				"incarnation", loc.Incarnation, "session", session, "error", err)
 		}
-		return
+		return nil
 	}
 	m.registrationRefused = registrationKey{}
-	// The renewal's context is the machine's own, not the decision's: the request that brought
-	// the session in ending does not end it, the process's let-go (its stop) or the machine's end
-	// does. The first write's outcome is the registrar's to log; nothing here decides on it.
-	stop, _ := m.deps.Registrar.KeepPodSession(m.ctx, PodSession{
+	binding := BindingWrite(&m.claim, loc, m.deps.Clock.Now())
+	ev := PodSessionTaken{Claim: m.claim.Token, Incarnation: loc.Incarnation}
+	// The keeper's callback reads only immutable identity and atomic accounting. In particular,
+	// it never waits for mu while stopRegistration may hold mu waiting for that same write.
+	taken := func() {
+		m.registrationEvents.Add(1)
+		go func() {
+			defer func() {
+				m.mu.Lock()
+				m.registrationEvents.Add(-1)
+				m.idle.Broadcast()
+				m.mu.Unlock()
+			}()
+			if err := m.Handle(m.worker(), ev); err != nil {
+				m.log.Error("supervise: recording the pod-session registration", "incarnation", ev.Incarnation, "error", err)
+			}
+		}()
+	}
+	// The renewal belongs to the machine, not the request that brought the session in.
+	stop, err := m.deps.Registrar.KeepPodSession(m.ctx, PodSession{
 		PodUID: loc.Sandbox.PodUID, Session: session, Thumbprint: thumbprint, Generation: loc.Sandbox.Generation, Bound: m.deps.Timeouts.RPC,
+		Binding: binding, Taken: taken, Now: m.deps.Clock.Now,
 		Latest: m.latestGeneration(loc.Sandbox.Generation),
 		Token:  m.podToken(m.identity.PodToken),
 		After:  func(d time.Duration, f func()) func() bool { return m.deps.Clock.AfterFunc(d, f).Stop },
 	})
 	m.registration = &podRegistration{incarnation: loc.Incarnation, session: session, stop: stop}
+	if binding && err == nil {
+		m.claim.PodSessionRegistered = loc.Incarnation
+		return m.persist(ctx)
+	}
+	return nil
+}
+
+// unrecordedRegistrationBindingAge covers recently readied processes whose first registration
+// may still be untaken. Enrollment does not prove that registration bound the process's key.
+const unrecordedRegistrationBindingAge = 30 * time.Minute
+
+// BindingWrite reports whether this process must bind its key before its decision returns.
+// A recorded success is authoritative; rows predating the record count by their process's age.
+func BindingWrite(c *Claim, loc *runtime.Locator, now time.Time) bool {
+	if c.PodSessionRegistered != "" {
+		return c.PodSessionRegistered != loc.Incarnation
+	}
+	return slices.Contains(unready, c.State) || c.LastReady.After(now.Add(-unrecordedRegistrationBindingAge))
+}
+
+// PodSessionTaken records the first successful registration of one process. Its callback posts
+// asynchronously, so a let-go may already have replaced the process when the event is decided.
+type PodSessionTaken struct {
+	Claim       claim.Token
+	Incarnation string
+}
+
+func podSessionTaken(m *Machine, ctx context.Context, ev Event) error {
+	taken := ev.(PodSessionTaken)
+	if m.claim.Locator == nil || m.claim.Locator.Incarnation != taken.Incarnation ||
+		m.claim.PodSessionRegistered == taken.Incarnation {
+		return nil
+	}
+	m.claim.PodSessionRegistered = taken.Incarnation
+	return m.persist(ctx)
 }
 
 // latestGeneration is a registration's reader of the claim's current generation: the generation of

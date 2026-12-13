@@ -49,12 +49,12 @@
 # through psql uses libpq. The connection string run_database_url below rebuilds is read back by
 # libpq inside the helper.
 #
-# Four proofs give Dispatch the caller's raw DSN, which it reads a second time with pgx:
+# Five proofs give Dispatch the caller's raw DSN, which it reads a second time with pgx:
 # dispatch-two-builds.sh and dispatch-search-two-builds.sh (through lib/two-builds.sh),
-# verification-results.sh and dispatch-claimant-delivery.sh. Dispatch opens its pool with
-# pgxpool.ParseConfig (packages/envoy/internal/dispatch/store/store.go).
+# verification-results.sh, typed-block-parity.sh and dispatch-claimant-delivery.sh. Dispatch opens
+# its pool with pgxpool.ParseConfig (packages/envoy/internal/dispatch/store/store.go).
 # These calls require pgx to read the same host as libpq, rather than a URL parser's different
-# interpretation. All four also run Dispatch with DISPATCH_DEV_SIGNIN=1. Its boot reads the host
+# interpretation. All five also run Dispatch with DISPATCH_DEV_SIGNIN=1. Its boot reads the host
 # again with pgx and refuses one that is not loopback
 # (loopbackDatabase, packages/envoy/cmd/dispatch/boot_config_features.go).
 #
@@ -143,13 +143,25 @@ run_database_url_env() {
 }
 
 # psql_env NAME ARG… runs psql on the DSN the variable NAME holds, with ARG… after it, and
-# returns psql's status. The DSN is read here rather than at the call, for the reason
-# require_loopback_env above gives. The lib/loopback-dsn.sh section of scripts/e2e/docs/lib/loopback-dsn.md names
-# its callers.
+# returns psql's status. It gives psql the URL without its password as an argument and the password
+# in PGPASSWORD, so no process argument holds it. The DSN is read here rather than at the call, for
+# the reason require_loopback_env above gives. The lib/loopback-dsn.sh section of
+# scripts/e2e/docs/lib/loopback-dsn.md names its callers.
 psql_env() {
   local -
   set +x
-  psql "${!1}" "${@:2}"
+  local psql_env_dir pg_url_lib
+  psql_env_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+  # The path goes through a variable on purpose. sourcedLibraries (scripts/e2e/lib/
+  # script-functions.ts) reads every line `. "…/lib/NAME.sh"` as a source of scripts/e2e/lib/NAME.sh,
+  # and pg-url.sh is packages/envoy's, not a library there: written inline, this line makes every
+  # test that scans a script sourcing this file fail with ENOENT on scripts/e2e/lib/pg-url.sh.
+  # psql_env sources it when it runs; loopback-dsn.test.ts's psql_env row and rig.test.ts's
+  # psql_env row fail if it does not.
+  pg_url_lib=$psql_env_dir/../../../packages/envoy/scripts/lib/pg-url.sh
+  # shellcheck source-path=SCRIPTDIR/../../../packages/envoy/scripts/lib source=../../../packages/envoy/scripts/lib/pg-url.sh
+  . "$pg_url_lib"
+  pg_url_run "${!1}" psql "${@:2}"
 }
 
 # empty_public_schema URL empties the public schema of the database URL names, so that a server

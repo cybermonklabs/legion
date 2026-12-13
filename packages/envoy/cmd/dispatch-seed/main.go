@@ -24,6 +24,14 @@
 // project_key fill, the text tree fill, the refs forms index and the coverage counts fill - and
 // none of them writes a document_search or search table row.
 //
+// Beside that data set it writes the Legion history of the largest project (write_legion.go): the
+// daemon's setting and its observations, the runs and the plans the daemon recorded, a stored
+// facts row of each issue Legion worked with the project's whole-read record, and the filings
+// Legion's sessions made, whose sessions write their events, titled, in the event log. Those
+// figures are production's own, per issue Legion worked, rather than ten times them: they are
+// sized so that the Legion facts consumer's admission page of the project at --scale 1 is at
+// least production INFRA's (sizes.admissionPage).
+//
 // Usage:
 //
 //	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
@@ -67,7 +75,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
 	scale := flags.Float64("scale", 1, "multiplier on the selected corpus; 0.01 seeds about 200 issues in the default corpus")
-	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database; use it as somebody else migrated it")
+	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", flagRefusal(err))
@@ -166,15 +174,16 @@ type Options struct {
 // Seed fills the database Options names and reports every row count, distribution and measurement
 // subject it wrote. It migrates the database with store.Migrate, the way cmd/dispatch's own
 // subcommands do (openMigrated), rather than by booting a server, whose loops would write to the
-// data set it is building. --no-migrate leaves that to the caller, which is what the two-commit
-// measurement needs: the "before" side migrates from the release before this one and seeds with
-// this tool.
+// data set it is building, and then builds the search indexes as a server's boot does. --no-migrate
+// leaves both to the caller, which is what the two-commit measurement needs: the "before" side
+// migrates from the release before this one and seeds with this tool, and that release's schema
+// may hold no search_items or none of the indexes this release builds on it
+// (TestSeedWithoutMigratingBuildsNoSearchIndex).
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
-// release's own schema change - this change's ten migrations, 20261101182419 to 20261101182522,
-// which no release has run yet - to somebody else's database, and a refusal afterwards does not
-// take that back.
+// release's schema changes to somebody else's database, and a refusal afterwards does not take
+// that back.
 func Seed(ctx context.Context, options Options) error {
 	if !validProfile(options.Profile) {
 		return errors.New("profile must be empty or expert-press")
@@ -200,6 +209,15 @@ func Seed(ctx context.Context, options Options) error {
 	if options.Migrate {
 		if err := database.Migrate(ctx); err != nil {
 			return fmt.Errorf("migrate database: %w", err)
+		}
+		// The search indexes, as a server's boot builds them after its migrations on a table
+		// this small (store.BuildSearchIndexes): the database is empty (refuseFilledDatabase), so
+		// the builds take about a second, and the seed's rows of search_items go into them as a
+		// server's own writes do. A server started on the seeded database then finds them built
+		// and serves a search of the present from its first request, where on the seeded table it
+		// would build them in the background first, for minutes.
+		if _, err := database.BuildSearchIndexes(ctx); err != nil {
+			return fmt.Errorf("build the search indexes: %w", err)
 		}
 	}
 	_, err = seed(ctx, database, s, out)

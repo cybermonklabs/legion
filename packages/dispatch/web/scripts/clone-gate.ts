@@ -41,18 +41,15 @@
  *     on CI, by GITHUB_EVENT_NAME, main's commit under a merge group (the merge base of HEAD with
  *     origin's main, which .github/scripts/edited-migrations-base.sh finds and fetches, run from
  *     the repository's root, and not the payload's `merge_group.base_sha`, the head of the group
- *     ahead: a group then holds every entry ahead of it to the ratchet too,
- *     .github/ci-notes/ci.md#the-commit-a-change-is-measured-against), the first parent of a
- *     pull request's merge ref (on `pull_request`, and on `pull_request_review`, the event of the
- *     approval-time run that .github/workflows/large-pr-lanes.yaml calls ci.yaml under), the
+ *     ahead: a group then holds every entry ahead of it to the ratchet too), the first parent of a
+ *     pull request's merge ref (on `pull_request` or `pull_request_review`), the
  *     commit a `workflow_dispatch` names in ci.yaml's `migration-base` input, read from the event
  *     payload (the bypass check of .github/workflows/main-bypass-check.yaml passes the commit main
  *     pointed at before a push that skipped the merge queue), and HEAD itself on a `schedule` run
  *     and on a `workflow_dispatch` that names none; and on a local run (no GITHUB_EVENT_NAME)
  *     `git merge-base HEAD origin/main`. A pull request's or a dispatch's base commit that the
  *     checkout lacks is fetched from origin, one commit deep and without blobs. A base with no
- *     baseline passes. With the no-base fact CI_COMPARISON_KIND=none
- *     (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against) the ratchet compares
+ *     baseline passes. With the no-base fact CI_COMPARISON_KIND=none the ratchet compares
  *     nothing and says so, and the scan, the marks and the head's own baseline are checked as
  *     ever.
  *
