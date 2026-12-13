@@ -225,19 +225,33 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 }
 
 // An agent edits a table row by reading its markdown and writing it back, so the markdown a write
-// takes must come back from the next read as it went in. Each cell here holds a bare URL next to
+// takes must come back from the next read as the same tree. Each cell here holds a bare URL next to
 // punctuation, the first from a production row, read in a table cell and in a paragraph: Go must
 // read it as the browser editor's engine does - GFM leaves trailing punctuation before an end out
 // of a URL, so only the URL is linked, a URL after a quote is linked as one after a space, and a
-// scheme or `www` reads in any case - and every write must render it as written.
+// scheme or `www` reads in any case. The engine writes each URL as an autolink and each www link
+// explicitly, which reads back as the same tree, and every later write keeps those bytes.
 func TestBareURLMarkdownComesBackFromAWriteAsWritten(t *testing.T) {
 	t.Parallel()
 	type form struct{ name, before, after string }
 	forms := []form{{"paragraph", "", "\n"}, {"table cell", "| a | b |\n| --- | --- |\n| x | ", " |\n"}}
-	tests := []struct{ name, cell string }{
-		{"bare URL before a parenthesis and a quote", `"HTTP 401: Bad credentials (https://api.github.com/graphql)" while`},
-		{"bare URLs in quotes and before a bracket", `see "https://x.test/a"; and 'https://x.test/b'! or https://x.test/c]`},
-		{"bare URLs with an uppercase scheme and www", `see HTTPS://X.TEST/Y and Www.x.test/z; or (www.a.test) and *www.b.test*`},
+	tests := []struct {
+		name, cell string
+		// written is the engine's writing in each form, in forms' order.
+		written [2]string
+	}{
+		{"bare URL before a parenthesis and a quote", `"HTTP 401: Bad credentials (https://api.github.com/graphql)" while`, [2]string{
+			"\"HTTP 401: Bad credentials (<https://api.github.com/graphql>)\" while\n",
+			"| a | b                                                                    |\n| - | -------------------------------------------------------------------- |\n| x | \"HTTP 401: Bad credentials (<https://api.github.com/graphql>)\" while |\n",
+		}},
+		{"bare URLs in quotes and before a bracket", `see "https://x.test/a"; and 'https://x.test/b'! or https://x.test/c]`, [2]string{
+			"see \"<https://x.test/a>\"; and '<https://x.test/b>'! or <https://x.test/c>]\n",
+			"| a | b                                                                          |\n| - | -------------------------------------------------------------------------- |\n| x | see \"<https://x.test/a>\"; and '<https://x.test/b>'! or <https://x.test/c>] |\n",
+		}},
+		{"bare URLs with an uppercase scheme and www", `see HTTPS://X.TEST/Y and Www.x.test/z; or (www.a.test) and *www.b.test*`, [2]string{
+			"see <HTTPS://X.TEST/Y> and [Www.x.test/z](http://Www.x.test/z); or ([www.a.test](http://www.a.test)) and [*www.b.test*](http://www.b.test)\n",
+			"| a | b                                                                                                                                          |\n| - | ------------------------------------------------------------------------------------------------------------------------------------------ |\n| x | see <HTTPS://X.TEST/Y> and [Www.x.test/z](http://Www.x.test/z); or ([www.a.test](http://www.a.test)) and [*www.b.test*](http://www.b.test) |\n",
+		}},
 	}
 	var markdowns []string
 	for _, test := range tests {
@@ -248,9 +262,10 @@ func TestBareURLMarkdownComesBackFromAWriteAsWritten(t *testing.T) {
 	readings := engineReadings(t, markdowns)
 	index := 0
 	for _, test := range tests {
-		for _, f := range forms {
+		for formIndex, f := range forms {
 			markdown, engine := markdowns[index], readings[index]
 			index++
+			want := test.written[formIndex]
 			t.Run(test.name+" in a "+f.name, func(t *testing.T) {
 				doc, err := Parse(markdown)
 				if err != nil {
@@ -266,8 +281,8 @@ func TestBareURLMarkdownComesBackFromAWriteAsWritten(t *testing.T) {
 					if err != nil {
 						t.Fatalf("Render, write %d: %v", write, err)
 					}
-					if rendered != markdown {
-						t.Fatalf("write %d renders %q, want %q", write, rendered, markdown)
+					if rendered != want {
+						t.Fatalf("write %d renders %q, want %q", write, rendered, want)
 					}
 					if doc, err = Parse(rendered); err != nil {
 						t.Fatalf("Parse(%q) = %v", rendered, err)
@@ -344,64 +359,64 @@ func TestAWWWLinkTheBareTextWouldLoseIsWrittenAsALink(t *testing.T) {
 // it leaves - after an escape or a character reference, after any punctuation, a letter outside
 // ASCII or a digit, at a line or a table cell opening with punctuation. Each row is markdown both
 // must read alike, the rows where the two engine readers end an address differently among them;
-// a row marked writtenAsIs is also written back exactly as it is, with no backslash before a
-// scheme's colon. The plain texts a person types in the browser editor, which has no autolink
-// input rule, are written and read back alike by both too.
+// a row with written is also written as those bytes, a URL as an autolink and a www link
+// explicitly, with no backslash before a scheme's colon. The plain texts a person types in the
+// browser editor, which has no autolink input rule, are written and read back alike by both too.
 func TestURLReadingsAgreeWithTheEngine(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		markdown    string
-		writtenAsIs bool
+		markdown string
+		written  string
 	}{
-		{"see www\\.x.test b\n", false},
-		{"see HTTP\\://x.test b\n", false},
-		{"see http\\://x.test b\n", false},
-		{"x;https://x.test b\n", true},
-		{"x#https://x.test b\n", false},
-		{"x&https://x.test b\n", false},
-		{"\\*https://x.test b\n", false},
-		{"\\(www.x.test b\n", false},
-		{"\"www.a.test/?u=https://b.test\"\n", false},
-		{"\"https://x.test\" b\n", false},
-		{"see \"https://x.test\" and 'https://y.test'.\n", true},
-		{"see www.x.test b\n", true},
-		{"see HTTP://x.test b\n", true},
+		{"see www\\.x.test b\n", ""},
+		{"see HTTP\\://x.test b\n", ""},
+		{"see http\\://x.test b\n", ""},
+		{"x;https://x.test b\n", "x;<https://x.test> b\n"},
+		{"x#https://x.test b\n", ""},
+		{"x&https://x.test b\n", ""},
+		{"\\*https://x.test b\n", ""},
+		{"\\(www.x.test b\n", ""},
+		{"\"www.a.test/?u=https://b.test\"\n", ""},
+		{"\"https://x.test\" b\n", ""},
+		{"see \"https://x.test\" and 'https://y.test'.\n", "see \"<https://x.test>\" and '<https://y.test>'.\n"},
+		{"see www.x.test b\n", "see [www.x.test](http://www.x.test) b\n"},
+		{"see HTTP://x.test b\n", "see <HTTP://x.test> b\n"},
 		// The tokenizer and the transform end these addresses differently.
-		{"x;https://x.test/a_ b\n", false},
-		{"x;https://x.test/a<b c\n", false},
-		{"x;https://a.test/*b* c\n", false},
-		{"see http\\://x.test/a_ b\n", false},
-		{"see http\\://x.test/a<b c\n", false},
+		{"x;https://x.test/a_ b\n", ""},
+		{"x;https://x.test/a<b c\n", ""},
+		{"x;https://a.test/*b* c\n", ""},
+		{"see http\\://x.test/a_ b\n", ""},
+		{"see http\\://x.test/a<b c\n", ""},
 		// Each position the engine starts an address at.
-		{"éhttps://x.test b\n", false},
-		{"x—https://x.test b\n", false},
-		{"x;www.x.test b\n", false},
-		{"x]https://x.test b\n", false},
-		{"x|https://x.test b\n", false},
-		{"x!https://x.test b\n", false},
-		{"&amp;https://x.test b\n", false},
-		{"x\"https://x.test\" b\n", false},
-		{"[https://x.test b\n", false},
-		{"x1https://x.test b\n", false},
-		{"| a | b |\n| --- | --- |\n| x | \"https://x.test\" b |\n", false},
-		{"`c`;https://x.test b\n", false},
-		{"foo;\nhttps://x.test b\n", false},
+		{"éhttps://x.test b\n", ""},
+		{"x—https://x.test b\n", ""},
+		{"x;www.x.test b\n", ""},
+		{"x]https://x.test b\n", ""},
+		{"x|https://x.test b\n", ""},
+		{"x!https://x.test b\n", ""},
+		{"&amp;https://x.test b\n", ""},
+		{"x\"https://x.test\" b\n", ""},
+		{"[https://x.test b\n", ""},
+		{"x1https://x.test b\n", ""},
+		{"| a | b |\n| --- | --- |\n| x | \"https://x.test\" b |\n", ""},
+		{"`c`;https://x.test b\n", ""},
+		{"foo;\nhttps://x.test b\n", ""},
 		// INFRA-172's wider comparison.
-		{"See <http://e.test/a\\\\b now.\n", false},
-		{"www.e.test*b*\n", false},
-		{"`www.e.test_\n", false},
+		{"See <http://e.test/a\\\\b now.\n", ""},
+		{"www.e.test*b*\n", ""},
+		{"`www.e.test_\n", ""},
 		// A www address inside a link label that never forms a link (INFRA-534's corpus).
-		{"y [.a www.a.com/x]\\(u) z\n", false},
+		{"y [.a www.a.com/x]\\(u) z\n", ""},
 		// An explicit link's destination, its escapes and character references decoded.
-		{"[a](<x\\>y\\\\>) [b](x\\_y) [c](<\\<z>) d\n", false},
-		{"[x](https://x.test/one&amp;amp;two) [y](u&copy;v) [z](u\\&amp;v)\n", false},
+		{"[a](<x\\>y\\\\>) [b](x\\_y) [c](<\\<z>) d\n", ""},
+		{"[x](https://x.test/one&amp;amp;two) [y](u&copy;v) [z](u\\&amp;v)\n", ""},
 		// A www address in a link label that does not close where the label first seems to.
-		{"[[www.a.com/~x[\\![ *.](u)\n", false},
-		{"[_~www.a.com/~x\\![**www.a.com/~x](u)\n", false},
+		{"[[www.a.com/~x[\\![ *.](u)\n", ""},
+		{"[_~www.a.com/~x\\![**www.a.com/~x](u)\n", ""},
 		// A name that is a character reference only with its `;` (`&copy`, `&amp`) is text to the
 		// engine, inside an address the transform reads as anywhere else (INFRA-531 testing).
-		{"see http\\://x.test/?a=1&copy=2 b\n", false},
-		{"x;www.x.test/?a=1&amp=2 b\n", false},
+		{"see http\\://x.test/?a=1&copy=2 b\n", ""},
+		{"x;www.x.test/?a=1&amp=2 b\n", ""},
 	}
 	plain := func(text string) *Node {
 		return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: text}}}}}
@@ -427,9 +442,9 @@ func TestURLReadingsAgreeWithTheEngine(t *testing.T) {
 		if readings[index] == nil || !doc.Equal(readings[index]) {
 			t.Errorf("%q: Go reads %s, the engine %s", markdown, readingSummary(doc), readingSummary(readings[index]))
 		}
-		if index < len(tests) && tests[index].writtenAsIs {
-			if rendered, err := Render(doc); err != nil || rendered != markdown {
-				t.Errorf("%q is written back as %q (%v), want it as it is", markdown, rendered, err)
+		if index < len(tests) && tests[index].written != "" {
+			if rendered, err := Render(doc); err != nil || rendered != tests[index].written {
+				t.Errorf("%q is written back as %q (%v), want %q", markdown, rendered, err, tests[index].written)
 			}
 		}
 	}
@@ -480,20 +495,22 @@ func TestALinkReadFromABareAddressAfterPunctuationIsWrittenBack(t *testing.T) {
 		"> \\<span title=a=b;a@b.cc>\n",
 		"- \\<span title=a=b;a@b.cc>\n",
 	}
-	asIs := []string{
+	writtenRows := []struct{ markdown, written string }{
 		// A continuation line of a task item, and a later paragraph of one, start a block, where
 		// the engine opens an HTML block as at any other.
-		"- [ ] a\\\n  \\<!-- todo later\n",
-		"- [ ] a\n\n  \\<div class=x\n",
-		// Text written right after a task item's checkbox is read inside the item's paragraph,
-		// where no HTML block opens: its `<` is written as it is.
-		"- [ ] <!-- todo later\n",
-		"- [ ] <div class=x\n",
-		"- [x] <!doctype html\n",
-		"1. [ ] <script x\n",
-		"> - [ ] </div\n",
+		{"- [ ] a\\\n  \\<!-- todo later\n", "* [ ] a\\\n  \\<!-- todo later\n"},
+		{"- [ ] a\n\n  \\<div class=x\n", "* [ ] a\n\n  \\<div class=x\n"},
+		// Text right after a task item's checkbox is read inside the item's paragraph, and the
+		// engine writes its `<` escaped, which reads back as the same text.
+		{"- [ ] <!-- todo later\n", "* [ ] \\<!-- todo later\n"},
+		{"- [ ] <div class=x\n", "* [ ] \\<div class=x\n"},
+		{"- [x] <!doctype html\n", "* [x] \\<!doctype html\n"},
+		{"1. [ ] <script x\n", "1. [ ] \\<script x\n"},
+		{"> - [ ] </div\n", "> * [ ] \\</div\n"},
 	}
-	markdowns = append(markdowns, asIs...)
+	for _, row := range writtenRows {
+		markdowns = append(markdowns, row.markdown)
+	}
 	docs := make([]*Node, len(markdowns))
 	rendered := make([]string, len(markdowns))
 	for index, markdown := range markdowns {
@@ -513,8 +530,8 @@ func TestALinkReadFromABareAddressAfterPunctuationIsWrittenBack(t *testing.T) {
 			t.Errorf("%q reads in Go as %s, is written as %q, which reads back in Go as %s (%v) and in the engine as %s",
 				markdown, readingSummary(docs[index]), rendered[index], readingSummary(back), err, readingSummary(readings[index]))
 		}
-		if index >= len(markdowns)-len(asIs) && rendered[index] != markdown {
-			t.Errorf("%q is written back as %q, want it as it is", markdown, rendered[index])
+		if row := index - (len(markdowns) - len(writtenRows)); row >= 0 && rendered[index] != writtenRows[row].written {
+			t.Errorf("%q is written back as %q, want %q", markdown, rendered[index], writtenRows[row].written)
 		}
 	}
 }
@@ -828,19 +845,24 @@ func TestReferencesInEveryValueRenderAndReadBackInBothParsers(t *testing.T) {
 	t.Logf("%d trees rendered and read back", len(trees))
 }
 
-// A stored document whose markdown already reads back as its tree must render to the same bytes,
-// so a write that changes nothing changes no byte: a name the engine does not know in a title and
-// an address, an `&` opening no reference in a title, and text whose `&amp;` spells `&amp;` keep
-// their spelling.
+// A stored document whose markdown already reads back as its tree is written as the engine's
+// spelling of that tree, which reads back as the same tree: a name the engine does not know in a
+// title and an address, an `&` opening no reference in a title, and text whose `&amp;` spells
+// `&amp;`, each with that `&` escaped.
 func TestReferenceSpellingsThatReadBackRenderUnchanged(t *testing.T) {
 	t.Parallel()
-	for _, markdown := range []string{"[a](u \"&foo;\")\n", "![a](u&foo;)\n", "[a](u \"AT&T\")\n", "Plain &amp;amp; end.\n"} {
-		doc, err := Parse(markdown)
+	for _, test := range []struct{ markdown, written string }{
+		{"[a](u \"&foo;\")\n", "[a](u \"\\&foo;\")\n"},
+		{"![a](u&foo;)\n", "![a](u\\&foo;)\n"},
+		{"[a](u \"AT&T\")\n", "[a](u \"AT\\&T\")\n"},
+		{"Plain &amp;amp; end.\n", "Plain \\&amp; end.\n"},
+	} {
+		doc, err := Parse(test.markdown)
 		if err != nil {
-			t.Fatalf("Parse(%q): %v", markdown, err)
+			t.Fatalf("Parse(%q): %v", test.markdown, err)
 		}
-		if rendered, err := Render(doc); err != nil || rendered != markdown {
-			t.Errorf("Render(Parse(%q)) = %q (%v), want it unchanged", markdown, rendered, err)
+		if rendered, err := Render(doc); err != nil || rendered != test.written {
+			t.Errorf("Render(Parse(%q)) = %q (%v), want %q", test.markdown, rendered, err, test.written)
 		}
 	}
 }

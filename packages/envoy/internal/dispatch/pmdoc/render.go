@@ -309,10 +309,7 @@ func holdsLineBreakToWrite(nodes []*Node) bool {
 
 // nulAsReplacement is text with each U+0000 written as U+FFFD, which is what CommonMark reads the
 // character as (§2.3 Insecure characters), so no markdown carries one back; PostgreSQL's text and
-// jsonb cannot store one either. Every reader of a caller's markdown reads the character that way
-// too, as the browser editor's parser does, where it takes the caller's bytes in (parseUnstamped,
-// readInline): goldmark keeps a U+0000 in the tree it builds, so a write holding one would
-// otherwise be accepted into a tree whose rendering holds U+FFFD instead.
+// jsonb cannot store one either.
 //
 // A browser's edit can still put one in a live document, past every check a route makes, so text
 // Dispatch takes from a document's tree passes through this: its rendering (asWritten), an anchor's
