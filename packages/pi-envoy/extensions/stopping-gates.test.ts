@@ -9,7 +9,7 @@ import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
 import { REPLAY_STATE_ENTRY } from "../src/missed-messages";
-import { SHUTDOWN_RELEASE_MS } from "../src/session-shutdown";
+import { SHUTDOWN_DEADLINE_MS, SHUTDOWN_RELEASE_MS } from "../src/session-shutdown";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
@@ -18,6 +18,7 @@ import {
   sessionContext,
   settle,
   useExtensionHarness,
+  watchdogLine,
 } from "../test/extension-harness";
 import { claimGranted, inRow, response, responseWithRegistration } from "../test/listener-stand-in";
 import type { SessionContext } from "../test/stand-in-host";
@@ -672,21 +673,40 @@ test(
 );
 
 /**
- * Each line the host's logger is handed while `logging()` reads true, debug lines apart, as
- * `<level> <message>`; `stop` ends the recording.
+ * Each record the host's logger is handed while `logging()` reads true, debug records apart;
+ * `stop` ends the recording.
  */
-function logLines(logging: () => boolean): { readonly lines: string[]; readonly stop: () => void } {
-  const lines: string[] = [];
+function logLines(logging: () => boolean): {
+  readonly lines: logger.LogEvent[];
+  readonly stop: () => void;
+} {
+  const lines: logger.LogEvent[] = [];
   const stop = logger.registerLogSink((entry) => {
-    if (logging() && entry.level !== "debug") lines.push(`${entry.level} ${entry.message}`);
+    if (logging() && entry.level !== "debug") lines.push(entry);
   });
   return { lines, stop };
+}
+
+/**
+ * The stop's records apart from its watchdog's: the one `stopped` transition a session whose
+ * watchdog was armed writes once its stop has run, at info with no episode open. Every other
+ * record of the extension's own goes through the tell gate, which drops it once the stop began,
+ * so what is left is the stop's own failure alone.
+ */
+function stopRecords(lines: readonly logger.LogEvent[]) {
+  const transitions = lines.filter((line) => line.message.startsWith("envoy-watchdog:"));
+  return {
+    others: lines.filter((line) => !line.message.startsWith("envoy-watchdog:")),
+    stopped: transitions.filter((line) => watchdogLine(line.message)?.action === "stopped"),
+    transitions,
+  };
 }
 
 // The stop's own lines are written while the stop runs: the stop writes them to the host's logger,
 // which no tell gate holds (`releaseRoleClaims`, `HandBackLedger.handBackAll`), and every line of
 // the extension's own goes through the gate, which drops it then. So a stop whose hand-back the
-// listener refuses logs that line and no other.
+// listener refuses logs that failure, naming the session and the role's topic, and its watchdog's
+// one terminal transition, and no other line. The rows read what each line names, not its words.
 //
 // The stop writes one more line of its own when its DELETE is still on the wire at its deadline
 // (`SHUTDOWN_DEADLINE_MS`, a timer of this process): on the real clock, a host slow enough put that
@@ -716,9 +736,16 @@ test(
         clock.waitOn("the stop", fixture.handlers.get("session_shutdown")?.({}, context))
       );
 
-      expect(log.lines).toEqual([
-        "warn envoy: the stop did not hand back a role this process held",
-      ]);
+      const { others, stopped, transitions } = stopRecords(log.lines);
+      expect(others).toHaveLength(1);
+      expect(others[0]?.level).toBe("warn");
+      expect(others[0]?.context).toMatchObject({
+        sessionID: "ses_stop_hand_back_refused",
+        topic: "notifications.role.reviewer",
+      });
+      expect(stopped).toHaveLength(1);
+      expect(stopped[0]?.level).toBe("info");
+      expect(transitions).toEqual(stopped);
     } finally {
       log.stop();
     }
@@ -726,12 +753,12 @@ test(
 );
 
 // The release that has not answered in its share of the stop is left, and the stop says so on the
-// host's logger, which no tell gate holds. The stop runs on the test's clock, as the row above
-// says. Once the release is on the wire, the row moves the clock by the release's share
-// (`SHUTDOWN_RELEASE_MS`), which ends that share, and then holds the clock until the stop has
-// ended, short of the stop's deadline. Neither wait has a bound of turns (`wait`, `waitOn`): each
-// ends at the row's deadline, read in real time, naming the release on the wire or the stop,
-// whichever hangs.
+// host's logger, which no tell gate holds, naming the session and no role's topic. The stop runs on
+// the test's clock, as the row above says. Once the release is on the wire, the row moves the clock
+// by the release's share (`SHUTDOWN_RELEASE_MS`), which ends that share, and then holds the clock
+// until the stop has ended, short of the stop's deadline. Neither wait has a bound of turns
+// (`wait`, `waitOn`): each ends at the row's deadline, read in real time, naming the release on
+// the wire or the stop, whichever hangs.
 test(
   "a stop whose release does not answer in its share of the stop logs the stop's own line, and no other line",
   inRow(async () => {
@@ -757,11 +784,64 @@ test(
         await clock.waitOn("the stop", stopping);
       });
 
-      expect(log.lines).toEqual([
-        "warn envoy: the listener did not answer the release of the role claims in time",
-      ]);
+      const { others, stopped, transitions } = stopRecords(log.lines);
+      expect(others).toHaveLength(1);
+      expect(others[0]?.level).toBe("warn");
+      expect(others[0]?.context).toMatchObject({ sessionID: "ses_stop_release_unanswered" });
+      expect(others[0]?.context).not.toHaveProperty("topic");
+      expect(stopped).toHaveLength(1);
+      expect(stopped[0]?.level).toBe("info");
+      expect(transitions).toEqual(stopped);
     } finally {
       for (const answer of heldReleases.splice(0)) answer();
+      await settle();
+      log.stop();
+    }
+  })
+);
+
+// The watchdog's terminal line comes once the stop's deregistration has settled or been given up,
+// and the stop's deadline does not grow for it. The listener never answers the DELETE, so the stop
+// gives it up at that deadline, a timer of this process, which the row's clock ends.
+test(
+  "a clean stop whose DELETE is never answered writes its one stopped line once it gives the DELETE up, within its deadline",
+  inRow(async () => {
+    const session = "ses_stop_delete_unanswered";
+    let stopBegan = false;
+    const heldDeletes: (() => void)[] = [];
+    const log = logLines(() => stopBegan);
+    const { fixture, context } = await sessionHoldingRole(
+      "stop-delete-unanswered",
+      session,
+      "reviewer",
+      async (path, init) => {
+        if (stopBegan && init?.method === "DELETE" && path === `/v1/sessions/${session}`) {
+          await heldOn(heldDeletes);
+        }
+        return undefined;
+      }
+    );
+    try {
+      stopBegan = true;
+      await onPassClock(async (clock) => {
+        const stopping = fixture.handlers.get("session_shutdown")?.({}, context);
+        await clock.wait("the stop's DELETE on the wire", () => heldDeletes.length > 0);
+        await clock.turns(1_000, "a stopped line written before the DELETE settled");
+        expect(stopRecords(log.lines).transitions).toEqual([]);
+        await clock.stepping("the stop", stopping, SHUTDOWN_DEADLINE_MS);
+      });
+
+      const { stopped, transitions } = stopRecords(log.lines);
+      expect(stopped).toHaveLength(1);
+      expect(stopped[0]?.level).toBe("info");
+      expect(watchdogLine(stopped[0]?.message ?? "")?.fields).toMatchObject({
+        session,
+        restarts: "0",
+        episode_ms: "0",
+      });
+      expect(transitions).toEqual(stopped);
+    } finally {
+      for (const answer of heldDeletes.splice(0)) answer();
       await settle();
       log.stop();
     }

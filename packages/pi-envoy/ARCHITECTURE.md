@@ -10,6 +10,11 @@ the Envoy tools, delivery of the session's messages from the Envoy listener, the
 
 - `src/registration-state.ts`: the session's queues, deadlines, and registration and role state.
 
+- `src/registration-watchdog.ts`: the registration watchdog's state and deadline decisions: when a heartbeat has gone a whole window with neither an accepted registration nor a tick, and when the next reading and the next retry are due.
+  It sets no timer and writes no line: `extensions/envoy.ts` integrates it with the session's timers, each heartbeat's generation, the registration queues, the stop, and where each transition is written.
+  `src/registration-watchdog-log.ts` formats fixed transition fields and classifies registration failures into a closed set of reasons.
+  Its output contains no raw error, URL, header or token.
+
 - `src/envoy-session.ts`: the sessions each top-level instance publishes, through which a `task` subagent finds its parent's reply address.
   A task subagent registers no session of its own; replies arrive at the parent's session and the parent forwards them to the subagent's `agent://` address.
 

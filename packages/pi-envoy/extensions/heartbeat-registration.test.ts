@@ -4,11 +4,10 @@
 // stays under 1,000 lines. Their `describe` is "envoy OMP extension", the one `envoy.test.ts`
 // uses, so a row's full name is the same in every file. Both files share one harness
 // (`../test/extension-harness`).
-import { beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import type { ExecFn } from "@legion/envoy-client/dispatch-cwd";
 import type { TmuxPlace, TmuxPlaceReading } from "@legion/envoy-client/tmux-place";
 import { onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
-import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -37,11 +36,6 @@ import {
   stillOn,
 } from "../test/listener-stand-in";
 import type { SessionContext } from "../test/stand-in-host";
-
-restoreEnvironment(["ENVOY_HEARTBEAT_STOP_AFTER_MS"]);
-beforeEach(() => {
-  delete process.env.ENVOY_HEARTBEAT_STOP_AFTER_MS;
-});
 
 useExtensionHarness();
 

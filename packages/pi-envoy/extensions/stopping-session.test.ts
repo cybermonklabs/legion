@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { until } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
 
 // What a session does with its role claims when its process stops (R16 of
@@ -203,6 +205,8 @@ interface Instance {
   readonly entries: readonly unknown[];
   /** What `envoy_role_set` answered, where the instance claimed a role. */
   readonly claim: string | undefined;
+  /** All the process writes to its standard error, once it has ended. */
+  readonly stderr: Promise<string>;
 }
 
 const children = new Set<Subprocess>();
@@ -251,13 +255,16 @@ async function readyLine(
   );
 }
 
-/** Starts one instance of the extension on `listener`, in a process and a home of its own. */
+/** Starts one instance of the extension on `listener`, in a process and a home of its own. With
+ *  `heartbeat`, the host runs its heartbeat interval every 200 ms, under a watchdog window of 1 s,
+ *  so the heartbeat ticks inside every window. */
 async function startInstance(
   listener: FakeListener,
   options: {
     readonly mode: "rpc" | "interactive";
     readonly role?: string;
     readonly transcript?: readonly unknown[];
+    readonly heartbeat?: boolean;
   }
 ): Promise<Instance> {
   const scratch = mkdtempSync(join(tmpdir(), "envoy-stopping-session-"));
@@ -284,6 +291,13 @@ async function startInstance(
       STOPPING_SESSION_MODE: options.mode,
       STOPPING_SESSION_ROLE: options.role ?? "",
       STOPPING_SESSION_TRANSCRIPT: JSON.stringify(options.transcript ?? []),
+      ...(options.heartbeat === true
+        ? {
+            STOPPING_SESSION_HEARTBEAT: "armed",
+            ENVOY_HEARTBEAT_MS: "200",
+            ENVOY_REGISTRATION_WATCHDOG_MS: "1000",
+          }
+        : {}),
     },
     stdin: "ignore",
     stdout: "pipe",
@@ -296,7 +310,7 @@ async function startInstance(
     readonly entries: readonly unknown[];
     readonly claim?: string;
   };
-  return { child, entries: ready.entries, claim: ready.claim };
+  return { child, entries: ready.entries, claim: ready.claim, stderr };
 }
 
 /** Sends the instance SIGTERM and waits for it to end: its status, and how long it took. */
@@ -387,5 +401,29 @@ describe("a stopping session gives back its role claims before it deletes its re
     ]);
     expect(listener.claims.get(ROLE)).toEqual({ session: SESSION, instance: firstInstance });
     expect((await stopWithSigterm(second)).status).toBe(143);
+  }, 60_000);
+
+  // The listener never answers the stop's release, so the stop waits its share for it while the
+  // heartbeat's interval goes on firing and the watchdog is armed. From the stop's first call, the
+  // release, to the process's end, nothing registers. In RPC mode the stop writes its watchdog's one
+  // terminal line on the process's standard error, naming the session and the process spawned.
+  test("a SIGTERM's stop that waits on the listener lets no watchdog register", async () => {
+    useRowGuard(60_000);
+    const listener = startListener({ releaseAnswers: false });
+    const instance = await startInstance(listener, { mode: "rpc", role: ROLE, heartbeat: true });
+    const started = registeredInstances(listener).length;
+    await until(
+      "a registration of the heartbeat's own tick",
+      () => registeredInstances(listener).length > started
+    );
+
+    expect((await stopWithSigterm(instance)).status).toBe(143);
+    const release = listener.calls.findIndex((call) => call.kind === "release");
+    expect(listener.calls.slice(release).map((call) => call.kind)).toEqual(["release", "delete"]);
+    const stopped = (await instance.stderr)
+      .split("\n")
+      .filter((line) => line.startsWith("envoy-watchdog: stopped "));
+    expect(stopped).toHaveLength(1);
+    expect(stopped[0]).toContain(`session=${SESSION} pid=${instance.child.pid} `);
   }, 60_000);
 });
