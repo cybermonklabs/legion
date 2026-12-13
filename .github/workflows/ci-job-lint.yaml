@@ -10,15 +10,12 @@ name: CI job lint
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
-# The remaining native checks run through the harness pool. Its wait judges every queued command.
-# The two graph-audit commands use the shared Bazel-server lock and per-check bounds.
-# They remain outside Bazel tests because they query Bazel themselves.
-# The migrated lint, contract and release checks run through the configured-plan action after
-# the required pool ends, so no graph audit waits behind an enclosing Bazel test.
-# Setup, base fetches and Go cache restores retain their existing order.
-# The boundary step ends before the report starts because both use golangci-lint's execution lock.
+# Graph audits query Bazel themselves, so they stay outside Bazel tests and use the shared
+# Bazel-server lock. Configured lint, contract and release checks wait for the required pool
+# to end so no graph audit waits behind an enclosing Bazel test.
+# The boundary step ends before the quality report starts because both use golangci-lint's
+# execution lock.
 # The report-only quality report runs in a second pool of its own, in
 # $RUNNER_TEMP/harness-pool/quality, a directory the job's pool does not read, with a wait of its
 # own under continue-on-error: it runs beside the required checks, and nothing it does, a failure,
@@ -100,7 +97,6 @@ jobs:
       # its fetches have a depth, and two fetches with a depth into one .git at once fail on
       # .git/shallow.lock. The condition tests `github.event_name`, as ShellCheck's does, and holds
       # `!cancelled()` as ShellCheck's does, so an earlier failure does not remove its base.
-      # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find main's commit under this merge group
         id: base
         if: ${{ !cancelled() && github.event_name == 'merge_group' }}
@@ -168,8 +164,7 @@ jobs:
       # the script harnesses and judge them" is their verdict and prints each one's log. A
       # multi-line script is the body of a shell function, pooled_<entry>, which the step exports
       # and queues under `bash -e`, as GitHub runs a step's own script: nothing of it expands before
-      # the pool runs it, and actionlint's ShellCheck reads it as code
-      # (.github/ci-notes/ci.md#the-harness-pool says why).
+      # the pool runs it, and actionlint's ShellCheck reads it as code.
       # Only on a merge group, the one event this job runs on that has a base to compare with
       # (the job skips a pull request): this job also runs on the bypass check's dispatched run at
       # main's tip, where the change has already merged. The condition reads the event and the
@@ -177,10 +172,11 @@ jobs:
       # The synchronous base fetch above supplies ShellCheck's base. On a merge group it is
       # main's commit under the group, so every entry ahead of this one is included.
       # This pooled command never fetches a commit.
-      # why: .github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate
       # One ShellCheck process per file, 1 CPU each. A file of 400 KiB or more runs alone, capped
       # at the runner's available memory less 1 GiB; the rest run 32 to a container, capped at
       # 4 GiB each, as many at once as the available memory holds and no more than the CPUs.
+      # --norc and no -x make each file's result depend on that file alone, so a change to one file
+      # cannot add an error to another.
       - name: Check every shell file the change adds or edits with ShellCheck at error severity
         if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}
         env:
@@ -233,14 +229,12 @@ jobs:
       # config or test file that Biome would rewrite fails here instead of on the next person who
       # runs it. The script runs `biome check .` with every diagnostic shown, and also fails on each
       # file Biome skips for its size, which Biome reports only in a warning while it exits 0.
-      # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Check the whole tree with Biome
         env:
           CHECK_CLASS: quality
         run: .github/scripts/harness-pool.sh start check-biome-tree .github/scripts/check-biome-tree.sh
 
 
-      # why: .github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate
       - name: Check every tracked path has a quality class
         if: ${{ !cancelled() }}
         env:
@@ -277,7 +271,7 @@ jobs:
       # Restored only when the notices step and the release-path check run, and here, before every
       # step that can run go, in a plain step that ends before the first of them is queued: a go
       # build before it leaves module files read-only, which tar cannot replace.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       #
       # The runner's architecture comes before the OS in this family's key, where the other Go
       # families put it after: the entry holds go-licenses, a program of the runner that built it,
@@ -335,7 +329,6 @@ jobs:
       # and 27 s (step-directories-declared) in the same pod (ignored-directories-untracked reads
       # git ls-files and REPO.bazel alone, < 1 s); 10 minutes leaves a cold runner's first load of
       # the graph its room (the image trigger check took 113 s of such a load, cold).
-      # why: .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel
       - name: Check every job's units, step files, lock and pin inputs and Go name lists against the Bazel graph
         env:
           CHECK_CLASS: quality
@@ -366,7 +359,6 @@ jobs:
       # two never run at once: this step replaces the directory the report runs golangci-lint
       # from, and golangci-lint's execution lock refuses a second concurrent run. It runs
       # golangci-lint for `prove` and then for the lint, one after the other.
-      # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
       # why: .github/ci-notes/ci-job-lint.md#why-the-boundary-step-ends-before-the-quality-report-starts
       - name: Dispatch reaches Envoy through public packages
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
@@ -395,7 +387,6 @@ jobs:
           if [ -n "$patterns" ]; then "$golangci" run -c .golangci-boundaries.yml $patterns || status=1; else echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing"; status=1; fi
           exit "$status"
 
-      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       # A plain step after the go-notices restore, which runs while the pool works: it writes only
       # the binary, which git ignores and the report step below alone runs, and Go's caches.
       - id: quality-build
@@ -412,7 +403,6 @@ jobs:
         continue-on-error: true
         run: git worktree add --detach "$RUNNER_TEMP/quality-head" HEAD
 
-      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       # Queued in a pool of its own, in $RUNNER_TEMP/harness-pool/quality: the job's pool counts
       # and judges only the entries of its own directory, so the report runs beside the required
       # checks and only its own wait below, under continue-on-error, judges it. --minutes 15 is the
@@ -517,7 +507,6 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       # The report's conclusion is beside check-summary.md: success, neutral (a PARTIAL row and no
       # FAILED one) or failure (a FAILED row, or a path with no class or an unknown one). A report
       # its 15-minute bound ended wrote none, and is posted as failure. After the quality report's

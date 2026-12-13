@@ -11,7 +11,6 @@
 #                              .github/ci/configurations.json (read through
 #                              bazel_patterns.configured_units).
 #                              A policy-only native fallback needs no execution unit.
-#                              (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
 #                              Each config a
 #                              bazel-test step of a unit names among its flags (--config=<x>) is
 #                              a config of .bazelrc, and each config of .bazelrc but ci is named
