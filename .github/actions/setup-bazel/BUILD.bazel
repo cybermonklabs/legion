@@ -1,7 +1,10 @@
 load("//bazel/sh:defs.bzl", "harness_test")
 
 exports_files(
-    ["action.yml", "bootstrap.sh"],
+    [
+        "action.yml",
+        "bootstrap.sh",
+    ],
     visibility = [
         "//.github/scripts:__pkg__",
         "//bazel:__pkg__",
