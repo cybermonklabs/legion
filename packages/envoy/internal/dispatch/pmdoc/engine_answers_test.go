@@ -1,11 +1,12 @@
 package pmdoc
 
 // testdata/engine-answers.json holds the browser editor's answer to each question these tests ask:
-// markdown readings, readings of a markdown a test names (named-markdown, whose input is the JSON
-// text of {"name": …, "markdown": …}, so that a test of packages/proof-editor finds a Go writing
-// by that name), decodes, one edit, the entity names, the markdown the live Proof
-// editor writes for a document's JSON (serialize) and the markdown its headless engine writes for
-// one (serialize-headless), each beside its input. gen.ts writes the fixture, and `bun run check`
+// markdown readings, block-level readings of a markdown (markdown-blocks), readings of a markdown
+// a test names (named-markdown, whose input is the JSON text of {"name": …, "markdown": …}, so
+// that a test of packages/proof-editor finds a Go writing by that name), decodes, one edit, the
+// entity names, the markdown the live Proof editor writes for a document's JSON (serialize) and
+// the markdown its headless engine writes for one (serialize-headless), each beside its input.
+// gen.ts writes the fixture, and `bun run check`
 // (envoy-go-build's "Check pmdoc fixtures are up to date" step) fails when an answer is stale. No
 // Go test runs Bun. gen/engine-answers.sh sets PMDOC_ENGINE_QUESTIONS to record the questions for
 // regeneration.
@@ -138,6 +139,45 @@ func engineTreeReadings(t *testing.T, kind string, inputs []string) []*Node {
 			t.Fatalf("engine %s answer for %.80q: %v", kind, inputs[index], err)
 		}
 		readings[index] = diffTree(&reading)
+	}
+	return readings
+}
+
+// engineBlock is one block of the browser editor's block-level reading of a markdown, or one HTML
+// node inside a paragraph or a heading. Holders names each node that holds it from the root's
+// first child down, a typed block as `containerDirective:` and its name; Flow tells a block of
+// HTML from HTML inside a line; Text is an HTML or code node's value, or a paragraph's or a
+// heading's text with each other inline node as `<type>`.
+type engineBlock struct {
+	Path    string   `json:"path"`
+	Holders []string `json:"holders"`
+	Type    string   `json:"type"`
+	Flow    bool     `json:"flow"`
+	Text    string   `json:"text"`
+}
+
+// engineBlockReadings returns the browser editor's `markdown-blocks` answer for each markdown: the
+// blocks of its Markdown tree as they stand before the editor draws a block of HTML as a
+// paragraph holding one HTML node, the one point where a block of HTML and HTML inside a line
+// still differ (packages/proof-editor/tests/markdown-blocks.ts). A markdown the editor could not
+// read fails the test.
+func engineBlockReadings(t *testing.T, markdowns []string) [][]engineBlock {
+	t.Helper()
+	const kind = "markdown-blocks"
+	answers := answerEngineQuestions(t, kind, markdowns...)
+	readings := make([][]engineBlock, len(markdowns))
+	for index, answer := range answers {
+		var reading struct {
+			Blocks []engineBlock `json:"blocks"`
+			Err    *string       `json:"err"`
+		}
+		if err := json.Unmarshal(answer, &reading); err != nil {
+			t.Fatalf("engine %s answer for %.80q: %v", kind, markdowns[index], err)
+		}
+		if reading.Err != nil {
+			t.Fatalf("engine %s answer for %.80q: %s", kind, markdowns[index], *reading.Err)
+		}
+		readings[index] = reading.Blocks
 	}
 	return readings
 }

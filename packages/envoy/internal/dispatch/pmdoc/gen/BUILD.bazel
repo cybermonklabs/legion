@@ -17,7 +17,7 @@ bun_script_test(
 # Job envoy-go-build (unit envoy-go-build/envoy-go-build): `bunx tsc --noEmit -p
 # internal/dispatch/pmdoc/gen` from packages/envoy, which checks every generator script, those
 # the fixture check does not run among them. gen/engine.ts and gen/gen.ts import the proof
-# editor's headless and reading entry points, whose sources import @legion/contracts and its
+# editor's headless, reading and testing entry points, whose sources import @legion/contracts and its
 # Dispatch API modules. The root postinstall writes them, and the install of
 # bazel/bun/repositories.bzl does not run it (--ignore-scripts), so GEN_API writes them in the
 # copy first. tsconfig.json maps no path of a package it resolves through that package's

@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { createProofEditor } from "@legion/proof-editor";
 import { documentFromJSON } from "@legion/proof-editor/document-json";
 import { readDocument } from "@legion/proof-editor/reading";
+import { readMarkdownBlocks } from "@legion/proof-editor/testing";
 import { Window } from "happy-dom";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { Transform } from "prosemirror-transform";
@@ -624,6 +625,16 @@ function readNamedMarkdown(input: string) {
   }
   return readMarkdown(markdown);
 }
+// A `markdown-blocks` question's answer is the editor's block-level reading of the markdown, before
+// it draws a block of HTML as a paragraph holding one HTML node: each block's holders, and whether
+// each HTML node is a block of HTML or HTML inside a line, which the drawn document does not show.
+function readBlocks(input: string) {
+  try {
+    return { blocks: readMarkdownBlocks(input) };
+  } catch (error) {
+    return { err: String(error) };
+  }
+}
 const answerers = {
   decode: { inputs: new Set<string>(), run: (input: string) => decodeUpdate(schema, input) },
   edit: {
@@ -632,6 +643,7 @@ const answerers = {
   },
   "entity-names": { inputs: new Set([""]), run: () => names },
   markdown: { inputs: new Set<string>(), run: readMarkdown },
+  "markdown-blocks": { inputs: new Set<string>(), run: readBlocks },
   "named-markdown": { inputs: new Set<string>(), run: readNamedMarkdown },
   serialize: { inputs: new Set<string>(), run: writeWithProofEditor },
   "serialize-headless": { inputs: new Set<string>(), run: writeWithHeadlessProof },

@@ -1,8 +1,8 @@
 /**
  * `@legion/proof-editor/testing`: what a host's tests build schemas, states, views, Yjs documents
- * and the transport's frames and stores with, so a host that reaches the editor stack only through
- * this package can still test against it, and the editing entry (`.`) carries none of it. A page
- * never imports it.
+ * and the transport's frames and stores with, and the editor's block-level reading of a markdown
+ * (`readMarkdownBlocks`), so a host that reaches the editor stack only through this package can
+ * still test against it, and the editing entry (`.`) carries none of it. A page never imports it.
  */
 
 export { macBaseKeymap } from "@milkdown/kit/prose/commands";
@@ -36,3 +36,4 @@ export {
   typeParagraph,
   varBytes,
 } from "../tests/pending-fixture";
+export { type MarkdownBlock, readMarkdownBlocks } from "../tests/markdown-blocks";
