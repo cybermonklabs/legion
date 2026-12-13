@@ -34,8 +34,6 @@ done
 readonly admin_url="postgres://postgres:dispatch@127.0.0.1:${port}/postgres?sslmode=disable"
 readonly database_url="postgres://postgres:dispatch@127.0.0.1:${port}/${database}?sslmode=disable"
 
-# wait_for_server waits up to 120 seconds for the server on the port to answer, and says whether
-# it did.
 wait_for_server() {
   local _
   for _ in $(seq 1 120); do
@@ -101,7 +99,6 @@ if ! docker container inspect "$container" >/dev/null 2>&1; then
   # the container's volume, outside that memory.
   docker run -d --name "$container" --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -p "127.0.0.1:${port}:5432" ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7 -c pg_textsearch.compress_segments=off >/dev/null
 else
-  # Existing containers passed the stopped-command or running-server check above.
   docker start "$container" >/dev/null
 fi
 if ! wait_for_server; then
