@@ -255,22 +255,50 @@ check "fails" "$(is "$status" 1)"
 check "names the target whose result is absent" \
   "$(contains "$out" '//packages/dispatch:e2e_references_shard_1')"
 
+# Bazel places undeclared outputs beneath the test's own test.outputs directory. Only the
+# file URI is escaped; the declared output name and restored destination stay literal.
+native_output_fixture() {
+  local dir live
+  dir=$(output_fixture "$1" 1 full "${2:-remote}")
+  live="$dir/live/testlogs/packages/dispatch/e2e_full_shard_1"
+  printf '\211PNG\r\n\032\n\000attachment bytes\n' > "$dir/source/test-results/reading pane-rewriting.png"
+  printf '\000percent, plus, hash and UTF-8\n' > "$dir/source/test-results/100%20+hash#café.png"
+  mkdir -p "$live/test.outputs"
+  cp -R "$dir/source/." "$live/test.outputs/"
+  cp "$dir/source/test.log" "$live/test.log"
+  jq --arg live "$live" \
+    'def fileuri: "file://" + (split("/") | map(@uri) | join("/"));
+     .testResult.testActionOutput += [
+       {name: "test.outputs/test-results/reading pane-rewriting.png"},
+       {name: "test.outputs/test-results/100%20+hash#café.png"}
+     ] |
+     .testResult.testActionOutput |= map(.uri = (($live + "/" + .name) | fileuri))' \
+    "$dir/bep.json" > "$dir/mapped.json"
+  mv "$dir/mapped.json" "$dir/bep.json"
+  echo "$dir"
+}
+
+echo "case: native full-lane outputs restore escaped attachment URIs to literal names"
+dir=$(native_output_fixture escaped-native executed)
+run_outputs "$dir" 1 full
+check "restores successfully" "$(is "$status" 0)"
+for file in "test-results/reading pane-rewriting.png" "test-results/100%20+hash#café.png"; do
+  check "restores $file byte for byte" \
+    "$(cmp -s "$dir/source/$file" "$dir/restored/$file" && echo true || echo false)"
+done
+
 # The shared action keeps the first invocation here before a daily fresh run overwrites
 # live Bazel testlogs. Its retained output, not that newer live file, belongs to this BEP.
 snapshot_fixture() {
   local dir live snapshot
-  dir=$(output_fixture "$1" 1 full remote)
+  dir=$(native_output_fixture "$1")
   live="$dir/live/testlogs/packages/dispatch/e2e_full_shard_1"
   snapshot="$dir/testlogs/packages/dispatch/e2e_full_shard_1"
-  mkdir -p "$live/test.outputs" "$snapshot" "$dir/daily"
-  cp -R "$dir/source/." "$live/test.outputs/"
-  cp "$dir/source/test.log" "$live/test.log"
+  mkdir -p "$snapshot" "$dir/daily"
   cp -R "$live/." "$snapshot/"
-  jq --arg live "$live" \
-    '.testResult.testActionOutput |= map(.uri = ("file://" + $live + "/" + .name))' \
-    "$dir/bep.json" > "$dir/mapped.json"
-  mv "$dir/mapped.json" "$dir/bep.json"
   echo "fresh execution" > "$live/test.outputs/leg-report/blob-report/report-shard-1.zip"
+  echo "fresh attachment" > "$live/test.outputs/test-results/reading pane-rewriting.png"
+  echo "fresh escaped attachment" > "$live/test.outputs/test-results/100%20+hash#café.png"
   echo "$dir"
 }
 
@@ -280,6 +308,12 @@ run_outputs "$dir" 1 full
 check "restores successfully" "$(is "$status" 0)"
 check "does not borrow the fresh invocation's live output" \
   "$(is "$(cat "$dir/restored/leg-report/blob-report/report-shard-1.zip")" "full shard-1 blob")"
+check "restores the retained spaced attachment byte for byte" \
+  "$(cmp -s "$dir/source/test-results/reading pane-rewriting.png" \
+    "$dir/restored/test-results/reading pane-rewriting.png" && echo true || echo false)"
+check "restores the retained escaped attachment byte for byte" \
+  "$(cmp -s "$dir/source/test-results/100%20+hash#café.png" \
+    "$dir/restored/test-results/100%20+hash#café.png" && echo true || echo false)"
 
 echo "case: missing retained output cannot borrow an existing fresh output"
 dir=$(snapshot_fixture retained-missing)

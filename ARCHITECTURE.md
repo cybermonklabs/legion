@@ -123,6 +123,7 @@ The identity reader exports them only when a test executes, so they do not enter
 The shard writes blob reports, selected and executed row lists, row counts, sampler readings, store and worker diagnostics, and available traces into `TEST_UNDECLARED_OUTPUTS_DIR`.
 Bazel's Build Event Protocol (BEP) identifies those outputs after execution or test-result reuse.
 The configured action retains the invocation's testlogs beside its BEP, and `.github/scripts/dispatch-browser-shard-outputs.sh` restores only that target's report, diagnostic and trace directories for the existing uploads.
+It percent-decodes a file URI's source path while keeping the BEP output name as the destination.
 The restorer clears those upload directories between lanes, requires the shard's reports and storage receipts, and fails when Bazel has not materialized a required output.
 It prefers retained first-invocation testlogs over live testlogs that a fresh comparison could replace.
 

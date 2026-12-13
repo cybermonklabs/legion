@@ -63,6 +63,10 @@ while IFS=$'\t' read -r name uri log; do
     *) continue ;;
   esac
   source=${uri#file://}
+  # Bazel percent-encodes a file URI's path, such as a space in an attachment name.
+  if [[ $source == *%* ]]; then
+    source=$(python3 -c 'import sys, urllib.parse; sys.stdout.buffer.write(urllib.parse.unquote_to_bytes(sys.argv[1]))' "$source")
+  fi
   if [ -d "$retained" ]; then
     # The shared action snapshots this invocation before its daily fresh run can overwrite
     # Bazel's live testlogs. Every output is relative to this result's own test.log directory.
