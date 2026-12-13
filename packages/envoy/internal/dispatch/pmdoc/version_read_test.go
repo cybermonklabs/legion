@@ -92,10 +92,8 @@ func TestAVersionReadPlacesEveryBlockWhereThisWriterDoes(t *testing.T) {
 	}
 }
 
-// engineSpelledVersions is testdata/engine-spelled-versions.json: each text of
-// engineSpellingInputs as the editor's Markdown engine writes it, read with ParseRendering and
-// written with RenderWithBlockOffsets by a build whose writer is that engine, with the type and
-// range of each block that writer listed. rendererVersion is that build's RendererVersion.
+// TestWriteEngineSpellings in the engine-writer tree generates this fixture in a Job.
+// Counter-minted ids make the corpus comparison independent of randomly assigned identities.
 func engineSpelledVersions(t *testing.T) []struct {
 	Name     string      `json:"name"`
 	Markdown string      `json:"markdown"`
@@ -160,24 +158,9 @@ func TestAVersionReadPlacesEveryBlockWhereTheEngineWriterDoes(t *testing.T) {
 // under the same parents - and, block by block, whether each reads the same.
 func readPair(t *testing.T, a, b string) []bool {
 	t.Helper()
-	left, err := ReadVersion(a)
-	if err != nil || left == nil {
-		t.Fatalf("%q does not read: %v", a, err)
-	}
-	right, err := ReadVersion(b)
-	if err != nil || right == nil {
-		t.Fatalf("%q does not read: %v", b, err)
-	}
-	if len(left.Blocks) != len(right.Blocks) {
-		t.Fatalf("%q lists %d blocks, %q %d", a, len(left.Blocks), b, len(right.Blocks))
-	}
-	same := make([]bool, len(left.Blocks))
-	for index := range left.Blocks {
-		if left.Blocks[index].Type != right.Blocks[index].Type || left.Blocks[index].Parent != right.Blocks[index].Parent {
-			t.Fatalf("block %d of %q is a %s under %d, of %q a %s under %d", index, a, left.Blocks[index].Type, left.Blocks[index].Parent,
-				b, right.Blocks[index].Type, right.Blocks[index].Parent)
-		}
-		same[index] = left.SameReading(index, right, index)
+	same, why := pairedReadings(a, b)
+	if why != "" {
+		t.Fatal(why)
 	}
 	return same
 }
@@ -241,18 +224,29 @@ func engineSpellingInputs(t *testing.T) map[string]string {
 // writer's of each text, read with this build's parser. Each two-build spelling class (escapes,
 // character references, table padding, bullet markers, rules, empty attributes, autolinks, blank
 // quote lines, a blank line before a sublist), alone and in containers, and the document of every
-// container, must read the same; a corpus text the two writers spell as two trees this build reads
-// apart is counted. A strong mark's two delimiters read the same too.
+// container, must read the same. The refused tables-then-empty-items.md is named separately.
+// A strong mark's two delimiters read the same too.
 func TestTwoSpellingsOfOneTreeReadTheSame(t *testing.T) {
 	t.Parallel()
 	inputs := engineSpellingInputs(t)
-	required, corpus, corpusApart := 0, 0, 0
+	required, corpus, refused := 0, 0, 0
 	for _, version := range engineSpelledVersions(t) {
 		input, known := inputs[version.Name]
 		if !known {
 			t.Fatalf("the fixture's %s has no input", version.Name)
 		}
-		tree, err := ParseRendering(input)
+		if engineVersionsThisParserRefuses[version.Name] {
+			if _, err := ReadVersion(version.Markdown); err == nil {
+				t.Errorf("%s: the separately named refused rendering now reads", version.Name)
+			}
+			refused++
+			continue
+		}
+		counter := 0
+		tree, err := ParseRenderingWithBlockIDs(input, func() string {
+			counter++
+			return fmt.Sprintf("spelling-%d", counter)
+		})
 		if err != nil {
 			t.Errorf("%s: %q does not read: %v", version.Name, input, err)
 			continue
@@ -262,48 +256,53 @@ func TestTwoSpellingsOfOneTreeReadTheSame(t *testing.T) {
 			t.Fatal(err)
 		}
 		apart, why := readApart(markdown, version.Markdown)
-		switch {
-		case strings.HasPrefix(version.Name, "corpus "):
-			corpus++
-			if apart {
-				corpusApart++
-				t.Logf("%s: this build's %q and the engine's %q read apart: %s", version.Name, markdown, version.Markdown, why)
-			}
-		case apart:
+		if apart {
 			t.Errorf("%s: this build's %q and the engine's %q read apart: %s", version.Name, markdown, version.Markdown, why)
-		default:
+		} else if strings.HasPrefix(version.Name, "corpus ") {
+			corpus++
+		} else {
 			required++
 		}
 	}
-	t.Logf("required spellings read the same=%d corpus texts=%d read apart=%d", required, corpus, corpusApart)
+	t.Logf("required spellings read the same=%d corpus pairs read the same=%d refused=%d", required, corpus, refused)
 	if apart, why := readApart("A **strong** word.\n", "A __strong__ word.\n"); apart {
 		t.Errorf("a strong mark's two delimiters read apart: %s", why)
 	}
 }
 
-// readApart reports whether a and b, two spellings, read apart: in their blocks' listing, or in
-// the reading of a block, which why names.
 func readApart(a, b string) (bool, string) {
-	left, err := ReadVersion(a)
-	if err != nil || left == nil {
-		return true, fmt.Sprintf("the first does not read: %v", err)
+	same, why := pairedReadings(a, b)
+	if why != "" {
+		return true, why
 	}
-	right, err := ReadVersion(b)
-	if err != nil || right == nil {
-		return true, fmt.Sprintf("the second does not read: %v", err)
-	}
-	if len(left.Blocks) != len(right.Blocks) {
-		return true, fmt.Sprintf("%d blocks against %d", len(left.Blocks), len(right.Blocks))
-	}
-	for index := range left.Blocks {
-		if left.Blocks[index].Type != right.Blocks[index].Type || left.Blocks[index].Parent != right.Blocks[index].Parent {
-			return true, fmt.Sprintf("block %d is a %s under %d against a %s under %d", index, left.Blocks[index].Type, left.Blocks[index].Parent, right.Blocks[index].Type, right.Blocks[index].Parent)
-		}
-		if !left.SameReading(index, right, index) {
-			return true, fmt.Sprintf("block %d, a %s, reads otherwise", index, left.Blocks[index].Type)
+	for index, equal := range same {
+		if !equal {
+			return true, fmt.Sprintf("block %d reads otherwise", index)
 		}
 	}
 	return false, ""
+}
+
+func pairedReadings(a, b string) ([]bool, string) {
+	left, err := ReadVersion(a)
+	if err != nil || left == nil {
+		return nil, fmt.Sprintf("the first does not read: %v", err)
+	}
+	right, err := ReadVersion(b)
+	if err != nil || right == nil {
+		return nil, fmt.Sprintf("the second does not read: %v", err)
+	}
+	if len(left.Blocks) != len(right.Blocks) {
+		return nil, fmt.Sprintf("%d blocks against %d", len(left.Blocks), len(right.Blocks))
+	}
+	same := make([]bool, len(left.Blocks))
+	for index := range left.Blocks {
+		if left.Blocks[index].Type != right.Blocks[index].Type || left.Blocks[index].Parent != right.Blocks[index].Parent {
+			return nil, fmt.Sprintf("block %d is a %s under %d against a %s under %d", index, left.Blocks[index].Type, left.Blocks[index].Parent, right.Blocks[index].Type, right.Blocks[index].Parent)
+		}
+		same[index] = left.SameReading(index, right, index)
+	}
+	return same, ""
 }
 
 // A change of the tree reads as a change of each block holding it, and of no block the change is

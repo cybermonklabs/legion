@@ -9,18 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-)
-
-// respelledThisBuild is a document of blocks this build's writer and the editor's engine spell
-// differently, as this build writes it, and respelledByEngine the same tree as the engine writes it
-// (pmdoc's testdata/engine-spelled-versions.json, "mixed v1").
-const (
-	respelledThisBuild = "See [**RFC** [7231]](https://x.test) for details.\n\n| header |\n| --- |\n| cell |\n\n- a\n- b\n\nfirst\n\n---\n\n" +
-		"> - quoted\n> - list\n\n- outer\n  - inner one\n  - inner two\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n- in\n- callout\n:::\n\nClosing paragraph.\n"
-	respelledByEngine = "See [**RFC** \\[7231\\]](https://x.test) for details.\n\n| header |\n| ------ |\n| cell   |\n\n* a\n* b\n\nfirst\n\n***\n\n" +
-		"> * quoted\n> * list\n\n* outer\n  * inner one\n  * inner two\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n- in\n- callout\n:::\n\nClosing paragraph.\n"
 )
 
 // A version that a build writing with the editor's engine stored, in its own spelling of the tree
@@ -32,6 +23,15 @@ func TestAnOwedPassIndexesAnotherBuildsVersionInItsOwnBytes(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
+	respelledByEngine := refstest.EngineSpelling(t, "mixed v1")
+	initial, err := pmdoc.ParseRendering(respelledByEngine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respelledThisBuild, err := pmdoc.Render(initial)
+	if err != nil {
+		t.Fatal(err)
+	}
 	id := createOwedDocument(t, database, service, "CORE-1", "", "respelled", respelledThisBuild, respelledByEngine)
 	settle(t, database, id)
 	reconcileBlockIndex(t, service, "")
@@ -61,19 +61,27 @@ func TestAnOwedPassIndexesAnotherBuildsVersionInItsOwnBytes(t *testing.T) {
 	}
 
 	const closing, reworded = "Closing paragraph.", "Closing paragraph, reworded."
-	closingAt := strings.Index(rendering, closing)
-	thisBuild := strings.Replace(rendering, closing, reworded, 1)
-	thisBuildBlocks := make([]model.ArtifactBlock, len(blocks))
-	closingID := ""
-	for index, block := range blocks {
-		thisBuildBlocks[index] = block
-		if block.From == closingAt {
-			closingID = block.ID
-		}
-		if block.To >= closingAt+len(closing) {
-			thisBuildBlocks[index].To += len(reworded) - len(closing)
-		}
+	live, err := service.docTree(ctx, id)
+	if err != nil {
+		t.Fatal(err)
 	}
+	tree := *live
+	tree.Children = append([]*pmdoc.Node(nil), live.Children...)
+	last := len(tree.Children) - 1
+	paragraph := *tree.Children[last]
+	word := *paragraph.Children[0]
+	if word.Text != closing {
+		t.Fatalf("last paragraph reads %q, want %q", word.Text, closing)
+	}
+	word.Text = reworded
+	paragraph.Children = []*pmdoc.Node{&word}
+	tree.Children[last] = &paragraph
+	closingID := paragraph.ID()
+	thisBuild, offsets, err := pmdoc.RenderWithBlockOffsets(&tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thisBuildBlocks := offsetBlocks(offsets)
 	engine := strings.Replace(respelledByEngine, closing, reworded, 1)
 	engineBlocks, placed := pmdoc.PlacedIn(engine, thisBuild, thisBuildBlocks)
 	if !placed {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -12,16 +13,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ReadingCounts is how the plan answered the blocks whose reading in place it compared: Same and
-// Different are comparisons made, Unknown is a block it could not place or read, which keeps the
-// byte rule, and Ambiguous is a placement that found more than one block of the row's sum.
-type ReadingCounts struct {
+// Unknown and Ambiguous are disjoint: neither supplies a reading comparison.
+type readingCounts struct {
 	Same, Different, Unknown, Ambiguous int
 }
 
-// ReadingCounts is how the plan answered the readings it compared (ReadingCounts).
-func (b BlockIndexing) ReadingCounts() ReadingCounts {
-	return b.readings
+// StoredVersionBlocks keeps an owed version's index in the bytes that were stored when they
+// read as the supplied rendering. Its next version can then place those rows in the earlier
+// stored text. A version that cannot be placed keeps the supplied rendering and byte fallback.
+func StoredVersionBlocks(stored, rendering string, blocks []model.ArtifactBlock) (string, []model.ArtifactBlock) {
+	if rendering != stored && len(blocks) > 0 {
+		if placed, ok := pmdoc.PlacedIn(stored, rendering, blocks); ok {
+			return stored, placed
+		}
+	}
+	return rendering, blocks
 }
 
 // indexedSource is what an indexing read of the version it indexed: its markdown and, once a plan
@@ -39,11 +45,7 @@ type indexedSource struct {
 // The write's read-back belongs to its exact rendering, so a read of other bytes is not shared,
 // even where those bytes read the same.
 func newIndexedSource(number int, markdown string, supplied *pmdoc.VersionRead) *indexedSource {
-	source := &indexedSource{version: number, markdown: markdown}
-	if supplied != nil && supplied.Markdown == markdown {
-		source.read = supplied
-	}
-	return source
+	return &indexedSource{version: number, markdown: markdown, read: supplied.ForMarkdown(markdown)}
 }
 
 // whole is source's whole read, made on the first call, nil where the parser refuses the
@@ -111,6 +113,50 @@ const (
 	readingDifferent
 )
 
+type plannedReadings struct {
+	readings   []blockReading
+	sums       []blockSumHex
+	containers []string
+	source     *indexedSource
+}
+
+func (b *BlockIndexing) planReadings(ctx context.Context, q store.Queryer, index BlockIndex, markdown string, supplied *pmdoc.VersionRead,
+	nodes []model.ArtifactBlock, fits []bool) (plannedReadings, error) {
+	plan := plannedReadings{
+		readings: make([]blockReading, len(nodes)), sums: make([]blockSumHex, len(nodes)),
+		containers: make([]string, len(nodes)), source: newIndexedSource(b.version, markdown, supplied),
+	}
+	// A slice omits its first line's container prefix. Another renderer can change that
+	// indentation without changing the slice, so its multi-line blocks still need comparison.
+	otherBefore := index.stand.latestOther && index.stand.latestIndexed != nil && *index.stand.latestIndexed == b.version-1
+	parents := blockParents(nodes)
+	changedContexts := make([]bool, len(nodes))
+	var moved []int
+	for at, block := range nodes {
+		body := markdown[block.From:block.To]
+		blockTextSum(&plan.sums[at], body)
+		previous, kept := index.blocks[block.ID]
+		if above := parents[at]; above >= 0 {
+			ancestor, known := index.blocks[nodes[above].ID]
+			changedContexts[at] = changedContexts[above] || !known || ancestor.sum != string(plan.sums[above][:])
+		}
+		if above := placedParent(parents, fits, at); above >= 0 {
+			plan.containers[at] = nodes[above].ID
+		}
+		changedContexts[at] = changedContexts[at] || !kept || previous.parent != plan.containers[at]
+		if kept && fits[at] && previous.node != "" &&
+			(previous.sum != string(plan.sums[at][:]) || (changedContexts[at] || otherBefore) && strings.Contains(body, "\n")) {
+			moved = append(moved, at)
+		}
+	}
+	if len(moved) > 0 {
+		if err := b.movedReadings(ctx, q, index, plan.source, nodes, moved, plan.readings); err != nil {
+			return plannedReadings{}, err
+		}
+	}
+	return plan, nil
+}
+
 // movedReadings answers, for the block at each position of moved among nodes, whether it reads
 // the same in its place now as it read in its place at the version the index stands at. A block's
 // bytes hold the prefix its containers write on its later lines, so the same bytes in another
@@ -126,34 +172,31 @@ const (
 // comes from the two readings alone (SameReading), never from the sums. The block now is the
 // block this version's read lists at the block's own type and range.
 //
-// Each block whose reading cannot be had keeps the byte rule and is counted Unknown: a pass that
-// covers a version no pass indexed, whose block no read of the indexed version can stand for; a
-// row with no node or a broken chain of parents; a version the parser refuses; a step that finds
-// no block of the row's sum; candidates that do not account for all claiming rows or read apart
-// (both also counted Ambiguous); no block of the block's range now.
+// A missing or refused reading is Unknown. Candidate groups with the wrong multiplicity or
+// differing readings are Ambiguous. Neither is equality; an eligible block can still be tried by
+// KeepRespelled.
 func (b *BlockIndexing) movedReadings(ctx context.Context, q store.Queryer, index BlockIndex, source *indexedSource,
-	nodes []model.ArtifactBlock, moved []int) ([]blockReading, error) {
-	answers := make([]blockReading, len(moved))
+	nodes []model.ArtifactBlock, moved []int, answers []blockReading) error {
 	if index.stand.latestIndexed == nil || *index.stand.latestIndexed != b.version-1 {
 		b.readings.Unknown += len(moved)
-		return answers, nil
+		return nil
 	}
 	earlier := index.source
 	if earlier == nil || earlier.version != b.version-1 {
 		markdown, err := versionMarkdown(ctx, q, b.artifactID, b.version-1)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		earlier = &indexedSource{version: b.version - 1, markdown: markdown}
 	}
 	then, now := earlier.whole(), source.whole()
 	if then == nil || now == nil {
 		b.readings.Unknown += len(moved)
-		return answers, nil
+		return nil
 	}
 	placedNow := blocksByPlace(now)
 	claims := rowClaims(index.blocks)
-	for at, position := range moved {
+	for _, position := range moved {
 		node := nodes[position]
 		current, placed := placedNow[readPlace{typ: node.Type, from: node.From, to: node.To}]
 		if !placed || current < 0 {
@@ -169,18 +212,17 @@ func (b *BlockIndexing) movedReadings(ctx context.Context, q store.Queryer, inde
 		switch {
 		case ambiguous:
 			b.readings.Ambiguous++
-			b.readings.Unknown++
 		case previous < 0:
 			b.readings.Unknown++
 		case then.SameReading(previous, now, current):
-			answers[at] = readingSame
+			answers[position] = readingSame
 			b.readings.Same++
 		default:
-			answers[at] = readingDifferent
+			answers[position] = readingDifferent
 			b.readings.Different++
 		}
 	}
-	return answers, nil
+	return nil
 }
 
 // readPlace is a block's type and range in a version's markdown.

@@ -19,8 +19,8 @@ import (
 // owed this build's own mark that the document is owed such a pass (store_owed_at), owedRule the
 // marking rule that set that mark (store_owed_rule, BlockIndexMarkingRule), read only where owed,
 // latest the newest version of document_indexed_versions, nil for a document no release
-// indexed, and latestOther whether another renderer version stored that version, or none stamped
-// it (pmdoc.OtherRenderer).
+// indexed, and latestOther whether that version is not known to be this build's. A pass planned in
+// the same transaction does not know its renderer stamp, so indexedAt leaves latestOther true.
 type blockStand struct {
 	held          bool
 	version       *int
@@ -88,20 +88,20 @@ func (s blockStand) indexedAt(version, rule int) blockStand {
 // between stays.
 func readBlockStand(ctx context.Context, q store.Queryer, artifactID string) (blockStand, error) {
 	var stand blockStand
-	var latestOurs bool
+	var stamp *int
 	if err := q.QueryRow(ctx, `
 		select v.artifact_id is not null, v.version, v.store_version, v.store_owed_at is not null,
 		       coalesce(v.store_owed_rule, 1), latest.version,
-		       coalesce((select a.renderer_version = $2::integer from artifact_versions a
-		                 where a.artifact_id = d.id and a.number = latest.version), false)
+		       (select a.renderer_version from artifact_versions a
+		        where a.artifact_id = d.id and a.number = latest.version)
 		from (select $1::uuid as id) d
 		left join document_block_versions v on v.artifact_id = d.id
 		cross join lateral (select max(i.version) as version from document_indexed_versions i where i.artifact_id = d.id) latest
-	`, artifactID, pmdoc.RendererVersion).Scan(&stand.held, &stand.version, &stand.storeVersion, &stand.owed, &stand.owedRule,
-		&stand.latestIndexed, &latestOurs); err != nil {
+	`, artifactID).Scan(&stand.held, &stand.version, &stand.storeVersion, &stand.owed, &stand.owedRule,
+		&stand.latestIndexed, &stamp); err != nil {
 		return blockStand{}, fmt.Errorf("read the version the blocks of %s stand at: %w", artifactID, err)
 	}
-	stand.latestOther = !latestOurs
+	stand.latestOther = pmdoc.OtherRenderer(stamp)
 	return stand, nil
 }
 

@@ -480,3 +480,9 @@ filegroup(
     srcs = glob(["testdata/corpus/**"]) + ["schema/blocks.json"],
     visibility = ["//.github/ci/jobs:__pkg__"],
 )
+
+# keep
+exports_files(
+    ["testdata/engine-spelled-versions.json"],
+    visibility = ["//packages/envoy/internal/dispatch/refs/refstest:__pkg__"],
+)

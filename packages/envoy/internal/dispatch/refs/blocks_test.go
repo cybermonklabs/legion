@@ -368,10 +368,7 @@ func indexOtherRendererVersionOne(t *testing.T, tx pgx.Tx, artifact, markdown st
 		t.Fatalf("read %q: %v", markdown, err)
 	}
 	stored := respelledVersionBlocks(t, tree, markdown, cuts)
-	insertRenderedVersion(t, tx, artifact, 1, markdown, pmdoc.RendererVersion-1, versionOneAt)
-	if _, won, _, err := IndexBlocks(context.Background(), tx, artifact, 1, versionOneAt, markdown, stored, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
-		t.Fatalf("index version 1 (won %v): %v", won, err)
-	}
+	indexVersion(t, tx, artifact, 1, pmdoc.RendererVersion-1, versionOneAt, markdown, stored)
 	return tree, stored
 }
 
@@ -381,11 +378,7 @@ func indexOtherRendererVersionOne(t *testing.T, tx pgx.Tx, artifact, markdown st
 func indexVersionTwo(t *testing.T, tx pgx.Tx, artifact, markdown string, blocks []model.ArtifactBlock) (time.Time, []Target) {
 	t.Helper()
 	versionTwoAt := versionOneAt.Add(time.Hour)
-	insertRenderedVersion(t, tx, artifact, 2, markdown, pmdoc.RendererVersion, versionTwoAt)
-	moved, won, _, err := IndexBlocks(context.Background(), tx, artifact, 2, versionTwoAt, markdown, blocks, nil, nil, text.Origins{}, TypedFacts{})
-	if err != nil || !won {
-		t.Fatalf("index version 2 (won %v): %v", won, err)
-	}
+	_, moved := indexVersionWithTargets(t, tx, artifact, 2, pmdoc.RendererVersion, versionTwoAt, markdown, blocks)
 	return versionTwoAt, moved
 }
 

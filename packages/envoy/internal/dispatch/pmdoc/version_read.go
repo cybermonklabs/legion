@@ -21,9 +21,18 @@ type VersionRead struct {
 	Markdown string
 	// Blocks is every block a writer lists (RenderWithBlockOffsets), in document order, a block
 	// ahead of the blocks it holds: no list item, no table row, cell or cell paragraph, and no empty
-	// paragraph the writer writes nothing of.
+	// paragraph the writer writes nothing of. Every range equals the writer's listing,
+	// including a quote's trailing marker-only lines.
 	Blocks []ReadBlock
 	nodes  []*Node
+}
+
+// ForMarkdown prevents a cached parse of another spelling or line ending from being shared.
+func (r *VersionRead) ForMarkdown(markdown string) *VersionRead {
+	if r == nil || r.Markdown != markdown {
+		return nil
+	}
+	return r
 }
 
 // ReadBlock is one block of a VersionRead: its node type, where it stands in the markdown read as
@@ -50,8 +59,16 @@ func ReadVersion(markdown string) (*VersionRead, error) {
 // line-ending policy already applied, so sharing does not change how it reads the rendering.
 func readVersion(markdown, parsed string) (*Node, *VersionRead, error) {
 	read := &VersionRead{Markdown: markdown}
-	doc, err := parseMarkdown(blockReader, parsed, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets) {
-		placer := blockPlacer{source: source, read: read, stored: storedOffsets(markdown, parsed, rest, offsets)}
+	doc, err := parseRendering(parsed, nil, read)
+	if err != nil {
+		return nil, nil, err
+	}
+	return doc, read, err
+}
+
+func (r *VersionRead) placing(parsed string) func(*Node, ast.Node, []byte, int, markdownOffsets) {
+	return func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets) {
+		placer := blockPlacer{source: source, read: r, stored: storedOffsets(r.Markdown, parsed, rest, offsets)}
 		front := 0
 		if rest > 0 {
 			unmarked, _ := text.WithoutLeadingMark(parsed)
@@ -59,11 +76,7 @@ func readVersion(markdown, parsed string) (*Node, *VersionRead, error) {
 			front = len(strings.TrimRight(matter, "\n")) - rest
 		}
 		placer.document(doc, root, rest, front)
-	})
-	if err != nil {
-		return nil, nil, err
 	}
-	return doc, read, nil
 }
 
 // SameReading reports whether r's block i and other's block j read as one subtree, wherever each
@@ -110,24 +123,10 @@ func sameBlockReading(a, b *Node) bool {
 	if IsTypedBlock(a.Type) && a.ID() != b.ID() {
 		return false
 	}
-	if !sameRawAttrMap(readingAttrs(a.Type, a.Attrs), readingAttrs(b.Type, b.Attrs)) || !sameWrittenMarks(sortedMarks(a.Marks), sortedMarks(b.Marks)) {
+	if !attrsEqualButBlockID(a.Attrs, b.Attrs) || !sameWrittenMarks(sortedMarks(a.Marks), sortedMarks(b.Marks)) {
 		return false
 	}
 	return slices.EqualFunc(a.Children, b.Children, sameBlockReading)
-}
-
-// readingAttrs is every attribute a read holds of a node but its block id, which SameReading
-// compares apart. tokenAttrs leaves out the attributes the server owns, but the markdown spells
-// them, and a change of them is a change of what the version says.
-func readingAttrs(nodeType string, attrs Attrs) map[string]any {
-	out := make(map[string]any)
-	attrs.BlockID = Attr[string]{}
-	for _, attr := range attrs.appendEntries(nil, nodeType, false) {
-		if attr.value != nil && attr.name != BlockIDAttr {
-			out[attr.name] = canonicalTokenValue(attr.value)
-		}
-	}
-	return out
 }
 
 // blockPlacer lists a parse's blocks into read, each placed by the goldmark block it was
@@ -228,10 +227,7 @@ func (p *blockPlacer) block(parent, node *Node, position int, g ast.Node, above,
 	case *ast.CodeBlock:
 		from, to = p.lines(g)
 	case *typedDirective:
-		from, to = g.opener, g.end
-		if !g.Closed && enclosing >= 0 {
-			to = enclosing
-		}
+		from, to = g.opener, g.endWithin(enclosing)
 		p.children(node, node.Children, g, holder, to)
 	case *ast.Blockquote:
 		item := p.item
@@ -424,7 +420,7 @@ func (p *blockPlacer) emptyAt(container ast.Node) int {
 // the first of its lines holding more than the marker. A quote's marker-only lines ahead of its
 // content are written before the writer records its start.
 func (p *blockPlacer) quoteStart(from int) int {
-	column := from - p.lineStart(from)
+	column := from - lineStart(p.source, from)
 	for from+1 < len(p.source) && len(bytes.TrimRight(p.source[from+1:p.lineEnd(from)], " \t")) == 0 {
 		next := p.nextLine(from)
 		if next <= from || next+column >= len(p.source) || p.source[next+column] != '>' ||
@@ -434,14 +430,6 @@ func (p *blockPlacer) quoteStart(from int) int {
 		from = next + column
 	}
 	return from
-}
-
-// lineStart is where the line offset stands on starts.
-func (p *blockPlacer) lineStart(offset int) int {
-	for offset > 0 && p.source[offset-1] != '\n' {
-		offset--
-	}
-	return offset
 }
 
 // lineEnd is where the line offset stands on ends: its line feed, or the source's end.
@@ -457,10 +445,7 @@ func (p *blockPlacer) lineEnd(offset int) int {
 // (each container's marker kept, every other byte a space): those blank lines are the quote's, and
 // the writer ends the quote after the last of them.
 func (p *blockPlacer) quoteMarkerLines(from, to int) int {
-	start := from
-	for start > 0 && p.source[start-1] != '\n' {
-		start--
-	}
+	start := lineStart(p.source, from)
 	prefix := make([]byte, from-start)
 	for index, char := range p.source[start:from] {
 		prefix[index] = ' '
@@ -469,10 +454,7 @@ func (p *blockPlacer) quoteMarkerLines(from, to int) int {
 		}
 	}
 	for at := p.nextLine(to); at > to && at < len(p.source); at = p.nextLine(at) {
-		end := at
-		for end < len(p.source) && p.source[end] != '\n' {
-			end++
-		}
+		end := p.lineEnd(at)
 		line := p.source[at:end]
 		if !bytes.HasPrefix(line, prefix) || len(line) == len(prefix) || line[len(prefix)] != '>' ||
 			len(bytes.TrimRight(line[len(prefix)+1:], " \t")) > 0 {
@@ -489,19 +471,13 @@ func (p *blockPlacer) lineContentEnd(offset int) int {
 	if offset < 0 {
 		return -1
 	}
-	end := offset
-	for end < len(p.source) && p.source[end] != '\n' {
-		end++
-	}
+	end := p.lineEnd(offset)
 	return p.trimEnd(end, offset)
 }
 
 // nextLine is where the line after the one offset stands on starts, len(source) where none does.
 func (p *blockPlacer) nextLine(offset int) int {
-	for offset < len(p.source) && p.source[offset] != '\n' {
-		offset++
-	}
-	return min(offset+1, len(p.source))
+	return min(p.lineEnd(offset)+1, len(p.source))
 }
 
 // trimEnd is end moved back over line feeds, carriage returns, spaces and tabs, not past floor.
