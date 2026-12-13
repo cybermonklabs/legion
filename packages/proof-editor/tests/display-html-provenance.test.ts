@@ -105,6 +105,29 @@ test("display still reads inline anchors as marks and strict reads still refuse 
         },
       ],
     });
+
+    const nested = host.call({
+      op: "read",
+      markdown: `**Before <span ${attribute}="${kind}" data-id="a" data-by="ai:x">words</span> after**\n`,
+      policy: {
+        softBreaks: "space",
+        rawHtml: "refuse",
+        typedBlocks: "readOnly",
+        mintIds: false,
+      },
+    });
+    if (!("doc" in nested)) throw new Error(JSON.stringify(nested));
+    expect(nested.doc).toMatchObject({
+      content: [
+        {
+          content: [
+            { text: "Before ", marks: [{ type: "strong" }] },
+            { text: "words", marks: [{ type: "strong" }, { type: mark }] },
+            { text: " after", marks: [{ type: "strong" }] },
+          ],
+        },
+      ],
+    });
   }
   const refused = host.call({
     op: "read",

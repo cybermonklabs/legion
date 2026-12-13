@@ -45,17 +45,17 @@ function holdsUnknownSpan(value: string, displayHTML: boolean): boolean {
   return false;
 }
 
-function setAside(node: MdastNode, displayHTML: boolean): void {
-  const flow = displayHTML && phrasingParents[node.type] !== true;
+function setAside(node: MdastNode, displayHTML: boolean, inPhrasing = false): void {
+  const phrasing = displayHTML && (inPhrasing || phrasingParents[node.type] === true);
   for (const child of node.children ?? []) {
     if (
       child.type === "html" &&
       typeof child.value === "string" &&
-      (flow || holdsUnknownSpan(child.value, displayHTML))
+      ((displayHTML && !phrasing) || holdsUnknownSpan(child.value, displayHTML))
     ) {
       child.type = SET_ASIDE;
     } else {
-      setAside(child, displayHTML);
+      setAside(child, displayHTML, phrasing);
     }
   }
 }
@@ -70,9 +70,7 @@ function restore(node: MdastNode): void {
 /** A stored-text display is not a live Markdown import: flow HTML and non-anchor proof kinds
  *  remain raw atoms, so their tags cannot capture following blocks or disappear as empty marks.
  *  Inline comment, suggestion and ask anchors keep their mark reading. */
-export function remarkSetAsideUnknownMarkSpans(
-  options: { readonly displayHTML?: boolean } = {}
-) {
+export function remarkSetAsideUnknownMarkSpans(options: { readonly displayHTML?: boolean } = {}) {
   return (tree: MdastNode): void => setAside(tree, options.displayHTML === true);
 }
 

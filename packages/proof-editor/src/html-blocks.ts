@@ -110,9 +110,7 @@ function drawHtmlBlocks(nodes: MdastNode[], displayHTML: boolean): void {
  * rule where an inline `html` node does not, so a `:::callout` holding a block of HTML stays the
  * typed block it is.
  */
-export function remarkHtmlBlockParagraphs(
-  options: { readonly displayHTML?: boolean } = {}
-) {
+export function remarkHtmlBlockParagraphs(options: { readonly displayHTML?: boolean } = {}) {
   return (tree: MdastNode): void => {
     if (tree.children !== undefined) drawHtmlBlocks(tree.children, options.displayHTML === true);
   };
