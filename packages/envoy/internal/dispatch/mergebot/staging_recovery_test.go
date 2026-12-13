@@ -110,7 +110,7 @@ func TestMergeBotRecoveryAnIncompleteRequiredJobIsNoPass(t *testing.T) {
 		{Name: "test-arm64 (1)", Status: "completed", Conclusion: "cancelled"}}
 	r.step(t)
 	s := r.first(t)
-	if s.Verdict != "" || len(s.Pushes) != 2 || s.Cancels["shard"] != 1 {
+	if s.Verdict != "" || len(s.Pushes) != 2 || s.Cancels["test-arm64 (1)"] != 1 {
 		t.Fatalf("incomplete required work did not remain pending on a new push: %+v", s)
 	}
 }

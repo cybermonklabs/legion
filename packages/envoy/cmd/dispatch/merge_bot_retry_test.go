@@ -118,11 +118,11 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 		case "/repos/" + repo + "/actions/runs/99/attempts/1/jobs":
 			stagingReads.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 3, "jobs": []any{
-				map[string]any{"name": "shard", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "failure",
+				map[string]any{"name": "test-arm64 (1)", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "failure",
 					"completed_at": "2026-12-09T02:00:00Z", "steps": []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure"}}},
-				map[string]any{"name": mergebot.CIOKCheck, "status": "completed", "conclusion": "failure",
+				map[string]any{"name": mergebot.StagingCIOKCheck, "status": "completed", "conclusion": "failure",
 					"steps": []any{map[string]any{"name": "Check every job", "status": "completed", "conclusion": "failure"}}},
-				map[string]any{"name": "private-names", "status": "completed", "conclusion": "success"},
+				map[string]any{"name": mergebot.StagingPrivateNamesCheck, "status": "completed", "conclusion": "success"},
 			}})
 		case "/repos/" + repo + "/actions/runs/99/artifacts":
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 2, "name": mergebot.FailedTargetsArtifactPrefix + "501",
