@@ -35,7 +35,8 @@ Each test is written as a null test of its value (`searchPlanNeutral`), which th
 The issue arm also tests, over the issues it reads by key above its limit, each issue's own project, so no answer rests on a vector's label alone.
 A search naming several projects binds only those of them the caller may read (`projectArgument`), so it reads none of the rows of the others; one naming none the caller may read binds them as named, and every arm answers nothing.
 A search at a past time reads the caller's access as it stands today, never the access tables at the cut.
-A search of the present scores its keyword candidates on the statistics of every item its `bm25` indexes hold (`search_items_bm25`, `search_items_name_bm25`), the items of projects the caller may not read among them, so such a project, though none of its items is answered or counted, can move the order of the items the caller reads and which of them the lists keep.
+A search of the present normally scores its keyword candidates on the statistics of every item its all-kind `bm25` indexes hold (`search_items_bm25`, `search_items_name_bm25`), the items of projects the caller may not read among them, so such a project, though none of its items is answered or counted, can move the order of the items the caller reads and which of them the lists keep.
+While the all-kind body index is missing, a candidate's body score instead uses its own kind's built index and that kind's statistics (`searchBM25ReadSQL`, `searchBM25KindScore`).
 A row of no project, a comment or an ask on an agent conversation's file, passes by its owner's rule (`access.OwnedRowClause`, the rule `access.ItemOwnerClause` states, over the owner the arm has joined: `searchOwnedReadable`): to the conversation's own session whatever project is private, and to the readers the session and content rules admit (`access.PartyClause`).
 A search at a past time reads that rule over the document as the cut gives it, and the rule's own reads, of the session's ties and projects, as they stand today.
 The present's meaning ask arm tests that rule above its candidate limit, over its candidates alone (`searchMeaningAskOwnerRule`), and inside its walk lets an ask of no project through: the rule's reads are no walk of an index, and inside the walk they kept it off `embeddings_cosine_ask_part`.
@@ -75,7 +76,7 @@ A candidate whose visible windows do not fit in what earlier candidates of its k
 Which candidates take the term depends on the query, the corpus and the reader alone, never on `offset` or `limit`, so the pages of one query over an unchanged corpus walk one order.
 A match within the budget scores and names the block its kind's meaning arm would give it, wherever that arm kept its nearest window and the reader may see every block of it.
 The [answerer's searches](/legion/dispatch/server/answering-a-question/) use these same present-time statements (`goingSearch`), so they too find comments and documents by their words alone and rank them so.
-A search whose `kind` names only comments, documents or both runs this meaning statement when one of the process's meaning slots is free, under that slot; while every slot is held it answers by its keyword statement, unmarked and with no embedding call.
+A search whose `kind` names only comments, documents or both runs this meaning statement when one of the process's meaning slots is free, under that slot; while every slot is held it answers by its keyword statement with no embedding call, unmarked when all keyword indexes are built and marked `degraded: indexes_building` otherwise.
 With no embedder, it still answers `degraded: embedder_unavailable`.
 Any other interactive search that finds every slot held waits up to 2 s for one (`meaningSlotWait`), and where none comes free answers by its keyword statement alone, marked `degraded: embedder_unavailable`, or `503 SEARCH_BUSY` where that statement finds nothing (`runKeywordBusy`); the answerer waits for a slot within its own deadline.
 A search at a past time (`as_of`) is unchanged: it still reads comment and document windows by meaning.
@@ -88,7 +89,12 @@ The [spec-vector migration header](https://github.com/cybermonklabs/legion/blob/
 `GET /api/v1/search` and `GET /api/v1/search/results` [search at a past time](/legion/dispatch/server/reads-at-a-past-time/#search-at-a-cut) through the relation.
 
 **The search table holds every searchable item.**
-`search_items` (migrations `20261201082431` and `20261201082432`) holds one row for each item the five keyword arms search, kept current by a [worker](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search_items.go) and written once by a fill for the items stored before it; the [store's contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) describes its rows and their writers, the indexes a search of the present reads and their build, and the `503 SEARCH_ITEMS_NOT_FILLED` that search answers until they are ready (`prepareSearchOfThePresent`).
+`search_items` (migrations `20261201082431` and `20261201082432`) holds one row for each item the five keyword arms search, kept current by a [worker](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search_items.go) and written once by a fill for the items stored before it.
+A search of the present refuses with `503 SEARCH_ITEMS_NOT_FILLED` until that fill is recorded done, and while its fill record is missing; missing keyword indexes alone do not refuse it (`prepareSearchOfThePresent`).
+The [store's contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) describes the rows, their writers and the indexes' background build.
+While an index is missing or not valid, each kind's body list waits for its own BM25 index, the title list waits for all three name indexes, and a query of conditions alone reads newest items only once its btree index is built (`searchBM25ReadSQL`, `searchBM25ReadsTitles`).
+Missing keyword indexes do not disable the meaning half or a search at a past time.
+An answer that read around missing indexes carries `degraded: indexes_building` unless its meaning half already marked it `embedder_unavailable` or `meaning_timeout`; those marks keep precedence (`runSearch`).
 
 Meaning search embeds with Cohere Embed v4 at the place `DISPATCH_EMBEDDER` names:
 AWS Bedrock (`bedrock`, the default, on the AWS SDK's own region and credentials) or Azure AI Foundry (`azure`, the `DISPATCH_AZURE_*` settings, with the deployment's API key or a keyless sign-in that exchanges a federated token with Microsoft Entra).
@@ -149,7 +155,7 @@ Its order against `dispatch: registered this server process` is therefore observ
 A process that looked before it registered would be in no live row, so two of them starting at once with different embedders, while no live process carried an identity, would each find its own active and drop the other's vectors.
 Background embedding and identity repair act only for the active embedder identity.
 A process with another identity defers that background work, but still embeds search queries with its own identity.
-It finds only vectors of that identity, so it can answer by keyword alone without degradation or an error.
+It finds only vectors of that identity, so it can answer by keyword alone with no degradation for the identity mismatch; missing keyword indexes can still mark it `indexes_building` (`runSearch`).
 Its coverage report also uses its own identity.
 The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines identity handover.
 Two processes reserving with different token ceilings take no more than one process with the larger ceiling would.
@@ -164,7 +170,7 @@ A model change on Azure takes a new deployment name, since the identity names th
 ### Ranking and paging
 
 Every match is ranked on one list across the kinds, by one score; no kind has a list of its own.
-A search of the present fuses its three lists by reciprocal rank fusion (`searchBM25FusedSQL`), each one list across every kind: the body and title lists in BM25 order and the meaning list by cosine similarity, each hit placed in each list among that list's distinct hits and scored the sum of 1/(60 + place) over the lists that hold it (`searchFusionK`), so a hit more lists hold is above one fewer lists hold at the same places.
+A search of the present fuses its available lists by reciprocal rank fusion (`searchBM25FusedSQL`): with all indexes built, the body and title lists in BM25 order and the meaning list by cosine similarity, each hit placed in each list among that list's distinct hits and scored the sum of 1/(60 + place) over the lists that hold it (`searchFusionK`), so a hit more lists hold is above one fewer lists hold at the same places.
 A search at a past time weighs each leg's own score onto one scale instead — the keyword leg's `ts_rank_cd` with length normalisation (flag 32), the meaning leg's cosine similarity ([`searchKeywordWeight` 1, `searchMeaningWeight` 0.4](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search.go)) — and divides the sum by 61 (`searchFusionK` + 1), the scale `rank` is published on, so a row both legs find scores the sum of both, which is above what either leg alone gives it.
 No kind is ranked ahead of another, in the legs or in the page: a kind leads only by scoring highest, and a search of the present scores an issue a hair (`searchIssueAboveItsDocument`) above the best of its own documents that are hits, since the issue's text holds its spec's.
 Hits that score alike are ordered by recency and id, so the order is total and consecutive `offset`s walk it once while the corpus holds still.
@@ -177,8 +183,9 @@ That project is `project` when the request narrows by one, since an issue the fi
 It is the one thing the page a person searches from decides, so the bar can search everything from an issue page and still put that issue first for its own number.
 The forms are read in Go rather than by a pattern inside the statement, because the statement then matches a list of keys against the issues primary key, which an index answers, where a pattern tested over every row of `issues` is a scan of that table on every search.
 A number alone is the one form that costs a read of its own (`searchOwnIssueKeys`), since only `issues` knows which projects hold that number.
-Each leg keeps its best `contracts.SearchKindDepth` (100) hits of each kind, and `reachable` counts the hits the pages can return, so an `offset` at or past `reachable` answers no hits with both counts.
-A search at a past time's `total` counts every match of every kind, and a search of the present's counts up to a cap, with `total_capped` saying it stopped there, as the [store's keyword search contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) says.
+Each available leg keeps its best `contracts.SearchKindDepth` (100) hits of each kind, and `reachable` counts the hits the pages can return, so an `offset` at or past `reachable` answers no hits with both counts.
+A search at a past time's `total` counts every match of every kind.
+With the GIN count index built, a search of the present's `total` counts matches up to a cap, with `total_capped` saying it stopped there; while that index is missing, `total` counts only the fused hits the search found (`searchBM25Totals`), as the [store's keyword search contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) says.
 Meaning search can walk a vector index for each kind.
 For issues, asks and messages, a walk that stops before its candidate limit checks whether more rows qualify.
 If the walk already covers the qualifying rows, its scored rows are reused; otherwise an exact sort replaces it.
@@ -217,7 +224,9 @@ A search that found all four meaning slots held through its 2 s wait and answere
 Its answer with hits carries `degraded: "embedder_unavailable"`, the value an embedder failure's answer carries, which every released client reads as keyword-only, and one with none is `503 SEARCH_BUSY`, so the record's `shape` is what tells a busy search (`keyword-busy`) from one whose embedder failed (`keyword-degraded`).
 The access log's `search_shape` is `keyword-busy` for this fallback too, at a past time as at the present.
 `embedder` and `text_version` name the vector set the meaning statement read, the embedder's identity and `refs.EmbeddedTextVersion`, and are both null for a search that read none: a keyword-only one, one that fell back, and one that ran no statement.
-`steps` lists each step that ran, in order, as `{name, us, outcome}`: `keys`, `numnode`, `meaning_slot` (an interactive search's wait for a meaning slot, listed only where all four were held when it came: `ok` where one came free within 2 s, `timed_out` where none did and it searched by keywords alone, `canceled` where its own context ended first), `embed`, `statement`, `keyword_fallback` (the keyword read right after a meaning statement its bound ended, whose own step ends `timed_out`), `post_marks`, and on a route `asks_at_cut` and `display`; a record an older build stored can also hold `rarest_words` and `broadened_statement`, the steps of its second search over the question's rarest words.
+`steps` lists each step that ran, in order, as `{name, us, outcome}`; [`api/search_record.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search_record.go) defines the current step names and outcomes.
+A record an older build stored can also hold `rarest_words` and `broadened_statement`, the steps of its second search over the question's rarest words.
+While keyword indexes are missing, `runSearch` records `search_indexes` before the search statements: its time covers the fill check, catalog read and queue drain, and its outcome is `indexes_building` even when another degraded mark takes precedence in the answer.
 No two overlap, so their sum is at most `total_us`, which for a route search is its handler's whole time, and `embed_us` is the `embed` step's.
 `status` is `ok`, `timed_out` (a statement its bound ended, which a route answers `503 SEARCH_TIMEOUT`), `canceled` (the search's own context ended) or `failed`, a failure after `runSearch` answered included;
 `http_status` is the status the route wrote, 499 where the request's access-log line names 499 (a failure that was its client's own close, `accesslog.MarkedClosedByClient`), and null for an answerer search.

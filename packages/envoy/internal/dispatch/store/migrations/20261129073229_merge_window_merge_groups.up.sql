@@ -26,6 +26,8 @@
 -- neither reads nor writes it, so it rolls beside this one
 -- (`internal/dispatch/store/README.md`).
 -- replaces: 20261129073229_merge_window_merge_groups.up.sql sha256:d6dc0691d204c7262d3168ad16c0a4d9492d4295abdb30d13bb38d6b998edd72
+-- replaces: 20261129073229_merge_window_merge_groups.up.sql sha256:06816dedcd68a43b86fceee13bc5e2180186a5a90b7a2f22b89e20bd63f0184c
+-- replaces: 20261129073229_merge_window_merge_groups.up.sql sha256:12d110551cb3b0b1c85b4f4c02797e2a5bc51706289162486685f2cb68493637
 create table merge_window_merge_groups (
     repo text not null,
     head_sha text not null,

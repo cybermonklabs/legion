@@ -48,7 +48,9 @@
 -- (`internal/dispatch/store/README.md`). No existing row is read, refused or rewritten, and
 -- rolling back past it is an image rollback alone.
 -- replaces: 20261105121325_text_trees.up.sql sha256:78e0c8d1efe106f20f537e25107852113e9cf58b229d88cb9d3138bc0663a548
+-- replaces: 20261105121325_text_trees.up.sql sha256:36033b5d101ec4526c3d865f2d3f3b605015618492fe68cae0b5bf70163ab589
 -- replaces: 20261105121325_text_trees.up.sql sha256:5a92152c866e561ea2552ba94e88b59c2c000bb2d605bdd651be04855e3bbf1d
+-- replaces: 20261105121325_text_trees.up.sql sha256:4d3ca98493724a36464bdd7000e139a20c7367652e9f17e6fe38e4b22e8f82cc
 create table text_trees (
     sum bytea not null,
     mode smallint not null,

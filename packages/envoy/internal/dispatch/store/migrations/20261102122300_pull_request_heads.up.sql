@@ -26,6 +26,8 @@
 -- neither reads nor writes it, so it rolls beside this one
 -- (`internal/dispatch/store/README.md`). Rolling back past it is an image rollback alone.
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:3aad07d1e0634dae8855ffd4f11c90f3c8baee10790ab412645fc9ba91c472ac
+-- replaces: 20261102122300_pull_request_heads.up.sql sha256:f80d72cc043ad2d8517ed8d50f992bce2275b5d49b1b3f794dd0ca4333783bde
+-- replaces: 20261102122300_pull_request_heads.up.sql sha256:eb446943d114e8e14518343236da25df0825897cfa8b254c9edc302c3eaa2e3d
 --
 -- `repo` uses the name `refs.Renames.Canonical` resolves over the rename pairs read at boot
 -- (`20261105075455_repo_projects_renamed_to`), so one repository stored under two names keeps one

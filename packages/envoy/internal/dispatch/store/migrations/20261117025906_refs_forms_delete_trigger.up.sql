@@ -43,6 +43,8 @@
 --
 -- The statement trigger calls `refs_forms_owe_deleted`. This migration touches no stored row.
 -- replaces: 20261117025906_refs_forms_delete_trigger.up.sql sha256:ab47fd6045044c969e1b519ce0d1a1a137fe31b9ad5302af1ac54566647d0190
+-- replaces: 20261117025906_refs_forms_delete_trigger.up.sql sha256:80450488d3df474c0c79243070603b5273b54dffde0ae9a5876ceafb78537a81
+-- replaces: 20261117025906_refs_forms_delete_trigger.up.sql sha256:22c4d9d2e911ef6484bdb0ba9504931f8aa95c0395df9cf6fd1d8263d2a2392d
 create or replace function refs_forms_owe_deleted() returns trigger language plpgsql as $$
 begin
   insert into refs_forms_owed (kind, id)
