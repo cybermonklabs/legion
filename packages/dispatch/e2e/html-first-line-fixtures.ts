@@ -110,12 +110,22 @@ const GUARDED_WRITINGS: readonly Omit<GuardedFixture, "tree">[] = [
   },
 ];
 
-const inventory = originalTrees();
-export const GUARDED: readonly GuardedFixture[] = GUARDED_WRITINGS.map((writing) => {
-  const tree = inventory.get(writing.key);
-  if (tree === undefined) throw new Error(`the original inventory holds no row ${writing.key}`);
-  return { ...writing, tree };
-});
+// The inventory is read when a row first needs a tree, not on import: listing the rows names them
+// by key alone, and the Bazel harness lists every spec in a sandbox without pmdoc's testdata.
+let inventory: ReadonlyMap<string, DocumentJSON> | undefined;
+function originalTree(key: string): DocumentJSON {
+  inventory ??= originalTrees();
+  const tree = inventory.get(key);
+  if (tree === undefined) throw new Error(`the original inventory holds no row ${key}`);
+  return tree;
+}
+
+export const GUARDED: readonly GuardedFixture[] = GUARDED_WRITINGS.map((writing) => ({
+  ...writing,
+  get tree() {
+    return originalTree(writing.key);
+  },
+}));
 
 /** Case 32304: the tree the live editor holds after Enter right after `Ctrl` in `SEED` (line 1,
  *  column 17), whose new item opens with the node `</kbd>` and holds the sublist `Bravo`. */
