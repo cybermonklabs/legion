@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs INFRA-9065's c-exclusive-by-type census at a commit and judges it:
-#   fallback-census.sh --ref H --out DIR [--timeout 150m] [--deadline 12000] [--step-bytes 48000]
+#   fallback-census.sh --ref H --out DIR [--exclude TEST,...] [--timeout 150m] [--deadline 12000]
+#     [--step-bytes 48000]
 # It lists every test of ./internal/daemon, ./internal/workflow, ./internal/admit and ./internal/api
 # of packages/daemon at H (go test -list, in a temporary worktree of H), and runs each package
 # whole with go test -count=1 in build Jobs of scripts/e2e/daemon-go-job.sh, each with its own
@@ -13,25 +14,34 @@
 # result of each Job. A Job's result is `ok` when its go test exited 0 and its log carries the
 # package's own pass event, else what ended it.
 #
-# DIR receives tests/<package>.txt (the listed tests), jobs/<package>-<n>/ and jobs/<package>-<n>.log
-# (each Job's output and log), results.tsv and census.tsv (what the judge read), and judge.txt
-# (its table and verdict). It prints the judge's output, then `RESULT c-exclusive-by-type
-# <pass|fail|unknown> <verdict>` and `VERDICT <pass|fail|unknown>`, and exits 0 only for a pass.
-# Needs what daemon-go-job.sh needs (git with origin/main, jq, python3, kubectl, gcloud,
-# LEGION_BUILD_JOB_SETTINGS, OMP_SESSION_ID), and the go of packages/daemon/go.mod to list tests.
+# --exclude names tests that are not run, each a test some package lists, for a test the build
+# farm cannot run: the farm has no Docker, so the daemon tests that start an nkey-authorized NATS
+# through it (internal/daemon/natsseed_test.go) fail there. The census is then not of the whole
+# package, so the RESULT line names each test left out, and DIR's excluded.tsv lists them.
+#
+# DIR receives tests/<package>.txt (the tests run), excluded.tsv, jobs/<package>-<n>/ and
+# jobs/<package>-<n>.log (each Job's output and log), results.tsv and census.tsv (what the judge
+# read), and judge.txt (its table and verdict). It prints the judge's output, then
+# `RESULT c-exclusive-by-type <pass|fail|unknown> <verdict>` and `VERDICT <pass|fail|unknown>`, and
+# exits 0 only for a pass. Needs what daemon-go-job.sh needs (git with origin/main, jq, python3,
+# kubectl, gcloud, LEGION_BUILD_JOB_SETTINGS, OMP_SESSION_ID), and the go of packages/daemon/go.mod
+# to list tests.
 set -euo pipefail
 ref='' out='' timeout=150m deadline=12000 step_bytes=48000
+excludes=()
 refuse() { echo "fallback-census: $*" >&2; exit 2; }
 while [ "$#" -gt 0 ]; do
   [ "$#" -ge 2 ] || refuse "$1 needs a value"
   case "$1" in
     --ref) ref=$2 ;; --out) out=$2 ;; --timeout) timeout=$2 ;; --deadline) deadline=$2 ;; --step-bytes) step_bytes=$2 ;;
+    --exclude) IFS=, read -r -a names <<< "$2"; excludes+=("${names[@]}") ;;
     *) refuse "unknown flag: $1" ;;
   esac
   shift 2
 done
 [ -n "$ref" ] && [ -n "$out" ] || refuse '--ref and --out are required'
 [[ $step_bytes =~ ^[1-9][0-9]*$ ]] && [ "$step_bytes" -le 100000 ] || refuse '--step-bytes must be a whole number up to 100000'
+for name in "${excludes[@]}"; do [[ $name =~ ^Test[A-Za-z0-9_]*$ ]] || refuse "--exclude takes test names: $name"; done
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
@@ -69,17 +79,29 @@ unknown() {
   exit 1
 }
 
+printf '%s\n' "${excludes[@]}" > "$scratch/excludes"
+: > "$out/excluded.tsv"
 git -C "$root" worktree add --detach -q "$scratch/wt" "$ref"
 for pkg in "${packages[@]}"; do
   if ! go -C "$scratch/wt/packages/daemon" test -list '.*' "./internal/$pkg" > "$scratch/list-$pkg.txt" 2> "$scratch/list-$pkg.err"; then
     cat "$scratch/list-$pkg.err" >&2
     unknown "could not list the tests of ./internal/$pkg at $ref"
   fi
-  awk '/^Test[A-Za-z0-9_]*$/' "$scratch/list-$pkg.txt" > "$out/tests/$pkg.txt"
-  [ -s "$out/tests/$pkg.txt" ] || unknown "listed no test of ./internal/$pkg at $ref"
-  echo "./internal/$pkg: $(wc -l < "$out/tests/$pkg.txt") tests"
+  awk '/^Test[A-Za-z0-9_]*$/' "$scratch/list-$pkg.txt" > "$scratch/all-$pkg.txt"
+  [ -s "$scratch/all-$pkg.txt" ] || unknown "listed no test of ./internal/$pkg at $ref"
+  awk 'NR == FNR { if ($0 != "") skip[$0] = 1; next } !($0 in skip)' "$scratch/excludes" "$scratch/all-$pkg.txt" > "$out/tests/$pkg.txt"
+  awk -v p="./internal/$pkg" 'NR == FNR { if ($0 != "") skip[$0] = 1; next } ($0 in skip) { print p "\t" $0 }' \
+    "$scratch/excludes" "$scratch/all-$pkg.txt" >> "$out/excluded.tsv"
+  echo "./internal/$pkg: $(wc -l < "$out/tests/$pkg.txt") tests run, $(($(wc -l < "$scratch/all-$pkg.txt") - $(wc -l < "$out/tests/$pkg.txt"))) left out"
 done
 git -C "$root" worktree remove --force "$scratch/wt"
+for name in "${excludes[@]}"; do
+  awk -F '\t' -v n="$name" '$2 == n { found = 1 } END { exit !found }' "$out/excluded.tsv" ||
+    refuse "--exclude names $name, which no package lists at $ref"
+done
+not_run=''
+[ ! -s "$out/excluded.tsv" ] ||
+  not_run=" (not run: $(awk -F '\t' '{ printf "%s%s %s", (NR > 1 ? ", " : ""), $1, $2 }' "$out/excluded.tsv"))"
 
 # One Job a part: names joined with commas, each part at most step_bytes long.
 parts=()
@@ -144,5 +166,5 @@ case "$verdict" in
   FAIL:*) word=fail ;;
   *) word=unknown ;;
 esac
-printf 'RESULT c-exclusive-by-type %s %s\nVERDICT %s\n' "$word" "$verdict" "$word"
+printf 'RESULT c-exclusive-by-type %s %s%s\nVERDICT %s\n' "$word" "$verdict" "$not_run" "$word"
 [ "$word" = pass ]
