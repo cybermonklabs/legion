@@ -227,7 +227,7 @@ func TestAFactWhoseOutcomeTheStoreCannotSayRunsItsHooksOnceItCan(t *testing.T) {
 }
 
 // A fact whose commit's outcome the store cannot say runs the hooks it registered for that case
-// (store.OnCommitOutcomeUnknown) while it still holds its pool's fact turn, before ApplyFact
+// (pg.OnCommitOutcomeUnknown) while it still holds its pool's fact turn, before ApplyFact
 // returns, and hands the turn on as ApplyFact returns, while its commit hooks still wait for the
 // store's answer: what such a hook records is there for the next fact to read under the fact lock,
 // and the next fact does not wait for the store.
@@ -259,7 +259,7 @@ func TestAFactWhoseOutcomeIsUnknownRunsItsUncertaintyHooksBeforeItHandsItsTurnOn
 	_, err := ApplyFact(context.Background(), pool, "dispatch", "event-outcome-unknown", DispatchIssue{Key: "LEGION-208"}, handler)
 	testdb.Met(t, fired)
 	if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
-		t.Fatalf("the fact whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", err)
+		t.Fatalf("the fact whose commit landed while the store refused = %v, want pg.ErrCommitOutcomeUnknown", err)
 	}
 	if n := unsure.Load(); n != 1 {
 		t.Fatalf("the fact's uncertainty hook ran %d times before ApplyFact returned, want once", n)

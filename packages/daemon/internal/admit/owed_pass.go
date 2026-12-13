@@ -222,7 +222,7 @@ func (a *operation) wakeForOwedTodo(ctx context.Context, tx pgx.Tx, final func()
 // of the project's live records the fact made, as ctx counted them (factReadsKey). A fact whose
 // transaction rolls back records nothing and writes no line. A pass whose commit's outcome the
 // store cannot say records that it is unsettled (unsettle) before the fact hands its turn on
-// (store.OnCommitOutcomeUnknown), while its other hooks wait for the store's answer; a joined
+// (pg.OnCommitOutcomeUnknown), while its other hooks wait for the store's answer; a joined
 // fact's pass records it on its open transaction's outcome, and not at all where its savepoint
 // rolls back.
 func (a *operation) endFact(ctx context.Context) {
