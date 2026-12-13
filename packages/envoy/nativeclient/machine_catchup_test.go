@@ -691,3 +691,67 @@ func TestARegistrationWithNoWatermarkMakesTheFirstReadReportARetentionGapFirst(t
 		t.Fatalf("position %+v, want %+v: copy 26 handled, with the first watermark the read's end set", w.Position, want)
 	}
 }
+
+// The tail check that goes with a context's first registration can read the context's subject
+// before the registration's record lands, and its unknown answer can come after the registration's
+// own answer has put it in force. That answer decides nothing of the registration in force: the
+// context asks the tail again under a new request id, reports no gap and registers nothing new, and
+// the new check's answer starts the merged read, which hands the host its copy. The bug it catches
+// is a client that takes the earlier answer for a context gone since, which shows the host a
+// context_unknown gap and registers the context again.
+func TestAnUnknownAnswerToATailCheckSentBeforeTheRegistrationIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	for _, code := range []listenerwire.CatchupRefusalCode{listenerwire.CatchupRefusalUnknown, listenerwire.CatchupRefusalRetired} {
+		t.Run(string(code), func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, nil)
+			effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+			reg := one[nativeclient.SendRegistration](t, effects).Request
+			early := one[nativeclient.SendTail](t, effects).Request.RequestID
+			effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
+				RequestID: reg.RequestID,
+				Result: &listenerwire.CatchupRegisterResult{
+					Commit: commitOf(reg, 9, 3, r.now), MailboxStreamID: streamA, AccountedSeq: 2, AccountedAt: r.now,
+				},
+			}})
+			none[nativeclient.SendCatchup](t, r.written(one[nativeclient.WritePosition](t, effects).Write))
+
+			effects = r.gone(r.ctx, early, code)
+			none[nativeclient.ReportGap](t, effects)
+			none[nativeclient.SendRegistration](t, effects)
+			again := one[nativeclient.SendTail](t, effects).Request.RequestID
+			if again == early {
+				t.Fatalf("the tail check went again under request %s, the earlier check's", early)
+			}
+			if v := r.view(); !v.Registered {
+				t.Fatalf("view %+v, want the registration still in force", v)
+			}
+			read := one[nativeclient.SendCatchup](t, r.tailOK(again, streamA, 3)).Request
+			if read.ReadSeq == nil || *read.ReadSeq != 0 {
+				t.Fatalf("the read is %+v, want the merged read from read_seq 0", read)
+			}
+			if w, _ := r.handled(r.live(r.catchCopy(read.RequestID, r.mailbox, 3, 0))); w.Position.ReadSeq != 3 || w.Position.RegistrationSeq != 9 {
+				t.Fatalf("the copy's write is %+v, want read_seq 3 under registration 9", w.Position)
+			}
+		})
+	}
+
+	t.Run("a refusal of the resent check still reports the gap", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, nil)
+		effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+		reg := one[nativeclient.SendRegistration](t, effects).Request
+		early := one[nativeclient.SendTail](t, effects).Request.RequestID
+		effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupRegisterAnswer{
+			RequestID: reg.RequestID,
+			Result:    &listenerwire.CatchupRegisterResult{Commit: commitOf(reg, 9, 3, r.now), MailboxStreamID: streamA},
+		}})
+		r.written(one[nativeclient.WritePosition](t, effects).Write)
+		again := one[nativeclient.SendTail](t, r.gone(r.ctx, early, listenerwire.CatchupRefusalUnknown)).Request.RequestID
+		effects = r.gone(r.ctx, again, listenerwire.CatchupRefusalUnknown)
+		if g := one[nativeclient.ReportGap](t, effects).Gap; g.Kind != nativeclient.GapContextUnknown || g.MailboxStreamID != streamA {
+			t.Fatalf("gap %+v, want context_unknown under %s", g, streamA)
+		}
+		one[nativeclient.SendRegistration](t, effects)
+	})
+}

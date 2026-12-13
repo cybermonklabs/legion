@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -164,6 +165,7 @@ func startRegistrationStandIn(t *testing.T, r *liveRig, accepted, reanswer nativ
 	ctx := testwait.Context(t)
 	conn := r.cluster.Connect(t, 0, r.cluster.Answerer)
 	storage := r.cluster.Connect(t, 0, r.cluster.Storage)
+	leader := &bus.Client{Conn: r.operator.Conn()}
 	mailboxes, err := r.operator.Stream(ctx, native.MailboxStream)
 	if err != nil {
 		t.Fatal(err)
@@ -249,7 +251,7 @@ func startRegistrationStandIn(t *testing.T, r *liveRig, accepted, reanswer nativ
 			return nil, err
 		}
 		for seq := last + 1; seq <= tailSeq; seq++ {
-			item, err := mailboxes.GetMsg(ctx, seq)
+			item, err := leader.MessageAt(ctx, native.MailboxStream, seq)
 			if err != nil {
 				return nil, err
 			}

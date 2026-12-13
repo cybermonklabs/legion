@@ -192,6 +192,9 @@ type contextState struct {
 	written native.NativePosition
 
 	registered bool
+	// admissions counts the registrations the context admitted (admit), so a tail answer to a
+	// request sent before the registration in force is told apart from one sent under it.
+	admissions uint64
 	reg        *registration
 
 	subscribed bool
@@ -305,6 +308,8 @@ type tailRequest struct {
 	pending bool
 	// recheck says the request went after a retired or unknown refusal, so its result decides it.
 	recheck bool
+	// admissions is the context's admissions when the request went.
+	admissions uint64
 }
 
 // registration is one registration of a context: its change id, "" until its first attempt draws
