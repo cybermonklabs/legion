@@ -87,9 +87,12 @@ func resumeFirstCreate(t *testing.T, observer *bus.Client, resuming func() bool)
 // fake hold clock the row moves (holdTries): one durableBindInterval to the try that takes the
 // durable over, then the retry wait the create step reports. The row requires that message
 // handled and acknowledged, once (requireDeliveredOnceAfterTakeOver), and the standby's create
-// tried twice: the resumed answer, then the real create, the control that the first answer was the
-// resumed one. Taking the check out of finishTakeOver keeps the resumed durable, and the message
-// never reaches the standby.
+// tried at least twice: the resumed answer, then the real create, the control that the first
+// answer was the resumed one. The real create can resume the stub's durable too, and is then made
+// again: a state write that durable began before its delete waits for nats-server's disk semaphore
+// past the delete's answer (filestore.go:14156-14186, :14786) and renames its state into the
+// directory the next create has just made (consumer.go:1320, :1350-1353). Taking the check out of
+// finishTakeOver keeps the resumed durable, and the message never reaches the standby.
 func TestATakeOverWhoseCreateResumesADeletedDurablesStateCreatesItAgain(t *testing.T) {
 	t.Parallel()
 	// The hand-back and the take-over's create at the ack floor are what must bring the message to
@@ -138,7 +141,7 @@ func TestATakeOverWhoseCreateResumesADeletedDurablesStateCreatesItAgain(t *testi
 	if got, want := info.Config.OptStartSeq, sequences[1]; got != want {
 		t.Fatalf("the standby took the durable over at stream sequence %d, want %d, the message the holder handed back", got, want)
 	}
-	if got := creates.Load(); got != 2 {
-		t.Fatalf("the standby tried its create %d times, want 2: the resumed answer, and the create that made the durable again", got)
+	if got := creates.Load(); got < 2 {
+		t.Fatalf("the standby tried its create %d times, want at least 2: the resumed answer, and the create that made the durable again", got)
 	}
 }
