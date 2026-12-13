@@ -952,6 +952,7 @@ go_test(
         "tools_test.go",
         "tree_run_starts_test.go",
         "trees_admission_test.go",
+        "trees_approval_test.go",
         "trees_barrier_test.go",
         "trees_cross_test.go",
         "trees_exclusive_minute_test.go",
