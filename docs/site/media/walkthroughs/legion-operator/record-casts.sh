@@ -72,8 +72,10 @@ mkdir -p "$evidence/logs" "$work/bin" "$work/xdg" "$work/tmux"
 # Every program the run execs from here on carries its mark, and the sweep in cleanup ends what
 # carries it and nothing else (marked_processes, scripts/e2e/lib/process-tree.sh); a fork of this
 # shell that execs nothing carries none and is stopped by its pid (run_marks' comment there). The
-# operator's shells and the daemon start under `env -i` (shell_env) and name the mark themselves; a
-# daemon pane carries the XDG_CONFIG_HOME the daemon moves under its state directory, $work/state.
+# operator's shells and the daemon start under `env -i` (shell_env and daemon_env) and name the mark
+# themselves; a daemon pane inherits no LEGION_* name of the daemon's, so legion.yaml's
+# runtime.tmux.pane_env names it for every pane, with the pane's XDG directories under the state
+# directory, so an agent's configuration, cache, data and state are the run's own.
 export LEGION_E2E_RUN=$work
 timeout_hook=
 pg_container=legion-docs-casts-pg-$$
@@ -213,6 +215,14 @@ nats_urls:
   - $nats_url
 envoy_token_file: ./envoy-token
 probe_interval_seconds: 5
+runtime:
+  tmux:
+    pane_env:
+      LEGION_E2E_RUN: "$work"
+      XDG_CONFIG_HOME: "$work/state/home/.config"
+      XDG_CACHE_HOME: "$work/state/home/.cache"
+      XDG_DATA_HOME: "$work/state/home/.local/share"
+      XDG_STATE_HOME: "$work/state/home/.local/state"
 EOF
 cat >"$operator/controller.yaml" <<EOF
 project: SHOP
@@ -224,10 +234,17 @@ nats_urls: [$nats_url]
 state_dir: ./controller-state
 EOF
 
-shell_env=(env -i "PATH=$work/bin:$PATH" "HOME=$omp_home" "OMP_PROFILE=$profile" "TERM=xterm-256color"
+# What the operator's shells and the daemon start with under `env -i`: run_env, behind each one's
+# own PATH. The shells keep the run's tools first ($work/bin); the daemon's PATH leads with its
+# launcher directory, <state_dir>/bin, which its boot refuses to start without (legion_path,
+# scripts/e2e/lib/rig.sh), and the run's tools stand right behind it, so every pane, which
+# inherits that PATH, finds them too.
+run_env=("HOME=$omp_home" "OMP_PROFILE=$profile" "TERM=xterm-256color"
   "LANG=C.UTF-8" "XDG_STATE_HOME=$work/xdg" "TMUX_TMPDIR=$work/tmux" "XDG_CONFIG_HOME=$XDG_CONFIG_HOME"
   "MISE_DATA_DIR=$MISE_DATA_DIR" "JJ_CONFIG=$JJ_CONFIG" "LEGION_OMP_PATH=$work/bin/omp"
   "LEGION_GH_PATH=$legion_gh_path" "LEGION_E2E_RUN=$work")
+shell_env=(env -i "PATH=$work/bin:$PATH" "${run_env[@]}")
+daemon_env=(env -i "PATH=$(legion_path "$work/state" "$work/bin:$PATH")" "${run_env[@]}")
 legion() { (cd "$operator" && "${shell_env[@]}" "$work/bin/legion" "$@"); }
 
 check=daemon
@@ -236,7 +253,7 @@ check=daemon
 # variable the helper sets, so the daemon's environment names its own: the helper hands the socket
 # over as descriptor 3.
 start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
-  env -C "$operator" "${shell_env[@]}" LEGION_LISTEN_FD=3 "$work/bin/legion" start --config legion.yaml
+  env -C "$operator" "${daemon_env[@]}" LEGION_LISTEN_FD=3 "$work/bin/legion" start --config legion.yaml
 # until_true silences its command, so a daemon that exited says why on the script's own stderr.
 exec 3>&2
 daemon_up() {
