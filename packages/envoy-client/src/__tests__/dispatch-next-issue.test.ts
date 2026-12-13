@@ -48,6 +48,7 @@ function summary(key: string, priority = 1, rank = "a", blockedBy: string[] = []
     priority_from: null,
     rank,
     blocked_by: blockedBy,
+    needs: blockedBy,
     open_asks: 0,
     route_status_reason: null,
   };
