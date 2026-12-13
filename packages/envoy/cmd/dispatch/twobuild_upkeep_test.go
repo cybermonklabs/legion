@@ -48,15 +48,16 @@ const releaseBeforeProcesses = `server_processes
 
 func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *testing.T) {
 	previous := openPreviousBuild(t)
-	binary := cmdtest.Build(t, "envoy-dispatch")
 	db := storetest.OpenFrom(t, "upkeep previous schema "+previous.dir, func(url string) error {
-		migrateInOrder(t, url, previous.path("envoy-dispatch"))
+		migrateInOrder(t, url, previous.executable())
 		return nil
 	})
 	if upkeepSQLBool(t, db, `select to_regclass('embedding_queue') is not null`) {
 		t.Skip("this lane uses the head as both builds; the case requires the schema from before upkeep")
 	}
-	pair := &twoBuilds{dispatchPair: newPairOn(t, db), build: previous, binary: binary}
+	// Past the skip the previous build is of another commit than this checkout, so this tree's
+	// server is the stamped ordinary build, as newTwoBuildsOf takes it.
+	pair := &twoBuilds{dispatchPair: newPairOn(t, db), build: previous, executable: currentTwoBuildExecutable(t)}
 	older := pair.startPrevious(t, nil)
 	source := readCoverageOracles(t).before
 	older.call(t, http.MethodPost, "/api/v1/projects", `{"key":"UPKP","name":"Upkeep rollout"}`, http.StatusCreated)
@@ -65,13 +66,11 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 		return older.logged(coverageFilledLine) || older.logged(coverageRecountedLine)
 	})
 	migration := coverageHold(t, db, "handoffs")
-	options := pair.options(nil)
-	options.Binary = binary
-	current := startDispatchProcessWith(t, pair.databaseURL(t), options)
+	current := pair.executable.start(t, pair.databaseURL(t), pair.options(nil))
 	requireHeld(t, migration, "migration on handoffs")
 	upkeepTitle(t, older, before.Key, "Written while the migration waits")
 	endHold(t, migration)
-	current.waitHealthy(t)
+	waitTwoBuildHealthy(t, current)
 	requireEarlierUpkeep(t, db)
 	upkeepVersion(t, older, before.Key, "An old write on the expanded schema.")
 	upkeepTitle(t, current, before.Key, "A head write beside the earlier build")
@@ -377,7 +376,7 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 		heads[i].process = startTaggedCurrent(t, b, heads[i].model.env, heads[i].tag)
 	}
 	for _, head := range heads {
-		head.process.waitHealthy(t)
+		waitTwoBuildHealthy(t, head.process)
 	}
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -957,9 +956,7 @@ type upkeepHead struct {
 // waiting for the process's health, so the caller can start several before it waits for each.
 func startTaggedCurrent(t *testing.T, b *twoBuilds, env map[string]string, tag string) *dispatchProcess {
 	t.Helper()
-	options := b.options(env)
-	options.Binary = b.binary
-	return startDispatchProcessWith(t, b.databaseURL(t)+"&"+upkeepProcessSetting+"="+tag, options)
+	return b.executable.start(t, b.databaseURL(t)+"&"+upkeepProcessSetting+"="+tag, b.options(env))
 }
 
 // recordUpkeepStores records in test_upkeep_stores each store of a vector into embeddings, an
