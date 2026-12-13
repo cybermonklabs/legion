@@ -1110,7 +1110,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	var intakeRun *workflowIntake
 	if workflow != nil {
-		intakeRun = startWorkflowIntake(preVerdict, workflow, log, endPreVerdict)
+		done := make(chan struct{})
+		close(done)
+		intakeRun = &workflowIntake{ctx: preVerdict, stop: func(error) {}, done: done}
 	}
 	// Only a boundary control sets this: it builds the machines before the verdict, with their
 	// watches held, so the control can show that each later gate still holds its effect.
@@ -4706,13 +4708,14 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		return err
 	})
 	if workflow != nil {
+		late := startWorkflowIntake(store.ForConcurrentWorker(serving), workflow, s.log, func(error) {})
 		group.Go(func() error {
 			select {
-			case <-intakeRun.done:
-				return intakeRun.err
+			case <-late.done:
+				return late.err
 			case <-serving.Done():
-				intakeRun.stop(nil)
-				<-intakeRun.done
+				late.stop(nil)
+				<-late.done
 				return nil
 			}
 		})
