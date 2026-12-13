@@ -200,8 +200,8 @@ jobs:
           restore-disk-cache: 'false'
       - name: Plan configured populations and immutable dedicated groups
         id: select
-        # A valid manifest retains full work even if placement validation fails. The explicit
-        # planner_failed output still fails ci-ok; a query failure supplies no valid manifest.
+        # Keep enumeration for diagnosis when placement fails, not permission to execute it.
+        # planner_failed rejects runner execution and ci-ok; a query failure supplies no usable plan.
         continue-on-error: true
         timeout-minutes: 30
         env:

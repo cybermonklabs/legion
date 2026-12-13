@@ -29,9 +29,6 @@ The actions still run after an earlier required check fails, unless the workflow
 The lock check no longer rewrites the checkout's bun.lock before other checks read it.
 The Gazelle test always executes over the full checkout.
 The public-name job runs `lint/private-names` separately, with public-only mode set by its target.
-The catalog's `required` keeps each eligible population whole despite narrowed graph reach.
-Its `dispatch_scopes` admits a named configuration into a specialized dispatch without admitting the caller's other configurations.
-Profile and measured-placement gates still apply.
 
 
 ## Why the quality report reads a worktree of HEAD

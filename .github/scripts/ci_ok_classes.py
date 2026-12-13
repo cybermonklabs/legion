@@ -475,8 +475,7 @@ def main():
         projected["pull_request_legs"] = json.dumps(projection["pull_request_legs"], separators=(",", ":"))
         print(json.dumps({"outputs": projected}))
     except (Unreadable, OSError, ValueError, KeyError, TypeError) as error:
-        # A valid query manifest may still run its full work while planning/ci-ok fail.
-        # Permanent PR guards and checked fast-only fallbacks remain the safety boundary.
+        # Retain raw enumeration for diagnosis; the runner rejects incomplete placement.
         print(json.dumps({"outputs": outputs, "error": str(error)}))
         print(f"configured placement: {error}", file=sys.stderr)
         return 1

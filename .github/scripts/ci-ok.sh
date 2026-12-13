@@ -60,8 +60,8 @@
 #                      Its validated `held_back` projection distinguishes measured holds from
 #                      work the tool never reached; `pull_request_legs` records partial matrices.
 #                      `planner_failed` is true when configured planning or placement failed:
-#                      even when a valid full manifest runs its work, this verdict fails on that
-#                      output alone. A successful `changes` conclusion cannot override it.
+#                      this verdict fails on that output even if all jobs skip.
+#                      A successful `changes` conclusion cannot override it.
 #   EVENT              the actual event this run is judged as (`github.event_name`).
 #   SELECTED_BY        a JSON object mapping every job but those ALWAYS_RUN names to the
 #                      `changes` output its `if:` tests; the job is selected when that output is

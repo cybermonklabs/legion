@@ -223,8 +223,7 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 			p.Outputs = projected
 		}
 		if placementErr != nil {
-			// Enumeration succeeded. Keep its immutable full/raw requested population,
-			// but never issue a passing planning verdict or fabricate a held projection.
+			// Keep immutable enumeration for diagnosis, not execution with unknown admission.
 			p.PlacementError = placementErr.Error()
 			p.Outputs["planner_failed"] = "true"
 			p.Outputs["held_back"] = ""

@@ -104,27 +104,121 @@ func savedPlan(t *testing.T) (string, *shardPlan) {
 }
 
 func TestPlanRefusesMissingMalformedAndTruncatedPlan(t *testing.T) {
-	path, _ := savedPlan(t)
+	t.Setenv("GITHUB_RUN_ID", "42")
+	t.Setenv("GITHUB_RUN_ATTEMPT", "1")
+	root, base, head := plannedRepository(t, map[string]string{"input": "base"}, map[string]string{"input": "head"})
+	_, catalog := planFixture(t, "workflow_dispatch")
+	catalog.Configurations[0].Scopes = []string{"formal-models-deep"}
+	p, err := plan(catalog, planOptions{head: head, event: "workflow_dispatch", mode: "head", deep: true}, dependencies{query: func(string) ([]target, error) {
+		return []target{{Label: "//p:a_test"}}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "configured-plan.json")
+	if err := writePlan(path, p); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--plan", path, "--root", root, "--workflow", ".github/workflows/work.yaml", "--source", "caller/unit", "--leg", "2"}
+	keep := filepath.Join(t.TempDir(), "evidence")
+	runArgs := append(slices.Clone(args), "--keep", keep, "--bazel", filepath.Join(keep, "absent-bazel"), "--verdict-reader", filepath.Join(keep, "absent-reader"))
+	assertRefused := func(t *testing.T) {
+		t.Helper()
+		if _, err := readPlan(path); err == nil {
+			t.Error("invalid plan passed the reader")
+		}
+		var out, diagnostics bytes.Buffer
+		if code := runList(args, &out, &diagnostics); code != 1 || out.Len() != 0 {
+			t.Errorf("invalid plan list returned %d with output %q: %s", code, out.String(), diagnostics.String())
+		}
+		out.Reset()
+		diagnostics.Reset()
+		if code := runRun(runArgs, &out, &diagnostics); code != statusIncomplete {
+			t.Errorf("invalid plan run returned %d: %s", code, diagnostics.String())
+		}
+		if _, err := os.Stat(keep); !os.IsNotExist(err) {
+			t.Errorf("invalid plan started execution: %v", err)
+		}
+	}
 	if _, err := readPlan(path); err != nil {
+		t.Fatal(err)
+	}
+	var out, diagnostics bytes.Buffer
+	if code := runList(args, &out, &diagnostics); code != 0 {
+		t.Fatalf("valid unselected leg list returned %d: %s", code, diagnostics.String())
+	}
+	var listed struct {
+		Selected  bool     `json:"selected"`
+		Labels    []string `json:"labels"`
+		Selection string   `json:"selection"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if listed.Selected || len(listed.Labels) != 0 || len(listed.Selection) != 64 {
+		t.Fatalf("valid unselected leg list = %+v", listed)
+	}
+	if code := runRun(runArgs, &out, &diagnostics); code != 0 {
+		t.Fatalf("valid unselected leg run returned %d: %s", code, diagnostics.String())
+	}
+	if _, err := os.Stat(keep); !os.IsNotExist(err) {
+		t.Fatalf("valid unselected leg started execution: %v", err)
+	}
+	baseline, err := os.ReadFile(path)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, body := range []string{"", "{", `{"schema":1}`, `{"schema":1} {}`} {
-		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := readPlan(path); err == nil {
-			t.Fatalf("incomplete plan passed: %q", body)
-		}
+	for _, fault := range []struct {
+		name   string
+		mutate func(*shardPlan)
+	}{
+		{"empty entries", func(p *shardPlan) {
+			p.Entries = []entry{}
+			p.Requested = map[string]map[string][]int{}
+			p.Outputs["bazel_units"], p.Outputs["raw_bazel_units"] = "{}", "{}"
+			p.Outputs["caller"] = "false"
+		}},
+		{"wrong no-history scope", func(p *shardPlan) { p.Scope = "dispatch-two-builds" }},
+		{"wrong no-history event", func(p *shardPlan) { p.Event, p.Profile = "pull_request", "pull-request" }},
+		{"unexpected comparison base", func(p *shardPlan) { p.CIBaseSHA = base }},
+		{"unexpected comparison commit", func(p *shardPlan) { p.Comparison.Commit = &base }},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			var broken shardPlan
+			if err := json.Unmarshal(baseline, &broken); err != nil {
+				t.Fatal(err)
+			}
+			fault.mutate(&broken)
+			body, err := json.Marshal(broken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, body, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			assertRefused(t)
+		})
+	}
+	for _, fault := range []struct{ name, body string }{
+		{"empty JSON", ""},
+		{"truncated JSON", "{"},
+		{"incomplete JSON", `{"schema":1}`},
+		{"trailing JSON", `{"schema":1} {}`},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(fault.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			assertRefused(t)
+		})
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readPlan(path); err == nil {
-		t.Fatal("missing plan passed")
-	}
+	assertRefused(t)
 }
 
 func TestPlanRefusesMissingGroupAndChangedLabels(t *testing.T) {

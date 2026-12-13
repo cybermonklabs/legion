@@ -241,8 +241,9 @@ func TestSelectionProblemsRefuseSpecializedDispatchAcrossRecordedShapes(t *testi
 					if got := selected.selection(); got != want {
 						t.Errorf("population = %q, want %q for recorded event shape", got, want)
 					}
+					// Population refusal must stand without an independent suite-routing failure.
 					for _, side := range []string{"head", "base", "measurement"} {
-						problems := selectionProblems(m, &runRecord{Side: side, Event: selected.EventName, Commit: selected.SHA, Suites: []string{"envoy-go", "envoy-go-race"}, Selection: &selected})
+						problems := selectionProblems(m, &runRecord{Side: side, Event: selected.EventName, Commit: selected.SHA, Selection: &selected})
 						if len(problems) == 0 {
 							t.Errorf("%s accepted specialized dispatch as historical selected proof", side)
 						}
