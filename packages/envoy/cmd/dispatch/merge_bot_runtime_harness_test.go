@@ -588,8 +588,15 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 		if strings.HasPrefix(name, "test-") {
 			step = mergebot.FailedTargetsStep
 		}
-		if run.Event == "workflow_dispatch" && name == "ci-ok (staging)" {
-			name = "ci-ok (dispatch)"
+		if run.Event == "workflow_dispatch" {
+			switch name {
+			case "ci-ok (staging)":
+				name = "ci-ok (dispatch)"
+			case "pr-title (staging)":
+				name = "pr-title (dispatch)"
+			case "private-names (staging)":
+				continue
+			}
 		}
 		if run.Event == "workflow_dispatch" && !h.ciComplete {
 			status, conclusion = "in_progress", ""
