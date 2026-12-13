@@ -453,6 +453,24 @@ test("two files' references that land while the box is left, before one draw, ar
   expect(box().value).toBe(both);
 });
 
+// The host writes the reference, as a box in a row's document editor takes it, so the step's undo
+// puts back the selection the box held at that write: here one a script set, with no key or press
+// the box hears, as the page's own code sets a caret.
+test("a file's reference the host writes undoes to the selection a script set before it", async () => {
+  const user = userEvent.setup();
+  render(<Page />);
+  await user.click(box());
+  await user.keyboard("Notes");
+  const field = box();
+  act(() => field.setSelectionRange(1, 3, "backward"));
+  act(() => screen.getByRole("button", { name: "Attach" }).click());
+  expect(field.value).toBe(`Notes ${REFERENCE}`);
+  expect(field).toHaveFocus();
+
+  await user.keyboard(UNDO);
+  expect([field.value, ...directedSelection(field)]).toEqual(["Notes", 1, 3, "backward"]);
+});
+
 test("text typed over Select All comes back selected on Ctrl+Z", async () => {
   const user = userEvent.setup();
   render(<Page />);

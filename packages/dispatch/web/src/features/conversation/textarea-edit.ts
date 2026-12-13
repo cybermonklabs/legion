@@ -70,10 +70,11 @@ function insertTextCommand(
   }
 }
 
-/** One edit a box's host noted it makes of the box's text (`markHostEdit`), with its place in the
- *  order of every host's notes. */
+/** One edit a box's host noted it makes of the box's text (`markHostEdit`), with the box's
+ *  selection as the host noted it and its place in the order of every host's notes. */
 interface HostEdit {
   readonly edit: (text: string) => string;
+  readonly found: TextRange;
   readonly order: number;
 }
 
@@ -91,15 +92,17 @@ let hostEditOrder = 0;
  * pick, or a Quote reply. Where the box then holds what the noted edits make of its text, the
  * box's undo history takes each of them as an undo step of the box's own, in the order the hosts
  * noted them, and every other write of the host's as one that replaces the whole draft, which
- * starts the history afresh (`textarea-history.ts`). A host notes only a write it makes: a write
- * its owner declines leaves no note. A box the host does not draw (`null`) keeps no history.
+ * starts the history afresh (`textarea-history.ts`). The box's selection is read with the note,
+ * just before the write: the first step's undo puts it back, as a native edit's puts back the one
+ * it found, however it was set. A host notes only a write it makes: a write its owner declines
+ * leaves no note. A box the host does not draw (`null`) keeps no history.
  */
 export function markHostEdit(
   field: HTMLTextAreaElement | null,
   edit: (text: string) => string
 ): void {
   if (field === null) return;
-  const note = { edit, order: ++hostEditOrder };
+  const note = { edit, found: selectionOf(field), order: ++hostEditOrder };
   const edits = hostEdits.get(field);
   if (edits === undefined) hostEdits.set(field, [note]);
   else edits.push(note);
@@ -110,10 +113,20 @@ export function forgetHostEdits(fields: Iterable<HTMLTextAreaElement>): void {
   for (const field of fields) hostEdits.delete(field);
 }
 
+/** The edits noted for some of a draft's boxes (`takeHostEdits`): what each makes of the text in
+ *  turn, the last what they all make, and the selection of the box the first was noted on, as it
+ *  was noted. */
+export interface TakenHostEdits {
+  readonly found: TextRange;
+  readonly texts: readonly string[];
+}
+
 /** What each edit noted for any of `fields` (`markHostEdit`) makes of `text` in turn, in the
- *  order the hosts noted them across the fields - one text for each edit, the last what they all
- *  make - and the notes go; none where none is noted. */
-export function takeHostEdits(fields: Iterable<HTMLTextAreaElement>, text: string): string[] {
+ *  order the hosts noted them across the fields, and the notes go; none where none is noted. */
+export function takeHostEdits(
+  fields: Iterable<HTMLTextAreaElement>,
+  text: string
+): TakenHostEdits | undefined {
   const notes: HostEdit[] = [];
   for (const field of fields) {
     const edits = hostEdits.get(field);
@@ -122,13 +135,15 @@ export function takeHostEdits(fields: Iterable<HTMLTextAreaElement>, text: strin
     notes.push(...edits);
   }
   notes.sort((left, right) => left.order - right.order);
+  const [first] = notes;
+  if (first === undefined) return undefined;
   const texts: string[] = [];
   let edited = text;
   for (const { edit } of notes) {
     edited = edit(edited);
     texts.push(edited);
   }
-  return texts;
+  return { found: first.found, texts };
 }
 
 /**

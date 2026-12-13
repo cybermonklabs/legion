@@ -353,15 +353,16 @@ class BoxHistory {
     const { history } = this.model;
     const text = this.node.value;
     if (this.writing || this.holds(text)) return;
-    const edits = takeHostEdits(
+    const taken = takeHostEdits(
       Array.from(this.model.boxes, (box) => box.node),
       history.text
     );
     const at = selectionOf(this.node);
-    if (edits.at(-1) === text) {
-      // Each edit leaves the selection where the box's write left it, as far as its text reaches.
-      let before = within(this.rest, history.text.length);
-      for (const edited of edits) {
+    if (taken !== undefined && taken.texts.at(-1) === text) {
+      // The first edit undoes to the selection its box held as the host noted it; each edit leaves
+      // the selection where the box's write left it, as far as its text reaches.
+      let before = within(taken.found, history.text.length);
+      for (const edited of taken.texts) {
         const after = within(at, edited.length);
         history.close();
         history.input(before, { ...after, text: edited });
