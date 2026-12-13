@@ -181,6 +181,7 @@ import {
 } from "./legion-tool"
 import { type ModLink, startModLink } from "./mod-link"
 import { type ModSession, modSession } from "./mod-session"
+import { createSessionContextWriter } from "./session-context"
 import {
   type ReplayStateFile,
   type ReplayStateWriter,
@@ -3504,6 +3505,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // The live id, which follows a `/clear`: the marker is the session's own, in the state directory
   // the turn-end stale-ask hook reads for the id its `Stop` names.
   const sessionStateDirectory = (): string => dispatchSessionDirectory(process.env, identity.id)
+  const saveContext = pane === undefined ? undefined : createSessionContextWriter({
+    configDir: pane.configDir,
+    sessionID: identity.id,
+    append: async (context) => {
+      if (modLink === undefined) throw new Error("this session has no link to Claude Code")
+      return await modLink.request("session.context", context)
+    },
+  })
   const phaseHook =
     pane === undefined || daemon === undefined
       ? undefined
@@ -3515,6 +3524,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           sessionStateDirectory,
           readOwed: (input, signal) => daemon.owed(input, { signal }),
           reportActivity: (input, signal) => daemon.activity(input, { signal }),
+          ...(saveContext === undefined ? {} : { saveContext }),
           inbox:
             inbox === undefined
               ? undefined
@@ -3928,6 +3938,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         signal: booting.signal,
         log: logLegionLine,
         stop: endPane,
+        ...(saveContext === undefined ? {} : { saveWakeContext: saveContext }),
         // The signal goes in the slot the phase hook's `UserPromptSubmit` calls. The boot fills
         // it when `claims/register` has answered, which is after the bridge's seed: that prompt
         // found the slot empty and reported nothing.

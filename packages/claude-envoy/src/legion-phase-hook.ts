@@ -24,6 +24,7 @@ import { z } from "zod"
 import { configuredValue } from "./claude-session"
 import type { BridgeStopOutcome } from "./legion-inbox"
 import { clearUpdateAnswered } from "./update-answered-marker"
+import type { ModSessionContext } from "../hooks/mod-protocol"
 
 /**
  * The endless phase reminder's Claude Code host (INFRA-220). A Claude Code phase worker runs no Oh
@@ -203,6 +204,7 @@ export interface PhaseHookDeps {
    * and resolves once the bridge has queued it. Undefined for a session outside a Legion pane,
    * where nothing can reach the worker between its turns. */
   readonly inbox: ((text: string) => Promise<void>) | undefined
+  readonly saveContext?: (context: ModSessionContext) => Promise<void>
   /** The server's own Envoy client's `publish`, or undefined when Envoy is off for the session:
    * the architect is then not told, and the count still climbs. */
   readonly publish: EnvoyPublish | undefined
@@ -552,34 +554,29 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     }
   }
 
-  /**
-   * D29: a worker whose launcher recreated its workspace is told so, as an Oh My Pi one is, over
-   * the same inbox the reminders use. Once per launch: the record it is written in is the one the
-   * reminder's rhythm and count live in, so a server Claude Code restarts inside the same
-   * `claude` process does not repeat it, and a launch that recreated nothing clears it again. The
-   * record lands before the line does — a notice a broken socket loses is one notice lost, while
-   * one written twice is the thing it must not be — and the turn it starts is an inbound message
-   * like any other, which says nothing of what the claim owes.
-   */
-  const sendRecreatedNotice = (issue: string): void => {
+  const sendRecreatedNotice = async (claim: ClaimCapability): Promise<void> => {
     if (recreatedNoticeSent) return
-    const notice = workspaceRecreatedNotice(deps.env, issue)
+    const notice = workspaceRecreatedNotice(deps.env, claim.issue)
     if (notice === undefined) return
-    recreatedNoticeSent = true
-    saveRecord(entry)
-    void writeToSession(notice.content, "the recreated-workspace notice").catch(
-      (error: unknown) => {
-        deps.log.warn("legion: the recreated-workspace notice did not reach this worker", {
-          error: messageFor(error),
-        })
-      },
-    )
+    try {
+      if (deps.saveContext === undefined) throw new Error("this worker has no inert context writer")
+      await deps.saveContext({
+        id: `workspace-recreated:${claim.generation}`,
+        content: notice.content,
+      })
+      recreatedNoticeSent = true
+      saveRecord(entry)
+    } catch (error) {
+      deps.log.warn("legion: the recreated-workspace notice did not reach this worker", {
+        error: messageFor(error),
+      })
+    }
   }
 
   void deps.booted.then(() => {
     const claim = deps.claim()
     if (claim === undefined) return
-    sendRecreatedNotice(claim.issue)
+    void sendRecreatedNotice(claim)
     // D10: a worker the daemon relaunched is reminded from a timer, since nothing else would wake
     // it, and the daemon's answer when it is due says whether anything is owed. The guard drops
     // that timer when a turn started meanwhile, which is exactly the case to drop — the daemon

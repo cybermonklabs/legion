@@ -14,6 +14,7 @@ import { claimEnvoyRole, onEnvoyRoleRegained } from "@legion/pi-shared/role-clai
 import { roleClaimRetryFirstDelayMs } from "@legion/pi-shared/role-claim-retry-delay";
 import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
 import { recordBootstrappedSession } from "@legion/pi-shared/subagent-session";
+import type { WakeContext } from "@legion/pi-shared/wake-context";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
 import { requiredEnvironment, requiredSecret } from "./classify";
@@ -101,6 +102,7 @@ export function attributionInputs(
 export function createClaimSession(
   deps: HostStopExit & {
     readonly daemon: () => LegionDaemonClient;
+    readonly saveWakeContext?: (context: WakeContext) => Promise<void>;
     readonly persistedTranscript: (
       context: SessionContext
     ) => Promise<{ readonly sessionFile: string; readonly agentId: string }>;
@@ -144,6 +146,7 @@ export function createClaimSession(
       setCapability: (registered) => {
         capability = registered;
       },
+      ...(deps.saveWakeContext === undefined ? {} : { saveWakeContext: deps.saveWakeContext }),
       // The claim's role topic is where the daemon sends every notice for an architect (the
       // notice executor, packages/daemon/internal/daemon/outbox.go): no issue topic carries one,
       // so no claim subscribes to one. `replaces`, the session the registration says this one

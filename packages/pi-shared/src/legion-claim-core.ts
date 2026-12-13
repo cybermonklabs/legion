@@ -11,6 +11,7 @@ import {
 } from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
 import { ROLE_CLAIM_RETRY_FIRST_DELAY_MS } from "./role-claim-retry-delay";
+import { startWakeContextConsumer, type WakeContext } from "./wake-context";
 
 /** What a host gives the claim boot: the registration it sends, and how it claims the Envoy role,
  * hears a regain, records the capability, logs and stops. */
@@ -25,6 +26,8 @@ export interface LegionClaimHost {
    * role claim now waits behind: the daemon's task can arrive the moment ready answers, before
    * this session holds its Envoy name, and what serves it reads the capability then. */
   readonly setCapability: (capability: ClaimCapability) => void;
+  /** Resolves only after durable idempotent journaling, never after a turn-starting delivery. */
+  readonly saveWakeContext?: (context: WakeContext) => Promise<void>;
   /** Claims `role`, the claim token, on Envoy for this session: the topic the daemon sends the
    * claim's task and every notice on. `replaces` is the registration's `replaces`, the session
    * this one replaces, undefined where it names none: the claim sends it as
@@ -180,7 +183,7 @@ export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClai
   const firstTurn = listenForFirstTurn(host);
   try {
     await host.afterRegister?.(claim);
-    host.setCapability({
+    const capability: ClaimCapability = {
       sessionID: host.registration.sessionId,
       tree: claim.tree,
       issue: claim.issue,
@@ -189,7 +192,17 @@ export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClai
       claimToken: claim.claimToken,
       generation: claim.generation,
       promptAgents: claim.promptAgents,
-    });
+    };
+    host.setCapability(capability);
+    if (host.saveWakeContext !== undefined) {
+      void startWakeContextConsumer({
+        daemon,
+        capability,
+        save: host.saveWakeContext,
+        signal: host.signal,
+        log: host.log,
+      });
+    }
     const ready: ReadyInput = {
       claimToken: claim.claimToken,
       sessionId: host.registration.sessionId,

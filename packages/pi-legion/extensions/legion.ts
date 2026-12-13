@@ -102,6 +102,7 @@ import { createStallExits } from "../src/stall-exits";
 import { createStallProcesses, type StallProcessesDeps } from "../src/stall-recovery";
 import { createLegionTool } from "../src/tools";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
+import { createWakeContextJournal } from "../src/wake-context";
 import {
   branchHoldsWorkspaceRecreatedNotice,
   type WorkspaceRecreatedNotice,
@@ -281,6 +282,10 @@ export default function legionExtension(pi: PiApi): void {
   // on it, and the owed check they run reads the claim of the session it is on (`paneClaim`). One
   // Oh My Pi process holds one claim for its whole life, and this is the session that claim is on.
   let paneContext: SessionContext | undefined;
+  const wakeContext = createWakeContextJournal({
+    manager: () => paneContext?.sessionManager,
+    appendEntry: (customType, data) => pi.appendEntry(customType, data),
+  });
   const phaseWorkerSession = (context: SessionContext): boolean => {
     const role = claimSession.capability(context.sessionManager.getSessionId())?.role;
     return role !== undefined && role !== "architect";
@@ -562,6 +567,7 @@ export default function legionExtension(pi: PiApi): void {
     persistedTranscript,
     exitProcess: (code) => exitProcess(code),
     hostStop: ompHostStop,
+    saveWakeContext: wakeContext.save,
   });
   const controllerSession = createControllerSession({
     daemon: roleDaemon,
@@ -868,6 +874,7 @@ export default function legionExtension(pi: PiApi): void {
     // The session this pane's claim is on: the reminder's timers, which fire outside every hook,
     // are armed on it, and the owed check they run reads its claim.
     paneContext = context;
+    wakeContext.restore(context.sessionManager.getEntries());
     const branch = context.sessionManager.getBranch?.() ?? [];
     // A worker the daemon relaunched with --resume keeps its reminder's rhythm and count, and the
     // notice its run of reminders owes: the transcript is this host's store for that record, and
@@ -911,8 +918,8 @@ export default function legionExtension(pi: PiApi): void {
         session.kind === "root-architect" ? session.tree : session.issue
       );
       if (recreatedNotice !== undefined) {
-        void pi.sendMessage(workspaceRecreatedMessage(recreatedNotice), {
-          deliverAs: "steer",
+        await pi.sendMessage(workspaceRecreatedMessage(recreatedNotice), {
+          deliverAs: "nextTurn",
           triggerTurn: false,
         });
       }
@@ -1054,8 +1061,11 @@ export default function legionExtension(pi: PiApi): void {
       resentNoticeId === undefined
         ? undefined
         : withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
-    const reread = await rereadControllerRecords(messages ?? event.messages, context);
-    const sent = reread ?? messages;
+    const journaled = legionClaimSession(context) && !subagentEvent(context)
+      ? wakeContext.messages(messages ?? event.messages)
+      : undefined;
+    const reread = await rereadControllerRecords(journaled ?? messages ?? event.messages, context);
+    const sent = reread ?? journaled ?? messages;
     return sent === undefined ? undefined : { messages: sent };
   });
 

@@ -4264,7 +4264,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// carries no start at the branch skips all of this and waits for no head: a start of a next
 		// change whose run merged nothing in the issue's own repository carries none (workflow's
 		// nextChangeStartAt).
-		carriesTask := payload.Task != "" || payload.Awaiting != nil || payload.News
+		wakeContext := workflow.MessageWakeContext(payload)
+		if wakeContext != nil {
+			if err := store.PutWakeContext(ctx, r.pool, store.WakeContext{
+				ID: row.ID, Claim: token, Issue: issue.Key, Role: payload.Role, WakeKind: payload.WakeKind,
+				EventID: wakeContext.EventID, Content: payload.Task, Recovery: row.Payload, CreatedAt: row.CreatedAt,
+			}); err != nil {
+				return fmt.Errorf("persist wake context of start %d: %w", row.ID, err)
+			}
+		}
+		carriesTask := wakeContext == nil && (payload.Task != "" || payload.Awaiting != nil || payload.News)
 		var startAt runtime.StartAt
 		if at := payload.StartAt; at != nil && carriesTask {
 			head, err := r.startMergedHead(ctx, issue, *at)

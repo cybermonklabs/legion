@@ -9,6 +9,9 @@ outside a Legion pane or the operator's controller its entry gives the session o
 - `extensions/legion.ts`: the entry, whose Oh My Pi hooks drive the shared phase machine.
 
 - `src/`: the entry's lifecycle modules, among them the claim (`claim-session.ts`), the controller's claim (`controller-session.ts`) and the turn outcomes it reports to the daemon (`turn-outcome.ts`).
+  `src/wake-context.ts` journals daemon wake explanations as transcript extension state.
+  The entry restores that state from every transcript branch and supplies it through the model context hook.
+  Saving context starts no turn and sends no steering message.
 
 - `agents/`: the canonical task agents Legion's prompts dispatch, shared by ordinary installs and daemon launches.
 
