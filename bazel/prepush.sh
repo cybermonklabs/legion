@@ -13,13 +13,15 @@
 # are cleared; Git runtime settings remain. No caller worktree/index or CI event is an input.
 #
 # PREPUSH_CACHE (else XDG_CACHE_HOME/HOME's legion-prepush cache) holds one batch output base,
-# native disk/repository caches and verified tools keyed by H's pin bytes. runner.temp is the
-# cache's fixed runner-temp path, locked for the whole run and cleared before any Bazel call.
-# It is not exported as RUNNER_TEMP. The shared invocation projection preserves only an earlier
-# admitted CI-restored GOCACHE strictly below it, without changing the action's environment.
+# native disk/repository caches and tools verified against H's pins. Before selected native work,
+# the final launcher binds disk-cache and output-base to its host-runner identity; missing or
+# changed bindings discard both. Hermetic helper preparation precedes that guard. runner.temp
+# is the cache's fixed runner-temp path, locked for the whole run and cleared before any Bazel
+# call. It is not exported as RUNNER_TEMP. The shared invocation projection preserves only an
+# earlier admitted CI-restored GOCACHE strictly below it, without changing the action's environment.
 #
 # PREPUSH_SCRATCH_PARENT (else TMPDIR, else /tmp) holds this run's owned directory. Standalone
-# helpers are copied there before planning, outside enclosing Bazel locks and expunged outputs.
+# helpers are copied there before use, outside enclosing Bazel locks and expunged outputs.
 # PREPUSH_FAILURE_MARKER receives the existing follower's native JSONL records. Evidence is kept
 # at PREPUSH_EVIDENCE_DIR (else <cache>/evidence/<H>/<run>): head, select/configured-plan.json,
 # digest-bound label files and each group's raw evidence. Each completed group is published by
@@ -341,7 +343,11 @@ def bazel_wrapper(tool_root):
     wrapper = scratch / "bounded/bazel"
     wrapper.write_text('''#!/usr/bin/env python3
 import os
+from pathlib import Path
+import shutil
+import subprocess
 import sys
+''' + f"cache = Path({str(cache)!r})\n" + '''
 args = sys.argv[1:]
 commands = {"query", "cquery", "aquery", "build", "test", "run", "info", "clean", "mod", "version", "shutdown"}
 index = next((i for i, word in enumerate(args) if word in commands), None)
@@ -356,6 +362,33 @@ if not any(word == "--output_base" or word.startswith("--output_base=") for word
 bounded = os.path.realpath(os.path.dirname(__file__))
 os.environ["PATH"] = os.pathsep.join(entry for entry in os.environ["PATH"].split(os.pathsep)
                                     if os.path.realpath(entry) != bounded)
+owned = Path(__file__).resolve().parent.parent
+if (owned / "runtime-cache-ready").exists():
+    binding = cache / "runner-inputs"
+    try:
+        try:
+            previous = binding.read_text()
+        except (OSError, UnicodeError):
+            previous = None
+        # A failed probe or partial reset must not leave prior results authorized.
+        binding.unlink(missing_ok=True)
+        done = subprocess.run([owned / "helpers/runtime-inputs", "runner"], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, text=True, check=True)
+        values = dict(line.split("=", 1) for line in done.stdout.splitlines())
+        names = ("LEGION_RUNNER_TOOLS", "LEGION_SERVICE_IMAGES", "LEGION_SERVICE_SETTINGS")
+        if set(values) != set(names) or not all(values.values()):
+            raise ValueError("the runner input identity is incomplete")
+        identity = values["LEGION_RUNNER_TOOLS"] + "\\n"
+        if identity != previous:
+            for name in ("disk-cache", "output-base"):
+                directory = cache / name
+                if directory.exists():
+                    shutil.rmtree(directory)
+        binding.write_text(identity)
+    except Exception as error:
+        print(f"prepush: INCOMPLETE: runner cache identity: {error}", file=sys.stderr, flush=True)
+        # Launcher failure is not a completed Bazel query refusal.
+        sys.exit(70)
 os.execv(os.environ["PREPUSH_BAZEL"], [os.environ["PREPUSH_BAZEL"], *extra, *args])
 ''')
     wrapper.chmod(0o700)
@@ -451,7 +484,8 @@ def main():
         needs_native = any(group["execution"] == "bazel" and group["count"] > len(group.get("docker", []))
                            for group in entry["groups"])
         if needs_native and not native_helpers_staged:
-            stage_helpers(("bazel-cache",))
+            stage_helpers(("bazel-cache", "runtime-inputs"))
+            (scratch / "runtime-cache-ready").touch()
             native_helpers_staged = True
         number += 1
         directory = scratch / "groups" / str(number)

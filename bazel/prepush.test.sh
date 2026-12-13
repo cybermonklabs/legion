@@ -30,6 +30,7 @@ import json
 import os
 from pathlib import Path
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -53,7 +54,7 @@ query = Path(flag('--query_file')).read_text() if command == 'query' else ''
 requested = Path(flag('--target_pattern_file')).read_text().split() if command == 'test' else []
 watched = ('PATH','TMPDIR','HEAD','BASE','NO_BASE_REASON','CI_BASE_SHA','CI_COMPARISON_KIND','PRECEDENCE','FORWARDED',
            'LEGION_TEST_RUNTIME_ID','LEGION_RUNNER_TOOLS','LEGION_SERVICE_IMAGES','LEGION_SERVICE_SETTINGS',
-           'RUNNER_TEMP','GITHUB_EVENT_NAME','GITHUB_ACTIONS','CI','GITHUB_OUTPUT','GOCACHE')
+           'RUNNER_TEMP','GITHUB_EVENT_NAME','GITHUB_ACTIONS','CI','GITHUB_OUTPUT','GOCACHE','GIT_TEMPLATE_DIR')
 record = dict(command=command, argv=args, cwd=str(root), query=query, requested=requested,
               head=subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip(),
               source=(root/'source.txt').read_text().strip(), env={key:os.environ.get(key) for key in watched})
@@ -61,7 +62,18 @@ record['rc'] = Path(flag('--bazelrc')).read_text() if flag('--bazelrc') else Non
 record['git_context'] = {name:os.environ.get(name) for name in ('GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE',
     'GIT_OBJECT_DIRECTORY','GIT_ALTERNATE_OBJECT_DIRECTORIES','GIT_COMMON_DIR','GIT_PREFIX','GIT_CONFIG_PARAMETERS')}
 record['git_runtime'] = {name:os.environ.get(name) for name in ('GIT_CONFIG_COUNT','GIT_CONFIG_KEY_0','GIT_CONFIG_VALUE_0','GIT_TERMINAL_PROMPT')}
+cached_results = {}
 if command == 'test':
+    if mode.startswith('runtime-cache'):
+        disk = next(word.split('=',1)[1] for line in record['rc'].splitlines() for word in shlex.split(line)
+                    if word.startswith('--disk_cache='))
+        for name, directory in (('disk-cache',Path(disk)),('output-base',base)):
+            state = directory/'synthetic-result'
+            cached_results[name] = state.read_text().strip() if state.exists() else None
+            if not state.exists():
+                directory.mkdir(parents=True, exist_ok=True)
+                state.write_text('PASSED\n')
+        record['cached_results'] = cached_results
     if os.environ.get('PREPUSH_STANDIN_LOG'):
         log = Path(os.environ['PREPUSH_STANDIN_LOG'])
         (log/'sentinel').touch()
@@ -124,7 +136,8 @@ if command == 'build':
         if name in ('bazel-shards','bazel-cache'):
             shutil.copy2(os.environ['PROBE_SHARDS' if name == 'bazel-shards' else 'PROBE_NATIVE'],binary)
         else:
-            binary.write_text('#!/bin/sh\necho LEGION_RUNNER_TOOLS=fixture-runner\necho LEGION_SERVICE_IMAGES=fixture-empty-images\necho LEGION_SERVICE_SETTINGS=fixture-empty-settings\n')
+            assert name == 'runtime-inputs'
+            shutil.copy2(root/'stand-in-runtime',binary)
             binary.chmod(0o755)
     sys.exit(0)
 assert command == 'test'
@@ -167,7 +180,9 @@ def interrupt(wait_failure):
     sys.exit(0)
 if not first and mode in ('interrupted-evidence','fail-then-interrupted'):
     interrupt(False)
-failing = mode == 'action-fail' or (root/'FAIL').exists() or (first and mode in ('failed-check','fail-then-incomplete','docker-fail','fail-then-interrupted','repeated-failures')) or (not first and mode == 'interrupted-fail')
+failing = ('FAILED' in cached_results.values() or mode == 'action-fail' or (root/'FAIL').exists()
+           or (first and mode in ('failed-check','fail-then-incomplete','docker-fail','fail-then-interrupted','repeated-failures'))
+           or (not first and mode == 'interrupted-fail'))
 with bep.open('a') as out:
     def event(data):
         out.write(json.dumps(data)+'\n')
@@ -187,6 +202,36 @@ with bep.open('a') as out:
         event(dict(id={'testSummary':target},testSummary=dict(overallStatus=verdict,totalRunCount=1,runCount=1,attemptCount=1,shardCount=1)))
     event(dict(id={'buildFinished':{}},finished={'exitCode':{'code':3 if failing else 0}},lastMessage=True))
 sys.exit(3 if failing else 1 if first and mode in ('exit-one-no-failure','action-exit-one') else 0)
+'''
+RUNTIME = r'''#!/usr/bin/env python3
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+assert sys.argv[1:] == ['runner']
+bounded = os.path.realpath(Path(__file__).parent.parent/'bounded')
+assert all(os.path.realpath(part) != bounded for part in os.environ['PATH'].split(os.pathsep))
+record = {name:os.environ.get(name) for name in ('PATH','GIT_TEMPLATE_DIR')}
+with Path(os.environ['PROBE_RUNNER_TEMP']+'.lock').open('a') as lock:
+    try:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        record['locked'] = False
+    except BlockingIOError:
+        record['locked'] = True
+if os.environ.get('PROBE_RUNTIME_LOG'):
+    with Path(os.environ['PROBE_RUNTIME_LOG']).open('a') as output:
+        output.write(json.dumps(record)+'\n')
+projected = Path('case').read_text().strip().startswith('runtime-cache') and os.environ.get('GIT_TEMPLATE_DIR')
+context = Path(projected)/'runtime-context.json' if projected else Path(os.environ.get('PROBE_RUNTIME_CONTEXT','runtime-context.json'))
+values = json.loads(context.read_text())
+if values is None:
+    sys.exit(9)
+if projected:
+    values['LEGION_RUNNER_TOOLS'] += ':'+Path(shutil.which('jq')).read_bytes().hex()
+for name, value in values.items():
+    print(name+'='+value)
 '''
 BOOTSTRAP = r'''setup_bazel_install() {
   [ "$#" -eq 5 ] || return 2
@@ -229,13 +274,15 @@ def fixture(root, mode):
         path = root/name
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO/name,path)
-    for name, body in (('stand-in-bazel',BAZEL),('stand-in-diff',DIFF)):
+    for name, body in (('stand-in-bazel',BAZEL),('stand-in-diff',DIFF),('stand-in-runtime',RUNTIME)):
         write(root,name,body,True)
     write(root,'.github/actions/setup-bazel/bootstrap.sh',BOOTSTRAP)
     write(root,'MODULE.bazel','module(name = "fixture")\n')
     write(root,'.bazelversion','fixture-bazel-pin\n')
     write(root,'.github/ci-tools.yaml','# fixture tools\n')
     write(root,'.github/ci-images.yaml','# fixture images\n')
+    write(root,'runtime-context.json',json.dumps(dict(LEGION_RUNNER_TOOLS='fixture-runner',
+        LEGION_SERVICE_IMAGES='fixture-empty-images',LEGION_SERVICE_SETTINGS='fixture-empty-settings')))
     write(root,'source.txt','base-source\n')
     write(root,'case',mode+'\n')
     write(root,'.github/ci/pull-request-held-back.json',json.dumps({} if mode=='push' else {'slow':None}))
@@ -326,7 +373,7 @@ class ConsumerBoundary(unittest.TestCase):
             GIT_AUTHOR_NAME='Fixture',GIT_AUTHOR_EMAIL='fixture@example.invalid',
             GIT_COMMITTER_NAME='Fixture',GIT_COMMITTER_EMAIL='fixture@example.invalid',
             PREPUSH_CACHE=str(root/'cache'),PREPUSH_SCRATCH_PARENT=str(scratch),PREPUSH_FAILURE_MARKER=str(root/'failures'),
-            PROBE_LOG=str(root/'bazel.jsonl'),PROBE_AFFECTED=str(root/'affected.log'),
+            PROBE_LOG=str(root/'bazel.jsonl'),PROBE_AFFECTED=str(root/'affected.log'),PROBE_RUNTIME_LOG=str(root/'runtime.jsonl'),
             PROBE_SHARDS=self.tools['bazel-shards'],PROBE_NATIVE=self.tools['bazel-cache'],
             PROBE_RUNNER_TEMP=str(root/'cache/runner-temp'),PREPUSH_TEST_EVIDENCE=str(root/'evidence'),
             PREPUSH_EVIDENCE_DIR=str(root/'evidence'),PROBE_INCREMENTAL=str(root/'incremental'),PROBE_INTERRUPT=str(root/'interrupt'))
@@ -347,7 +394,7 @@ class ConsumerBoundary(unittest.TestCase):
 
     def run_consumer(self,ref='tip',**extra):
         root = self.current
-        for name in ('failures','bazel.jsonl','affected.log'):
+        for name in ('failures','bazel.jsonl','affected.log','runtime.jsonl'):
             (root/name).unlink(missing_ok=True)
         evidence = Path(self.env['PREPUSH_EVIDENCE_DIR'])
         if evidence.exists():
@@ -357,8 +404,39 @@ class ConsumerBoundary(unittest.TestCase):
         self.assertEqual(result.stdout,'',result.stdout)
         self.rows = [json.loads(line) for line in (root/'bazel.jsonl').read_text().splitlines()] if (root/'bazel.jsonl').exists() else []
         self.tests = [row for row in self.rows if row['command']=='test']
+        self.probes = [json.loads(line) for line in (root/'runtime.jsonl').read_text().splitlines()] if (root/'runtime.jsonl').exists() else []
         self.out = result.stderr
         return result.returncode
+
+    def runtime_context(self,name,runner,tool='same-tool'):
+        root=self.current
+        directory=root/'host'/name
+        response=json.loads((root/'runtime-context.json').read_text())
+        response['LEGION_RUNNER_TOOLS']=runner
+        write(root,'host/'+name+'/templates/runtime-context.json',json.dumps(response))
+        write(root,'host/'+name+'/bin/jq','#!/bin/sh\n# '+tool+'\nexit 0\n',True)
+        return dict(PATH=str(directory/'bin')+os.pathsep+self.env['PATH'],GIT_TEMPLATE_DIR=str(directory/'templates'))
+
+    def project_runtime(self,first,later):
+        for caller,context in zip(('lint','text-checks'),(first,later)):
+            workflow='.github/workflows/ci-job-'+caller+'.yaml'
+            document=yaml.safe_load((self.current/workflow).read_text())
+            document['jobs'][caller]['steps'][-1].setdefault('env',{}).update(context)
+            write(self.current,workflow,yaml.safe_dump(document,sort_keys=False))
+            self.git('add',workflow)
+        self.git('commit','-qm','projected runtime context')
+        self.head=self.git('rev-parse','HEAD')
+
+    def reset_failure(self):
+        root=self.current
+        write(root,'fail-reset/sitecustomize.py',
+              "import os,shutil\noriginal=shutil.rmtree\n"
+              "def refuse(path,*args,**kwargs):\n"
+              " if os.fspath(path)==os.environ.get('PROBE_RESET_FAIL'):\n"
+              "  raise OSError('fixture reset refused')\n"
+              " return original(path,*args,**kwargs)\n"
+              "shutil.rmtree=refuse\n")
+        return dict(PYTHONPATH=str(root/'fail-reset'),PROBE_RESET_FAIL=str(root/'cache/output-base'))
 
     def test_isolation_and_exact_invocations(self):
         root = self.repo('pass')
@@ -378,9 +456,6 @@ class ConsumerBoundary(unittest.TestCase):
         self.assertEqual(list(caller_temp.iterdir()),[caller_temp/'sentinel'])
         self.assertFalse(caller_output.exists())
         self.assertEqual([row['requested'] for row in self.tests],[['//checks:quality'],['//later:quality']])
-        builds=[row['argv'] for row in self.rows if row['command']=='build']
-        self.assertTrue(any('//tools/bazelci/cmd/bazel-cache' in args for args in builds))
-        self.assertFalse(any('//tools/bazelci/cmd/runtime-inputs' in args for args in builds))
         self.assertTrue(all(row['env'][name] is None for row in self.tests for name in
                             ('LEGION_RUNNER_TOOLS','LEGION_SERVICE_IMAGES','LEGION_SERVICE_SETTINGS')))
         self.assertTrue(all(row['head']==self.head and row['source']=='committed-head' and row['cwd']!=str(root)
@@ -417,6 +492,135 @@ class ConsumerBoundary(unittest.TestCase):
         self.assertTrue(any(row['command']=='clean' for row in self.rows),'real planner never expunged its owned base worktree')
         self.assertEqual(len(self.git('worktree','list','--porcelain').split('worktree '))-1,1)
         self.assertFalse(list((root/'scratch-parent').iterdir()))
+
+    def test_final_launcher_context_guards_both_result_stores(self):
+        for axis in ('path','templates'):
+            with self.subTest(axis=axis):
+                root=self.repo('runtime-cache-'+axis)
+                initial=self.runtime_context('initial','initial-runner','initial-tool')
+                first=self.runtime_context('first','runner-a','tool-a')
+                later=self.runtime_context('later','runner-a' if axis=='path' else 'runner-b',
+                                           'tool-b' if axis=='path' else 'tool-a')
+                self.project_runtime(first,later)
+                self.env.update(initial)
+                for name in ('disk-cache','output-base'):
+                    write(root,'cache/'+name+'/synthetic-result','FAILED\n')
+                # No-base planning cannot expunge the output-base sentinel before the guard.
+                self.assertEqual(self.run_consumer(''),3,self.out)
+                self.assertEqual([row['requested'] for row in self.tests],[['//checks:quality'],['//later:quality']])
+                self.assertTrue(all(row['cached_results']=={'disk-cache':None,'output-base':None} for row in self.tests))
+                self.assertEqual([{name:probe[name] for name in ('PATH','GIT_TEMPLATE_DIR')} for probe in self.probes],
+                                 [{name:row['env'][name] for name in ('PATH','GIT_TEMPLATE_DIR')} for row in self.tests])
+                self.assertTrue(all(probe['locked'] for probe in self.probes))
+                self.assertTrue(all(row['env']['PATH']!=self.env['PATH'] for row in self.tests))
+                self.assertFalse(any(row['command']=='clean' for row in self.rows))
+                self.assertEqual(len({word for row in self.rows for word in row['argv'] if word.startswith('--output_base=')}),1)
+
+    def test_unchanged_runtime_identity_adds_no_result_store_reset(self):
+        root=self.repo('runtime-cache-same')
+        initial=self.runtime_context('initial','initial-runner','initial-tool')
+        context=self.runtime_context('selected','selected-runner')
+        self.project_runtime(context,context)
+        self.env.update(initial)
+        stores=('disk-cache','output-base')
+        protected=('cache/runner-temp.lock','cache/repository-cache/sentinel','cache/tools/sentinel',
+                   'cache/evidence/retained/sentinel','cache/go-caches/go-build/sentinel',
+                   'cache/runner-temp-outside/sentinel','caller-cache/sentinel')
+        for name in protected:
+            write(root,name,'preserved\n')
+        identities={name:((root/name).stat().st_dev,(root/name).stat().st_ino) for name in protected}
+        cache_identity=((root/'cache').stat().st_dev,(root/'cache').stat().st_ino)
+        rows=[]
+        for cached,status in ((None,3),('FAILED',1)):
+            with self.subTest(cached=cached):
+                for name in stores:
+                    write(root,'cache/'+name+'/synthetic-result','FAILED\n')
+                self.assertEqual(self.run_consumer(''),status,self.out)
+                self.assertEqual([row['requested'] for row in self.tests],[['//checks:quality'],['//later:quality']])
+                self.assertEqual(self.tests[0]['cached_results'],dict.fromkeys(stores,cached))
+                self.assertEqual(self.tests[1]['cached_results'],dict.fromkeys(stores,cached or 'PASSED'))
+                self.assertTrue(all(probe['locked'] for probe in self.probes))
+                self.assertFalse(any(row['command']=='clean' for row in self.rows))
+                rows.extend(self.rows)
+        self.assertEqual(self.run_consumer(),1,self.out)
+        self.assertTrue(any(row['command']=='clean' for row in self.rows))
+        self.assertEqual(self.tests[0]['cached_results'],{'disk-cache':'FAILED','output-base':None})
+        self.assertEqual(self.tests[1]['cached_results'],{'disk-cache':'FAILED','output-base':'PASSED'})
+        rows.extend(self.rows)
+        for name in protected:
+            self.assertEqual((root/name).read_text(),'preserved\n')
+            self.assertEqual(((root/name).stat().st_dev,(root/name).stat().st_ino),identities[name])
+        self.assertEqual(((root/'cache').stat().st_dev,(root/'cache').stat().st_ino),cache_identity)
+        self.assertEqual(len({word for row in rows for word in row['argv'] if word.startswith('--output_base=')}),1)
+        self.assertTrue(all(row['env'][name] is None for row in rows if row['command']=='test' for name in
+                            ('LEGION_RUNNER_TOOLS','LEGION_SERVICE_IMAGES','LEGION_SERVICE_SETTINGS')))
+
+    def test_incomplete_runtime_identity_cannot_bind_results(self):
+        for mode in ('missing','empty','malformed','failed'):
+            with self.subTest(mode=mode):
+                root=self.repo('runtime-cache-'+mode)
+                response=json.loads((root/'runtime-context.json').read_text())
+                context=root/'host-context.json'
+                context.write_text(json.dumps(response))
+                self.env['PROBE_RUNTIME_CONTEXT']=str(context)
+                self.assertEqual(self.run_consumer(''),3,self.out)
+                stores=('disk-cache','output-base')
+                for name in stores:
+                    write(root,'cache/'+name+'/synthetic-result','FAILED\n')
+                invalid=dict(response)
+                if mode=='missing':
+                    del invalid['LEGION_RUNNER_TOOLS']
+                elif mode=='empty':
+                    invalid['LEGION_RUNNER_TOOLS']=''
+                elif mode=='malformed':
+                    invalid['LEGION_RUNNER_TOOLS']='fixture-runner\nmalformed'
+                elif mode=='failed':
+                    invalid=None
+                context.write_text(json.dumps(invalid))
+                self.assertEqual(self.run_consumer(''),3,self.out)
+                self.assertFalse(self.tests)
+                context.write_text(json.dumps(response))
+                self.assertEqual(self.run_consumer(''),3,self.out)
+                self.assertEqual([row['requested'] for row in self.tests],[['//checks:quality'],['//later:quality']])
+                self.assertEqual(self.tests[0]['cached_results'],dict.fromkeys(stores,None))
+                self.assertEqual(self.tests[1]['cached_results'],dict.fromkeys(stores,'PASSED'))
+
+    def test_runtime_reset_failure_cannot_start_native_work(self):
+        root=self.repo('runtime-cache-reset-failure')
+        context=root/'host-context.json'
+        response=json.loads((root/'runtime-context.json').read_text())
+        context.write_text(json.dumps(response))
+        self.env['PROBE_RUNTIME_CONTEXT']=str(context)
+        self.assertEqual(self.run_consumer(''),3,self.out)
+        stores=('disk-cache','output-base')
+        for name in stores:
+            write(root,'cache/'+name+'/synthetic-result','FAILED\n')
+        response['LEGION_RUNNER_TOOLS']='changed-runner'
+        context.write_text(json.dumps(response))
+        self.assertEqual(self.run_consumer('',**self.reset_failure()),3,self.out)
+        self.assertFalse(self.tests)
+        self.assertEqual(self.run_consumer(''),3,self.out)
+        self.assertEqual(self.tests[0]['cached_results'],dict.fromkeys(stores,None))
+        self.assertEqual(self.tests[1]['cached_results'],dict.fromkeys(stores,'PASSED'))
+
+    def test_runtime_guard_failure_preserves_earlier_native_failure(self):
+        for failure in ('probe','reset'):
+            with self.subTest(failure=failure):
+                root=self.repo('runtime-cache-prior-fail-'+failure)
+                first=self.runtime_context('first','runner-a')
+                later=self.runtime_context('later','runner-b')
+                self.project_runtime(first,first)
+                self.assertEqual(self.run_consumer(''),3,self.out)
+                for name in ('disk-cache','output-base'):
+                    write(root,'cache/'+name+'/synthetic-result','FAILED\n')
+                if failure=='probe':
+                    (Path(later['GIT_TEMPLATE_DIR'])/'runtime-context.json').write_text('null')
+                self.project_runtime(first,later)
+                extra=self.reset_failure() if failure=='reset' else {}
+                self.assertEqual(self.run_consumer('',**extra),1,self.out)
+                self.assertEqual([row['requested'] for row in self.tests],[['//checks:quality']])
+                records=[json.loads(line) for line in (root/'failures').read_text().splitlines()]
+                self.assertEqual({record['label'] for record in records},{'//checks:quality'})
 
     def test_no_ref_missing_ref_orphan(self):
         for mode in ('no-ref','missing-ref','orphan'):
@@ -492,8 +696,7 @@ class ConsumerBoundary(unittest.TestCase):
                 if mode in ('untagged-output','untagged-admission'):
                     self.assertIn('CI/builds work: //checks:quality',self.out)
                     self.assertNotIn('INCOMPLETE',self.out)
-                    self.assertFalse(any('/bazel-cache' in word or '/runtime-inputs' in word
-                                         for row in self.rows if row['command']=='build' for word in row['argv']))
+                    self.assertFalse(self.probes)
                 if mode=='quality-output': self.assertIn('steps.other.outputs.filter',self.out)
                 if mode=='docker': self.assertIn('needs Docker',self.out)
                 if mode=='plain-step':
