@@ -470,6 +470,14 @@ the base's 75%-visible, 1,000 ms read dwell.
 The Inbox does not render a reply-block excerpt in the base. The reader check records that
 field from the content responses the browser receives, not an invented visible quote.
 
+The agent conversation exercises a live session reply and separately probes the issue-only
+`PATCH` and `DELETE /api/v1/messages/{id}` routes with that reply's author. Their observed
+refusals must preserve both stored and drawn content. These two route probes make no claim
+that every agent correction or withdrawal path is unsupported.
+SQL deletion fixtures establish read parity, not live propagation.
+Run the document-stage check beside this driver for Verification v4's readiness, failed
+document/facts reads, missing blocks/anchors, placement and interaction continuity.
+
 Build and run in CI or a `builds-linux` Job, never in an issue pod. Run the same spec and
 fixture at the frozen base `d74020d5b382d8832dd4d0c84ea2475bffa7722f` and at the candidate.
 The branch carrying this check must be present in both checkouts; it changes no product code.
@@ -507,8 +515,23 @@ changes only its named evidence; the unit tests run all nine without a browser.
 Use the base-derived expected candidate for controls before a candidate recording exists;
 that generated input is control data, never candidate evidence.
 
+```bash
+controls="$(mktemp -d "$TMPDIR/inbox-parity-controls.XXXXXX")"
+bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <base-results> \
+  --expected-candidate "$controls/expected.json"
+bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> "$controls/expected.json" \
+  --control=drop-descendant "$controls/drop-descendant.json"
+```
+
+Repeat the last command with each name above. Each must report its named difference and
+exit 1. Do not use the generated expected snapshot as a candidate run.
+
 For old-client compatibility, build the frozen base and give both its binary and its web
 bundle to the two-process harness, from the repository root, in the same build Job:
+The checkout must hold the base's ancestor chain and the release-floor tag. On a shallow
+Job checkout, fetch its ancestry first with
+`git fetch --unshallow --filter=blob:none origin <candidate-sha>`, then fetch
+`git fetch origin tag legion-envoy-v30.11.0` before the build command.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh \

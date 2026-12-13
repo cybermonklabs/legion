@@ -108,7 +108,7 @@ describe("the Inbox parity comparison", () => {
     missing.records.pop();
     expect(compareParity(base, missing).length).toBeGreaterThan(0);
     const duplicate = candidate();
-    duplicate.records.push(structuredClone(duplicate.records[0]!));
+    duplicate.records.push(structuredClone(duplicate.records[0]));
     expect(() => compareParity(base, duplicate)).toThrow(/duplicate/i);
   });
 

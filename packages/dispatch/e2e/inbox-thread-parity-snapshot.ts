@@ -52,12 +52,13 @@ export async function watchThreadSurface(
               unread: node.hasAttribute("data-inbox-thread-unread"),
             };
           });
-        if (turns.length === 0) {
-          const question = bodies.find((body) =>
-            body.matches("[data-ask-card], [data-ask-record], [data-inbox-approval-question]")
-          );
-          if (question !== undefined)
-            turns.push({ id: "question", text: textOf(question), unread: false });
+        const question = bodies.find((body) =>
+          body.matches("[data-ask-card], [data-ask-record], [data-inbox-approval-question]")
+        );
+        if (question !== undefined) {
+          const root = question.cloneNode(true) as Element;
+          for (const replies of root.querySelectorAll("[data-ask-thread]")) replies.remove();
+          turns.unshift({ id: "question", text: textOf(root), unread: false });
         }
         const controls = [
           ...pane.querySelectorAll(
@@ -211,6 +212,29 @@ export async function showReplyBox(page: Page): Promise<Locator> {
   return box;
 }
 
+export async function readAskMenu(page: Page): Promise<Json[]> {
+  const pane = inboxPane(page);
+  const trigger = pane.locator("[data-ask-menu-button]").first();
+  const state = await settledState("the selected question's action menu", [
+    ["offered", trigger],
+    ["settled", pane.locator("[data-ask-record]").first()],
+  ]);
+  if (state === "settled") return [];
+  await trigger.click();
+  const menu = page.locator("[data-ask-menu]");
+  await expect(menu).toBeVisible();
+  const items = await menu.locator("[data-ask-menu-item]").evaluateAll((nodes) =>
+    nodes.map((node) => ({
+      action: node.getAttribute("data-ask-menu-item"),
+      name: node.textContent?.replace(/\s+/g, " ").trim() ?? "",
+      disabled: node.matches(":disabled, [aria-disabled=true]"),
+    }))
+  );
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  return items;
+}
+
 export function normalizedJson(value: unknown, aliases: Record<string, string>): Json {
   const text = JSON.stringify(value);
   let normalized = text;
@@ -253,4 +277,39 @@ export function watchReplyView(
     );
   });
   return state;
+}
+
+export async function watchUpdate(page: Page, text: string, present = true): Promise<void> {
+  await page.evaluate(
+    ({ text, present }) => {
+      const host = window as Window & { __parityUpdate?: { at: number | null } };
+      const state = { at: null as number | null };
+      host.__parityUpdate = state;
+      const observer = new MutationObserver(() => {
+        const found = [
+          ...document.querySelectorAll(
+            "#inbox-pane [data-inbox-thread-turn], #inbox-pane [data-reply]"
+          ),
+        ].some((node) => node.textContent?.includes(text));
+        if (found !== present) return;
+        requestAnimationFrame(() => {
+          state.at = Date.now();
+          observer.disconnect();
+        });
+      });
+      observer.observe(document, { childList: true, subtree: true, characterData: true });
+    },
+    { text, present }
+  );
+}
+
+export async function updateDelay(page: Page, answeredAt: number): Promise<number> {
+  await page.waitForFunction(
+    () => (window as Window & { __parityUpdate?: { at: number | null } }).__parityUpdate?.at != null
+  );
+  const drawnAt = await page.evaluate(
+    () => (window as Window & { __parityUpdate?: { at: number | null } }).__parityUpdate?.at
+  );
+  if (drawnAt === null || drawnAt === undefined) throw new Error("the live change never appeared");
+  return Math.max(0, drawnAt - answeredAt);
 }

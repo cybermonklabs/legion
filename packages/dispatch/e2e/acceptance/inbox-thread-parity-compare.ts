@@ -103,8 +103,9 @@ export function expectedCandidate(base: ParitySnapshot): ParitySnapshot {
       );
       if (record.surface.turns.length !== record.legacy.members.length)
         throw new Error(`legacy members missing from reference surface: ${record.key}`);
-      record.surface.folds =
-        record.surface.turns.length > 3 ? [{ name: "Show fewer replies", expanded: true }] : [];
+      record.surface.folds = record.surface.turns.slice(1, -2).some((turn) => !turn.unread)
+        ? [{ name: "Show fewer replies", expanded: true }]
+        : [];
     }
     // Only reply-block data may differ between the shared owner list and the acting reader.
     if (record.key.startsWith("reader/") && record.evidence?.focused !== undefined) {
@@ -227,7 +228,7 @@ if (import.meta.main) {
     const [basePath, candidatePath, option, output] = process.argv.slice(2);
     if (basePath === undefined || candidatePath === undefined)
       throw new Error(
-        "usage: bun e2e/acceptance/inbox-thread-parity-compare.ts <base.json|directory> <candidate.json|directory> [--base|--control=<name> <output.json>]"
+        "usage: bun e2e/acceptance/inbox-thread-parity-compare.ts <base.json|directory> <candidate.json|directory> [--base|--expected-candidate <output.json>|--control=<name> <output.json>]"
       );
     const base = await snapshots(basePath);
     let candidate = await snapshots(candidatePath);
@@ -237,8 +238,14 @@ if (import.meta.main) {
         throw new Error(`unknown control or missing output: ${option}`);
       candidate = negativeControl(candidate, control);
       await writeFile(output, `${JSON.stringify(candidate, null, 2)}\n`);
-    } else if (option !== undefined && option !== "--base")
+    } else if (option === "--expected-candidate") {
+      if (output === undefined) throw new Error("--expected-candidate requires an output path");
+      candidate = expectedCandidate(candidate);
+      await writeFile(output, `${JSON.stringify(candidate, null, 2)}\n`);
+      console.log("CONTROL DATA: base-derived expected candidate; not a candidate recording");
+    } else if (option !== undefined && option !== "--base") {
       throw new Error(`unknown option ${option}`);
+    }
     const failures = compareParity(base, candidate, option === "--base" ? "base" : "candidate");
     for (const failure of failures) console.error(`FAIL: ${failure}`);
     console.log(

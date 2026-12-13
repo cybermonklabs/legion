@@ -7,14 +7,14 @@ import { PRESS_KINDS } from "./inbox-open-press-seed";
 import { inboxPane } from "./inbox-pane";
 import { seedThreadParity } from "./inbox-thread-parity-seed";
 import { openParityThread, writeParity } from "./inbox-thread-parity-snapshot";
-import { holdReadMarks } from "./inbox-threads";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
 import { expect, test } from "./test";
 import { signIn } from "./users";
 
-const BASE = "d74020d5b382";
+const BASE = "d74020d5b382d8832dd4d0c84ea2475bffa7722f";
 
 test.setTimeout(180_000);
+test.use({ trace: "off" });
 for (const kind of PRESS_KINDS) {
   // SLOW(>=2s): the historical bundle loads in an isolated context, reads one real seeded thread and opens its live subscriptions against A.
   test(`the base client opens ${kind} against the candidate server`, async ({ browser }, info) => {
@@ -34,7 +34,6 @@ for (const kind of PRESS_KINDS) {
       await signIn(context, "alice");
       const seed = await seedThreadParity(context, baseUrl);
       const page = await context.newPage();
-      await holdReadMarks(page);
       const errors: string[] = [];
       page.on("pageerror", (error) => errors.push(error.message));
       const failedReads: string[] = [];

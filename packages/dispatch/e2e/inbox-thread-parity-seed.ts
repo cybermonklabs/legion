@@ -185,7 +185,7 @@ export async function seedThreadParity(
       // The current writer climbs to the head; only SQL can retain a legacy Inbox row naming a reply.
       await sql(`insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id, read_through, replied_at, last_reply_id)
         values ('alice', ${sqlLiteral(selected)}::uuid, 'comment', 'PRESS', ${issue === null ? "null" : sqlLiteral(issue)},
-          ${artifact === null ? "null" : `${sqlLiteral(artifact)}::uuid`}, '2026-01-01T00:06:00Z', '2026-01-01T00:10:00Z', ${sqlLiteral(ids[3])}::uuid)
+          ${artifact === null ? "null" : `${sqlLiteral(artifact)}::uuid`}, '2026-01-01T00:00:00Z', '2026-01-01T00:04:00Z', ${sqlLiteral(ids[3])}::uuid)
         on conflict (login, thread_id) do update set replied_at = excluded.replied_at, last_reply_id = excluded.last_reply_id`);
       legacyRow = replyRowId(selected);
     }
