@@ -2,7 +2,7 @@ diff --git a/lib/index.js b/lib/index.js
 index 3ac53bc3aac00b6f6b3bdb0594d2601e58bc939c..5408771aa61c9e166edd32ce37f236db3d7cdb02 100644
 --- a/lib/index.js
 +++ b/lib/index.js
-@@ -23,32 +23,64 @@ export default function remarkInlineLinks() {
+@@ -23,32 +23,66 @@ export default function remarkInlineLinks() {
    return function (tree) {
      const definition = definitions(tree)
  
@@ -79,6 +79,8 @@ index 3ac53bc3aac00b6f6b3bdb0594d2601e58bc939c..5408771aa61c9e166edd32ce37f236db
 +                    title: def.title,
 +                    children: node.children
 +                  }
++            if (node.position) children[index].position = node.position
++            if (node.data) children[index].data = node.data
 +            offset = index
 +            continue
 +          }

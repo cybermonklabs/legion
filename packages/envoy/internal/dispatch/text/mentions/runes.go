@@ -52,10 +52,10 @@ const longestWholeReferenceRunes = 1024
 // reference does, and it closes what it leaves open (closeCut). Inside an inline link or picture
 // around a reference, the head is the editor's writer's writing of that link's parsed tree, its
 // words (a picture's caption) shortened until it fits the bound, its address and title kept
-// (closeLink). Inside a code span, the head is the span's opening run of backticks, the longest
-// start of its content that fits the bound and a closing run as wide as the opening one, read back
-// as that one span, so what the span holds reads as code; where no character of the content fits,
-// the head is the span's opening backticks alone (closeSpan). Where no word of a link fits the
+// (closeLink). Inside a code span, the engine writes an inline-code node holding the longest
+// content prefix allowed by the cut's original fence budget. Its fence may be shorter, but that
+// admits no extra content. Where no character fits, the original opening backticks remain
+// (closeSpan). Where no word of a link fits the
 // bound, the closed link would not read as that link, or its written words are not the start of
 // the words the text writes - a cut the writer escapes, such as one leaving a bracket open - the
 // cut by length stands as it is. A bare reference has nothing to close, so the cut by length can
@@ -301,28 +301,33 @@ func linkWordsStart(source string, link text.LinkRange) int {
 	return link.Open + 1
 }
 
-// closeSpan is the head of window cut at cut inside span, closed: window up to the end of the
-// span's opening run of backticks (span.Opener), the longest start of the span's content that fits
-// within the runes of window from the span's start to cut beside a closing run as wide as the
-// opening one, and that closing run, where the parser reads the result as one code span. The span
-// keeps its own fence, which its content may need. A start that ends in whitespace or a backtick is
-// not tried. The span's source is read's, which may run past window where windowSpans closed it
-// there. Where no character of the content fits, the head is window up to the end of the opening
-// run, so what the span holds reads nowhere: cut by length, even a `#q` of `#q12` would read as a
-// live reference.
+// closeSpan keeps the original cut's room for code content, then lets the engine write that
+// content as inline code. A different fence spelling must not admit more content into the cut.
+// Where nothing fits, the original opening bytes remain the rune-cut fallback.
 func closeSpan(window, read string, span text.CodeRange, cut int) (string, error) {
-	fence := read[span.Start:span.Opener]
-	if span.End-len(fence) <= span.Opener {
+	width := span.Opener - span.Start
+	if span.End-width <= span.Opener {
 		return window[:min(cut, span.Opener)], nil
 	}
-	content := []rune(read[span.Opener : span.End-len(fence)])
-	room := utf8.RuneCountInString(window[span.Start:cut]) - 2*utf8.RuneCountInString(fence)
+	content := []rune(read[span.Opener : span.End-width])
+	bound := utf8.RuneCountInString(window[span.Start:cut])
+	room := bound - 2*width
+	paragraph := headNode{Type: "paragraph", Content: []headNode{{
+		Type: "text", Marks: []headMark{{Type: "inlineCode"}},
+	}}}
 	for size := min(len(content)-1, room); size > 0; size-- {
 		start := string(content[:size])
 		if last, _ := utf8.DecodeLastRuneInString(start); last == '`' || isWhitespace(last) {
 			continue
 		}
-		closed := fence + start + fence
+		paragraph.Content[0].Text = start
+		closed, err := writtenParagraph(paragraph)
+		if err != nil {
+			return "", err
+		}
+		if utf8.RuneCountInString(closed) > bound {
+			continue
+		}
 		code, err := text.CodeRanges(closed)
 		if err != nil {
 			return "", err
