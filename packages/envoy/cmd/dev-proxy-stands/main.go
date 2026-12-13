@@ -17,6 +17,7 @@
 //	dev-airlock-stands [--dir <path>] [--address <stand>=<host:port> ...] [--host <stand>=<name> ...]
 //	                   [--installation <owner>=<installation id> ...]
 //	                   [--installation-permissions <owner>=<permission>:<level>,... ...]
+//	                   [--app-id <id>] [--app-slug <slug>] [--github-fixtures-dir <directory>]
 //	                   [--google-lifetime <duration>]
 //	                   [--aws-key <key id>=<secret key>] [--aws-session-token <token>]
 //	                   [--records-address <host:port>]
@@ -109,6 +110,14 @@
 // not verify, in order (`the signature is …; want …` for a call signed with another secret), so a
 // script can tell a refusal of the signature from a refusal of the key id or the session token.
 //
+// --app-id pins the issuer accepted on App routes (123456 by default); --app-slug sets the
+// App's slug (unspecified by default). --github-fixtures-dir loads routes.json and its captured
+// responses with proxyrulestest.ReadGitHubFixtures. App fixture routes require this App's JWT;
+// other fixture routes require an installation token this stand minted. GET /calls/github at
+// the records address (github_calls_url) answers method, path, status, verified JWT issuer and
+// App/installation identity only, without credentials. Use it, not the older raw-wire records,
+// for proof artifacts.
+//
 // It writes one JSON object to standard output naming every address, every recording route and
 // every file it wrote - the authority's certificate and key, which
 // BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE and a mounted BROKER_AIRLOCK_CA_CERT_FILE and
@@ -133,6 +142,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -207,8 +217,7 @@ const (
 	standInAWSPhrase    = "the-stand-in-aws-secret-access-key"
 )
 
-// standInGitHubAppID is the App id the stored github-app value carries. The GitHub stand reads
-// no assertion, so nothing but the minter's own JWT header ever sees it.
+// standInGitHubAppID is the default App id, retained for the existing local-stack checks.
 const standInGitHubAppID = "123456"
 
 // writeGitHubAppKey writes this run's stand-in GitHub App key as PEM and returns the path and
@@ -294,10 +303,12 @@ func main() {
 // options is what the flags say: everything serve needs and nothing it reads from the
 // environment.
 type options struct {
-	dir           string
-	addresses     standFlags
-	hosts         hostFlags
-	installations map[string]int64
+	dir            string
+	addresses      standFlags
+	hosts          hostFlags
+	installations  map[string]int64
+	appID, appSlug string
+	githubFixtures []proxyrulestest.GitHubFixture
 	// permissions is what --installation-permissions says each named owner's installation
 	// holds, by owner; an owner it does not name holds the stand-in package's own map.
 	permissions     map[string]map[string]string
@@ -343,6 +354,9 @@ func runOn(ctx context.Context, timing loadTiming, args []string, stdout, stderr
 	fs.Var(&o.hosts, "host", "add `<stand>=<name>`'s name or address to that stand's certificate (repeatable)")
 	fs.Var(installationFlags{installations: o.installations}, "installation", "the GitHub stand answers `<owner>=<installation id>` as an installation of the App (repeatable)")
 	fs.Var(permissionFlags{held: o.permissions}, "installation-permissions", "the App's installation on the owner of `<owner>=<permission>:<level>,...` holds those permissions, and nothing for an owner followed by nothing, in place of the stand's own map (repeatable)")
+	fs.StringVar(&o.appID, "app-id", standInGitHubAppID, "the GitHub stand's numeric App id and accepted App JWT issuer")
+	fs.StringVar(&o.appSlug, "app-slug", "", "the GitHub stand's App slug (unspecified by default)")
+	fixturesDir := fs.String("github-fixtures-dir", "", "answer GitHub routes from <directory>/routes.json and its captured responses")
 	fs.DurationVar(&o.googleLifetime, "google-lifetime", time.Hour, "the Google stand's answer says the access token lasts `<duration>`")
 	fs.StringVar(&o.recordsAddress, "records-address", "127.0.0.1:0", "serve the recording routes at `<host:port>`")
 	awsKey := fs.String("aws-key", "", "the AWS stand verifies each call against `<key id>=<secret key>`, and with none a pair of its own")
@@ -359,6 +373,20 @@ func runOn(ctx context.Context, timing loadTiming, args []string, stdout, stderr
 		fmt.Fprintf(stderr, "dev-airlock-stands: unexpected argument %q\n", fs.Arg(0))
 		return exitUsageError
 	}
+	if _, ok := proxyrulestest.ParseGitHubAppID(o.appID); !ok {
+		fmt.Fprintf(stderr, "dev-airlock-stands: --app-id %q is no GitHub App id: want an unsigned decimal number from 1 to %d\n", o.appID, int64(math.MaxInt64))
+		return exitUsageError
+	}
+	if strings.Trim(o.appSlug, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
+		fmt.Fprintln(stderr, "dev-airlock-stands: --app-slug takes lowercase letters, digits and hyphens")
+		return exitUsageError
+	}
+	fixtures, err := proxyrulestest.ReadGitHubFixtures(*fixturesDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "dev-airlock-stands: --github-fixtures-dir: %v\n", err)
+		return exitUsageError
+	}
+	o.githubFixtures = fixtures
 	o.awsKeyID, o.awsSecretKey = defaultAWSKeyID, defaultAWSSecretKey
 	if *awsKey != "" {
 		keyID, secretKey, ok := strings.Cut(*awsKey, "=")
@@ -514,10 +542,12 @@ type report struct {
 	AWSSecretKey string `json:"aws_secret_key"`
 	// GitHubAppID and GitHubAppKeyFile are the App the GitHub stand mints installation tokens
 	// for: the id and the PEM private key this run made, which the broker's fake secret store
-	// holds as a github-app secret's stored value. The stand verifies no assertion, so the key
-	// is only ever what the minter signs its App JWT with.
+	// holds as a github-app secret's stored value. The stand checks its App JWT against that key.
 	GitHubAppID      string `json:"github_app_id"`
 	GitHubAppKeyFile string `json:"github_app_key_file"`
+	GitHubAppSlug    string `json:"github_app_slug"`
+	// GitHubCallsURL returns methods, paths, outcomes and App/installation identities, no credentials.
+	GitHubCallsURL string `json:"github_calls_url"`
 	// GitHubCommitSHA is the one commit every repository of the GitHub stand holds.
 	GitHubCommitSHA string `json:"github_commit_sha"`
 	// Stands is each stand by name.
@@ -565,7 +595,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	out := report{
 		Dir: dir, CACertFile: certFile, CAKeyFile: keyFile,
 		AWSKeyID: o.awsKeyID, AWSSecretKey: o.awsSecretKey,
-		GitHubAppID: standInGitHubAppID, GitHubAppKeyFile: appKeyFile, GitHubCommitSHA: proxyrulestest.GitHubCommitSHA,
+		GitHubAppID: o.appID, GitHubAppSlug: o.appSlug, GitHubAppKeyFile: appKeyFile, GitHubCommitSHA: proxyrulestest.GitHubCommitSHA,
 		DispatchOpenIssue: standInOpenIssue, DispatchDoneIssue: standInDoneIssue,
 		DispatchAnsweredAsk: standInAnsweredAsk, DispatchAskAnsweredBy: o.askAnsweredBy,
 		Stands: map[string]standReport{},
@@ -608,7 +638,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	// minted at the plain one is spent at the TLS one.
 	github := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
 		Installations: o.installations, Permissions: o.permissions, DistinctTokens: true,
-		AppKey: appKey,
+		AppKey: appKey, AppID: o.appID, AppSlug: o.appSlug, Fixtures: o.githubFixtures,
 	})
 	services[standGitHub].AnswerWith(github.Answer)
 	services[standGitHubTLS].AnswerWith(github.Answer)
@@ -682,6 +712,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	}
 	defer stopRecords()
 	out.RecordsURL = recordsURL
+	out.GitHubCallsURL = recordsURL + "/calls/github"
 	out.ModelAnswerURL, out.GitHubAnswerURL = recordsURL+modelAnswerPath, recordsURL+githubAnswerPath
 	out.AnthropicAnswerURL = recordsURL + anthropicAnswerPath
 	out.AnthropicTokensURL, out.IAMTokensURL = recordsURL+anthropicTokensPath, recordsURL+iamTokensPath
@@ -722,6 +753,14 @@ func serveRecords(server *http.Server, addr string) (string, func(), error) {
 // address to set and read them at and the recording server is the address it already has.
 func recordsHandler(services map[string]*proxyrulestest.Service, model *proxyrulestest.ModelStand, github *proxyrulestest.GitHubStand, aws *proxyrulestest.AWSStand, iam *iamStand, exchange *anthropicExchangeStand) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /calls/github", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		calls := github.Calls()
+		if calls == nil {
+			calls = []proxyrulestest.GitHubCall{}
+		}
+		_ = json.NewEncoder(w).Encode(calls)
+	})
 	for _, name := range slices.Sorted(maps.Keys(services)) {
 		service := services[name]
 		mux.HandleFunc("GET /records/"+name, func(w http.ResponseWriter, _ *http.Request) {

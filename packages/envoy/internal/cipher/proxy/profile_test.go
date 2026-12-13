@@ -29,7 +29,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
@@ -185,7 +184,7 @@ func newProfileRig(t *testing.T, file string, world profileWorld, o Options) *pr
 	o.Grants = pr.grants
 	pr.rig = newServedRig(t, world.hosts, testRules(), o)
 	pr.answerWith(pr.stand.Answer)
-	pr.enrollmentID, pr.key = ciphertest.InsertSession(t, pr.st.Pool, world.person)
+	pr.enrollmentID, pr.key = storetest.InsertSession(t, pr.st.Pool, world.person)
 	return pr
 }
 

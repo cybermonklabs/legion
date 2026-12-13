@@ -29,6 +29,13 @@ type GitHubOptions struct {
 	Installations map[string]int64
 	// AppKey verifies a bearer for GET or HEAD /app. A stand-in with no key refuses them.
 	AppKey *rsa.PublicKey
+	// AppID pins an App JWT's issuer where set; empty preserves the key-only test stand. GET /app
+	// names it as its numeric id only when ParseGitHubAppID accepts it, never as a false 0.
+	AppID string
+	// AppSlug is the configured App's slug, returned by GET /app and the safe call recorder.
+	AppSlug string
+	// Fixtures are captured responses loaded by ReadGitHubFixtures, checked before startup.
+	Fixtures []GitHubFixture
 	// Repositories lists the repositories an uncut token reaches, by installation account.
 	Repositories map[string][]string
 	// Token is the installation token every answer carries, and "" is a token of each owner's
@@ -168,6 +175,7 @@ type GitHubStand struct {
 	answer GitHubAnswer
 	scopes map[string]githubScope
 	minted int
+	calls  []GitHubCall
 }
 
 // githubScope is what one minted token reaches and holds: the account it was minted for, the
@@ -316,17 +324,45 @@ func (g *GitHubStand) forget(token string) bool {
 
 // Answer is GitHub's answer to each of the nine routes, and a 404 naming anything else: a caller
 // that called a route this stand-in does not serve reads which one rather than an empty answer.
-func (g *GitHubStand) Answer(w http.ResponseWriter, _ *http.Request, seen Request) bool {
+func (g *GitHubStand) Answer(w http.ResponseWriter, r *http.Request, seen Request) bool {
+	call, appAuthenticated := g.callIdentity(seen)
+	g.mu.Lock()
+	index := len(g.calls)
+	g.calls = append(g.calls, call)
+	g.mu.Unlock()
+	response := &githubResponse{ResponseWriter: w}
+	defer func() {
+		call.Status = response.status
+		if call.Status == 0 {
+			call.Status = http.StatusOK
+		}
+		g.mu.Lock()
+		g.calls[index] = call
+		g.mu.Unlock()
+	}()
+	w = response
 	w.Header().Set("Content-Type", "application/json")
+	for _, fixture := range g.options.Fixtures {
+		if fixture.matches(seen) {
+			g.answerFixture(w, r, seen, fixture, appAuthenticated)
+			return true
+		}
+	}
 	switch route := g.route(seen); route.name {
 	case "app":
-		scheme, token, ok := strings.Cut(seen.Header.Get("Authorization"), " ")
-		if !ok || !strings.EqualFold(scheme, "Bearer") || !validAppJWT(g.options.AppKey, strings.TrimSpace(token)) {
-			w.WriteHeader(http.StatusUnauthorized)
-			_ = json.NewEncoder(w).Encode(map[string]string{"message": "Bad credentials"})
+		if !appAuthenticated {
+			githubBadCredentials(w)
 			break
 		}
-		w.WriteHeader(http.StatusOK)
+		if g.options.AppID == "" && g.options.AppSlug == "" {
+			w.WriteHeader(http.StatusOK)
+		} else {
+			answer := map[string]any{"slug": g.options.AppSlug}
+			if id, ok := ParseGitHubAppID(g.options.AppID); ok {
+				answer["id"] = id
+			}
+			_ = json.NewEncoder(w).Encode(answer)
+		}
 	case "installations":
 		installations := []map[string]any{}
 		for _, owner := range g.owners() {
@@ -353,10 +389,15 @@ func (g *GitHubStand) Answer(w http.ResponseWriter, _ *http.Request, seen Reques
 	return true
 }
 
-// validAppJWT reports whether key verifies an RS256 token signed for at most ten minutes.
-func validAppJWT(key *rsa.PublicKey, token string) bool {
-	_, signedFor, err := AppJWTClaims(key, token)
-	return err == nil && signedFor > 0 && signedFor <= 10*time.Minute
+// ParseGitHubAppID reads text as a GitHub App's numeric id: the decimal syntax
+// strconv.ParseUint accepts (no sign; leading zeros allowed), nonzero and within int64, the
+// range GET /app answers the id in. So every id a command accepts is answered as that number.
+func ParseGitHubAppID(text string) (int64, bool) {
+	id, err := strconv.ParseUint(text, 10, 63)
+	if err != nil || id == 0 {
+		return 0, false
+	}
+	return int64(id), true
 }
 
 // AppJWTClaims reads token as the App's JSON Web Token: three parts, a header that names RS256,

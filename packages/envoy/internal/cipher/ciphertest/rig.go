@@ -24,9 +24,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -206,6 +203,7 @@ type Rig struct {
 	// ReplicaWithoutDispatchSignIn wires a second broker on the same database with.
 	deps            api.Deps
 	providerOptions []ProviderOption
+	airlock         *rigAirlock
 }
 
 // Option changes how NewRig wires its broker.
@@ -227,6 +225,9 @@ type rigConfig struct {
 	// holdRequiresDeadline is WithHoldRequiresDeadline: the gate's RequireDeadline.
 	holdRequiresDeadline bool
 	profiles             string
+	airlock              bool
+	githubFixtures       string
+	grantLifetime        time.Duration
 	edge                 bool
 	// edgeDeviceLimit is the edge's bucket every caller of a device authorization shares
 	// (api.Edge.DeviceLimit); nil is api.DefaultEdgeDeviceLimit.
@@ -379,8 +380,9 @@ func WithAccessLifetime(d time.Duration) Option {
 // of a deployment that lists it does. Every github-app secret the policy serves is a profile's or
 // an access word's (policy.ReasonGitHubAppByName), so a test that releases an uppercase App names
 // its profile here. With no such option, or with "", the rig has no profiles file, as a deployment
-// that leaves the setting unset has none. The rig wires no proxy rules (requests.Machine.Airlock), so a proxy block the
-// file holds keeps no value back here.
+// that leaves the setting unset has none. The policy reads the file's proxy rules too. Without
+// WithAirlockProxy the rig starts no proxy and supplies no URL or CA; use both options to spend
+// a proxied name's placeholder.
 func WithProfiles(file string) Option {
 	return func(c *rigConfig) { c.profiles = file }
 }
@@ -426,6 +428,9 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	for _, option := range options {
 		option(&config)
 	}
+	if config.grantLifetime < 0 {
+		t.Fatal("ciphertest: WithGrantLifetime needs a nonnegative lifetime")
+	}
 	if config.holdRequiresDeadline && config.projectAccess == nil {
 		t.Fatal("ciphertest: WithHoldRequiresDeadline needs WithDispatchAccess: the deadline rules the hold of refused people, which a broker builds only when it has a Dispatch to ask, as the broker's boot refuses BROKER_HOLD_REQUIRES_DEADLINE without BROKER_PROJECT_ACCESS_URL")
 	}
@@ -437,6 +442,13 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		params = append(params, "pool_max_conns="+strconv.Itoa(config.maxConns))
 	}
 	st := storetest.Open(t, params...)
+	if config.grantLifetime > 0 {
+		capGrantLifetime(t, st, config.grantLifetime)
+	}
+	var airlock *rigAirlock
+	if config.airlock {
+		airlock = newRigAirlock(t, config.githubFixtures)
+	}
 	operator := "ada@example.com"
 	fixtures := []memory.Secret{
 		policytest.Secret("TEST_SECRET", operator, policy.TierHuman, "test-secret-v1"),
@@ -449,6 +461,20 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		local = memory.New(fixtures...)
 		secretStore, storeName = local, memory.Name
 	}
+	serviceLogins := map[string]string{DaemonAccount: "legion-daemon"}
+	// BROKER_POD_OPERATORS: one map, empty unless WithPersonPod names an account. An empty map
+	// maps no account, as nil does, so a Rig without the option decides as a broker with the
+	// setting unset does. Each mapped account logs in with its own token as its service, as
+	// config.Load requires.
+	podOperators := map[string]string{}
+	for _, pod := range config.personPods {
+		serviceLogins[pod.account] = pod.service
+		podOperators[pod.account] = pod.person
+	}
+	// BROKER_SERVICES: the account every pod MintPodToken mints a token for runs as, bound to the
+	// service DaemonAccount logs in as, which is what lets that login enrol those pods
+	// (enroll.Service.podUnderTokenLogin).
+	servicesByAccount := map[string]string{WorkerAccount: "legion-daemon"}
 	// The policy's metrics as main wires them: the store-read counter before the first load,
 	// which NewCurrent takes, and the gauge of unservable secrets once NewCurrent has answered.
 	// The loader serves a secret tagged with a project only where the broker can ask Dispatch
@@ -461,9 +487,14 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		config.projectAccess.Keep(st, slog.Default(), registry)
 	}
 	loader := policytest.Loader(secretStore)
+	// The same registered services feed enrollment, policy owner/requester checks and the
+	// request machine's pod identity, as cmd/cipherd wires all three.
+	for _, service := range servicesByAccount {
+		loader.Services = append(loader.Services, service)
+	}
 	loader.ProjectChecks = config.projectAccess != nil
 	if config.profiles != "" {
-		loader.Profiles = policytest.Profiles(t, config.profiles)
+		loader.Profiles = policytest.Profiles(t, config.profiles, loader.Services...)
 	}
 	cur := policytest.Metered(t, loader, registry)
 
@@ -483,20 +514,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "signing-key")
 
-	serviceLogins := map[string]string{DaemonAccount: "legion-daemon"}
-	// BROKER_POD_OPERATORS: one map, empty unless WithPersonPod names an account. An empty map
-	// maps no account, as nil does, so a Rig without the option decides as a broker with the
-	// setting unset does. Each mapped account logs in with its own token as its service, as
-	// config.Load requires.
-	podOperators := map[string]string{}
-	for _, pod := range config.personPods {
-		serviceLogins[pod.account] = pod.service
-		podOperators[pod.account] = pod.person
-	}
-	// BROKER_SERVICES: the account every pod MintPodToken mints a token for runs as, bound to the
-	// service DaemonAccount logs in as, which is what lets that login enrol those pods
-	// (enroll.Service.podUnderTokenLogin).
-	servicesByAccount := map[string]string{WorkerAccount: "legion-daemon"}
 	// BROKER_POD_REGISTRARS: DaemonAccount, the one registrar, listed for WorkerAccount and both
 	// accounts BROKER_EXCHANGE_ACCOUNTS lists, so a registration a test makes as that daemon reaches
 	// the step it is about rather than 403 POD_REGISTRAR_NOT_LISTED: the exchange policy's refusal
@@ -536,7 +553,10 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	reqMachine := &requests.Machine{
 		Store: st, Policy: cur, Secrets: secretStore, PendingTTL: 12 * time.Hour,
 		Audience: srv.URL, EdgeAudience: edgeURL, Skew: time.Minute, Replay: enr.Replay, Minters: config.minters,
-		PodOperators: podOperators, Subjects: identities,
+		ServicesByAccount: servicesByAccount, PodOperators: podOperators, Subjects: identities,
+	}
+	if airlock != nil {
+		airlock.configure(reqMachine)
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	// The request machine reads a credential's project from the same entries the exchange mints
@@ -593,6 +613,10 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		Approval: NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate)),
 		Hold:     gate,
 	}
+	if airlock != nil {
+		deps.ProxyReady = airlock.ca.Ready
+		airlock.serve(t, reqMachine, gate)
+	}
 	api.Register(mux, deps)
 	if config.edge {
 		api.RegisterEdge(edgeMux, deps, api.Edge{URL: edgeURL, VerificationURL: EdgeMachineLoginURL, WorkspaceDomains: []string{SignInDomain, EdgeWorkspaceDomain},
@@ -613,6 +637,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		podIssuer: issuer, podKey: podKey,
 		serviceLogins: serviceLogins, podOperators: podOperators,
 		deps: deps, providerOptions: providerOptions,
+		airlock: airlock,
 	}
 	rig.UIToken = rig.MintAccountToken(t, APIAccount, time.Hour)
 	rig.ListenerToken = rig.MintAccountToken(t, ListenerAccount, time.Hour)
@@ -886,41 +911,11 @@ func (r *Rig) Introspect(t *testing.T, token string) oauthwire.Introspection {
 }
 
 // NewSession inserts a live session enrollment of operator's, under a launcher credential of its
-// own, straight into the Rig's store (InsertSession), and answers it with its key: a session for a
+// own, straight into the Rig's store (storetest.InsertSession), and answers it with its key: a session for a
 // row that needs a session's proof and not the enrollment route that makes one.
 func (r *Rig) NewSession(t *testing.T, operator string) (enrollmentID string, key *ecdsa.PrivateKey) {
 	t.Helper()
-	return InsertSession(t, r.Store.Pool, operator)
-}
-
-// Execer is what InsertSession writes through: a *pgxpool.Pool or a *pgx.Conn on a broker's own
-// database.
-type Execer interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}
-
-// InsertSession writes a live session enrollment of operator's, under a launcher credential of its
-// own, through db, and answers it with its key: the one session insert for a row that needs a
-// session's proof, on a Rig (NewSession) or on a real broker binary's database, and not the
-// enrollment route that makes one.
-func InsertSession(t *testing.T, db Execer, operator string) (enrollmentID string, key *ecdsa.PrivateKey) {
-	t.Helper()
-	key = NewSigningKey(t)
-	thumbprint, err := proof.Thumbprint(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, credentialID := context.Background(), uuid.New()
-	enrollmentID = uuid.NewString()
-	if _, err := db.Exec(ctx, `insert into launcher_credentials (id, operator, host, key_thumbprint, public_jwk, expires_at)
-		values ($1,$2,'test-host',$3,'{}'::jsonb, now() + interval '30 days')`, credentialID, operator, thumbprint); err != nil {
-		t.Fatalf("insert launcher_credentials: %v", err)
-	}
-	if _, err := db.Exec(ctx, `insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at)
-		values ($1,'session',$2,$3,$4,$5, now() + interval '1 hour')`, enrollmentID, "session-"+enrollmentID, operator, thumbprint, credentialID); err != nil {
-		t.Fatalf("insert enrollments: %v", err)
-	}
-	return enrollmentID, key
+	return storetest.InsertSession(t, r.Store.Pool, operator)
 }
 
 // RereaderOperator is the operator of a session a row makes only to read what a reread answers a
