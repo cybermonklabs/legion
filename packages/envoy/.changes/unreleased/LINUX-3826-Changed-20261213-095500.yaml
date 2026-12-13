@@ -19,12 +19,14 @@ body: |-
   and a refresh, a withdrawal or a rename shows the server's current answer for it. Where the
   Dispatch process that answers does not serve the session-state read yet, the conversation's pane
   says a release is in progress rather than that the session left the live list.
-  An Inbox thread with more than 40 shown replies (an ask's, a comment thread, an issue-message
-  conversation or an Agent conversation) draws its first 40 (and 40 past the reply a link names
-  or the first unread one it opens at), then 40 more in each frame after, below the replies
-  already drawn. A key that moves the view, finds or selects, a press, wheel or touch in the
-  thread's scroller, a scroll that nears the replies still to draw, the fold's control and any
-  new answer of the thread draw every reply at once, before the browser acts.
+  A long Inbox thread (an ask's, a comment thread, an issue-message conversation or an Agent
+  conversation) first draws the replies whose Markdown reaches 18,000 characters, about two
+  screens of the widest layout, and at most 40, through the reply a link names or the first
+  unread one it opens at and as much text past it; before the first paint it draws more while the
+  place of the replies still to draw would be in view, then 40 more in each frame after, below
+  the replies already drawn. A key that moves the view, finds or selects, a press, wheel or touch
+  in the thread's scroller, a scroll that nears the replies still to draw, the fold's control and
+  any new answer of the thread draw every reply at once, before the browser acts.
   The `dispatch.inbox.open` mark now ends at Chromium's own paint (Element Timing) of the
   selected thread's completed content: every visible body of the result, with no part still
   attaching. It carries `element_timing` (`supported`, `unsupported` or `unknown`), the
