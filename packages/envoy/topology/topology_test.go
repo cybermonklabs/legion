@@ -157,6 +157,7 @@ func TestEveryBucketRowNamesItsOwnerWriterRuleTTLsAndLimit(t *testing.T) {
 		"envoy_known_sessions":     {"INFRA-7053", bus.KnownSessionBucketMaxAge, 208 * mib, true},
 		"envoy_roles":              {"INFRA-7051", 0, 85 * mib, true},
 		"envoy_ci_state":           {"INFRA-7056", bus.CIStateBucketMaxAge, 16_231 * mib, true},
+		"envoy_ci_evidence":        {"INFRA-8376", 192 * time.Hour, 141_912 * mib, true},
 		"envoy_webhook_redelivery": {"INFRA-7056", bus.WebhookRedeliveryRetention, 82 * mib, true},
 		"envoy_intake_held":        {"INFRA-7056", 0, 2_500 * mib, false},
 		"envoy_intake_state":       {"INFRA-7056", 0, 64 * mib, false},

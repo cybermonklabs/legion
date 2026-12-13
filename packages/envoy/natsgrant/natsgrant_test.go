@@ -1572,10 +1572,11 @@ func operatorPrepare() []string {
 // send to remove it, and the info, create and update of every store topology.Declared() names by
 // exact name, in the table's order, each call an earlier entry does not hold already: the Legion
 // task bucket, ENVOY_MEASURE, ENVOY_CI_EVENTS, ENVOY_CI_REVISIONS, intake's stores, the listener state
-// and last-seen buckets, the session consumers' records' update and the private projects bucket;
-// and last the snapshot with its chunks' acknowledgements and the restore with its chunks of
-// ENVOY_CI_EVENTS, the one row marked for backup whose recovery calls no earlier entry holds: a
-// store restore snapshots the stream it restored to check it.
+// and last-seen buckets, the session consumers' records' update, the private projects bucket and
+// the CI evidence bucket; and last the snapshot with its chunks' acknowledgements and the restore
+// with its chunks of ENVOY_CI_EVENTS and of the CI evidence bucket, the rows marked for backup
+// whose recovery calls no earlier entry holds: a store restore snapshots the stream it restored to
+// check it.
 func operatorHeld() []string {
 	publish := append(operatorPrepare(),
 		"$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER",
@@ -1639,6 +1640,9 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.INFO.KV_envoy_private_projects",
 		"$JS.API.STREAM.CREATE.KV_envoy_private_projects",
 		"$JS.API.STREAM.UPDATE.KV_envoy_private_projects",
+		"$JS.API.STREAM.INFO.KV_envoy_ci_evidence",
+		"$JS.API.STREAM.CREATE.KV_envoy_ci_evidence",
+		"$JS.API.STREAM.UPDATE.KV_envoy_ci_evidence",
 		"$JS.API.STREAM.DELETE.*",
 		"$JS.API.CONSUMER.DELETE.*.*",
 	)
@@ -1655,6 +1659,10 @@ func operatorHeld() []string {
 		"$JS.SNAPSHOT.ACK.ENVOY_CI_EVENTS.>",
 		"$JS.API.STREAM.RESTORE.ENVOY_CI_EVENTS",
 		"$JS.SNAPSHOT.RESTORE.ENVOY_CI_EVENTS.*",
+		"$JS.API.STREAM.SNAPSHOT.KV_envoy_ci_evidence",
+		"$JS.SNAPSHOT.ACK.KV_envoy_ci_evidence.>",
+		"$JS.API.STREAM.RESTORE.KV_envoy_ci_evidence",
+		"$JS.SNAPSHOT.RESTORE.KV_envoy_ci_evidence.*",
 	)
 }
 
