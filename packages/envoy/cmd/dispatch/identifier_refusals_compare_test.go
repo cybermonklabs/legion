@@ -114,6 +114,7 @@ type identifierObservedAnswer struct {
 	Method                 string
 	Status                 int
 	Header                 http.Header
+	TransferEncoding       []string
 	Body                   []byte
 	Window                 identifierTimeWindow
 	ServerTime             time.Time
@@ -431,6 +432,9 @@ func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparis
 		}
 	}
 
+	if !slices.Equal(left.TransferEncoding, right.TransferEncoding) {
+		res.Differences = append(res.Differences, fmt.Sprintf("Transfer-Encoding mismatch: left=%v right=%v", left.TransferEncoding, right.TransferEncoding))
+	}
 	for _, key := range keys {
 		lVals, lPresent := headerValuesCanonical(left.Header, key)
 		rVals, rPresent := headerValuesCanonical(right.Header, key)
@@ -580,6 +584,73 @@ func compareIdentifierHeaderTokens(path string, left, right []string, binder *id
 
 // A HEAD has no representation bytes to compare. Its paired GET supplies those bytes; only
 // declared, window-bound server timestamps may have different encoded widths within one side.
+//
+// Go's net/http (*chunkWriter).writeHeader (net/http/server.go) sets an automatic Content-Length
+// only when w.handlerDone.Load() and bodyAllowedForStatus(w.status) (which (*response).bodyAllowed
+// delegates to), i.e., when the full write fits inside response.w's 2048-byte
+// bufferBeforeChunkingSize; larger responses flush first, omitting Content-Length on HEAD and
+// switching GET to Transfer-Encoding: chunked.
+func observedTransferEncoding(obs identifierObservedAnswer) string {
+	if len(obs.TransferEncoding) > 0 {
+		return strings.Join(obs.TransferEncoding, ",")
+	}
+	if vals, ok := headerValuesCanonical(obs.Header, "Transfer-Encoding"); ok && len(vals) > 0 {
+		return strings.Join(vals, ",")
+	}
+	return "none"
+}
+
+func checkHEADContentLengthAgainstPairedGET(
+	side string,
+	headObs identifierObservedAnswer,
+	getObs identifierObservedAnswer,
+	cfg identifierComparisonConfig,
+) (diffs []string, bindings []identifierBindingRecord) {
+	headVals, headPresent := headerValuesCanonical(headObs.Header, "Content-Length")
+	_, getPresent := headerValuesCanonical(getObs.Header, "Content-Length")
+	if headPresent != getPresent {
+		if !headPresent {
+			diffs = append(diffs, fmt.Sprintf("%s HEAD absent Content-Length while paired GET carries Content-Length (body bytes=%d)", side, len(getObs.Body)))
+		} else {
+			diffs = append(diffs, fmt.Sprintf("%s HEAD carries Content-Length=%v while paired GET omits Content-Length (body bytes=%d transfer-encoding=%s)",
+				side, headVals, len(getObs.Body), observedTransferEncoding(getObs)))
+		}
+		return diffs, bindings
+	}
+	if !headPresent {
+		if len(headObs.HeadVolatileTimestamps) > 0 {
+			if _, _, err := identifierHeadLengths(headObs, getObs, cfg); err != nil {
+				diffs = append(diffs, fmt.Sprintf("%s HEAD length oracle: %v", side, err))
+				return diffs, bindings
+			}
+		}
+		bindings = append(bindings, identifierBindingRecord{
+			Path:   "header:Content-Length",
+			Kind:   "head-content-length-absent",
+			Source: fmt.Sprintf("%s paired-get-bytes=%d transfer-encoding=%s", side, len(getObs.Body), observedTransferEncoding(getObs)),
+		})
+		return diffs, bindings
+	}
+	lengths, source, err := identifierHeadLengths(headObs, getObs, cfg)
+	if err != nil {
+		diffs = append(diffs, fmt.Sprintf("%s HEAD length oracle: %v", side, err))
+		return diffs, bindings
+	}
+	if len(headVals) != 1 {
+		diffs = append(diffs, fmt.Sprintf("%s HEAD Content-Length has %d values, want 1", side, len(headVals)))
+		return diffs, bindings
+	}
+	parsed, err := strconv.Atoi(strings.TrimSpace(headVals[0]))
+	if err != nil || !slices.Contains(lengths, parsed) {
+		diffs = append(diffs, fmt.Sprintf("%s HEAD Content-Length=%q outside allowed lengths=%v (%s)", side, headVals[0], lengths, source))
+	} else if len(headObs.HeadVolatileTimestamps) > 0 {
+		bindings = append(bindings, identifierBindingRecord{
+			Path: "header:Content-Length", Kind: "derived-head-content-length", Source: side + " " + source,
+		})
+	}
+	return diffs, bindings
+}
+
 func verifyPairedGETs(left, right identifierObservedAnswer, cfg identifierComparisonConfig, res *identifierComparisonResult) bool {
 	if left.PairedGET == nil && right.PairedGET == nil {
 		return false
@@ -593,28 +664,9 @@ func verifyPairedGETs(left, right identifierObservedAnswer, cfg identifierCompar
 		if headObs.Status != getObs.Status {
 			res.Differences = append(res.Differences, fmt.Sprintf("%s HEAD status=%d does not equal paired GET status=%d", side, headObs.Status, getObs.Status))
 		}
-		lengths, source, err := identifierHeadLengths(headObs, *getObs, cfg)
-		if err != nil {
-			res.Differences = append(res.Differences, fmt.Sprintf("%s HEAD length oracle: %v", side, err))
-			return
-		}
-		vals, present := headerValuesCanonical(headObs.Header, "Content-Length")
-		if present {
-			if len(vals) != 1 {
-				res.Differences = append(res.Differences, fmt.Sprintf("%s HEAD Content-Length has %d values, want 1", side, len(vals)))
-				return
-			}
-			parsed, err := strconv.Atoi(strings.TrimSpace(vals[0]))
-			if err != nil || !slices.Contains(lengths, parsed) {
-				res.Differences = append(res.Differences, fmt.Sprintf("%s HEAD Content-Length=%q outside allowed lengths=%v (%s)", side, vals[0], lengths, source))
-			} else if len(headObs.HeadVolatileTimestamps) > 0 {
-				res.Bindings = append(res.Bindings, identifierBindingRecord{
-					Path: "header:Content-Length", Kind: "derived-head-content-length", Source: side + " " + source,
-				})
-			}
-		} else if len(getObs.Body) > 0 {
-			res.Differences = append(res.Differences, fmt.Sprintf("%s HEAD absent Content-Length with paired GET body bytes=%d", side, len(getObs.Body)))
-		}
+		diffs, bindings := checkHEADContentLengthAgainstPairedGET(side, headObs, *getObs, cfg)
+		res.Differences = append(res.Differences, diffs...)
+		res.Bindings = append(res.Bindings, bindings...)
 	}
 	checkSide("left", left, left.PairedGET)
 	checkSide("right", right, right.PairedGET)
@@ -2147,6 +2199,85 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 		}
 		if result := compareIdentifierAnswers(left, right, preexisting); result.Equal {
 			t.Fatal("preexisting timestamp cannot authorize a volatile HEAD length")
+		}
+	})
+
+	t.Run("head-content-length-presence-matches-paired-get", func(t *testing.T) {
+		largeBody := `{"items":[` + strings.Repeat(`"item",`, 500) + `"end"]}` + "\n"
+		smallBody := `{"items":["one"]}` + "\n"
+		makeSide := func(ts time.Time, body string, headCL, getCL bool, getTE []string) identifierObservedAnswer {
+			getObs := makeObs(body, ts, nil)
+			getObs.Method = http.MethodGet
+			getObs.TransferEncoding = slices.Clone(getTE)
+			if !getCL {
+				getObs.Header.Del("Content-Length")
+			}
+			headObs := identifierObservedAnswer{
+				Method:     http.MethodHead,
+				Status:     getObs.Status,
+				Header:     getObs.Header.Clone(),
+				Window:     window,
+				ServerTime: ts,
+				PairedGET:  &getObs,
+			}
+			if headCL {
+				headObs.Header.Set("Content-Length", strconv.Itoa(len(body)))
+			} else {
+				headObs.Header.Del("Content-Length")
+			}
+			return headObs
+		}
+		cfg := identifierComparisonConfig{Mode: compareBToH}
+
+		// 1. Both HEAD and paired GET carry Content-Length.
+		bothPresentL := makeSide(leftTime, smallBody, true, true, nil)
+		bothPresentR := makeSide(rightTime, smallBody, true, true, nil)
+		if res := compareIdentifierAnswers(bothPresentL, bothPresentR, cfg); !res.Equal {
+			t.Fatalf("HEAD and paired GET both carrying Content-Length must pass: %v", res.Differences)
+		}
+
+		// 2. Both HEAD and paired GET omit Content-Length (chunked large response).
+		bothAbsentL := makeSide(leftTime, largeBody, false, false, []string{"chunked"})
+		bothAbsentR := makeSide(rightTime, largeBody, false, false, []string{"chunked"})
+		absentRes := compareIdentifierAnswers(bothAbsentL, bothAbsentR, cfg)
+		if !absentRes.Equal {
+			t.Fatalf("HEAD and chunked paired GET both omitting Content-Length must pass: %v", absentRes.Differences)
+		}
+		wantBytes := fmt.Sprintf("paired-get-bytes=%d", len(largeBody))
+		if !slices.ContainsFunc(absentRes.Bindings, func(b identifierBindingRecord) bool {
+			return b.Path == "header:Content-Length" &&
+				b.Kind == "head-content-length-absent" &&
+				strings.Contains(b.Source, wantBytes) &&
+				strings.Contains(b.Source, "transfer-encoding=chunked")
+		}) {
+			t.Fatalf("both-absent HEAD must record head-content-length-absent with GET length and Transfer-Encoding, got bindings=%+v", absentRes.Bindings)
+		}
+
+		// 3. HEAD omits Content-Length while paired GET carries it.
+		headAbsentGetPresent := makeSide(rightTime, smallBody, false, true, nil)
+		if res := compareIdentifierAnswers(bothPresentL, headAbsentGetPresent, cfg); res.Equal {
+			t.Fatal("HEAD omitting Content-Length while paired GET carries it must fail")
+		}
+		if res := compareIdentifierAnswers(makeSide(leftTime, smallBody, false, true, nil), headAbsentGetPresent, cfg); res.Equal {
+			t.Fatal("both sides having HEAD absent while paired GET carries Content-Length must fail")
+		}
+
+		// 4. HEAD carries Content-Length while paired GET omits it.
+		headPresentGetAbsent := makeSide(rightTime, largeBody, true, false, []string{"chunked"})
+		if res := compareIdentifierAnswers(bothAbsentL, headPresentGetAbsent, cfg); res.Equal {
+			t.Fatal("HEAD carrying Content-Length while paired GET omits it must fail")
+		}
+		if res := compareIdentifierAnswers(makeSide(leftTime, largeBody, true, false, []string{"chunked"}), headPresentGetAbsent, cfg); res.Equal {
+			t.Fatal("both sides having HEAD present while paired GET omits Content-Length must fail")
+		}
+
+		// B-to-H compares presence: one side present vs the other absent must fail.
+		if res := compareIdentifierAnswers(
+			makeSide(leftTime, largeBody, true, true, nil),
+			makeSide(rightTime, largeBody, false, false, []string{"chunked"}),
+			cfg,
+		); res.Equal {
+			t.Fatal("B-to-H Content-Length presence mismatch between present and absent sides must fail")
 		}
 	})
 

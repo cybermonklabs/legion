@@ -1857,6 +1857,12 @@ func (s *identifierRoleStack) credentialHeaders(t *testing.T, kind identifierCre
 
 func (s *identifierRoleStack) sendBuilt(t *testing.T, req identifierBuiltRequest) (httpAnswer, identifierTimeWindow, []string) {
 	t.Helper()
+	ans, _, win, lines := s.sendBuiltWithTE(t, req)
+	return ans, win, lines
+}
+
+func (s *identifierRoleStack) sendBuiltWithTE(t *testing.T, req identifierBuiltRequest) (httpAnswer, []string, identifierTimeWindow, []string) {
+	t.Helper()
 	if !s.githubWindowStart.IsZero() && time.Since(s.githubWindowStart) >= 10*time.Minute {
 		t.Fatalf("%s App entry group exceeded its 10m rate-reading window", s.Role)
 	}
@@ -1872,10 +1878,8 @@ func (s *identifierRoleStack) sendBuilt(t *testing.T, req identifierBuiltRequest
 	}
 	beforeLogLen := len(s.Process.Output.String())
 	winStart := time.Now().UTC().Add(-100 * time.Millisecond)
-	ans := doHTTPRequest(t, s.DirectHTTP, req.Method, s.Process.url(req.Path), idRefCanonicalHost, h, req.Body)
+	ans, te := doHTTPRequestWithTE(t, s.DirectHTTP, req.Method, s.Process.url(req.Path), idRefCanonicalHost, h, req.Body)
 	winEnd := time.Now().UTC().Add(100 * time.Millisecond)
-
-	// Wait briefly for the access log line of this request so log assertions are deterministic.
 	if req.UserAgent != "" {
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
@@ -1895,7 +1899,7 @@ func (s *identifierRoleStack) sendBuilt(t *testing.T, req identifierBuiltRequest
 	if err != nil {
 		t.Fatalf("%s parse request logs: %v", s.Role, err)
 	}
-	return ans, identifierTimeWindow{Start: winStart, End: winEnd}, parsed.AllLines
+	return ans, te, identifierTimeWindow{Start: winStart, End: winEnd}, parsed.AllLines
 }
 
 func (s *identifierRoleStack) sendPairedGET(t *testing.T, label string, headReq identifierBuiltRequest, headAns httpAnswer, headWindow identifierTimeWindow) *identifierObservedAnswer {
@@ -1913,7 +1917,7 @@ func (s *identifierRoleStack) sendPairedGET(t *testing.T, label string, headReq 
 	if getReq.UserAgent != "" {
 		getReq.UserAgent += "-paired-get"
 	}
-	getAns, getWin, _ := s.sendBuilt(t, getReq)
+	getAns, getTE, getWin, _ := s.sendBuiltWithTE(t, getReq)
 	afterGET := captureEffectSnapshot(t, context.Background(), s.Pool, s.Probes, headReq.ExtraTables)
 	assertReadSnapshotUnchanged(t, label+" (paired GET)", beforeGET, afterGET)
 
@@ -1921,30 +1925,28 @@ func (s *identifierRoleStack) sendPairedGET(t *testing.T, label string, headReq 
 		t.Errorf("%s: HEAD status=%d does not equal paired GET status=%d", label, headAns.status, getAns.status)
 	}
 	getObs := &identifierObservedAnswer{
-		Method:      http.MethodGet,
-		Status:      getAns.status,
-		Header:      getAns.header,
-		Body:        getAns.body,
-		Window:      getWin,
-		BuildCommit: s.Health.Commit,
+		Method:           http.MethodGet,
+		Status:           getAns.status,
+		Header:           getAns.header,
+		TransferEncoding: getTE,
+		Body:             getAns.body,
+		Window:           getWin,
+		BuildCommit:      s.Health.Commit,
 	}
-	headObs := identifierObservedAnswer{Window: headWindow, HeadVolatileTimestamps: headReq.HeadVolatileTimestamps}
-	lengths, source, err := identifierHeadLengths(headObs, *getObs, identifierComparisonConfig{TimestampPaths: headReq.TimestampPaths})
-	if err != nil {
-		t.Errorf("%s: HEAD length oracle: %v", label, err)
-		return getObs
+	headObs := identifierObservedAnswer{
+		Method:                 http.MethodHead,
+		Status:                 headAns.status,
+		Header:                 headAns.header,
+		Body:                   headAns.body,
+		Window:                 headWindow,
+		HeadVolatileTimestamps: headReq.HeadVolatileTimestamps,
 	}
-	clVals, clPresent := headerValuesCanonical(headAns.header, "Content-Length")
-	if clPresent {
-		if len(clVals) != 1 {
-			t.Errorf("%s: HEAD Content-Length has %d values, want 1", label, len(clVals))
-		} else if parsed, err := strconv.Atoi(strings.TrimSpace(clVals[0])); err != nil || !slices.Contains(lengths, parsed) {
-			t.Errorf("%s: HEAD Content-Length=%q outside allowed lengths=%v (%s)", label, clVals[0], lengths, source)
-		} else if len(headReq.HeadVolatileTimestamps) > 0 {
-			t.Logf("%s: derived-head-content-length %s allowed=%v", label, source, lengths)
-		}
-	} else if len(getAns.body) > 0 {
-		t.Errorf("%s: HEAD absent Content-Length with paired GET body bytes=%d", label, len(getAns.body))
+	diffs, bindings := checkHEADContentLengthAgainstPairedGET(label, headObs, *getObs, identifierComparisonConfig{TimestampPaths: headReq.TimestampPaths})
+	for _, d := range diffs {
+		t.Errorf("%s", d)
+	}
+	for _, b := range bindings {
+		t.Logf("%s: %s %s", label, b.Kind, b.Source)
 	}
 	return getObs
 }
@@ -1963,6 +1965,12 @@ func assertReadSnapshotUnchanged(t *testing.T, label string, before, after ident
 }
 
 func doHTTPRequest(t *testing.T, client *http.Client, method, target, host string, header http.Header, body string) httpAnswer {
+	t.Helper()
+	ans, _ := doHTTPRequestWithTE(t, client, method, target, host, header, body)
+	return ans
+}
+
+func doHTTPRequestWithTE(t *testing.T, client *http.Client, method, target, host string, header http.Header, body string) (httpAnswer, []string) {
 	t.Helper()
 	var r io.Reader
 	if body != "" {
@@ -1990,7 +1998,7 @@ func doHTTPRequest(t *testing.T, client *http.Client, method, target, host strin
 	if err != nil {
 		t.Fatalf("%s %s read body: %v", method, target, err)
 	}
-	return httpAnswer{status: resp.StatusCode, header: resp.Header, body: data}
+	return httpAnswer{status: resp.StatusCode, header: resp.Header, body: data}, slices.Clone(resp.TransferEncoding)
 }
 
 func tailLines(text string, n int) string {

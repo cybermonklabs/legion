@@ -14,6 +14,7 @@
 #     [ISSUER_BIN=<dev-oidc-issuer>] \
 #     [WARNING_ONLY=1 | PRODUCTION_MODE=1] \
 #     [IDENTIFIER_REFUSALS_GO_TEST_RUN=<anchored non-proof dev selector>] \
+#     [IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT=<positive Go duration>] \
 #     [IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir>] \
 #     bash scripts/e2e/dispatch-identifier-refusals.sh
 #
@@ -69,6 +70,7 @@ issuer_bin=${ISSUER_BIN:-}
 warning_only=${WARNING_ONLY:-0}
 production_mode=${PRODUCTION_MODE:-0}
 dev_selector=${IDENTIFIER_REFUSALS_GO_TEST_RUN:-}
+go_test_timeout=${IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT:-}
 evidence_dir=${IDENTIFIER_REFUSALS_EVIDENCE_DIR:-}
 rt_second_root=${RT_SECOND_ROOT:-}
 
@@ -136,6 +138,18 @@ if [ "$warning_only" = "1" ]; then
   mode="warning-only"
 elif [ "$production_mode" = "1" ]; then
   mode="production"
+fi
+
+if [ -z "$go_test_timeout" ]; then
+  case "$mode" in
+    warning-only) go_test_timeout="2h" ;;
+    complete)     go_test_timeout="9h" ;;
+    production)   go_test_timeout="4h" ;;
+    *)            fail "unknown mode $mode" ;;
+  esac
+fi
+if ! [[ $go_test_timeout =~ ^([0-9]+(h|m|s|ms))+$ ]] || ! [[ $go_test_timeout =~ [1-9] ]]; then
+  fail "IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT '$go_test_timeout' must be a positive Go duration (e.g. 2h, 90m, 7200s)"
 fi
 
 if [ -n "$dev_selector" ]; then
@@ -211,7 +225,7 @@ if [ "$mode" = "complete" ]; then
   is_full_sha "$base_commit" || fail "BASE_COMMIT '$base_commit' is not a 40-char commit SHA"
 fi
 
-note "mode=$mode database_host=$db_host checkout_head=$checkout_head compat_list=$compat_list_version"
+note "mode=$mode database_host=$db_host checkout_head=$checkout_head compat_list=$compat_list_version go_test_timeout=$go_test_timeout"
 pass
 
 begin build
@@ -373,7 +387,7 @@ python3 - "$manifest" \
   "$warning_commit" "$warning_bin" "$warning_listener_bin" "$warning_cli" "$w_archive_sha" \
   "$base_commit" "$base_bin" "$base_listener_bin" "$base_cli" "$b_archive_sha" \
   "$dispatch_commit" "$dispatch_bin" "$listener_bin" "$dispatch_cli" "$h_archive_sha" \
-  "$issuer_bin" "$build_seconds" <<'PY'
+  "$issuer_bin" "$build_seconds" "$go_test_timeout" <<'PY'
 import hashlib, json, os, sys
 
 def sha(path):
@@ -389,7 +403,7 @@ def sha(path):
  w_c, w_d, w_l, w_cli, w_arch,
  b_c, b_d, b_l, b_cli, b_arch,
  h_c, h_d, h_l, h_cli, h_arch,
- issuer, build_s) = sys.argv[1:]
+ issuer, build_s, go_timeout) = sys.argv[1:]
 
 def role_obj(commit, dbin, lbin, cli, arch):
     if not commit:
@@ -413,6 +427,7 @@ doc = {
     "checkout_head": head,
     "incorporated_main": inc_main,
     "build_seconds": int(build_s),
+    "go_test_timeout": go_timeout,
     "issuer_sha256": sha(issuer),
     "roles": {
         "W": role_obj(w_c, w_d, w_l, w_cli, w_arch),
@@ -462,7 +477,7 @@ fi
     IDENTIFIER_REFUSALS_E2E_MANIFEST="$manifest" \
     IDENTIFIER_REFUSALS_E2E_DEV_SELECTOR="$dev_selector" \
     TMPDIR="$work/tmp" \
-    go -C "$root/packages/envoy" test -tags e2e -count=1 -v -timeout 30m -run "$run" ./cmd/dispatch
+    go -C "$root/packages/envoy" test -tags e2e -count=1 -v -timeout "$go_test_timeout" -run "$run" ./cmd/dispatch
 ) 2>&1 | tee "$log" || status=$?
 
 test_seconds=$((SECONDS - test_start))

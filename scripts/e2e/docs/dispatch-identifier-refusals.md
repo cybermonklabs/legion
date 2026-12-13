@@ -29,6 +29,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   [ISSUER_BIN=<dev-oidc-issuer>] \
   [WARNING_ONLY=1 | PRODUCTION_MODE=1] \
   [IDENTIFIER_REFUSALS_GO_TEST_RUN=<anchored non-proof dev selector>] \
+  [IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT=<positive Go duration>] \
   [IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir>] \
   bash scripts/e2e/dispatch-identifier-refusals.sh
 ```
@@ -67,28 +68,28 @@ bash "$REMOTE" --ref <sha> --namespace builds-linux --project linux \
   --count 1 -v --out "$TMPDIR/process/unit-parsers-compare.log"
 ```
 
-Warning-release prerequisite mode (`WARNING_ONLY=1`):
+Warning-release prerequisite mode (`WARNING_ONLY=1`; default `go test -timeout 2h`, `--one-shot` on-demand with `--deadline 9000` for test plus build/setup):
 
 ```sh
 bash "$REMOTE" --ref <tests-head> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
-  --namespace builds-linux --project linux \
+  --namespace builds-linux --project linux --one-shot --deadline 9000 \
   --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" WARNING_COMMIT=6cece6d2631cdcae657df24b08c873a9acc6e08d WARNING_ONLY=1 bash scripts/e2e/dispatch-identifier-refusals.sh' \
   --out "$TMPDIR/process/warning-only.log"
 ```
 
-Complete before-merge proof (no development selector; `--pr-base main` supplies `H`'s exact incorporated main as `B`):
+Complete before-merge proof (no development selector; `--pr-base main` supplies `H`'s exact incorporated main as `B`; default `go test -timeout 9h`, `--one-shot` on-demand with `--deadline 36000` within the 43,200 s ceiling):
 
 ```sh
 bash "$REMOTE" --ref <pushed-head> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
-  --namespace builds-linux --project linux --pr-base main \
+  --namespace builds-linux --project linux --pr-base main --one-shot --deadline 36000 \
   --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" bash scripts/e2e/dispatch-identifier-refusals.sh' \
   --out "$TMPDIR/process/full-proof.log"
 ```
 
-Production check against unmodified serving commit `P` (no `--pr-base`):
+Production check against unmodified serving commit `P` (no `--pr-base`; default `go test -timeout 4h`, `--one-shot` on-demand with `--deadline 16200`):
 
 ```sh
-bash "$REMOTE" --ref <P> --namespace builds-linux --project linux \
+bash "$REMOTE" --ref <P> --namespace builds-linux --project linux --one-shot --deadline 16200 \
   --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" PRODUCTION_MODE=1 bash scripts/e2e/dispatch-identifier-refusals.sh' \
   --out "$TMPDIR/process/production.log"
 ```
@@ -106,14 +107,16 @@ bash "$REMOTE" --ref <P> --namespace builds-linux --project linux \
 - `WARNING_BIN`, `WARNING_COMMIT`, `WARNING_CLI`, `WARNING_LISTENER_BIN` — historical warning release `W` (default `WARNING_COMMIT=6cece6d2631cdcae657df24b08c873a9acc6e08d`).
   Built from `RT_SECOND_ROOT` when its `HEAD` matches or from `git archive`.
 
+- `IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT` — positive Go duration passed to `go test -timeout`, printed in the run header and recorded in `manifest.json`.
+  Defaults by mode: `2h` (`warning-only`), `9h` (`complete`), `4h` (`production`); runs with `IDENTIFIER_REFUSALS_GO_TEST_RUN` follow the same per-mode defaults unless explicitly overridden.
+
 - Verdict — [`lib/go-tests-passed.sh`](./lib/go-tests-passed.md#libgo-tests-passedsh) and [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh) enforce that `TestIdentifierRefusalsLive` prints `--- PASS` and that zero `FAIL` or `SKIP` lines appear.
 
 Each HEAD is paired with a GET on the same stack.
-The HEAD body must be empty, and its status and advertised length must match the paired GET's status and body length.
-A builder may declare `HeadVolatileTimestamps` for JSON paths whose server-time values the request cannot fix.
-Each declared value must have a request-window timestamp binding and lie within the paired GET's operation window.
-For those paths only, the length oracle substitutes RFC3339Nano widths possible within the HEAD's own operation window, preserving the GET value's zone form.
-The oracle records `derived-head-content-length` with the declared paths and window; undeclared HEADs retain exact length equality.
+The HEAD body must be empty, its status must match the paired GET's status, and its `Content-Length` presence must equal the paired GET's `Content-Length` presence.
+When both carry `Content-Length`, the HEAD length must match the paired GET body length; a builder may declare `HeadVolatileTimestamps` for JSON paths whose server-time values the request cannot fix, each bound to a request-window timestamp inside the paired GET's operation window, recording `derived-head-content-length` with the declared paths and window.
+When both omit `Content-Length` (for responses that overflow Go's 2048-byte `bufferBeforeChunkingSize` before handler return, so the paired GET is chunked), the check records `head-content-length-absent` with the paired GET's body length and `Transfer-Encoding`.
+HEAD absent while GET carries `Content-Length`, or the reverse, fails, and cross-build comparison checks `Content-Length` presence.
 
 ## Synthetic evidence output format
 
@@ -124,7 +127,7 @@ Each run writes `manifest.json` holding:
 
 - `mode`, `non_proof_dev_selector`, `base_equals_head_dev_mode`, `w_to_b_compatibility_list`
 
-- `checkout_head`, `incorporated_main`, `build_seconds`, `issuer_sha256`
+- `checkout_head`, `incorporated_main`, `build_seconds`, `go_test_timeout`, `issuer_sha256`
 
 - `roles.W`, `roles.B`, `roles.H_or_P`: each with `commit`, `archive_source`, `dispatch_sha256`, `listener_sha256`, `cli_sha256`
 
