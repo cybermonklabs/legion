@@ -5990,7 +5990,12 @@ class BrowserLifecycleControls(unittest.TestCase):
             root = Path(temporary)
             listener = socket.socket(socket.AF_UNIX)
             self.addCleanup(listener.close)
-            listener.bind(str(root / ".s.PGSQL.5432"))
+            # Bazel's TEST_TMPDIR can exceed Linux's sockaddr_un path limit.
+            directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                listener.bind(f"/proc/self/fd/{directory}/.s.PGSQL.5432")
+            finally:
+                os.close(directory)
             with mock.patch.dict(os.environ, {"TEST_UNDECLARED_OUTPUTS_DIR": str(root)}), \
                     mock.patch.object(protocol, "provider_context", return_value=entry), \
                     mock.patch.object(protocol, "local_docker", side_effect=docker):
