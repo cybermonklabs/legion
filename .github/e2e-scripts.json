@@ -311,6 +311,17 @@
       "jj": true
     },
     {
+      "script": "held-merge-close.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "HELD_MERGE_CLOSE_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "Run it from a checkout on a Linux host with go, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/held-merge-close.sh; CI's service is the PostgreSQL it needs, the lib installs the nats-server it needs with go install, and it starts no container and reaches no outside service",
+      "jj": true
+    },
+    {
       "script": "phase-entry-converge.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -726,6 +737,10 @@
     {
       "script": "daemon-go-job.sh",
       "needs": "git with origin/main, jq, python3, kubectl, gcloud, a manager kubeconfig and the build bucket of LEGION_BUILD_JOB_SETTINGS; it runs in a build Job, never on a hosted runner"
+    },
+    {
+      "script": "markdown-writers-keep-lists.sh",
+      "needs": "a non-root user with a passwd entry and a writable absolute TMPDIR, with Bun, bunx, Node, Go, Python 3, OpenSSL, psql and the browsers' runtime libraries already installed, and exactly one PostgreSQL provider for the Dispatch browser harness: DISPATCH_E2E_PG_BIN, a PostgreSQL directory holding executable initdb and pg_ctl whose server has the vector extension, or DISPATCH_E2E_PG_IMAGE with a local Linux Docker engine that shares the host filesystem. It refuses an inherited DATABASE_URL or a supplied server, so e2e.yaml's proof job, which sets DATABASE_URL to its pgvector service, cannot run it. The repository's browser image (.github/docker/browser.Dockerfile), run as its non-root pwuser with the repository's Go and Bun on PATH, supplies the browsers, their libraries and PostgreSQL 18 with its extensions (scripts/e2e/docs/markdown-writers-keep-lists.md)"
     },
     {
       "script": "dispatch-two-builds.sh",
