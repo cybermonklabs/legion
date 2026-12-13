@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/jsapitap"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/metrics/metricstest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -34,7 +35,10 @@ func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
 type bridgeProgram struct {
 	process     *cmdtest.Process
 	url, prefix string
-	events      chan string
+	// recorder holds the requests the server received under this launch's prefix, recorded from
+	// before the launch started.
+	recorder *jsapitap.Recorder
+	events   chan string
 }
 
 // The scripted MCP server answers initialization and resource reads, and sends a notification
@@ -95,14 +99,19 @@ func startRecordedBridge(t *testing.T, uri string) *bridgeProgram {
 		t.Fatal(err)
 	}
 	binary := cmdtest.Build(t, "envoy-mcp")
-	for {
+	for launch := 1; ; launch++ {
 		_, ports, err := testport.LoopbackPorts(1)
 		if err != nil {
 			t.Fatal(err)
 		}
 		port := ports[0]
+		// A launch whose port was taken may have sent its startup lookup before it failed to bind,
+		// so each launch names its requests under a prefix of its own, and only the launch that
+		// serves is compared with its own bank.
+		prefix := "_INBOX_jsapi_bridge_" + strconv.Itoa(launch)
+		recorder := testnats.RecordJSAPI(t, uri, prefix)
 		cmd := exec.Command(binary)
-		cmd.Env = []string{"ENVOY_MACHINE_ID=jsapi-bridge", "NATS_URLS=" + uri, "ENVOY_MCP_CONFIG=" + config, "PORT=" + strconv.Itoa(port), "ENVOY_INBOX_PREFIX=_INBOX_jsapi_bridge"}
+		cmd.Env = []string{"ENVOY_MACHINE_ID=jsapi-bridge", "NATS_URLS=" + uri, "ENVOY_MCP_CONFIG=" + config, "PORT=" + strconv.Itoa(port), "ENVOY_INBOX_PREFIX=" + prefix}
 		process := cmdtest.Start(t, "the bridge", cmd)
 		url := "http://127.0.0.1:" + strconv.Itoa(port)
 		ready := testwait.Until(t, "the bridge HTTP server to answer or report a taken port", func() (bool, bool) {
@@ -126,10 +135,15 @@ func startRecordedBridge(t *testing.T, uri string) *bridgeProgram {
 			return response.StatusCode == http.StatusOK, response.StatusCode == http.StatusOK
 		})
 		if !ready {
+			if err := recorder.Flush(testwait.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("launch %d under %s found port %d taken and ended (%s); the server received under its prefix: %v",
+				launch, prefix, port, process.Cmd.ProcessState, recorder.Subjects()[prefix])
 			continue
 		}
-		t.Logf("inbox prefix _INBOX_jsapi_bridge; served port %d", port)
-		return &bridgeProgram{process: process, url: url, prefix: "_INBOX_jsapi_bridge", events: events}
+		t.Logf("launch %d: inbox prefix %s; served port %d", launch, prefix, port)
+		return &bridgeProgram{process: process, url: url, prefix: prefix, recorder: recorder, events: events}
 	}
 }
 
@@ -159,7 +173,6 @@ func bridgeMetrics(t *testing.T, p *bridgeProgram) string {
 func TestTheBridgeCountsEveryJetStreamAPIRequestTheServerSaw(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	recorder := testnats.RecordJSAPI(t, uri, "_INBOX_jsapi_bridge")
 	p := startRecordedBridge(t, uri)
 	startup := listenertest.MustAPICut(t, bridgeMetrics(t, p))
 	listenertest.RequireExactAPIDelta(t, "the bridge's one scripted startup stream lookup", listenertest.APIAtStart(startup), startup, map[string]uint64{
@@ -212,29 +225,51 @@ func TestTheBridgeCountsEveryJetStreamAPIRequestTheServerSaw(t *testing.T) {
 		lifetime = current
 		return a, r, b, at
 	}
-	a0, r0, b0, t0 := read()
-	if err := recorder.Flush(testwait.Context(t)); err != nil {
-		t.Fatal(err)
+	recorded := func() int64 {
+		t.Helper()
+		if err := p.recorder.Flush(testwait.Context(t)); err != nil {
+			t.Fatal(err)
+		}
+		return int64(p.recorder.Counts()[p.prefix])
 	}
-	s0 := int64(recorder.Counts()[p.prefix])
-	if r0 > s0 || s0 > a0 {
-		t.Fatalf("startup: answers %d <= recorder %d <= A-F %d failed", r0, s0, a0)
+	type bracket struct {
+		before, after, a, r, b int64
+		at                     float64
 	}
+	// bracketed reads a cut between two reads of the recorder, as cutBetweenReads in cmd/dispatch
+	// does: a request the earlier read holds was sent, and its attempt counted, before the cut, and
+	// an answer the cut counts reached the bridge after the server received its request, so the
+	// later read holds it. A request the bridge sends while the cut is read reaches the later read
+	// alone. F is 0, since read refuses any raw refusal.
+	bracketed := func(what string) bracket {
+		t.Helper()
+		var c bracket
+		c.before = recorded()
+		c.a, c.r, c.b, c.at = read()
+		c.after = recorded()
+		if c.r > c.after || c.before > c.a {
+			t.Fatalf("%s: answers %d <= the recorder's requests (%d before the cut, %d after it) <= A-F %d failed", what, c.r, c.before, c.after, c.a)
+		}
+		return c
+	}
+	opening := bracketed("startup")
 	p.events <- `{"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":"demo://one"}}`
 	p.process.WaitForOutput(t, "published to notifications.team.one")
-	a1, r1, b1, t1 := read()
+	closing := bracketed("after the notification")
 	listenertest.RequireExactAPIDelta(t, "one scripted MCP resource notification", startup, listenertest.MustAPICut(t, bridgeMetrics(t, p)), map[string]uint64{
 		"O stored_publish publish success none": 1,
 	})
-	if err := recorder.Flush(testwait.Context(t)); err != nil {
-		t.Fatal(err)
+	// The requests S the bridge's sends delivered between the cuts lie in max(0, dR-B0) <= S <=
+	// dR+B1, which is B0+dA; the recorder bounds S between the closing cut's earlier read less the
+	// opening cut's later read and the closing cut's later read less the opening cut's earlier read.
+	lower, upper := max(int64(0), closing.r-opening.r-opening.b), opening.b+closing.a-opening.a
+	least, most := closing.before-opening.after, closing.after-opening.before
+	if upper != closing.r-opening.r+closing.b || most < lower || least > upper || closing.at <= opening.at {
+		t.Fatalf("endpoint bounds %d <= S <= %d against the recorder's %d to %d failed: A %d->%d R %d->%d B %d->%d",
+			lower, upper, least, most, opening.a, closing.a, opening.r, closing.r, opening.b, closing.b)
 	}
-	s1 := int64(recorder.Counts()[p.prefix])
-	lower, upper := max(int64(0), r1-r0-b0), b0+a1-a0
-	if r1 > s1 || s1 > a1 || s1-s0 < lower || s1-s0 > upper || upper != r1-r0+b1 || t1 <= t0 {
-		t.Fatalf("endpoint bounds %d <= recorder delta %d <= %d failed: A %d->%d R %d->%d B %d->%d", lower, s1-s0, upper, a0, a1, r0, r1, b0, b1)
-	}
-	t.Logf("B0=%d B1=%d dA=%d dR=%d dF=0; %d <= recorder delta %d <= %d; elapsed %.6fs", b0, b1, a1-a0, r1-r0, lower, s1-s0, upper, t1-t0)
+	t.Logf("B0=%d B1=%d dA=%d dR=%d dF=0; %d <= S <= %d, the recorder's %d to %d; elapsed %.6fs",
+		opening.b, closing.b, closing.a-opening.a, closing.r-opening.r, lower, upper, least, most, closing.at-opening.at)
 	p.process.Terminate(t)
 	p.process.WaitExit(t, "SIGTERM")
 }
