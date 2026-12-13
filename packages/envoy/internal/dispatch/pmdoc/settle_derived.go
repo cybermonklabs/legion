@@ -4,11 +4,13 @@ import "slices"
 
 // SettleDerived gives changed lists their read-back spreads and changed table cells
 // their column's alignment before an edit's stored text is judged. It also clears the checkbox
-// of each task item the edit changed that holds another block after its empty first paragraph
-// (emptiedTask): the renderer writes that item as the plain item, the same list with its box
-// removed (renderer.list), so the tree returned holds the item its stored text reads back as.
-// The items under that item and beside it keep their boxes. A task item emptied of its only
-// paragraph keeps its box, and the stored text's judgement (RefuseMisreadStored) still refuses it.
+// of each task item the edit changed whose first paragraph is written as nothing - empty, or
+// holding hard breaks alone - and that holds another block after it (emptiedTask): the renderer
+// writes that item as the plain item, the same list with its box removed (renderer.list), which
+// still holds that paragraph and the blocks after it (writesEmptyFirstParagraph), so the tree
+// returned holds the item its stored text reads back as. The items under that item and beside it
+// keep their boxes. A task item emptied of its only paragraph keeps its box, and the stored text's
+// judgement (RefuseMisreadStored) still refuses it.
 // An unchanged identified block keeps a derived value its prior text already misread, and so does
 // an unchanged item (heldDerived.unchanged): an emptied task item the edit left as it was keeps its
 // box, whose plain read-back its prior text already had, so an ask holding that item keeps the
@@ -69,10 +71,14 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 	return out
 }
 
-// emptiedTask reports whether node is a task item that holds another block after its empty first
-// paragraph (opensWithUnwrittenParagraph), which the renderer writes as the plain item.
+// emptiedTask reports whether node is a task item whose first paragraph is written as nothing and
+// that holds another block after it, of any kind, which the renderer writes as the plain item: the
+// paragraph is written as nothing or, before a paragraph, as an empty link
+// (writesEmptyFirstParagraph), and neither form reads back with a box. It reads the paragraph by
+// writtenAsNothing, so a first paragraph of hard breaks alone in the tree an edit made counts as
+// the empty one the renderer writes.
 func emptiedTask(node *Node) bool {
-	if node.Type != "list_item" || !opensWithUnwrittenParagraph(node) {
+	if node.Type != "list_item" || len(node.Children) < 2 || !opensWithEmptyParagraph(node) {
 		return false
 	}
 	_, task := attrsOf[ListItemAttrs](node.Attrs.Core).Checked.Get()

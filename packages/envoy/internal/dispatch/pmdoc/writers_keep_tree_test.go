@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"fmt"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,9 +13,15 @@ import (
 // Dispatch's Markdown writers, Go's Render and both Proof serializers (the live editor's
 // `serialize` and the headless engine's `serialize-headless`), write each editor state below as
 // Markdown that both readers, Go's Parse and the browser engine, read back as the editor's tree,
-// as far as Markdown can hold it (asMarkdownHoldsIt). The states are those of gen/editor-states.ts,
-// under its names: each a seed and one edit a person makes in the live editor, built here in Go as
-// the editor held them: the seed parsed, then the edit made on the tree. They are an empty item that
+// as far as Markdown can hold it (asMarkdownHoldsIt), or as the tree a row names
+// (writerTreeRow.read). The states are those of gen/editor-states.ts, under its names: each a seed
+// and one edit a person makes in the live editor, built here in Go as the editor held them: the
+// seed parsed, then the edit made on the tree. They are an item whose first paragraph is empty, or
+// holds only hard breaks, before a paragraph that holds words, which each writer writes as `[]()`
+// on the marker's line, a blank line and that paragraph, so that both readers read both paragraphs
+// back in the item: a plain item, an emptied task and an emptied checked task, tight and spread,
+// under each marker, at the top level, in a quote, as a sub-item, right after a table and under an
+// empty item, and with a second empty paragraph, which is written as nothing; an empty item that
 // Enter leaves at the third or fourth list level, or under an item it empties, where a line of list
 // markers alone must read as neither a rule nor code and each sublist must stay under its item; a
 // task whose words are deleted before a block, which reads back as a plain item holding that block;
@@ -42,6 +49,13 @@ import (
 // spread (writerTreeRow.goSpread). The three rows of an italic space and a bold-italic emoji name a
 // fault of the live editor's writing that another change fixes (writerTreeRow.liveUnreadInGo):
 // Go's reader does not read that writing back there, and the engine still does.
+// Each row whose tree holds an item of the first class, the six trees the engine read from first
+// writings of a task (named by their rows of the browser grid) among them, also asserts the second
+// writing (holdsEmptyFirstParagraphBeforeAParagraph): Go's write validation takes each writer's
+// writing, and each writer writes the engine's reading of its own writing as the same bytes again.
+// The task whose first paragraph holds only the opening tag of a span, written as that grid's
+// first writing, is a control held to the bytes each writer writes at main and to no tree
+// (writerTreeRow.bytesOnly).
 func TestBothWritersKeepTheEditorsTreeForBothReaders(t *testing.T) {
 	t.Parallel()
 	rows := writerTreeRows(t)
@@ -54,10 +68,21 @@ func TestBothWritersKeepTheEditorsTreeForBothReaders(t *testing.T) {
 			t.Fatalf("%s: the JSON of the tree: %v", row.name, err)
 		}
 		docs[index] = string(encoded)
+		if row.asked != "" {
+			docs[index] = row.asked
+		}
 		renderings[index], renderErrs[index] = Render(row.doc)
 	}
-	const liveWriter = "the live Proof editor"
-	live, headless := liveProofWritings(t, docs), headlessProofWritings(t, docs)
+	const liveWriter, headlessWriter = "the live Proof editor", "the headless Proof engine"
+	proofWritings := func(liveDocs, headlessDocs []string) ([]string, []string) {
+		// A missing live answer skips the test before it asks the headless writer, so record that
+		// batch first: both writers then take one of engine-answers.sh's five generation rounds.
+		if path := os.Getenv("PMDOC_ENGINE_QUESTIONS"); path != "" {
+			recordEngineQuestions(t, path, "serialize-headless", headlessDocs)
+		}
+		return liveProofWritings(t, liveDocs), headlessProofWritings(t, headlessDocs)
+	}
+	live, headless := proofWritings(docs, docs)
 	// The engine reads every row's writings in one batch: Go's, where Go renders the tree, then
 	// both Proof writers'. firstWriting is the index of each row's first writing in that batch.
 	writings := make([][]treeWriting, len(rows))
@@ -69,19 +94,52 @@ func TestBothWritersKeepTheEditorsTreeForBothReaders(t *testing.T) {
 		}
 		writings[index] = append(writings[index],
 			treeWriting{liveWriter, live[index], row.proofWrites, row.proofSpread},
-			treeWriting{"the headless Proof engine", headless[index], row.proofWrites, row.proofSpread})
+			treeWriting{headlessWriter, headless[index], row.proofWrites, row.proofSpread})
 		firstWriting[index] = len(markdowns)
 		for _, writing := range writings[index] {
 			markdowns = append(markdowns, writing.markdown)
 		}
 	}
 	readings := engineReadings(t, markdowns)
+	// The browser writers' second writings, of the engine's reading of each of their own writings,
+	// in one batch each: again holds each one's index in that batch, by the index of its first
+	// writing.
+	class := make([]bool, len(rows))
+	again := make(map[int]int)
+	var liveReadings, headlessReadings []string
+	for index, row := range rows {
+		class[index] = holdsEmptyFirstParagraphBeforeAParagraph(row.doc) || row.secondWriting
+		if !class[index] {
+			continue
+		}
+		for offset, writing := range writings[index] {
+			at := firstWriting[index] + offset
+			if writing.writer == "Go" || readings[at] == nil {
+				continue
+			}
+			encoded, err := readings[at].JSON()
+			if err != nil {
+				t.Fatalf("%s: the JSON of the engine's reading of %q: %v", row.name, writing.markdown, err)
+			}
+			if writing.writer == liveWriter {
+				again[at] = len(liveReadings)
+				liveReadings = append(liveReadings, string(encoded))
+			} else {
+				again[at] = len(headlessReadings)
+				headlessReadings = append(headlessReadings, string(encoded))
+			}
+		}
+	}
+	liveAgain, headlessAgain := proofWritings(liveReadings, headlessReadings)
 	for index, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			if err := renderErrs[index]; err != nil {
 				t.Errorf("Go does not render the tree: %v", err)
 			}
-			want := asMarkdownHoldsIt(row.doc)
+			want := row.read
+			if want == nil {
+				want = asMarkdownHoldsIt(row.doc)
+			}
 			for _, writing := range writings[index] {
 				wanted := want
 				if writing.writer != "Go" && row.proofRead != nil {
@@ -89,6 +147,14 @@ func TestBothWritersKeepTheEditorsTreeForBothReaders(t *testing.T) {
 				}
 				if writing.exact != "" && writing.markdown != writing.exact {
 					t.Errorf("%s writes the tree as %q, want %q", writing.writer, writing.markdown, writing.exact)
+				}
+				if row.bytesOnly {
+					continue
+				}
+				if class[index] {
+					if _, err := ParseForWrite(writing.markdown, nil); err != nil {
+						t.Errorf("%s writes the tree as %q, which Go's write validation refuses: %v", writing.writer, writing.markdown, err)
+					}
 				}
 				if writing.writer == liveWriter && row.liveUnreadInGo != "" {
 					t.Logf("%s writes the tree as %q, which Go's reader is not asked to read back: %s", writing.writer, writing.markdown, row.liveUnreadInGo)
@@ -100,15 +166,42 @@ func TestBothWritersKeepTheEditorsTreeForBothReaders(t *testing.T) {
 					writing.check(t, "Go", back, wanted)
 				}
 			}
+			if row.bytesOnly {
+				return
+			}
 			for offset, writing := range writings[index] {
 				wanted := want
 				if writing.writer != "Go" && row.proofRead != nil {
 					wanted = row.proofRead
 				}
-				if engine := readings[firstWriting[index]+offset]; engine == nil {
+				at := firstWriting[index] + offset
+				engine := readings[at]
+				if engine == nil {
 					t.Errorf("%s writes the tree as %q, which the engine does not read", writing.writer, writing.markdown)
-				} else {
-					writing.check(t, "the engine", engine, wanted)
+					continue
+				}
+				writing.check(t, "the engine", engine, wanted)
+				if !class[index] {
+					continue
+				}
+				var second string
+				switch writing.writer {
+				case "Go":
+					var err error
+					if second, err = Render(engine); err != nil {
+						t.Errorf("Go does not render the engine's reading of %q: %v", writing.markdown, err)
+						continue
+					}
+				case liveWriter:
+					second = liveAgain[again[at]]
+				default:
+					second = headlessAgain[again[at]]
+				}
+				if second != writing.markdown {
+					t.Errorf("%s writes the tree as %q, and the engine's reading of that as %q", writing.writer, writing.markdown, second)
+				}
+				if _, err := ParseForWrite(second, nil); err != nil {
+					t.Errorf("%s writes the engine's reading as %q, which Go's write validation refuses: %v", writing.writer, second, err)
 				}
 			}
 		})
@@ -415,8 +508,25 @@ type writerTreeRow struct {
 	name string
 	// doc is the tree the editor held.
 	doc *Node
-	// proofRead is the browser writers' expected tree where Milkdown moves an edge space out
-	// of a mark holding words. Go keeps that mark, so its expected tree is still doc.
+	// asked, where set, is the document JSON the browser writers are asked to write in place of
+	// doc's: a seed of cmd/dispatch's two-build witness, spelled as that test looks up its writings,
+	// which doc's own JSON spells with attributes the seed leaves out.
+	asked string
+	// read, where set, is the tree every writer's Markdown reads back as, in place of doc as
+	// Markdown holds it: where a paragraph written as nothing reads back as no paragraph at all, and
+	// for each row of the class of an item's empty first paragraph before a paragraph, written out
+	// by hand.
+	read *Node
+	// bytesOnly makes the row assert only the exact Markdown each writer writes (goWrites and
+	// proofWrites), and no reading of it.
+	bytesOnly bool
+	// secondWriting makes a row outside the class assert the second writing too: an R8 tree, whose
+	// code lines of only spaces or tabs each writer must write so that it writes the engine's
+	// reading of them the same again.
+	secondWriting bool
+	// proofRead is the browser writers' expected tree where Milkdown moves an edge space out of a
+	// mark holding words. Go keeps that mark, so its expected tree is still read, or doc as
+	// Markdown holds it.
 	proofRead *Node
 	// goWrites and proofWrites are the exact Markdown Go's Render and the Proof editor write for
 	// doc, compared where set.
@@ -528,6 +638,26 @@ func headingLevels(node *Node) []int {
 	return levels
 }
 
+// holdsEmptyFirstParagraphBeforeAParagraph reports whether node holds, at or under it, a list item
+// whose first child is a paragraph that holds nothing but hard breaks, if anything, and whose first
+// child after its leading run of such paragraphs is a paragraph: the class each writer writes as
+// `[]()` on the marker's line. It reads the tree as the editor held it, with none of the writers'
+// own predicates, so that a writer that leaves an item of the class out of its rule still meets
+// the second writing's assertion.
+func holdsEmptyFirstParagraphBeforeAParagraph(node *Node) bool {
+	if node.Type == "list_item" {
+		run := 0
+		for run < len(node.Children) && node.Children[run].Type == "paragraph" &&
+			!slices.ContainsFunc(node.Children[run].Children, func(child *Node) bool { return child.Type != "hardbreak" }) {
+			run++
+		}
+		if run > 0 && run < len(node.Children) && node.Children[run].Type == "paragraph" {
+			return true
+		}
+	}
+	return slices.ContainsFunc(node.Children, holdsEmptyFirstParagraphBeforeAParagraph)
+}
+
 // itemHoldingBlockAfterContainer is the first list item at or under node, in document order, that
 // holds a table, a quote or a list followed by another block: the item whose spread a blank line
 // between the two decides.
@@ -552,13 +682,13 @@ func itemHoldingBlockAfterContainer(node *Node) *Node {
 // the whitespace off a paragraph's end, so each paragraph and each heading loses its trailing hard
 // breaks, and each paragraph then the whitespace at the end of its last text (a line feed typed as
 // text), and that text where nothing is left of it, but for a text of U+0020 spaces or U+0009 tabs
-// alone, which the writers keep as character references. An empty paragraph is written as
-// nothing, so it reads back only where both readers fill one in: as a list item's first child,
-// where an item opens with another block than a paragraph or with nothing, and as the only block of
-// a container that must hold one. A task item whose first paragraph is empty reads back as a plain
-// item. Both readers read every strong and emphasis mark with the marker `*`, so texts whose marks
-// differ only in a stored marker read back as one text (readMarkers). doc is left as it is: each
-// node above a change is a copy.
+// alone, which the writers keep as character references. Every empty paragraph is kept: one that
+// a writer writes as nothing and no reader fills in, such as a paragraph of hard breaks alone
+// between two paragraphs, reads back as no paragraph at all, so its row names the tree both
+// readers read (writerTreeRow.read). A task item whose first paragraph is empty reads back as a
+// plain item. Both readers read every strong and emphasis mark with the marker `*`, so texts whose
+// marks differ only in a stored marker read back as one text (readMarkers). doc is left as it is:
+// each node above a change is a copy.
 func asMarkdownHoldsIt(doc *Node) *Node {
 	if len(doc.Children) == 0 {
 		return doc
@@ -595,31 +725,14 @@ func asMarkdownHoldsIt(doc *Node) *Node {
 	if doc.Type == "paragraph" || doc.Type == "heading" {
 		children = readMarkers(children)
 	}
-	// An empty paragraph that is its parent's only child is kept: the document, a quote, a table
-	// cell and a table header must each hold a block, so both readers read the nothing it is
-	// written as back as an empty paragraph there.
-	only := len(children) == 1
-	kept := children[:0]
-	for index, child := range children {
-		if child.Type != "paragraph" || len(child.Children) > 0 || doc.Type == "list_item" && index == 0 || only {
-			kept = append(kept, child)
-		}
-	}
 	copied := *doc
-	copied.Children = kept
-	opensEmpty := doc.Type == "list_item" && len(kept) > 0 && kept[0].Type == "paragraph" && len(kept[0].Children) == 0
+	copied.Children = children
+	opensEmpty := doc.Type == "list_item" && len(children) > 0 && children[0].Type == "paragraph" && len(children[0].Children) == 0
 	// A task's box stands only before words, so both writers write a task whose first paragraph is
 	// empty, its final run of hard breaks taken off, as a plain item, which both readers read back
 	// as one.
 	if opensEmpty {
 		copied.Attrs = doc.Attrs.WithoutTaskChecked()
-	}
-	// An item's empty first paragraph is written as nothing, so a paragraph after it is the first
-	// block either reader finds in the item, whether on the marker's line or on the line after it:
-	// no reader fills in an empty paragraph before a paragraph, so the item reads back opening with
-	// that paragraph.
-	if opensEmpty && len(kept) > 1 && kept[1].Type == "paragraph" {
-		copied.Children = kept[1:]
 	}
 	return &copied
 }
@@ -903,6 +1016,17 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		row.doc = doc
 		rows = append(rows, row)
 	}
+	// addTree adds a row whose tree is tree, a document's JSON, which the browser writers are asked
+	// to write as asked spells it, or as the tree's own JSON where asked is empty.
+	addTree := func(row writerTreeRow, tree, asked string) {
+		t.Helper()
+		doc, err := FromJSON([]byte(tree))
+		if err != nil {
+			t.Fatalf("%s: FromJSON(%s): %v", row.name, tree, err)
+		}
+		row.doc, row.asked = doc, asked
+		rows = append(rows, row)
+	}
 
 	// Enter at the start of Bravo leaves an empty item right before it, at its level: the seed's X,
 	// deleted.
@@ -961,9 +1085,166 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		{"a task after a task, before a code block", "- [ ] A\n- [ ] X\n  ```\n  c\n  ```\n"},
 		{"a sub-task under words, before a quote", "- P\n  - [ ] X\n    > q\n"},
 		{"a task in a quote, before a code block", "> - [ ] X\n>   ```\n>   c\n>   ```\n"},
-		{"a task before a paragraph", "- [ ] X\n\n  y\n"},
 	} {
 		add(writerTreeRow{name: "X deleted (Backspace) from " + task.name}, task.seed, deleting("X"))
+	}
+
+	// An item whose first paragraph is written as nothing, empty or holding only hard breaks, before
+	// a paragraph that holds words: each writer writes the first paragraph as `[]()` on the marker's
+	// line, then a blank line and the paragraph, so both readers read back both paragraphs in the
+	// item, and a task's box, which stands only before words, not at all (R1's plain item). A second
+	// empty paragraph before the paragraph is written as nothing, as each paragraph written as
+	// nothing is but an item's first, so that row reads back with one. Each expected tree is written
+	// out here (read).
+	emptyThenAfter := func() *Node { return listItem(false, paragraph(""), paragraph("After")) }
+	docOf := func(blocks ...*Node) *Node { return &Node{Type: "doc", Children: blocks} }
+	orderedList := func(items ...*Node) *Node {
+		return &Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: items}
+	}
+	const emptyFirst = "an empty first paragraph before After: "
+	addClass := func(name string, read *Node, seed string, tight bool, edits ...treeEdit) {
+		t.Helper()
+		spread := ", spread"
+		if tight {
+			spread = ", tight"
+			edits = append(edits, tightening)
+		}
+		add(writerTreeRow{name: emptyFirst + name + spread, read: read}, seed, edits...)
+		if row := rows[len(rows)-1]; !holdsEmptyFirstParagraphBeforeAParagraph(row.doc) {
+			t.Fatalf("%s: the edited seed holds no item of the class, so no second writing is asserted", row.name)
+		}
+	}
+	add(writerTreeRow{
+		name: "X deleted (Backspace) from a task before a paragraph",
+		read: docOf(bulletList(false, listItem(false, paragraph(""), paragraph("y")))),
+	}, "- [ ] X\n\n  y\n", deleting("X"))
+	for _, marker := range []struct {
+		name, seed string
+		// blocks is the document's blocks as both readers read them back, around item.
+		blocks func(item *Node) []*Node
+	}{
+		{"`-`", "- X\n\n  After\n", func(item *Node) []*Node { return []*Node{bulletList(false, item)} }},
+		{"`*` right after a `-` list", "- A\n* X\n\n  After\n", func(item *Node) []*Node {
+			return []*Node{bulletList(false, listItem(false, paragraph("A"))), bulletList(false, item)}
+		}},
+		{"`1.`", "1. X\n\n   After\n", func(item *Node) []*Node { return []*Node{orderedList(item)} }},
+	} {
+		for _, kind := range []struct{ name, box string }{
+			{"a plain item", ""}, {"an emptied task", "[ ] "}, {"an emptied checked task", "[x] "},
+		} {
+			seed := strings.Replace(marker.seed, "X", kind.box+"X", 1)
+			for _, tight := range []bool{true, false} {
+				name := kind.name + " under " + marker.name
+				addClass(name+", top level", docOf(marker.blocks(emptyThenAfter())...), seed, tight, deleting("X"))
+				addClass(name+", in a quote", docOf(&Node{Type: "blockquote", Children: marker.blocks(emptyThenAfter())}), quoted(seed), tight, deleting("X"))
+			}
+		}
+	}
+	for _, tight := range []bool{true, false} {
+		addClass("a sub-item under words", docOf(bulletList(false, listItem(false, paragraph("P"), bulletList(false, emptyThenAfter())))),
+			"- P\n  - X\n\n    After\n", tight, deleting("X"))
+		addClass("the first item of a sublist under an emptied item", docOf(bulletList(false, listItem(false, paragraph(""), bulletList(false, emptyThenAfter())))),
+			"- X\n  - Y\n\n    After\n", tight, deleting("X"), deleting("Y"))
+		// R4: a paragraph that holds only hard breaks is written the way each writer writes an empty
+		// one, so this first paragraph is of the class too.
+		for _, breaks := range []struct {
+			name  string
+			count int
+			soft  softBreak
+		}{
+			{"one hard break", 1, noSoftBreak},
+			{"two hard breaks", 2, noSoftBreak},
+			{"one soft line break", 1, softFirst},
+			{"a hard break and a soft line break", 2, softLast},
+		} {
+			addClass("a first paragraph of "+breaks.name+" alone", docOf(bulletList(false, emptyThenAfter())),
+				"- X\n\n  After\n", tight, insertingBreaks("X", breaks.count, true, breaks.soft))
+		}
+		addClass("two empty paragraphs", docOf(bulletList(false, emptyThenAfter())), "- X\n\n  Y\n\n  After\n", tight, deleting("X"), deleting("Y"))
+	}
+	table := &Node{Type: "table", Children: []*Node{
+		{Type: "table_header_row", Children: []*Node{{Type: "table_header", Children: []*Node{paragraph("a")}}}},
+		{Type: "table_row", Children: []*Node{{Type: "table_cell", Children: []*Node{paragraph("b")}}}},
+	}}
+	addClass("the first item of a sublist right after a table in an item", docOf(bulletList(false, listItem(false, paragraph("P"), table, bulletList(false, emptyThenAfter())))),
+		"- P\n\n  | a |\n  | - |\n  | b |\n\n  - X\n\n    After\n", true, deleting("X"))
+	// A block after the paragraph in a tight item: every writer writes the item spread, so both
+	// readers read back all three blocks in it.
+	addClass("an item holding a sublist after After", docOf(bulletList(false, listItem(false, paragraph(""), paragraph("After"), bulletList(false, listItem(false, paragraph("c")))))),
+		"- X\n\n  After\n\n  - c\n", true, deleting("X"))
+	addClass("an item holding a code block after After", docOf(bulletList(false, listItem(false, paragraph(""), paragraph("After"), &Node{Type: "code_block", Children: []*Node{{Type: "text", Text: "x"}}}))),
+		"- X\n\n  After\n\n  ```\n  x\n  ```\n", true, deleting("X"))
+
+	// The engine reads each of six first writings of the browser grid, of a task whose first
+	// paragraph holds only a span's opening tag, as the same tree: an emptied task before After,
+	// spread, of the class above. Each is named by its grid row and built as the record holds it.
+	const emptiedTaskReading = `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true,"checked":false},"content":[{"type":"paragraph","attrs":{}},{"type":"paragraph","attrs":{},"content":[{"type":"text","text":"After"}]}]}]}]}`
+	for _, gridRow := range []int{2646, 2682, 2718, 2754, 2790, 2862} {
+		addTree(writerTreeRow{
+			name: fmt.Sprintf("the engine's reading of the first writing of browser grid row %d", gridRow),
+			read: docOf(bulletList(false, emptyThenAfter())),
+		}, emptiedTaskReading, "")
+	}
+	// The tree behind that grid's first writing: the task's first paragraph holds the span's opening
+	// tag as an html node, not nothing, so the task is outside the class and every writer keeps the
+	// bytes it writes at main.
+	addTree(writerTreeRow{
+		name:        "a task whose first paragraph holds only a span's opening tag, before After (browser grid row 2646's first writing)",
+		bytesOnly:   true,
+		goWrites:    "- [ ] <span data-proof=\"comment\" data-id=\"c1\" data-by=\"ai:x\">\n\n  After\n",
+		proofWrites: "* [ ] <span data-proof=\"comment\" data-id=\"c1\" data-by=\"ai:x\">\n\n  After\n",
+	}, `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true,"checked":false},"content":[{"type":"paragraph","attrs":{},"content":[{"type":"html","attrs":{"value":"<span data-proof=\"comment\" data-id=\"c1\" data-by=\"ai:x\">"}}]},{"type":"paragraph","attrs":{},"content":[{"type":"text","text":"After"}]}]}]}]}`, "")
+
+	// The seeds of cmd/dispatch's two-build witness (testdata/twobuild-writer-transition.json), each
+	// asked of the browser writers as that test spells it, since it looks their writings up by it:
+	// the class in and out of a quote, and around it a list item with words then a paragraph, and a
+	// sublist right after words and right after a table, its only item holding words or an emptied
+	// task's empty paragraph, which every writer writes as a bare marker.
+	inQuote := func(block *Node) *Node { return &Node{Type: "blockquote", Children: []*Node{block}} }
+	for _, seed := range []struct {
+		name, json string
+		read       *Node
+	}{
+		{"words-then-a-paragraph", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, nil},
+		{"class-tight", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, docOf(bulletList(false, emptyThenAfter()))},
+		{"class-spread", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, docOf(bulletList(false, emptyThenAfter()))},
+		{"class-in-a-quote-tight", `{"type":"doc","content":[{"type":"blockquote","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}]}`, docOf(inQuote(bulletList(false, emptyThenAfter())))},
+		{"class-in-a-quote-spread", `{"type":"doc","content":[{"type":"blockquote","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}]}`, docOf(inQuote(bulletList(false, emptyThenAfter())))},
+		{"two-empty-paragraphs", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, docOf(bulletList(false, emptyThenAfter()))},
+		{"hard-break-first", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"hardbreak","attrs":{"isInline":false}}]},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, docOf(bulletList(false, emptyThenAfter()))},
+		{"task-words-deleted", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"},{"type":"paragraph","content":[{"type":"text","text":"After"}]}]}]}]}`, docOf(bulletList(false, emptyThenAfter()))},
+		{"seam-after-words", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"X"}]}]}]}]}]}]}`, nil},
+		{"seam-after-words-emptied-task", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"}]}]}]}]}]}`, nil},
+		{"seam-after-a-table", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"table","content":[{"type":"table_header_row","content":[{"type":"table_header","attrs":{"colspan":1,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"a"}]}]}]},{"type":"table_row","content":[{"type":"table_cell","attrs":{"colspan":1,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"b"}]}]}]}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"X"}]}]}]}]}]}]}`, nil},
+		{"seam-after-a-table-emptied-task", `{"type":"doc","content":[{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph","content":[{"type":"text","text":"Words"}]},{"type":"table","content":[{"type":"table_header_row","content":[{"type":"table_header","attrs":{"colspan":1,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"a"}]}]}]},{"type":"table_row","content":[{"type":"table_cell","attrs":{"colspan":1,"rowspan":1},"content":[{"type":"paragraph","content":[{"type":"text","text":"b"}]}]}]}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"checked":false,"label":"•","listType":"bullet","spread":false},"content":[{"type":"paragraph"}]}]}]}]}]}`, nil},
+	} {
+		addTree(writerTreeRow{name: "two-build witness seed: " + seed.name, read: seed.read}, seed.json, seed.json)
+	}
+
+	// R8: a code block holding a line of only spaces and a line of only a tab between lines of words,
+	// in a footnote definition at the top level, in a list item and in a quote, and in a list item
+	// inside a definition. Go writes each such line without the definition's 4 columns where no
+	// quote stands between them, and its bytes, Go's base Render as the record gives them, do not
+	// change; both browser writers must write the line so that both readers keep the code's text.
+	for _, r8 := range []struct{ name, tree, goWrites string }{
+		{"in a footnote definition at the top level",
+			`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Reference"},{"type":"footnote_reference","attrs":{"label":"note"}},{"type":"text","text":"."}]},{"type":"footnote_definition","attrs":{"label":"note"},"content":[{"type":"paragraph","content":[{"type":"text","text":"Definition."}]},{"type":"code_block","attrs":{"language":null},"content":[{"type":"text","text":"before\n  \nmiddle\n\t\nafter"}]}]}]}`,
+			"Reference[^note].\n\n[^note]: Definition.\n\n    ```\n    before\n  \n    middle\n\t\n    after\n    ```\n"},
+		{"in a footnote definition in a list item",
+			`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Reference"},{"type":"footnote_reference","attrs":{"label":"note"}},{"type":"text","text":"."}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true,"checked":null},"content":[{"type":"paragraph","content":[{"type":"text","text":"Item."}]},{"type":"footnote_definition","attrs":{"label":"note"},"content":[{"type":"paragraph","content":[{"type":"text","text":"Definition."}]},{"type":"code_block","attrs":{"language":null},"content":[{"type":"text","text":"before\n  \nmiddle\n\t\nafter"}]}]}]}]}]}`,
+			"Reference[^note].\n\n- Item.\n\n  [^note]: Definition.\n\n      ```\n      before\n    \n      middle\n  \t\n      after\n      ```\n"},
+		{"in a footnote definition in a quote",
+			`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Reference"},{"type":"footnote_reference","attrs":{"label":"note"}},{"type":"text","text":"."}]},{"type":"blockquote","content":[{"type":"footnote_definition","attrs":{"label":"note"},"content":[{"type":"paragraph","content":[{"type":"text","text":"Definition."}]},{"type":"code_block","attrs":{"language":null},"content":[{"type":"text","text":"before\n  \nmiddle\n\t\nafter"}]}]}]}]}`,
+			"Reference[^note].\n\n> [^note]: Definition.\n>\n>     ```\n>     before\n>   \n>     middle\n> \t\n>     after\n>     ```\n"},
+		{"in a list item in a footnote definition",
+			`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Reference"},{"type":"footnote_reference","attrs":{"label":"note"}},{"type":"text","text":"."}]},{"type":"footnote_definition","attrs":{"label":"note"},"content":[{"type":"paragraph","content":[{"type":"text","text":"Definition."}]},{"type":"bullet_list","attrs":{"spread":false},"content":[{"type":"list_item","attrs":{"label":"•","listType":"bullet","spread":true,"checked":null},"content":[{"type":"paragraph","content":[{"type":"text","text":"Item."}]},{"type":"code_block","attrs":{"language":null},"content":[{"type":"text","text":"before\n  \nmiddle\n\t\nafter"}]}]}]}]}]}`,
+			"Reference[^note].\n\n[^note]: Definition.\n\n    - Item.\n\n      ```\n      before\n    \n      middle\n  \t\n      after\n      ```\n"},
+	} {
+		addTree(writerTreeRow{
+			name:          "a code block holding lines of only spaces or tabs, " + r8.name,
+			goWrites:      r8.goWrites,
+			secondWriting: true,
+		}, r8.tree, "")
 	}
 
 	// Selecting a task's words and typing a space or a tab keeps its checkbox and every block under
@@ -1063,12 +1344,28 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	// Shift+Enter puts a hard break at the caret; a second one at the end of a paragraph splits
 	// it, leaving an empty paragraph after it, which a third one breaks.
 	add(writerTreeRow{name: "Shift+Enter at the end of Zed: a top-level paragraph"}, "Zed\n", breaking("Zed", 1))
-	add(writerTreeRow{name: "Shift+Enter twice at the end of Zed: a top-level paragraph"}, "Zed\n\nX\n", deleting("X"))
-	add(writerTreeRow{name: "Shift+Enter three times at the end of Zed: a top-level paragraph"}, "Zed\n\nX\n", breaking("X", 1), deleting("X"))
+	// R4: a paragraph that holds only hard breaks is written the way each writer writes an empty
+	// one, which is nothing where the paragraph is not an item's first, so no reader reads a
+	// paragraph back in its place, nor in an empty paragraph's.
+	add(writerTreeRow{
+		name: "Shift+Enter twice at the end of Zed: a top-level paragraph",
+		read: &Node{Type: "doc", Children: []*Node{paragraph("Zed")}},
+	}, "Zed\n\nX\n", deleting("X"))
+	add(writerTreeRow{
+		name: "Shift+Enter three times at the end of Zed: a top-level paragraph",
+		read: &Node{Type: "doc", Children: []*Node{paragraph("Zed")}},
+	}, "Zed\n\nX\n", breaking("X", 1), deleting("X"))
 	add(writerTreeRow{name: "Shift+Enter at the end of Zed: a list item's paragraph"}, "- Alpha\n- Zed\n", breaking("Zed", 1))
 	add(writerTreeRow{name: "Shift+Enter at the end of Zed: a quote's paragraph"}, "> Zed\n", breaking("Zed", 1))
-	add(writerTreeRow{name: "Shift+Enter in an empty paragraph between two paragraphs (X deleted first)"}, "A\n\nX\n\nB\n", breaking("X", 1), deleting("X"))
-	add(writerTreeRow{name: "Shift+Enter twice in an empty paragraph between two paragraphs (X deleted first)"}, "A\n\nX\n\nB\n", deleting("X"))
+	// R4, as above: the paragraph between the two is written as nothing.
+	add(writerTreeRow{
+		name: "Shift+Enter in an empty paragraph between two paragraphs (X deleted first)",
+		read: &Node{Type: "doc", Children: []*Node{paragraph("A"), paragraph("B")}},
+	}, "A\n\nX\n\nB\n", breaking("X", 1), deleting("X"))
+	add(writerTreeRow{
+		name: "Shift+Enter twice in an empty paragraph between two paragraphs (X deleted first)",
+		read: &Node{Type: "doc", Children: []*Node{paragraph("A"), paragraph("B")}},
+	}, "A\n\nX\n\nB\n", deleting("X"))
 	add(writerTreeRow{name: "Shift+Enter between Zed and More in one paragraph (the space deleted first; the control)"}, "Zed More\n", deleting(" "), breaking("Zed", 1))
 
 	// A space or a tab typed after Shift+Enter at the end of Zed: a hard break followed only by
@@ -1541,12 +1838,14 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		}
 	}
 
-	// The exact Markdown each writer writes for a few rows: the markers of an empty item each on a
-	// line of their own, the quote's marker on the line a line feed opens, the blank line after a
-	// table, an emptied task's block inside its plain item, a text of spaces or tabs alone after a
-	// hard break, under a mark and as a task's words as character references, and a heading ATX
-	// without its final hard breaks. Parse reads a seed's `| - |` as a column with no alignment,
-	// whose delimiter row Go's Render writes as `| --- |` and the Proof editor as `| - |`.
+	// The exact Markdown each writer writes for a few rows: an item's empty first paragraph before a
+	// paragraph as `[]()`, the paragraph after a blank line, and a second empty paragraph written as
+	// nothing; the markers of an empty item each on a line of their own, the quote's marker on the
+	// line a line feed opens, the blank line after a table, an emptied task's block inside its plain
+	// item, a text of spaces or tabs alone after a hard break, under a mark and as a task's words as
+	// character references, and a heading ATX without its final hard breaks. Parse reads a seed's
+	// `| - |` as a column with no alignment, whose delimiter row Go's Render writes as `| --- |` and
+	// the Proof editor as `| - |`.
 	written := map[string]struct{ goWrites, proofWrites string }{
 		"Enter before Bravo, three markers": {"- Alpha\n- \n  - \n    - \n    - Bravo\n", "* Alpha\n*\n  *\n    *\n    * Bravo\n"},
 		`"Zed\n" typed as one text at the start of the outer item of the Bravo line, in a quote`:                      {"> - Alpha\n> - Zed\n>\n>   - Bravo\n> - Charlie\n", ""},
@@ -1577,6 +1876,10 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		"an italic space after Zed":                                                                                   {"Ze&#100;*&#32;*\n", "Ze&#x64;*&#x20;*\n"},
 		"a strikethrough space between Zed and More":                                                                  {"Ze&#100;~~&#32;~~&#77;ore\n", "Ze&#x64;~~&#x20;~~&#x4D;ore\n"},
 		"a bold space alone": {"**&#32;**\n", "**&#x20;**\n"},
+		emptyFirst + "a plain item under `-`, top level, tight":  {"- []()\n\n  After\n", "* []()\n\n  After\n"},
+		emptyFirst + "a plain item under `-`, in a quote, tight": {"> - []()\n>\n>   After\n", "> * []()\n>\n>   After\n"},
+		emptyFirst + "a plain item under `1.`, top level, tight": {"1. []()\n\n   After\n", "1. []()\n\n   After\n"},
+		emptyFirst + "two empty paragraphs, tight":               {"- []()\n\n  After\n", "* []()\n\n  After\n"},
 	}
 	for index := range rows {
 		if exact, held := written[rows[index].name]; held {

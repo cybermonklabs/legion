@@ -61,30 +61,47 @@ func TestCountTasksSkipsAnEmptyTaskItem(t *testing.T) {
 
 // A task item emptied of its words that holds a block after it renders as a plain item too
 // (render.go), so the live tree's count skips it as its stored rendering's does, and counts the
-// tasks it holds.
+// tasks it holds. A first paragraph of hard breaks alone is written as an empty one, so a task
+// that opens with one before a paragraph is no task either.
 func TestCountTasksSkipsAnEmptiedTaskHoldingBlocks(t *testing.T) {
 	t.Parallel()
-	doc := &Node{Type: "doc", Children: []*Node{bulletList(false,
-		taskItem(true, paragraph(""), bulletList(false, taskItem(true, paragraph("C")), taskItem(false, paragraph("D")))),
-		taskItem(false, paragraph("S")),
-	)}}
-	want := TaskProgress{Done: 1, Total: 3}
-	if got := CountTasks(doc); got != want {
-		t.Fatalf("CountTasks = %+v, want %+v: the emptied checked item renders as a plain item", got, want)
+	hardBreak := func() *Node {
+		return &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
 	}
-	markdown, err := Render(doc)
-	if err != nil {
-		t.Fatalf("render: %v", err)
-	}
-	back, err := ParseRendering(markdown)
-	if err != nil {
-		t.Fatalf("parse rendering %q: %v", markdown, err)
-	}
-	if got := CountTasks(back); got != want {
-		t.Fatalf("CountTasks of the rendering %q = %+v, want %+v", markdown, got, want)
-	}
-	if got, err := CountTasksMarkdown(markdown); err != nil || got != want {
-		t.Fatalf("CountTasksMarkdown(%q) = %+v, %v, want %+v", markdown, got, err, want)
+	for _, test := range []struct {
+		name string
+		doc  *Node
+		want TaskProgress
+	}{
+		{"an empty first paragraph before a sublist", &Node{Type: "doc", Children: []*Node{bulletList(false,
+			taskItem(true, paragraph(""), bulletList(false, taskItem(true, paragraph("C")), taskItem(false, paragraph("D")))),
+			taskItem(false, paragraph("S")),
+		)}}, TaskProgress{Done: 1, Total: 3}},
+		{"a first paragraph of hard breaks alone before a paragraph", &Node{Type: "doc", Children: []*Node{bulletList(false,
+			taskItem(true, &Node{Type: "paragraph", Children: []*Node{hardBreak(), hardBreak()}}, paragraph("more")),
+			taskItem(false, paragraph("S")),
+		)}}, TaskProgress{Done: 0, Total: 1}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			if got := CountTasks(test.doc); got != test.want {
+				t.Fatalf("CountTasks = %+v, want %+v: the emptied checked item renders as a plain item", got, test.want)
+			}
+			markdown, err := Render(test.doc)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			back, err := ParseRendering(markdown)
+			if err != nil {
+				t.Fatalf("parse rendering %q: %v", markdown, err)
+			}
+			if got := CountTasks(back); got != test.want {
+				t.Fatalf("CountTasks of the rendering %q = %+v, want %+v", markdown, got, test.want)
+			}
+			if got, err := CountTasksMarkdown(markdown); err != nil || got != test.want {
+				t.Fatalf("CountTasksMarkdown(%q) = %+v, %v, want %+v", markdown, got, err, test.want)
+			}
+		})
 	}
 }
 

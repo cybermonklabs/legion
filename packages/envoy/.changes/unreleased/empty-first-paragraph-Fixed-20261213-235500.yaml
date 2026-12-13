@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Markdown writers keep an item's empty first paragraph before another paragraph, including
+  when deleting a task's words leaves it empty. The first paragraph is written as an empty link,
+  so reading the Markdown keeps both paragraphs inside the item. Further empty paragraphs
+  before the words have no spelling of their own.
+time: 2026-12-13T23:55:00Z
+custom:
+  Issue: empty-first-paragraph

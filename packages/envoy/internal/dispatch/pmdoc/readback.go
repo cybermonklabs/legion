@@ -405,14 +405,15 @@ func differingSpan(wanted, read string) string {
 // AgreeWithReadBack is doc with its document-level blocks first to last, which a write changed,
 // holding what their markdown reads back as where the write left a shape the markdown cannot carry
 // but reads back unambiguously, touching only what the write wrote. With halves, an empty
-// paragraph without a block id that the renderer does not write goes, as Splice leaves the empty
-// halves of the textblock a block replacement lands in. Each list and list item takes the spread
-// its markdown reads back with, paired as far down as misreads pairs blocks, so one in a list that
-// already reads back otherwise elsewhere takes it too, and so does an item the write left alone
-// in a list it made loose, since a list's looseness is its whole markdown's. The exception is one
-// before holds unchanged under its id whose spread already read back otherwise there (or when
-// before does not read back): that spread is not the write's, and it is kept. Blocks outside
-// first to last are doc's own.
+// paragraph without a block id that the renderer does not write, or that it writes only as a list
+// item's empty link (dropUnwrittenHalves), goes, as Splice leaves the empty halves of the textblock
+// a block replacement lands in. Each list and list item takes the spread its markdown reads back
+// with, paired as far down as misreads pairs blocks, so one in a list that already reads back
+// otherwise elsewhere takes it too, and so does an item the write left alone in a list it made
+// loose, since a list's looseness is its whole markdown's. The exception is one before holds
+// unchanged under its id whose spread already read back otherwise there (or when before does not
+// read back): that spread is not the write's, and it is kept. Blocks outside first to last are
+// doc's own.
 func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
 	for index := first; index <= last; index++ {
@@ -491,14 +492,21 @@ func spreadDifferences(doc, back *Node, first, last int, visit func(node, read *
 
 var spreadAside = skip{names: map[string]bool{"spread": true}}
 
+// dropUnwrittenHalves takes out of node, and the blocks under it, each empty paragraph without a
+// block id that writtenChildren leaves out but for a list item's first paragraph before a paragraph,
+// which the renderer writes as an empty link (writesEmptyFirstParagraph): an empty half Splice left
+// there holds nothing the replacement wrote, and kept it would write an empty paragraph ahead of
+// the replacement's text that neither the document before nor the replacement held.
 func dropUnwrittenHalves(node *Node) {
 	if isTextblock(node.Type) {
 		return
 	}
-	written := writtenChildren(node)
+	only := len(node.Children) == 1
+	fills := node.Type == "list_item" || opensWithAParagraph(node.Type)
 	kept := node.Children[:0]
-	for _, child := range node.Children {
-		if !slices.Contains(written, child) && child.ID() == "" {
+	for index, child := range node.Children {
+		readFirst := fills && index == 0 && len(node.Children) > 1 && node.Children[1].Type != "paragraph"
+		if !only && !readFirst && child.Type == "paragraph" && len(child.Children) == 0 && child.ID() == "" {
 			continue
 		}
 		dropUnwrittenHalves(child)
@@ -521,14 +529,26 @@ func blockSpreadDifferences(node, back *Node, visit func(node, read *Node)) {
 // written, except where the parser reads one as the browser editor does (emptyParagraphFirst), as
 // its container's only child, ahead of a list item's first block when that is not a paragraph, and
 // ahead of the first block of a typed block whose schema opens with a paragraph
-// (opensWithAParagraph), which both parsers fill in again.
+// (opensWithAParagraph), which both parsers fill in again; and except a list item's first paragraph
+// written as nothing before a paragraph, which is written as an empty link, the paragraphs written
+// as nothing between the two then writing no line (writesEmptyFirstParagraph). That run is judged
+// by writtenAsNothing, so a raw tree's paragraph of hard breaks alone answers as the rendering's
+// empty one does.
 func writtenChildren(node *Node) []*Node {
 	only := len(node.Children) == 1
 	fills := node.Type == "list_item" || opensWithAParagraph(node.Type)
+	keepsFirst := writesEmptyFirstParagraph(node)
+	leading := keepsFirst
 	written := make([]*Node, 0, len(node.Children))
 	for index, child := range node.Children {
+		if leading && index > 0 {
+			if writtenAsNothing(child) {
+				continue
+			}
+			leading = false
+		}
 		readFirst := fills && index == 0 && len(node.Children) > 1 && node.Children[1].Type != "paragraph"
-		if only || readFirst || child.Type != "paragraph" || len(child.Children) != 0 {
+		if only || readFirst || keepsFirst && index == 0 || child.Type != "paragraph" || len(child.Children) != 0 {
 			written = append(written, child)
 		}
 	}
@@ -735,7 +755,8 @@ func differsBeside(want, got *Node, ignore skip, name string) bool {
 
 // writtenAttrs is the attributes node's markdown writes: tokenAttrs, with a table column that has
 // no alignment - null, or the "none" this parser once stored - written unaligned (tableAlignment),
-// which reads back with none.
+// which reads back with none, and a list item whose first paragraph is written as an empty link
+// written spread (itemSpread), which reads back spread whatever its tree holds.
 func writtenAttrs(node *Node) map[string]any {
 	attrs := tokenAttrs(node.Type, node.Attrs)
 	if node.Type == "table_header" || node.Type == "table_cell" {
@@ -744,6 +765,9 @@ func writtenAttrs(node *Node) map[string]any {
 		default:
 			delete(attrs, "alignment")
 		}
+	}
+	if writesEmptyFirstParagraph(node) {
+		attrs["spread"] = true
 	}
 	return attrs
 }

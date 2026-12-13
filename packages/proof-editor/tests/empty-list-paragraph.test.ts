@@ -494,10 +494,10 @@ for (const level of [1, 2]) {
   }
 }
 
-// An item's empty first paragraph is written as nothing. Each of these items round-trips through
-// both writers, and must keep doing so: words then a heading, an empty item alone, over a sublist
-// or over a code block, words then a code block, and items with words beside each other and beside
-// an empty item.
+// An item's empty first paragraph is written as nothing unless a paragraph with words follows it.
+// Each of these items round-trips through both writers, and must keep doing so: words then a
+// heading, an empty item alone, over a sublist or over a code block, words then a code block, and
+// items with words beside each other and beside an empty item.
 const fillerRows: readonly (readonly [description: string, markdown: string])[] = [
   ["an item with words then a heading with a hard break", "* w\n\n  x\\\n  a\n  --\n"],
   ["an empty item alone", "*\n"],
@@ -616,11 +616,11 @@ function shapeOf(node: ProseMirrorNode): ExactShape {
   };
 }
 
-/** `shape` as Markdown holds it: the tree any writing of it reads back as. A paragraph loses its
- *  final run of hard breaks, since no Markdown holds one at a paragraph's end, and then the
- *  whitespace at its last text's end (a line feed typed as text), which CommonMark takes off. A
- *  paragraph left empty is written as nothing, so it reads back only as a list item's first
- *  child, which both readers fill in. */
+/** `shape` as Markdown holds it: the tree a writing of it reads back as, where that tree keeps
+ *  every paragraph. A paragraph loses its final run of hard breaks, since no Markdown holds one at
+ *  a paragraph's end, and then the whitespace at its last text's end (a line feed typed as text),
+ *  which CommonMark takes off. A row whose state holds a paragraph no Markdown keeps gives the
+ *  tree its writing reads back as itself (`read`). */
 function heldByMarkdown(shape: ExactShape): ExactShape {
   const { content, ...rest } = shape;
   if (content === undefined) return shape;
@@ -633,12 +633,6 @@ function heldByMarkdown(shape: ExactShape): ExactShape {
       held = text === "" ? held.slice(0, -1) : [...held.slice(0, -1), { ...last, text }];
     }
   }
-  held = held.filter(
-    (child, index) =>
-      child.type !== "paragraph" ||
-      child.content !== undefined ||
-      (shape.type === "list_item" && index === 0)
-  );
   return held.length === 0 ? rest : { ...rest, content: held };
 }
 
@@ -770,6 +764,8 @@ interface ExactTreeRow {
   readonly make: (editor: MarksEditor) => void;
   /** The exact Markdown both writers write, where the row holds it. */
   readonly written?: string;
+  /** The tree each writing reads back as, where it is not `heldByMarkdown` of the state. */
+  readonly read?: ExactShape;
   /** The `spread` the one list item holding a block `holds` takes reads back with. */
   readonly spread?: {
     readonly holds: (block: ProseMirrorNode) => boolean;
@@ -784,6 +780,10 @@ function addWithQuote(row: ExactTreeRow): void {
     ...row,
     seed: quoted(row.seed),
     written: row.written === undefined ? undefined : quoted(row.written),
+    read:
+      row.read === undefined
+        ? undefined
+        : { type: "doc", content: [{ type: "blockquote", content: row.read.content }] },
   });
 }
 
@@ -1133,11 +1133,17 @@ for (const [seed, words, written] of [
     written,
   });
 
+// A second Shift+Enter in a row makes a new paragraph, and an empty paragraph outside a list item
+// is written as nothing, so these rows read back without it.
 for (const times of [1, 2, 3])
   exactTreeRows.push({
     state: `Shift+Enter ×${times} at the end of Zed`,
     seed: "Zed\n",
     make: shiftEnterAt("Zed", times),
+    read: {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: "Zed" }] }],
+    },
   });
 for (const seed of ["- Alpha\n- Zed\n", "> Zed\n"])
   exactTreeRows.push({
@@ -1150,6 +1156,13 @@ for (const times of [1, 2])
     state: `X deleted, then Shift+Enter ×${times} in its empty paragraph`,
     seed: "A\n\nX\n\nB\n",
     make: shiftEnterAt("X", times, { empty: true }),
+    read: {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "A" }] },
+        { type: "paragraph", content: [{ type: "text", text: "B" }] },
+      ],
+    },
   });
 exactTreeRows.push({
   state: "the space deleted, then Shift+Enter between Zed and More",
@@ -1187,7 +1200,7 @@ for (const [seed, written] of [
 ])
   addWithQuote({ state: "Enter at the end of Zed", seed, make: enterAt("Zed", true), written });
 
-for (const { state, seed, make, written, spread } of exactTreeRows) {
+for (const { state, seed, make, written, spread, read } of exactTreeRows) {
   test(`what the editor shows reads back: ${state}: ${JSON.stringify(seed)}`, async () => {
     const engine = await createHeadlessProof();
     await withMarksEditor(
@@ -1195,7 +1208,7 @@ for (const { state, seed, make, written, spread } of exactTreeRows) {
       (editor) => {
         make(editor);
         const shown = editor.view.state.doc;
-        const want = heldByMarkdown(shapeOf(shown));
+        const want = read ?? heldByMarkdown(shapeOf(shown));
         // The live editor's writer, then the headless engine's.
         for (const saved of [
           editor.handle.getMarkdown(),
@@ -1211,6 +1224,380 @@ for (const { state, seed, make, written, spread } of exactTreeRows) {
         }
       },
       { proofMarks: false }
+    );
+  });
+}
+
+// A bare marker loses the empty paragraph before After. An empty link and a blank line keep the
+// two paragraphs separate, and that blank line reads the item back spread, so each writer writes
+// it spread and a second writing of the reading gives the same bytes; later empty paragraphs have
+// no spelling of their own.
+const emptyThenAfterItem: ExactShape = {
+  type: "list_item",
+  content: [
+    { type: "paragraph" },
+    { type: "paragraph", content: [{ type: "text", text: "After" }] },
+  ],
+};
+const emptyThenAfter: ExactShape = {
+  type: "doc",
+  content: [{ type: "bullet_list", content: [emptyThenAfterItem] }],
+};
+const classPlaces: readonly {
+  readonly name: string;
+  readonly seed: (task: string) => string;
+  readonly written: string;
+  readonly read: ExactShape;
+}[] = [
+  {
+    name: "dash",
+    seed: (task) => `- ${task}X\n\n  After\n`,
+    written: "* []()\n\n  After\n",
+    read: emptyThenAfter,
+  },
+  {
+    name: "star after a dash list",
+    seed: (task) => `- A\n* ${task}X\n\n  After\n`,
+    written: "* A\n\n- []()\n\n  After\n",
+    read: {
+      type: "doc",
+      content: [
+        {
+          type: "bullet_list",
+          content: [
+            {
+              type: "list_item",
+              content: [{ type: "paragraph", content: [{ type: "text", text: "A" }] }],
+            },
+          ],
+        },
+        { type: "bullet_list", content: [emptyThenAfterItem] },
+      ],
+    },
+  },
+  {
+    name: "ordered",
+    seed: (task) => `1. ${task}X\n\n   After\n`,
+    written: "1. []()\n\n   After\n",
+    read: {
+      type: "doc",
+      content: [{ type: "ordered_list", order: 1, content: [emptyThenAfterItem] }],
+    },
+  },
+];
+
+const emptyLinkRows: (ExactTreeRow & {
+  readonly read: ExactShape;
+  readonly written: string;
+  readonly breaks?: boolean[];
+  /** The class item's blocks as the engine reads them, where they are not its two paragraphs. */
+  readonly blocks?: string[];
+})[] = [];
+for (const place of classPlaces) {
+  for (const [taskName, task] of [
+    ["plain", ""],
+    ["unchecked", "[ ] "],
+    ["checked", "[x] "],
+  ]) {
+    for (const inQuote of [false, true]) {
+      for (const tighten of [false, true]) {
+        emptyLinkRows.push({
+          state: `${place.name}, ${taskName}, ${inQuote ? "quoted" : "top level"}, ${tighten ? "tight" : "spread"}`,
+          seed: inQuote ? quoted(place.seed(task)) : place.seed(task),
+          make: deleteWord("X", tighten),
+          written: inQuote ? quoted(place.written) : place.written,
+          read: inQuote
+            ? { type: "doc", content: [{ type: "blockquote", content: place.read.content }] }
+            : place.read,
+        });
+      }
+    }
+  }
+}
+
+for (const tighten of [false, true]) {
+  emptyLinkRows.push(
+    {
+      state: `under words, ${tighten ? "tight" : "spread"}`,
+      seed: "- P\n  - X\n\n    After\n",
+      make: deleteWord("X", tighten),
+      written: "* P\n  * []()\n\n    After\n",
+      read: {
+        type: "doc",
+        content: [
+          {
+            type: "bullet_list",
+            content: [
+              {
+                type: "list_item",
+                content: [
+                  { type: "paragraph", content: [{ type: "text", text: "P" }] },
+                  { type: "bullet_list", content: [emptyThenAfterItem] },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      state: `under an empty item, ${tighten ? "tight" : "spread"}`,
+      seed: "- X\n  - Y\n\n    After\n",
+      make: (editor) => {
+        deleteWord("X", false)(editor);
+        deleteWord("Y", tighten)(editor);
+      },
+      written: "* * []()\n\n    After\n",
+      read: {
+        type: "doc",
+        content: [
+          {
+            type: "bullet_list",
+            content: [
+              {
+                type: "list_item",
+                content: [
+                  { type: "paragraph" },
+                  { type: "bullet_list", content: [emptyThenAfterItem] },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      state: `two empty paragraphs, ${tighten ? "tight" : "spread"}`,
+      seed: "- X\n\n  Y\n\n  After\n",
+      make: (editor) => {
+        deleteWord("X", false)(editor);
+        deleteWord("Y", tighten)(editor);
+      },
+      written: "* []()\n\n  After\n",
+      read: emptyThenAfter,
+    }
+  );
+  emptyLinkRows.push({
+    state: `a hard break alone, ${tighten ? "tight" : "spread"}`,
+    seed: "- X\n\n  After\n",
+    make: (editor) => {
+      shiftEnterAt("X", 1, { empty: true })(editor);
+      if (tighten) tightenEveryList(editor.view);
+    },
+    written: "* []()\n\n  After\n",
+    read: emptyThenAfter,
+    breaks: [false],
+  });
+  for (const inline of [[false, false], [true], [false, true]]) {
+    const names = inline.map((isInline) => (isInline ? "soft" : "hard"));
+    emptyLinkRows.push({
+      state: `breaks alone (${names.join(", ")}), ${tighten ? "tight" : "spread"}`,
+      seed: "- X\n\n  After\n",
+      make: ({ view }) => {
+        const at = wordAt(view.state.doc, "X");
+        view.dispatch(
+          view.state.tr.replaceWith(
+            at,
+            at + 1,
+            inline.map((isInline) => view.state.schema.nodes.hardbreak.create({ isInline }))
+          )
+        );
+        if (tighten) tightenEveryList(view);
+      },
+      written: "* []()\n\n  After\n",
+      read: emptyThenAfter,
+      breaks: inline,
+    });
+  }
+}
+emptyLinkRows.push({
+  state: "a sublist right after a table in a tight item",
+  seed: "- P\n\n  | a |\n  | - |\n  | b |\n\n  - X\n\n    After\n",
+  make: deleteWord("X", true),
+  written: "* P\n  | a |\n  | - |\n  | b |\n  * []()\n\n    After\n",
+  read: {
+    type: "doc",
+    content: [
+      {
+        type: "bullet_list",
+        content: [
+          {
+            type: "list_item",
+            content: [
+              { type: "paragraph", content: [{ type: "text", text: "P" }] },
+              {
+                type: "table",
+                content: [
+                  {
+                    type: "table_header_row",
+                    content: [
+                      {
+                        type: "table_header",
+                        content: [{ type: "paragraph", content: [{ type: "text", text: "a" }] }],
+                      },
+                    ],
+                  },
+                  {
+                    type: "table_row",
+                    content: [
+                      {
+                        type: "table_cell",
+                        content: [{ type: "paragraph", content: [{ type: "text", text: "b" }] }],
+                      },
+                    ],
+                  },
+                ],
+              },
+              { type: "bullet_list", content: [emptyThenAfterItem] },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+});
+for (const [name, after, blocks, written, last] of [
+  [
+    "a sublist",
+    "- c\n",
+    ["paragraph", "paragraph", "bullet_list"],
+    "* []()\n\n  After\n\n  * c\n",
+    {
+      type: "bullet_list",
+      content: [
+        {
+          type: "list_item",
+          content: [{ type: "paragraph", content: [{ type: "text", text: "c" }] }],
+        },
+      ],
+    },
+  ],
+  [
+    "a code block",
+    "```\n  x\n  ```\n",
+    ["paragraph", "paragraph", "code_block"],
+    "* []()\n\n  After\n\n  ```\n  x\n  ```\n",
+    { type: "code_block", content: [{ type: "text", text: "x" }] },
+  ],
+] as const)
+  emptyLinkRows.push({
+    state: `${name} after After in a tight item`,
+    seed: `- X\n\n  After\n\n  ${after}`,
+    make: deleteWord("X", true),
+    written,
+    blocks: [...blocks],
+    read: {
+      type: "doc",
+      content: [
+        {
+          type: "bullet_list",
+          content: [
+            {
+              type: "list_item",
+              content: [...(emptyThenAfterItem.content ?? []), last],
+            },
+          ],
+        },
+      ],
+    },
+  });
+
+/** Every item of `items`, each before its sub-items, without them. */
+function everyItem(items: readonly Item[]): Omit<Item, "items">[] {
+  return items.flatMap(({ items: sub, ...item }) => [item, ...everyItem(sub)]);
+}
+
+for (const { state, seed, make, written, read, breaks, blocks } of emptyLinkRows) {
+  test(`an item's empty first paragraph before a paragraph is written as an empty link: ${state}`, async () => {
+    const engine = await createHeadlessProof();
+    await withMarksEditor(
+      seed,
+      (editor) => {
+        make(editor);
+        const shown = editor.view.state.doc;
+        if (breaks !== undefined) {
+          const first = shown.firstChild?.firstChild?.firstChild;
+          expect(first?.content.content.map((node) => node.attrs.isInline)).toEqual(breaks);
+          expect(heldByMarkdown(shapeOf(shown))).toEqual(read);
+        }
+        const check = (saved: string) => {
+          expect(saved).toBe(written);
+          const reopened = engine.parseMarkdown(saved);
+          expect(shapeOf(reopened)).toEqual(read);
+          expect(everyItem(itemTree(reopened))).toContainEqual({
+            words: "",
+            checked: null,
+            blocks: blocks ?? ["paragraph", "paragraph"],
+          });
+        };
+        const live = editor.handle.getMarkdown();
+        const headless = engine.serializeMarkdown(engine.schema.nodeFromJSON(shown.toJSON()));
+        check(live);
+        check(headless);
+        expect(shapeOf(editor.view.state.doc)).toEqual(shapeOf(shown));
+        expect(engine.serializeMarkdown(engine.parseMarkdown(headless))).toBe(headless);
+        editor.handle.setDocumentJSON(engine.parseMarkdown(live).toJSON());
+        expect(editor.handle.getMarkdown()).toBe(live);
+      },
+      { proofMarks: false }
+    );
+  });
+}
+
+test("the engine reads `- After` and a bare marker before `After` as an item holding only After", async () => {
+  const engine = await createHeadlessProof();
+  for (const written of ["- After\n", "*\n  After\n"]) {
+    const reopened = engine.parseMarkdown(written);
+    expect(itemTree(reopened)).toEqual([
+      { words: "After", checked: null, blocks: ["paragraph"], items: [] },
+    ]);
+    expect(shapeOf(reopened)).toEqual({
+      type: "doc",
+      content: [
+        {
+          type: "bullet_list",
+          content: [
+            {
+              type: "list_item",
+              content: [{ type: "paragraph", content: [{ type: "text", text: "After" }] }],
+            },
+          ],
+        },
+      ],
+    });
+  }
+});
+
+// Shapes outside the class keep their pre-change bytes.
+for (const [state, seed, make, written] of [
+  ["words then a paragraph, spread", "- P\n\n  After\n", asSeeded(false), "* P\n\n  After\n"],
+  ["words then a paragraph, tight", "- P\n\n  After\n", asSeeded(true), "* P\n\n  After\n"],
+  ["an empty item alone", "- X\n", deleteWord("X", true), "*\n"],
+  [
+    "an empty paragraph before code",
+    "- X\n  ```\n  c\n  ```\n",
+    deleteWord("X", true),
+    "*\n  ```\n  c\n  ```\n",
+  ],
+  [
+    "a typed block opening with an empty paragraph",
+    ':::callout{#c1 kind="note" title="T"}\nX\n\nAfter\n:::\n',
+    deleteWord("X", false),
+    ':::callout{#c1 kind="note" title="T"}\n\n\nAfter\n:::\n',
+  ],
+] as const) {
+  test(`empty link controls keep their bytes: ${state}`, async () => {
+    const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+    await withMarksEditor(
+      seed,
+      (editor) => {
+        make(editor);
+        expect(editor.handle.getMarkdown()).toBe(written);
+        expect(
+          engine.serializeMarkdown(engine.schema.nodeFromJSON(editor.view.state.doc.toJSON()))
+        ).toBe(written);
+      },
+      { blockSchema: serverBlockSchema, proofMarks: false }
     );
   });
 }

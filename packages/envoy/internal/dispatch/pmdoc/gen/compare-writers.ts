@@ -61,7 +61,7 @@
 // exactly as long as its last line. Every other comparison then leaves those bytes out: each cell
 // with one space each side, each delimiter cell one dash between its colons, each underline one
 // character.
-// The six shapes are:
+// The seven shapes are:
 //   empty-first-paragraph    a list item whose first child is an empty paragraph and that holds
 //                            another block after it;
 //   quote-line               a paragraph or a heading inside a quote, at any depth, whose last
@@ -77,18 +77,24 @@
 //                            paragraph (as Go's endsInEmptyItem), followed by another block;
 //   block-after-a-container  a list item that holds a table, or a quote or a list that ends in a
 //                            paragraph holding something (directly, or in a quote or a list it
-//                            ends in, as Go's blockEndsInParagraph), followed by another block.
+//                            ends in, as Go's blockEndsInParagraph), followed by another block;
+//   code-in-definition       a block that holds a code block in a footnote definition, with no
+//                            quote between them, whose text holds a line of only spaces or tabs.
+//                            It is the one shape a writer's cell decides: the two browser writers'
+//                            cells hold it, and Go's do not, so a change of Go's writing of such a
+//                            line is other.
 // A document's copy without its shapes (withoutShapes) has the shapes taken out everywhere in it:
 // each qualifying text of spaces or tabs alone is replaced by the word `neutral`, keeping its
-// marks; then each final run of hard breaks and each quote line's whitespace, line feed included,
-// is taken off (its text dropped where nothing is left); then each empty first paragraph is given
-// `neutral`, a task's among them; then each empty item that ends a list before another block is
-// given that word too; then each item that holds a block after a container is made spread, and
-// its list, so every writer writes a blank line between its blocks at base and head alike. A
-// document holds the shapes these passes find in the tree the earlier passes left: a first
-// paragraph of hard breaks alone becomes an empty first paragraph, and a list whose empty last
-// item is given words ends in a paragraph holding something, so the block after it is a block
-// after a container.
+// marks; each line of only spaces or tabs is taken out of the text of a code block of
+// code-in-definition, in the browser writers' copy alone (Go's copy keeps those lines); then each
+// final run of hard breaks and each quote line's whitespace, line feed included, is taken off (its
+// text dropped where nothing is left); then each empty first paragraph is given `neutral`, a
+// task's among them; then each empty item that ends a list before another block is given that
+// word too; then each item that holds a block after a container is made spread, and its list, so
+// every writer writes a blank line between its blocks at base and head alike. A document holds the
+// shapes these passes find in the tree the earlier passes left: a first paragraph of hard breaks
+// alone becomes an empty first paragraph, and a list whose empty last item is given words ends in
+// a paragraph holding something, so the block after it is a block after a container.
 // A block whose writing differs between base and head is, for each writer:
 //   span-content  when the block holds a span mark, on any node inside it, and these hold of the
 //                 two writings, those bytes left out, cut at their span tags (cutAtSpanTags). Base
@@ -206,6 +212,7 @@ const shapes = [
   "space-only-text",
   "block-after-empty-item",
   "block-after-a-container",
+  "code-in-definition",
 ] as const;
 type Shape = (typeof shapes)[number];
 /** The blocks whose writing the head may change, and the changes it may make to them, as the
@@ -1050,14 +1057,45 @@ function neutralizeSpaces(node: DocumentJSON, found: Set<Shape>, taskWords = fal
   return { ...node, content };
 }
 
+/** `node` with each line of only spaces or tabs taken out of the text of each code block that
+ *  stands in a footnote definition with no quote between them, the shape code-in-definition, which
+ *  is added to `found` where such a line stands. `inDefinition` is whether such a definition stands
+ *  around `node`. */
+function withoutCodeInDefinitionLines(
+  node: DocumentJSON,
+  found: Set<Shape>,
+  inDefinition = false
+): DocumentJSON {
+  if (node.type === "code_block") {
+    const lines = (node.content?.[0]?.text ?? "").split("\n");
+    const spacesOnly = (line: string) => /^[ \t]+$/.test(line);
+    if (!inDefinition || !lines.some(spacesOnly)) return node;
+    found.add("code-in-definition");
+    const text = lines.filter((line) => !spacesOnly(line)).join("\n");
+    return withContent(node, text === "" ? [] : [{ ...node.content?.[0], type: "text", text }]);
+  }
+  if (!node.content) return node;
+  const inner =
+    node.type === "footnote_definition" || (inDefinition && node.type !== "blockquote");
+  return {
+    ...node,
+    content: node.content.map((child) => withoutCodeInDefinitionLines(child, found, inner)),
+  };
+}
+
 /**
  * `doc` with every shape taken out, and the shapes it holds, in their order. The head may change
  * how the shapes are written, so the rest of the document, written in this copy, must not change:
- * a block whose copy changes is of no shapes' class, though it holds a shape.
+ * a block whose copy changes is of no shapes' class, though it holds a shape. Where
+ * `keepCodeInDefinition`, Go's copy, code-in-definition is neither taken out nor held.
  */
-function withoutShapes(doc: DocumentJSON): { doc: DocumentJSON; shapes: Shape[] } {
+function withoutShapes(
+  doc: DocumentJSON,
+  { keepCodeInDefinition }: { keepCodeInDefinition: boolean }
+): { doc: DocumentJSON; shapes: Shape[] } {
   const held = new Set<Shape>();
   let neutral = neutralizeSpaces(doc, held);
+  if (!keepCodeInDefinition) neutral = withoutCodeInDefinitionLines(neutral, held);
   // End breaks and quote lines can expose another final break or quote line.
   neutral = rewriteTree(neutral, (node, quoted) => {
     const textblock = node.type === "paragraph" || node.type === "heading";
@@ -1347,13 +1385,82 @@ function emptied(node: DocumentJSON): DocumentJSON {
   return withContent(node, node.content.filter((child) => child.text !== "X").map(emptied));
 }
 
-// Entries no Markdown reads back as, compared after the fixtures. The head's engine reads each one
-// and makes its lists tight, and each text `X` is then taken out, so the task it opens is emptied,
-// as when a person deletes a task's words: no Markdown reads an empty task back as a task. Each
-// emptied task holds a code block, a quote or a footnote definition after its empty paragraph,
-// first as a task list's second item and then as the first item of a sublist under words: an
-// empty first paragraph, in a task.
-const unparsedFixtures: { name: string; markdown: string }[] = [
+// Entries no Markdown reads back as, compared after the fixtures. The head's engine reads each
+// `markdown` entry and makes its lists tight, and each text `X` is then taken out, so the task it
+// opens is emptied, as when a person deletes a task's words: no Markdown reads an empty task back
+// as a task. Each emptied task holds a code block, a quote or a footnote definition after its empty
+// paragraph, first as a task list's second item and then as the first item of a sublist under
+// words: an empty first paragraph, in a task. A `pm_json` entry is a tree as the record gives it,
+// pushed as it stands, since `tight` would rewrite its spread: the engine's reading of each of six
+// first writings of the browser grid, an emptied task before After, spread, under the names
+// writers_keep_tree_test.go gives them; and the tree written as the first of those writings, a
+// task whose first paragraph holds only a span's opening tag as an html node.
+const emptiedTaskReading: DocumentJSON = {
+  type: "doc",
+  content: [
+    {
+      type: "bullet_list",
+      attrs: { spread: false },
+      content: [
+        {
+          type: "list_item",
+          attrs: { label: "•", listType: "bullet", spread: true, checked: false },
+          content: [
+            { type: "paragraph", attrs: {} },
+            { type: "paragraph", attrs: {}, content: [{ type: "text", text: "After" }] },
+          ],
+        },
+      ],
+    },
+  ],
+};
+// R8's trees: a code block holding a line of only spaces and one of only a tab between lines of
+// words, in a footnote definition at the top level, in a list item and in a quote, and in a list
+// item inside a definition, under the names writers_keep_tree_test.go gives them.
+const spacesAndTabCode: DocumentJSON = {
+  type: "code_block",
+  attrs: { language: null },
+  content: [{ type: "text", text: "before\n  \nmiddle\n\t\nafter" }],
+};
+const referenceToNote: DocumentJSON = {
+  type: "paragraph",
+  content: [
+    { type: "text", text: "Reference" },
+    { type: "footnote_reference", attrs: { label: "note" } },
+    { type: "text", text: "." },
+  ],
+};
+const noteHolding = (block: DocumentJSON): DocumentJSON => ({
+  type: "footnote_definition",
+  attrs: { label: "note" },
+  content: [{ type: "paragraph", content: [{ type: "text", text: "Definition." }] }, block],
+});
+const spreadItemHolding = (block: DocumentJSON): DocumentJSON => ({
+  type: "bullet_list",
+  attrs: { spread: false },
+  content: [
+    {
+      type: "list_item",
+      attrs: { label: "•", listType: "bullet", spread: true, checked: null },
+      content: [{ type: "paragraph", content: [{ type: "text", text: "Item." }] }, block],
+    },
+  ],
+});
+const codeInDefinitionTrees: Fixture[] = (
+  [
+    ["in a footnote definition at the top level", noteHolding(spacesAndTabCode)],
+    ["in a footnote definition in a list item", spreadItemHolding(noteHolding(spacesAndTabCode))],
+    [
+      "in a footnote definition in a quote",
+      { type: "blockquote", content: [noteHolding(spacesAndTabCode)] },
+    ],
+    ["in a list item in a footnote definition", noteHolding(spreadItemHolding(spacesAndTabCode))],
+  ] as const
+).map(([where, block]) => ({
+  name: `a code block holding lines of only spaces or tabs, ${where}`,
+  pm_json: { type: "doc", content: [referenceToNote, block] },
+}));
+const unparsedFixtures: ({ name: string; markdown: string } | Fixture)[] = [
   {
     name: "emptied-task-items-before-a-block",
     markdown: [
@@ -1365,9 +1472,49 @@ const unparsedFixtures: { name: string; markdown: string }[] = [
       "- P[^m]\n  - [ ] X\n    [^m]: note\n",
     ].join("\nNext.\n\n"),
   },
+  ...[2646, 2682, 2718, 2754, 2790, 2862].map((row) => ({
+    name: `the engine's reading of the first writing of browser grid row ${row}`,
+    pm_json: emptiedTaskReading,
+  })),
+  {
+    name: "a task whose first paragraph holds only a span's opening tag, before After (browser grid row 2646's first writing)",
+    pm_json: {
+      type: "doc",
+      content: [
+        {
+          type: "bullet_list",
+          attrs: { spread: false },
+          content: [
+            {
+              type: "list_item",
+              attrs: { label: "•", listType: "bullet", spread: true, checked: false },
+              content: [
+                {
+                  type: "paragraph",
+                  attrs: {},
+                  content: [
+                    {
+                      type: "html",
+                      attrs: { value: '<span data-proof="comment" data-id="c1" data-by="ai:x">' },
+                    },
+                  ],
+                },
+                { type: "paragraph", attrs: {}, content: [{ type: "text", text: "After" }] },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  },
+  ...codeInDefinitionTrees,
 ];
-for (const { name, markdown } of unparsedFixtures)
-  fixtures.push({ name, pm_json: emptied(tight(proof.head.read(markdown))) });
+for (const entry of unparsedFixtures)
+  fixtures.push(
+    "pm_json" in entry
+      ? entry
+      : { name: entry.name, pm_json: emptied(tight(proof.head.read(entry.markdown))) }
+  );
 
 // The editor states, after them: each made once, in the head's live editor, and written by both
 // checkouts' writers as its JSON stands.
@@ -1379,21 +1526,23 @@ console.error(
 );
 
 // Every document written, in one list each writer takes whole: per entry its whole document, then
-// each of its blocks alone, each followed by its copy without its shapes where it holds one
-// (`shapeless`, its index in that list); then the neutralized copy of each that holds a span mark
-// (`neutral`); then each one's copies without one span mark (`ownMarkOff`), and each unit's copies
-// without one mark that Milkdown moves whitespace out of (`movedSpaces`), which only the head
-// writes. A document is listed once however many units or copies it is (an entry of one block is
-// that block's document too), at the index where it was first listed. Every block of every entry
-// is written, not only the blocks of an entry whose whole writing differs: the editor states take
-// about 20 s to make, most of a run's time goes to the live editor (a fresh editor for each
-// document), and each checkout's `go test` takes 1.5 to 3 s with its build cached (9 s without).
+// each of its blocks alone, each followed by its copies without its shapes where it holds one
+// (`shapeless`, by writer: Go's copy keeps code-in-definition, the browser writers' takes it out,
+// so the two are one document where the block does not hold it); then the neutralized copy of each
+// that holds a span mark (`neutral`); then each one's copies without one span mark (`ownMarkOff`),
+// and each unit's copies without one mark that Milkdown moves whitespace out of (`movedSpaces`),
+// which only the head writes. A document is listed once however many units or copies it is (an
+// entry of one block is that block's document too), at the index where it was first listed. Every
+// block of every entry is written, not only the blocks of an entry whose whole writing differs:
+// the editor states take about 20 s to make, most of a run's time goes to the live editor (a fresh
+// editor for each document), and each checkout's `go test` takes 1.5 to 3 s with its build cached
+// (9 s without).
 type Unit = {
   entry: string;
   block: number | "whole";
   doc: number;
-  shapes: Shape[];
-  shapeless?: number;
+  shapes: Record<Writer, Shape[]>;
+  shapeless: Partial<Record<Writer, number>>;
   neutral?: number;
   ownMarkOff: number[];
   movedSpaces: MovedSpaces<number>[];
@@ -1415,13 +1564,17 @@ const units: Unit[] = fixtures.flatMap(({ name, pm_json }) =>
       doc: { type: "doc", content: [block] },
     })),
   ].map(({ block, doc }) => {
-    const copy = withoutShapes(doc);
+    const go = withoutShapes(doc, { keepCodeInDefinition: true });
+    const browsers = withoutShapes(doc, { keepCodeInDefinition: false });
+    const shapeless: Partial<Record<Writer, number>> = {};
+    if (go.shapes.length > 0) shapeless.go = listed(go.doc);
+    if (browsers.shapes.length > 0) shapeless.headless = shapeless.live = listed(browsers.doc);
     return {
       entry: name,
       block,
       doc: listed(doc),
-      shapes: copy.shapes,
-      shapeless: copy.shapes.length > 0 ? listed(copy.doc) : undefined,
+      shapes: { go: go.shapes, headless: browsers.shapes, live: browsers.shapes },
+      shapeless,
       ownMarkOff: [],
       movedSpaces: [],
     };
@@ -1471,7 +1624,8 @@ const blocksFirst = [...units].sort(
 for (const writer of writers) {
   const { base, head } = renderings[writer];
   for (const unit of blocksFirst) {
-    const { doc, neutral, shapeless } = unit;
+    const { doc, neutral } = unit;
+    const shapeless = unit.shapeless[writer];
     if (show(base[doc]) === show(head[doc])) {
       if ("error" in base[doc] && unit.block !== "whole") refusedByBoth[writer]++;
       continue;
@@ -1497,7 +1651,7 @@ for (const writer of writers) {
       },
       shapeless === undefined
         ? undefined
-        : { shapes: unit.shapes, base: base[shapeless], head: head[shapeless] },
+        : { shapes: unit.shapes[writer], base: base[shapeless], head: head[shapeless] },
       unit.movedSpaces.map(({ copy, ...edges }) => ({ ...edges, copy: head[copy] }))
     );
     // A whole document is listed only when it fails: each of its blocks that changed is listed.
@@ -1547,7 +1701,7 @@ const blocks = units.filter((unit) => unit.block !== "whole");
 const markedBlocks = blocks.filter((unit) => unit.neutral !== undefined);
 const movingBlocks = blocks.filter((unit) => unit.movedSpaces.length > 0);
 const holding = shapes.map(
-  (shape) => `${shape} ${blocks.filter((unit) => unit.shapes.includes(shape)).length}`
+  (shape) => `${shape} ${blocks.filter((unit) => unit.shapes.headless.includes(shape)).length}`
 );
 console.log(
   `\nsummary: ${blocks.length} blocks of ${fixtures.length} entries (${editorStates.length} of them editor states), ${markedBlocks.length} of the blocks holding ${spanMarked}, ${movingBlocks.length} holding ${spaceMoving}, and holding each shape: ${holding.join(", ")}`

@@ -11969,6 +11969,270 @@
     }
   },
   {
+    "name": "empty-first-paragraph-in-a-quote",
+    "markdown": "Text.\n\n> - []()\n>\n>   After\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Text."
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false,
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": true,
+                    "checked": null,
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000005"
+                      }
+                    },
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "After"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARQBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEFVGV4dC4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMKYmxvY2txdW90ZQcAAQgDC2J1bGxldF9saXN0BwABCQMJbGlzdF9pdGVtBwABCgMJcGFyYWdyYXBoKAABCwdibG9ja0lkAXcIYi0wMDAwMDWHAQsDCXBhcmFncmFwaAcAAQ0GBAABDgVBZnRlcigAAQ0HYmxvY2tJZAF3CGItMDAwMDA2KAABCgVsYWJlbAF3A+KAoigAAQoIbGlzdFR5cGUBdwZidWxsZXQoAAEKBnNwcmVhZAF4KAABCgdibG9ja0lkAXcIYi0wMDAwMDQoAAEJBnNwcmVhZAF5KAABCQdibG9ja0lkAXcIYi0wMDAwMDMoAAEIB2Jsb2NrSWQBdwhiLTAwMDAwMgA=",
+    "rendered_by_milkdown": "Text.\n\n> * []()\n>\n>   After\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Text."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": ""
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After"
+        }
+      ]
+    }
+  },
+  {
+    "name": "empty-first-paragraph-item",
+    "markdown": "Text.\n\n- []()\n\n  After\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Text."
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": true,
+                "checked": null,
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  }
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "After"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARIBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEFVGV4dC4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMLYnVsbGV0X2xpc3QHAAEIAwlsaXN0X2l0ZW0HAAEJAwlwYXJhZ3JhcGgoAAEKB2Jsb2NrSWQBdwhiLTAwMDAwNIcBCgMJcGFyYWdyYXBoBwABDAYEAAENBUFmdGVyKAABDAdibG9ja0lkAXcIYi0wMDAwMDUoAAEJBWxhYmVsAXcD4oCiKAABCQhsaXN0VHlwZQF3BmJ1bGxldCgAAQkGc3ByZWFkAXgoAAEJB2Jsb2NrSWQBdwhiLTAwMDAwMygAAQgGc3ByZWFkAXkoAAEIB2Jsb2NrSWQBdwhiLTAwMDAwMgA=",
+    "rendered_by_milkdown": "Text.\n\n* []()\n\n  After\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Text."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": ""
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After"
+        }
+      ]
+    }
+  },
+  {
+    "name": "empty-first-paragraph-ordered",
+    "markdown": "Text.\n\n1. []()\n\n   After\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Text."
+            }
+          ]
+        },
+        {
+          "type": "ordered_list",
+          "attrs": {
+            "order": 1,
+            "spread": false,
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": true,
+                "checked": null,
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  }
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "After"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARMBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEFVGV4dC4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMMb3JkZXJlZF9saXN0BwABCAMJbGlzdF9pdGVtBwABCQMJcGFyYWdyYXBoKAABCgdibG9ja0lkAXcIYi0wMDAwMDSHAQoDCXBhcmFncmFwaAcAAQwGBAABDQVBZnRlcigAAQwHYmxvY2tJZAF3CGItMDAwMDA1KAABCQVsYWJlbAF3A+KAoigAAQkIbGlzdFR5cGUBdwZidWxsZXQoAAEJBnNwcmVhZAF4KAABCQdibG9ja0lkAXcIYi0wMDAwMDMoAAEIBW9yZGVyAX0BKAABCAZzcHJlYWQBeSgAAQgHYmxvY2tJZAF3CGItMDAwMDAyAA==",
+    "rendered_by_milkdown": "Text.\n\n1. []()\n\n   After\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Text."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": ""
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After"
+        }
+      ]
+    }
+  },
+  {
     "name": "empty-footnote-definitions-in-quoted-items",
     "markdown": "Empty footnote definitions in quoted list items.\n\nNext.\n\n> - [^m]: \n>\n\nNext.\n\n> - [^m]:\n>\n> x\n\nNext.\n\n> - a\n>   [^m]:\n>\n\nNext.\n\n> - [^m]:\n>\n> - b\n\nNext.\n\n> - [^m]:\n> > q\n\nNext.\n\n> - [^m]:\n>\n>   x\n\nNext.\n\n> - [^m]:\n>   > q\n\nNext.\n\n> - [^m]:\n>   - b\n\nNext.\n\n> - [^m]:\n> - b\n\nNext.\n\n> - [^m]:\n>   x\n\nNext.\n\n- [^m]:\n  > q\n\nNext.\n\n- [^m]:\n\n  x\n",
     "pm_json": {
@@ -18865,7 +19129,7 @@
       ]
     },
     "yjs_update_v1_b64": "AS8BAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEQSW5kZW50ZWQgZmVuY2VzLigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwpjb2RlX2Jsb2NrBwABEwYEAAEUBgpmaXJzdCgAARMHYmxvY2tJZAF3CGItMDAwMDAyhwETAwpjb2RlX2Jsb2NrBwABHAYEAAEdBwpzZWNvbmQoAAEcB2Jsb2NrSWQBdwhiLTAwMDAwM4cBHAMLYnVsbGV0X2xpc3QHAAEmAwlsaXN0X2l0ZW0HAAEnAwlwYXJhZ3JhcGgHAAEoBgQAASkIQW4gaXRlbS4oAAEoB2Jsb2NrSWQBdwhiLTAwMDAwNocBKAMKY29kZV9ibG9jawcAATMGBAABNAYKdGhpcmQoAAEzB2Jsb2NrSWQBdwhiLTAwMDAwNygAAScFbGFiZWwBdwPigKIoAAEnCGxpc3RUeXBlAXcGYnVsbGV0KAABJwZzcHJlYWQBeCgAAScHYmxvY2tJZAF3CGItMDAwMDA1KAABJgZzcHJlYWQBeSgAASYHYmxvY2tJZAF3CGItMDAwMDA0hwEmAxNmb290bm90ZV9kZWZpbml0aW9uBwABQgMJcGFyYWdyYXBoBwABQwYEAAFEDUEgZGVmaW5pdGlvbi4oAAFDB2Jsb2NrSWQBdwhiLTAwMDAwOYcBQwMKY29kZV9ibG9jawcAAVMGBAABVAkgIApmb3VydGgoAAFTB2Jsb2NrSWQBdwhiLTAwMDAxMCgAAUIFbGFiZWwBdwFmKAABQgdibG9ja0lkAXcIYi0wMDAwMDiHAUIDCXBhcmFncmFwaAcAAWEGBAABYgtBIHJlZmVyZW5jZYcBYgMSZm9vdG5vdGVfcmVmZXJlbmNlKAABbgVsYWJlbAF3AWaHAW4GBAABcAEuKAABYQdibG9ja0lkAXcIYi0wMDAwMTEA",
-    "rendered_by_milkdown": "Indented fences.\n\n```\n\nfirst\n```\n\n```\n\nsecond\n```\n\n* An item.\n\n  ```\n\n  third\n  ```\n\n[^f]: A definition.\n\n    ```\n      \n    fourth\n    ```\n\nA reference[^f].\n",
+    "rendered_by_milkdown": "Indented fences.\n\n```\n\nfirst\n```\n\n```\n\nsecond\n```\n\n* An item.\n\n  ```\n\n  third\n  ```\n\n[^f]: A definition.\n\n    ```\n  \n    fourth\n    ```\n\nA reference[^f].\n",
     "reading": {
       "tables": [],
       "paragraphs": [
@@ -19216,7 +19480,7 @@
       ]
     },
     "yjs_update_v1_b64": "AWUBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQGZAkZlbmNlZCBjb2RlIHdob3NlIG9wZW5pbmcgZmVuY2Ugc3RhbmRzIHBhc3QgaXRzIGNvbnRhaW5lcidzIGNvbnRlbnQgZHJvcHMgYSB3aGl0ZXNwYWNlLW9ubHkgbGluZSBob2xkaW5nIGZld2VyIGNvbHVtbnMgdGhhbiB0aGF0IHBhc3Qgd2hhdCBpdHMgY29udGFpbmVycyBlYXQsIGFuZCBrZWVwcyB3aGF0IGEgbGluZSBvZiBhcyBtYW55IGNvbHVtbnMgb3IgbW9yZSBob2xkcyBwYXN0IHRoZW07IGEgZmVuY2UgYXQgaXRzIGNvbnRhaW5lcidzIGNvbnRlbnQga2VlcHMgdGhlIHdob2xlIGxpbmUuKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADCXBhcmFncmFwaAcAAZwCBgQAAZ0COUEgbGluZSBzaG9ydCBvZiB0aGUgZmVuY2UncyBpbmRlbnRhdGlvbiwgdGhlIGNvZGUncyBsYXN0OigAAZwCB2Jsb2NrSWQBdwhiLTAwMDAwMocBnAIDCmNvZGVfYmxvY2soAAHYAgdibG9ja0lkAXcIYi0wMDAwMDOHAdgCAwlwYXJhZ3JhcGgHAAHaAgYEAAHbAhZCZWZvcmUgYSBsaW5lIG9mIGNvZGU6KAAB2gIHYmxvY2tJZAF3CGItMDAwMDA0hwHaAgMKY29kZV9ibG9jawcAAfMCBgQAAfQCAgp4KAAB8wIHYmxvY2tJZAF3CGItMDAwMDA1hwHzAgMJcGFyYWdyYXBoBwAB+AIGBAAB+QINSW4gYSBjYWxsb3V0OigAAfgCB2Jsb2NrSWQBdwhiLTAwMDAwNocB+AIDB2NhbGxvdXQHAAGIAwMKY29kZV9ibG9jawcAAYkDBgQAAYoDAgp4KAABiQMHYmxvY2tJZAF3CGItMDAwMDA4KAABiAMEa2luZAF3BG5vdGUoAAGIAwV0aXRsZQF3ACgAAYgDB2Jsb2NrSWQBdwhiLTAwMDAwN4cBiAMDCXBhcmFncmFwaAcAAZEDBgQAAZIDC0luIGEgcXVvdGU6KAABkQMHYmxvY2tJZAF3CGItMDAwMDA5hwGRAwMKYmxvY2txdW90ZQcAAZ8DAwpjb2RlX2Jsb2NrBwABoAMGBAABoQMCCngoAAGgAwdibG9ja0lkAXcIYi0wMDAwMTEoAAGfAwdibG9ja0lkAXcIYi0wMDAwMTCHAZ8DAwlwYXJhZ3JhcGgHAAGmAwYEAAGnAytBIGZlbmNlIGF0IHRoZSBsaW5lJ3Mgc3RhcnQga2VlcHMgdGhlIGxpbmU6KAABpgMHYmxvY2tJZAF3CGItMDAwMDEyhwGmAwMKY29kZV9ibG9jawcAAdQDBgQAAdUDAyAKeCgAAdQDB2Jsb2NrSWQBdwhiLTAwMDAxM4cB1AMDCXBhcmFncmFwaAcAAdoDBgQAAdsDJEEgbGluZSBwYXN0IHRoZSBmZW5jZSdzIGluZGVudGF0aW9uOigAAdoDB2Jsb2NrSWQBdwhiLTAwMDAxNIcB2gMDCmNvZGVfYmxvY2sHAAGBBAYEAAGCBAMgCngoAAGBBAdibG9ja0lkAXcIYi0wMDAwMTWHAYEEAwlwYXJhZ3JhcGgHAAGHBAYEAAGIBB9BIGZlbmNlIGF0IHRoZSBxdW90ZSdzIGNvbnRlbnQ6KAABhwQHYmxvY2tJZAF3CGItMDAwMDE2hwGHBAMKYmxvY2txdW90ZQcAAakEAwpjb2RlX2Jsb2NrBwABqgQGBAABqwQDIAp4KAABqgQHYmxvY2tJZAF3CGItMDAwMDE4KAABqQQHYmxvY2tJZAF3CGItMDAwMDE3hwGpBAMJcGFyYWdyYXBoBwABsQQGBAABsgQeQSBmZW5jZSBhdCB0aGUgaXRlbSdzIGNvbnRlbnQ6KAABsQQHYmxvY2tJZAF3CGItMDAwMDE5hwGxBAMLYnVsbGV0X2xpc3QHAAHSBAMJbGlzdF9pdGVtBwAB0wQDCXBhcmFncmFwaCgAAdQEB2Jsb2NrSWQBdwhiLTAwMDAyMocB1AQDCmNvZGVfYmxvY2sHAAHWBAYEAAHXBAIKeCgAAdYEB2Jsb2NrSWQBdwhiLTAwMDAyMygAAdMEBWxhYmVsAXcD4oCiKAAB0wQIbGlzdFR5cGUBdwZidWxsZXQoAAHTBAZzcHJlYWQBeSgAAdMEB2Jsb2NrSWQBdwhiLTAwMDAyMSgAAdIEBnNwcmVhZAF5KAAB0gQHYmxvY2tJZAF3CGItMDAwMDIwhwHSBAMJcGFyYWdyYXBoBwAB4QQGBAAB4gQrQSBmZW5jZSBwYXN0IGEgZm9vdG5vdGUgZGVmaW5pdGlvbidzIGxhYmVsOigAAeEEB2Jsb2NrSWQBdwhiLTAwMDAyNIcB4QQDCXBhcmFncmFwaAcAAY8FBgQAAZAFAXiHAZAFAxJmb290bm90ZV9yZWZlcmVuY2UoAAGSBQVsYWJlbAF3AWYoAAGPBQdibG9ja0lkAXcIYi0wMDAwMjWHAY8FAxNmb290bm90ZV9kZWZpbml0aW9uBwABlQUDCmNvZGVfYmxvY2sHAAGWBQYEAAGXBQkgICAgIAogIHgoAAGWBQdibG9ja0lkAXcIYi0wMDAwMjcoAAGVBQVsYWJlbAF3AWYoAAGVBQdibG9ja0lkAXcIYi0wMDAwMjYA",
-    "rendered_by_milkdown": "Fenced code whose opening fence stands past its container's content drops a whitespace-only line holding fewer columns than that past what its containers eat, and keeps what a line of as many columns or more holds past them; a fence at its container's content keeps the whole line.\n\nA line short of the fence's indentation, the code's last:\n\n```\n```\n\nBefore a line of code:\n\n```\n\nx\n```\n\nIn a callout:\n\n:::callout{#b-000007 kind=\"note\" title}\n```\n\nx\n```\n:::\n\nIn a quote:\n\n> ```\n>\n> x\n> ```\n\nA fence at the line's start keeps the line:\n\n```\n \nx\n```\n\nA line past the fence's indentation:\n\n```\n \nx\n```\n\nA fence at the quote's content:\n\n> ```\n>  \n> x\n> ```\n\nA fence at the item's content:\n\n*\n  ```\n\n  x\n  ```\n\nA fence past a footnote definition's label:\n\nx[^f]\n\n[^f]: ```\n         \n      x\n    ```\n",
+    "rendered_by_milkdown": "Fenced code whose opening fence stands past its container's content drops a whitespace-only line holding fewer columns than that past what its containers eat, and keeps what a line of as many columns or more holds past them; a fence at its container's content keeps the whole line.\n\nA line short of the fence's indentation, the code's last:\n\n```\n```\n\nBefore a line of code:\n\n```\n\nx\n```\n\nIn a callout:\n\n:::callout{#b-000007 kind=\"note\" title}\n```\n\nx\n```\n:::\n\nIn a quote:\n\n> ```\n>\n> x\n> ```\n\nA fence at the line's start keeps the line:\n\n```\n \nx\n```\n\nA line past the fence's indentation:\n\n```\n \nx\n```\n\nA fence at the quote's content:\n\n> ```\n>  \n> x\n> ```\n\nA fence at the item's content:\n\n*\n  ```\n\n  x\n  ```\n\nA fence past a footnote definition's label:\n\nx[^f]\n\n[^f]: ```\n     \n      x\n    ```\n",
     "reading": {
       "tables": [],
       "paragraphs": [
@@ -19868,7 +20132,7 @@
       ]
     },
     "yjs_update_v1_b64": "Ab8BAQAHAQtwcm9zZW1pcnJvcgMJcGFyYWdyYXBoBwABAAYEAAEBBFJlZnOHAQEDEmZvb3Rub3RlX3JlZmVyZW5jZSgAAQYFbGFiZWwBdwExhwEGAxJmb290bm90ZV9yZWZlcmVuY2UoAAEIBWxhYmVsAXcBMocBCAMSZm9vdG5vdGVfcmVmZXJlbmNlKAABCgVsYWJlbAF3ATOHAQoDEmZvb3Rub3RlX3JlZmVyZW5jZSgAAQwFbGFiZWwBdwE0hwEMAxJmb290bm90ZV9yZWZlcmVuY2UoAAEOBWxhYmVsAXcBNYcBDgYEAAEQAS4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMTZm9vdG5vdGVfZGVmaW5pdGlvbgcAARMDCmNvZGVfYmxvY2sHAAEUBgQAARUCIHgoAAEUB2Jsb2NrSWQBdwhiLTAwMDAwMygAARMFbGFiZWwBdwExKAABEwdibG9ja0lkAXcIYi0wMDAwMDKHARMDE2Zvb3Rub3RlX2RlZmluaXRpb24HAAEbAwtidWxsZXRfbGlzdAcAARwDCWxpc3RfaXRlbQcAAR0DCXBhcmFncmFwaAcAAR4GBAABHwFhKAABHgdibG9ja0lkAXcIYi0wMDAwMDeHAR4DCmNvZGVfYmxvY2sHAAEiBgQAASMBeCgAASIHYmxvY2tJZAF3CGItMDAwMDA4KAABHQVsYWJlbAF3A+KAoigAAR0IbGlzdFR5cGUBdwZidWxsZXQoAAEdBnNwcmVhZAF5KAABHQdibG9ja0lkAXcIYi0wMDAwMDYoAAEcBnNwcmVhZAF5KAABHAdibG9ja0lkAXcIYi0wMDAwMDUoAAEbBWxhYmVsAXcBMigAARsHYmxvY2tJZAF3CGItMDAwMDA0hwEbAxNmb290bm90ZV9kZWZpbml0aW9uBwABLgMLYnVsbGV0X2xpc3QHAAEvAwlsaXN0X2l0ZW0HAAEwAwlwYXJhZ3JhcGgHAAExBgQAATIBYSgAATEHYmxvY2tJZAF3CGItMDAwMDEyhwExAwlwYXJhZ3JhcGgHAAE1BgQAATYBYigAATUHYmxvY2tJZAF3CGItMDAwMDEzKAABMAVsYWJlbAF3A+KAoigAATAIbGlzdFR5cGUBdwZidWxsZXQoAAEwBnNwcmVhZAF4KAABMAdibG9ja0lkAXcIYi0wMDAwMTEoAAEvBnNwcmVhZAF5KAABLwdibG9ja0lkAXcIYi0wMDAwMTAoAAEuBWxhYmVsAXcBMygAAS4HYmxvY2tJZAF3CGItMDAwMDA5hwEuAxNmb290bm90ZV9kZWZpbml0aW9uBwABQQMKYmxvY2txdW90ZQcAAUIDCmNvZGVfYmxvY2sHAAFDBgQAAUQCIHgoAAFDB2Jsb2NrSWQBdwhiLTAwMDAxNigAAUIHYmxvY2tJZAF3CGItMDAwMDE1KAABQQVsYWJlbAF3ATQoAAFBB2Jsb2NrSWQBdwhiLTAwMDAxNIcBQQMTZm9vdG5vdGVfZGVmaW5pdGlvbgcAAUsDDG9yZGVyZWRfbGlzdAcAAUwDCWxpc3RfaXRlbQcAAU0DCXBhcmFncmFwaAcAAU4GBAABTwFhKAABTgdibG9ja0lkAXcIYi0wMDAwMjCHAU4DCmNvZGVfYmxvY2sHAAFSBgQAAVMCIHkoAAFSB2Jsb2NrSWQBdwhiLTAwMDAyMSgAAU0FbGFiZWwBdwPigKIoAAFNCGxpc3RUeXBlAXcGYnVsbGV0KAABTQZzcHJlYWQBeSgAAU0HYmxvY2tJZAF3CGItMDAwMDE5KAABTAVvcmRlcgF9ASgAAUwGc3ByZWFkAXkoAAFMB2Jsb2NrSWQBdwhiLTAwMDAxOCgAAUsFbGFiZWwBdwE1KAABSwdibG9ja0lkAXcIYi0wMDAwMTeHAUsDCXBhcmFncmFwaAcAAWAGBAABYQxBIGRlZmluaXRpb26HAWEDEmZvb3Rub3RlX3JlZmVyZW5jZSgAAW4FbGFiZWwBdwJibIcBbgYEAAFwIyB3aG9zZSBjb2RlIGhvbGRzIG9ubHkgYmxhbmsgbGluZXM6KAABYAdibG9ja0lkAXcIYi0wMDAwMjKHAWADE2Zvb3Rub3RlX2RlZmluaXRpb24HAAGVAQMJcGFyYWdyYXBoBwABlgEGBAABlwEBYSgAAZYBB2Jsb2NrSWQBdwhiLTAwMDAyNIcBlgEDCmNvZGVfYmxvY2sHAAGaAQYEAAGbAQEKKAABmgEHYmxvY2tJZAF3CGItMDAwMDI1KAABlQEFbGFiZWwBdwJibCgAAZUBB2Jsb2NrSWQBdwhiLTAwMDAyM4cBlQEDCXBhcmFncmFwaAcAAaABBgQAAaEBB0FuZCBvbmWHAaEBAxJmb290bm90ZV9yZWZlcmVuY2UoAAGpAQVsYWJlbAF3AmJthwGpAQYEAAGrARsgd2hvc2UgY29kZSBvcGVucyB3aXRoIG9uZTooAAGgAQdibG9ja0lkAXcIYi0wMDAwMjaHAaABAxNmb290bm90ZV9kZWZpbml0aW9uBwAByAEDCXBhcmFncmFwaAcAAckBBgQAAcoBAWEoAAHJAQdibG9ja0lkAXcIYi0wMDAwMjiHAckBAwpjb2RlX2Jsb2NrBwABzQEGBAABzgECCmMoAAHNAQdibG9ja0lkAXcIYi0wMDAwMjkoAAHIAQVsYWJlbAF3AmJtKAAByAEHYmxvY2tJZAF3CGItMDAwMDI3hwHIAQMJcGFyYWdyYXBoBwAB1AEGBAAB1QEYSW4gYSBxdW90ZSwgYSBkZWZpbml0aW9uhwHVAQMSZm9vdG5vdGVfcmVmZXJlbmNlKAAB7gEFbGFiZWwBdwJicYcB7gEGBAAB8AEfIHdob3NlIGNvZGUgaG9sZHMgYSBibGFuayBsaW5lOigAAdQBB2Jsb2NrSWQBdwhiLTAwMDAzMIcB1AEDCmJsb2NrcXVvdGUHAAGRAgMTZm9vdG5vdGVfZGVmaW5pdGlvbgcAAZICAwpjb2RlX2Jsb2NrBwABkwIGBAABlAIEYwoKZCgAAZMCB2Jsb2NrSWQBdwhiLTAwMDAzMygAAZICBWxhYmVsAXcCYnEoAAGSAgdibG9ja0lkAXcIYi0wMDAwMzIoAAGRAgdibG9ja0lkAXcIYi0wMDAwMzGHAZECAwlwYXJhZ3JhcGgHAAGdAgYEAAGeAgdBbmQgb25lhwGeAgMSZm9vdG5vdGVfcmVmZXJlbmNlKAABpgIFbGFiZWwBdwJicocBpgIGBAABqAIXIGluIGEgcXVvdGVkIGxpc3QgaXRlbTooAAGdAgdibG9ja0lkAXcIYi0wMDAwMzSHAZ0CAwpibG9ja3F1b3RlBwABwQIDC2J1bGxldF9saXN0BwABwgIDCWxpc3RfaXRlbQcAAcMCAwlwYXJhZ3JhcGgHAAHEAgYEAAHFAgFhKAABxAIHYmxvY2tJZAF3CGItMDAwMDM4hwHEAgMTZm9vdG5vdGVfZGVmaW5pdGlvbgcAAcgCAwpjb2RlX2Jsb2NrBwAByQIGBAABygIEYwoKZCgAAckCB2Jsb2NrSWQBdwhiLTAwMDA0MCgAAcgCBWxhYmVsAXcCYnIoAAHIAgdibG9ja0lkAXcIYi0wMDAwMzkoAAHDAgVsYWJlbAF3A+KAoigAAcMCCGxpc3RUeXBlAXcGYnVsbGV0KAABwwIGc3ByZWFkAXkoAAHDAgdibG9ja0lkAXcIYi0wMDAwMzcoAAHCAgZzcHJlYWQBeSgAAcICB2Jsb2NrSWQBdwhiLTAwMDAzNigAAcECB2Jsb2NrSWQBdwhiLTAwMDAzNYcBwQIDCXBhcmFncmFwaAcAAdkCBgQAAdoCB0FuZCBvbmWHAdoCAxJmb290bm90ZV9yZWZlcmVuY2UoAAHiAgVsYWJlbAF3AmJzhwHiAgYEAAHkAiQgd2hvc2UgYmxhbmsgY29kZSBsaW5lIGhvbGRzIHNwYWNlczooAAHZAgdibG9ja0lkAXcIYi0wMDAwNDGHAdkCAwpibG9ja3F1b3RlBwABigMDE2Zvb3Rub3RlX2RlZmluaXRpb24HAAGLAwMKY29kZV9ibG9jawcAAYwDBgQAAY0DB2MKICAgCmQoAAGMAwdibG9ja0lkAXcIYi0wMDAwNDQoAAGLAwVsYWJlbAF3AmJzKAABiwMHYmxvY2tJZAF3CGItMDAwMDQzKAABigMHYmxvY2tJZAF3CGItMDAwMDQyAA==",
-    "rendered_by_milkdown": "Refs[^1][^2][^3][^4][^5].\n\n[^1]: ```\n     x\n    ```\n\n[^2]: * a\n      ```\n      x\n      ```\n\n[^3]: * a\n\n      b\n\n[^4]: > ```\n    >  x\n    > ```\n\n[^5]: 1. a\n       ```\n        y\n       ```\n\nA definition[^bl] whose code holds only blank lines:\n\n[^bl]: a\n\n    ```\n\n\n    ```\n\nAnd one[^bm] whose code opens with one:\n\n[^bm]: a\n\n    ```\n\n    c\n    ```\n\nIn a quote, a definition[^bq] whose code holds a blank line:\n\n> [^bq]: ```\n>     c\n>\n>     d\n>     ```\n\nAnd one[^br] in a quoted list item:\n\n> * a\n>   [^br]: ```\n>       c\n>\n>       d\n>       ```\n\nAnd one[^bs] whose blank code line holds spaces:\n\n> [^bs]: ```\n>     c\n>        \n>     d\n>     ```\n",
+    "rendered_by_milkdown": "Refs[^1][^2][^3][^4][^5].\n\n[^1]: ```\n     x\n    ```\n\n[^2]: * a\n      ```\n      x\n      ```\n\n[^3]: * a\n\n      b\n\n[^4]: > ```\n    >  x\n    > ```\n\n[^5]: 1. a\n       ```\n        y\n       ```\n\nA definition[^bl] whose code holds only blank lines:\n\n[^bl]: a\n\n    ```\n\n\n    ```\n\nAnd one[^bm] whose code opens with one:\n\n[^bm]: a\n\n    ```\n\n    c\n    ```\n\nIn a quote, a definition[^bq] whose code holds a blank line:\n\n> [^bq]: ```\n>     c\n>\n>     d\n>     ```\n\nAnd one[^br] in a quoted list item:\n\n> * a\n>   [^br]: ```\n>       c\n>\n>       d\n>       ```\n\nAnd one[^bs] whose blank code line holds spaces:\n\n> [^bs]: ```\n>     c\n>    \n>     d\n>     ```\n",
     "reading": {
       "tables": [],
       "paragraphs": [
@@ -25440,7 +25704,7 @@
       ]
     },
     "yjs_update_v1_b64": "AYoBAQAHAQtwcm9zZW1pcnJvcgMJcGFyYWdyYXBoBwABAAYEAAEBBFRleHSHAQEDEmZvb3Rub3RlX3JlZmVyZW5jZSgAAQYFbGFiZWwBdwFmhwEGBgQAAQgEIGFuZIcBCAMSZm9vdG5vdGVfcmVmZXJlbmNlKAABDQVsYWJlbAF3AWeHAQ0GBAABDwEuKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADDG9yZGVyZWRfbGlzdAcAARIDCWxpc3RfaXRlbQcAARMDCXBhcmFncmFwaCgAARQHYmxvY2tJZAF3CGItMDAwMDA0KAABEwVsYWJlbAF3A+KAoigAARMIbGlzdFR5cGUBdwZidWxsZXQoAAETBnNwcmVhZAF5KAABEwdibG9ja0lkAXcIYi0wMDAwMDOHARMDCWxpc3RfaXRlbQcAARoDCXBhcmFncmFwaCgAARsHYmxvY2tJZAF3CGItMDAwMDA2hwEbAxNmb290bm90ZV9kZWZpbml0aW9uBwABHQMKY29kZV9ibG9jawcAAR4GBAABHwRjb2RlKAABHgdibG9ja0lkAXcIYi0wMDAwMDiHAR4DCmNvZGVfYmxvY2sHAAElBgQAASYpICAgICAgIAogICAKeQogICA9PT0KICAgClteZ106YGBgCiAgIGNvZGUoAAElB2Jsb2NrSWQBdwhiLTAwMDAwOSgAAR0FbGFiZWwBdwFnKAABHQdibG9ja0lkAXcIYi0wMDAwMDeHAR0DCmNvZGVfYmxvY2sHAAFTBgQAAVSIAQo6OjpjYWxsb3V0e2tpbmQ9Im5vdGUiIHRpdGxlPSJUIn0KW15nXTp4CiAgIHgKICAgfn5+CiAgIGNvZGUKICAgCgo6OjpjYWxsb3V0e2tpbmQ9Im5vdGUiIHRpdGxlPSJUIn0KVGV4dFteZl0gYW5kW15nXS4KVGV4dFteZl0gYW5kW15nXS4oAAFTB2Jsb2NrSWQBdwhiLTAwMDAxMCgAARoFbGFiZWwBdwPigKIoAAEaCGxpc3RUeXBlAXcGYnVsbGV0KAABGgZzcHJlYWQBeCgAARoHYmxvY2tJZAF3CGItMDAwMDA1KAABEgVvcmRlcgF9ASgAARIGc3ByZWFkAXgoAAESB2Jsb2NrSWQBdwhiLTAwMDAwMocBEgMJcGFyYWdyYXBoBwAB5QEGBAAB5gEEbm90ZSgAAeUBB2Jsb2NrSWQBdwhiLTAwMDAxMYcB5QEDCmNvZGVfYmxvY2sHAAHsAQYEAAHtASsgIFteZ106MS4geQogICAgICAgICA9PT0KICAgICAgaW5kZW50ZWQKICAgKAAB7AEHYmxvY2tJZAF3CGItMDAwMDEyhwHsAQMLYnVsbGV0X2xpc3QHAAGaAgMJbGlzdF9pdGVtBwABmwIDCXBhcmFncmFwaCgAAZwCB2Jsb2NrSWQBdwhiLTAwMDAxNYcBnAIDB2NhbGxvdXQHAAGeAgMJcGFyYWdyYXBoKAABnwIHYmxvY2tJZAF3CGItMDAwMDE3KAABngIEa2luZAF3BG5vdGUoAAGeAgV0aXRsZQF3AVQoAAGeAgdibG9ja0lkAXcIYi0wMDAwMTYoAAGbAgVsYWJlbAF3A+KAoigAAZsCCGxpc3RUeXBlAXcGYnVsbGV0KAABmwIGc3ByZWFkAXkoAAGbAgdibG9ja0lkAXcIYi0wMDAwMTQoAAGaAgZzcHJlYWQBeSgAAZoCB2Jsb2NrSWQBdwhiLTAwMDAxM4cBmgIDB2NhbGxvdXQHAAGqAgMCaHIoAAGrAgdibG9ja0lkAXcIYi0wMDAwMTmHAasCAxNmb290bm90ZV9kZWZpbml0aW9uBwABrQIDCXBhcmFncmFwaCgAAa4CB2Jsb2NrSWQBdwhiLTAwMDAyMSgAAa0CBWxhYmVsAXcBZigAAa0CB2Jsb2NrSWQBdwhiLTAwMDAyMCgAAaoCBGtpbmQBdwRub3RlKAABqgIFdGl0bGUBdwFUKAABqgIHYmxvY2tJZAF3CGItMDAwMDE4hwGqAgMMb3JkZXJlZF9saXN0BwABtQIDCWxpc3RfaXRlbQcAAbYCAwlwYXJhZ3JhcGgoAAG3AgdibG9ja0lkAXcIYi0wMDAwMjSHAbcCAwpibG9ja3F1b3RlBwABuQIDCXBhcmFncmFwaCgAAboCB2Jsb2NrSWQBdwhiLTAwMDAyNigAAbkCB2Jsb2NrSWQBdwhiLTAwMDAyNYcBuQIDCmNvZGVfYmxvY2soAAG9AgdibG9ja0lkAXcIYi0wMDAwMjcoAAG2AgVsYWJlbAF3A+KAoigAAbYCCGxpc3RUeXBlAXcGYnVsbGV0KAABtgIGc3ByZWFkAXgoAAG2AgdibG9ja0lkAXcIYi0wMDAwMjMoAAG1AgVvcmRlcgF9ASgAAbUCBnNwcmVhZAF5KAABtQIHYmxvY2tJZAF3CGItMDAwMDIyhwG1AgMJcGFyYWdyYXBoBwABxgIGBAABxwIIY29kZSBgYGAoAAHGAgdibG9ja0lkAXcIYi0wMDAwMjiHAcYCAwpjb2RlX2Jsb2NrBwAB0QIGBAAB0gKLASAtIDo6OmNhbGxvdXR7fQogOjo6Y2FsbG91dHt9CiAgIHkKICAgPT09CiAgIH5+fgogY29kZQoKCiAgIDo6OgogICAgICAgaW5kZW50ZWQKICAgeAoKIFteZl06IC0KICAgICAtCiAgICAgICBUZXh0W15mXSBhbmRbXmddLgogCiAgICAgLSBgYGAoAAHRAgdibG9ja0lkAXcIYi0wMDAwMjmHAdECAxNmb290bm90ZV9kZWZpbml0aW9uBwAB3wMDB2NhbGxvdXQHAAHgAwMHY2FsbG91dAcAAeEDAwdoZWFkaW5nBwAB4gMGBAAB4wMBeSgAAeIDAmlkAXcAKAAB4gMFbGV2ZWwBfQEoAAHiAwdibG9ja0lkAXcIYi0wMDAwMzMoAAHhAwRraW5kAXcEbm90ZSgAAeEDBXRpdGxlAXcBVCgAAeEDB2Jsb2NrSWQBdwhiLTAwMDAzMigAAeADBGtpbmQBdwRub3RlKAAB4AMFdGl0bGUBdwFUKAAB4AMHYmxvY2tJZAF3CGItMDAwMDMxhwHgAwMHY2FsbG91dAcAAe4DAwlwYXJhZ3JhcGgHAAHvAwYEAAHwAwF4KAAB7wMHYmxvY2tJZAF3CGItMDAwMDM1KAAB7gMEa2luZAF3BG5vdGUoAAHuAwV0aXRsZQF3AVQoAAHuAwdibG9ja0lkAXcIYi0wMDAwMzSHAe4DAwlwYXJhZ3JhcGgHAAH2AwYEAAH3Awd4IDo6OiB4KAAB9gMHYmxvY2tJZAF3CGItMDAwMDM2KAAB3wMFbGFiZWwBdwFmKAAB3wMHYmxvY2tJZAF3CGItMDAwMDMwhwHfAwMJcGFyYWdyYXBoBwABggQGBAABgwQFYWZ0ZXIoAAGCBAdibG9ja0lkAXcIYi0wMDAwMzcA",
-    "rendered_by_milkdown": "Text[^f] and[^g].\n\n1.\n\n2.\n   [^g]: ```\n       code\n       ```\n\n       ````\n              \n          \n       y\n          ===\n          \n       [^g]:```\n          code\n       ````\n\n   ```\n\n   :::callout{kind=\"note\" title=\"T\"}\n   [^g]:x\n      x\n      ~~~\n      code\n      \n\n   :::callout{kind=\"note\" title=\"T\"}\n   Text[^f] and[^g].\n   Text[^f] and[^g].\n   ```\n\nnote\n\n```\n  [^g]:1. y\n         ===\n      indented\n   \n```\n\n*\n  :::callout{#b-000016 kind=\"note\" title=\"T\"}\n\n  :::\n\n:::callout{#b-000018 kind=\"note\" title=\"T\"}\n***\n\n[^f]: \n:::\n\n1.\n   >\n\n   ```\n   ```\n\ncode \\`\\`\\`\n\n````\n - :::callout{}\n :::callout{}\n   y\n   ===\n   ~~~\n code\n\n\n   :::\n       indented\n   x\n\n [^f]: -\n     -\n       Text[^f] and[^g].\n \n     - ```\n````\n\n[^f]: ::::callout{#b-000031 kind=\"note\" title=\"T\"}\n    :::callout{#b-000032 kind=\"note\" title=\"T\"}\n    # y\n    :::\n    ::::\n\n    :::callout{#b-000034 kind=\"note\" title=\"T\"}\n    x\n    :::\n\n    x ::: x\n\nafter\n",
+    "rendered_by_milkdown": "Text[^f] and[^g].\n\n1.\n\n2.\n   [^g]: ```\n       code\n       ```\n\n       ````\n          \n      \n       y\n          ===\n      \n       [^g]:```\n          code\n       ````\n\n   ```\n\n   :::callout{kind=\"note\" title=\"T\"}\n   [^g]:x\n      x\n      ~~~\n      code\n      \n\n   :::callout{kind=\"note\" title=\"T\"}\n   Text[^f] and[^g].\n   Text[^f] and[^g].\n   ```\n\nnote\n\n```\n  [^g]:1. y\n         ===\n      indented\n   \n```\n\n*\n  :::callout{#b-000016 kind=\"note\" title=\"T\"}\n\n  :::\n\n:::callout{#b-000018 kind=\"note\" title=\"T\"}\n***\n\n[^f]: \n:::\n\n1.\n   >\n\n   ```\n   ```\n\ncode \\`\\`\\`\n\n````\n - :::callout{}\n :::callout{}\n   y\n   ===\n   ~~~\n code\n\n\n   :::\n       indented\n   x\n\n [^f]: -\n     -\n       Text[^f] and[^g].\n \n     - ```\n````\n\n[^f]: ::::callout{#b-000031 kind=\"note\" title=\"T\"}\n    :::callout{#b-000032 kind=\"note\" title=\"T\"}\n    # y\n    :::\n    ::::\n\n    :::callout{#b-000034 kind=\"note\" title=\"T\"}\n    x\n    :::\n\n    x ::: x\n\nafter\n",
     "reading": {
       "tables": [],
       "paragraphs": [
@@ -27601,7 +27865,7 @@
       ]
     },
     "yjs_update_v1_b64": "AVkBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEEVGV4dIcBAQMSZm9vdG5vdGVfcmVmZXJlbmNlKAABBgVsYWJlbAF3AWaHAQYGBAABCAQgYW5khwEIAxJmb290bm90ZV9yZWZlcmVuY2UoAAENBWxhYmVsAXcBZ4cBDQYEAAEPAS4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMLYnVsbGV0X2xpc3QHAAESAwlsaXN0X2l0ZW0HAAETAwlwYXJhZ3JhcGgoAAEUB2Jsb2NrSWQBdwhiLTAwMDAwNIcBFAMTZm9vdG5vdGVfZGVmaW5pdGlvbgcAARYDCXBhcmFncmFwaCgAARcHYmxvY2tJZAF3CGItMDAwMDA2KAABFgVsYWJlbAF3AWYoAAEWB2Jsb2NrSWQBdwhiLTAwMDAwNYcBFgMTZm9vdG5vdGVfZGVmaW5pdGlvbgcAARsDCmNvZGVfYmxvY2sHAAEcBgQAAR1DPiBjb2RlCgogICAgCjo6OmNhbGxvdXR7a2luZD0ibm90ZSIgdGl0bGU9IlQifQogICAgCioqKgogIAo6OjoKICAgICgAARwHYmxvY2tJZAF3CGItMDAwMDA4KAABGwVsYWJlbAF3AWYoAAEbB2Jsb2NrSWQBdwhiLTAwMDAwNygAARMFbGFiZWwBdwPigKIoAAETCGxpc3RUeXBlAXcGYnVsbGV0KAABEwZzcHJlYWQBeCgAARMHYmxvY2tJZAF3CGItMDAwMDAzKAABEgZzcHJlYWQBeSgAARIHYmxvY2tJZAF3CGItMDAwMDAyhwESAwdjYWxsb3V0BwABagMLYnVsbGV0X2xpc3QHAAFrAwlsaXN0X2l0ZW0HAAFsAwlwYXJhZ3JhcGgoAAFtB2Jsb2NrSWQBdwhiLTAwMDAxMocBbQMCaHIoAAFvB2Jsb2NrSWQBdwhiLTAwMDAxM4cBbwMKY29kZV9ibG9jawcAAXEGBAABcgRjb2RlKAABcQdibG9ja0lkAXcIYi0wMDAwMTQoAAFsBWxhYmVsAXcD4oCiKAABbAhsaXN0VHlwZQF3BmJ1bGxldCgAAWwGc3ByZWFkAXkoAAFsB2Jsb2NrSWQBdwhiLTAwMDAxMSgAAWsGc3ByZWFkAXkoAAFrB2Jsb2NrSWQBdwhiLTAwMDAxMIcBawMTZm9vdG5vdGVfZGVmaW5pdGlvbgcAAX4DCXBhcmFncmFwaAcAAX8GBAABgAEBeCgAAX8HYmxvY2tJZAF3CGItMDAwMDE2KAABfgVsYWJlbAF3AWcoAAF+B2Jsb2NrSWQBdwhiLTAwMDAxNYcBfgMJcGFyYWdyYXBoBwABhQEGBAABhgEBeCgAAYUBB2Jsb2NrSWQBdwhiLTAwMDAxN4cBhQEDC2J1bGxldF9saXN0BwABiQEDCWxpc3RfaXRlbQcAAYoBAwlwYXJhZ3JhcGgHAAGLAQYEAAGMAQsxLiAxLiBjb2RlIIYBlwEKaW5saW5lQ29kZQJ7fYQBmAEHCiAgICAgIIYBnwEKaW5saW5lQ29kZQRudWxshAGgAQkgY29kZSBgYGAoAAGLAQdibG9ja0lkAXcIYi0wMDAwMjAoAAGKAQVsYWJlbAF3A+KAoigAAYoBCGxpc3RUeXBlAXcGYnVsbGV0KAABigEGc3ByZWFkAXkoAAGKAQdibG9ja0lkAXcIYi0wMDAwMTkoAAGJAQZzcHJlYWQBeSgAAYkBB2Jsb2NrSWQBdwhiLTAwMDAxOIcBiQEDCmNvZGVfYmxvY2sHAAGxAQYEAAGyAUMgIGNvZGUKICAKOjo6Y2FsbG91dHt9CiAgLQogICAgCiAgICBgYGAKICAgIGNvZGUKICBgYGAKICAKICB4CiAgICAKKAABsQEHYmxvY2tJZAF3CGItMDAwMDIxKAABagRraW5kAXcEbm90ZSgAAWoFdGl0bGUBdwAoAAFqB2Jsb2NrSWQBdwhiLTAwMDAwOYcBagMJcGFyYWdyYXBoBwAB+gEGBAAB+wEDOjo6KAAB+gEHYmxvY2tJZAF3CGItMDAwMDIyAA==",
-    "rendered_by_milkdown": "Text[^f] and[^g].\n\n*\n  [^f]: \n\n  [^f]: ```\n      > code\n\n          \n      :::callout{kind=\"note\" title=\"T\"}\n          \n      ***\n        \n      :::\n          \n      ```\n\n:::callout{#b-000009 kind=\"note\" title}\n-\n  ***\n  ```\n  code\n  ```\n\n[^g]: x\n\nx\n\n* 1\\. 1. code `\n        ` code \\`\\`\\`\n\n````\n  code\n  \n:::callout{}\n  -\n    \n    ```\n    code\n  ```\n  \n  x\n    \n\n````\n:::\n\n\\:::\n",
+    "rendered_by_milkdown": "Text[^f] and[^g].\n\n*\n  [^f]: \n\n  [^f]: ```\n      > code\n\n      \n      :::callout{kind=\"note\" title=\"T\"}\n      \n      ***\n    \n      :::\n      \n      ```\n\n:::callout{#b-000009 kind=\"note\" title}\n-\n  ***\n  ```\n  code\n  ```\n\n[^g]: x\n\nx\n\n* 1\\. 1. code `\n        ` code \\`\\`\\`\n\n````\n  code\n  \n:::callout{}\n  -\n    \n    ```\n    code\n  ```\n  \n  x\n    \n\n````\n:::\n\n\\:::\n",
     "reading": {
       "tables": [],
       "paragraphs": [
@@ -28611,7 +28875,7 @@
       ]
     },
     "yjs_update_v1_b64": "AWcBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEMVGV4dFteZl0gYW5khwEBAxJmb290bm90ZV9yZWZlcmVuY2UoAAEOBWxhYmVsAXcBZ4cBDgYEAAEQAS4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMMb3JkZXJlZF9saXN0BwABEwMJbGlzdF9pdGVtBwABFAMJcGFyYWdyYXBoKAABFQdibG9ja0lkAXcIYi0wMDAwMDSHARUDCmJsb2NrcXVvdGUHAAEXAwlwYXJhZ3JhcGgoAAEYB2Jsb2NrSWQBdwhiLTAwMDAwNigAARcHYmxvY2tJZAF3CGItMDAwMDA1hwEXAxNmb290bm90ZV9kZWZpbml0aW9uBwABGwMHY2FsbG91dAcAARwDB2NhbGxvdXQHAAEdAwpjb2RlX2Jsb2NrBwABHgYEAAEfRGNvZGUKbm90ZQotIDo6OmNhbGxvdXR7fQpUZXh0W15mXSBhbmRbXmddLgoKVGV4dFteZl0gYW5kW15nXS4KICAgICAgKAABHgdibG9ja0lkAXcIYi0wMDAwMTAoAAEdBGtpbmQBdwRub3RlKAABHQV0aXRsZQF3AVQoAAEdB2Jsb2NrSWQBdwhiLTAwMDAwOSgAARwEa2luZAF3BG5vdGUoAAEcBXRpdGxlAXcAKAABHAdibG9ja0lkAXcIYi0wMDAwMDiHARwDAmhyKAABawdibG9ja0lkAXcIYi0wMDAwMTEoAAEbBWxhYmVsAXcBZygAARsHYmxvY2tJZAF3CGItMDAwMDA3KAABFAVsYWJlbAF3A+KAoigAARQIbGlzdFR5cGUBdwZidWxsZXQoAAEUBnNwcmVhZAF4KAABFAdibG9ja0lkAXcIYi0wMDAwMDMoAAETBW9yZGVyAX0BKAABEwZzcHJlYWQBeSgAARMHYmxvY2tJZAF3CGItMDAwMDAyhwETAxNmb290bm90ZV9kZWZpbml0aW9uBwABdgMKYmxvY2txdW90ZQcAAXcDB2NhbGxvdXQHAAF4Awpjb2RlX2Jsb2NrBwABeQYEAAF6BGNvZGUoAAF5B2Jsb2NrSWQBdwhiLTAwMDAxNYcBeQMKY29kZV9ibG9jawcAAYABBgQAAYEBEWNvZGUKYGBgCmNvZGUKYGBgKAABgAEHYmxvY2tJZAF3CGItMDAwMDE2KAABeARraW5kAXcEbm90ZSgAAXgFdGl0bGUBdwFUKAABeAdibG9ja0lkAXcIYi0wMDAwMTQoAAF3B2Jsb2NrSWQBdwhiLTAwMDAxMygAAXYFbGFiZWwBdwFnKAABdgdibG9ja0lkAXcIYi0wMDAwMTKHAXYDCmJsb2NrcXVvdGUHAAGaAQMJcGFyYWdyYXBoBwABmwEGBAABnAELOjo6ID4gPiAqKiooAAGbAQdibG9ja0lkAXcIYi0wMDAwMTgoAAGaAQdibG9ja0lkAXcIYi0wMDAwMTeHAZoBAwpjb2RlX2Jsb2NrBwABqgEGBAABqwEIICBbXmZdOiAoAAGqAQdibG9ja0lkAXcIYi0wMDAwMTmHAaoBAwxvcmRlcmVkX2xpc3QHAAG1AQMJbGlzdF9pdGVtBwABtgEDCXBhcmFncmFwaAcAAbcBBgQAAbgBBzEuIGNvZGUoAAG3AQdibG9ja0lkAXcIYi0wMDAwMjKHAbcBAxNmb290bm90ZV9kZWZpbml0aW9uBwABwQEDCXBhcmFncmFwaAcAAcIBBgQAAcMBA3ggeCgAAcIBB2Jsb2NrSWQBdwhiLTAwMDAyNIcBwgEDCXBhcmFncmFwaAcAAcgBBgQAAckBDFRleHRbXmZdIGFuZIcByQEDEmZvb3Rub3RlX3JlZmVyZW5jZSgAAdYBBWxhYmVsAXcBZ4cB1gEGBAAB2AEBLigAAcgBB2Jsb2NrSWQBdwhiLTAwMDAyNYcByAEDCmNvZGVfYmxvY2sHAAHbAQYEAAHcAQJ4CigAAdsBB2Jsb2NrSWQBdwhiLTAwMDAyNigAAcEBBWxhYmVsAXcBZygAAcEBB2Jsb2NrSWQBdwhiLTAwMDAyMygAAbYBBWxhYmVsAXcD4oCiKAABtgEIbGlzdFR5cGUBdwZidWxsZXQoAAG2AQZzcHJlYWQBeCgAAbYBB2Jsb2NrSWQBdwhiLTAwMDAyMSgAAbUBBW9yZGVyAX0BKAABtQEGc3ByZWFkAXkoAAG1AQdibG9ja0lkAXcIYi0wMDAwMjCHAbUBAwlwYXJhZ3JhcGgHAAHpAQYEAAHqAQVhZnRlcigAAekBB2Jsb2NrSWQBdwhiLTAwMDAyNwA=",
-    "rendered_by_milkdown": "Text\\[^f] and[^g].\n\n1.\n   >\n\n   [^g]: ::::callout{#b-000008 kind=\"note\" title}\n       :::callout{#b-000009 kind=\"note\" title=\"T\"}\n       ```\n       code\n       note\n       - :::callout{}\n       Text[^f] and[^g].\n\n       Text[^f] and[^g].\n             \n       ```\n       :::\n       ::::\n\n       ***\n\n[^g]: > :::callout{#b-000014 kind=\"note\" title=\"T\"}\n    > ```\n    > code\n    > ```\n    >\n    > ````\n    > code\n    > ```\n    > code\n    > ```\n    > ````\n    > :::\n\n> \\::: > > \\*\\*\\*\n\n```\n  [^f]: \n```\n\n1. 1\\. code\n\n   [^g]: x x\n\n       Text\\[^f] and[^g].\n\n       ```\n       x\n\n       ```\n\nafter\n",
+    "rendered_by_milkdown": "Text\\[^f] and[^g].\n\n1.\n   >\n\n   [^g]: ::::callout{#b-000008 kind=\"note\" title}\n       :::callout{#b-000009 kind=\"note\" title=\"T\"}\n       ```\n       code\n       note\n       - :::callout{}\n       Text[^f] and[^g].\n\n       Text[^f] and[^g].\n         \n       ```\n       :::\n       ::::\n\n       ***\n\n[^g]: > :::callout{#b-000014 kind=\"note\" title=\"T\"}\n    > ```\n    > code\n    > ```\n    >\n    > ````\n    > code\n    > ```\n    > code\n    > ```\n    > ````\n    > :::\n\n> \\::: > > \\*\\*\\*\n\n```\n  [^f]: \n```\n\n1. 1\\. code\n\n   [^g]: x x\n\n       Text\\[^f] and[^g].\n\n       ```\n       x\n\n       ```\n\nafter\n",
     "reading": {
       "tables": [],
       "paragraphs": [
@@ -29349,7 +29613,7 @@
       ]
     },
     "yjs_update_v1_b64": "AaMBAQAHAQtwcm9zZW1pcnJvcgMJcGFyYWdyYXBoBwABAAYEAAEBBFRleHSHAQEDEmZvb3Rub3RlX3JlZmVyZW5jZSgAAQYFbGFiZWwBdwFmhwEGBgQAAQgEIGFuZIcBCAMSZm9vdG5vdGVfcmVmZXJlbmNlKAABDQVsYWJlbAF3AWeHAQ0GBAABDwEuKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADDG9yZGVyZWRfbGlzdAcAARIDCWxpc3RfaXRlbQcAARMDCXBhcmFncmFwaCgAARQHYmxvY2tJZAF3CGItMDAwMDA0hwEUAwpjb2RlX2Jsb2NrBwABFgYEAAEXbiAgICAqKioKCiAgICA6OjpjYWxsb3V0e2tpbmQ9Im5vdGUiIHRpdGxlPSJUIn0KICAgIAogICAgCiAgICB+fn4KICAgIGNvZGUKYGBgCiAKICAgIDo6OgoKfn5+CmNvZGUKYGBgCmNvZGUKYGBgKAABFgdibG9ja0lkAXcIYi0wMDAwMDWHARYDB2NhbGxvdXQHAAGHAQMLYnVsbGV0X2xpc3QHAAGIAQMJbGlzdF9pdGVtBwABiQEDCXBhcmFncmFwaCgAAYoBB2Jsb2NrSWQBdwhiLTAwMDAwOYcBigEDB2NhbGxvdXQHAAGMAQMJcGFyYWdyYXBoKAABjQEHYmxvY2tJZAF3CGItMDAwMDExKAABjAEEa2luZAF3BG5vdGUoAAGMAQV0aXRsZQF3ACgAAYwBB2Jsb2NrSWQBdwhiLTAwMDAxMCgAAYkBBWxhYmVsAXcD4oCiKAABiQEIbGlzdFR5cGUBdwZidWxsZXQoAAGJAQZzcHJlYWQBeSgAAYkBB2Jsb2NrSWQBdwhiLTAwMDAwOCgAAYgBBnNwcmVhZAF5KAABiAEHYmxvY2tJZAF3CGItMDAwMDA3KAABhwEEa2luZAF3BG5vdGUoAAGHAQV0aXRsZQF3AVQoAAGHAQdibG9ja0lkAXcIYi0wMDAwMDYoAAETBWxhYmVsAXcD4oCiKAABEwhsaXN0VHlwZQF3BmJ1bGxldCgAARMGc3ByZWFkAXgoAAETB2Jsb2NrSWQBdwhiLTAwMDAwMygAARIFb3JkZXIBfQEoAAESBnNwcmVhZAF5KAABEgdibG9ja0lkAXcIYi0wMDAwMDKHARIDCXBhcmFncmFwaAcAAaIBBgQAAaMBC25vdGUgOjo6IDEuKAABogEHYmxvY2tJZAF3CGItMDAwMDEyhwGiAQMKY29kZV9ibG9jawcAAbABBgQAAbEBFCB4CiAgICBub3RlCiAKIGBgYAogKAABsAEHYmxvY2tJZAF3CGItMDAwMDEzhwGwAQMTZm9vdG5vdGVfZGVmaW5pdGlvbgcAAccBAwJocigAAcgBB2Jsb2NrSWQBdwhiLTAwMDAxNSgAAccBBWxhYmVsAXcBZigAAccBB2Jsb2NrSWQBdwhiLTAwMDAxNIcBxwEDCXBhcmFncmFwaAcAAcwBBgQAAc0BAzo6OigAAcwBB2Jsb2NrSWQBdwhiLTAwMDAxNocBzAEDE2Zvb3Rub3RlX2RlZmluaXRpb24HAAHSAQMLYnVsbGV0X2xpc3QHAAHTAQMJbGlzdF9pdGVtBwAB1AEDCXBhcmFncmFwaCgAAdUBB2Jsb2NrSWQBdwhiLTAwMDAyMIcB1QEDCmNvZGVfYmxvY2sHAAHXAQYEAAHYAQhpbmRlbnRlZCgAAdcBB2Jsb2NrSWQBdwhiLTAwMDAyMSgAAdQBBWxhYmVsAXcD4oCiKAAB1AEIbGlzdFR5cGUBdwZidWxsZXQoAAHUAQZzcHJlYWQBeSgAAdQBB2Jsb2NrSWQBdwhiLTAwMDAxOYcB1AEDCWxpc3RfaXRlbQcAAeYBAwlwYXJhZ3JhcGgoAAHnAQdibG9ja0lkAXcIYi0wMDAwMjOHAecBAwpjb2RlX2Jsb2NrBwAB6QEGBAAB6gEIaW5kZW50ZWQoAAHpAQdibG9ja0lkAXcIYi0wMDAwMjSHAekBAwdjYWxsb3V0BwAB9AEDB2NhbGxvdXQHAAH1AQMKY29kZV9ibG9jawcAAfYBBgQAAfcBFmNvZGUKICAgIGluZGVudGVkCiAgICAoAAH2AQdibG9ja0lkAXcIYi0wMDAwMjcoAAH1AQRraW5kAXcEbm90ZSgAAfUBBXRpdGxlAXcBVCgAAfUBB2Jsb2NrSWQBdwhiLTAwMDAyNigAAfQBBGtpbmQBdwRub3RlKAAB9AEFdGl0bGUBdwFUKAAB9AEHYmxvY2tJZAF3CGItMDAwMDI1hwH0AQMJcGFyYWdyYXBoBwABlQIGBAABlgIDOjo6KAABlQIHYmxvY2tJZAF3CGItMDAwMDI4hwGVAgMLYnVsbGV0X2xpc3QHAAGbAgMJbGlzdF9pdGVtBwABnAIDCXBhcmFncmFwaCgAAZ0CB2Jsb2NrSWQBdwhiLTAwMDAzMYcBnQIDCmJsb2NrcXVvdGUHAAGfAgMJcGFyYWdyYXBoKAABoAIHYmxvY2tJZAF3CGItMDAwMDMzKAABnwIHYmxvY2tJZAF3CGItMDAwMDMyhwGfAgMKYmxvY2txdW90ZQcAAaMCAwpjb2RlX2Jsb2NrBwABpAIGBAABpQIIaW5kZW50ZWQoAAGkAgdibG9ja0lkAXcIYi0wMDAwMzUoAAGjAgdibG9ja0lkAXcIYi0wMDAwMzSHAaMCAwxvcmRlcmVkX2xpc3QHAAGwAgMJbGlzdF9pdGVtBwABsQIDCXBhcmFncmFwaAcAAbICBgQAAbMCBG5vdGUoAAGyAgdibG9ja0lkAXcIYi0wMDAwMzgoAAGxAgVsYWJlbAF3A+KAoigAAbECCGxpc3RUeXBlAXcGYnVsbGV0KAABsQIGc3ByZWFkAXkoAAGxAgdibG9ja0lkAXcIYi0wMDAwMzcoAAGwAgVvcmRlcgF9ASgAAbACBnNwcmVhZAF5KAABsAIHYmxvY2tJZAF3CGItMDAwMDM2KAABnAIFbGFiZWwBdwPigKIoAAGcAghsaXN0VHlwZQF3BmJ1bGxldCgAAZwCBnNwcmVhZAF4KAABnAIHYmxvY2tJZAF3CGItMDAwMDMwKAABmwIGc3ByZWFkAXkoAAGbAgdibG9ja0lkAXcIYi0wMDAwMjkoAAHmAQVsYWJlbAF3A+KAoigAAeYBCGxpc3RUeXBlAXcGYnVsbGV0KAAB5gEGc3ByZWFkAXgoAAHmAQdibG9ja0lkAXcIYi0wMDAwMjIoAAHTAQZzcHJlYWQBeSgAAdMBB2Jsb2NrSWQBdwhiLTAwMDAxOIcB0wEDCXBhcmFncmFwaAcAAcwCBgQAAc0CAXgoAAHMAgdibG9ja0lkAXcIYi0wMDAwMzmHAcwCAwlwYXJhZ3JhcGgHAAHQAgYEAAHRAgRUZXh0hwHRAgMSZm9vdG5vdGVfcmVmZXJlbmNlKAAB1gIFbGFiZWwBdwFmhwHWAgYEAAHYAgQgYW5khwHYAgMSZm9vdG5vdGVfcmVmZXJlbmNlKAAB3QIFbGFiZWwBdwFnhwHdAgYEAAHfAgEuKAAB0AIHYmxvY2tJZAF3CGItMDAwMDQwhwHQAgMHaGVhZGluZwcAAeICBgQAAeMCAXkoAAHiAgJpZAF3ACgAAeICBWxldmVsAX0BKAAB4gIHYmxvY2tJZAF3CGItMDAwMDQxKAAB0gEFbGFiZWwBdwFnKAAB0gEHYmxvY2tJZAF3CGItMDAwMDE3AA==",
-    "rendered_by_milkdown": "Text[^f] and[^g].\n\n1.\n   ````\n       ***\n\n       :::callout{kind=\"note\" title=\"T\"}\n       \n       \n       ~~~\n       code\n   ```\n    \n       :::\n\n   ~~~\n   code\n   ```\n   code\n   ```\n   ````\n\n   ::::callout{#b-000006 kind=\"note\" title=\"T\"}\n   *\n     :::callout{#b-000010 kind=\"note\" title}\n\n     :::\n   ::::\n\nnote ::: 1.\n\n````\n x\n    note\n \n ```\n \n````\n\n[^f]: ***\n\n\\:::\n\n[^g]: *\n      ```\n      indented\n      ```\n    *\n      ```\n      indented\n      ```\n\n      ::::callout{#b-000025 kind=\"note\" title=\"T\"}\n      :::callout{#b-000026 kind=\"note\" title=\"T\"}\n      ```\n      code\n          indented\n          \n      ```\n      :::\n      ::::\n\n      \\:::\n\n      * >\n\n        > ```\n        > indented\n        > ```\n\n        1. note\n\n    x\n\n    Text[^f] and[^g].\n\n    # y\n",
+    "rendered_by_milkdown": "Text[^f] and[^g].\n\n1.\n   ````\n       ***\n\n       :::callout{kind=\"note\" title=\"T\"}\n       \n       \n       ~~~\n       code\n   ```\n    \n       :::\n\n   ~~~\n   code\n   ```\n   code\n   ```\n   ````\n\n   ::::callout{#b-000006 kind=\"note\" title=\"T\"}\n   *\n     :::callout{#b-000010 kind=\"note\" title}\n\n     :::\n   ::::\n\nnote ::: 1.\n\n````\n x\n    note\n \n ```\n \n````\n\n[^f]: ***\n\n\\:::\n\n[^g]: *\n      ```\n      indented\n      ```\n    *\n      ```\n      indented\n      ```\n\n      ::::callout{#b-000025 kind=\"note\" title=\"T\"}\n      :::callout{#b-000026 kind=\"note\" title=\"T\"}\n      ```\n      code\n          indented\n      \n      ```\n      :::\n      ::::\n\n      \\:::\n\n      * >\n\n        > ```\n        > indented\n        > ```\n\n        1. note\n\n    x\n\n    Text[^f] and[^g].\n\n    # y\n",
     "reading": {
       "tables": [],
       "paragraphs": [
@@ -31378,7 +31642,7 @@
       ]
     },
     "yjs_update_v1_b64": "AUYBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEEVGV4dIcBAQMSZm9vdG5vdGVfcmVmZXJlbmNlKAABBgVsYWJlbAF3AWaHAQYGBAABCAQgYW5khwEIAxJmb290bm90ZV9yZWZlcmVuY2UoAAENBWxhYmVsAXcBZ4cBDQYEAAEPAS4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMTZm9vdG5vdGVfZGVmaW5pdGlvbgcAARIDCmNvZGVfYmxvY2sHAAETBgQAARRhICB4CiAgICAxLgogICAgICAgfn5+CiAgICAgICBjb2RlCiAgICAgICBUZXh0W15mXSBhbmRbXmddLgogICAgICAgICAgIAogICAgICAgIAogICAgW15nXToKCgpub3RlCigAARMHYmxvY2tJZAF3CGItMDAwMDAzhwETAwtidWxsZXRfbGlzdAcAAXcDCWxpc3RfaXRlbQcAAXgDCXBhcmFncmFwaAcAAXkGBAABegRub3RlKAABeQdibG9ja0lkAXcIYi0wMDAwMDYoAAF4BWxhYmVsAXcD4oCiKAABeAhsaXN0VHlwZQF3BmJ1bGxldCgAAXgGc3ByZWFkAXkoAAF4B2Jsb2NrSWQBdwhiLTAwMDAwNSgAAXcGc3ByZWFkAXkoAAF3B2Jsb2NrSWQBdwhiLTAwMDAwNCgAARIFbGFiZWwBdwFnKAABEgdibG9ja0lkAXcIYi0wMDAwMDKHARIDB2NhbGxvdXQHAAGIAQMHY2FsbG91dAcAAYkBAwdjYWxsb3V0BwABigEDE2Zvb3Rub3RlX2RlZmluaXRpb24HAAGLAQMJcGFyYWdyYXBoBwABjAEGBAABjQERaW5kZW50ZWQgaW5kZW50ZWQoAAGMAQdibG9ja0lkAXcIYi0wMDAwMTGHAYwBAwlwYXJhZ3JhcGgHAAGgAQYEAAGhAQRub3RlKAABoAEHYmxvY2tJZAF3CGItMDAwMDEyKAABiwEFbGFiZWwBdwFmKAABiwEHYmxvY2tJZAF3CGItMDAwMDEwhwGLAQMKY29kZV9ibG9jaygAAakBB2Jsb2NrSWQBdwhiLTAwMDAxMygAAYoBBGtpbmQBdwRub3RlKAABigEFdGl0bGUBdwFUKAABigEHYmxvY2tJZAF3CGItMDAwMDA5KAABiQEEa2luZAF3BG5vdGUoAAGJAQV0aXRsZQF3ACgAAYkBB2Jsb2NrSWQBdwhiLTAwMDAwOCgAAYgBBGtpbmQBdwRub3RlKAABiAEFdGl0bGUBdwFUKAABiAEHYmxvY2tJZAF3CGItMDAwMDA3hwGIAQMJcGFyYWdyYXBoBwABtAEGBAABtQEEbm90ZSgAAbQBB2Jsb2NrSWQBdwhiLTAwMDAxNIcBtAEDB2hlYWRpbmcHAAG7AQYEAAG8AQU6OjogeSgAAbsBAmlkAXcAKAABuwEFbGV2ZWwBfQEoAAG7AQdibG9ja0lkAXcIYi0wMDAwMTWHAbsBAwlwYXJhZ3JhcGgHAAHFAQYEAAHGAQM6OjooAAHFAQdibG9ja0lkAXcIYi0wMDAwMTYA",
-    "rendered_by_milkdown": "Text[^f] and[^g].\n\n[^g]: ```\n      x\n        1.\n           ~~~\n           code\n           Text[^f] and[^g].\n               \n            \n        [^g]:\n\n\n    note\n\n    ```\n\n    * note\n\n:::::callout{#b-000007 kind=\"note\" title=\"T\"}\n::::callout{#b-000008 kind=\"note\" title}\n:::callout{#b-000009 kind=\"note\" title=\"T\"}\n[^f]: indented indented\n\n    note\n\n```\n```\n:::\n::::\n:::::\n\nnote\n\n# ::: y\n\n\\:::\n",
+    "rendered_by_milkdown": "Text[^f] and[^g].\n\n[^g]: ```\n      x\n        1.\n           ~~~\n           code\n           Text[^f] and[^g].\n           \n        \n        [^g]:\n\n\n    note\n\n    ```\n\n    * note\n\n:::::callout{#b-000007 kind=\"note\" title=\"T\"}\n::::callout{#b-000008 kind=\"note\" title}\n:::callout{#b-000009 kind=\"note\" title=\"T\"}\n[^f]: indented indented\n\n    note\n\n```\n```\n:::\n::::\n:::::\n\nnote\n\n# ::: y\n\n\\:::\n",
     "reading": {
       "tables": [],
       "paragraphs": [
@@ -34148,7 +34412,7 @@
       ]
     },
     "yjs_update_v1_b64": "AUUBAAcBC3Byb3NlbWlycm9yAwdoZWFkaW5nBwABAAYEAAEBAXkoAAEAAmlkAXcAKAABAAVsZXZlbAF9ASgAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwtidWxsZXRfbGlzdAcAAQYDCWxpc3RfaXRlbQcAAQcDCXBhcmFncmFwaCgAAQgHYmxvY2tJZAF3CGItMDAwMDA0hwEIAwdjYWxsb3V0BwABCgMKY29kZV9ibG9jawcAAQsGBAABDBFjb2RlCgp4CgoxLiB4CiB4CigAAQsHYmxvY2tJZAF3CGItMDAwMDA2KAABCgRraW5kAXcEbm90ZSgAAQoFdGl0bGUBdwFUKAABCgdibG9ja0lkAXcIYi0wMDAwMDWHAQoDE2Zvb3Rub3RlX2RlZmluaXRpb24HAAEiAwlwYXJhZ3JhcGgoAAEjB2Jsb2NrSWQBdwhiLTAwMDAwOCgAASIFbGFiZWwBdwFnKAABIgdibG9ja0lkAXcIYi0wMDAwMDeHASIDCmNvZGVfYmxvY2sHAAEnBgQAASgdICAgIGNvZGUKICAgIGBgYAp+fn4KICAgIGNvZGUoAAEnB2Jsb2NrSWQBdwhiLTAwMDAwOSgAAQcFbGFiZWwBdwPigKIoAAEHCGxpc3RUeXBlAXcGYnVsbGV0KAABBwZzcHJlYWQBeSgAAQcHYmxvY2tJZAF3CGItMDAwMDAzKAABBgZzcHJlYWQBeSgAAQYHYmxvY2tJZAF3CGItMDAwMDAyhwEGAwlwYXJhZ3JhcGgHAAFNBgQAAU4EOjo6IIcBTgMSZm9vdG5vdGVfcmVmZXJlbmNlKAABUwVsYWJlbAF3AWeHAVMGBAABVQE6hgFWCmlubGluZUNvZGUCe32EAVcYICAgICAgICAgIGNvZGUKICAgICAgICAghgFvCmlubGluZUNvZGUEbnVsbCgAAU0HYmxvY2tJZAF3CGItMDAwMDEwhwFNAwlwYXJhZ3JhcGgHAAFyBgQAAXMDOjo6KAABcgdibG9ja0lkAXcIYi0wMDAwMTGHAXIDE2Zvb3Rub3RlX2RlZmluaXRpb24HAAF4AwdjYWxsb3V0BwABeQMKY29kZV9ibG9jawcAAXoGBAABew0gIGluZGVudGVkCiAgKAABegdibG9ja0lkAXcIYi0wMDAwMTQoAAF5BGtpbmQBdwRub3RlKAABeQV0aXRsZQF3AVQoAAF5B2Jsb2NrSWQBdwhiLTAwMDAxMygAAXgFbGFiZWwBdwFnKAABeAdibG9ja0lkAXcIYi0wMDAwMTKHAXgDAmhyKAABjwEHYmxvY2tJZAF3CGItMDAwMDE1hwGPAQMKY29kZV9ibG9jawcAAZEBBgQAAZIBCCAgOjo6CiAgKAABkQEHYmxvY2tJZAF3CGItMDAwMDE2hwGRAQMJcGFyYWdyYXBoBwABnAEGBAABnQEFYWZ0ZXIoAAGcAQdibG9ja0lkAXcIYi0wMDAwMTcA",
-    "rendered_by_milkdown": "# y\n\n*\n  :::callout{#b-000005 kind=\"note\" title=\"T\"}\n  ```\n  code\n\n  x\n\n  1. x\n   x\n\n  ```\n  :::\n  [^g]: \n  ````\n      code\n      ```\n  ~~~\n      code\n  ````\n\n\\::: [^g]:`           code\n          `\n\n\\:::\n\n[^g]: :::callout{#b-000013 kind=\"note\" title=\"T\"}\n    ```\n      indented\n      \n    ```\n    :::\n\n***\n\n```\n  :::\n  \n```\n\nafter\n",
+    "rendered_by_milkdown": "# y\n\n*\n  :::callout{#b-000005 kind=\"note\" title=\"T\"}\n  ```\n  code\n\n  x\n\n  1. x\n   x\n\n  ```\n  :::\n  [^g]: \n  ````\n      code\n      ```\n  ~~~\n      code\n  ````\n\n\\::: [^g]:`           code\n          `\n\n\\:::\n\n[^g]: :::callout{#b-000013 kind=\"note\" title=\"T\"}\n    ```\n      indented\n  \n    ```\n    :::\n\n***\n\n```\n  :::\n  \n```\n\nafter\n",
     "reading": {
       "tables": [],
       "paragraphs": [
@@ -38153,7 +38417,7 @@
       ]
     },
     "yjs_update_v1_b64": "Ae0BAQAHAQtwcm9zZW1pcnJvcgMJcGFyYWdyYXBoBwABAAYEAAEB+wFJbmRlbnRlZCBjb2RlIGtlZXBzIHRoZSB3aGl0ZXNwYWNlLW9ubHkgbGluZXMgYWZ0ZXIgaXQgdGhhdCBob2xkIGZvdXIgY29sdW1ucyBvciBtb3JlIHBhc3Qgd2hlcmUgaXRzIGNvbnRhaW5lcidzIGNvbnRlbnQgc3RhcnRzLCBhbmQgYW55IHNob3J0ZXIgYmxhbmsgbGluZXMgYmV0d2VlbiB0aGVtOyBhIGxpc3QgaXRlbSBtZWFzdXJlcyBmcm9tIGl0cyBjb250ZW50LCBhIGZvb3Rub3RlIGRlZmluaXRpb24gZnJvbSBpdHMgb3duIHN0YXJ0LigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwlwYXJhZ3JhcGgHAAH+AQYEAAH/AR5Ub3AgbGV2ZWwsIGJlZm9yZSBhIHBhcmFncmFwaDooAAH+AQdibG9ja0lkAXcIYi0wMDAwMDKHAf4BAwpjb2RlX2Jsb2NrBwABnwIGBAABoAIQICAgICAgeAogICAgCiAgICgAAZ8CB2Jsb2NrSWQBdwhiLTAwMDAwM4cBnwIDCXBhcmFncmFwaAcAAbICBgQAAbMCBkFmdGVyLigAAbICB2Jsb2NrSWQBdwhiLTAwMDAwNIcBsgIDCXBhcmFncmFwaAcAAbsCBgQAAbwCP1RvcCBsZXZlbCwgb25lIGxpbmUgb2YgZXhhY3RseSBmb3VyIGNvbHVtbnMsIHRoZW4gYSBibGFuayBsaW5lOigAAbsCB2Jsb2NrSWQBdwhiLTAwMDAwNYcBuwIDCmNvZGVfYmxvY2sHAAH9AgYEAAH+AgRjb2RlKAAB/QIHYmxvY2tJZAF3CGItMDAwMDA2hwH9AgMJcGFyYWdyYXBoBwABhAMGBAABhQMGQWZ0ZXIuKAABhAMHYmxvY2tJZAF3CGItMDAwMDA3hwGEAwMJcGFyYWdyYXBoBwABjQMGBAABjgMiVHdvIGxpbmVzIG9mIGV4YWN0bHkgZm91ciBjb2x1bW5zOigAAY0DB2Jsb2NrSWQBdwhiLTAwMDAwOIcBjQMDCmNvZGVfYmxvY2sHAAGyAwYEAAGzAwVjb2RlCigAAbIDB2Jsb2NrSWQBdwhiLTAwMDAwOYcBsgMDCXBhcmFncmFwaAcAAboDBgQAAbsDBkFmdGVyLigAAboDB2Jsb2NrSWQBdwhiLTAwMDAxMIcBugMDCXBhcmFncmFwaAcAAcMDBgQAAcQDHkEgdGFiIHBhc3QgdGhlIGNvZGUncyBjb2x1bW5zOigAAcMDB2Jsb2NrSWQBdwhiLTAwMDAxMYcBwwMDCmNvZGVfYmxvY2sHAAHkAwYEAAHlAwZjb2RlCgkoAAHkAwdibG9ja0lkAXcIYi0wMDAwMTKHAeQDAwlwYXJhZ3JhcGgHAAHtAwYEAAHuAwZBZnRlci4oAAHtAwdibG9ja0lkAXcIYi0wMDAwMTOHAe0DAwpibG9ja3F1b3RlBwAB9gMDCmNvZGVfYmxvY2sHAAH3AwYEAAH4Aw4gICAgICB4CiAgIAogICgAAfcDB2Jsb2NrSWQBdwhiLTAwMDAxNYcB9wMDCXBhcmFncmFwaAcAAYgEBgQAAYkEDUluIHRoZSBxdW90ZS4oAAGIBAdibG9ja0lkAXcIYi0wMDAwMTYoAAH2AwdibG9ja0lkAXcIYi0wMDAwMTSHAfYDAwtidWxsZXRfbGlzdAcAAZkEAwlsaXN0X2l0ZW0HAAGaBAMJcGFyYWdyYXBoBwABmwQGBAABnAQBYSgAAZsEB2Jsb2NrSWQBdwhiLTAwMDAxOYcBmwQDCmNvZGVfYmxvY2sHAAGfBAYEAAGgBAogICAgeAogIAogKAABnwQHYmxvY2tJZAF3CGItMDAwMDIwhwGfBAMJcGFyYWdyYXBoBwABrAQGBAABrQQMSW4gdGhlIGl0ZW0uKAABrAQHYmxvY2tJZAF3CGItMDAwMDIxKAABmgQFbGFiZWwBdwPigKIoAAGaBAhsaXN0VHlwZQF3BmJ1bGxldCgAAZoEBnNwcmVhZAF4KAABmgQHYmxvY2tJZAF3CGItMDAwMDE4KAABmQQGc3ByZWFkAXkoAAGZBAdibG9ja0lkAXcIYi0wMDAwMTeHAZkEAwlwYXJhZ3JhcGgHAAHBBAYEAAHCBAVOZXh0LigAAcEEB2Jsb2NrSWQBdwhiLTAwMDAyMocBwQQDDG9yZGVyZWRfbGlzdAcAAckEAwlsaXN0X2l0ZW0HAAHKBAMJcGFyYWdyYXBoBwABywQGBAABzAQBYSgAAcsEB2Jsb2NrSWQBdwhiLTAwMDAyNYcBywQDCmNvZGVfYmxvY2sHAAHPBAYEAAHQBAggICAgeAogICgAAc8EB2Jsb2NrSWQBdwhiLTAwMDAyNocBzwQDCXBhcmFncmFwaAcAAdoEBgQAAdsEDEluIHRoZSBpdGVtLigAAdoEB2Jsb2NrSWQBdwhiLTAwMDAyNygAAcoEBWxhYmVsAXcD4oCiKAABygQIbGlzdFR5cGUBdwZidWxsZXQoAAHKBAZzcHJlYWQBeCgAAcoEB2Jsb2NrSWQBdwhiLTAwMDAyNCgAAckEBW9yZGVyAX0BKAAByQQGc3ByZWFkAXkoAAHJBAdibG9ja0lkAXcIYi0wMDAwMjOHAckEAwlwYXJhZ3JhcGgHAAHwBAYEAAHxBAVOZXh0LigAAfAEB2Jsb2NrSWQBdwhiLTAwMDAyOIcB8AQDC2J1bGxldF9saXN0BwAB+AQDCWxpc3RfaXRlbQcAAfkEAwlwYXJhZ3JhcGgHAAH6BAYEAAH7BAFhKAAB+gQHYmxvY2tJZAF3CGItMDAwMDMxhwH6BAMLYnVsbGV0X2xpc3QHAAH+BAMJbGlzdF9pdGVtBwAB/wQDCXBhcmFncmFwaAcAAYAFBgQAAYEFAWIoAAGABQdibG9ja0lkAXcIYi0wMDAwMzSHAYAFAwpjb2RlX2Jsb2NrBwABhAUGBAABhQUMICAgIHgKICAgICAgKAABhAUHYmxvY2tJZAF3CGItMDAwMDM1KAAB/wQFbGFiZWwBdwPigKIoAAH/BAhsaXN0VHlwZQF3BmJ1bGxldCgAAf8EBnNwcmVhZAF4KAAB/wQHYmxvY2tJZAF3CGItMDAwMDMzKAAB/gQGc3ByZWFkAXkoAAH+BAdibG9ja0lkAXcIYi0wMDAwMzIoAAH5BAVsYWJlbAF3A+KAoigAAfkECGxpc3RUeXBlAXcGYnVsbGV0KAAB+QQGc3ByZWFkAXkoAAH5BAdibG9ja0lkAXcIYi0wMDAwMzAoAAH4BAZzcHJlYWQBeSgAAfgEB2Jsb2NrSWQBdwhiLTAwMDAyOYcB+AQDCXBhcmFncmFwaAcAAZ8FBgQAAaAFBU5leHQuKAABnwUHYmxvY2tJZAF3CGItMDAwMDM2hwGfBQMLYnVsbGV0X2xpc3QHAAGnBQMJbGlzdF9pdGVtBwABqAUDCXBhcmFncmFwaAcAAakFBgQAAaoFAWEoAAGpBQdibG9ja0lkAXcIYi0wMDAwMzmHAakFAwpibG9ja3F1b3RlBwABrQUDCmNvZGVfYmxvY2sHAAGuBQYEAAGvBQR4CiAgKAABrgUHYmxvY2tJZAF3CGItMDAwMDQxKAABrQUHYmxvY2tJZAF3CGItMDAwMDQwKAABqAUFbGFiZWwBdwPigKIoAAGoBQhsaXN0VHlwZQF3BmJ1bGxldCgAAagFBnNwcmVhZAF4KAABqAUHYmxvY2tJZAF3CGItMDAwMDM4KAABpwUGc3ByZWFkAXkoAAGnBQdibG9ja0lkAXcIYi0wMDAwMzeHAacFAwlwYXJhZ3JhcGgHAAG8BQYEAAG9BQVOZXh0LigAAbwFB2Jsb2NrSWQBdwhiLTAwMDA0MocBvAUDB2NhbGxvdXQHAAHEBQMKY29kZV9ibG9jawcAAcUFBgQAAcYFB2NvZGUKICAoAAHFBQdibG9ja0lkAXcIYi0wMDAwNDQoAAHEBQRraW5kAXcEbm90ZSgAAcQFBXRpdGxlAXcBVCgAAcQFB2Jsb2NrSWQBdwhiLTAwMDA0M4cBxAUDCXBhcmFncmFwaAcAAdIFBgQAAdMFCEZvb3Rub3RlhwHTBQMSZm9vdG5vdGVfcmVmZXJlbmNlKAAB3AUFbGFiZWwBdwFxhwHcBQYEAAHeBQEuKAAB0gUHYmxvY2tJZAF3CGItMDAwMDQ1hwHSBQMTZm9vdG5vdGVfZGVmaW5pdGlvbgcAAeEFAwlwYXJhZ3JhcGgHAAHiBQYEAAHjBQFhKAAB4gUHYmxvY2tJZAF3CGItMDAwMDQ3hwHiBQMKY29kZV9ibG9jawcAAeYFBgQAAecFDCAgeAogICAgCiAgICgAAeYFB2Jsb2NrSWQBdwhiLTAwMDA0OIcB5gUDCXBhcmFncmFwaAcAAfUFBgQAAfYFAXkoAAH1BQdibG9ja0lkAXcIYi0wMDAwNDkoAAHhBQVsYWJlbAF3AXEoAAHhBQdibG9ja0lkAXcIYi0wMDAwNDaHAeEFAwlwYXJhZ3JhcGgHAAH7BQYEAAH8BUBDb2RlIHJpZ2h0IGFmdGVyIGEgbGlzdCBvciBhIHF1b3RlIGtlZXBzIG5vbmUsIGFzIG1haW4gcmVhZHMgaXQ6KAAB+wUHYmxvY2tJZAF3CGItMDAwMDUwhwH7BQMMb3JkZXJlZF9saXN0BwABvgYDCWxpc3RfaXRlbQcAAb8GAwlwYXJhZ3JhcGgHAAHABgYEAAHBBgFhKAABwAYHYmxvY2tJZAF3CGItMDAwMDUzKAABvwYFbGFiZWwBdwPigKIoAAG/BghsaXN0VHlwZQF3BmJ1bGxldCgAAb8GBnNwcmVhZAF5KAABvwYHYmxvY2tJZAF3CGItMDAwMDUyKAABvgYFb3JkZXIBfaQBKAABvgYGc3ByZWFkAXkoAAG+BgdibG9ja0lkAXcIYi0wMDAwNTGHAb4GAwpjb2RlX2Jsb2NrBwABywYGBAABzAYBeCgAAcsGB2Jsb2NrSWQBdwhiLTAwMDA1NIcBywYDCXBhcmFncmFwaAcAAc8GBgQAAdAGBkFmdGVyLigAAc8GB2Jsb2NrSWQBdwhiLTAwMDA1NYcBzwYDCmJsb2NrcXVvdGUHAAHYBgMHaGVhZGluZwcAAdkGBgQAAdoGAWgoAAHZBgJpZAF3ACgAAdkGBWxldmVsAX0BKAAB2QYHYmxvY2tJZAF3CGItMDAwMDU3KAAB2AYHYmxvY2tJZAF3CGItMDAwMDU2hwHYBgMKY29kZV9ibG9jawcAAeAGBgQAAeEGAXgoAAHgBgdibG9ja0lkAXcIYi0wMDAwNTiHAeAGAwlwYXJhZ3JhcGgHAAHkBgYEAAHlBgRFbmQuKAAB5AYHYmxvY2tJZAF3CGItMDAwMDU5AA==",
-    "rendered_by_milkdown": "Indented code keeps the whitespace-only lines after it that hold four columns or more past where its container's content starts, and any shorter blank lines between them; a list item measures from its content, a footnote definition from its own start.\n\nTop level, before a paragraph:\n\n```\n      x\n    \n   \n```\n\nAfter.\n\nTop level, one line of exactly four columns, then a blank line:\n\n```\ncode\n```\n\nAfter.\n\nTwo lines of exactly four columns:\n\n```\ncode\n\n```\n\nAfter.\n\nA tab past the code's columns:\n\n```\ncode\n\t\n```\n\nAfter.\n\n> ```\n>       x\n>    \n>   \n> ```\n>\n> In the quote.\n\n* a\n\n  ```\n      x\n    \n   \n  ```\n\n  In the item.\n\nNext.\n\n1. a\n\n   ```\n       x\n     \n   ```\n\n   In the item.\n\nNext.\n\n* a\n  * b\n\n    ```\n        x\n          \n    ```\n\nNext.\n\n* a\n\n  > ```\n  > x\n  >   \n  > ```\n\nNext.\n\n:::callout{#b-000043 kind=\"note\" title=\"T\"}\n```\ncode\n  \n```\n:::\n\nFootnote[^q].\n\n[^q]: a\n\n    ```\n      x\n        \n       \n    ```\n\n    y\n\nCode right after a list or a quote keeps none, as main reads it:\n\n100. a\n\n```\nx\n```\n\nAfter.\n\n> # h\n\n```\nx\n```\n\nEnd.\n",
+    "rendered_by_milkdown": "Indented code keeps the whitespace-only lines after it that hold four columns or more past where its container's content starts, and any shorter blank lines between them; a list item measures from its content, a footnote definition from its own start.\n\nTop level, before a paragraph:\n\n```\n      x\n    \n   \n```\n\nAfter.\n\nTop level, one line of exactly four columns, then a blank line:\n\n```\ncode\n```\n\nAfter.\n\nTwo lines of exactly four columns:\n\n```\ncode\n\n```\n\nAfter.\n\nA tab past the code's columns:\n\n```\ncode\n\t\n```\n\nAfter.\n\n> ```\n>       x\n>    \n>   \n> ```\n>\n> In the quote.\n\n* a\n\n  ```\n      x\n    \n   \n  ```\n\n  In the item.\n\nNext.\n\n1. a\n\n   ```\n       x\n     \n   ```\n\n   In the item.\n\nNext.\n\n* a\n  * b\n\n    ```\n        x\n          \n    ```\n\nNext.\n\n* a\n\n  > ```\n  > x\n  >   \n  > ```\n\nNext.\n\n:::callout{#b-000043 kind=\"note\" title=\"T\"}\n```\ncode\n  \n```\n:::\n\nFootnote[^q].\n\n[^q]: a\n\n    ```\n      x\n    \n   \n    ```\n\n    y\n\nCode right after a list or a quote keeps none, as main reads it:\n\n100. a\n\n```\nx\n```\n\nAfter.\n\n> # h\n\n```\nx\n```\n\nEnd.\n",
     "reading": {
       "tables": [],
       "paragraphs": [
@@ -44523,7 +44787,7 @@
       ]
     },
     "yjs_update_v1_b64": "AeUBAQAHAQtwcm9zZW1pcnJvcgMJcGFyYWdyYXBoBwABAAYEAAEBaENvZGUgaW4gbGlzdCBpdGVtcyB3aG9zZSBibGFuayBsaW5lcyBob2xkIG1vcmUgdGhhbiB0aGUgaXRlbSdzIGluZGVudGF0aW9uLCBzb21lIGluIGZvb3Rub3RlIGRlZmluaXRpb25zhwEBAxJmb290bm90ZV9yZWZlcmVuY2UoAAFqBWxhYmVsAXcBcYcBagMSZm9vdG5vdGVfcmVmZXJlbmNlKAABbAVsYWJlbAF3AXSHAWwGBAABbgEuKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADC2J1bGxldF9saXN0BwABcQMJbGlzdF9pdGVtBwABcgMJcGFyYWdyYXBoBwABcwYEAAF0AWEoAAFzB2Jsb2NrSWQBdwhiLTAwMDAwNIcBcwMKY29kZV9ibG9jawcAAXcGBAABeAZjCiAgCmQoAAF3B2Jsb2NrSWQBdwhiLTAwMDAwNSgAAXIFbGFiZWwBdwPigKIoAAFyCGxpc3RUeXBlAXcGYnVsbGV0KAABcgZzcHJlYWQBeCgAAXIHYmxvY2tJZAF3CGItMDAwMDAzKAABcQZzcHJlYWQBeSgAAXEHYmxvY2tJZAF3CGItMDAwMDAyhwFxAwlwYXJhZ3JhcGgHAAGGAQYEAAGHAQVOZXh0LigAAYYBB2Jsb2NrSWQBdwhiLTAwMDAwNocBhgEDC2J1bGxldF9saXN0BwABjgEDCWxpc3RfaXRlbQcAAY8BAwlwYXJhZ3JhcGgHAAGQAQYEAAGRAQFhKAABkAEHYmxvY2tJZAF3CGItMDAwMDA5hwGQAQMKY29kZV9ibG9jawcAAZQBBgQAAZUBBWMKCQpkKAABlAEHYmxvY2tJZAF3CGItMDAwMDEwKAABjwEFbGFiZWwBdwPigKIoAAGPAQhsaXN0VHlwZQF3BmJ1bGxldCgAAY8BBnNwcmVhZAF4KAABjwEHYmxvY2tJZAF3CGItMDAwMDA4KAABjgEGc3ByZWFkAXkoAAGOAQdibG9ja0lkAXcIYi0wMDAwMDeHAY4BAwlwYXJhZ3JhcGgHAAGiAQYEAAGjAQVOZXh0LigAAaIBB2Jsb2NrSWQBdwhiLTAwMDAxMYcBogEDC2J1bGxldF9saXN0BwABqgEDCWxpc3RfaXRlbQcAAasBAwlwYXJhZ3JhcGgHAAGsAQYEAAGtAQFhKAABrAEHYmxvY2tJZAF3CGItMDAwMDE0hwGsAQMKY29kZV9ibG9jawcAAbABBgQAAbEBCGMKICAgIApkKAABsAEHYmxvY2tJZAF3CGItMDAwMDE1KAABqwEFbGFiZWwBdwPigKIoAAGrAQhsaXN0VHlwZQF3BmJ1bGxldCgAAasBBnNwcmVhZAF4KAABqwEHYmxvY2tJZAF3CGItMDAwMDEzKAABqgEGc3ByZWFkAXkoAAGqAQdibG9ja0lkAXcIYi0wMDAwMTKHAaoBAwlwYXJhZ3JhcGgHAAHBAQYEAAHCAQVOZXh0LigAAcEBB2Jsb2NrSWQBdwhiLTAwMDAxNocBwQEDDG9yZGVyZWRfbGlzdAcAAckBAwlsaXN0X2l0ZW0HAAHKAQMJcGFyYWdyYXBoBwABywEGBAABzAEBYSgAAcsBB2Jsb2NrSWQBdwhiLTAwMDAxOYcBywEDCmNvZGVfYmxvY2sHAAHPAQYEAAHQAQhjCiAgICAKZCgAAc8BB2Jsb2NrSWQBdwhiLTAwMDAyMCgAAcoBBWxhYmVsAXcD4oCiKAABygEIbGlzdFR5cGUBdwZidWxsZXQoAAHKAQZzcHJlYWQBeCgAAcoBB2Jsb2NrSWQBdwhiLTAwMDAxOCgAAckBBW9yZGVyAX0BKAAByQEGc3ByZWFkAXkoAAHJAQdibG9ja0lkAXcIYi0wMDAwMTeHAckBAwlwYXJhZ3JhcGgHAAHhAQYEAAHiAQVOZXh0LigAAeEBB2Jsb2NrSWQBdwhiLTAwMDAyMYcB4QEDC2J1bGxldF9saXN0BwAB6QEDCWxpc3RfaXRlbQcAAeoBAwlwYXJhZ3JhcGgHAAHrAQYEAAHsAQFhKAAB6wEHYmxvY2tJZAF3CGItMDAwMDI0hwHrAQMLYnVsbGV0X2xpc3QHAAHvAQMJbGlzdF9pdGVtBwAB8AEDCXBhcmFncmFwaAcAAfEBBgQAAfIBAWIoAAHxAQdibG9ja0lkAXcIYi0wMDAwMjeHAfEBAwpjb2RlX2Jsb2NrBwAB9QEGBAAB9gEHYwogICAKZCgAAfUBB2Jsb2NrSWQBdwhiLTAwMDAyOCgAAfABBWxhYmVsAXcD4oCiKAAB8AEIbGlzdFR5cGUBdwZidWxsZXQoAAHwAQZzcHJlYWQBeCgAAfABB2Jsb2NrSWQBdwhiLTAwMDAyNigAAe8BBnNwcmVhZAF5KAAB7wEHYmxvY2tJZAF3CGItMDAwMDI1KAAB6gEFbGFiZWwBdwPigKIoAAHqAQhsaXN0VHlwZQF3BmJ1bGxldCgAAeoBBnNwcmVhZAF5KAAB6gEHYmxvY2tJZAF3CGItMDAwMDIzKAAB6QEGc3ByZWFkAXkoAAHpAQdibG9ja0lkAXcIYi0wMDAwMjKHAekBAwlwYXJhZ3JhcGgHAAGLAgYEAAGMAgVOZXh0LigAAYsCB2Jsb2NrSWQBdwhiLTAwMDAyOYcBiwIDCmJsb2NrcXVvdGUHAAGTAgMLYnVsbGV0X2xpc3QHAAGUAgMJbGlzdF9pdGVtBwABlQIDCXBhcmFncmFwaAcAAZYCBgQAAZcCAWEoAAGWAgdibG9ja0lkAXcIYi0wMDAwMzOHAZYCAwpjb2RlX2Jsb2NrBwABmgIGBAABmwIGYwogIApkKAABmgIHYmxvY2tJZAF3CGItMDAwMDM0KAABlQIFbGFiZWwBdwPigKIoAAGVAghsaXN0VHlwZQF3BmJ1bGxldCgAAZUCBnNwcmVhZAF4KAABlQIHYmxvY2tJZAF3CGItMDAwMDMyKAABlAIGc3ByZWFkAXkoAAGUAgdibG9ja0lkAXcIYi0wMDAwMzEoAAGTAgdibG9ja0lkAXcIYi0wMDAwMzCHAZMCAwlwYXJhZ3JhcGgHAAGqAgYEAAGrAgVOZXh0LigAAaoCB2Jsb2NrSWQBdwhiLTAwMDAzNYcBqgIDC2J1bGxldF9saXN0BwABsgIDCWxpc3RfaXRlbQcAAbMCAwlwYXJhZ3JhcGgHAAG0AgYEAAG1AgFhKAABtAIHYmxvY2tJZAF3CGItMDAwMDM4hwG0AgMKY29kZV9ibG9jawcAAbgCBgQAAbkCBmMKICAKZCgAAbgCB2Jsb2NrSWQBdwhiLTAwMDAzOSgAAbMCBWxhYmVsAXcD4oCiKAABswIIbGlzdFR5cGUBdwZidWxsZXQoAAGzAgZzcHJlYWQBeCgAAbMCB2Jsb2NrSWQBdwhiLTAwMDAzNygAAbICBnNwcmVhZAF5KAABsgIHYmxvY2tJZAF3CGItMDAwMDM2hwGyAgMJcGFyYWdyYXBoBwABxwIGBAAByAIFTmV4dC4oAAHHAgdibG9ja0lkAXcIYi0wMDAwNDCHAccCAwtidWxsZXRfbGlzdAcAAc8CAwlsaXN0X2l0ZW0HAAHQAgMJcGFyYWdyYXBoBwAB0QIGBAAB0gIBYSgAAdECB2Jsb2NrSWQBdwhiLTAwMDA0M4cB0QIDCmNvZGVfYmxvY2sHAAHVAgYEAAHWAgRjCiAgKAAB1QIHYmxvY2tJZAF3CGItMDAwMDQ0KAAB0AIFbGFiZWwBdwPigKIoAAHQAghsaXN0VHlwZQF3BmJ1bGxldCgAAdACBnNwcmVhZAF4KAAB0AIHYmxvY2tJZAF3CGItMDAwMDQyKAABzwIGc3ByZWFkAXkoAAHPAgdibG9ja0lkAXcIYi0wMDAwNDGHAc8CAwlwYXJhZ3JhcGgHAAHiAgYEAAHjAgVOZXh0LigAAeICB2Jsb2NrSWQBdwhiLTAwMDA0NYcB4gIDCmJsb2NrcXVvdGUHAAHqAgMLYnVsbGV0X2xpc3QHAAHrAgMJbGlzdF9pdGVtBwAB7AIDCXBhcmFncmFwaAcAAe0CBgQAAe4CAWEoAAHtAgdibG9ja0lkAXcIYi0wMDAwNDmHAe0CAxNmb290bm90ZV9kZWZpbml0aW9uBwAB8QIDCmNvZGVfYmxvY2sHAAHyAgYEAAHzAgpjCiAgICAgIApkKAAB8gIHYmxvY2tJZAF3CGItMDAwMDUxKAAB8QIFbGFiZWwBdwFxKAAB8QIHYmxvY2tJZAF3CGItMDAwMDUwKAAB7AIFbGFiZWwBdwPigKIoAAHsAghsaXN0VHlwZQF3BmJ1bGxldCgAAewCBnNwcmVhZAF5KAAB7AIHYmxvY2tJZAF3CGItMDAwMDQ4KAAB6wIGc3ByZWFkAXkoAAHrAgdibG9ja0lkAXcIYi0wMDAwNDcoAAHqAgdibG9ja0lkAXcIYi0wMDAwNDaHAeoCAwlwYXJhZ3JhcGgHAAGIAwYEAAGJAwVOZXh0LigAAYgDB2Jsb2NrSWQBdwhiLTAwMDA1MocBiAMDC2J1bGxldF9saXN0BwABkAMDCWxpc3RfaXRlbQcAAZEDAwlwYXJhZ3JhcGgHAAGSAwYEAAGTAwFhKAABkgMHYmxvY2tJZAF3CGItMDAwMDU1hwGSAwMTZm9vdG5vdGVfZGVmaW5pdGlvbgcAAZYDAwpjb2RlX2Jsb2NrBwABlwMGBAABmAMLYwogICAgICAgCmQoAAGXAwdibG9ja0lkAXcIYi0wMDAwNTcoAAGWAwVsYWJlbAF3AXQoAAGWAwdibG9ja0lkAXcIYi0wMDAwNTYoAAGRAwVsYWJlbAF3A+KAoigAAZEDCGxpc3RUeXBlAXcGYnVsbGV0KAABkQMGc3ByZWFkAXgoAAGRAwdibG9ja0lkAXcIYi0wMDAwNTQoAAGQAwZzcHJlYWQBeSgAAZADB2Jsb2NrSWQBdwhiLTAwMDA1MwA=",
-    "rendered_by_milkdown": "Code in list items whose blank lines hold more than the item's indentation, some in footnote definitions[^q][^t].\n\n* a\n\n  ```\n  c\n    \n  d\n  ```\n\nNext.\n\n* a\n\n  ```\n  c\n  \t\n  d\n  ```\n\nNext.\n\n* a\n\n  ```\n  c\n      \n  d\n  ```\n\nNext.\n\n1. a\n\n   ```\n   c\n       \n   d\n   ```\n\nNext.\n\n* a\n  * b\n\n    ```\n    c\n       \n    d\n    ```\n\nNext.\n\n> * a\n>\n>   ```\n>   c\n>     \n>   d\n>   ```\n\nNext.\n\n* a\n\n  ```\n  c\n    \n  d\n  ```\n\nNext.\n\n* a\n\n  ```\n  c\n    \n  ```\n\nNext.\n\n> * a\n>   [^q]: ```\n>       c\n>             \n>       d\n>       ```\n\nNext.\n\n* a\n\n  [^t]: ```\n      c\n             \n      d\n      ```\n",
+    "rendered_by_milkdown": "Code in list items whose blank lines hold more than the item's indentation, some in footnote definitions[^q][^t].\n\n* a\n\n  ```\n  c\n    \n  d\n  ```\n\nNext.\n\n* a\n\n  ```\n  c\n  \t\n  d\n  ```\n\nNext.\n\n* a\n\n  ```\n  c\n      \n  d\n  ```\n\nNext.\n\n1. a\n\n   ```\n   c\n       \n   d\n   ```\n\nNext.\n\n* a\n  * b\n\n    ```\n    c\n       \n    d\n    ```\n\nNext.\n\n> * a\n>\n>   ```\n>   c\n>     \n>   d\n>   ```\n\nNext.\n\n* a\n\n  ```\n  c\n    \n  d\n  ```\n\nNext.\n\n* a\n\n  ```\n  c\n    \n  ```\n\nNext.\n\n> * a\n>   [^q]: ```\n>       c\n>         \n>       d\n>       ```\n\nNext.\n\n* a\n\n  [^t]: ```\n      c\n         \n      d\n      ```\n",
     "reading": {
       "tables": [],
       "paragraphs": [
@@ -94439,6 +94703,79 @@
           "strong": [],
           "struck": [],
           "text": "foo"
+        }
+      ]
+    }
+  },
+  {
+    "name": "task-words-then-a-paragraph",
+    "markdown": "- [ ] Gone\n\n  After\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": true,
+                "checked": false,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Gone"
+                    }
+                  ]
+                },
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "After"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AREBAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIGBAABAwRHb25lKAABAgdibG9ja0lkAXcIYi0wMDAwMDOHAQIDCXBhcmFncmFwaAcAAQkGBAABCgVBZnRlcigAAQkHYmxvY2tJZAF3CGItMDAwMDA0KAABAQVsYWJlbAF3A+KAoigAAQEIbGlzdFR5cGUBdwZidWxsZXQoAAEBBnNwcmVhZAF4KAABAQdjaGVja2VkAXkoAAEBB2Jsb2NrSWQBdwhiLTAwMDAwMigAAQAGc3ByZWFkAXkoAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMQA=",
+    "rendered_by_milkdown": "* [ ] Gone\n\n  After\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Gone"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After"
         }
       ]
     }

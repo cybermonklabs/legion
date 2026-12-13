@@ -663,8 +663,18 @@ func corpusSkips(file string, markdown []byte) bool {
 // the file tests, so the next release's run writes the file through both builds again, with no
 // edit here.
 var corpusSkippedWhereTheReaderLacksTheFix = map[string]string{
-	"hard-breaks-before-inline-html.md": "the previous build writes a hard break before HTML that opens a block at the start of a line in a form that Go's reader refuses, the defect this build fixes, so its edit cannot keep this build's bytes for those blocks",
+	"empty-first-paragraph-in-a-quote.md": emptyFirstParagraphCrossing,
+	"empty-first-paragraph-item.md":       emptyFirstParagraphCrossing,
+	"empty-first-paragraph-ordered.md":    emptyFirstParagraphCrossing,
+	"hard-breaks-before-inline-html.md":   "the previous build writes a hard break before HTML that opens a block at the start of a line in a form that Go's reader refuses, the defect this build fixes, so its edit cannot keep this build's bytes for those blocks",
 }
+
+// emptyFirstParagraphCrossing is why the three corpus files of an item's empty first paragraph
+// before a paragraph are left out where the previous build reads: that build writes the item's
+// first paragraph as nothing, so its edit cannot keep this build's bytes for the item, and the
+// crossing of that class between two builds is the two-build writer witness's to report
+// (twobuild_writer_transition_test.go).
+const emptyFirstParagraphCrossing = "the previous build writes an item's empty first paragraph before a paragraph as nothing, so its edit cannot keep this build's `[]()` for it; the class's crossing between two builds is the two-build writer witness's to report"
 
 // skipsWhereTheReaderLacksTheFix is the reason this row leaves file out of the pairing of writer
 // and reader (corpusSkippedWhereTheReaderLacksTheFix), and whether it does.

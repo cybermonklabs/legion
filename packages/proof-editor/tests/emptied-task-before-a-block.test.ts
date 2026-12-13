@@ -83,9 +83,7 @@ for (const seed of [
   });
 }
 
-// A paragraph after the emptied task's first paragraph: no Markdown keeps the empty paragraph
-// before it, so the item reads back opening with `y`, as the Go renderer writes it (`- y`), but `y`
-// must stay inside the list.
+// A blank line after the empty link keeps the emptied task's two paragraphs separate.
 test("an emptied task keeps the paragraph it holds inside the list", async () => {
   const engine = await createHeadlessProof();
   await withMarksEditor(
@@ -100,13 +98,19 @@ test("an emptied task keeps the paragraph it holds inside the list", async () =>
         {
           type: "doc",
           children: [
-            { type: "bullet_list", children: [{ type: "list_item", children: ["paragraph:y"] }] },
+            {
+              type: "bullet_list",
+              children: [{ type: "list_item", children: ["paragraph:", "paragraph:y"] }],
+            },
           ],
         },
         {
           type: "doc",
           children: [
-            { type: "bullet_list", children: [{ type: "list_item", children: ["paragraph:y"] }] },
+            {
+              type: "bullet_list",
+              children: [{ type: "list_item", children: ["paragraph:", "paragraph:y"] }],
+            },
           ],
         },
       ]);

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -489,5 +490,82 @@ func TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith(t *testing.
 	}
 	if want := []StoredMisread{{Block: browserAligned.ID(), Kind: "table_cell alignment"}}; !slices.Equal(verdict.Excused, want) {
 		t.Errorf("excused %+v, want only the old alignment %+v", verdict.Excused, want)
+	}
+}
+
+// An edit that deletes a task's words before a paragraph of its own, or replaces them with hard
+// breaks, leaves a task whose first paragraph is written as nothing: the edit's settlement clears
+// its box (SettleDerived), its stored text is the plain item that writes the empty paragraph as an
+// empty link, and that text is judged to read back as the settled tree, which holds the empty
+// paragraph and After inside the item.
+func TestAnEditDeletingATasksWordsBeforeAParagraphIsStoredAsAPlainItem(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		edit treeEdit
+	}{
+		{"Gone deleted", deleting("Gone")},
+		{"Gone replaced by two hard breaks", insertingBreaks("Gone", 2, true, noSoftBreak)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			before, err := Parse("- [ ] Gone\n\n  After\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			EnsureBlockIDs(before)
+			previous, err := Render(before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc := cloneNode(before)
+			row.edit(t, doc)
+			settled := SettleDerived(before, doc, nil)
+			if checked, task := attrsOf[ListItemAttrs](settled.Children[0].Children[0].Attrs.Core).Checked.Get(); task {
+				t.Errorf("the settled item keeps its box, checked %v", checked)
+			}
+			rendered, err := Render(settled)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rendered != "- []()\n\n  After\n" {
+				t.Errorf("the settled tree is stored as %q, want %q", rendered, "- []()\n\n  After\n")
+			}
+			verdict, err := RefuseMisreadStored(before, previous, settled, rendered)
+			if err != nil || verdict.Refusal != nil {
+				t.Fatalf("the settled text %q was refused: %v, %v", rendered, verdict.Refusal, err)
+			}
+			back, err := Parse(rendered)
+			if err != nil {
+				t.Fatalf("Parse(%q): %v", rendered, err)
+			}
+			want := &Node{Type: "doc", Children: []*Node{bulletList(false, listItem(true, paragraph(""), paragraph("After")))}}
+			if got, wantTree := itemTreeOf(back), itemTreeOf(want); !reflect.DeepEqual(got, wantTree) {
+				t.Errorf("%q reads back as\n\t%s\nwant\n\t%s", rendered, got, wantTree)
+			}
+		})
+	}
+}
+
+// A block replacement that lands in a list item's only paragraph leaves that paragraph's empty
+// halves around the blocks it writes, and with halves the settlement drops each one that carries
+// no block id (dropUnwrittenHalves), the first too, though the item would write an empty first
+// paragraph before a paragraph: the halves hold nothing the write wrote.
+func TestASplicesEmptyHalfBeforeAParagraphInAnItemGoes(t *testing.T) {
+	t.Parallel()
+	before, err := Parse("- Body.\n- two\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	EnsureBlockIDs(before)
+	doc := cloneNode(before)
+	doc.Children[0].Children[0].Children = []*Node{paragraph(""), paragraph("a"), paragraph("b"), paragraph("")}
+	settled := AgreeWithReadBack(before, doc, 0, 0, true)
+	want := &Node{Type: "doc", Children: []*Node{bulletList(false, listItem(true, paragraph("a"), paragraph("b")), listItem(false, paragraph("two")))}}
+	if got, wantTree := itemTreeOf(settled), itemTreeOf(want); !reflect.DeepEqual(got, wantTree) {
+		t.Errorf("the settlement holds\n\t%s\nwant\n\t%s", got, wantTree)
+	}
+	if rendered := mustRender(t, settled); rendered != "- a\n\n  b\n- two\n" {
+		t.Errorf("the settlement renders as %q, want %q", rendered, "- a\n\n  b\n- two\n")
 	}
 }

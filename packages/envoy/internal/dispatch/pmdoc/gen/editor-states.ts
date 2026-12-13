@@ -3,8 +3,9 @@
 // transaction), under a name that says what the edit is.
 //
 // Markdown cannot hold some of the trees these edits leave, so no fixture holds them: a text's
-// trailing line feed, a paragraph's or a heading's trailing hard break, an item's empty first
-// paragraph before another block, a task's among them, and the spread an edit leaves on a list.
+// trailing line feed, a paragraph's or a heading's trailing hard break, the box of a task whose
+// first paragraph is empty, an item's second empty paragraph, and the spread an edit leaves on a
+// list.
 // Each group below makes one of the shapes whose writing compare-writers.ts lets the head change,
 // a text of spaces or tabs alone and the marks on it among them, in the places that decide how it
 // is written: a task, a quote, a list's first line, the line right after a table, a heading's
@@ -217,6 +218,108 @@ for (const [name, seed] of [
   ["a task before a paragraph", "- [ ] X\n\n  y\n"],
 ] as const)
   add(`X deleted (Backspace) from ${name}`, seed, deleted(["X"]));
+
+// An item's empty first paragraph, or one of hard breaks alone, before a paragraph that holds
+// words: a plain item, an emptied task and an emptied checked task, under each marker, at the top
+// level and in a quote; a sub-item, the first item of a sublist under an emptied item or right
+// after a table, a first paragraph of hard or soft line breaks alone, and a second empty paragraph
+// before the words; each tight and spread. The names are those writers_keep_tree_test.go gives
+// the same trees.
+for (const [marker, seed] of [
+  ["`-`", "- X\n\n  After\n"],
+  ["`*` right after a `-` list", "- A\n* X\n\n  After\n"],
+  ["`1.`", "1. X\n\n   After\n"],
+] as const) {
+  for (const [kind, box] of [
+    ["a plain item", ""],
+    ["an emptied task", "[ ] "],
+    ["an emptied checked task", "[x] "],
+  ] as const) {
+    const taskSeed = seed.replace("X", `${box}X`);
+    for (const tight of [true, false]) {
+      const name = `an empty first paragraph before After: ${kind} under ${marker}`;
+      add(`${name}, top level, ${tight ? "tight" : "spread"}`, taskSeed, deleted(["X"], tight));
+      add(
+        `${name}, in a quote, ${tight ? "tight" : "spread"}`,
+        quote(taskSeed),
+        deleted(["X"], tight)
+      );
+    }
+  }
+}
+for (const tight of [true, false]) {
+  const spread = tight ? "tight" : "spread";
+  for (const [where, seed, words] of [
+    ["a sub-item under words", "- P\n  - X\n\n    After\n", ["X"]],
+    ["the first item of a sublist under an emptied item", "- X\n  - Y\n\n    After\n", ["X", "Y"]],
+    ["two empty paragraphs", "- X\n\n  Y\n\n  After\n", ["X", "Y"]],
+  ] as const)
+    add(`an empty first paragraph before After: ${where}, ${spread}`, seed, deleted(words, tight));
+  for (const [name, breaks, soft] of [
+    ["one hard break", 1, undefined],
+    ["two hard breaks", 2, undefined],
+    ["one soft line break", 1, "first"],
+    ["a hard break and a soft line break", 2, "last"],
+  ] as const)
+    add(
+      `an empty first paragraph before After: a first paragraph of ${name} alone, ${spread}`,
+      "- X\n\n  After\n",
+      {
+        kind: "insert-breaks",
+        word: "X",
+        breaks,
+        empty: true,
+        softFirst: soft === "first",
+        softLast: soft === "last",
+        tighten: tight,
+      }
+    );
+}
+add(
+  "an empty first paragraph before After: the first item of a sublist right after a table in an item, tight",
+  "- P\n\n  | a |\n  | - |\n  | b |\n\n  - X\n\n    After\n",
+  deleted(["X"], true)
+);
+for (const [what, seed] of [
+  ["a sublist", "- X\n\n  After\n\n  - c\n"],
+  ["a code block", "- X\n\n  After\n\n  ```\n  x\n  ```\n"],
+] as const)
+  add(
+    `an empty first paragraph before After: an item holding ${what} after After, tight`,
+    seed,
+    deleted(["X"], true)
+  );
+
+// The seeds of cmd/dispatch's two-build witness, under the names writers_keep_tree_test.go gives
+// them: the class in and out of a quote, and around it a list item with words then a paragraph,
+// and a sublist right after words and right after a table, its only item holding words or an
+// emptied task's empty paragraph.
+for (const [name, seed, words, tight] of [
+  ["words-then-a-paragraph", "- Words\n\n  After\n", [], false],
+  ["class-tight", "- X\n\n  After\n", ["X"], true],
+  ["class-spread", "- X\n\n  After\n", ["X"], false],
+  ["class-in-a-quote-tight", "> - X\n>\n>   After\n", ["X"], true],
+  ["class-in-a-quote-spread", "> - X\n>\n>   After\n", ["X"], false],
+  ["two-empty-paragraphs", "- X\n\n  Y\n\n  After\n", ["X", "Y"], true],
+  ["task-words-deleted", "- [ ] X\n\n  After\n", ["X"], true],
+  ["seam-after-words", "- Words\n  - X\n", [], true],
+  ["seam-after-words-emptied-task", "- Words\n  - [ ] X\n", ["X"], true],
+  ["seam-after-a-table", "- Words\n\n  | a |\n  | - |\n  | b |\n\n  - X\n", [], true],
+  [
+    "seam-after-a-table-emptied-task",
+    "- Words\n\n  | a |\n  | - |\n  | b |\n\n  - [ ] X\n",
+    ["X"],
+    true,
+  ],
+] as const)
+  add(`two-build witness seed: ${name}`, seed, deleted(words, tight));
+add("two-build witness seed: hard-break-first", "- X\n\n  After\n", {
+  kind: "insert-breaks",
+  word: "X",
+  breaks: 1,
+  empty: true,
+  tighten: true,
+});
 
 // Selecting a task's words and typing a space or a tab keeps its box and every block under it.
 const spaceTasks = [

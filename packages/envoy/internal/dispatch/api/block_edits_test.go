@@ -847,7 +847,7 @@ func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
 		{"a list in a list item holding two paragraphs", longItem, "- a", "Intro.\n\n- - a\n\n  more\n- two\n"},
 		{"a list in an ordered item", ordered, "- a", "Intro.\n\n1. - a\n2. two\n"},
 		{"nothing in a list item", listItem, "", "Intro.\n\n- \n- two\n"},
-		{"nothing in a list item holding two paragraphs", longItem, "", "Intro.\n\n- more\n- two\n"},
+		{"nothing in a list item holding two paragraphs", longItem, "", "Intro.\n\n- []()\n\n  more\n- two\n"},
 		{"nothing in a list item holding a nested list", nestedItem, "", "Intro.\n\n- - nested\n- two\n"},
 		{"a heading in a list item holding a nested list", nestedItem, "# H", "Intro.\n\n- # H\n  - nested\n- two\n"},
 		{"code in a list item holding a nested list", nestedItem, "```\nc\n```", "Intro.\n\n- ```\n  c\n  ```\n  - nested\n- two\n"},

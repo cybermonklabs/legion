@@ -101,7 +101,7 @@ func (r *renderer) itemBelowQuotes() *Node {
 
 func (r *renderer) inTightItemBelowQuotes() bool {
 	item := r.itemBelowQuotes()
-	return item != nil && !listSpread(item).Value()
+	return item != nil && !itemSpread(item)
 }
 
 // emptyCodeWrittenBare reports whether an empty code block is written as its fences alone, with no
@@ -109,10 +109,10 @@ func (r *renderer) inTightItemBelowQuotes() bool {
 // footnote definition, where both parsers keep that line as the code's text, and in a typed block in
 // a list item, where it is a blank line the browser editor reads as spacing the nearest item. That
 // line is written there, as the writer before sjawhar/legion#1464 wrote it, where the nearest
-// item is spread and goldmark's looseness, which this parser leaves that item's list to, reads
-// the list's spread as it is (loosenessReadsSpread), unless the document holds a shape this
-// parser cannot decide the spacing of (browserOnlyShape), where it is refused: render writes
-// such a document again with the fences alone (bareEmptyCode).
+// item is written spread (itemSpread) and goldmark's looseness, which this parser leaves that
+// item's list to, reads the list's spread as it is (loosenessReadsSpread), unless the document
+// holds a shape this parser cannot decide the spacing of (browserOnlyShape), where it is refused:
+// render writes such a document again with the fences alone (bareEmptyCode).
 func (r *renderer) emptyCodeWrittenBare() bool {
 	typed := false
 	for index := len(r.scopes) - 1; index >= 0; index-- {
@@ -125,7 +125,7 @@ func (r *renderer) emptyCodeWrittenBare() bool {
 			if !typed {
 				continue
 			}
-			if r.bareEmptyCode || !listSpread(r.scopes[index].node).Value() || !r.scopes[index].listReadsLoose {
+			if r.bareEmptyCode || !itemSpread(r.scopes[index].node) || !r.scopes[index].listReadsLoose {
 				return true
 			}
 			r.wroteBlankEmptyCode = true

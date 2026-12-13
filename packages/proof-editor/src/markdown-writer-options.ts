@@ -2,6 +2,7 @@
  * The handlers and joins both Proof Markdown writers give remark-stringify. `proofMark` and
  * `dispatchMark` write record marks; `hardBreakHandlers` keep breaks before HTML and omit final
  * breaks; `autolinkHandlers` write an autolink's address without escapes;
+ * `codeInDefinitionHandlers` keep definition indentation out of whitespace-only code text;
  * `nonInterruptingSublistJoin` keeps a list item's blocks inside it and apart where needed.
  * Strong, emphasis and delete marks containing only spaces or tabs write character references,
  * with neighbouring characters encoded where needed. Around such a strong or emphasis mark, the
@@ -15,10 +16,9 @@
  * them outside it. Sharing these options keeps both writers from drifting.
  * A handler given here replaces the one a remark plugin installs for the same node type as an
  * extension of the writer, since remark-stringify's options win over its extensions: the delete
- * wrapper writes every delete through the handler remark-gfm installs
- * (`gfmStrikethroughToMarkdown`'s), and no other node type here is one an extension of either
- * writer installs a handler for, so the directive-like-line escape (./directive-like-lines.ts)
- * keeps its `heading` and `paragraph` handlers.
+ * and footnote definition wrappers call remark-gfm's own handlers. No other node type here is one
+ * an extension of either writer installs a handler for, so the directive-like-line escape
+ * (./directive-like-lines.ts) keeps its `heading` and `paragraph` handlers.
  *
  * A mark of spaces or tabs alone must reach these handlers intact: the @milkdown/transformer patch
  * keeps its spaces and tabs inside the mark while the editor's tree becomes mdast, before remark
@@ -34,6 +34,7 @@ import {
 } from "mdast-util-to-markdown";
 import { unicodePunctuation, unicodeWhitespace } from "micromark-util-character";
 import { autolinkHandlers } from "./autolink-address.js";
+import { codeInDefinitionHandlers } from "./code-in-definition.js";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 import { hardBreakHandlers, indexIn } from "./hard-break-before-html.js";
@@ -531,6 +532,7 @@ export function markdownWriterOptions(previous: Options = {}) {
       ...hardBreakHandlers,
       // An autolink's address is written without escapes (./autolink-address.ts).
       ...autolinkHandlers,
+      ...codeInDefinitionHandlers(previous.handlers?.code ?? defaultHandlers.code),
       root: ((node, parent, state, info) => {
         removeEmptyTextsBeforeSpaceMarks(node);
         attention.select(node, state, info);
