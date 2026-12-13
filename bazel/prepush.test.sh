@@ -347,6 +347,8 @@ class ConsumerBoundary(unittest.TestCase):
                 self.assertTrue(all(row['env']['CI_COMPARISON_KIND'] == 'none' and row['env']['LEGION_BASE_SHA'] is None
                                     for row in self.tests))
                 self.assertFalse((root / 'affected.log').exists())
+                self.assertEqual((root / 'evidence/select/base.txt').read_text(), 'CI_COMPARISON_KIND=none\n')
+                self.assertFalse(any('CI_COMPARISON_KIND=none' in word for row in self.rows for word in row['argv']))
 
     def test_docker_and_known_failure_precedence(self):
         for mode, expected in (('docker', 3), ('docker-fail', 1), ('fail-then-incomplete', 1),
@@ -601,6 +603,43 @@ class ConsumerBoundary(unittest.TestCase):
                 self.assertEqual(self.run_consumer(), 3, self.out)
                 self.assertFalse(self.rows)
                 self.assertEqual((outside / 'sentinel').read_text(), 'outside')
+
+    def test_successful_follower_drain_has_no_independent_completion_deadline(self):
+        root = self.repo('follower-drain')
+        ready, release = root / 'drain-ready', root / 'drain-release'
+        os.mkfifo(ready)
+        os.mkfifo(release)
+        wrapper = root / 'held-reader'
+        write(root, wrapper.name, '#!/usr/bin/env python3\n'
+              'import os,subprocess,sys\nfrom pathlib import Path\n'
+              'status=subprocess.run([' + repr(str(self.reader.resolve())) + ', *sys.argv[1:]]).returncode\n'
+              'done=Path(os.environ["PROBE_DRAIN_DONE"])\n'
+              'if status==0 and "--follow" in sys.argv and not done.exists():\n'
+              ' with open(os.environ["PROBE_DRAIN_READY"],"wb",buffering=0) as signal: signal.write(b"1")\n'
+              ' with open(os.environ["PROBE_DRAIN_RELEASE"],"rb",buffering=0) as gate: gate.read(1)\n'
+              ' done.touch()\n'
+              'sys.exit(status)\n', True)
+        environment = {**self.env, 'PROBE_NATIVE': str(wrapper), 'PROBE_DRAIN_READY': str(ready),
+                       'PROBE_DRAIN_RELEASE': str(release), 'PROBE_DRAIN_DONE': str(root / 'drain-done')}
+        observed = os.open(ready, os.O_RDONLY | os.O_NONBLOCK)
+        process = subprocess.Popen(['bash', str(REPO / 'bazel/prepush.sh'), self.head, 'tip'],
+                                   cwd=root, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            self.assertTrue(select.select([observed], [], [], 20)[0], 'the real follower did not finish its report')
+            self.assertEqual(os.read(observed, 1), b'1')
+            with self.assertRaises(subprocess.TimeoutExpired):
+                process.wait(timeout=3)
+            # A vanished reader must fail the control, not block opening its gate.
+            with os.fdopen(os.open(release, os.O_RDWR | os.O_CLOEXEC), 'wb', buffering=0) as gate:
+                gate.write(b'1')
+                stdout, stderr = process.communicate(timeout=40)
+            self.assertEqual(process.returncode, 0, stderr)
+            self.assertEqual(stdout, b'')
+        finally:
+            os.close(observed)
+            if process.poll() is None:
+                process.terminate()
+                process.communicate(timeout=10)
 
 unittest.main(argv=[sys.argv[0], *sys.argv[2:]], verbosity=2)
 PY

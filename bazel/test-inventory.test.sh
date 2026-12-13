@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Harness for bazel/test-inventory.sh over a scratch checkout and a stand-in Bazel. The checkout
-# holds one shell harness and what the graph checks read: a root package.json with one workspace
-# whose manifest installs a file: tarball, bun.lock, a patch, the three pins, REPO.bazel and the
-# three bazel-diff answers of bazel/testdata/f1 (each over a file the checkout tracks), beside a
-# copy of bazel/bazel_patterns.py and bazel/tree_aggregates.py and a stand-in
-# bazel/tree-aggregates.sh. The stand-in Bazel answers the test-file queries (--output=label) from
+# holds one shell harness and what the lock checks read: a root package.json with one workspace
+# whose manifest installs a file: tarball, bun.lock, a patch, and the two bazel-diff answers of
+# bazel/testdata/f1 for the lock files (each over a file the checkout tracks), beside a copy of
+# bazel/bazel_patterns.py. The stand-in Bazel answers the test-file queries (--output=label) from
 # the case's held labels, but the query of the Go test files from the srcs of every go_test of the
 # case's rules, an inner tagged manual too, as Bazel's query does; the query of the wrappers' inner
 # tests (--output=streamed_jsonproto) from the case's rules, each a line as Bazel prints it, cut to
-# the attributes the script asks for; and the graph checks' queries (--query_file) from the case's
+# the attributes the script asks for; and the lock checks' queries (--query_file) from the case's
 # Bun test targets and the targets its `missing` file says miss a label; it keeps each of those
-# queries in the case's `queries`, and each test-file query in its `label-queries`.
+# queries in the case's `queries`, and each test-file query in its `label-queries`. The pins, the
+# ignored directories and the tree aggregates are .github/scripts/graph-inputs.test.sh's.
 #
 # The rules are a wrapper, //pkg:x_test, and its inner test, //pkg:x_test_inner, each with every
 # attribute the script compares set, the wrapper's holding the inner's. Cases:
@@ -36,15 +36,10 @@
 #   query fails           a failed query of the wrappers fails the check;
 #   lock input missing    a Bun test target that installs without bun.lock fails, naming both;
 #   no Bun test target    a graph with no Bun test target fails, saying so;
-#   pin missing           a test target without .bazelrc fails, naming both;
-#   graph query fails     a failed query of the graph checks fails the check, naming it;
-#   answer lost a test    a bazel-diff answer that no longer names a test its expect line lists
-#                         fails, naming the fixture and the test, and one whose changed file git
-#                         tracks no more fails too;
-#   ignored and tracked   a file git tracks under a directory REPO.bazel ignores fails, naming the
-#                         entry and the file;
-#   aggregate incomplete  bazel/tree-aggregates.sh --check failing fails the check, naming the
-#                         script that writes what the aggregates lack.
+#   graph query fails     a failed query of the lock checks fails the check, naming it;
+#   answer lost a test    a bazel-diff answer for a lock file that no longer names a test its
+#                         expect line lists fails, naming the fixture and the test, and one whose
+#                         changed file git tracks no more fails too.
 #
 # Run from anywhere: bash bazel/test-inventory.test.sh
 set -euo pipefail
@@ -61,11 +56,7 @@ trap 'rm -rf "$work"' EXIT
 make_tree() {
   local tree=$1
   mkdir -p "$tree/bazel/testdata/f1" "$tree/pkg" "$tree/web" "$tree/vendor" "$tree/patches"
-  cp "$script_dir/test-inventory.sh" "$script_dir/bazel_patterns.py" "$script_dir/tree_aggregates.py" "$tree/bazel/"
-  # The stand-in bazel/tree-aggregates.sh: fails where its case's directory holds aggregates-fail.
-  printf '#!/usr/bin/env bash\n[ ! -e "$STUB_DIR/aggregates-fail" ] || { echo "the stand-in aggregates lack a package" >&2; exit 1; }\n' \
-    > "$tree/bazel/tree-aggregates.sh"
-  chmod +x "$tree/bazel/tree-aggregates.sh"
+  cp "$script_dir/test-inventory.sh" "$script_dir/bazel_patterns.py" "$tree/bazel/"
   touch "$tree/pkg/BUILD.bazel"
   printf '#!/usr/bin/env bash\n' > "$tree/pkg/a.test.sh"
   echo '{"workspaces": ["web"]}' > "$tree/package.json"
@@ -73,15 +64,10 @@ make_tree() {
   echo sdk > "$tree/vendor/sdk.tgz"
   echo lock > "$tree/bun.lock"
   echo patch > "$tree/patches/one.patch"
-  echo 8.4.2 > "$tree/.bazelversion"
-  echo 'common --enable_bzlmod' > "$tree/.bazelrc"
-  echo 1.3.14 > "$tree/.bun-version"
-  printf 'ignore_directories([\n    ".git",\n    "**/node_modules",\n])\n' > "$tree/REPO.bazel"
   echo sum > "$tree/pkg/go.sum"
   echo lock > "$tree/MODULE.bazel.lock"
-  echo 'go 1.27.3' > "$tree/go.work"
   local fixture changed
-  for fixture in go-sum:pkg/go.sum module-bazel-lock:MODULE.bazel.lock go-work-go-line:go.work; do
+  for fixture in go-sum:pkg/go.sum module-bazel-lock:MODULE.bazel.lock; do
     changed=${fixture#*:}
     printf '# changed: %s\n# expect: //pkg:x_test\n//pkg:x_test\n//pkg:other_test\n' "$changed" \
       > "$tree/bazel/testdata/f1/${fixture%%:*}.txt"
@@ -229,11 +215,8 @@ check "it passes" "$(is "$(cat "$work/good.status")" 0)"
 check "it counts the inner test" "$(contains "$(cat "$work/good.out")" "each of the 1 inner tests of wrappers")"
 check "the test-file check still passes" "$(contains "$(cat "$work/good.out")" "every test file git tracks is in a Bazel test target (1 files")"
 check "the graph checks pass" "$(contains "$(cat "$work/good.out")" "every Bun test target that installs holds the lock inputs")"
-check "and the aggregates" "$(contains "$(cat "$work/good.out")" "every tree aggregate lists the packages under its directory")"
 check "the lock inputs asked of the targets that install hold the tarball and the patch" \
   "$(is "$(grep -F 'except attr(tags, "bun-no-install", tests(//...)) in $u except' "$work/good/queries" | grep -F '"//:vendor/sdk.tgz"' | grep -F '"//:patches/one.patch"' | grep -F '"//:web/package.json"' | grep -cF '"//:bun.lock"')" 1)"
-check "the pins asked of every test target" \
-  "$(is "$(grep -cxF 'let u = tests(//...) in $u except (rdeps($u, "//:.bazelversion") intersect rdeps($u, "//:.bazelrc"))' "$work/good/queries")" 1)"
 
 echo "no inner"
 : > "$(case_dir none)/rules.jsonl"
@@ -359,15 +342,6 @@ check "it fails" "$(is "$(cat "$work/nobun.status")" 1)"
 check "it says no target runs the Bun runner" \
   "$(contains "$(cat "$work/nobun.out")" "::error::no test target runs //bazel/bun:runner.sh, so no Bun test target exists")"
 
-echo "pin missing"
-pair > "$(case_dir pin)/rules.jsonl"
-echo '//:.bazelrc //pkg:x_test' > "$work/pin/missing"
-run pin
-check "it fails" "$(is "$(cat "$work/pin.status")" 1)"
-check "it names the target and the pin" \
-  "$(contains "$(cat "$work/pin.out")" "::error:://pkg:x_test: //:.bazelrc is no input of it, and every test target must hold it")"
-check "it names nothing else" "$(is "$(grep -c '^::error::' "$work/pin.out")" 1)"
-
 echo "graph query fails"
 pair > "$(case_dir graphq)/rules.jsonl"
 touch "$work/graphq/graph-fails"
@@ -379,34 +353,13 @@ check "it names the query and Bazel's error" \
 echo "answer lost a test"
 make_tree "$work/tree-f1"
 printf '# changed: pkg/go.sum\n# expect: //pkg:x_test\n//pkg:other_test\n' > "$work/tree-f1/bazel/testdata/f1/go-sum.txt"
-printf '# changed: gone/go.work\n# expect: //pkg:x_test\n//pkg:x_test\n' > "$work/tree-f1/bazel/testdata/f1/go-work-go-line.txt"
+printf '# changed: gone/MODULE.bazel.lock\n# expect: //pkg:x_test\n//pkg:x_test\n' > "$work/tree-f1/bazel/testdata/f1/module-bazel-lock.txt"
 pair > "$(case_dir f1)/rules.jsonl"
 run f1 "$work/tree-f1"
 check "it fails" "$(is "$(cat "$work/f1.status")" 1)"
 check "it names the fixture and the test its answer lost" \
   "$(contains "$(cat "$work/f1.out")" "::error::bazel/testdata/f1/go-sum.txt: bazel-diff's answer for the change to pkg/go.sum does not name //pkg:x_test")"
 check "it names a fixture whose changed file git tracks no more" \
-  "$(contains "$(cat "$work/f1.out")" "::error::bazel/testdata/f1/go-work-go-line.txt: its change edits gone/go.work, which git tracks no more")"
+  "$(contains "$(cat "$work/f1.out")" "::error::bazel/testdata/f1/module-bazel-lock.txt: its change edits gone/MODULE.bazel.lock, which git tracks no more")"
 check "it names nothing else" "$(is "$(grep -c '^::error::' "$work/f1.out")" 2)"
-
-echo "ignored and tracked"
-make_tree "$work/tree-ignored"
-mkdir -p "$work/tree-ignored/web/node_modules/left"
-echo 'export {};' > "$work/tree-ignored/web/node_modules/left/index.js"
-git -C "$work/tree-ignored" add -A
-pair > "$(case_dir ignored)/rules.jsonl"
-run ignored "$work/tree-ignored"
-check "it fails" "$(is "$(cat "$work/ignored.status")" 1)"
-check "it names the entry and the file" \
-  "$(contains "$(cat "$work/ignored.out")" "::error::REPO.bazel: ignore_directories names \*\*/node_modules, and git tracks web/node_modules/left/index.js there")"
-
-echo "aggregate incomplete"
-pair > "$(case_dir aggregates)/rules.jsonl"
-touch "$work/aggregates/aggregates-fail"
-run aggregates
-check "it fails" "$(is "$(cat "$work/aggregates.status")" 1)"
-check "it names the script that writes what they lack" \
-  "$(contains "$(cat "$work/aggregates.out")" "::error::a tree aggregate does not list every package under its directory; run bazel/tree-aggregates.sh")"
-check "the other checks still pass" "$(contains "$(cat "$work/aggregates.out")" "every Bun test target that installs holds the lock inputs")"
-
-summary "test-inventory.sh holds every test file to a target, each ci-inner test to its wrapper, the lock and pin inputs to the tests that read them, bazel-diff's answers, the ignored directories and the tree aggregates"
+summary "test-inventory.sh holds every test file to a target, each ci-inner test to its wrapper, and the lock inputs and bazel-diff's lock answers to the tests that read them"

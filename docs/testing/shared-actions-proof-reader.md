@@ -382,14 +382,17 @@ Its pull request's labels may be GitHub's label objects, each with its name, whi
 Any other shape, a mix of the two, or a label with no name fails the source, naming the field.
 
 The provider names each run's selection from its event fields alone.
+These classifications describe the historical event-fields producer, not the current named or release routes.
 A pull request's own run is a `pull_request` event with a pull request that has a number and `selects_as_pull_request` true.
 A selected dispatch is a `workflow_dispatch` with a pull request that has no number, its labels the ones the dispatch was given, and `selects_as_pull_request` true, which only the producer before #8936 recorded.
-An ordinary dispatch is a `workflow_dispatch` with no pull request and `selects_as_pull_request` false, which since #8936 requests the full eligible population.
-An ordinary dispatch fails as a head, base or measurement run, its reason naming that route, and a selection of any other shape fails.
+An ordinary dispatch is a `workflow_dispatch` with no pull request, `selects_as_pull_request` false and no active specialized scope; it requests the full eligible population.
+A `formal-models-deep` or `two-builds-previous` dispatch from that producer runs its specialized workload plus the required lint and public-name prerequisites.
+Ordinary and specialized dispatches fail as head, base or measurement runs, with a reason naming the population and route.
+A selected-dispatch shape with active specialized inputs, or any other invalid selection shape, fails.
 A head run is the pull request's own run, whose event fields name `pull_request.number` and whose commit has the head's tree, or a selected dispatch of the head itself.
 A base or measurement run is a selected dispatch of that commit.
 A merge-group run, an every-job dispatch and any other event fail.
-An every-job dispatch is ci.yaml's own: one with the `every-job` input, or a dispatch of `refs/heads/main` or of a ref that is not a branch, unless it is a `two-builds-previous` or `formal-models-deep` dispatch, which runs its job alone.
+An every-job dispatch follows that producer's `ci.yaml`: one with the `every-job` input, or a dispatch of `refs/heads/main` or of a ref that is not a branch, unless it is a `two-builds-previous` or `formal-models-deep` dispatch, which keeps its specialized workload and required prerequisites.
 The provider reads the ref from the event fields for this rule only.
 A proof also compares the event fields' event with the live run's and requires a run of `.github/workflows/ci.yaml`.
 

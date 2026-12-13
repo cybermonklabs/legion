@@ -24,7 +24,7 @@ Its `WORK_JOBS`, `TRAIN_PREFIX` and `TRAIN_ACTORS` declarations define the named
 | Route | Trigger | Selected population |
 | --- | --- | --- |
 | `pull_request` | Pull request | Impacted tests, except `slow` and `merge-group-placement` |
-| `group` | Merge group or authorized train dispatch | Impacted tests, including `slow` and `merge-group-placement`, except `merge-group-excluded` |
+| `group` | Merge group or authorized train dispatch | Every required test, including `slow` and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
 | `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
 | `named` | Dispatch naming a work job | That class's whole eligible population, including `slow` and `merge-group-placement`; a native caller selects no Bazel tests |
@@ -48,11 +48,12 @@ A dispatch that names a job or release comparison has no aggregate `ci-ok` verdi
 
 ## Graph selection and partitioning
 
-`.github/scripts/ci-targets/targets.py#select` queries tests in the impacted universe on pull requests and groups, and `//...` on other routes.
+`.github/scripts/ci-targets/targets.py#select` queries tests in the impacted universe on pull requests, and `//...` on every other route.
+A merge group and the train request every required test, and Bazel's test cache answers the tests the change did not touch (root R6), so bazel-diff serves pull requests alone.
 The impacted universe comes from bazel-diff over the base and head, each hashed in the current run.
 A base with no MODULE.bazel or a different .bazelversion uses `//...` instead.
 
-A change to a file that a run of ci.yaml executes also selects `//...` on pull requests and groups.
+A change to a file that a run of ci.yaml executes also selects `//...` on a pull request.
 Those files are not inputs of the individual tests, so ordinary graph reach cannot select from them.
 `bazel run //tools/bazelci/cmd/ci-executed` prints them from `tools/bazelci/repositoryinputs/executed.go#ExecutedByCI`: ci.yaml's local calls and the scripts those steps execute, transitively, the files those steps read, and the Bazel tools they run; comments, messages and step names do not count.
 `.github/scripts/ci-targets/targets.py#execution_inputs` adds the source and BUILD files of those tools, from the deps of their labels.
@@ -94,6 +95,23 @@ The real-cluster sandbox rigs that need a head-built image also keep their merge
 Nine targets have that placement; `slow` and `merge-group-placement` together are refused.
 The worker image is not a pull-request build; other image targets keep their own graph reach and any slow rows.
 
+`graph-audit` marks a graph audit that `.github/scripts/graph-checks.sh` runs itself, before any leg; no route puts it in a test population, so no leg runs it a second time.
+The repository-cache fill still fetches it, and no target carries it yet.
+
+## The graph checks
+
+After the selection, `targets` runs `.github/scripts/graph-checks.sh`, the one command of the graph checks, on every route; a local caller runs the same command with no list of its own.
+It runs three checks, each to its end and each under its own ceiling, and fails when any fails:
+
+- the image trigger check, `.github/scripts/check-image-trigger-paths.sh`, 600 seconds;
+- the test inventory, `bazel/test-inventory.sh`, 120 seconds: every test file in a target, each wrapper's inner, and the lock inputs of the Bun tests;
+- the graph-input audit, 600 seconds for `.github/scripts/graph_inputs.py` and then `.github/scripts/go_name_lists.py`.
+
+`graph_inputs.py` reads what CI executes from `bazel run //tools/bazelci/cmd/ci-executed`, the same list the selection widens on, never from a catalog.
+Its cases: every executed or read file is read by a test target; each test that reads a directory whole holds every file there; no ignored directory holds a tracked file; Bazel's version pin and rc file are inputs of every test and Bun's version pin of every Bun test, each pin an executed file names is an input of some test, and bazel-diff's go.work answer names its tests; and the tree aggregates are whole.
+No CI step names a `.bazelrc` configuration other than `ci`, so no case holds the tag configurations to a reader.
+A ceiling is a bound, not a measured time: a check past it is stopped and fails as incomplete, never given more time, and the command prints each check's seconds.
+
 ## The comparison base
 
 The base is the commit the change merges onto, not an older branch-point commit and not the group ahead's head.
@@ -105,6 +123,9 @@ A group must check all entries from main through its head because the queue can 
 The priority check and pr-title's payload reader use that same range through .github/scripts/merge-group-entries.sh.
 
 `CI_COMPARISON_KIND=none` explicitly means there is no base.
+`.github/scripts/edited-migrations-base.sh` alone writes it, in place of a commit, for a run outside GitHub Actions that names no event; `.github/scripts/ci-leg.sh` exports it in place of `LEGION_BASE_SHA` and refuses it in Actions, since a run of ci.yaml always has its base.
+A run with a base carries no `CI_COMPARISON_KIND`.
+`.github/scripts/with-legion-base.sh` runs its checker with the fact and no base variable, so the daemon API contract target, which inherits the fact, runs its head-only rules.
 Supporting checkers run their head-only rules, report that they compared no base and do not fetch one.
 They refuse any other value, or that fact together with an explicit base.
 
@@ -131,7 +152,7 @@ Its legacy-run reader remains for comparing records made before graph selection.
 
 ## Whole-graph checks and other targets steps
 
-The slow-tag check, Go test-name-list validation, image-input coverage and `bazel/test-inventory.sh` ask about the whole graph, so they run in `targets`, which already has a Bazel server.
+The slow-tag check and the graph checks ask about the whole graph, so they run in `targets`, which already has a Bazel server.
 Ordinary lint and harness checks are test targets instead.
 The inventory holds every test file to a target and each `ci-inner` target to its wrapper.
 

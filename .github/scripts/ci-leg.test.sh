@@ -5,8 +5,10 @@
 #   - a missing, malformed or incomplete manifest, a manifest of another run or another head, or
 #     of a later attempt, or with no attempt number, one with no entry for the leg or a malformed
 #     one, an entry that differs from the part file, a missing part file, a daily set outside the
-#     part, a missing or malformed change base, and a non-empty part whose ordinary run left no BEP
-#     each fail, naming the reason;
+#     part, a missing or malformed change base, the no-base fact CI_COMPARISON_KIND=none in a run of
+#     Actions, and a non-empty part whose ordinary run left no BEP each fail, naming the reason;
+#   - the no-base fact outside Actions: exported to Bazel in place of LEGION_BASE_SHA, which it
+#     unsets, with origin/main left as it is; and with a base, no CI_COMPARISON_KIND reaches Bazel;
 #   - a failed-only re-run: a leg of attempt 2 takes the selection targets wrote on attempt 1 of
 #     the same run and head, runs its part and passes, and an empty part of attempt 1's selection
 #     passes as a validated empty part;
@@ -107,7 +109,7 @@ cat > "$work/verdicts/$flaky_uuid.json" <<'JSON'
 JSON
 
 # The stand-in Bazel. It logs each call's arguments to $STUB_LOG, one line each, and after a test
-# command the fuzz and property variables, LEGION_BASE_SHA and GITHUB_EVENT_NAME of its environment
+# command the fuzz and property variables, LEGION_BASE_SHA, GITHUB_EVENT_NAME and CI_COMPARISON_KIND of its environment
 # on one line, its two image variables on the next, and LEGION_ENVOY_STACK_BIN on a third, and
 # answers:
 #   test  copies $STUB_ORDINARY_BEP or $STUB_FRESH_BEP, chosen by the directory of
@@ -143,9 +145,9 @@ case "$command" in
     for argument in "$@"; do
       case "$argument" in --build_event_json_file=*) bep=${argument#*=} ;; esac
     done
-    printf 'env LEGION_RUN_FUZZ_ITERS=%s LEGION_KEPT_PROPERTY_RUNS=%s LEGION_BASE_SHA=%s GITHUB_EVENT_NAME=%s\n' \
+    printf 'env LEGION_RUN_FUZZ_ITERS=%s LEGION_KEPT_PROPERTY_RUNS=%s LEGION_BASE_SHA=%s GITHUB_EVENT_NAME=%s CI_COMPARISON_KIND=%s\n' \
       "${LEGION_RUN_FUZZ_ITERS-unset}" "${LEGION_KEPT_PROPERTY_RUNS-unset}" "${LEGION_BASE_SHA-unset}" \
-      "${GITHUB_EVENT_NAME-unset}" >> "$STUB_LOG"
+      "${GITHUB_EVENT_NAME-unset}" "${CI_COMPARISON_KIND-unset}" >> "$STUB_LOG"
     printf 'images ENVOY_SMOKE_IMAGE=%s ENVOY_SMOKE_HELD_PORT_IMAGE=%s\n' \
       "${ENVOY_SMOKE_IMAGE-unset}" "${ENVOY_SMOKE_HELD_PORT_IMAGE-unset}" >> "$STUB_LOG"
     printf 'stack LEGION_ENVOY_STACK_BIN=%s\n' "${LEGION_ENVOY_STACK_BIN-unset}" >> "$STUB_LOG"
@@ -306,6 +308,7 @@ new_case() {
   event=pull_request
   ref=refs/pull/7/merge
   first_parent=$base_sha
+  actions=true
 }
 
 # select_leg <job> <leg> <labels JSON> [<daily JSON>] [<jq edit of the manifest>]: the targets
@@ -333,7 +336,7 @@ leg() {
   status=0
   out=$(env -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE -u LEGION_ENVOY_STACK_BIN RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
     GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" \
-    GITHUB_ENV="$temp/github-env" \
+    GITHUB_ENV="$temp/github-env" GITHUB_ACTIONS="$actions" \
     PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
     STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" STUB_SCRIPT_LOG="$temp/scripts.log" \
     STUB_FIRST_PARENT="$first_parent" STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" \
@@ -500,6 +503,35 @@ printf 'main\n' > "$temp/ci-targets/base.txt"
 refused "a branch name for a commit" "malformed change base: $temp/ci-targets/base.txt holds \"main\", not one 40-hex commit id"
 : > "$temp/ci-targets/base.txt"
 refused "an empty base.txt" "malformed change base: $temp/ci-targets/base.txt holds \"\""
+printf 'CI_COMPARISON_KIND=none\n' > "$temp/ci-targets/base.txt"
+refused "the no-base fact in Actions" "$temp/ci-targets/base.txt holds the no-base fact CI_COMPARISON_KIND=none, and a run of ci.yaml always has its base"
+
+new_case "outside Actions, the no-base fact reaches Bazel in place of LEGION_BASE_SHA, and origin/main stays"
+actions=false
+select_leg test-arm64 1 '["//:pass_test"]'
+printf 'CI_COMPARISON_KIND=none\n' > "$temp/ci-targets/base.txt"
+leg validate test-arm64 1
+check "validate exits 0" "$(is "$status" 0)"
+check "says the run has no base" "$(contains "$out" "no change base (CI_COMPARISON_KIND=none), so origin/main stays as it is")"
+check "fetches no base and does not move origin/main" "$(is "$git_calls" "")"
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json" LEGION_BASE_SHA=$base_sha
+leg ordinary test-arm64 1
+unset LEGION_BASE_SHA
+check "Bazel's client environment holds the no-base fact and no LEGION_BASE_SHA, though the caller's had one" \
+  "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8 LEGION_BASE_SHA=unset GITHUB_EVENT_NAME=pull_request CI_COMPARISON_KIND=none")"
+
+new_case "with a base, Bazel's client environment holds no CI_COMPARISON_KIND, though the caller's had one"
+select_leg test-arm64 1 '["//:pass_test"]'
+export CI_COMPARISON_KIND=none
+leg validate test-arm64 1
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+leg ordinary test-arm64 1
+unset CI_COMPARISON_KIND
+check "ordinary exits 0" "$(is "$status" 0)"
+check "the base reaches Bazel and the no-base fact does not" \
+  "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8 LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request CI_COMPARISON_KIND=unset")"
 
 # ------------------------------------------------------------------------ the base in the checkout
 
@@ -620,7 +652,7 @@ check "records Bazel's exit status" "$(is "$(cat "$temp/leg/ordinary/status")" 0
 check "runs bazel test over the part with the frozen file and its BEP in the leg" \
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 check "Bazel's client environment holds the step's fuzz and property values, the change base and the event" \
-  "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8 LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request")"
+  "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8 LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request CI_COMPARISON_KIND=unset")"
 leg evidence test-arm64 1 ordinary
 check "evidence exits 0" "$(is "$status" 0)"
 check "evidence writes the ordinary run's test-results.jsonl" "$(is "$(wc -l < "$temp/leg/ordinary/test-results.jsonl" | tr -d ' ')" 3)"
@@ -701,7 +733,7 @@ check "the fresh run reads the frozen file and no cached result, and writes its 
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci --nocache_test_results --noremote_accept_cached --noremote_upload_local_results --build_event_json_file=$temp/leg/fresh/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/leg/daily/set.txt")"
 check "one fresh run" "$(is "$(count "$calls" "--build_event_json_file=$temp/leg/fresh/bep.json")" 1)"
 check "the fresh run's environment holds the step's empty fuzz and property values, the base and the event" \
-  "$(is "$(count "$calls" "env LEGION_RUN_FUZZ_ITERS= LEGION_KEPT_PROPERTY_RUNS= LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=schedule")" 2)"
+  "$(is "$(count "$calls" "env LEGION_RUN_FUZZ_ITERS= LEGION_KEPT_PROPERTY_RUNS= LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=schedule CI_COMPARISON_KIND=unset")" 2)"
 check "records the fresh run's status" "$(is "$(cat "$temp/leg/fresh/status")" 0)"
 check "keeps the fresh run's evidence" "$(is "$(wc -l < "$temp/leg/fresh/test-results.jsonl" | tr -d ' ')" 3)"
 check "one comparator call, a --target for each label of the set" \
@@ -1107,14 +1139,25 @@ select_leg test-arm64 1 '["//:pass_test"]' '[]' \
 local_leg() {
   status=0
   out=$(env -u GITHUB_EVENT_NAME -u GITHUB_SHA -u GITHUB_RUN_ID -u GITHUB_RUN_ATTEMPT \
+    GITHUB_ACTIONS="${local_actions:-false}" \
     RUNNER_TEMP="$temp" CI_LEG_CONTEXT=local CI_LOCAL_RUN_ID=local-4711 CI_LOCAL_HEAD_SHA="$head_sha" \
-    CI_LOCAL_OUTPUT_BASE="$temp/output-base" LEGION_BASE_SHA="$base_sha" PATH="$work/bin:$PATH" \
+    CI_LOCAL_OUTPUT_BASE="$temp/output-base" PATH="$work/bin:$PATH" \
     STUB_HEAD="$head_sha" STUB_GIT_LOG="$temp/git.log" \
     bash "$root/.github/scripts/ci-leg.sh" "$@" 2> "$work/err") || status=$?
   err=$(< "$work/err")
 }
 local_leg validate test-arm64 1
 check "local validation accepts its own context" "$(is "$status" 0)"
+printf '%s\n' CI_COMPARISON_KIND=none > "$temp/ci-targets/base.txt"
+jq '.base_sha = ""' "$temp/ci-targets/selection.json" > "$temp/selection.tmp"
+mv "$temp/selection.tmp" "$temp/ci-targets/selection.json"
+local_leg validate test-arm64 1
+check "local validation takes the shared no-base carrier without an event" "$(is "$status" 0)"
+local_actions=true local_leg validate test-arm64 1
+check "local context does not admit the no-base carrier inside Actions" "$(is "$status" 3)"
+printf '%s\n' "$base_sha" > "$temp/ci-targets/base.txt"
+jq --arg base "$base_sha" '.base_sha = $base' "$temp/ci-targets/selection.json" > "$temp/selection.tmp"
+mv "$temp/selection.tmp" "$temp/ci-targets/selection.json"
 printf '//:other_test\n' > "$temp/ci-targets/parts/test-arm64-1.txt"
 local_leg ordinary test-arm64 1
 check "a changed part is incomplete before native execution" "$(is "$status" 3)" \
@@ -1127,10 +1170,10 @@ leg service test-arm64 1
 export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
 leg ordinary test-arm64 1
 check "unset PR values receive the shared defaults" \
-  "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8 LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request")"
+  "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8 LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request CI_COMPARISON_KIND=unset")"
 export LEGION_RUN_FUZZ_ITERS=17 LEGION_KEPT_PROPERTY_RUNS=''
 leg ordinary test-arm64 1
 check "an explicit value and explicit empty value both win" \
-  "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=17 LEGION_KEPT_PROPERTY_RUNS= LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request")"
+  "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=17 LEGION_KEPT_PROPERTY_RUNS= LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request CI_COMPARISON_KIND=unset")"
 
 summary "ci-leg.sh validates the selection, freezes runtime.bazelrc, runs the leg and reads its verdict"

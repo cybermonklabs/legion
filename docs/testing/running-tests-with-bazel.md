@@ -24,7 +24,7 @@ Every test target declares its non-source reads in `data` (a Bun target copies i
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
 With `--git-index`, the copy stages the current disk bytes of declared tracked files and restores tracked symlinks with their original link text; it never adds an undeclared checkout path.
 The root source aggregate excludes a linked worktree's `.git` pointer, and `REPO.bazel` excludes generated `__pycache__` directories.
-The inventory check refuses tracked files under any excluded directory rather than letting their changes reach no target.
+The graph-input checker refuses tracked files under any excluded directory rather than letting their changes reach no target.
 For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
 Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.

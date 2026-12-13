@@ -299,21 +299,17 @@ def main():
     evidence.mkdir(parents=True, exist_ok=False)
     select_dir = scratch / 'select'
     select_dir.mkdir()
-    base_environment = select_dir / 'base.env'
     with (select_dir / 'base.txt').open('wb') as handle:
         status = run(['bash', workspace / '.github/scripts/edited-migrations-base.sh', '--local',
-                      head, default_ref, base_environment], handle)
-    if status not in (0, 3):
+                      head, default_ref], handle)
+    if status != 0:
         raise ValueError(f'H\'s base writer failed (exit {status})')
-    base = (select_dir / 'base.txt').read_text().strip()
-    values = dict(line.split('=', 1) for line in base_environment.read_text().splitlines())
-    if set(values) - {'LEGION_BASE_SHA', 'CI_COMPARISON_KIND'}:
-        raise ValueError('the base writer exported an unsupported field')
-    env.update(values)
-    if status == 3:
+    comparison = (select_dir / 'base.txt').read_text().strip()
+    if comparison == 'CI_COMPARISON_KIND=none':
+        base = ''
         missing('no comparison base; the local route checks the incomparable impacted answer')
-    elif values.get('LEGION_BASE_SHA') != base:
-        raise ValueError('the base writer\'s output and exported base differ')
+    else:
+        base = comparison
     tool_root = bootstrap()
     bazel_wrapper(tool_root)
     helpers = stage_helpers(('ci-executed',))

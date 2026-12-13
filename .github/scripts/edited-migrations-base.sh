@@ -39,8 +39,18 @@
 #   both hold and every commit above it is fetched with its parents, so no newer one can hide
 #   past the fetch, and exits 2 when the whole of both shares none, or when git merge-base fails
 #   rather than answers.
+#   * --local <head> <default-branch-ref>: the merge base from local objects, with no fetch or
+#     GitHub event. An empty or missing ref, or disjoint history, uses the no-base carrier below.
+#   * a run outside GitHub Actions with no event or --local comparison: no base.
+#     The script prints the no-base fact CI_COMPARISON_KIND=none in place of a sha; this is the
+#     one place that writes it, and ci-leg.sh exports it in place of LEGION_BASE_SHA. The checks
+#     that compare a change with its base (check-daemon-api-contract.sh, dispatch-modules-mode.sh,
+#     clone-gate.ts, pmdoc/gen's differential.sh and edited-migrations) then run their head-only
+#     rules. A run with a base writes no CI_COMPARISON_KIND, and a run of ci.yaml, which always
+#     names its event, never has none: in Actions a missing event fails.
 #
 # Its inputs, from the step's env and the runner's:
+#   GITHUB_ACTIONS     true in Actions, as the runner sets it.
 #   GITHUB_EVENT_NAME  the event, as Actions sets it.
 #   GITHUB_SHA         the commit the run checked out, as Actions sets it, which the script
 #                      fetches the history of.
@@ -51,8 +61,9 @@
 #   GITHUB_REF         workflow_dispatch only: the ref the run was started on.
 #   MIGRATION_BASE     workflow_dispatch only: ci.yaml's migration-base input; may be empty.
 #
-# Stdout holds the base's sha and nothing else. Every message goes to stderr: the line that names
-# the base and why, a refusal as an ::error:: line, and git's own output. Any other command that
+# Stdout holds the base's sha, or the no-base fact CI_COMPARISON_KIND=none, and nothing else.
+# Every message goes to stderr: the line that names the base and why, a refusal as an ::error::
+# line, and git's own output. Any other command that
 # fails, a fetch among them, exits with that command's status, so the check fails closed.
 #
 # Every fetch goes through fetch-depth-if-shallow.sh: in CI's shallow checkout it fetches with
@@ -60,7 +71,8 @@
 # clone, such as a developer's, it fetches with no depth, since a depth would make the clone
 # shallow and cut the history that every worktree of the clone reads.
 #
-# Run inside the checkout: .github/scripts/edited-migrations-base.sh [--require-ancestor].
+# Run inside the checkout: .github/scripts/edited-migrations-base.sh [--require-ancestor],
+# or .github/scripts/edited-migrations-base.sh --local <head> <default-branch-ref>.
 # On a dispatch with migration-base, --require-ancestor requires that commit to be an
 # ancestor of the checked commit and exits 2 otherwise. It deepens the checked commit
 # until the registry's first-parent range has no shallow boundary.
@@ -70,43 +82,45 @@ shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
+case "$#:${1:-}" in
+  0:|1:--require-ancestor|3:--local) ;;
+  *) echo "usage: edited-migrations-base.sh [--require-ancestor] | --local <head> <default-branch-ref>" >&2; exit 2 ;;
+esac
+no_base_reason=
 if [ "${1:-}" = --local ]; then
-  [ "$#" -eq 4 ] || {
-    echo 'usage: edited-migrations-base.sh --local <head> <default-branch-ref> <environment-file>' >&2
+  head=$(git rev-parse --verify --quiet --end-of-options "$2^{commit}") || exit 2
+  if [ -z "$3" ]; then
+    no_base_reason='no default-branch ref was given'
+  elif ! tip=$(git rev-parse --verify --quiet --end-of-options "$3^{commit}"); then
+    no_base_reason="the default-branch ref $3 names no commit here"
+  else
+    status=0
+    base=$(git merge-base "$head" "$tip") || status=$?
+    if [ "$status" -eq 0 ]; then
+      echo "edited-migrations base: $base, the merge base of H $head with local tip $tip" >&2
+      printf '%s\n' "$base"
+      exit 0
+    elif [ "$status" -eq 1 ]; then
+      no_base_reason="H $head and default-branch tip $tip have no common ancestor"
+    else
+      echo "edited-migrations base: local merge-base preparation exited $status" >&2
+      exit 2
+    fi
+  fi
+elif [ -z "${GITHUB_EVENT_NAME:-}" ] && [ "${GITHUB_ACTIONS:-}" != true ]; then
+  no_base_reason='this run is outside GitHub Actions and names no event, so it has no base'
+fi
+if [ -n "$no_base_reason" ]; then
+  [ "${GITHUB_ACTIONS:-}" != true ] || {
+    echo '::error::edited-migrations base: the no-base fact is only available outside GitHub Actions' >&2
     exit 2
   }
-  head=$(git rev-parse --verify --quiet --end-of-options "$2^{commit}") || exit 2
-  environment=$4
-  : > "$environment"
-  if [ -z "$3" ]; then
-    echo 'edited-migrations base: no default-branch ref was given' >&2
-    exit 3
-  fi
-  if ! tip=$(git rev-parse --verify --quiet --end-of-options "$3^{commit}"); then
-    echo "edited-migrations base: the default-branch ref $3 names no commit here" >&2
-    exit 3
-  fi
-  status=0
-  base=$(git merge-base "$head" "$tip") || status=$?
-  if [ "$status" -eq 1 ]; then
-    echo "edited-migrations base: H $head and default-branch tip $tip have no common ancestor" >&2
-    exit 3
-  elif [ "$status" -ne 0 ]; then
-    echo "edited-migrations base: local merge-base preparation exited $status" >&2
-    exit 2
-  fi
-  printf 'LEGION_BASE_SHA=%s\n' "$base" > "$environment"
-  echo "edited-migrations base: $base, the merge base of H $head with local tip $tip" >&2
-  printf '%s\n' "$base"
+  echo "edited-migrations base: none: $no_base_reason (CI_COMPARISON_KIND=none)" >&2
+  echo "CI_COMPARISON_KIND=none"
   exit 0
 fi
-
 event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
 sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
-case "$#:${1:-}" in
-  0:|1:--require-ancestor) ;;
-  *) echo "usage: edited-migrations-base.sh [--require-ancestor]" >&2; exit 2 ;;
-esac
 
 # Retry only while the predicate says more history could answer the question.
 deepen_until() {

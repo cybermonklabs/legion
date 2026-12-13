@@ -13,8 +13,12 @@
 #                          that takes none;
 #   base.txt               the change base targets computed, one commit id, which the script
 #                          exports as LEGION_BASE_SHA to every Bazel command, so the tests that
-#                          read history take it through env_inherit. GITHUB_EVENT_NAME, which
-#                          the runner sets in every step, reaches them the same way.
+#                          read history take it through env_inherit; or, from a run outside
+#                          GitHub Actions, edited-migrations-base.sh's no-base fact
+#                          CI_COMPARISON_KIND=none, which it exports in place of LEGION_BASE_SHA.
+#                          With a base it exports no CI_COMPARISON_KIND, and in Actions it refuses
+#                          the fact, since a run of ci.yaml always has its base. GITHUB_EVENT_NAME,
+#                          which the runner sets in every step, reaches the tests the same way.
 # What it writes: everything under $RUNNER_TEMP/leg/, which the job uploads whole, with hidden
 # files, as the artifact bazel-bep-<job>-<leg>, in place of the one an earlier attempt of the run
 # uploaded for the leg where a re-run runs the leg again; $RUNNER_TEMP/runtime.bazelrc, whose
@@ -31,7 +35,9 @@
 #             GITHUB_SHA), or of a later attempt (run_attempt above GITHUB_RUN_ATTEMPT); no entry
 #             for this job and leg, or a malformed one; no part file; an entry whose labels differ
 #             from the part file's lines; a daily set holding a label the part does not, or one
-#             twice; no base.txt, or one that is not one 40-hex commit id. A manifest of an earlier
+#             twice; no base.txt, or one that is neither one 40-hex commit id nor, outside
+#             Actions, the no-base fact; in the local context, a base.txt other than the
+#             manifest's base_sha (empty for the no-base fact). A manifest of an earlier
 #             attempt of this run and head is this leg's: a re-run of the run's failed jobs runs the
 #             failed legs again and not targets, so they read the ci-targets that targets uploaded
 #             on the attempt that ran it. Then, in every leg, it makes the checkout hold that base
@@ -237,6 +243,7 @@ legdir=$RUNNER_TEMP/leg
 rc=$RUNNER_TEMP/runtime.bazelrc
 rc_lines=$RUNNER_TEMP/runtime.bazelrc.d
 rc_record=$legdir/runtime.bazelrc.sha256
+in_actions=${GITHUB_ACTIONS:-}
 if [ "$context" = local ]; then
   : "${CI_LOCAL_OUTPUT_BASE:?CI_LOCAL_OUTPUT_BASE must name the owned output base}"
   legdir=${CI_LOCAL_LEG_DIR:-$legdir}
@@ -351,19 +358,24 @@ validate_selection() {
   [ -f "$base_file" ] || fail "no change base: $base_file is missing (the targets job's artifact ci-targets)"
   local base
   base=$(< "$base_file")
-  if [ "$context" = local ]; then
-    same_run base_sha "$base" "another base"
-    if [ -z "$base" ]; then
-      [ "${CI_COMPARISON_KIND:-}" = none ] || fail "the base writer supplied no no-base context"
-      unset LEGION_BASE_SHA
-    else
-      [[ $base =~ ^[0-9a-f]{40}$ ]] || fail "malformed change base: $base_file holds \"$base\", not one 40-hex commit id"
-      [ "${LEGION_BASE_SHA:-}" = "$base" ] || fail "the base writer and selection disagree"
+  if [ "$base" = CI_COMPARISON_KIND=none ]; then
+    [ "$in_actions" != true ] ||
+      fail "$base_file holds the no-base fact CI_COMPARISON_KIND=none, and a run of ci.yaml always has its base: edited-migrations-base.sh writes the fact outside Actions alone"
+    if [ "$context" = local ]; then
+      same_run base_sha "" "another base"
     fi
+    unset LEGION_BASE_SHA
+    export CI_COMPARISON_KIND=none
   else
     [[ $base =~ ^[0-9a-f]{40}$ ]] || fail "malformed change base: $base_file holds \"$base\", not one 40-hex commit id"
-    [ -n "${GITHUB_EVENT_NAME:-}" ] || fail "GITHUB_EVENT_NAME is unset or empty; the tests read it through env_inherit"
+    if [ "$context" = local ]; then
+      same_run base_sha "$base" "another base"
+    fi
+    unset CI_COMPARISON_KIND
     export LEGION_BASE_SHA=$base
+  fi
+  if [ "$context" = ci ]; then
+    [ -n "${GITHUB_EVENT_NAME:-}" ] || fail "GITHUB_EVENT_NAME is unset or empty; the tests read it through env_inherit"
   fi
 }
 
@@ -378,8 +390,13 @@ frozen_rc() {
   [ "$actual" = "$recorded" ] || fail "$rc changed since the service step froze it: its SHA-256 was $recorded and is $actual"
 }
 
-# point_origin_main: the checkout holds the change base, and origin/main names it.
+# point_origin_main: the checkout holds the change base, and origin/main names it. A run with no
+# base leaves origin/main as it is.
 point_origin_main() {
+  if [ -z "${LEGION_BASE_SHA:-}" ]; then
+    echo "ci-leg: $job leg $leg: no change base (CI_COMPARISON_KIND=none), so origin/main stays as it is"
+    return 0
+  fi
   local fetched
   fetched=$("$script_dir/edited-migrations-base.sh" --require-ancestor) ||
     fail "edited-migrations-base.sh --require-ancestor failed, so the checkout does not hold the change base $LEGION_BASE_SHA"

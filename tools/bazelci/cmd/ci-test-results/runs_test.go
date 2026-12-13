@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -186,5 +187,98 @@ func TestSelectionProblemsRefuseAFullPopulationDispatch(t *testing.T) {
 		if problems := run(&c.sel, "base"); !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "matches no selection ci.yaml records") }) {
 			t.Errorf("%s: problems %q, want one refusing its shape", c.name, problems)
 		}
+	}
+}
+
+func TestSelectionProblemsRefuseSpecializedDispatchAcrossRecordedShapes(t *testing.T) {
+	t.Parallel()
+	historical := readFixture(t, "legacy-selected-dispatch-48952913656.json")
+	ordinary := readFixture(t, "current-ordinary-dispatch-48952997106.json")
+	number := int64(8908)
+	numbered := *historical.PullRequest
+	numbered.Number = &number
+	m := &proofManifest{
+		PullRequest: &pullRequestInput{Number: 8908, BaseRef: "main"},
+		Suites:      []suiteInput{{Suite: "envoy-go", Slow: true}, {Suite: "envoy-go-race", Slow: true}},
+	}
+	for _, shape := range []struct {
+		name             string
+		base             *eventFields
+		pr               *pullRequestFields
+		asPR             bool
+		validSpecialized bool
+	}{
+		{"historical selected", historical, historical.PullRequest, true, false},
+		{"ordinary", ordinary, nil, false, true},
+		{"selected without a pull request", historical, nil, true, false},
+		{"recorded but not selected", historical, historical.PullRequest, false, false},
+		{"numbered selected", historical, &numbered, true, false},
+		{"numbered not selected", historical, &numbered, false, false},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			for _, scope := range []struct {
+				name, deep, previous, want string
+			}{
+				{"deep boolean", `true`, `""`, "formal-models-deep"},
+				{"deep string", `"true"`, `""`, "formal-models-deep"},
+				{"two builds boolean false depth", `false`, `"previous"`, "dispatch-two-builds"},
+				{"two builds string false depth", `"false"`, `"previous"`, "dispatch-two-builds"},
+				{"two builds boolean previous", `false`, `true`, "dispatch-two-builds"},
+				{"two builds string previous", `false`, `"true"`, "dispatch-two-builds"},
+				{"both boolean depth", `true`, `"previous"`, ""},
+				{"both string depth", `"true"`, `"previous"`, ""},
+			} {
+				t.Run(scope.name, func(t *testing.T) {
+					selected := *shape.base
+					selected.PullRequest, selected.SelectsAsPullRequest = shape.pr, shape.asPR
+					selected.Inputs = maps.Clone(shape.base.Inputs)
+					selected.Inputs["formal-models-deep"] = json.RawMessage(scope.deep)
+					selected.Inputs["two-builds-previous"] = json.RawMessage(scope.previous)
+					want := ""
+					if shape.validSpecialized {
+						want = scope.want
+					}
+					if got := selected.selection(); got != want {
+						t.Errorf("population = %q, want %q for recorded event shape", got, want)
+					}
+					// Population refusal must stand without an independent suite-routing failure.
+					for _, side := range []string{"head", "base", "measurement"} {
+						problems := selectionProblems(m, &runRecord{Side: side, Event: selected.EventName, Commit: selected.SHA, Selection: &selected})
+						if len(problems) == 0 {
+							t.Errorf("%s accepted specialized dispatch as historical selected proof", side)
+						}
+					}
+				})
+			}
+		})
+	}
+	for _, control := range []struct {
+		name, deep, previous string
+	}{
+		{"historical omitted specialization", "", ""},
+		{"historical boolean false", `false`, `""`},
+		{"historical string false", `"false"`, `""`},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			selected := *historical
+			selected.Inputs = maps.Clone(historical.Inputs)
+			delete(selected.Inputs, "formal-models-deep")
+			delete(selected.Inputs, "two-builds-previous")
+			if control.deep != "" {
+				selected.Inputs["formal-models-deep"] = json.RawMessage(control.deep)
+			}
+			if control.previous != "" {
+				selected.Inputs["two-builds-previous"] = json.RawMessage(control.previous)
+			}
+			if got := selected.selection(); got != selectedDispatch {
+				t.Fatalf("historical non-specialized population = %q", got)
+			}
+			for _, side := range []string{"head", "base", "measurement"} {
+				problems := selectionProblems(m, &runRecord{Side: side, Event: selected.EventName, Commit: selected.SHA, Suites: []string{"envoy-go", "envoy-go-race"}, Selection: &selected})
+				if len(problems) != 0 {
+					t.Errorf("%s refused legitimate historical selected proof: %v", side, problems)
+				}
+			}
+		})
 	}
 }

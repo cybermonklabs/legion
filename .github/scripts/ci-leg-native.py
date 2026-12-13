@@ -25,13 +25,13 @@ def stop(_number, _frame):
     raise Stopped()
 
 
-def terminate(process):
+def terminate(process, *, force=False):
     global cleanup_failed
     if process is None:
         return
     try:
         try:
-            os.killpg(process.pid, signal.SIGTERM)
+            os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
         except ProcessLookupError:
             pass
         try:
@@ -62,20 +62,11 @@ try:
         follower = subprocess.Popen([reader, 'verdict', '--follow', '--failure-marker', str(marker),
                                      '--command', 'test', '--requested', requested, str(bep)],
                                     stdin=subprocess.PIPE, stdout=output, start_new_session=True)
-        try:
-            producer = subprocess.Popen(argv, stdin=subprocess.DEVNULL, start_new_session=True)
-            native_status = producer.wait()
-            (directory / 'status').write_text(str(native_status) + '\n')
-        finally:
-            for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-                signal.signal(signum, signal.SIG_IGN)
-            terminate(producer)
-            follower.stdin.close()
-            try:
-                follow_status = follower.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                terminate(follower)
-                follow_status = follower.returncode
+        producer = subprocess.Popen(argv, stdin=subprocess.DEVNULL, start_new_session=True)
+        native_status = producer.wait()
+        (directory / 'status').write_text(str(native_status) + '\n')
+        follower.stdin.close()
+        follow_status = follower.wait()
         if follow_status == 3:
             failed = True
             print('ci-leg: FAIL: native failure could not be recorded by the follower', file=sys.stderr)
@@ -108,9 +99,9 @@ finally:
         if not follower.stdin.closed:
             follower.stdin.close()
         try:
-            follow_status = follower.wait(timeout=2)
+            follow_status = follower.wait(timeout=1)
         except subprocess.TimeoutExpired:
-            terminate(follower)
+            terminate(follower, force=True)
             follow_status = follower.returncode
         failed = failed or follow_status == 3
     try:

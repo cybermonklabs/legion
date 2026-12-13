@@ -6,10 +6,14 @@ and .github/scripts/edited-migrations-base.sh its base. Two commands:
 
 select --route <route> [--job <job>] --execution <file> [--impacted <file> --base <sha>] --out <dir>
   1. The population: `tests(<universe>)` without the tests tagged ci-inner, the inner tests of the
-     wrappers, which only their wrapper runs. The universe is the impacted targets
-     .github/scripts/ci-targets/impacted.sh wrote on the pull_request and group routes (all of
-     them, //..., where it wrote that pattern), and //... on every other route.
-     The one widening rule: on those two routes, a change between --base and HEAD to a file a run
+     wrappers, which only their wrapper runs, and without the tests tagged graph-audit, the graph
+     audits that .github/scripts/graph-checks.sh runs itself, before any leg, on every route (the
+     repository-cache fill still fetches them). The universe is the impacted targets
+     .github/scripts/ci-targets/impacted.sh wrote on the pull_request and local routes (all of them,
+     //..., where it wrote that pattern), and //... on every other route: group (a merge group or
+     the train) requests every required test, and Bazel's test cache answers the ones the change
+     did not touch (root R6), so in CI bazel-diff serves pull requests alone.
+     The one widening rule: on pull_request and local, a change between --base and HEAD to a file a run
      of ci.yaml executes selects //..., every test the run can select, and Bazel's test cache then
      decides what executes. Those files are no input of any test, so the graph cannot reach the
      tests from them. --execution is the JSON that `bazel run //tools/bazelci/cmd/ci-executed`
@@ -92,6 +96,9 @@ ROUTES = ("pull_request", "group", "full", "release", "named", "local")
 NATIVE_JOBS = ("envoy-go-legs", "envoy-go-race-docs")
 # The tag of the tests a retained native leg job runs: no route selects them.
 NATIVE_TAG = "native-envoy-go"
+# The tag of the graph audits that .github/scripts/graph-checks.sh runs itself, before any leg: no
+# route selects them, so no leg runs one a second time.
+AUDIT_TAG = "graph-audit"
 TIMES = Path(".github/ci/test-times.json")
 # The tests that need unprivileged user namespaces, which the leg's preparation allows with
 # `sysctl kernel.apparmor_restrict_unprivileged_userns=0` before any test runs: the machine
@@ -331,7 +338,7 @@ def select(args):
     if args.route == "named" and args.job not in (*JOBS, *NATIVE_JOBS):
         raise Refusal(f"the named route names job {args.job!r}, which is no job a dispatch can name")
     local = args.route == "local"
-    if args.route in ("pull_request", "group", "local"):
+    if args.route in ("pull_request", "local"):
         if not args.impacted or (not local and not args.base):
             raise Refusal(f"the {args.route} route selects the impacted tests: pass --impacted and --base")
         universe = read_impacted(args.impacted)
@@ -346,6 +353,8 @@ def select(args):
     elif args.route == "named" and args.job in NATIVE_JOBS:
         universe = []
     else:
+        # group (a merge group or the train) requests every required test, as full does, and
+        # Bazel's test cache answers the ones the change did not touch: root R6.
         universe = None
     tests = population(universe)
     table = read_table()
@@ -355,7 +364,7 @@ def select(args):
     for label in sorted(tests):
         tags = tests[label]["tags"]
         klass = class_of(tags)
-        if NATIVE_TAG in tags:
+        if NATIVE_TAG in tags or AUDIT_TAG in tags:
             continue
         if local and "quality" not in tags:
             continue
@@ -500,7 +509,7 @@ def main(argv):
     chooser.add_argument("--route", required=True)
     chooser.add_argument("--job", default="")
     chooser.add_argument("--impacted")
-    chooser.add_argument("--base", help="the change's base, on the pull_request and group routes")
+    chooser.add_argument("--base", help="the change's base, on the pull_request and local routes")
     chooser.add_argument("--execution", required=True, help="the shared ci-executed command's JSON output")
     chooser.add_argument("--out", required=True)
     chooser.set_defaults(run=select)

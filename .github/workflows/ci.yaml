@@ -163,7 +163,7 @@ jobs:
         run: |
           route=$(cat "$RUNNER_TEMP/route")
           impacted=()
-          if [ "$route" = pull_request ] || [ "$route" = group ]; then
+          if [ "$route" = pull_request ]; then
             base=$(cat "$RUNNER_TEMP/ci-targets/base.txt")
             .github/scripts/ci-targets/impacted.sh "$base" "$RUNNER_TEMP/ci-targets/impacted.txt"
             impacted=(--impacted "$RUNNER_TEMP/ci-targets/impacted.txt" --base "$base")
@@ -184,14 +184,9 @@ jobs:
           overwrite: true
       - name: Check the slow tags agree with the times table
         run: .github/scripts/ci-targets/targets.py slow
-      - name: Check the Go test name lists against the graph
-        timeout-minutes: 10
-        run: python3 .github/scripts/go_name_lists.py
-      - name: Check image triggers cover every image input
-        run: .github/scripts/check-image-trigger-paths.sh
-      - name: Check every test file is in a Bazel test target
-        timeout-minutes: 2
-        run: bazel/test-inventory.sh
+      # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
+      - name: Check the graph, its inputs, the image triggers and the Go test name lists
+        run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-executed.json"
       - name: Wait for the quality report and judge it
         if: github.event_name == 'pull_request'
         continue-on-error: true
