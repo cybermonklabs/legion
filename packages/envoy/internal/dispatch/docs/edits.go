@@ -2032,8 +2032,8 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 		}
 	}
 	weighing := &formulaWeighing{}
-	validated := make(map[int]struct{})
-	batch, err := runBatchWeighing(start, ops, validate, validated, before, backs, weighing)
+	validated := 0
+	batch, err := runBatchWeighing(start, ops, validate, &validated, before, backs, weighing)
 	if weighing.seen == [2]bool{} {
 		return batch, err
 	}
@@ -2042,7 +2042,7 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 		if !weighing.weighedBy(!final) {
 			return batch, nil
 		}
-		return runBatchWeighing(start, ops, validate, validated, before, backs, &formulaWeighing{final: &final})
+		return runBatchWeighing(start, ops, validate, &validated, before, backs, &formulaWeighing{final: &final})
 	}
 	var crossed *ErrFindCrossesSpan
 	if !errors.As(err, &crossed) || crossed.Crossing != pmdoc.LeavesEdgeOnSpace && crossed.Crossing != pmdoc.SplitsOnSpace {
@@ -2054,7 +2054,7 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 			continue
 		}
 		retry := &formulaWeighing{final: &final}
-		retried, retryErr := runBatchWeighing(start, ops, validate, validated, before, backs, retry)
+		retried, retryErr := runBatchWeighing(start, ops, validate, &validated, before, backs, retry)
 		switch {
 		case retryErr == nil && pmdoc.HoldsFormula(retried.tree) == final:
 			return retried, nil
@@ -2068,10 +2068,11 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 // runBatchWeighing is one run of a batch from start, weighing its replaces as weighing says. The
 // run sets start's weighing for its length, so the caches start fills, its validation and its
 // quote finder, serve every run of the batch. Every run reaches an operation over the same tree,
-// since no write depends on the weighing, so validate checks each operation once in the batch, in
-// the first run that reaches it, which validated records: a later run's check would repeat its
-// reads and what it records.
-func runBatchWeighing(start *batchTree, ops []model.EditOp, validate operationValidator, validated map[int]struct{}, before string, backs blockReadBacks, weighing *formulaWeighing) (editBatch, error) {
+// since no write depends on the weighing, and reaches the operations in order, stopping at a
+// refusal, so validate checks each operation once in the batch, in the first run that reaches it:
+// validated counts the operations checked. A later run's check would repeat its reads and what it
+// records.
+func runBatchWeighing(start *batchTree, ops []model.EditOp, validate operationValidator, validated *int, before string, backs blockReadBacks, weighing *formulaWeighing) (editBatch, error) {
 	start.formula = weighing
 	defer func() { start.formula = nil }()
 	tree := start
@@ -2102,11 +2103,11 @@ func runBatchWeighing(start *batchTree, ops []model.EditOp, validate operationVa
 		if removal, alreadyRemoved := removed[op.Block]; op.Block != "" && alreadyRemoved {
 			return editBatch{}, stampOperation(index, removedBlockError(op.Block, removal))
 		}
-		if _, checked := validated[index]; validate != nil && !checked {
+		if validate != nil && index == *validated {
 			if err := validate(tree, op); err != nil {
 				return editBatch{}, stampOperation(index, err)
 			}
-			validated[index] = struct{}{}
+			*validated++
 		}
 		// A delete is resolved once, and both the write and the blocks this batch records as
 		// removed are read from that one resolution (deleteOperation).
