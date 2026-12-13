@@ -8,11 +8,9 @@ import (
 
 // NestedValues applies URLCredentials, in place, to every string at any depth inside each of
 // attrs whose value a handler writes as JSON (slog.KindAny), and returns attrs: HandlerOptions
-// reaches only a value's top-level text, and a nested value can hold a check name or a text that
-// came from GitHub or Dispatch. Each such value is replaced by its JSON with only those strings
-// rewritten, so a missing key stays missing, an empty list stays [], and every other value and
-// each object's key order are written as they were. The value itself is not changed. A value with
-// an Error or a String method, which HandlerOptions writes as its text, and one JSON cannot encode,
+// reaches only a value's top-level text. Each such value is replaced by its JSON with only those
+// strings rewritten, so a missing key stays missing, an empty list stays [], and the value itself
+// is not changed. A value HandlerOptions writes as its text (textOf), and one JSON cannot encode,
 // which the handler reports, are left as they are.
 func NestedValues(attrs []any) []any {
 	for i, a := range attrs {
@@ -31,17 +29,17 @@ func NestedValues(attrs []any) []any {
 	return attrs
 }
 
-// nestedJSON is a value's JSON as NestedValues rewrote it. A JSON handler writes it as that JSON
-// and a text handler as its text.
+// nestedJSON is a value's JSON as NestedValues rewrote it. It has no String method, which would
+// make HandlerOptions write it as a quoted string rather than as the JSON value.
 type nestedJSON []byte
 
 func (j nestedJSON) MarshalJSON() ([]byte, error) { return j, nil }
 
 func (j nestedJSON) MarshalText() ([]byte, error) { return j, nil }
 
-// redactedJSON is v's JSON, encoded as slog's JSON handler encodes it (no HTML escaping), with
-// every string literal, object keys among them, passed through URLCredentials. A literal the rule
-// leaves unchanged keeps its bytes. ok is false where v does not encode.
+// redactedJSON is v's JSON with each string literal that URLCredentials changes rewritten and every
+// other byte kept, so object key order and exact numbers stay as encoded. ok is false where v does
+// not encode.
 func redactedJSON(v any) (nestedJSON, bool) {
 	encoded, err := encodeJSON(v)
 	if err != nil {
@@ -51,15 +49,14 @@ func redactedJSON(v any) (nestedJSON, bool) {
 	if !bytes.Contains(encoded, []byte("://")) && bytes.IndexByte(encoded, '\\') < 0 {
 		return encoded, true
 	}
-	out := make([]byte, 0, len(encoded))
+	var out []byte
+	kept := 0
 	for i := 0; i < len(encoded); {
 		start := bytes.IndexByte(encoded[i:], '"')
 		if start < 0 {
-			out = append(out, encoded[i:]...)
 			break
 		}
 		start += i
-		out = append(out, encoded[i:start]...)
 		end := start + 1
 		for encoded[end] != '"' {
 			if encoded[end] == '\\' {
@@ -68,6 +65,10 @@ func redactedJSON(v any) (nestedJSON, bool) {
 			end++
 		}
 		literal := encoded[start : end+1]
+		i = end + 1
+		if !bytes.Contains(literal, []byte("://")) && bytes.IndexByte(literal, '\\') < 0 {
+			continue
+		}
 		var text string
 		if err := json.Unmarshal(literal, &text); err != nil {
 			return nil, false
@@ -77,16 +78,22 @@ func redactedJSON(v any) (nestedJSON, bool) {
 			if err != nil {
 				return nil, false
 			}
+			if out == nil {
+				out = make([]byte, 0, len(encoded))
+			}
+			out = append(out, encoded[kept:start]...)
 			out = append(out, quoted...)
-		} else {
-			out = append(out, literal...)
+			kept = end + 1
 		}
-		i = end + 1
 	}
-	return out, true
+	if out == nil {
+		return encoded, true
+	}
+	return append(out, encoded[kept:]...), true
 }
 
-// encodeJSON is v's JSON without HTML escaping and without the encoder's trailing newline.
+// encodeJSON is v's JSON without HTML escaping, as slog's JSON handler writes a value, and without
+// the encoder's trailing newline.
 func encodeJSON(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	encoder := json.NewEncoder(&buf)
