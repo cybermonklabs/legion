@@ -11,11 +11,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+// heldByteMax keeps one unfinished construct from stalling the answer. At the bound its first
+// character is literal text and the rest is read again from the next character.
 const heldByteMax = 1024
+
+// heldWordMax keeps one word with no whitespace from growing without bound. Such a word is dropped
+// whole, because emitting part of it could hand a renderer a link.
 const heldWordMax = 1024
 
-// A span can still acquire a closer in the next delta. Its source stays pending until the
-// parser settles it or the byte bound forces its first character to be literal.
+// answerFilter keeps the source of every construct the engine could still change in pending. The
+// pending text is read inline because it can start mid-line after earlier text was emitted.
 type answerFilter struct {
 	citations   map[string]Hit
 	emit        func(Event) error
@@ -46,7 +51,7 @@ func (f *answerFilter) Write(delta string) error {
 		return nil
 	}
 	f.pending = append(f.pending, delta...)
-	if err := f.scan(false); err != nil {
+	if err := f.scan(false, strings.ContainsFunc(delta, unicode.IsSpace)); err != nil {
 		return err
 	}
 	return f.flush()
@@ -54,7 +59,7 @@ func (f *answerFilter) Write(delta string) error {
 
 func (f *answerFilter) Close() error {
 	if !f.cut {
-		if err := f.scan(true); err != nil {
+		if err := f.scan(true, true); err != nil {
 			return err
 		}
 		if err := f.complete(); err != nil {
@@ -101,8 +106,8 @@ func answerSpans(source string, root *pmdoc.SyntaxNode) []answerSpan {
 			if node.Data == nil || node.Data.Resource == nil {
 				return true
 			}
-			// The filter accepts citations only on one physical line, and never on the strength
-			// of a label containing code. These are answer policies, not Markdown syntax rules.
+			// Multi-line labels remain literal, so text carried across answer lines cites
+			// nothing ("a newline inside the link text" in TestFilterEmitsNoLinkInATextFrame).
 			if strings.Contains(source[node.From:node.To], "\n") {
 				return false
 			}
@@ -113,6 +118,8 @@ func answerSpans(source string, root *pmdoc.SyntaxNode) []answerSpan {
 				}
 				return !code
 			})
+			// A label that holds code remains literal rather than naming an item by its
+			// Markdown spelling ("a code span inside the link text" in that same test).
 			if code {
 				return false
 			}
@@ -127,23 +134,32 @@ func answerSpans(source string, root *pmdoc.SyntaxNode) []answerSpan {
 		return true
 	})
 	if root.Data != nil {
-		for _, label := range root.Data.InlineSource {
+		facts := root.Data.InlineSource
+		for _, label := range facts {
 			if label.Type != "labelUnresolved" || label.LabelEnd == nil {
 				continue
 			}
-			for _, attempt := range root.Data.InlineSource {
-				if attempt.Type != "referenceAttempt" || !attempt.Closed || attempt.Start != label.End {
-					continue
+			attempted, end := false, -1
+			for _, next := range facts {
+				switch {
+				case next.Type == "referenceAttempt" && next.Start == label.End:
+					attempted = true
+					if next.Closed {
+						end = next.End
+					}
+				case next.Type == "labelUnresolved" && next.Start == label.End &&
+					next.LabelEnd != nil && *next.LabelEnd == next.Start+1:
+					end = max(end, next.End)
 				}
-				if strings.Contains(source[label.Start:attempt.End], "\n") {
-					continue
-				}
-				span := answerSpan{from: label.Start, to: attempt.End, words: label.Start + 1, wordsEnd: *label.LabelEnd, image: label.Image}
-				if span.image {
-					span.words++
-				}
-				spans = append(spans, span)
 			}
+			if !attempted || end < 0 {
+				continue
+			}
+			span := answerSpan{from: label.Start, to: end, words: label.Start + 1, wordsEnd: *label.LabelEnd, image: label.Image}
+			if span.image {
+				span.words++
+			}
+			spans = append(spans, span)
 		}
 	}
 	slices.SortFunc(spans, func(a, b answerSpan) int {
@@ -161,7 +177,14 @@ func answerHold(source string, root *pmdoc.SyntaxNode, spans []answerSpan) int {
 		return hold
 	}
 	facts := root.Data.InlineSource
+	paragraph := 0
+	if last := len(root.Children) - 1; last >= 0 && root.Children[last].From >= 0 {
+		paragraph = root.Children[last].From
+	}
 	for _, fact := range facts {
+		if fact.Start < paragraph {
+			continue
+		}
 		switch fact.Type {
 		case "codeTextUnclosed":
 			hold = min(hold, fact.Start)
@@ -206,9 +229,9 @@ func answerHold(source string, root *pmdoc.SyntaxNode, spans []answerSpan) int {
 	return hold
 }
 
-func (f *answerFilter) scan(final bool) error {
+func (f *answerFilter) scan(final, spaced bool) error {
 	for len(f.pending) > 0 && !f.cut {
-		if !final && len(f.pending) < heldByteMax && !strings.ContainsFunc(string(f.pending), unicode.IsSpace) {
+		if !final && len(f.pending) < heldByteMax && !spaced {
 			return nil
 		}
 		source := string(f.pending)
@@ -336,6 +359,9 @@ func (f *answerFilter) add(text []byte) {
 	f.word = append(f.word, text...)
 }
 
+// renderedAnswerWord returns the serializer's spelling of one output word and whether a reader
+// would read anything but that literal word. Escapes do not stop GFM literal autolinks, so the
+// written word is read back by the same assembly before it reaches a reader.
 func renderedAnswerWord(word string) (string, bool, error) {
 	doc := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: word}}}}}
 	written, err := pmdoc.Render(doc)
@@ -343,20 +369,20 @@ func renderedAnswerWord(word string) (string, bool, error) {
 		return "", false, err
 	}
 	written = strings.TrimSuffix(written, "\n")
-	root, err := pmdoc.ReadInlineSyntax(written)
+	root, err := pmdoc.ReadSyntax(written)
 	if err != nil {
 		return "", false, err
 	}
-	linked := false
+	linked, literal := false, len(root.Children) == 1 && root.Children[0].Type == "paragraph"
 	pmdoc.WalkSyntax(root, func(node *pmdoc.SyntaxNode) bool {
-		switch node.Type {
-		case "link", "image":
+		if node.Type == "link" || node.Type == "image" {
 			linked = true
 		}
-		return !linked
+		literal = literal && (node.Type == "root" || node.Type == "paragraph" || node.Type == "text")
+		return true
 	})
-	if !linked && pmdoc.SyntaxText(root) != word {
-		return "", false, fmt.Errorf("going: the Markdown serializer changed an answer word")
+	if !linked && (!literal || pmdoc.SyntaxText(root) != word) {
+		return "", false, fmt.Errorf("going: the Markdown serializer changed an answer word's literal reading")
 	}
 	return written, linked, nil
 }

@@ -40,13 +40,14 @@ const SearchSnippetWords = 24
 //
 // So the headline is found in the source, and the range [from, to) it stands at is widened until
 // nothing moves: to whitespace-delimited token edges, and over every code span, every inline link
-// and every tag the text-search parser reads (headlineTags) it starts or ends strictly inside.
+// the parser places in the source (text.ReadSyntax) and every tag the text-search parser reads
+// (headlineTags) it starts or ends strictly inside.
 // ts_headline writes a tag as a space and starts and ends its window at a word, so
 // `<a href="https://x.example/a">zqai</a>` with short words before it, searched for zqai, comes
 // back from zqai on, and the token zqai stands in starts inside the tag: the cut takes the tag
 // whole and shows it as written, never from its `href=` on. A source of no more than
 // SearchSnippetWords words is the whole source, since ts_headline's window held it all and what
-// it left out is the edge words it trims. A headline that starts inside what text.CodeRanges reads
+// it left out is the edge words it trims. A headline that starts inside what text.ReadSyntax reads
 // as a fenced or indented code block is answered as the whole lines it stands on
 // (snippetLineStart, snippetLineEnd). Where they start below the block's first line and the
 // source's display read opens a fenced block on that line (displayPlaces.opensFenceOn), the line
@@ -148,8 +149,8 @@ const SearchSnippetWords = 24
 // takes a byte of one, as it does where a comment holds a copy of the words after it, that is no
 // place ts_headline read it at, and the headline is found in the text ts_headline writes then too.
 //
-// The code a cut keeps whole is the parser's (text.CodeRanges), so a source the Markdown engine
-// reads no syntax tree of answers the engine's error, and no snippet.
+// The code and links a cut keeps whole are the parser's (text.ReadSyntax), so a source the
+// Markdown engine reads no syntax tree of answers the engine's error, and no snippet.
 func SearchSnippet(headline, source, start, stop string, mode DisplayMode) (string, error) {
 	return searchSnippet(headline, source, start, stop, func(markdown string) displayPlaces {
 		return readDisplayPlaces(markdown, mode, start, stop)
@@ -308,6 +309,10 @@ func (setBack headlineSetBack) pieces(pieces []sourcePiece, offset, from, to int
 	return appendPiece(pieces, offset, offset+to-setBack.end, setBack.end)
 }
 
+// widenSnippet widens [from, to) within source until nothing moves: to token edges, and over each
+// code span, inline link and text-search tag that holds either edge strictly inside it. A
+// construct can hold whitespace, and the token beyond it can start another construct, so the
+// steps repeat until neither edge moves.
 func widenSnippet(source string, from, to int, code []text.CodeRange, links []text.LinkRange, tags []headlineTag) (int, int) {
 	for {
 		moved := false
@@ -400,8 +405,10 @@ func countWords(text string) int {
 	return words
 }
 
-// A cut is an inline reading, even when its first bytes could open a block on their own. The
-// display read below decides whether a removal would change the source's block or code reading.
+// balanceCutMarkdown removes the cut's unmatched inline delimiters as the parser reports them.
+// A link left open at the cut's end keeps its words. A code span left open at the end is removed
+// only where no prose follows its opener. Removals keep text-search tags and never join backticks.
+// It answers the balanced text and the pieces of fragment it keeps.
 func balanceCutMarkdown(fragment string) (string, []sourcePiece, error) {
 	kept := appendPiece(nil, 0, len(fragment), 0)
 	current := fragment
@@ -501,6 +508,9 @@ func takenOut(pieces []sourcePiece, removals []cutRemoval) []sourcePiece {
 	return kept
 }
 
+// mendCutLink mends one link the cut left open at its end: the resource case keeps its words and
+// drops the destination, while the text case drops only the opening bracket. The parser's unresolved
+// label and resource attempts locate the syntax; text-search tags still constrain removals.
 func mendCutLink(source string, root *SyntaxNode, destination bool) (string, [2]cutRemoval) {
 	var none [2]cutRemoval
 	if root.Data == nil {
@@ -531,7 +541,8 @@ func mendCutLink(source string, root *SyntaxNode, destination bool) (string, [2]
 			}
 		}
 		for _, fact := range facts {
-			if fact.Type == "labelUnresolved" && fact.Start <= start && fact.End > start {
+			if fact.Type == "labelUnresolved" && (fact.Start >= start-1 || fact.LabelEnd != nil && *fact.LabelEnd > start) ||
+				fact.Type == "labelMarker" && fact.Start > start {
 				return source, none
 			}
 		}
@@ -683,6 +694,8 @@ func cutSpans(source string) ([]cutSpan, error) {
 	return cutSpansOf(source, root), nil
 }
 
+// cutSpansOf is code spans as the parser reads them and text-search tags as PostgreSQL reads them.
+// Whichever starts first hides any overlapping span, as SearchSnippet's tag placement requires.
 func cutSpansOf(source string, root *SyntaxNode) []cutSpan {
 	var code []cutSpan
 	WalkSyntax(root, func(node *SyntaxNode) bool {
