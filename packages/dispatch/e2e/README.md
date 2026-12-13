@@ -13,6 +13,13 @@ A run of one stack writes none, since that stack's servers write to the run's ow
 The table layout fixtures separate editor readiness from their layout assertions:
 a page's `load` event can precede its lazy editor chunks, so those assertions do not spend their budget on application startup.
 
+`e2e/markdown-table-measurement.ts` holds the read of a table's widths and the layout assertion that `e2e/markdown-table-width.e2e.ts` and the `each place` rows of `e2e/markdown-table-controls.e2e.ts` share.
+It measures each cell's one-line width itself, caps it at 24em, and adds a header's controls and their gap after that cap.
+From those widths it holds a table to one of three layouts: as wide as its text, as wide as its frame, or scrolling in its own box with each column at its narrowest width.
+The width rows hold each fixture to the layout its row names, within 1 px.
+The `each place` rows hold each place to the layout its own widths call for, within 2 px, and hold the new issue page's editor box and the live agent turn to their frame's width, with the long column wider than 24em plus its padding.
+Each of those rows logs its reading and attaches it before it asserts the layout.
+
 Playwright runs under Node, which reads `@legion/contracts` from that package's built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
 The hook does not build it and cannot.
 Playwright loads `e2e/playwright.config.ts` before it runs any hook, and that config imports the package, so a run that has not built it is already dead when the hook is reached.

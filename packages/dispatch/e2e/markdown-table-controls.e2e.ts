@@ -46,9 +46,9 @@ import {
 import { withIssuePage } from "./issue-page-option";
 import { modKey } from "./keyboard-palette";
 import { frontLiveView } from "./live-views";
+import { expectLayout, keepReading, readTable } from "./markdown-table-measurement";
 import { POST_TABLE, visitTablePlaces } from "./markdown-table-places";
 import {
-  CAP_EM,
   CONTROL_PLACE_HEADERS,
   columnFloor,
   controlPlaceTable,
@@ -59,6 +59,7 @@ import {
   headerWidths,
   openCommentTable,
   openSpecTables,
+  PX_TOLERANCE,
   SEEDED_HEADERS,
   SEEDED_ROW_COUNT,
   type SeededRefIssue,
@@ -72,7 +73,7 @@ import {
 import { isPhone, READING_PANE_WIDTH } from "./reading-pane";
 import { expectIssueReference, referenceSession, SESSION_ID } from "./reference-surfaces";
 import { settledValue } from "./settled";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { touchDrag } from "./touch";
 import { asUser } from "./users";
 
@@ -283,10 +284,21 @@ async function snapshotDocument(artifactId: string, issueKey: string, withCli: b
   return { cliStdout, markdown, versions };
 }
 
+/** The editor place and the post place whose tables must take their frame's width, as
+ *  `visitTablePlaces` names them. */
+const NEW_ISSUE_EDITOR = "new issue page's editor box";
+const LIVE_AGENT_TURN = "agent-turn-text";
+
 /** Runs the five reads of a framed place on one place's 4-column, 6-body-row table: frame bar
- *  and scroll box, 24em long column cap, sort, search, and 80 px edge drag. Every failure names
- *  `place`. */
-async function expectFramedPlace(place: string, table: Locator): Promise<void> {
+ *  and scroll box, the layout its independently measured widths call for, sort, search, and
+ *  80 px edge drag. A table that `fills` takes its frame's width, its long column wider than
+ *  24em plus padding. Every failure names `place`. */
+async function expectFramedPlace(
+  place: string,
+  table: Locator,
+  testInfo: TestInfo,
+  fills: boolean
+): Promise<void> {
   await expect(table, `${place}: table is drawn`).toHaveCount(1);
   await expect(table, `${place}: table is visible`).toBeVisible();
   const frame = frameOf(table);
@@ -301,27 +313,27 @@ async function expectFramedPlace(place: string, table: Locator): Promise<void> {
     `${place}: header slots`
   ).toHaveText([...CONTROL_PLACE_HEADERS]);
 
-  // 1. Long column capped at 24em plus its padding and borders.
-  const capRead = await table.evaluate(async (element, capEm) => {
-    await document.fonts.ready;
-    const header = element.querySelector("th:nth-child(2)");
-    const long = element.querySelector("td:nth-child(2) > p");
-    if (header === null || long === null) throw new Error("table has no long column");
-    const style = getComputedStyle(header);
-    const cap = capEm * Number.parseFloat(getComputedStyle(long).fontSize);
-    return {
-      actual: header.getBoundingClientRect().width,
-      expected:
-        cap +
-        Number.parseFloat(style.paddingLeft) +
-        Number.parseFloat(style.paddingRight) +
-        Number.parseFloat(style.borderLeftWidth) +
-        Number.parseFloat(style.borderRightWidth),
-      words: long.textContent?.trim().split(/\s+/u).length,
-    };
-  }, CAP_EM);
-  expect(capRead.words, `${place}: long cell holds 60 words`).toBe(60);
-  expectPixels(capRead.actual, capRead.expected, `${place}: long column is 24em + padding`);
+  // 1. The layout the table's own one-line and narrowest widths call for in this place's frame.
+  const reading = await readTable(place, table);
+  await keepReading(place, reading, testInfo);
+  const words = await table.evaluate(
+    (element) =>
+      element.querySelector("td:nth-child(2) > p")?.textContent?.trim().split(/\s+/u).length
+  );
+  expect(words, `${place}: long cell holds 60 words`).toBe(60);
+  const layout = expectLayout(place, reading, PX_TOLERANCE);
+  const long = reading.columns[1];
+  if (long === undefined) throw new Error(`${place}: table has no long column`);
+  for (const { heading, lines } of reading.columns.filter((column) => column !== long)) {
+    expect(lines, `${place}: no cell of ${heading} wraps`).toEqual(lines.map(() => 1));
+  }
+  if (fills) {
+    expect(layout, `${place}: the table takes its frame's width`).toBe("frame");
+    expect(
+      long.content,
+      `${place}: the long column is wider than 24em plus padding`
+    ).toBeGreaterThan(long.em24 + PX_TOLERANCE);
+  }
 
   // 2. One press on a sort control sorts the rows.
   await frame.getByRole("button", { name: "Sort by Name" }).click();
@@ -349,27 +361,39 @@ async function expectFramedPlace(place: string, table: Locator): Promise<void> {
 // SLOW(>=2s): seeds real records and drives sort, search and drag across all five editor mounts.
 test("each place draws the frame: editor", async ({ browser, page }, testInfo) => {
   await page.setViewportSize({ ...DESKTOP, width: READING_PANE_WIDTH });
+  const places: string[] = [];
   await visitTablePlaces(
     browser,
     page,
     testInfo.project.name,
     "editors",
     controlPlaceTable,
-    expectFramedPlace
+    (place, table) => {
+      places.push(place);
+      return expectFramedPlace(place, table, testInfo, place === NEW_ISSUE_EDITOR);
+    }
+  );
+  expect(places, "the editor places hold the new issue page's editor box").toContain(
+    NEW_ISSUE_EDITOR
   );
 });
 
 // SLOW(>=2s): seeds real records and drives sort, search and drag across all six post surfaces.
 test("each place draws the frame: posts", async ({ browser, page }, testInfo) => {
   await page.setViewportSize({ ...DESKTOP, width: READING_PANE_WIDTH });
+  const places: string[] = [];
   await visitTablePlaces(
     browser,
     page,
     testInfo.project.name,
     "control-posts",
     controlPlaceTable,
-    expectFramedPlace
+    (place, table) => {
+      places.push(place);
+      return expectFramedPlace(place, table, testInfo, place === LIVE_AGENT_TURN);
+    }
   );
+  expect(places, "the post places hold the live agent turn").toContain(LIVE_AGENT_TURN);
 });
 
 /** Raw addresses can size a column differently from their resolved status/key names. */
