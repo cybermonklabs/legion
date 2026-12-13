@@ -1428,6 +1428,7 @@ describe("forward", () => {
   };
   const second = { ...first, key: "FWD-2", title: "Second issue" };
   type Issue = Omit<typeof first, "documents" | "spec"> & {
+    createdAt?: string;
     parent?: string;
     spec?: string;
     documents: { name: string; markdown: string }[];
@@ -1477,6 +1478,102 @@ describe("forward", () => {
     dispatch.issueKeys.push(first.key, second.key);
     return { dir, file: path.join(dir, "fixture.json") };
   }
+
+  test.each([undefined, "", " \t "])(
+    "refuses captured creation times without an explicit scratch database (%j) before any write",
+    async (database) => {
+      const { dir, file } = forwardWorld([
+        first,
+        { ...second, createdAt: "2026-11-04T07:12:09.841684Z" },
+      ]);
+      const sql = spyOn(Bun, "spawnSync").mockImplementation(() => {
+        throw new Error("unexpected scratch database write");
+      });
+      try {
+        await expect(forwardSeed.forwardIssues(file, dir, database)).rejects.toThrow(
+          /FWD-2.*explicit scratch Dispatch database/
+        );
+        expect(dispatch.calls).toEqual([]);
+        expect(existsSync(file)).toBe(false);
+      } finally {
+        sql.mockRestore();
+      }
+    }
+  );
+
+  test.each([
+    {
+      failure: "SQL failure",
+      exitCode: 1,
+      stdout: "",
+      stderr: "ERROR: permission denied for table issues\n",
+    },
+    { failure: "no matching issue", exitCode: 0, stdout: "", stderr: "" },
+    { failure: "a different issue returned", exitCode: 0, stdout: "FWD-2\n", stderr: "" },
+  ])("stops seeding after a creation-time restore reports $failure", async (result) => {
+    const { dir, file } = forwardWorld([
+      {
+        ...first,
+        createdAt: "2026-11-03T19:10:10.125474Z",
+        documents: [{ name: "plan.md", markdown: requirement }],
+      },
+      second,
+    ]);
+    const sql = spyOn(Bun, "spawnSync").mockReturnValue({
+      exitCode: result.exitCode,
+      stdout: Buffer.from(result.stdout),
+      stderr: Buffer.from(result.stderr),
+    } as Bun.SyncSubprocess<"pipe", "pipe">);
+    try {
+      await expect(
+        forwardSeed.forwardIssues(file, dir, "postgresql://scratch.invalid/run_forward")
+      ).rejects.toThrow(/could not restore FWD-1's captured creation time/);
+      expect(dispatch.calls.map(({ method, path }) => `${method} ${path}`)).toEqual([
+        "POST /api/v1/projects",
+        "PUT /api/v1/projects/FWD/default-repository",
+        "POST /api/v1/issues",
+      ]);
+      expect([...dispatch.issues.keys()]).toEqual([first.key]);
+      expect(dispatch.asks).toEqual([]);
+      expect(existsSync(file)).toBe(false);
+    } finally {
+      sql.mockRestore();
+    }
+  });
+
+  test("does not restore a captured creation time when Dispatch returns the wrong issue key", async () => {
+    const { dir, file } = forwardWorld([{ ...first, createdAt: "2026-11-03T19:10:10.125474Z" }]);
+    dispatch.issueKeys = ["FWD-9"];
+    const sql = spyOn(Bun, "spawnSync").mockImplementation(() => {
+      throw new Error("unexpected scratch database write");
+    });
+    try {
+      await expect(
+        forwardSeed.forwardIssues(file, dir, "postgresql://scratch.invalid/run_forward")
+      ).rejects.toThrow("Dispatch gave the world's issue the key FWD-9, expected FWD-1");
+      expect(dispatch.asks).toEqual([]);
+      expect(existsSync(file)).toBe(false);
+    } finally {
+      sql.mockRestore();
+    }
+  });
+
+  test("leaves creation times alone when the capture omits them", async () => {
+    const { dir, file } = forwardWorld([first, second]);
+    const sql = spyOn(Bun, "spawnSync").mockImplementation(() => {
+      throw new Error("unexpected scratch database write");
+    });
+    try {
+      await forwardSeed.forwardIssues(file, dir, "postgresql://scratch.invalid/run_forward");
+      expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+        issue: first.key,
+        spec: { seeded: 1 },
+      });
+      expect([...dispatch.issues.keys()]).toEqual([first.key, second.key]);
+    } finally {
+      sql.mockRestore();
+    }
+  });
 
   test("posts a document only after the spec of a later-filed issue exists", async () => {
     const markdown = check("dispatch://FWD-2/spec", "dispatch://FWD-1/artifact/plan-md");

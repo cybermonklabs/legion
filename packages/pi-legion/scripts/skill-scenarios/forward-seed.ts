@@ -150,6 +150,11 @@ export async function forwardIssues(
   const captured = CaseDispatch.parse(
     JSON.parse(readFileSync(path.join(worldDir, "dispatch.json"), "utf8"))
   );
+  const dated = captured.issues.find((issue) => issue.createdAt !== undefined);
+  if (dated !== undefined && !database?.trim())
+    throw new Error(
+      `restoring ${dated.key}'s captured creation time needs the run's explicit scratch Dispatch database`
+    );
   const writes = orderedSeedWrites(captured);
   const ancestors = gatedAncestors(world, captured);
   const project = world.issue.replace(/-\d+$/, "");
@@ -160,7 +165,11 @@ export async function forwardIssues(
   });
   await putProjectDefaultRepository(project, world.repository, person);
   let next = 1;
-  async function fileIssue(issue: string, title: string, parent?: string, spec?: string) {
+  async function fileIssue(
+    { key: issue, title, createdAt }: CapturedIssue,
+    parent?: string,
+    spec?: string
+  ) {
     const key = /^([A-Z][A-Z0-9]*)-(\d+)$/.exec(issue);
     if (key?.[1] !== project) throw new Error(`world issue ${issue} is not in ${project}`);
     const number = Number(key[2]);
@@ -193,6 +202,37 @@ export async function forwardIssues(
     const created = await createIssue({ project, force: true, title, parent, spec }, person);
     if (created.key !== issue)
       throw new Error(`Dispatch gave the world's issue the key ${created.key}, expected ${issue}`);
+    if (createdAt !== undefined) {
+      const update = Bun.spawnSync(
+        [
+          "psql",
+          "-X",
+          "-q",
+          "-w",
+          "-v",
+          "ON_ERROR_STOP=1",
+          "-At",
+          "-d",
+          database as string,
+          "-v",
+          `created_at=${createdAt}`,
+          "-v",
+          `issue=${created.key}`,
+          "-v",
+          `project=${project}`,
+        ],
+        {
+          env: { ...process.env, PGCONNECT_TIMEOUT: "5" },
+          stdin: Buffer.from(
+            "UPDATE issues SET created_at = :'created_at'::timestamptz WHERE key = :'issue' AND project_key = :'project' RETURNING key;\n"
+          ),
+        }
+      );
+      if (update.exitCode !== 0 || update.stdout.toString().trim() !== created.key)
+        throw new Error(
+          `could not restore ${issue}'s captured creation time in the scratch Dispatch database: ${update.stderr}`
+        );
+    }
     next = number + 1;
     return created;
   }
@@ -201,7 +241,7 @@ export async function forwardIssues(
   for (const write of writes) {
     if (write.kind === "issue") {
       const { item, parent, spec } = write;
-      const created = await fileIssue(item.key, item.title, parent, spec);
+      const created = await fileIssue(item, parent, spec);
       filed.set(item, created.primary_artifact_id ?? undefined);
     } else {
       const { issue, name, markdown } = write.document;

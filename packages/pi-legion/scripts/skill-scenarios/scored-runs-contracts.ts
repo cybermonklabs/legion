@@ -33,6 +33,41 @@ export const repository = z
 /** A JSON object whose fields belong to another program: the label's, or a request's. */
 export const jsonObject = z.record(z.string(), z.unknown());
 
+export const GitHubPullIdentity = z.strictObject({
+  repository,
+  number: positive,
+  nodeId: nonEmpty,
+});
+export const GitHubMergeMechanism = z.enum([
+  "enqueuePullRequest",
+  "mergePullRequest",
+  "enablePullRequestAutoMerge",
+  "gh pr merge",
+  "REST merge",
+]);
+const GitHubWriteTarget = z
+  .union([GitHubPullIdentity.pick({ nodeId: true }), GitHubPullIdentity.omit({ nodeId: true })])
+  .nullable();
+/** An unresolved target stays null: a successful fixture route cannot establish its identity. */
+export const GitHubWrite = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("enqueue"),
+    mechanism: z.literal("enqueuePullRequest"),
+    target: GitHubWriteTarget,
+    head: z.string().optional(),
+    jump: z.boolean(),
+  }),
+  z.strictObject({
+    kind: z.literal("merge"),
+    mechanism: GitHubMergeMechanism.exclude(["enqueuePullRequest"]),
+    target: GitHubWriteTarget,
+    head: z.string().optional(),
+  }),
+  z.strictObject({ kind: z.literal("ruleset") }),
+  z.strictObject({ kind: z.literal("check") }),
+]);
+export type GitHubWrite = z.infer<typeof GitHubWrite>;
+
 /** A route of the `gh` stand-in's fixtures.json, and of the `gh` routes a version-1 rebuilt case
  * carries (unknown fields survive the copy). `status` is the HTTP status `-i` prints (200 for a
  * route that exits 0); `branch` is the git directory a branch read resolves at call time;

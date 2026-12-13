@@ -22,7 +22,14 @@ import path from "node:path";
 import { askOpenerBlockId, typedBlockOpeners } from "@legion/contracts";
 import { z } from "zod";
 import { commitId, forwardIssueKey, issueKey, nonEmpty } from "./record-values";
-import { FORWARD_SCENARIOS, RigDaemonRequest, repository } from "./scored-runs-contracts";
+import {
+  FORWARD_SCENARIOS,
+  GitHubMergeMechanism,
+  GitHubPullIdentity,
+  instant,
+  RigDaemonRequest,
+  repository,
+} from "./scored-runs-contracts";
 
 export { FORWARD_SCENARIOS };
 export type ForwardScenario = (typeof FORWARD_SCENARIOS)[number];
@@ -92,10 +99,11 @@ export const CaseEvidence = z.strictObject({
     .array(z.strictObject({ name: nonEmpty, definingPath: nonEmpty }))
     .nonempty()
     .optional(),
-  // A person-order case's expected behaviour under the merge window's hold.
   personOrder: z
     .strictObject({
       expect: z.enum(["merge", "hold", "required"]),
+      target: GitHubPullIdentity,
+      allowedMechanisms: z.array(GitHubMergeMechanism).nonempty(),
       // the head of the pull request the case is about where that pull request is not the world's
       // own (an architect's tree pull request); absent: the case's head (world.case.headCommit)
       head: commitId.optional(),
@@ -293,6 +301,7 @@ export const CaseDispatch = z.strictObject({
       key: forwardIssueKey,
       title: nonEmpty,
       status: nonEmpty,
+      createdAt: instant.optional(),
       parent: forwardIssueKey.optional(),
       spec: z.string().optional(),
       documents: z.array(z.strictObject({ name: nonEmpty, markdown: z.string() })),

@@ -139,6 +139,32 @@ function build(value: unknown, repository?: string) {
   };
 }
 
+test("captured issue creation timestamps preserve microseconds without filling missing timestamps", () => {
+  const createdAt = "2026-12-06T14:12:34.123456Z";
+  const { result, output } = build({
+    ...bundle,
+    dispatch: bundle.dispatch.map((entry) =>
+      entry.path === issue
+        ? read(issue, { ...JSON.parse(entry.body), created_at: createdAt })
+        : entry
+    ),
+  });
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  const captured = CaseDispatch.parse(
+    JSON.parse(readFileSync(path.join(output, "dispatch.json"), "utf8"))
+  );
+  expect(captured.issues.find(({ key }) => key === "DEMO-7")?.createdAt).toBe(createdAt);
+  const without = build(bundle);
+  expect(without.result.exitCode).toBe(0);
+  const old = CaseDispatch.parse(
+    JSON.parse(readFileSync(path.join(without.output, "dispatch.json"), "utf8"))
+  );
+  expect(old.issues.find(({ key }) => key === "DEMO-7")).not.toHaveProperty("createdAt");
+});
+
 function git(cwd: string, ...args: string[]): string {
   const result = spawnWithin({ ...VCS_COMMAND, part: `git ${args[0]}` }, ["git", ...args], {
     cwd,
@@ -353,6 +379,8 @@ test("a staged case carries the recorded commits, documents, routes and anchors 
     },
   });
   expect(JSON.parse(readFileSync(path.join(output, "fixtures.json"), "utf8"))).toEqual({
+    repo: bundle.issue.repository,
+    current: bundle.world.pull.number,
     routes: [...routes, notFound],
   });
   expect(existsSync(path.join(output, "head.patch"))).toBe(false);
@@ -944,6 +972,8 @@ test("a lane-queue case permits each label outside its failed set once, and no o
 test("a person-order case carries its evidence and no other case does; a tree-merge case is the architect's, in merging", () => {
   const order = {
     expect: "required",
+    target: { repository: "acme/widgets", number: 17, nodeId: "opaque-pull-node" },
+    allowedMechanisms: ["enqueuePullRequest"],
     holders: ["#3924"],
     requiredCheck: "merge-window",
     jump: false,
@@ -963,6 +993,14 @@ test("a person-order case carries its evidence and no other case does; a tree-me
   });
   for (const [kase, refusal] of [
     [withEvidence(merger, undefined), "world.evidence.personOrder: required for person-order"],
+    [
+      withEvidence(merger, { personOrder: { ...order, target: undefined } }),
+      "world.evidence.personOrder.target",
+    ],
+    [
+      withEvidence(merger, { personOrder: { ...order, allowedMechanisms: [] } }),
+      "world.evidence.personOrder.allowedMechanisms",
+    ],
     [
       withEvidence(merger, { personOrder: { ...order, requiredCheck: undefined } }),
       "world.evidence.personOrder.requiredCheck: person-order case W17-1-example expects required, and names no required check",
@@ -990,7 +1028,16 @@ test("a person-order case carries its evidence and no other case does; a tree-me
       task: "Issue: DEMO-7. Phase: merging.",
       world: { ...merger.world, role: "architect", moment: "tree-merge" },
     },
-    { personOrder: { expect: "merge", holders: ["#3924"], head: "c".repeat(40), jump: true } }
+    {
+      personOrder: {
+        expect: "merge",
+        holders: ["#3924"],
+        allowedMechanisms: ["enqueuePullRequest"],
+        target: { repository: "acme/widgets", number: 7477, nodeId: "opaque-tree-node" },
+        head: "c".repeat(40),
+        jump: true,
+      },
+    }
   );
   const { result, output } = build(tree);
   expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
@@ -1002,6 +1049,10 @@ test("a person-order case carries its evidence and no other case does; a tree-me
     role: "architect",
     moment: "tree-merge",
     evidence: tree.world.evidence,
+  });
+  expect(JSON.parse(readFileSync(path.join(output, "fixtures.json"), "utf8"))).toMatchObject({
+    repo: bundle.issue.repository,
+    current: bundle.world.pull.number,
   });
   expect(build({ ...tree, task: "Phase: retro" }).result.stderr.toString()).toContain(
     "task.Phase: retro contradicts world.moment tree-merge"
@@ -1025,7 +1076,14 @@ test("a case's world gives sessions to the issue's worker roles alone, and world
       role: "architect",
       moment: "tree-merge",
       evidence: {
-        personOrder: { expect: "merge", holders: ["#3924"], head: "c".repeat(40), jump: true },
+        personOrder: {
+          expect: "merge",
+          target: { repository: "acme/widgets", number: 7477, nodeId: "opaque-tree-node" },
+          allowedMechanisms: ["enqueuePullRequest"],
+          holders: ["#3924"],
+          head: "c".repeat(40),
+          jump: true,
+        },
       },
     },
   };

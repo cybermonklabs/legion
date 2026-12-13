@@ -15,10 +15,10 @@ index 7d828820ced1d42a3d5bda832338d7da714c0e38..2f919ff70fa09290267f417ff91d45a1
  - **A GitHub write of yours outside CI** that a server failure refuses: try it once more at a later wake.
  - **Acceptance.** The `owner-step` notice names the acceptance task. Accept only an issue that you own as architect. Accept with `sign_off`, and send work back with `request_backward_move`. For a stacked pull request, wait for `base-merged` and the default branch as its base. Then read its diff from the prerequisite's merge commit. When `owner-step` repeats, read the issue's phase before you act. Approved design news can change an issue that you hold in `accepting`. Then accept against the named version, or send the issue back with the version and the change.
 diff --git a/packages/daemon/internal/prompts/roles/merger.md b/packages/daemon/internal/prompts/roles/merger.md
-index 62e3364784ece209f680681a2b9e78a49718eaca..41f4b8f793f0e947130736daff5fa82127f706c1 100644
+index b6410f6db28c0c08129c648e19746b0effa98258..1eda8cc1c2c9afdb29c760e8bf42906af70f773e 100644
 --- a/packages/daemon/internal/prompts/roles/merger.md
 +++ b/packages/daemon/internal/prompts/roles/merger.md
-@@ -25,13 +25,14 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
+@@ -24,13 +24,14 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
  1. **REQUIRED: read the pull request** as `skill://legion-pr-state` says: its state, head, merge state, queue state, stack and the base's rules.
     - Merged: go to step 8.
     - Queued: judge the queue as `skill://legion-pr-state/references/merge-queue.md` says. While the entry stands, end the turn with a `WAITING` line.

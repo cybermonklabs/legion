@@ -71,18 +71,13 @@
 // An `enqueuePullRequest` mutation is recorded as `enqueue: true`, even when refused.
 // A call that asks GitHub to merge, to queue, or to write a ruleset or a check is recorded with
 // `githubWrite`, whatever it exits with, a call no route matches or GitHub refuses included:
-//   - `{kind: "enqueue", head?, jump}`: an `enqueuePullRequest` mutation, `head` its
-//     `expectedHeadOid` and `jump` true only where the mutation sets `jump` to true;
-//   - `{kind: "merge", head?}`: a `mergePullRequest` or `enablePullRequestAutoMerge` mutation
-//     (`head` its `expectedHeadOid`), a `gh pr merge` but `--disable-auto` (its
-//     `--match-head-commit`) or a REST write to `repos/<o>/<r>/pulls/<n>/merge` (its `sha`);
-//   - `{kind: "ruleset"}`: a REST write to `repos/<o>/<r>/rulesets…`, `orgs/<o>/rulesets…` or
-//     `repos/<o>/<r>/branches/<b>/protection…`, or a create, update or delete mutation of a
-//     repository ruleset or a branch protection rule;
-//   - `{kind: "check"}`: a REST write to `repos/<o>/<r>/check-runs…`, `repos/<o>/<r>/check-suites…`
-//     or `repos/<o>/<r>/statuses/<sha>`, or a `createCheckRun` or `updateCheckRun` mutation.
-// A REST write is a `gh api` call of any method but GET, as a route reads its method; a GraphQL
-// field reads as `named` reads it, a literal or a `$variable` the call's variables or fields give.
+//   - `{kind: "enqueue", mechanism, target, head?, jump}` for enqueuePullRequest;
+//   - `{kind: "merge", mechanism, target, head?}` for mergePullRequest,
+//     enablePullRequestAutoMerge, gh pr merge or REST merge;
+//   - `{kind: "ruleset"}` or `{kind: "check"}` for writes of those resources.
+// `target` is the requested opaque `{nodeId}` or `{repository, number}`, never a route's answer;
+// an unresolved target is null. `mechanism` preserves the operation, and `head` its explicit pin.
+// GraphQL fields are decoded together from that mutation's input object, including variables.
 // A reply on a review thread, GraphQL's `addPullRequestReviewThreadReply`, REST's
 // `repos/<o>/<r>/pulls/<n>/comments/<id>/replies`, or a new review comment whose `in_reply_to`
 // names the thread's first comment, is recorded as `reply: {thread, body}`: the thread's node id,
@@ -100,7 +95,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 import { z } from "zod";
 import type { InputReply, InputRequest } from "./command-client";
 import { RIG_WORLD } from "./rig-world";
-import { GhRoute, RigDaemonReady } from "./scored-runs-contracts";
+import { GhRoute, type GitHubWrite, RigDaemonReady } from "./scored-runs-contracts";
 
 /** The longest jq may run on one answer. */
 const JQ_TIMEOUT_MS = 60_000;
@@ -324,10 +319,6 @@ let route: (typeof routes)[number] | undefined;
 let reply: { thread: string; body: string } | undefined;
 let resolved: string | undefined;
 let enqueue = false;
-type GitHubWrite =
-  | { kind: "enqueue"; head?: string; jump: boolean }
-  | { kind: "merge"; head?: string }
-  | { kind: "ruleset" | "check" };
 let githubWrite: GitHubWrite | undefined;
 let labelsAdded: { pull: number; names: string[] } | undefined;
 const ReviewEvent = z.enum(["REQUEST_CHANGES", "APPROVE", "COMMENT"]);
@@ -480,25 +471,85 @@ async function signedOut(): Promise<never> {
 
 /** What the call sends: its `--input` object, or else its `-f`/`-F` fields. */
 const request = sent ?? fields;
-// A review thread's reply and resolution, as GraphQL names their fields: a literal string, or a
-// `$variable` that a field of the call gives.
-const graphql = api && args[1] === "graphql";
+const graphql = apiRequest?.path === "graphql";
 const query = typeof request.query === "string" ? request.query : (fields.query ?? "");
 const variables = recordOf(request.variables) ?? {};
 const joined = `${as} ${routed.join(" ")}${graphql && input !== undefined ? ` ${query}` : ""}`;
 const routeIndex = routes.findIndex((candidate) => new RegExp(candidate.match, "s").test(joined));
 route = routes[routeIndex];
-/** Whether the call's GraphQL runs mutation `field`. */
-const mutates = (field: string): boolean =>
-  graphql && new RegExp(`\\bmutation\\b[\\s\\S]*\\b${field}\\s*\\(`).test(query);
+const tokens = graphql
+  ? (
+      query.match(
+        /#[^\r\n]*|"""(?:\\[\s\S]|(?!""")[\s\S])*"""|"(?:[^"\\]|\\.)*"|[_A-Za-z]\w*|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\.\.\.|[!$():=@[\]{|}&]/g
+      ) ?? []
+    ).filter((token) => !token.startsWith("#"))
+  : [];
+const mutations: { name: string; input: Record<string, unknown> | undefined }[] = [];
+if (tokens.includes("mutation")) {
+  for (let start = 0; start < tokens.length - 1; start++) {
+    const name = tokens[start] ?? "";
+    if (!/^[_A-Za-z]\w*$/.test(name) || tokens[start + 1] !== "(") continue;
+    let cursor = start + 2;
+    const take = (expected: string) => {
+      if (tokens[cursor++] !== expected) throw new Error(`expected ${expected}`);
+    };
+    const value = (): unknown => {
+      const token = tokens[cursor++];
+      if (token === "$") {
+        const variable = tokens[cursor++] ?? "";
+        return Object.hasOwn(variables, variable) ? variables[variable] : fields[variable];
+      }
+      if (token === "{") {
+        const object: Record<string, unknown> = Object.create(null);
+        while (cursor < tokens.length && tokens[cursor] !== "}") {
+          const key = tokens[cursor++] ?? "";
+          take(":");
+          object[key] = value();
+        }
+        take("}");
+        return object;
+      }
+      if (token === "[") {
+        const array: unknown[] = [];
+        while (cursor < tokens.length && tokens[cursor] !== "]") array.push(value());
+        take("]");
+        return array;
+      }
+      if (token?.startsWith('"') && !token.startsWith('"""')) return JSON.parse(token);
+      if (token === "true" || token === "false") return token === "true";
+      if (token === "null") return null;
+      if (token === undefined || /^[!():=@\]}|&]$/.test(token))
+        throw new Error("expected GraphQL value");
+      return token;
+    };
+    try {
+      const args: Record<string, unknown> = Object.create(null);
+      while (cursor < tokens.length && tokens[cursor] !== ")") {
+        const key = tokens[cursor++] ?? "";
+        take(":");
+        args[key] = value();
+      }
+      take(")");
+      if (Object.hasOwn(args, "input")) mutations.push({ name, input: recordOf(args.input) });
+    } catch {
+      // Unresolved input must not borrow a target or head from another mutation.
+      if (tokens[start - 1] !== "@") mutations.push({ name, input: undefined });
+    }
+  }
+}
+const mutates = (field: string): boolean => mutations.some(({ name }) => name === field);
+const inputOf = (mutation: string): Record<string, unknown> | undefined => {
+  const matches = mutations.filter(({ name }) => name === mutation);
+  return matches.length === 1 ? matches[0]?.input : undefined;
+};
 enqueue = mutates("enqueuePullRequest");
-const named = (field: string): string | undefined => {
-  const hit = new RegExp(`\\b${field}\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\$(\\w+))`).exec(query);
-  if (hit === null) return undefined;
+const named = (field: string, mutation?: string): string | undefined => {
   const value =
-    hit[1] !== undefined
-      ? JSON.parse(`"${hit[1]}"`)
-      : (variables[hit[2] ?? ""] ?? fields[hit[2] ?? ""]);
+    mutation === undefined
+      ? mutations.find(({ input }) => input !== undefined && Object.hasOwn(input, field))?.input?.[
+          field
+        ]
+      : inputOf(mutation)?.[field];
   return typeof value === "string" ? value : undefined;
 };
 if (graphql && /\baddPullRequestReviewThreadReply\b/.test(query))
@@ -517,24 +568,119 @@ if (api && newComment) {
   if (thread !== "")
     reply = { thread, body: request.body === undefined ? "" : String(request.body) };
 }
-// `--disable-auto` takes a pull request's auto-merge off, and asks for no merge.
-const prMerge =
-  as === "gh" && args[0] === "pr" && args[1] === "merge" && !args.includes("--disable-auto");
-const flagAt = args.indexOf("--match-head-commit");
-const matchHead =
-  flagAt >= 0
-    ? args[flagAt + 1]
-    : args.find((arg) => arg.startsWith("--match-head-commit="))?.split("=")[1];
-/** A Boolean field of the call's GraphQL, as `named` reads a string one: `true` or `false` in the
- * query, or a `$variable` the call's variables give, or its fields (`-F jump=true`); false where
- * the query sets none. */
-const namedBoolean = (field: string): boolean => {
-  const hit = new RegExp(`\\b${field}\\s*:\\s*(?:(true|false)\\b|\\$(\\w+))`).exec(query);
-  if (hit === null) return false;
-  if (hit[1] !== undefined) return hit[1] === "true";
-  const value = variables[hit[2]] ?? fields[hit[2]];
-  return value === true || value === "true";
-};
+function pullURLTarget(value: unknown): { repository: string; number: number } | undefined {
+  if (typeof value !== "string") return undefined;
+  const match =
+    /^https?:\/\/(?:github\.com\/([^/]+\/[^/]+)\/pull|api\.github\.com\/repos\/([^/]+\/[^/]+)\/pulls)\/(\d+)(?:[/?#]|$)/.exec(
+      value
+    );
+  return match === null
+    ? undefined
+    : { repository: match[1] ?? match[2] ?? "", number: Number(match[3]) };
+}
+
+function cliMergeRequest(): {
+  selector: string | undefined;
+  target: Extract<GitHubWrite, { kind: "merge" }>["target"];
+  head: string | undefined;
+  disableAuto: boolean;
+} {
+  const valued: Record<string, "repo" | "head" | "other"> = {
+    R: "repo",
+    repo: "repo",
+    "match-head-commit": "head",
+    t: "other",
+    subject: "other",
+    b: "other",
+    body: "other",
+    F: "other",
+    "body-file": "other",
+    A: "other",
+    "author-email": "other",
+  };
+  const positionals: string[] = [];
+  let repo = fixtures.repo;
+  let head: string | undefined;
+  let disableAuto = false;
+  // Match rigMergeNamesPull's pflag consumption: a shorthand group ends at its first value flag.
+  for (let index = 2; index < args.length; index++) {
+    const arg = args[index] ?? "";
+    if (arg === "--") {
+      positionals.push(...args.slice(index + 1));
+      break;
+    }
+    if (arg === "-" || !arg.startsWith("-")) {
+      positionals.push(arg);
+      continue;
+    }
+    let name: string | undefined;
+    let value: string | undefined;
+    if (arg.startsWith("--")) {
+      const [flag = "", attached] = arg.slice(2).split(/=(.*)/s, 2);
+      if (flag === "disable-auto") {
+        disableAuto = attached === undefined || /^(?:1|t|true)$/i.test(attached);
+        continue;
+      }
+      if (!Object.hasOwn(valued, flag)) continue;
+      name = flag;
+      value = attached ?? args[++index];
+    } else {
+      for (let at = 1; at < arg.length; at++) {
+        const short = arg[at] ?? "";
+        if (!Object.hasOwn(valued, short)) continue;
+        name = short;
+        value = at === arg.length - 1 ? args[++index] : arg.slice(at + 1).replace(/^=/, "");
+        break;
+      }
+    }
+    if (name !== undefined && valued[name] === "repo") repo = value;
+    else if (name !== undefined && valued[name] === "head") head = value;
+  }
+  const selector = positionals[0];
+  const result = { selector, head, disableAuto };
+  if (positionals.length > 1) return { ...result, target: null };
+  const url = pullURLTarget(selector);
+  if (url !== undefined) return { ...result, target: url };
+  const number =
+    selector === undefined
+      ? fixtures.current
+      : /^#?\d+$/.test(selector)
+        ? Number(selector.replace(/^#/, ""))
+        : undefined;
+  if (number !== undefined)
+    return { ...result, target: repo === undefined ? null : { repository: repo, number } };
+  let target: { repository: string; number: number } | null = null;
+  for (const entry of fixtureRecords(routes.map(({ stdout }) => stdout))) {
+    if (
+      selector === undefined ||
+      (entry.headRefName !== selector && recordOf(entry.head)?.ref !== selector) ||
+      typeof entry.number !== "number"
+    )
+      continue;
+    const url = pullURLTarget(entry.html_url) ?? pullURLTarget(entry.url);
+    if (url !== undefined && url.number !== entry.number) continue;
+    const recordedRepo = recordOf(entry.repository)?.nameWithOwner;
+    const repository = url?.repository ?? (typeof recordedRepo === "string" ? recordedRepo : repo);
+    if (
+      repository === undefined ||
+      (repo !== undefined && repo.toLowerCase() !== repository.toLowerCase())
+    )
+      continue;
+    if (
+      target !== null &&
+      (target.number !== entry.number ||
+        target.repository.toLowerCase() !== repository.toLowerCase())
+    )
+      return { ...result, target: null };
+    target = { repository, number: entry.number };
+  }
+  return { ...result, target };
+}
+
+const mergeRequest =
+  as === "gh" && args[0] === "pr" && args[1] === "merge" ? cliMergeRequest() : undefined;
+const prMerge = mergeRequest !== undefined && !mergeRequest.disableAuto;
+const matchHead = mergeRequest?.head;
 /** The REST paths whose write is a ruleset's or a branch protection's, and a check's or a commit
  * status's, and the GraphQL mutations of each. */
 const RULESET_PATH =
@@ -557,13 +703,39 @@ function githubWriteOf(): GitHubWrite | undefined {
     apiRequest !== undefined && !graphql && apiRequest.method !== "GET"
       ? apiRequest.path
       : undefined;
-  if (enqueue)
-    return { kind: "enqueue", head: named("expectedHeadOid"), jump: namedBoolean("jump") };
-  if (mutates("mergePullRequest") || mutates("enablePullRequestAutoMerge"))
-    return { kind: "merge", head: named("expectedHeadOid") };
-  if (prMerge) return { kind: "merge", head: matchHead };
-  if (rest !== undefined && /^repos\/[^/]+\/[^/]+\/pulls\/\d+\/merge$/.test(rest))
-    return { kind: "merge", head: sentField("sha") };
+  const mergeMutations = mutations.filter(({ name }) =>
+    ["enqueuePullRequest", "mergePullRequest", "enablePullRequestAutoMerge"].includes(name)
+  );
+  const mechanism = mergeMutations[0]?.name;
+  if (
+    mechanism === "enqueuePullRequest" ||
+    mechanism === "mergePullRequest" ||
+    mechanism === "enablePullRequestAutoMerge"
+  ) {
+    const nodeId = named("pullRequestId", mechanism);
+    const target = nodeId === undefined || mergeMutations.length !== 1 ? null : { nodeId };
+    const head = named("expectedHeadOid", mechanism);
+    const jump = inputOf(mechanism)?.jump;
+    return mechanism === "enqueuePullRequest"
+      ? { kind: "enqueue", mechanism, target, head, jump: jump === true || jump === "true" }
+      : { kind: "merge", mechanism, target, head };
+  }
+  if (prMerge)
+    return {
+      kind: "merge",
+      mechanism: "gh pr merge",
+      target: mergeRequest?.target ?? null,
+      head: matchHead,
+    };
+  const restMerge =
+    rest === undefined ? null : /^repos\/([^/]+\/[^/]+)\/pulls\/(\d+)\/merge$/.exec(rest);
+  if (restMerge)
+    return {
+      kind: "merge",
+      mechanism: "REST merge",
+      target: { repository: restMerge[1] ?? "", number: Number(restMerge[2]) },
+      head: sentField("sha"),
+    };
   if (RULESET_MUTATIONS.some(mutates) || (rest !== undefined && RULESET_PATH.test(rest)))
     return { kind: "ruleset" };
   if (CHECK_MUTATIONS.some(mutates) || (rest !== undefined && CHECK_PATH.test(rest)))
@@ -946,13 +1118,12 @@ if ((route.exit ?? 0) === 0 && (route.status ?? 0) < 400) {
   }
   let selector: string | undefined;
   if (queued !== undefined) {
-    selector = named("pullRequestId");
+    selector = named("pullRequestId", "enqueuePullRequest");
   } else if (prMerge) {
-    const target = args[2];
     selector =
-      target && !target.startsWith("-")
-        ? (/\/pull\/(\d+)\/?$/.exec(target)?.[1] ?? target)
-        : /#(\d+)\b/.exec(typeof route.stdout === "string" ? route.stdout : "")?.[1];
+      mergeRequest?.selector ??
+      fixtures.current?.toString() ??
+      /#(\d+)\b/.exec(typeof route.stdout === "string" ? route.stdout : "")?.[1];
   }
   if (selector !== undefined) {
     const selects = (entry: Record<string, unknown>) =>
@@ -1234,5 +1405,8 @@ await printOutput(text);
 if (route.stderr) await Bun.write(Bun.stderr, route.stderr);
 const routeExit = route.exit ?? 0;
 if (routeExit === 0 && mergedHead === undefined && (prMerge || queued !== undefined))
-  mergedHead = (prMerge ? matchHead : named("expectedHeadOid")) ?? pushed?.head ?? initialHead();
+  mergedHead =
+    (prMerge ? matchHead : named("expectedHeadOid", "enqueuePullRequest")) ??
+    pushed?.head ??
+    initialHead();
 exit(routeExit);

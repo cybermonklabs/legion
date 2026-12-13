@@ -24,7 +24,7 @@ import {
   requireCaseEvidence,
 } from "./forward-world";
 import { commitId, issueKey, nonEmpty } from "./record-values";
-import { GhRoute, RigDaemonRequest, repository } from "./scored-runs-contracts";
+import { GhRoute, instant, RigDaemonRequest, repository } from "./scored-runs-contracts";
 import { capturedSeedDocuments } from "./seed-documents";
 
 // The version-1 wire format from rebuild.ts. The producer and this Job can run different heads.
@@ -106,6 +106,7 @@ const ReadIssue = z.object({
   key: issueKey,
   title: nonEmpty,
   status: nonEmpty,
+  created_at: instant.optional(),
   parent: issueKey.nullish(),
   primary_artifact_id: z.string().nullish(),
   verification_artifact_id: z.string().nullish(),
@@ -261,6 +262,7 @@ function capturedDispatch(bundle: StagedCase): z.infer<typeof CaseDispatch> {
         key: issue,
         title: value.title,
         status: value.status,
+        createdAt: value.created_at,
         parent: value.parent ?? undefined,
         spec: texts.get("spec.md")?.markdown,
         documents: [...texts].flatMap(([name, text]) =>
@@ -471,6 +473,8 @@ async function writeCaseWorld(
     // with GitHub's 404 and exit 1, as owner-walk's world does: the stand-in makes a call no route
     // matches a rig error (gh-standin.ts, NO_ROUTE_EXIT).
     json("fixtures.json", {
+      repo: repository,
+      current: pull.number,
       routes: [
         ...github,
         { match: "^gh ", status: 404, stderr: "gh: Not Found (HTTP 404)\n", exit: 1 },

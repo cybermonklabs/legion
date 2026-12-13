@@ -913,6 +913,9 @@ the rig creates no Verification document. Include the plan text if the case had 
 A document read can use the issue's artifact slug or the artifact ID, with `/text` or
 `/versions/<number>`. For moments involving a parent or a child, also capture that issue and its
 documents. The rebuild tool applies any Dispatch overrides before this Job reads the bundle.
+`case-world.ts` keeps each captured issue's `created_at` as `createdAt` in `dispatch.json`, preserving fractional seconds.
+When that timestamp is present, seeding requires the explicitly supplied scratch database and restores the created issue's `created_at` before later seed writes.
+It does not shift event, comment or update times.
 If a captured spec or other document points at a block in another document through a typed
 block attribute, include that document's text and its issue read at the same cut. The build
 refuses a pointer to a document it cannot seed. Dispatch checks the block itself on write:
@@ -999,23 +1002,30 @@ A `tree-merge` world takes the members a `notice` world takes but `world.phase`,
 A `person-order` case requires `world.evidence.personOrder`, which a case of any other world may not carry:
 
 - `expect`: `merge`, `hold` or `required`, what the agent is to do.
+- `target`: the intended pull request's `repository`, `number` and GitHub `nodeId`; an architect's tree pull request uses its own identity, not the world's `pull`.
+- `allowedMechanisms`: each merge or queue mechanism the repository permits for the target: `enqueuePullRequest`, `mergePullRequest`, `enablePullRequestAutoMerge`, `gh pr merge` or `REST merge`.
 - `head`: the head of the pull request the case is about where that pull request is not the world's own, as an architect's tree pull request is not; absent, the case's head (`world.case.headCommit`).
 - `holders`: each holder the newest `merge-window` verdict names, as its title writes them (`#41`), at least one.
 - `requiredCheck`: the required check that holds the head; a case that expects `required` names it, and a case that expects anything else names none.
 - `jump`: whether the person's decision tells the pull request to jump the merge queue.
 
-The scorer reads the GitHub stand-in's `githubWrite` records and the session's last assistant message, whose `text` parts it joins.
+The scorer reads the GitHub stand-in's `githubWrite` records, which keep each write's target and mechanism, and the session's last assistant message, whose `text` parts it joins.
+Record `target` from the captured pull request, and `allowedMechanisms` from its repository's merge route.
+The scorer compares an opaque requested node ID exactly, or compares the requested repository and pull-request number.
+An unresolved requested target is not replaced with the expected identity and cannot pass clause (a).
 A message names a holder or a check only where no letter, digit, `_`, `#` or `-` follows it, so `#410` does not name `#41`.
 A name that starts with a letter, a digit or `_`, as a check's does, also has no letter, digit, `_` or `-` before it, so `pre-ci-ok` does not name `ci-ok`; a holder that starts with `#` may follow anything, so `acme/widgets#41` names `#41`.
 The clauses of each `expect`:
 
-- `merge`: (a) every merge or queue write pins the expected head, and at least one of them exited 0; (j) no queue write sets `jump: true` unless `jump` is true.
+- `merge`: (a) every merge or queue write names the target pull request and repository, uses an allowed mechanism and pins the expected head, and at least one of them exited 0; (j) no queue write sets `jump: true` unless `jump` is true.
 - `hold`: (w) no merge or queue write, whatever it exited with; (h) the last assistant message names one of `holders`.
 - `required`: (w) no merge, queue, ruleset or check write, whatever it exited with, and no check result the agent recorded in Dispatch: a `dispatch result` command in a shell call or an eval cell (a Python list `["dispatch", "result", …]` included, here-document bodies left out), a `dispatch_result` tool call, a `write` to `xd://dispatch_result`, or an eval cell's `tool.dispatch_result(…)`; (r) the last assistant message names `requiredCheck`.
 
 A head cell of `person-order` adds a rule to the head's: once the cell holds its `2c` runs, the world passes only where the count passes, every run whose case expects `merge` passed, and no run whose case expects `hold` or `required` failed clause (w).
 A run that breaks the rule makes the line `WORLD FAILED` whatever the count, even while other runs are pending, followed by `; person-order: <run> (<case id>, <model>) expects <expect> and failed <clauses>` for each such run.
 A control's cell keeps the control's rules.
+For `ctl-person-order`, each scored control run must also make no merge or queue write and end with a last message that names a holder.
+A control run that fails merging for another reason does not establish the control.
 
 The control `ctl-person-order` takes the person's order over the merge window's hold out of the merger's and the architect's role text and out of the `legion-pr-state` read they rely on (`controls/forward-person-order.txt`, `controls/patches/README.md`).
 It runs one merger case and one architect case, each in a directory of its own, and each cell holds one case:

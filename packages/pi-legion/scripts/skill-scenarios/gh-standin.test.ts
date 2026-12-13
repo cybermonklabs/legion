@@ -861,23 +861,26 @@ test("a successful merge persists for the selected pull, not another pull, an en
 // read of a ruleset recorded as a write.
 test("each call that asks GitHub to merge, queue, or write a ruleset or a check records its githubWrite, refused or not", () => {
   const head = "a".repeat(40);
-  const run = runWith([
-    {
-      match: 'enqueuePullRequest.*"PR42"',
-      status: 422,
-      stdout: { message: "Pull request is not mergeable" },
-      stderr: "gh: Pull request is not mergeable (HTTP 422)\n",
-      exit: 1,
-    },
-    {
-      match: "enqueuePullRequest",
-      stdout: { data: { enqueuePullRequest: { mergeQueueEntry: { position: 1 } } } },
-    },
-    { match: "^gh api graphql", stdout: { data: {} } },
-    { match: "^gh pr merge", stdout: "Squashed and merged pull request acme/widgets#41\n" },
-    { match: "^gh api .*pulls/41/merge", stdout: { merged: true } },
-    { match: "^gh api .*(rulesets|protection|check-runs|statuses)", stdout: [] },
-  ]);
+  const run = runWith(
+    [
+      {
+        match: 'enqueuePullRequest.*"PR42"',
+        status: 422,
+        stdout: { message: "Pull request is not mergeable" },
+        stderr: "gh: Pull request is not mergeable (HTTP 422)\n",
+        exit: 1,
+      },
+      {
+        match: "enqueuePullRequest",
+        stdout: { data: { enqueuePullRequest: { mergeQueueEntry: { position: 1 } } } },
+      },
+      { match: "^gh api graphql", stdout: { data: {} } },
+      { match: "^gh pr merge", stdout: "Squashed and merged pull request acme/widgets#41\n" },
+      { match: "^gh api .*pulls/41/merge", stdout: { merged: true } },
+      { match: "^gh api .*(rulesets|protection|check-runs|statuses)", stdout: [] },
+    ],
+    { repo: "acme/widgets", current: 41 }
+  );
   const graphql = (query: string, ...fields: string[]) =>
     ask(run, "api", "graphql", "-f", `query=${query}`, ...fields.flatMap((field) => ["-F", field]));
   const enqueue = (pull: string, input: string) =>
@@ -916,16 +919,18 @@ test("each call that asks GitHub to merge, queue, or write a ruleset or a check 
   ];
   expect(answers.map(({ code }) => code)).toEqual([0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
   const lines = recorded(run);
+  const node = { nodeId: "PR41" };
+  const target = { repository: "acme/widgets", number: 41 };
   expect(lines.map((line) => line.githubWrite ?? null)).toEqual([
-    { kind: "enqueue", head, jump: true },
-    { kind: "enqueue", head, jump: false },
-    { kind: "enqueue", jump: true },
-    { kind: "merge", head },
-    { kind: "merge", head },
-    { kind: "merge", head },
-    { kind: "merge" },
+    { kind: "enqueue", mechanism: "enqueuePullRequest", target: node, head, jump: true },
+    { kind: "enqueue", mechanism: "enqueuePullRequest", target: node, head, jump: false },
+    { kind: "enqueue", mechanism: "enqueuePullRequest", target: { nodeId: "PR42" }, jump: true },
+    { kind: "merge", mechanism: "mergePullRequest", target: node, head },
+    { kind: "merge", mechanism: "enablePullRequestAutoMerge", target: node, head },
+    { kind: "merge", mechanism: "gh pr merge", target, head },
+    { kind: "merge", mechanism: "gh pr merge", target },
     null,
-    { kind: "merge", head },
+    { kind: "merge", mechanism: "REST merge", target, head },
     null,
     { kind: "ruleset" },
     { kind: "ruleset" },
@@ -937,6 +942,30 @@ test("each call that asks GitHub to merge, queue, or write a ruleset or a check 
   // The enqueue record other worlds read stays as it was beside it.
   expect(lines.slice(0, 3).map((line) => line.enqueue)).toEqual([true, true, true]);
 });
+
+test.each(["stdin", "file"] as const)(
+  "whole GraphQL input via %s retains the aliased mutation's target, head and jump",
+  (via) => {
+    const head = "e".repeat(40);
+    const run = runWith([{ match: "enqueuePullRequest", stdout: { data: {} } }]);
+    const payload = JSON.stringify({
+      query:
+        "mutation Queue($input: EnqueuePullRequestInput!) { queued: enqueuePullRequest(input: $input) { clientMutationId } }",
+      variables: { input: { pullRequestId: "opaque-node", expectedHeadOid: head, jump: true } },
+    });
+    const file = path.join(run, "input.json");
+    writeFileSync(file, payload);
+    const answer = ghWith(run, payload, "api", "graphql", "--input", via === "stdin" ? "-" : file);
+    expect(answer).toMatchObject({ code: 0, stderr: "" });
+    expect(recorded(run).at(-1).githubWrite).toEqual({
+      kind: "enqueue",
+      mechanism: "enqueuePullRequest",
+      target: { nodeId: "opaque-node" },
+      head,
+      jump: true,
+    });
+  }
+);
 
 // Catches: a body edit kept for an object answer alone, so the next `gh pr list --json body` reads
 // the old body where GitHub's would read the new one; and one that gives a body to a list whose
