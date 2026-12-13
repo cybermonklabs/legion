@@ -170,11 +170,12 @@ func TestTwoClaimsOfOneRoleWithOnePromptEachHoldACopyOfTheirOwn(t *testing.T) {
 // Under a pane user the secrets directory holds the secret files the panes read while they run,
 // and every launch of a role of a plan writes its copy of the role's prompt there again: the
 // directory stays open to the pane user's group at every moment of those writes and is 02750 of
-// that group after each, while the copy is the daemon's alone, 0600, holding the prompt of the
-// plan the launch read. Each launch reads another prompt, so a copy an earlier launch left fails it.
+// that group after each, and the copy is 0640 of that group, as every file there is, holding the
+// prompt of the plan the launch read. Each launch reads another prompt, so a copy an earlier
+// launch left fails it.
 //
 // The control is writePlanRolePrompt handed the zero Modes, run by hand: the first launch brings
-// the directory to 0700. Handed specs.paneModes for the copy as well, the copy is 0640.
+// the directory to 0700.
 func TestAPlanRolesLaunchesUnderAPaneUserLeaveTheSecretsDirectoryToTheGroup(t *testing.T) {
 	t.Parallel()
 	// The account stands for the operator's pane user. Its group is this process's own, since a
@@ -237,8 +238,10 @@ func TestAPlanRolesLaunchesUnderAPaneUserLeaveTheSecretsDirectoryToTheGroup(t *t
 			if !copyHolds(copied, prompt) {
 				t.Fatalf("launch %d left the copy %s without the prompt it read", launch, copied)
 			}
-			if info, err := os.Stat(copied); err != nil || info.Mode().Perm() != 0o600 {
-				t.Fatalf("the copy %s = %v, %v; want a file of mode 0600", copied, info, err)
+			if info, err := os.Stat(copied); err != nil {
+				t.Fatal(err)
+			} else if stat := info.Sys().(*syscall.Stat_t); uint32(stat.Mode)&0o7777 != 0o640 || int(stat.Gid) != account.GID {
+				t.Fatalf("the copy %s is %04o of group %d, want 0640 of the pane user's group %d", copied, uint32(stat.Mode)&0o7777, stat.Gid, account.GID)
 			}
 			info, err := os.Stat(dir)
 			if err != nil {

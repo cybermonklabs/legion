@@ -3,7 +3,6 @@ package daemon
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
@@ -40,19 +39,11 @@ func planRolePromptName(token claim.Token) string {
 // reads a copy an earlier launch left.
 //
 // modes is the mode and the group the deployment's pane user gives what a pane reads
-// (specs.paneModes), the zero Modes where it names none. The directory takes them, as every writer
-// of a secret file brings it there (runtime.WriteSecretFiles): under a pane user the panes read
-// their own secret files in it while this launch writes, and a directory brought back to the zero
-// Modes' 0700 would shut them out. The copy itself is the zero Modes' 0600 under a pane user too,
-// since the daemon alone reads it to compose the launch's prompt (runtime.ComposePrompt), as no
-// pane reads a deployment role's copy (config.WriteRolePrompt).
+// (specs.paneModes), the zero Modes where it names none: under a pane user the panes read their
+// own secret files in that directory while this launch writes, and a write that brought it back to
+// the zero Modes' 0700 would shut them out. The copy is a file of that directory like the others,
+// 0640 of the pane user's group, which reads nothing new by it: the launch's system prompt, which
+// holds the same text, is one too.
 func writePlanRolePrompt(stateDir string, token claim.Token, prompt string, modes paneuser.Modes) (string, error) {
-	if err := modes.MakeDir(runtime.SecretsDir(stateDir), modes.Dir()); err != nil {
-		return "", err
-	}
-	path := runtime.SecretFilePath(stateDir, planRolePromptName(token))
-	if err := modes.WriteFile(path, paneuser.Modes{}.File(), ownersPromptText(prompt)); err != nil {
-		return "", fmt.Errorf("write the role prompt file: %w", err)
-	}
-	return path, nil
+	return runtime.WriteSecretFile(stateDir, planRolePromptName(token), "role prompt", ownersPromptText(prompt), modes)
 }

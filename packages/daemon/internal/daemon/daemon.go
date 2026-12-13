@@ -4227,11 +4227,14 @@ func stateNoPluginInstall(cfg config.Config) func(context.Context, pgx.Tx, super
 // paneDataDirs is where a claim's own agent keeps the data of the harness it runs, as the
 // runtime that launched it names them (supervise.Deps.PaneDataDirs, runtime.PaneDataDirsNamer):
 // the tmux runtime's pane user's HOME and XDG_DATA_HOME, and a Claude Code claim's own Claude
-// Code directory. The backend is the daemon's configuration and nothing the claim records
-// (config.Config.BackendFor, as noPluginInstall reads it), so it is composed here, where both
-// are known. It is nil for a runtime that names no such directories — the Sandbox runtime, and
-// the tmux runtime of a deployment that runs its panes as the daemon's own user — and the
-// supervisor then refuses no registration by where its session file stands.
+// Code directory. The backend is the one the deployment's configuration names for the claim's
+// role (config.Config.BackendFor) alone, and nothing the claim records, so it is composed here,
+// where both are known. A role an issue's plan defines runs on Oh My Pi whatever that names
+// (roleBackends, which noPluginInstall reads), so where a deployment's worker_backends puts a role
+// of that name on Claude Code, the directories also hold that claim's own Claude Code directory,
+// which no launch of the claim reads. It is nil for a runtime that names no such directories —
+// the Sandbox runtime, and the tmux runtime of a deployment that runs its panes as the daemon's
+// own user — and the supervisor then refuses no registration by where its session file stands.
 func paneDataDirs(rt runtime.Runtime, cfg config.Config) func(supervise.Claim) []string {
 	namer, names := rt.(runtime.PaneDataDirsNamer)
 	if !names {
