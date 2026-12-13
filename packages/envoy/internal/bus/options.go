@@ -56,6 +56,7 @@ type connectOpts struct {
 	signalledRecordRead         func(found error)
 	watchWentOn                 func()
 	afterPublishTransport       func(topic string, jetStream bool)
+	publishAttempt              func(subject string)
 	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
 	background                  bool
 	silentCutDetection          bool
@@ -239,6 +240,20 @@ func WithStreamSubjectsRefresh(every time.Duration) ConnectOption {
 // caller outside a test may.
 func WithAfterPublishTransport(after func(topic string, jetStream bool)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.afterPublishTransport = after })
+}
+
+// WithPublishAttempt calls attempt once for each call of each publish entry point of the client:
+// Send, RequestCore, every Client method named Publish…, Store…, StartRequestStored… or Write…
+// except the predicate PublishTakesJetStream, and a publish window's PublishAsync,
+// PublishStoredAsync and Request. It receives the physical subject that call publishes on, at the
+// call's start: before any refusal of the subject, the encoding, the wait for a connection, the
+// payload's size, a subject the deployed stream does not capture or a spent window, and whatever
+// the call's outcome. It counts attempts, not sends: a resend inside one call is the same attempt,
+// and an attempt refused before anything was sent is one too. It runs on the caller's goroutine,
+// so it must not block. The listener counts its role lane's, takeover lane's and role exception
+// lane's attempts with it (cmd/listener's role retirement counts).
+func WithPublishAttempt(attempt func(subject string)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.publishAttempt = attempt })
 }
 
 // WithStreamMaxBytes sets the deployment's byte limit, StreamMaxBytesEnvVar, for the stream

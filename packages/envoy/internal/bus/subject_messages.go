@@ -246,6 +246,7 @@ func (c *Client) requestBound(ctx context.Context) (context.Context, context.Can
 // one carrying no deadline is bounded by the client's request wait (jetStreamWait). Each error
 // names the subject, the stream and the condition.
 func (c *Client) PublishIfLastSubjectSequence(ctx context.Context, stream string, msg SubjectWrite, filter string, last uint64) (uint64, error) {
+	c.reportPublishAttempt(msg.Subject)
 	named := func(err error) error {
 		fenced := msg.Subject
 		if filter != "" {

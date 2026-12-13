@@ -30,15 +30,37 @@ func (c *Client) stopped() bool {
 
 // Close stops any recovery goroutine and the keeper, and closes the underlying NATS connection,
 // and takes the client out of the registry of live clients (forgetClient), since its connection
-// is going. It returns once the keeper has ended (awaitKeeper).
+// is going. It releases a tail before closing its connection and returns once the keeper has ended
+// (awaitKeeper).
 func (c *Client) Close() {
 	forgetClient(c)
 	c.subscriptionsMu.Lock()
+	var tail, active *nats.Subscription
+	releasingTail := false
 	if c.stopMode == clientRunning {
 		c.stopMode = clientClosed
+		core := &c.subscriptions[coreSubscription]
+		if core.tail {
+			tail, active = core.subscribed, core.active
+			releasingTail = true
+			c.tailReleases.Add(1)
+			if core.binding == nil {
+				*core = recoverableSubscription{transport: coreSubscription}
+			}
+		}
 	}
 	c.subscriptionsMu.Unlock()
 	c.stop()
+	if releasingTail {
+		if tail != nil {
+			_ = tail.Unsubscribe()
+		}
+		if active != nil && active != tail {
+			_ = active.Unsubscribe()
+		}
+		c.tailReleases.Done()
+	}
+	c.tailReleases.Wait()
 	c.mu.Lock()
 	if c.Conn != nil {
 		// The close reports itself (noteConnection), but only once nats.go has run its callback:
@@ -297,7 +319,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		js, err := c.jetStreamOn(nc)
+		js, handle, err := c.jetStreamOn(nc)
 		if err != nil {
 			nc.Close()
 			return err
@@ -328,7 +350,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		}
 		c.Conn = nc
 		c.noteSeverable(nc)
-		c.js = c.readsOwnRefusals(nc, js)
+		c.js, c.jetStream = c.readsOwnRefusals(nc, js), handle
 		// connectWithContext returns only a connection that connected.
 		c.markConnected(nc, true, maxPayload)
 		c.markHooksDueLocked()

@@ -3,15 +3,20 @@
 package testnats
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net"
+	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -194,6 +199,267 @@ func TestAWithheldRequestReachesTheServerOnlyOnceReleasedWhileALaterPublishCross
 	if got := testwait.Receive(t, "the released request's answer", answered); got.err != nil || string(got.msg.Data) != "answered" {
 		t.Fatalf("the released request ended with %v, %v; want its answer", got.msg, got.err)
 	}
+}
+
+// A client that subscribes, publishes with headers and receives the HMSG of its own publish through
+// a proxy with an operation recorder gives the recorder each operation once, in order, with its
+// direction: its CONNECT, SUB and HPUB as the client's, then the server's HMSG, each whole and on
+// the client's one connection. The recorder is handed the HPUB before the proxy passes it on, so
+// the server's HMSG, which answers it, is handed over after it.
+func TestTheProxyRecordsEachOperationOfBothDirections(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var recorded []ProxyOperation
+	proxy := StartProxy(t, URL(t), WithOperationRecorder(func(operation ProxyOperation) {
+		mu.Lock()
+		defer mu.Unlock()
+		recorded = append(recorded, operation)
+	}))
+	// A dial of its own rather than Connect, whose JetStream wait would put a request and its
+	// answer on the connection among the operations this row counts.
+	dial := until(t, boundOf(t), fmt.Sprintf("a connection through the proxy at %s", proxy.URL()), func() (dialAttempt, bool) {
+		conn, err := natsgo.Connect(proxy.URL(), natsgo.NoReconnect())
+		return dialAttempt{conn: conn, err: err}, err == nil
+	})
+	client := dial.conn
+	t.Cleanup(client.Close)
+	subscription, err := client.SubscribeSync("proxy.recorded")
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	publish := natsgo.NewMsg("proxy.recorded")
+	publish.Reply = "proxy.recorded.reply"
+	publish.Header.Set("Wire-Probe", "one")
+	publish.Data = []byte("recorded payload")
+	if err := client.PublishMsg(publish); err != nil {
+		t.Fatalf("publish with a header: %v", err)
+	}
+	if _, err := subscription.NextMsgWithContext(Context(t)); err != nil {
+		t.Fatalf("receive the published message: %v", err)
+	}
+
+	mu.Lock()
+	all := slices.Clone(recorded)
+	mu.Unlock()
+	// A dial that failed before this one is a connection of its own, which this row does not read.
+	subscribed := slices.IndexFunc(all, func(operation ProxyOperation) bool { return operation.Verb == "SUB" })
+	if subscribed < 0 {
+		t.Fatalf("the recorder was handed no SUB: %+v", all)
+	}
+	var got []ProxyOperation
+	for _, operation := range all {
+		if operation.Connection == all[subscribed].Connection {
+			got = append(got, operation)
+		}
+	}
+	if len(got) == 0 || got[0].Verb != "CONNECT" || got[0].Direction != FromClient || !strings.HasPrefix(string(got[0].Payload), "{") {
+		t.Fatalf("the connection's first operation is %+v, want the client's CONNECT with its JSON", got)
+	}
+	header := []byte("NATS/1.0\r\nWire-Probe: one\r\n\r\n")
+	payload := []byte("recorded payload")
+	connection := got[0].Connection
+	want := []ProxyOperation{
+		got[0],
+		{Connection: connection, Direction: FromClient, Verb: "SUB", Subject: "proxy.recorded", SID: "1"},
+		{Connection: connection, Direction: FromClient, Verb: "HPUB", Subject: "proxy.recorded", Reply: "proxy.recorded.reply", Header: header, Payload: payload},
+		{Connection: connection, Direction: FromServer, Verb: "HMSG", Subject: "proxy.recorded", SID: "1", Reply: "proxy.recorded.reply", Header: header, Payload: payload},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the recorder was handed\n%s\nwant\n%s", operationLines(got), operationLines(want))
+	}
+}
+
+func TestTheRecorderAndKeptServerEndObserveTheSameTraffic(t *testing.T) {
+	t.Parallel()
+	t.Run("kept connection", func(t *testing.T) {
+		uri := URL(t)
+		direct := Connect(t, uri)
+		t.Cleanup(direct.Close)
+		js, err := jetstream.New(direct)
+		if err != nil {
+			t.Fatalf("open JetStream: %v", err)
+		}
+		stream, err := js.CreateStream(Context(t), jetstream.StreamConfig{
+			Name: "PROXY_KEPT", Subjects: []string{"proxy.kept.stored"}, Storage: jetstream.MemoryStorage,
+		})
+		if err != nil {
+			t.Fatalf("create the stream: %v", err)
+		}
+		if _, err := stream.CreateConsumer(Context(t), jetstream.ConsumerConfig{Name: "KEPT", AckPolicy: jetstream.AckNonePolicy}); err != nil {
+			t.Fatalf("create the pull consumer: %v", err)
+		}
+		var mu sync.Mutex
+		var recorded []ProxyOperation
+		delivered := make(chan struct{}, 2)
+		fake := clocktest.New(time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC))
+		proxy := StartProxy(t, uri, ProxyClock(fake), ProxyRecordSubjects(), WithOperationRecorder(func(op ProxyOperation) {
+			mu.Lock()
+			defer mu.Unlock()
+			recorded = append(recorded, op)
+			if op.Direction == FromServer && (op.Verb == "MSG" || op.Verb == "HMSG") {
+				delivered <- struct{}{}
+			}
+		}))
+		client := connectThroughProxy(t, proxy)
+		const inbox = "_INBOX.proxy.kept"
+		sub, err := client.QueueSubscribeSync(inbox, "kept")
+		if err != nil {
+			t.Fatalf("subscribe to the pull inbox: %v", err)
+		}
+		if err := sub.AutoUnsubscribe(2); err != nil {
+			t.Fatalf("limit the inbox subscription: %v", err)
+		}
+		payload := append(bytes.Repeat([]byte("x"), 3*proxyReadBuffer+1), []byte("\r\nSUB invented 9\r\nPUB invented 0\r\n\r\n")...)
+		header := []byte("NATS/1.0\r\nWire-Probe: kept\r\n\r\n")
+		outbound := proxy.Withhold("proxy.kept.outbound", "SUB invented")
+		if err := client.PublishMsg(&natsgo.Msg{
+			Subject: "proxy.kept.outbound", Header: natsgo.Header{"Wire-Probe": []string{"kept"}}, Data: payload,
+		}); err != nil {
+			t.Fatalf("publish the held message: %v", err)
+		}
+		testwait.Receive(t, "the outbound message to be held", outbound.Held())
+		const pullSubject = "$JS.API.CONSUMER.MSG.NEXT.PROXY_KEPT.KEPT"
+		pullPayload := []byte(`{"batch":2,"expires":30000000000}`)
+		before := proxy.Traffic()
+		if err := client.PublishRequest(pullSubject, inbox, pullPayload); err != nil {
+			t.Fatalf("send the pull request: %v", err)
+		}
+		if err := client.FlushWithContext(Context(t)); err != nil {
+			t.Fatalf("flush the pull past the held publish: %v", err)
+		}
+		traffic := proxy.Traffic()
+		if len(traffic.PullRequests) != 1 {
+			t.Fatalf("recorded pull requests %+v, want one", traffic.PullRequests)
+		}
+		connection := traffic.PullRequests[0].Conn
+		wantPull := PullRequest{Conn: connection, Subject: pullSubject, Inbox: inbox, At: fake.Now()}
+		if traffic.PullRequests[0] != wantPull {
+			t.Fatalf("recorded pull %+v, want %+v", traffic.PullRequests[0], wantPull)
+		}
+		testwait.Receive(t, "the pull request to close Traffic.Changed", before.Changed)
+		outbound.Release()
+		outbound.Release()
+		if err := client.FlushWithContext(Context(t)); err != nil {
+			t.Fatalf("flush the released message: %v", err)
+		}
+		proxy.KeepServerEnds()
+		client.Close()
+		until(t, boundOf(t), "the proxy to observe the client's closed end", func() (int, bool) {
+			proxy.mu.Lock()
+			defer proxy.mu.Unlock()
+			return len(proxy.conns), len(proxy.conns) == 1
+		})
+		second := connectThroughProxy(t, proxy)
+		if err := second.Publish("proxy.kept.second", []byte("second")); err != nil {
+			t.Fatalf("publish on the next connection: %v", err)
+		}
+		if err := second.FlushWithContext(Context(t)); err != nil {
+			t.Fatalf("flush the next connection: %v", err)
+		}
+		before = proxy.Traffic()
+		if _, err := js.PublishMsg(Context(t), &natsgo.Msg{
+			Subject: "proxy.kept.stored", Header: natsgo.Header{"Wire-Probe": []string{"kept"}}, Data: payload,
+		}); err != nil {
+			t.Fatalf("store the message for the kept connection: %v", err)
+		}
+		if _, err := js.Publish(Context(t), "proxy.kept.stored", []byte("plain")); err != nil {
+			t.Fatalf("store the plain message for the kept connection: %v", err)
+		}
+		testwait.Receive(t, "the server message to close Traffic.Changed", before.Changed)
+		testwait.Receive(t, "the recorder to read the complete header message", delivered)
+		testwait.Receive(t, "the recorder to read the complete plain message", delivered)
+		traffic = proxy.Traffic()
+		if len(traffic.KeptDeliveries) != 2 {
+			t.Fatalf("recorded kept deliveries %+v, want two", traffic.KeptDeliveries)
+		}
+		kept, plain := traffic.KeptDeliveries[0], traffic.KeptDeliveries[1]
+		if kept.Conn != connection || kept.Inbox != inbox || !strings.HasPrefix(kept.Reply, "$JS.ACK.PROXY_KEPT.KEPT.") {
+			t.Fatalf("recorded kept delivery %+v, want the old connection and its pull inbox", kept)
+		}
+		if plain.Conn != connection || plain.Inbox != inbox || !strings.HasPrefix(plain.Reply, "$JS.ACK.PROXY_KEPT.KEPT.") {
+			t.Fatalf("recorded plain delivery %+v, want the old connection and its pull inbox", plain)
+		}
+		mu.Lock()
+		all := slices.Clone(recorded)
+		mu.Unlock()
+		secondPublish := slices.IndexFunc(all, func(op ProxyOperation) bool {
+			return op.Direction == FromClient && op.Verb == "PUB" && op.Subject == "proxy.kept.second"
+		})
+		if secondPublish < 0 {
+			t.Fatal("the recorder saw no publish from the next connection")
+		}
+		// A dial that failed its handshake is neither of the two clients this row exercises.
+		next := all[secondPublish].Connection
+		got := slices.DeleteFunc(all, func(op ProxyOperation) bool {
+			return op.Connection != connection && op.Connection != next
+		})
+		if len(got) != 9 || got[0].Verb != "CONNECT" || got[5].Verb != "CONNECT" || got[5].Connection <= connection {
+			t.Fatalf("recorded connections and operations:\n%s", operationLines(got))
+		}
+		want := []ProxyOperation{
+			got[0],
+			{Connection: connection, Direction: FromClient, Verb: "SUB", Subject: inbox, Queue: "kept", SID: "1"},
+			{Connection: connection, Direction: FromClient, Verb: "UNSUB", SID: "1", Max: "2"},
+			{Connection: connection, Direction: FromClient, Verb: "HPUB", Subject: "proxy.kept.outbound", Header: header, Payload: payload},
+			{Connection: connection, Direction: FromClient, Verb: "PUB", Subject: pullSubject, Reply: inbox, Payload: pullPayload},
+			got[5],
+			{Connection: got[5].Connection, Direction: FromClient, Verb: "PUB", Subject: "proxy.kept.second", Payload: []byte("second")},
+			{Connection: connection, Direction: FromServer, Verb: "HMSG", Subject: "proxy.kept.stored", SID: "1", Reply: kept.Reply, Header: header, Payload: payload},
+			{Connection: connection, Direction: FromServer, Verb: "MSG", Subject: "proxy.kept.stored", SID: "1", Reply: plain.Reply, Payload: []byte("plain")},
+		}
+		if got[0].Connection != connection || !reflect.DeepEqual(got, want) {
+			t.Fatalf("recorded operations differ: got %d operations, want %d with complete headers, payloads and stable connection numbers", len(got), len(want))
+		}
+		if subjects := proxy.TakeSubjects(t); !slices.Equal(subjects, []string{"proxy.kept.outbound", pullSubject, "proxy.kept.second"}) {
+			t.Fatalf("recorded subjects %q, want each publish once and no payload text", subjects)
+		}
+		traffic.PullRequests[0].Inbox = "changed copy"
+		traffic.KeptDeliveries[0].Inbox = "changed copy"
+		if fresh := proxy.Traffic(); fresh.PullRequests[0] != wantPull || fresh.KeptDeliveries[0] != kept {
+			t.Fatalf("a caller changed the proxy's traffic through its snapshot: %+v", fresh)
+		}
+		proxy.Cut()
+		until(t, boundOf(t), "Cut to close the kept server end", func() (int, bool) {
+			proxy.mu.Lock()
+			defer proxy.mu.Unlock()
+			return len(proxy.conns), len(proxy.conns) == 0
+		})
+	})
+	t.Run("invalid protocol", func(t *testing.T) {
+		var recorded atomic.Int64
+		proxy := StartProxy(t, "nats://"+echoListener(t), WithOperationRecorder(func(ProxyOperation) { recorded.Add(1) }))
+		conn, err := net.Dial("tcp", strings.TrimPrefix(proxy.URL(), "nats://"))
+		if err != nil {
+			t.Fatalf("dial the proxy: %v", err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if err := conn.SetDeadline(boundOf(t).end); err != nil {
+			t.Fatalf("bound the invalid stream: %v", err)
+		}
+		input := []byte("PUB invalid nope\r\nSUB invented 9\r\n")
+		if _, err := conn.Write(input); err != nil {
+			t.Fatalf("write the invalid stream: %v", err)
+		}
+		got := make([]byte, len(input))
+		if _, err := io.ReadFull(conn, got); err != nil {
+			t.Fatalf("read the invalid stream: %v", err)
+		}
+		if !bytes.Equal(got, input) || recorded.Load() != 0 {
+			t.Fatalf("invalid protocol echoed %q and recorded %d operations, want unchanged bytes and none", got, recorded.Load())
+		}
+	})
+}
+
+// operationLines writes each of operations on a line of its own, its header and payload quoted,
+// for a failure to show.
+func operationLines(operations []ProxyOperation) string {
+	lines := make([]string, len(operations))
+	for i, operation := range operations {
+		lines[i] = fmt.Sprintf("%d %s %s subject=%q reply=%q queue=%q sid=%q max=%q header=%q payload=%q",
+			operation.Connection, operation.Direction, operation.Verb, operation.Subject, operation.Reply,
+			operation.Queue, operation.SID, operation.Max, operation.Header, operation.Payload)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // echoListener copies back everything it is sent, the far end of the round trip a latency proxy's

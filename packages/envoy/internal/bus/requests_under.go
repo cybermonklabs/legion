@@ -7,7 +7,7 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// requestsUnder is js with every request the stream's ensure and its subject read make (the
+// requestsUnder is js with every request the stream's ensure makes (the
 // methods below) bounded by ctx as well as by js's own MaxWait: nats.go's legacy JetStream context
 // takes a context per call only (nats.Context; one given to JetStream() itself is not read by
 // these calls), so each call here adds it. A reconnect hook gives it the run's context

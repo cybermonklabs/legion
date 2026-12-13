@@ -1,0 +1,482 @@
+{
+  "programs": {
+    "envoy-catchup": [
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "$SRV.INFO",
+        "sid": "1"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "$SRV.INFO.envoy-catchup",
+        "sid": "2"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "$SRV.INFO.envoy-catchup.LsW0gpo3dJ2LyWHpwhFxxn",
+        "sid": "3"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "$SRV.PING",
+        "sid": "4"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "$SRV.PING.envoy-catchup",
+        "sid": "5"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "$SRV.PING.envoy-catchup.LsW0gpo3dJ2LyWHpwhFxxn",
+        "sid": "6"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "$SRV.STATS",
+        "sid": "7"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "$SRV.STATS.envoy-catchup",
+        "sid": "8"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "$SRV.STATS.envoy-catchup.LsW0gpo3dJ2LyWHpwhFxxn",
+        "sid": "9"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "envoy.catchup.v1.tail.session.*.*",
+        "queue": "envoy-catchup",
+        "sid": "10"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "envoy.catchup.v1.catchup.session.*.*",
+        "queue": "envoy-catchup",
+        "sid": "11"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "envoy.catchup.v1.register.session.*.*",
+        "queue": "envoy-catchup",
+        "sid": "12"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "envoy.catchup.v1.follow.session.*.*",
+        "queue": "envoy-catchup",
+        "sid": "13"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "envoy.catchup.v1.unfollow.session.*.*",
+        "queue": "envoy-catchup",
+        "sid": "14"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "envoy.catchup.v1.retire.session.*.*",
+        "queue": "envoy-catchup",
+        "sid": "15"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "envoy.catchup.v1.deadletter.session.*.*",
+        "queue": "envoy-catchup",
+        "sid": "16"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "envoy.catchup.v1.reserve.session.*.*",
+        "queue": "envoy-catchup",
+        "sid": "17"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "envoy.catchup.v1.settle.session.*.*",
+        "queue": "envoy-catchup",
+        "sid": "18"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "envoy.catchup.v1.read.session.*.*",
+        "queue": "envoy-catchup",
+        "sid": "19"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "envoy.catchup.v1.read.daemon.*",
+        "queue": "envoy-catchup",
+        "sid": "20"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "envoy.catchup.v1.read.>",
+        "queue": "envoy-catchup",
+        "sid": "21"
+      },
+      {
+        "step": "startup",
+        "connection": 1,
+        "direction": "client",
+        "verb": "SUB",
+        "subject": "envoy.catchup.v1.replay.operator.*",
+        "queue": "envoy-catchup",
+        "sid": "22"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "server",
+        "verb": "HMSG",
+        "subject": "envoy.catchup.v1.tail.session.ses_wire_holder.9a3f6c1e2b7d4058a1c3e5f7092b4d6e8f0a1c3e5b7d9f1a2c4e6b8d0f2a4c6e",
+        "reply": "_R_.g7pOwo.xiegeQ",
+        "sid": "10",
+        "header": [
+          "NATS/1.0",
+          "Nats-Request-Info: {\"acc\":\"SESSION\",\"rtt\":944310}"
+        ],
+        "payload": "{\"request_id\":\"00000000000000000000000000000001\"}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 2,
+        "direction": "client",
+        "verb": "PUB",
+        "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+        "reply": "_INBOX.LsW0gpo3dJ2LyWHpwhFxv2.quzGi7TG",
+        "payload": "{\"last_by_subj\":\"notifications.envoy.context.ses_wire_holder.9a3f6c1e2b7d4058a1c3e5f7092b4d6e8f0a1c3e5b7d9f1a2c4e6b8d0f2a4c6e\"}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 2,
+        "direction": "server",
+        "verb": "MSG",
+        "subject": "_INBOX.LsW0gpo3dJ2LyWHpwhFxv2.quzGi7TG",
+        "sid": "1",
+        "payload": "{\"type\":\"io.nats.jetstream.api.v1.stream_msg_get_response\",\"error\":{\"code\":404,\"err_code\":10037,\"description\":\"no message found\"}}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "client",
+        "verb": "PUB",
+        "subject": "_R_.g7pOwo.xiegeQ",
+        "payload": "{\"request_id\":\"00000000000000000000000000000001\",\"refusal\":{\"code\":\"unknown\"}}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "server",
+        "verb": "HMSG",
+        "subject": "envoy.catchup.v1.catchup.session.ses_wire_holder.9a3f6c1e2b7d4058a1c3e5f7092b4d6e8f0a1c3e5b7d9f1a2c4e6b8d0f2a4c6e",
+        "reply": "_R_.g7pOwo.JtGTec",
+        "sid": "11",
+        "header": [
+          "NATS/1.0",
+          "Nats-Request-Info: {\"acc\":\"SESSION\",\"rtt\":944310}"
+        ],
+        "payload": "{\"request_id\":\"00000000000000000000000000000002\"}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "client",
+        "verb": "PUB",
+        "subject": "_R_.g7pOwo.JtGTec",
+        "payload": "{\"request_id\":\"00000000000000000000000000000002\",\"refusal\":{\"code\":\"bad_request\"}}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "server",
+        "verb": "HMSG",
+        "subject": "envoy.catchup.v1.register.session.ses_wire_holder.9a3f6c1e2b7d4058a1c3e5f7092b4d6e8f0a1c3e5b7d9f1a2c4e6b8d0f2a4c6e",
+        "reply": "_R_.g7pOwo.9FkODH",
+        "sid": "12",
+        "header": [
+          "NATS/1.0",
+          "Nats-Request-Info: {\"acc\":\"SESSION\",\"rtt\":944310}"
+        ],
+        "payload": "{\"request_id\":\"00000000000000000000000000000003\"}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "client",
+        "verb": "PUB",
+        "subject": "_R_.g7pOwo.9FkODH",
+        "payload": "{\"request_id\":\"00000000000000000000000000000003\",\"refusal\":{\"code\":\"bad_request\"}}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "server",
+        "verb": "HMSG",
+        "subject": "envoy.catchup.v1.follow.session.ses_wire_holder.9a3f6c1e2b7d4058a1c3e5f7092b4d6e8f0a1c3e5b7d9f1a2c4e6b8d0f2a4c6e",
+        "reply": "_R_.g7pOwo.kxdIPe",
+        "sid": "13",
+        "header": [
+          "NATS/1.0",
+          "Nats-Request-Info: {\"acc\":\"SESSION\",\"rtt\":944310}"
+        ],
+        "payload": "{\"request_id\":\"00000000000000000000000000000004\"}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "client",
+        "verb": "PUB",
+        "subject": "_R_.g7pOwo.kxdIPe",
+        "payload": "{\"request_id\":\"00000000000000000000000000000004\",\"refusal\":{\"code\":\"bad_request\"}}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "server",
+        "verb": "HMSG",
+        "subject": "envoy.catchup.v1.unfollow.session.ses_wire_holder.9a3f6c1e2b7d4058a1c3e5f7092b4d6e8f0a1c3e5b7d9f1a2c4e6b8d0f2a4c6e",
+        "reply": "_R_.g7pOwo.2iu25O",
+        "sid": "14",
+        "header": [
+          "NATS/1.0",
+          "Nats-Request-Info: {\"acc\":\"SESSION\",\"rtt\":944310}"
+        ],
+        "payload": "{\"request_id\":\"00000000000000000000000000000005\"}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "client",
+        "verb": "PUB",
+        "subject": "_R_.g7pOwo.2iu25O",
+        "payload": "{\"request_id\":\"00000000000000000000000000000005\",\"refusal\":{\"code\":\"bad_request\"}}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "server",
+        "verb": "HMSG",
+        "subject": "envoy.catchup.v1.retire.session.ses_wire_holder.9a3f6c1e2b7d4058a1c3e5f7092b4d6e8f0a1c3e5b7d9f1a2c4e6b8d0f2a4c6e",
+        "reply": "_R_.g7pOwo.1OaOdP",
+        "sid": "15",
+        "header": [
+          "NATS/1.0",
+          "Nats-Request-Info: {\"acc\":\"SESSION\",\"rtt\":944310}"
+        ],
+        "payload": "{\"request_id\":\"00000000000000000000000000000006\"}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "client",
+        "verb": "PUB",
+        "subject": "_R_.g7pOwo.1OaOdP",
+        "payload": "{\"request_id\":\"00000000000000000000000000000006\",\"refusal\":{\"code\":\"bad_request\"}}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "server",
+        "verb": "HMSG",
+        "subject": "envoy.catchup.v1.deadletter.session.ses_wire_holder.9a3f6c1e2b7d4058a1c3e5f7092b4d6e8f0a1c3e5b7d9f1a2c4e6b8d0f2a4c6e",
+        "reply": "_R_.g7pOwo.eRsA0M",
+        "sid": "16",
+        "header": [
+          "NATS/1.0",
+          "Nats-Request-Info: {\"acc\":\"SESSION\",\"rtt\":944310}"
+        ],
+        "payload": "{\"request_id\":\"00000000000000000000000000000007\"}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "client",
+        "verb": "PUB",
+        "subject": "_R_.g7pOwo.eRsA0M",
+        "payload": "{\"request_id\":\"00000000000000000000000000000007\",\"refusal\":{\"code\":\"bad_request\"}}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "server",
+        "verb": "HMSG",
+        "subject": "envoy.catchup.v1.reserve.session.ses_wire_holder.9a3f6c1e2b7d4058a1c3e5f7092b4d6e8f0a1c3e5b7d9f1a2c4e6b8d0f2a4c6e",
+        "reply": "_R_.g7pOwo.lR2hMv",
+        "sid": "17",
+        "header": [
+          "NATS/1.0",
+          "Nats-Request-Info: {\"acc\":\"SESSION\",\"rtt\":944310}"
+        ],
+        "payload": "{\"request_id\":\"00000000000000000000000000000008\"}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "client",
+        "verb": "PUB",
+        "subject": "_R_.g7pOwo.lR2hMv",
+        "payload": "{\"request_id\":\"00000000000000000000000000000008\",\"refusal\":{\"code\":\"bad_request\"}}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "server",
+        "verb": "HMSG",
+        "subject": "envoy.catchup.v1.settle.session.ses_wire_holder.9a3f6c1e2b7d4058a1c3e5f7092b4d6e8f0a1c3e5b7d9f1a2c4e6b8d0f2a4c6e",
+        "reply": "_R_.g7pOwo.BmUySp",
+        "sid": "18",
+        "header": [
+          "NATS/1.0",
+          "Nats-Request-Info: {\"acc\":\"SESSION\",\"rtt\":944310}"
+        ],
+        "payload": "{\"request_id\":\"00000000000000000000000000000009\"}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "client",
+        "verb": "PUB",
+        "subject": "_R_.g7pOwo.BmUySp",
+        "payload": "{\"request_id\":\"00000000000000000000000000000009\",\"refusal\":{\"code\":\"bad_request\"}}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "server",
+        "verb": "HMSG",
+        "subject": "envoy.catchup.v1.read.session.ses_wire_holder.9a3f6c1e2b7d4058a1c3e5f7092b4d6e8f0a1c3e5b7d9f1a2c4e6b8d0f2a4c6e",
+        "reply": "_R_.g7pOwo.mfUj6N",
+        "sid": "21",
+        "header": [
+          "NATS/1.0",
+          "Nats-Request-Info: {\"acc\":\"SESSION\",\"rtt\":944310}"
+        ],
+        "payload": "{\"request_id\":\"0000000000000000000000000000000a\"}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "client",
+        "verb": "PUB",
+        "subject": "_R_.g7pOwo.mfUj6N",
+        "payload": "{\"request_id\":\"0000000000000000000000000000000a\",\"refusal\":{\"code\":\"bad_request\"}}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "server",
+        "verb": "MSG",
+        "subject": "envoy.catchup.v1.read.daemon.wirecapture",
+        "reply": "_INBOX_envoy.daemon.wirecapture.Y6F9TXD8Mucu2iDWPCqMrD.ucXjbwNY",
+        "sid": "20",
+        "payload": "{\"request_id\":\"0000000000000000000000000000000b\"}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "client",
+        "verb": "PUB",
+        "subject": "_INBOX_envoy.daemon.wirecapture.Y6F9TXD8Mucu2iDWPCqMrD.ucXjbwNY",
+        "payload": "{\"request_id\":\"0000000000000000000000000000000b\",\"refusal\":{\"code\":\"bad_request\"}}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "server",
+        "verb": "MSG",
+        "subject": "envoy.catchup.v1.replay.operator.wirecapture",
+        "reply": "_INBOX_envoy.operator.wirecapture.Y6F9TXD8Mucu2iDWPCqMtT.7zTXiCWU",
+        "sid": "22",
+        "payload": "{\"request_id\":\"0000000000000000000000000000000c\"}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 1,
+        "direction": "client",
+        "verb": "PUB",
+        "subject": "_INBOX_envoy.operator.wirecapture.Y6F9TXD8Mucu2iDWPCqMtT.7zTXiCWU",
+        "payload": "{\"request_id\":\"0000000000000000000000000000000c\",\"refusal\":{\"code\":\"bad_request\"}}"
+      },
+      {
+        "step": "step 20 catchup_endpoints",
+        "connection": 2,
+        "direction": "server",
+        "verb": "HMSG",
+        "subject": "_INBOX.LsW0gpo3dJ2LyWHpwhFy8p",
+        "sid": "5",
+        "header": [
+          "NATS/1.0 100 Idle Heartbeat",
+          "Nats-Last-Consumer: 0",
+          "Nats-Last-Stream: 0"
+        ]
+      }
+    ]
+  }
+}

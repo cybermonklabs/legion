@@ -56,7 +56,7 @@ func termRecords(t *testing.T, harness listenerDeliveryHarness) []bus.StoredTake
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	records, err := harness.client.TakeoverRecords(ctx, termRole)
+	records, _, err := harness.client.TakeoverRecords(ctx, termRole)
 	if err != nil {
 		t.Fatalf("read the takeover records of %s: %v", termRole, err)
 	}

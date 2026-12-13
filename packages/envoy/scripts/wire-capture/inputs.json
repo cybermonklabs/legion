@@ -1,0 +1,167 @@
+{
+  "machine_id": "wire-capture",
+  "webhook_secret": "wire-capture-secret",
+  "dispatch_token": "wire-capture-token",
+  "dispatch_login": "wire-operator",
+  "catchup": {
+    "session": "ses_wire_holder",
+    "context": "9a3f6c1e2b7d4058a1c3e5f7092b4d6e8f0a1c3e5b7d9f1a2c4e6b8d0f2a4c6e",
+    "daemon_token": "wirecapture",
+    "operator": "wirecapture"
+  },
+  "steps": [
+    {
+      "kind": "dispatch_started",
+      "name": "envoy-dispatch's start announcement, and the bind of its intake push durable at its start"
+    },
+    {
+      "kind": "register",
+      "name": "the role's first holder registers with a consumer of its own",
+      "session": "ses_wire_holder",
+      "epoch": "wire-capture-holder"
+    },
+    {
+      "kind": "register",
+      "name": "the session that takes the role over registers",
+      "session": "ses_wire_successor",
+      "epoch": "wire-capture-successor"
+    },
+    {
+      "kind": "github_webhook",
+      "name": "a GitHub webhook, a pull request opened",
+      "event": "pull_request",
+      "fixture": "pull-request-opened.json",
+      "delivery": "wire-capture-delivery-0001"
+    },
+    {
+      "kind": "github_webhook",
+      "name": "its redelivery under the same delivery id, a duplicate",
+      "event": "pull_request",
+      "fixture": "pull-request-opened.json",
+      "delivery": "wire-capture-delivery-0001"
+    },
+    {
+      "kind": "send",
+      "name": "a send route call with a fixed idempotency key",
+      "session": "ses_wire_holder",
+      "source_session": "ses_wire_sender",
+      "idempotency_key": "5a1c0d3e9b7f42688e0f6a2b4c1d3e5f",
+      "message": "Wire capture send."
+    },
+    {
+      "kind": "publish",
+      "name": "a publish route call with a chosen dedupe key",
+      "topic": "notifications.team.wire-capture",
+      "source_session": "ses_wire_sender",
+      "dedupe_key": "wire-capture-publish-0001",
+      "message": "Wire capture publish."
+    },
+    {
+      "kind": "role_claim",
+      "name": "a role claim",
+      "session": "ses_wire_holder",
+      "role": "wire-reader"
+    },
+    {
+      "kind": "role_lane_forward",
+      "name": "a role-lane message to the claimed role, and its forward to the holder",
+      "session": "ses_wire_holder",
+      "role": "wire-reader",
+      "envelope": {
+        "event_id": "wire-capture-role-0001",
+        "source": "envoy",
+        "source_event_id": "wire-capture-role-0001",
+        "topic": "notifications.role.wire-reader",
+        "dedupe_key": "wire-capture-role-0001",
+        "issued_at": 1797000000000,
+        "payload_summary": "Wire capture role message.",
+        "payload": "{\"text\":\"Wire capture role message.\"}",
+        "trace_id": "wire-capture-trace-0001",
+        "session_id": ""
+      }
+    },
+    {
+      "kind": "role_lane_refused",
+      "name": "a publish route call to a role no session holds, asking for nothing to be kept, which the listener refuses 404 and raises the role lane's refusal exception for",
+      "role": "wire-unheld",
+      "message": "Wire capture unheld role message."
+    },
+    {
+      "kind": "role_lane_malformed",
+      "name": "malformed bytes on a role subject",
+      "role": "wire-reader",
+      "bytes": "not an envelope: {"
+    },
+    {
+      "kind": "takeover_claim",
+      "name": "a claim that takes the role over from its live holder, naming it as the session it replaces",
+      "session": "ses_wire_successor",
+      "role": "wire-reader",
+      "previous_session": "ses_wire_holder"
+    },
+    {
+      "kind": "dispatch_write",
+      "name": "a Dispatch API write, an issue created, which Dispatch's outbox publishes through the window",
+      "project": "WIRE",
+      "title": "Wire capture issue"
+    },
+    {
+      "kind": "intake_acknowledged",
+      "name": "the intake delivery of the opened pull request, which Dispatch's intake acknowledges",
+      "delivery": "wire-capture-delivery-0001"
+    },
+    {
+      "kind": "intake_handback",
+      "name": "a pull request synchronized whose head row the database refuses once, which Dispatch's intake hands back with its 10-second delay (publishHandBack after handBackOwn, ErrHeadNotStored), then acknowledges on its redelivery",
+      "event": "pull_request",
+      "fixture": "pull-request-synchronize.json",
+      "delivery": "wire-capture-delivery-0002",
+      "refused_head_sha": "2222222222222222222222222222222222222222"
+    },
+    {
+      "kind": "natstail",
+      "name": "a natstail tail of one envelope",
+      "subject": "notifications.team.wire-capture-tail",
+      "envelope": {
+        "event_id": "wire-capture-tail-0001",
+        "source": "envoy",
+        "source_event_id": "wire-capture-tail-0001",
+        "topic": "notifications.team.wire-capture-tail",
+        "dedupe_key": "wire-capture-tail-0001",
+        "issued_at": 1797000002000,
+        "payload_summary": "Wire capture tail.",
+        "payload": "{\"text\":\"Wire capture tail.\"}",
+        "trace_id": "wire-capture-trace-0003",
+        "session_id": ""
+      }
+    },
+    {
+      "kind": "publish_denied",
+      "name": "a publish to a subject outside the listener's grant, which the server refuses",
+      "topic": "notifications.team.wire-capture-denied",
+      "source_session": "ses_wire_sender",
+      "dedupe_key": "wire-capture-denied-0001",
+      "message": "Wire capture denied publish."
+    },
+    {
+      "kind": "send_unacknowledged",
+      "name": "a stored send whose publish the recorder holds back, so no acknowledgement comes",
+      "session": "ses_wire_holder",
+      "source_session": "ses_wire_sender",
+      "idempotency_key": "6b2d1e4f0c8a53799f1a7b3c5d2e4f60",
+      "message": "Wire capture unacknowledged send."
+    },
+    {
+      "kind": "send_undeployed",
+      "name": "a stored send to a subject the deployed stream lacks, which the listener refuses and sends nothing of",
+      "session": "ses_wire_holder",
+      "source_session": "ses_wire_sender",
+      "idempotency_key": "7c3e2f5a1d9b64800a2b8c4d6e3f5a71",
+      "message": "Wire capture undeployed send."
+    },
+    {
+      "kind": "catchup_endpoints",
+      "name": "one request of each endpoint of the catch-up service, where the baseline carries it"
+    }
+  ]
+}

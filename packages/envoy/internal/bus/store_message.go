@@ -44,10 +44,11 @@ var ErrNoPublicationID error = refusal("a stored write with no publication id")
 // (storeRefusal). A send nothing answered is ErrUnacknowledged; the caller sends the envelope again
 // under the same id.
 func (c *Client) Store(ctx context.Context, subject string, id PublicationID, item contracts.Envelope) (StoredAck, error) {
+	c.reportPublishAttempt(subject)
 	if id == "" {
 		return StoredAck{}, fmt.Errorf("bus: store on %s: %w", subject, ErrNoPublicationID)
 	}
-	ack, err := c.PublishStoredAck(ctx, subject, item, string(id))
+	ack, err := c.publishStoredAck(ctx, subject, item, string(id), nil)
 	if err != nil {
 		return StoredAck{}, storeRefusal(err)
 	}
@@ -90,6 +91,7 @@ func storeRefusal(err error) error {
 // ctx bounds the publish and its acknowledgement; one carrying no deadline is bounded by the
 // client's request wait (jetStreamWait). Each error names the subject, the stream and the id.
 func (c *Client) StoreMessage(ctx context.Context, stream string, msg SubjectWrite, id PublicationID) (StoredAck, error) {
+	c.reportPublishAttempt(msg.Subject)
 	named := func(err error) error {
 		return fmt.Errorf("bus: store on %s of stream %s under the publication id %q: %w", msg.Subject, stream, id, err)
 	}

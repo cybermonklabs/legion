@@ -1,0 +1,25 @@
+kind: Changed
+body: |-
+  The bus's surviving JetStream operations, the stored send, the outbox window and the read of the
+  deployed stream's subjects, run on nats.go's `jetstream` package, with the bytes on the wire and
+  the errors their callers read unchanged; the keeper, the stream ensure and the other retiring
+  operations keep the legacy context until their owners delete them. `internal/bus/nats.go` is
+  split by reason to change into `options.go`, `nats.go`, `deployed_subjects.go`,
+  `client_state.go`, `subscribe.go`, `lifecycle.go`, `publish_path.go`, `publish_refusals.go` and
+  `publish.go`, and `go run ./scripts/bus-split replay --base <B> --head <H> --onto <U>` carries
+  that split onto an open branch with no hand edit (`scripts/README.md`, "bus-split"). `natstail`
+  tails through `(*bus.Client).TailEnvelopes` and imports no nats.go package. Closing the client
+  releases its tail before disconnecting. The listener counts each message its role lane hands
+  it before any decode (`envoy_role_lane_arrivals`), each bus
+  publish attempt on the role and takeover lanes (`envoy_role_publish_attempts`) and on the role
+  exception lane (`envoy_role_exception_publish_attempts`), refused ones included, and each
+  stored takeover or handover record its reads reach (`envoy_role_takeover_reads`), every series
+  at 0 from its start, and logs them on a `listener role retirement counts` line at its start,
+  every minute and once at shutdown with `final: true`. The boundary lint refuses a nats.go
+  import, the legacy JetStream context, a raw bus handle, an id-less stored publish and a hand
+  acknowledgement in Envoy's own code outside the bus. `scripts/consumer-snapshot.sh` reads and
+  checks a production consumer snapshot, and `scripts/wire-capture.sh` compares what each program
+  sends to NATS at two commits.
+time: 2026-12-12T21:20:00Z
+custom:
+    Issue: INFRA-8588

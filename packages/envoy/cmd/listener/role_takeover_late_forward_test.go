@@ -115,7 +115,7 @@ func TestAPassCannotWriteOverARecordAnotherPassMoved(t *testing.T) {
 	_ = next
 	rig.claim(rig.mux, b, role)
 	rig.idle(rig.cfg(), role)
-	records, err := rig.harness.client.TakeoverRecords(rig.ctx, role)
+	records, _, err := rig.harness.client.TakeoverRecords(rig.ctx, role)
 	if err != nil || len(records) != 1 {
 		t.Fatalf("the takeover records of %s: %d, %v; want one", role, len(records), err)
 	}

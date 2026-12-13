@@ -322,6 +322,11 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	if err := js.DeleteConsumer(Stream, name); err != nil {
 		t.Fatalf("control: delete %s: %v", name, err)
 	}
+	// AddConsumer reads before it creates. The consumer leader can answer the delete
+	// before the meta leader removes its assignment, leaving that read unanswered.
+	if r.Cluster != nil {
+		r.Cluster.AwaitMetaApplied(t)
+	}
 	if _, err := js.AddConsumer(Stream, config); err != nil {
 		t.Fatalf("control: create %s again: %v", name, err)
 	}

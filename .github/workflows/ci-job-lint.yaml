@@ -29,7 +29,7 @@ name: CI job lint
 # that run go: setup-go and the go-notices restore, since each pooled command takes the PATH the
 # steps before it left, and no go command may write the module cache while the restore extracts
 # into it. After every pooled command is queued, and running while they do: the citation check,
-# the boundary step (golangci-lint over Dispatch's server), the quality
+# the boundary step (golangci-lint over the Envoy module, Dispatch's server included), the quality
 # report's build and the worktree of HEAD the report reads.
 # The steps that ask Bazel about the tree are two pooled commands, each running its checks one
 # after another, and the second taking a lock the first holds, so the one Bazel server runs one
@@ -579,6 +579,8 @@ jobs:
       # two never run at once: this step replaces the directory the report runs golangci-lint
       # from, and golangci-lint's execution lock refuses a second concurrent run. It runs
       # golangci-lint for `prove` and then for the lint, one after the other.
+      # The lint loads Dispatch's patterns and every package of this module, not its nested infra
+      # module: the rules for Envoy's own code cover a package from the commit that adds it.
       # why: .github/ci-notes/ci-job-lint.md#why-the-boundary-step-ends-before-the-quality-report-starts
       - name: Dispatch reaches Envoy through public packages
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
@@ -602,7 +604,7 @@ jobs:
           go run ./cmd/dispatch-modules $mode || status=1
           go run ./cmd/dispatch-modules prove --golangci-lint "$golangci" || status=1
           patterns=$(go run ./cmd/dispatch-modules patterns) || status=1
-          if [ -n "$patterns" ]; then "$golangci" run -c .golangci-boundaries.yml $patterns || status=1; else echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing"; status=1; fi
+          if [ -n "$patterns" ]; then "$golangci" run -c .golangci-boundaries.yml $patterns ./... || status=1; else echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint did not run"; status=1; fi
           exit "$status"
 
       # A plain step after the go-notices restore, which runs while the pool works: it writes only

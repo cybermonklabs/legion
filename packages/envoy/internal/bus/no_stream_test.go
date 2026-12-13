@@ -481,15 +481,15 @@ func TestAConflictingUpdateIsSentOnce(t *testing.T) {
 	}
 }
 
-// countedPublisher is a client's JetStream context that counts each publish the stored path sends
+// countedPublisher is a client's jetstream handle that counts each publish the stored path sends
 // through it and the messages the connection sent during it, and calls after, when set, with the
 // publish's number and answer before it returns, and read, when set, with the number of publishes
-// made so far once a read of a stream through it (StreamInfo, the stored path's read after a send
-// no stream took) is answered. While off is on, it sends each publish to its subject under
+// made so far once a read of a stream through it (Stream, the stored path's read after a send no
+// stream took) is answered. While off is on, it sends each publish to its subject under
 // offStreamPrefix, which no stream captures, so the server answers "no responders" whatever the
 // stream captures, and each send is still one request.
 type countedPublisher struct {
-	nats.JetStreamContext
+	jetstream.JetStream
 	conn  *nats.Conn
 	after func(n int, err error)
 	read  func(sent int)
@@ -502,14 +502,14 @@ type countedPublisher struct {
 // subject: no stream on the test's server captures a subject under it.
 const offStreamPrefix = "offstream."
 
-func (p *countedPublisher) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
+func (p *countedPublisher) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
 	if p.off.Load() {
 		out := *msg
 		out.Subject = offStreamPrefix + msg.Subject
 		msg = &out
 	}
 	before := p.conn.Stats().OutMsgs
-	ack, err := p.JetStreamContext.PublishMsg(msg, opts...)
+	ack, err := p.JetStream.PublishMsg(ctx, msg, opts...)
 	p.mu.Lock()
 	p.sent = append(p.sent, p.conn.Stats().OutMsgs-before)
 	n := len(p.sent)
@@ -520,12 +520,12 @@ func (p *countedPublisher) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats
 	return ack, err
 }
 
-func (p *countedPublisher) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	info, err := p.JetStreamContext.StreamInfo(stream, opts...)
+func (p *countedPublisher) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	stream, err := p.JetStream.Stream(ctx, name)
 	if p.read != nil {
 		p.read(len(p.messages()))
 	}
-	return info, err
+	return stream, err
 }
 
 func (p *countedPublisher) messages() []uint64 {
@@ -545,9 +545,9 @@ func countedClient(t *testing.T) (*Client, *countedPublisher) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	counted := &countedPublisher{JetStreamContext: client.JS(), conn: client.Conn}
 	client.mu.Lock()
-	client.js = counted
+	counted := &countedPublisher{JetStream: client.jetStream, conn: client.Conn}
+	client.jetStream = counted
 	client.mu.Unlock()
 	return client, counted
 }
@@ -608,7 +608,7 @@ func TestAStoredPublishNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	t.Parallel()
 	client, counted := offSubjectClient(t)
 	counted.after = func(n int, err error) {
-		if n == 1 && errors.Is(err, nats.ErrNoStreamResponse) {
+		if n == 1 && isNoStreamResponse(err) {
 			counted.off.Store(false)
 		}
 	}
@@ -688,17 +688,17 @@ func TestAStoredPublishToASubjectTheStreamDoesNotCaptureIsSentOnceAndStoresNothi
 	}
 }
 
-// closingPublisher is a client's JetStream context whose first publish closes the client's
+// closingPublisher is a client's jetstream handle whose first publish closes the client's
 // connection and is then sent on it, so it answers that the connection closed and nothing reaches
 // the server. The connection closes without its ClosedCB, so no recovery replaces it in the
 // background: the one replacement is the one sendStored dials (ensureConnWithContext).
 type closingPublisher struct {
-	nats.JetStreamContext
+	jetstream.JetStream
 	client *Client
 	calls  atomic.Int32
 }
 
-func (p *closingPublisher) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
+func (p *closingPublisher) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
 	if p.calls.Add(1) == 1 {
 		p.client.mu.Lock()
 		conn := p.client.Conn
@@ -706,7 +706,7 @@ func (p *closingPublisher) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats
 		conn.SetClosedHandler(nil)
 		conn.Close()
 	}
-	return p.JetStreamContext.PublishMsg(msg, opts...)
+	return p.JetStream.PublishMsg(ctx, msg, opts...)
 }
 
 // afterReconnectDeadline is a context that has not ended and whose deadline is an hour away while
@@ -750,11 +750,11 @@ func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *te
 	}
 	client.mu.Lock()
 	first := client.Conn
-	publisher := &closingPublisher{JetStreamContext: client.js, client: client}
-	client.js = publisher
+	publisher := &closingPublisher{JetStream: client.jetStream, client: client}
+	client.jetStream = publisher
 	client.mu.Unlock()
 	ctx := &afterReconnectDeadline{Context: context.Background(), client: client, first: first}
-	ack, err := client.sendStored(ctx, &nats.Msg{Subject: offSubjectEnvelope.Topic, Data: []byte(`{}`)}, nats.Context(ctx))
+	ack, err := client.sendStored(ctx, &nats.Msg{Subject: offSubjectEnvelope.Topic, Data: []byte(`{}`)})
 	client.mu.Lock()
 	replaced := client.Conn != first
 	client.mu.Unlock()
@@ -896,9 +896,9 @@ func TestAStoredPublishToADeletedStreamWithStreamNamesRefusedIsSentOnce(t *testi
 	}
 	t.Cleanup(client.Close)
 
-	counted := &countedPublisher{JetStreamContext: client.JS(), conn: client.Conn}
 	client.mu.Lock()
-	client.js = counted
+	counted := &countedPublisher{JetStream: client.jetStream, conn: client.Conn}
+	client.jetStream = counted
 	client.mu.Unlock()
 
 	if err := adminJS.DeleteStream(Stream); err != nil {

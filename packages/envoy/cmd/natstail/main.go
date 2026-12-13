@@ -14,8 +14,6 @@ import (
 	"os"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 )
@@ -79,24 +77,20 @@ func tail(ctx context.Context, urls []string, subject string, count int, out io.
 	}
 	defer client.Close()
 
+	tailing, stop := context.WithCancel(ctx)
+	defer stop()
 	messages := make(chan []byte)
-	done := make(chan struct{})
-	subscription, err := client.SubscribeCore(subject, func(message *natsgo.Msg) {
-		if message.Header.Get(bus.ConnectionProbeHeader) == "1" {
+	err = client.TailEnvelopes(tailing, subject, func(_ string, header map[string][]string, data []byte) {
+		if probe := header[bus.ConnectionProbeHeader]; len(probe) > 0 && probe[0] == "1" {
 			return
 		}
 		select {
-		case messages <- message.Data:
-		case <-done:
+		case messages <- data:
+		case <-tailing.Done():
 		}
 	})
 	if err != nil {
-		return fmt.Errorf("subscribe %q: %w", subject, err)
-	}
-	defer subscription.Unsubscribe()
-	defer close(done)
-	if err := client.Conn.Flush(); err != nil {
-		return fmt.Errorf("flush subscription: %w", err)
+		return fmt.Errorf("tail %q: %w", subject, err)
 	}
 
 	encoder := json.NewEncoder(out)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 // streamSubjectsRefresh is how often a client reads the deployed stream's subjects again: a newer
@@ -67,8 +68,8 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, def
 	}
 	if c.subjectsReadSeq.Load() != started {
 		readBack := c.subjectsReadSeq.Add(1)
-		if read, err := readStreamSubjects(js); err == nil {
-			started, subjects = readBack, read
+		if info, err := js.StreamInfo(Stream); err == nil {
+			started, subjects = readBack, info.Config.Subjects
 		}
 	}
 	c.keepSubjects(started, subjects)
@@ -152,10 +153,10 @@ func (c *Client) readDeployedSubjects(ctx context.Context, conn *nats.Conn, time
 // user cannot read them later either, so the client keeps deciding by what it holds, and reads no
 // more (subjectsRefused).
 func (c *Client) readDeployedSubjectsAs(ctx context.Context, conn *nats.Conn, timeout time.Duration, started uint64) bool {
-	js, err := JetStreamOn(conn, nats.MaxWait(timeout))
+	js, err := jetstream.New(conn, jetstream.WithDefaultTimeout(timeout))
 	if err == nil {
 		var subjects []string
-		if subjects, err = readStreamSubjects(readsRefusals(conn, requestsUnder(ctx, js))); err == nil {
+		if subjects, err = readStreamSubjects(ctx, clientOwning(conn), conn, js); err == nil {
 			c.keepSubjects(started, subjects)
 			return true
 		}

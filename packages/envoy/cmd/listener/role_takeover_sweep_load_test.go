@@ -326,7 +326,7 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 		if third.records != 0 {
 			t.Fatalf("the third pass read %d takeover records, want none: each finished record was read once, by the second", third.records)
 		}
-		listed, err := cfg.client.TakeoverRecords(testwait.Context(t), "")
+		listed, _, err := cfg.client.TakeoverRecords(testwait.Context(t), "")
 		if err != nil || len(listed) != records {
 			t.Fatalf("read %d finished records: got %d records, error %v", records, len(listed), err)
 		}

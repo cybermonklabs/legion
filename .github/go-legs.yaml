@@ -248,6 +248,7 @@ packages/envoy:
       - internal/legionagents                   # 4 s
       - internal/legionclaim
       - internal/bus/kvrecords                  # 4 s
+      - scripts/bus-split                       # 4 s (local run on a 2-CPU pod)
       - internal/googleidentity                 # 3 s
       - internal/webhook                        # 3 s
       - internal/bodybudget

@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"slices"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/clock"
 )
@@ -62,6 +64,7 @@ type recoverableSubscription struct {
 	// what it sent. nats.go keeps a refused subscription valid, so without it a lane the server will
 	// not deliver to would read as subscribed. Only the core registration is ever marked.
 	refused bool
+	tail    bool
 	// sentOn and sentReconnects name the connection session the subscription was last sent on: the
 	// connection and its reconnect count (nats.Conn.Stats) at that send. Each bind records them, and
 	// so does each reconnect in place (countConnectionEvent), where nats.go sends every subscription
@@ -92,7 +95,12 @@ type Client struct {
 	// which a caller can hold while it waits for nats.go's lock (ResendRefusedCore, Close,
 	// onReconnect).
 	severable atomic.Pointer[severableConnection]
-	js        nats.JetStreamContext
+	// js is the legacy JetStream context on Conn, which the retiring operations and JS() use.
+	js nats.JetStreamContext
+	// jetStream is the jetstream handle on Conn, made and replaced with js (jetStreamOn), which
+	// the surviving operations send through: the stored send (sendStored) and a publish window's
+	// sends (window.sendJetStream).
+	jetStream jetstream.JetStream
 	urls      []string
 	name      string
 	// logger is where the client writes its lines: the WithLogger option, or followsDefault, which
@@ -186,6 +194,9 @@ type Client struct {
 	// (WithAfterPublishTransport) to land a read of the deployed subjects between a caller's one
 	// decision and the send it makes on that decision (PublishAckOn).
 	afterPublishTransport func(topic string, jetStream bool)
+	// publishAttempt is WithPublishAttempt's callback, nil when the client set none
+	// (reportPublishAttempt).
+	publishAttempt func(subject string)
 	// closedHook, when not nil, runs at the start of onClosed, before the recovery a close starts.
 	// It is nil outside tests: a test sets it (WithClosedHook, export_test.go) to hold the work a
 	// close sets off, so a caller that returned before that work ran is caught reading too early.
@@ -262,6 +273,8 @@ type Client struct {
 	subscriptionsMu sync.Mutex
 	subscriptions   [subscriptionCount]recoverableSubscription
 	stopMode        clientStopMode
+	// A canceled tail can clear its registration before its UNSUB has been written.
+	tailReleases sync.WaitGroup
 
 	reconnectHooksMu sync.Mutex
 	reconnectHooks   []func(context.Context, *nats.Conn) error
@@ -689,6 +702,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		signalledRecordRead:         opts.signalledRecordRead,
 		watchWentOn:                 opts.watchWentOn,
 		afterPublishTransport:       opts.afterPublishTransport,
+		publishAttempt:              opts.publishAttempt,
 		streamMessageReads:          opts.streamMessageReads,
 		keeperStepGuard:             opts.keeperStepGuard,
 		startGuard:                  opts.startGuard,
@@ -787,16 +801,73 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	return c, stepInstall, nil
 }
 
-// jetStreamOn keeps nats.go's acknowledgement timeout in production. With a custom clock the
-// bus ends the wait instead, so nats.go's wall timer must not race it. nats.go keeps unanswered
-// futures until a reply or disconnect and limits the number of pending publishes. Its requests wait
-// the client's request wait (jetStreamWait, WithRequestWait), RequestTimeout when it set none.
-func (c *Client) jetStreamOn(nc *nats.Conn) (nats.JetStreamContext, error) {
+// jetStreamOn makes the client's two handles on nc: the legacy context and the jetstream handle,
+// with the same request wait, the client's (jetStreamWait, WithRequestWait), RequestTimeout when it
+// set none, the same asynchronous-publish wait, and the inbox prefix both read off nc. The
+// asynchronous-publish wait is nats.go's acknowledgement timeout in production. With a custom
+// clock the bus ends the wait instead, so nats.go's wall timer must not race it. nats.go keeps
+// unanswered futures until a reply or disconnect and limits the number of pending publishes.
+func (c *Client) jetStreamOn(nc *nats.Conn) (nats.JetStreamContext, jetstream.JetStream, error) {
 	timeout := publishAcknowledgementTimeout
 	if c.customAcknowledgementClock() {
 		timeout = 0 // nats.go disables its async timeout at zero.
 	}
-	return JetStreamOn(nc, nats.MaxWait(c.jetStreamWait()), nats.PublishAsyncTimeout(timeout))
+	js, err := JetStreamOn(nc, nats.MaxWait(c.jetStreamWait()), nats.PublishAsyncTimeout(timeout))
+	if err != nil {
+		return nil, nil, err
+	}
+	handle, err := jetstream.New(nc, jetstream.WithDefaultTimeout(c.jetStreamWait()), jetstream.WithPublishAsyncTimeout(timeout))
+	if err != nil {
+		return nil, nil, err
+	}
+	return js, keptWire{JetStream: handle}, nil
+}
+
+// keptWire is a jetstream handle whose calls send the bytes the legacy context sent for the same
+// call. nats.go's jetstream package writes one request the bus makes otherwise: its stream lookup
+// by subject sends {"offset":0,"subject":…} where the legacy context sent {"subject":…}, so that
+// lookup is sent here as the legacy context sent it. Every other call the bus makes through the
+// handle sends what the legacy context sent: a publish's headers, body and reply subject, and the
+// stream read's empty body.
+type keptWire struct {
+	jetstream.JetStream
+}
+
+// StreamNameBySubject is the legacy context's lookup (nats.go@v1.55.0 jsm.go:1788-1819): one
+// $JS.API.STREAM.NAMES request carrying {"subject":subject} on the handle's request inbox, made
+// under ctx, or under the handle's request wait when ctx reports no deadline. It answers the
+// stream the server lists, the server's refusal, and jetstream.ErrStreamNotFound when the server
+// lists no stream or more than one.
+func (j keptWire) StreamNameBySubject(ctx context.Context, subject string) (string, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, j.Options().DefaultTimeout)
+		defer cancel()
+	}
+	request, err := json.Marshal(struct {
+		Subject string `json:"subject,omitempty"`
+	}{subject})
+	if err != nil {
+		return "", err
+	}
+	reply, err := j.Conn().RequestWithContext(ctx, jsAPI("STREAM.NAMES"), request)
+	if err != nil {
+		return "", err
+	}
+	var listed struct {
+		Streams []string            `json:"streams"`
+		Error   *jetstream.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &listed); err != nil {
+		return "", err
+	}
+	if listed.Error != nil {
+		return "", listed.Error
+	}
+	if len(listed.Streams) != 1 {
+		return "", jetstream.ErrStreamNotFound
+	}
+	return listed.Streams[0], nil
 }
 
 func (c *Client) customAcknowledgementClock() bool {
@@ -804,7 +875,7 @@ func (c *Client) customAcknowledgementClock() bool {
 	return c.publishAcknowledgementClock != nil && !wall
 }
 
-// install makes nc the client's connection, with the JetStream context taken from it, once it has
+// install makes nc the client's connection, with the JetStream handles taken from it, once it has
 // ensured the client's stream on nc (ensureStream) when ensure is true. The ensure is told
 // whether nc's server caps a stream that sets no consumer cap at a default of its own, read from
 // the version nc reports (ensureStreamReported), which waits out a reconnect, until the client
@@ -824,7 +895,7 @@ func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
 		// connected callback reads the limit instead, whether it runs before or after install.
 		maxPayload = nc.MaxPayload()
 	}
-	js, err := c.jetStreamOn(nc)
+	js, handle, err := c.jetStreamOn(nc)
 	if err != nil {
 		return err
 	}
@@ -845,7 +916,7 @@ func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
 		}
 	}
 	c.mu.Lock()
-	c.Conn, c.js = nc, c.readsOwnRefusals(nc, js)
+	c.Conn, c.js, c.jetStream = nc, c.readsOwnRefusals(nc, js), handle
 	c.markConnected(nc, dialedUp, maxPayload)
 	c.noteSeverable(nc)
 	c.connectionChangedLocked()

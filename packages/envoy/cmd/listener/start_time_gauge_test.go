@@ -98,12 +98,18 @@ func TestTheListenerLogsItsOldFormCounterAndStart(t *testing.T) {
 	}
 }
 
-// startTimeSample scrapes listener's /metrics until it answers 200, through the shared wait
-// (testwait), each request under its context, failing the test at once when the listener exits
-// first, and returns its one envoy_listener_start_time_seconds sample and the machine it names,
-// failing the test when the scrape carries none, more than one, or one that is not a whole number
-// under one machine label.
+// startTimeSample scrapes listener's /metrics (listenerMetrics) and returns its one
+// envoy_listener_start_time_seconds sample and the machine it names, failing the test when the
+// scrape carries none, more than one, or one that is not a whole number under one machine label.
 func startTimeSample(t *testing.T, listener *listenerProcess) (int64, string) {
+	t.Helper()
+	return oneStartTimeSample(t, listenerMetrics(t, listener))
+}
+
+// listenerMetrics scrapes listener's /metrics until it answers 200, through the shared wait
+// (testwait), each request under its context, failing the test at once when the listener exits
+// first, and returns the body.
+func listenerMetrics(t *testing.T, listener *listenerProcess) string {
 	t.Helper()
 	url := "http://127.0.0.1:" + strconv.Itoa(listener.port) + "/metrics"
 	ctx := testwait.Context(t)
@@ -130,7 +136,7 @@ func startTimeSample(t *testing.T, listener *listenerProcess) (int64, string) {
 		scrape = string(body)
 		return "200", true
 	})
-	return oneStartTimeSample(t, scrape)
+	return scrape
 }
 
 // oneStartTimeSample reads scrape's one envoy_listener_start_time_seconds sample, with its TYPE

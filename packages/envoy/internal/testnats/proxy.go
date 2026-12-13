@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -31,7 +32,8 @@ import (
 // remote NATS hub does, and SetLatency changes that delay while the proxy runs; one started with
 // ProxyRate moves no faster than its rate, as a slow link does. Both run on the proxy's clock
 // (ProxyClock). One started with ProxyRecordSubjects keeps the subject of every publish its clients
-// send, which TakeSubjects hands over.
+// send, which TakeSubjects hands over, and one started with WithOperationRecorder hands each
+// operation either side sends to the recorder it was given.
 type Proxy struct {
 	listener net.Listener
 	target   string
@@ -47,6 +49,9 @@ type Proxy struct {
 	// recordSubjects says ProxyRecordSubjects started the proxy, so each client's publishes are
 	// kept in subjects.
 	recordSubjects bool
+	// record is given each operation either side of a relayed connection sends (WithOperationRecorder),
+	// or is nil.
+	record func(ProxyOperation)
 
 	mu sync.Mutex
 	// delay is half the round trip ProxyLatency or SetLatency set: each chunk read is held for it
@@ -119,6 +124,54 @@ func ProxyRate(bytesPerSecond int) ProxyOption {
 // the text of one is no publish.
 func ProxyRecordSubjects() ProxyOption {
 	return func(p *Proxy) { p.recordSubjects = true }
+}
+
+// ProxyDirection says which side of a relayed connection sent an operation.
+type ProxyDirection string
+
+const (
+	// FromClient is an operation the client sent toward the server.
+	FromClient ProxyDirection = "client"
+	// FromServer is an operation the server sent toward the client.
+	FromServer ProxyDirection = "server"
+)
+
+// ProxyOperation is one operation of the NATS protocol a side of a relayed connection sent, whole,
+// as WithOperationRecorder hands it over: a client's CONNECT, SUB, UNSUB, PUB or HPUB, or a
+// server's MSG or HMSG. Every other operation (INFO, PING, PONG, +OK, -ERR) is left out.
+type ProxyOperation struct {
+	// Connection is the number of the connection the operation crossed, from 1 in the order the
+	// proxy accepted them.
+	Connection int
+	Direction  ProxyDirection
+	// Verb is the operation's name in upper case, whatever case its sender wrote it in.
+	Verb string
+	// Subject is the subject of a SUB, a PUB, an HPUB, a MSG or an HMSG.
+	Subject string
+	// Reply is a message's reply subject, empty where it names none.
+	Reply string
+	// Queue is a SUB's queue group, empty where it names none.
+	Queue string
+	// SID is the subscription id of a SUB, an UNSUB, a MSG or an HMSG, and Max an UNSUB's count of
+	// messages after which the subscription ends, empty where it names none.
+	SID string
+	Max string
+	// Header is an HPUB's or an HMSG's header block, from its NATS/1.0 line to the empty line that
+	// ends it, and nil for any other operation.
+	Header []byte
+	// Payload is a message's payload, and a CONNECT's JSON object.
+	Payload []byte
+}
+
+// WithOperationRecorder hands record each operation either side of each connection sends through
+// the proxy (ProxyOperation), once it has read the operation whole and before it passes the
+// operation's last byte on, so a server's answer to a client's operation is handed over after that
+// operation. record is called from each connection's two readers at once, so it must be safe for
+// concurrent use. The proxy reads each side's stream as that side's reader does (clientOperations),
+// so a payload that holds the text of an operation is no operation. A publish a Withhold holds back
+// is handed over when the proxy reads it, not when Release sends it on.
+func WithOperationRecorder(record func(ProxyOperation)) ProxyOption {
+	return func(p *Proxy) { p.record = record }
 }
 
 // StartProxy relays to the NATS server at target, a client URL such as Start returns, on a
@@ -646,31 +699,36 @@ func (p *Proxy) serverEndKept(c *proxyConn) bool {
 // server-to-client direction reads the server's end on and drops what it would write to the
 // client. What a client sends the server is read as NATS operations (clientOperations), so a
 // Withhold can hold back a whole publish of it and the proxy records each pull request in it, and
-// so is what the server sends the client (protocolStream), so the proxy records each stream
-// message the server sends to an end it kept (Traffic).
+// so is what the server sends the client, so the proxy records each stream message the server sends
+// to an end it kept (Traffic), and each whole operation for WithOperationRecorder.
 func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 	dst, src := c.server, c.client
 	if serverToClient {
 		dst, src = c.client, c.server
 	}
 	queue := &relayQueue{chunks: make(chan proxyChunk, 4096)}
-	// reader names the connection's client-to-server reader to gatedReaders, by the client's
-	// address, and operations reads either direction, recording each client's published subjects
-	// when asked; served also reads the server-to-client stream, and hands keptLine each control
-	// line of it once whole.
+	// reader names the client-to-server reader to gatedReaders by the client's address.
 	var reader string
 	operations := &clientOperations{server: serverToClient}
-	var served *protocolStream
-	var keptLine func(line []byte)
 	if serverToClient {
-		served = &protocolStream{fromServer: true}
-		keptLine = func(line []byte) { p.recordKept(c, line) }
+		operations.served = func(line []byte) { p.recordKept(c, line) }
 	} else {
 		reader = src.RemoteAddr().String()
 		operations.pulled = func(pull PullRequest) { p.recordPull(c, pull) }
 		operations.subscribed = func(sid, subject []byte) { p.recordSubscription(c, sid, subject) }
 		if p.recordSubjects {
 			operations.record = p.recordSubject
+		}
+	}
+	if p.record != nil {
+		direction := FromClient
+		if serverToClient {
+			direction = FromServer
+		}
+		operations.operation = func(line, message []byte) {
+			if operation, recorded := proxyOperation(c.number, direction, line, message); recorded {
+				p.record(operation)
+			}
 		}
 	}
 	go func() {
@@ -684,9 +742,6 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 				var due time.Time
 				if delay > 0 {
 					due = p.clock.Now().Add(delay)
-				}
-				if serverToClient {
-					served.lines(buffer[:read], keptLine)
 				}
 				data := operations.split(buffer[:read], withholds, queue, due)
 				// split queued what of the read crossed ahead of each message it offered the
@@ -764,12 +819,22 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 // is whole (Traffic).
 // With server set it reads MSG and HMSG lines with serverMessageLine instead, so a
 // WithholdPublishAck can hold a whole server reply; pull and subscription tracking is client-only.
+// Each operation read whole is handed to operation, where a recorder is set.
 type clientOperations struct {
 	// server says this is the server's stream to the client rather than the client's to the server.
 	server bool
 	// record is given the subject of each message line of a client's stream as the line is read
 	// whole, or is nil when nothing records them (ProxyRecordSubjects).
 	record func(subject string)
+	// operation is given each operation of the stream once it is read whole: its control line,
+	// and after a message line the message's headers and payload, or nil after any other line.
+	// It is nil when nothing records them (WithOperationRecorder). whole is the control line read
+	// for it so far, and recorded the message read for it so far, from its control line on, whose
+	// first recordedLine bytes are that line; recorded is nil while no message is being read.
+	operation    func(line, message []byte)
+	whole        []byte
+	recorded     []byte
+	recordedLine int
 	// line is the control line read so far while it can be a message line; skip says the line
 	// being read cannot, so nothing more of it is kept.
 	line []byte
@@ -796,6 +861,9 @@ type clientOperations struct {
 	sub        []byte
 	notSub     bool
 	subscribed func(sid, subject []byte)
+	// served is given each whole MSG or HMSG line of a server's stream before its message, so
+	// Traffic records a kept delivery at its line (recordKept).
+	served func(line []byte)
 }
 
 // split reads data, the stream's next bytes, under withholds, the Withholds in force, and returns
@@ -827,8 +895,15 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 		} else {
 			out = append(out, data[:taken]...)
 		}
+		if s.recorded != nil {
+			s.recorded = append(s.recorded, data[:taken]...)
+		}
 		s.payload -= taken
 		data = data[taken:]
+		if s.payload == 0 && s.recorded != nil {
+			s.operation(s.recorded[:s.recordedLine], s.recorded[s.recordedLine:len(s.recorded)-len("\r\n")])
+			s.recorded = nil
+		}
 		if s.payload == 0 && s.pull != nil {
 			s.pulled(*s.pull)
 			s.pull = nil
@@ -870,6 +945,10 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		} else {
 			s.skip = true
 		}
+	}
+	if s.operation != nil {
+		s.whole = append(s.whole, piece...)
+		s.broken = s.broken || len(s.whole) > maxControlLine
 	}
 	if !s.server && !s.notSub {
 		if mayBeLineOf(s.sub, piece, "SUB") && len(s.sub)+len(piece) <= maxControlLine {
@@ -915,10 +994,17 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 			}
 			return out
 		}
+		if s.served != nil {
+			s.served(s.line)
+		}
 		if s.record != nil {
 			s.record(string(s.line[subject[0]:subject[1]]))
 		}
 		s.payload = size + len("\r\n")
+		if s.operation != nil {
+			s.recorded = append(make([]byte, 0, len(s.whole)+min(s.payload, proxyReadBuffer)), s.whole...)
+			s.recordedLine = len(s.whole)
+		}
 		if name := s.line[subject[0]:subject[1]]; !s.server && bytes.HasPrefix(name, []byte(pullRequestSubjects)) {
 			s.pull = &PullRequest{Subject: string(name), Inbox: string(s.line[reply[0]:reply[1]])}
 		}
@@ -930,8 +1016,10 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		default:
 			out = append(out, s.line...)
 		}
+	} else if s.operation != nil {
+		s.operation(bytes.Clone(s.whole), nil)
 	}
-	s.line, s.skip, s.passed = s.line[:0], false, false
+	s.line, s.skip, s.passed, s.whole = s.line[:0], false, false, s.whole[:0]
 	return out
 }
 
@@ -1174,10 +1262,12 @@ func (p *Proxy) close() {
 	})
 }
 
-// serverMessageLine reads MSG/HMSG framing, including its subscription ID.
+// serverMessageLine reads a whole MSG or HMSG line, in any case, as payloadAfter does:
+// MSG <subject> <sid> [reply-to] <#bytes> or HMSG <subject> <sid> [reply-to] <#header bytes>
+// <#total bytes>.
 func serverMessageLine(line []byte) (subject [2]int, size int, err error) {
 	fields := bytes.Fields(line)
-	if len(fields) < 4 || (!bytes.Equal(fields[0], []byte("MSG")) && !bytes.Equal(fields[0], []byte("HMSG"))) {
+	if len(fields) < 4 || !(isOperation(fields[0], "MSG") && len(fields) <= 5 || isOperation(fields[0], "HMSG") && (len(fields) == 5 || len(fields) == 6)) {
 		return subject, 0, fmt.Errorf("not a server message: %q", line)
 	}
 	size, ok := messageSize(fields[len(fields)-1])
@@ -1186,4 +1276,70 @@ func serverMessageLine(line []byte) (subject [2]int, size int, err error) {
 	}
 	start := bytes.Index(line, fields[1])
 	return [2]int{start, start + len(fields[1])}, size, nil
+}
+
+// proxyOperation is the operation WithOperationRecorder hands over for line, a whole control line
+// that direction's side sent on the proxy's connection numbered connection, and message, the
+// headers and payload after a message line, or false for an operation it leaves out. The stream's
+// reader framed both (clientOperations), so line holds as many fields as its operation's form says
+// and message as many bytes as its sizes say; a line of another form is left out.
+func proxyOperation(connection int, direction ProxyDirection, line, message []byte) (ProxyOperation, bool) {
+	line = bytes.TrimRight(line, "\r\n")
+	name, rest := line, []byte(nil)
+	if i := bytes.IndexAny(line, " \t"); i >= 0 {
+		name, rest = line[:i], line[i+1:]
+	}
+	operation := ProxyOperation{Connection: connection, Direction: direction, Verb: strings.ToUpper(string(name))}
+	fields := bytes.Fields(rest)
+	field := func(i int) string { return string(fields[i]) }
+	switch fromClient := direction == FromClient; {
+	case fromClient && operation.Verb == "CONNECT":
+		operation.Payload = bytes.TrimSpace(rest)
+	case fromClient && operation.Verb == "SUB" && (len(fields) == 2 || len(fields) == 3):
+		operation.Subject, operation.SID = field(0), field(len(fields)-1)
+		if len(fields) == 3 {
+			operation.Queue = field(1)
+		}
+	case fromClient && operation.Verb == "UNSUB" && (len(fields) == 1 || len(fields) == 2):
+		operation.SID = field(0)
+		if len(fields) == 2 {
+			operation.Max = field(1)
+		}
+	case fromClient && operation.Verb == "PUB" && (len(fields) == 2 || len(fields) == 3):
+		operation.Subject, operation.Payload = field(0), message
+		if len(fields) == 3 {
+			operation.Reply = field(1)
+		}
+	case fromClient && operation.Verb == "HPUB" && (len(fields) == 3 || len(fields) == 4):
+		operation.Subject = field(0)
+		if len(fields) == 4 {
+			operation.Reply = field(1)
+		}
+		return withHeader(operation, fields[len(fields)-2], message)
+	case !fromClient && operation.Verb == "MSG" && (len(fields) == 3 || len(fields) == 4):
+		operation.Subject, operation.SID, operation.Payload = field(0), field(1), message
+		if len(fields) == 4 {
+			operation.Reply = field(2)
+		}
+	case !fromClient && operation.Verb == "HMSG" && (len(fields) == 4 || len(fields) == 5):
+		operation.Subject, operation.SID = field(0), field(1)
+		if len(fields) == 5 {
+			operation.Reply = field(2)
+		}
+		return withHeader(operation, fields[len(fields)-2], message)
+	default:
+		return operation, false
+	}
+	return operation, true
+}
+
+// withHeader is operation, an HPUB or an HMSG, with message split into its header block, as many
+// bytes as size says, and its payload, or false where size is no count of bytes within message.
+func withHeader(operation ProxyOperation, size, message []byte) (ProxyOperation, bool) {
+	header, ok := messageSize(size)
+	if !ok || header > len(message) {
+		return operation, false
+	}
+	operation.Header, operation.Payload = message[:header], message[header:]
+	return operation, true
 }

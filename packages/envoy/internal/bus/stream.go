@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -880,13 +881,19 @@ func subjectsCapture(subjects []string, topic string) bool {
 }
 
 // readStreamSubjects reads the subjects the deployed stream carries, which may hold subjects this
-// build does not compile: a newer build adds its own, and reconciliation keeps them.
-func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
-	info, err := js.StreamInfo(Stream)
-	if err != nil {
-		return nil, err
-	}
-	return info.Config.Subjects, nil
+// build does not compile: a newer build adds its own, and reconciliation keeps them. It reads the
+// stream's info through js, the jetstream handle on conn, within ctx, or within js's request wait
+// when ctx reports no deadline. The server's refusal of the read, which it reports on conn, answers
+// the read as it arrives (refusedBy, through owner's record), and an error the read returns while
+// nats.go reconnects conn is the ErrReconnecting it is (namedOn), as the legacy context's read was.
+func readStreamSubjects(ctx context.Context, owner *Client, conn *nats.Conn, js jetstream.JetStream) ([]string, error) {
+	return refusedBy(owner, []string{streamInfoSubject}, func() ([]string, error) {
+		stream, _, err := Bounded(ctx, nil, func() (jetstream.Stream, error) { return js.Stream(ctx, Stream) })
+		if err != nil {
+			return nil, namedOn(ctx, conn, err)
+		}
+		return stream.CachedInfo().Config.Subjects, nil
+	})
 }
 
 // streamConfigGeneration is the generation of streamCfg's settings, stamped on the stream as its

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
@@ -26,6 +27,15 @@ func (c *Client) JS() nats.JetStreamContext {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.js
+}
+
+// jetStreamHandle is the client's connection and the jetstream handle on it (jetStreamOn), read
+// together: a send that reads them after the client replaced its connection goes out on the new
+// one.
+func (c *Client) jetStreamHandle() (*nats.Conn, jetstream.JetStream) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.Conn, c.jetStream
 }
 
 // Connected reports whether the client currently has a live NATS connection. It reads the flag

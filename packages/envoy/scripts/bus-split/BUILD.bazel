@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "bus-split_lib",
+    srcs = [
+        "added.go",
+        "check.go",
+        "git.go",
+        "main.go",
+        "replay.go",
+        "source.go",
+        "split.go",
+    ],
+    embedsrcs = ["split.json"],
+    importpath = "github.com/sjawhar/envoy/scripts/bus-split",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "bus-split",
+    embed = [":bus-split_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "bus-split_test",
+    srcs = ["main_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":bus-split_lib"],
+)

@@ -108,6 +108,15 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the negative control of
+# consumer-snapshot.sh check (its captured snapshot under testdata/consumer-snapshot/ and four
+# copies, each missing one part; no cluster or bus).
+harness_test(
+    name = "consumer_snapshot_test",
+    src = "consumer-snapshot.test.sh",
+    data = [":files"],
+)
+
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the corpus copy's launch and
 # stopped-container refusal, with stand-in storage and Docker commands.
 harness_test(

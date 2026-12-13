@@ -1296,7 +1296,7 @@ func TestADirectMessageSentAfterTheClaimsHourIsHandedOver(t *testing.T) {
 			t.Cleanup(rig.listenerClock.unpin)
 			rig.listenerClock.pin(claimed.Add(row.after))
 			rig.sweepPass()
-			records, err := rig.harness.client.TakeoverRecords(testwait.Context(t), gateRole)
+			records, _, err := rig.harness.client.TakeoverRecords(testwait.Context(t), gateRole)
 			if err != nil {
 				t.Fatalf("read role %s's takeover records: %v", gateRole, err)
 			}

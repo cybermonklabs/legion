@@ -1,0 +1,154 @@
+{
+  "base": [
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "CONNECT",
+      "payload": "{\"echo\":true,\"headers\":true,\"lang\":\"go\",\"name\":\"envoy-listener wire-capture-host legion@73a12d724e7b9b6d45640da3a555b544d18598f8\",\"no_responders\":true,\"pedantic\":false,\"protocol\":1,\"tls_required\":false,\"verbose\":false,\"version\":\"1.55.0\"}"
+    },
+    {
+      "step": "startup",
+      "connection": 3,
+      "direction": "client",
+      "verb": "PUB",
+      "subject": "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
+      "reply": "_INBOX.EHbwQnEv9LNV6EgkWeYyLs",
+      "payload": "{\"offset\":0}"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "PUB",
+      "subject": "notifications.legion.wake",
+      "reply": "_INBOX.EHbwQnEv9LNV6EgkWeYxOj.PuABXRN2",
+      "payload": "{\"event_id\":\"a68a5d55bb769bef68c06766cf71277d\",\"source\":\"envoy\",\"source_event_id\":\"a68a5d55bb769bef68c06766cf71277d\",\"topic\":\"notifications.legion.wake\",\"dedupe_key\":\"legion.wake.a68a5d55bb769bef68c06766cf71277d\",\"issued_at\":1797168642067,\"payload_summary\":\"legion wake: listener_ready\",\"payload\":\"{\\\"kind\\\":\\\"listener_ready\\\",\\\"at\\\":1797168642067}\",\"trace_id\":\"3b2f04be10ab43733ea2fdedc86287b5\"}"
+    },
+    {
+      "step": "startup",
+      "connection": 3,
+      "direction": "server",
+      "verb": "MSG",
+      "subject": "_INBOX.EHbwQnEv9LNV6EgkWeYyLs",
+      "sid": "4",
+      "payload": "{\"type\":\"io.nats.jetstream.api.v1.consumer_list_response\",\"total\":1,\"offset\":0,\"limit\":256,\"consumers\":[{\"stream_name\":\"ENVOY_NOTIFICATIONS\",\"name\":\"listener-wire-capture\",\"created\":\"2026-12-13T13:30:42.064040816Z\",\"config\":{\"durable_name\":\"listener-wire-capture\",\"name\":\"listener-wire-capture\",\"deliver_policy\":\"new\",\"ack_policy\":\"explicit\",\"ack_wait\":60000000000,\"max_deliver\":20,\"filter_subjects\":[\"notifications.agent.\\u003e\",\"notifications.dispatch.\\u003e\",\"notifications.github.\\u003e\",\"notifications.slack.\\u003e\",\"notifications.legion.\\u003e\",\"notifications.ghostwispr.\\u003e\",\"notifications.whatsapp.\\u003e\",\"notifications.team.\\u003e\",\"notifications.envoy.exceptions.notifications.agent.\\u003e\",\"notifications.envoy.exceptions.notifications.team.\\u003e\"],\"replay_policy\":\"instant\",\"max_ack_pending\":256,\"deliver_subject\":\"_INBOX.EHbwQnEv9LNV6EgkWeYyIl\",\"inactive_threshold\":604800000000000,\"num_replicas\":0,\"metadata\":{\"_nats.req.level\":\"0\"}},\"delivered\":{\"consumer_seq\":0,\"stream_seq\":0},\"ack_floor\":{\"consumer_seq\":0,\"stream_seq\":0},\"num_ack_pending\":0,\"num_redelivered\":0,\"num_waiting\":0,\"num_pending\":0,\"push_bound\":true,\"ts\":\"2026-12-13T13:30:42.068267746Z\"}]}"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "server",
+      "verb": "MSG",
+      "subject": "notifications.legion.wake",
+      "reply": "$JS.ACK.ENVOY_NOTIFICATIONS.listener-wire-capture.1.1.1.1797168642068546726.0",
+      "sid": "9",
+      "payload": "{\"event_id\":\"a68a5d55bb769bef68c06766cf71277d\",\"source\":\"envoy\",\"source_event_id\":\"a68a5d55bb769bef68c06766cf71277d\",\"topic\":\"notifications.legion.wake\",\"dedupe_key\":\"legion.wake.a68a5d55bb769bef68c06766cf71277d\",\"issued_at\":1797168642067,\"payload_summary\":\"legion wake: listener_ready\",\"payload\":\"{\\\"kind\\\":\\\"listener_ready\\\",\\\"at\\\":1797168642067}\",\"trace_id\":\"3b2f04be10ab43733ea2fdedc86287b5\"}"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "PUB",
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.listener-wire-capture.1.1.1.1797168642068546726.0",
+      "payload": "+ACK"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "server",
+      "verb": "HMSG",
+      "subject": "notifications.dispatch.server.started",
+      "reply": "$JS.ACK.ENVOY_NOTIFICATIONS.listener-wire-capture.1.2.2.1797168654323613684.0",
+      "sid": "9",
+      "header": [
+        "NATS/1.0",
+        "Nats-Msg-Id: dispatch-server-started-73a12d724e7b9b6d45640da3a555b544d18598f8-1:notifications.dispatch.server.started"
+      ],
+      "payload": "{\"event_id\":\"dispatch-server-started-73a12d724e7b9b6d45640da3a555b544d18598f8-1\",\"source\":\"dispatch\",\"source_event_id\":\"dispatch-server-started-73a12d724e7b9b6d45640da3a555b544d18598f8-1\",\"topic\":\"notifications.dispatch.server.started\",\"dedupe_key\":\"dispatch-server-started-73a12d724e7b9b6d45640da3a555b544d18598f8-1\",\"issued_at\":1797168654000,\"payload_summary\":\"dispatch serves 73a12d7 on every server process\",\"payload\":\"{\\\"commit\\\":\\\"73a12d724e7b9b6d45640da3a555b544d18598f8\\\",\\\"started_at\\\":\\\"2026-12-13T13:30:54Z\\\"}\",\"trace_id\":\"dispatch-server-started-73a12d724e7b9b6d45640da3a555b544d18598f8-1\"}"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "PUB",
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.listener-wire-capture.1.2.2.1797168654323613684.0",
+      "payload": "+ACK"
+    }
+  ],
+  "head": [
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "CONNECT",
+      "payload": "{\"echo\":true,\"headers\":true,\"lang\":\"go\",\"name\":\"envoy-listener wire-capture-host legion@36a70e7e7a61889f6f949aee40b26eea60126c86\",\"no_responders\":true,\"pedantic\":false,\"protocol\":1,\"tls_required\":false,\"verbose\":false,\"version\":\"1.55.0\"}"
+    },
+    {
+      "step": "startup",
+      "connection": 3,
+      "direction": "client",
+      "verb": "PUB",
+      "subject": "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
+      "reply": "_INBOX.Cl0s5ZMAVxm0onCy80CWyf",
+      "payload": "{\"offset\":0}"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "PUB",
+      "subject": "notifications.legion.wake",
+      "reply": "_INBOX.Cl0s5ZMAVxm0onCy80CWCY.VEGX5hgQ",
+      "payload": "{\"event_id\":\"7c9904bc25d5f2f205ad76a0ba552360\",\"source\":\"envoy\",\"source_event_id\":\"7c9904bc25d5f2f205ad76a0ba552360\",\"topic\":\"notifications.legion.wake\",\"dedupe_key\":\"legion.wake.7c9904bc25d5f2f205ad76a0ba552360\",\"issued_at\":1797169542080,\"payload_summary\":\"legion wake: listener_ready\",\"payload\":\"{\\\"kind\\\":\\\"listener_ready\\\",\\\"at\\\":1797169542080}\",\"trace_id\":\"e4735c88c6754db0cec48d866df807e4\"}"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "server",
+      "verb": "MSG",
+      "subject": "notifications.legion.wake",
+      "reply": "$JS.ACK.ENVOY_NOTIFICATIONS.listener-wire-capture.1.1.1.1797169542081495525.0",
+      "sid": "9",
+      "payload": "{\"event_id\":\"7c9904bc25d5f2f205ad76a0ba552360\",\"source\":\"envoy\",\"source_event_id\":\"7c9904bc25d5f2f205ad76a0ba552360\",\"topic\":\"notifications.legion.wake\",\"dedupe_key\":\"legion.wake.7c9904bc25d5f2f205ad76a0ba552360\",\"issued_at\":1797169542080,\"payload_summary\":\"legion wake: listener_ready\",\"payload\":\"{\\\"kind\\\":\\\"listener_ready\\\",\\\"at\\\":1797169542080}\",\"trace_id\":\"e4735c88c6754db0cec48d866df807e4\"}"
+    },
+    {
+      "step": "startup",
+      "connection": 3,
+      "direction": "server",
+      "verb": "MSG",
+      "subject": "_INBOX.Cl0s5ZMAVxm0onCy80CWyf",
+      "sid": "4",
+      "payload": "{\"type\":\"io.nats.jetstream.api.v1.consumer_list_response\",\"total\":1,\"offset\":0,\"limit\":256,\"consumers\":[{\"stream_name\":\"ENVOY_NOTIFICATIONS\",\"name\":\"listener-wire-capture\",\"created\":\"2026-12-13T13:45:42.075166486Z\",\"config\":{\"durable_name\":\"listener-wire-capture\",\"name\":\"listener-wire-capture\",\"deliver_policy\":\"new\",\"ack_policy\":\"explicit\",\"ack_wait\":60000000000,\"max_deliver\":20,\"filter_subjects\":[\"notifications.agent.\\u003e\",\"notifications.dispatch.\\u003e\",\"notifications.github.\\u003e\",\"notifications.slack.\\u003e\",\"notifications.legion.\\u003e\",\"notifications.ghostwispr.\\u003e\",\"notifications.whatsapp.\\u003e\",\"notifications.team.\\u003e\",\"notifications.envoy.exceptions.notifications.agent.\\u003e\",\"notifications.envoy.exceptions.notifications.team.\\u003e\"],\"replay_policy\":\"instant\",\"max_ack_pending\":256,\"deliver_subject\":\"_INBOX.Cl0s5ZMAVxm0onCy80CWw8\",\"inactive_threshold\":604800000000000,\"num_replicas\":0,\"metadata\":{\"_nats.req.level\":\"0\"}},\"delivered\":{\"consumer_seq\":1,\"stream_seq\":1,\"last_active\":\"2026-12-13T13:45:42.081751995Z\"},\"ack_floor\":{\"consumer_seq\":0,\"stream_seq\":0},\"num_ack_pending\":1,\"num_redelivered\":0,\"num_waiting\":0,\"num_pending\":0,\"push_bound\":true,\"ts\":\"2026-12-13T13:45:42.081989746Z\"}]}"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "PUB",
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.listener-wire-capture.1.1.1.1797169542081495525.0",
+      "payload": "+ACK"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "server",
+      "verb": "HMSG",
+      "subject": "notifications.dispatch.server.started",
+      "reply": "$JS.ACK.ENVOY_NOTIFICATIONS.listener-wire-capture.1.2.2.1797169553786271769.0",
+      "sid": "9",
+      "header": [
+        "NATS/1.0",
+        "Nats-Msg-Id: dispatch-server-started-36a70e7e7a61889f6f949aee40b26eea60126c86-1:notifications.dispatch.server.started"
+      ],
+      "payload": "{\"event_id\":\"dispatch-server-started-36a70e7e7a61889f6f949aee40b26eea60126c86-1\",\"source\":\"dispatch\",\"source_event_id\":\"dispatch-server-started-36a70e7e7a61889f6f949aee40b26eea60126c86-1\",\"topic\":\"notifications.dispatch.server.started\",\"dedupe_key\":\"dispatch-server-started-36a70e7e7a61889f6f949aee40b26eea60126c86-1\",\"issued_at\":1797169553000,\"payload_summary\":\"dispatch serves 36a70e7 on every server process\",\"payload\":\"{\\\"commit\\\":\\\"36a70e7e7a61889f6f949aee40b26eea60126c86\\\",\\\"started_at\\\":\\\"2026-12-13T13:45:53Z\\\"}\",\"trace_id\":\"dispatch-server-started-36a70e7e7a61889f6f949aee40b26eea60126c86-1\"}"
+    },
+    {
+      "step": "startup",
+      "connection": 1,
+      "direction": "client",
+      "verb": "PUB",
+      "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.listener-wire-capture.1.2.2.1797169553786271769.0",
+      "payload": "+ACK"
+    }
+  ]
+}

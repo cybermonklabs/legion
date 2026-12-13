@@ -2734,3 +2734,269 @@ a minute, and what it proves is that a reader gets an answer on a real deploymen
 thing a person reads rather than a status a job reports. Run it by hand, or as the role proving a
 change to `going/`, to the answerer settings in `cmd/dispatch`, or to the three `going` routes, and
 paste its output: the frame lines are the evidence.
+
+## bus-split
+
+`scripts/bus-split` (Go) splits `internal/bus/nats.go` into files of package `bus` by reason to
+change, carries that split onto a branch that changed `nats.go` before it, and checks a change that
+holds it. Run it from `packages/envoy`:
+
+```bash
+go run ./scripts/bus-split split <repository root>
+go run ./scripts/bus-split check <before> <after>
+go run ./scripts/bus-split replay --base <B> --head <H> [--onto <U>]
+go run ./scripts/bus-split added <base> <head>
+```
+
+`split` reads `internal/bus/nats.go` and moves each top-level declaration, with its doc comment and
+the comment lines above it, byte for byte to the file `split.json` names for it: a function by its
+name, a method by `Receiver.Name`, and a `const`, `var` or `type` group by its first name. Each file
+gets the imports its declarations name, aliases kept, and is gofmt'ed, and the `srcs` of
+`internal/bus/BUILD.bazel` are written as Gazelle writes them. A declaration `split.json` names no
+file for, a new or a renamed one, stays in `nats.go` and prints `unassigned <key>`; a key `nats.go`
+lacks prints `absent <key>` and is no error, so a branch that replaced `untilStopped` with
+`serviceboot.FromStop` splits as it is and gets no `untilStopped` back. `split` writes into no file
+that exists but `nats.go` and `BUILD.bazel`. The table is built into the program, so a split is the
+one of the commit the program was built from.
+
+`check`, `replay` and `added` read revisions of the git repository the working directory is in,
+and change no checkout. `check` prints `move only` where the two revisions hold the same top-level
+declarations of package `bus`'s sources, each with the same text, and the same file at every other
+path but `internal/bus/BUILD.bazel`, the package's tests included; otherwise it prints each
+difference. The move-only commit's record is `go run ./scripts/bus-split check <its parent> <it>`.
+
+`added` prints each exported declaration of `internal/bus` and of `envoybus` that `<head>` has and
+`<base>` lacks and, for each of `bus`'s, the files of `packages/envoy` outside `internal/bus` that
+use it at `<head>`, tests left out. It fails an `envoybus` addition and a `bus` addition that no
+such file uses, and prints `each added operation has a caller` otherwise. A use is a name that a
+type check of the caller's package against `bus`'s own declarations resolves to the declaration, a
+method called on a value of `bus`'s type included, and, for a type, an expression that holds a
+value of it, as the result of an operation the file calls does; a call through an interface the
+caller declares is not one. `<base>` is the head's merge base with `main`, so what `main` already
+holds is not an addition.
+
+It exits 0 on success; 1 where `check` finds a difference, `replay` a change not kept, or `added` an
+addition without a caller; 2 where `replay --onto` meets a conflict; and 3 where it cannot run.
+`go run` reports each of those but 0 as exit 1, after the line `exit status <code>`: read that line,
+or build the program (`go build -o bus-split ./scripts/bus-split`) where a caller branches on the
+code. Its tests (`main_test.go`, on fixtures under `testdata/` and git repositories each test
+makes) run in the fifth leg of `envoy-go`.
+
+### Carrying the split onto an open branch
+
+A branch that changed `nats.go` before the split carries it with `replay`, in a checkout that holds
+the branch and `main`, with the program built from a commit that holds the split (the commit it is
+built from sets the table), here `main`:
+
+```bash
+git fetch origin main <branch>
+cd packages/envoy
+go run ./scripts/bus-split replay --base "$(git merge-base origin/main origin/<branch>)" \
+  --head origin/<branch> --onto origin/main
+```
+
+`replay` splits the branch's base B and head H, each in a directory of its own under `$TMPDIR` that
+holds package `bus`'s files, commits T(B), the split of B, on B and T(H), the split of H, on T(B),
+and prints both, each with its split's `unassigned` and `absent` lines. It compares the change from
+B to H with the change from T(B) to T(H), each top-level declaration and each file's imports (the
+split's files taken together as `nats.go`), and prints `feature: kept`, or each difference and
+exits 1. With `--onto U` it merges T(H) and U over T(B)
+(`git merge-tree --write-tree --merge-base T(B) U T(H)`). A clean merge becomes a commit with
+parents T(H) and U, printed `merge <commit>`, which the branch takes as its head
+(`git push --force-with-lease origin <commit>:<branch>`). A conflict prints `conflict <path>` for
+each path, writes no commit and exits 2.
+
+It resolves nothing: a conflict is a change the branch and U both made, which the branch's owner
+resolves by hand in the same merge, over the same three trees:
+
+```bash
+git checkout --detach <U>
+git cherry-pick --no-commit <T(H)>   # T(H)'s parent, T(B), is the merge's base
+# resolve each path replay printed, and git add it
+git commit-tree "$(git write-tree)" -p <T(H)> -p <U> -m "Merge <U> into the split of <H>"
+```
+
+A declaration the branch added that `split.json` names no file for stands in T(H)'s `nats.go` (its
+`unassigned` line); a commit after the merge moves it to the file of its reason to change.
+
+### Taking `main` forward after the split
+
+Where `main` changed `nats.go` since the branch that holds the split took it, `main` comes forward
+the same way, with `main`'s old and new heads as B and H and the branch's head as U:
+
+```bash
+go run ./scripts/bus-split replay --base <the old main> --head <the new main> --onto <this branch's head>
+```
+
+The old main is the split commit's parent, or the new main of the last such merge, since T(H)
+stands in the merge for the new main. Every conflict it prints is resolved by hand in that merge,
+as above, and the pull request body names each such merge.
+
+## wire-capture.sh
+
+`scripts/wire-capture.sh --base <commit> --head <commit> --out <dir>` records and compares each program's NATS operations on fixed input.
+It builds `envoy-listener`, `envoy-dispatch` and `natstail` at both commits, and `envoy-catchup` at both where the baseline contains it.
+Each build has its own worktree under `$TMPDIR` and its real commit stamp.
+Each program uses its own recording proxy; no capture seam is added to a program.
+
+The tagged `TestWireCapture` runs `wire-capture/inputs.json` on fresh stores for each build.
+Causal roots come from fixed fixture tokens, session-consumer connections during registration, and the natstail process.
+Request/reply and per-request subscription chains join those roots.
+Selection uses one capture and the fixture, never differences between two captures.
+Selected operations keep their counts, including delayed duplicates.
+Fixed identities and times stay literal; generated values require consistent one-to-one renaming across inboxes, subscriptions, replies and message ids.
+Independent goroutine order is not compared.
+`deltas.json` declares allowed header differences and is empty.
+Unknown traffic keeps its whole-run counts in the `unclassified` comparison group.
+Every excluded operation is retained with its index and classification.
+
+The same-store comparison reads three snapshots:
+
+1. `x0`: the store after the base programs run the fixture.
+2. `xb`: stop NATS, copy its store and clone Dispatch's database, restart the base programs on those copies, then read after the intake binds and a quiet interval.
+3. `x1`: start the head programs on the original state and read at the same startup point.
+
+The restarts must agree on every stream and consumer setting, sequence and count, except the independently proved announcement below.
+A consumer the base keeps also keeps its original creation time and settings.
+Its delivered position and ack floor advance only over sequences the head-start transcript shows delivered and acknowledged with `+ACK`, or that a leader read shows on a subject its filter does not take.
+Generated delivery inboxes keep consistent renaming and must match recorded subscriptions.
+
+At most one head-commit `notifications.dispatch.server.started` message is accounted between `xb` and `x1`.
+The head-start transcript must show Dispatch publishing event id `dispatch-server-started-<head commit>-<n>`, where `WIRE_CAPTURE_HEAD_COMMIT` supplies the complete head commit.
+The base-restart transcript must show no announcement, and a leader read by sequence must find that exact subject, header and data immediately after `xb`'s last sequence.
+This requires file storage and the capture connection's server INFO version `2.15.1`.
+Its message count and last sequence add one to `xb`; its bytes add v2.15.1's file-store size calculated from the leader read: `30 + subject + data` without headers, or `34 + subject + headers + data` with headers, using byte lengths after base64 transport decoding only.
+No size comes from subtracting snapshots.
+A matching consumer advances by exactly one only with delivery and `+ACK` in the transcript; otherwise only its pending count grows by one.
+`state.num_subjects` and every other field remain strict.
+A catch-up store whose stream did not grow past `xb` accounts nothing and is compared strictly.
+
+Each stack starts 75 seconds before the listener's next kept-role sweep, from the listener's own phase rule (the host name and the sweep's name), so the sweep's one pass lands inside step 19's wait in every run.
+A start whose first 90 seconds meet UTC minute :59 or :00 moves one sweep interval later, since Dispatch's first webhook-redelivery sweep splits its window into fewer filters there; a run whose two redelivery consumers hold different filter counts is an invalid fixture.
+The capture reads `envoy_role_kept_sweep_passes_total` at each step boundary: 0 before step 19, 1 before step 19's send and at stop, and 0 at both restart snapshots.
+A fixture stack stops 150 seconds after its aligned start, between the listener's second and third one-minute re-read of its role-claims bucket, and must have recorded exactly two re-reads.
+A pass, a re-read count or a stop anywhere else stops the run as an invalid fixture, never as a pass or a classified difference.
+Each stack's phase, start, sweep time, fixed stop, re-reads and readings are in `<label>-<store>.phase.json`.
+
+Before it builds anything, the script runs `TestCursorStatisticsCountsOneQueryAndNoStreamReads` and `TestCursorStatisticsRefusesAResetTable` on `LEGION_TEST_PG_DSN`'s server and fails the capture if either fails.
+After building, `TestCursorCreationProof` runs each commit's own `store.Open` and `Migrate`, built as `wire-capture-migrate` in that commit's worktree, on a fresh database, and records what creating `outbox_kept_expiry_cursor` adds to its statistics.
+Dispatch's empty kept-expiry leader read (`STREAM.MSG.GET.ENVOY_NOTIFICATIONS` with `next_by_subj` `notifications.envoy.kept.expired.>`, answered `no message found`) is housekeeping only when every such request in both runs has the same bytes and each run holds at least one.
+Each run's count of those reads must also equal its cursor-table scan delta less the creation contribution that the same Job measured.
+The contribution applies only to a window that starts without the table; a restart on an existing table gets none.
+The class is refused for unavailable or reset statistics, another reader, a written cursor row, a creation proof other than one scan and no tuple write, or differing migration text.
+
+A `STREAM.INFO` byte total of `ENVOY_NOTIFICATIONS` is reconciled from sequences 1 through its last sequence.
+Each sequence needs a leader read (the after-stop `stored_messages` reads) or a correlated publication and PubAck, and the computed sizes must sum exactly to the reported bytes.
+Content is compared under the capture's one-to-one renaming of run-local values; only `$.created_at` and `$.payload.created_at` of the decoded `project.created` payload, and `$.created_at`, `$.payload.created_at` and `$.payload.updated_at` of the decoded `issue.created` payload, may explain a size difference.
+A missing sequence, a residual or any other change refuses, and `state.bytes` stays compared.
+`base.time-paths.json` and `head.time-paths.json` list every RFC 3339 time each run's stored messages hold, by its path in the decoded envelope, as the evidence that no other time path varies.
+
+`envoy-catchup`'s three read subscriptions (`read.session.*.*`, `read.daemon.*` and `read.>`, queue group `envoy-catchup`, one connection) share one handler, so a delivery compares as one subscription-id class where the receiving subscription's pattern matches the subject.
+Every other part of the delivery and its answer stays strict.
+
+A program can read its own durable at startup while its startup publications are stored and delivered to it.
+So in a `CONSUMER.LIST` or `CONSUMER.INFO` answer a program receives during `startup`, the durable's `delivered`, `ack_floor`, `num_ack_pending`, `num_pending` and `num_redelivered` compare as equal only when, in each run, they together equal one whole state that the same program's startup deliveries and `+ACK`s to that durable pass through.
+Any other state, a durable the program did not consume at startup, any other field and any read after `startup` stay strict.
+
+Only these response observation paths are omitted from equality, never from raw evidence:
+
+| Response | Paths |
+| --- | --- |
+| `STREAM.INFO` | `.ts`, `.cluster`, `.state.first_ts`, `.state.last_ts` |
+| `CONSUMER.INFO` | `.ts`, `.cluster`, `.delivered.last_active`, `.ack_floor.last_active` |
+
+Creation times use the separate restart rules.
+The projection never removes a matching name inside `.config`.
+Both builds receive `ENVOY_SESSION_REAP_INTERVAL=1h`, `DISPATCH_TEST_HOOKS=1` and `DISPATCH_TEST_REDELIVERY_INTERVAL=1h`; every other Dispatch test hook is unset.
+Both programs of both builds also receive `ENVOY_SESSION_LIVE_WINDOW=1h` and `ENVOY_SESSION_GONE_HORIZON=2h`, so a restart sees the fixture's sessions live however long the alignment waited.
+The listener's start line and Dispatch's process environment must show both, and Dispatch must log no warning naming either; `<label>-<store>.session-windows.json` holds both readings.
+The undeployed-send step allows the deployed-subject cache's full sixty-second refresh interval.
+
+Output includes complete `base.raw.json` and `head.raw.json` transcripts with each run's cursor statistics and stored messages, normalized and selected forms, timer subsets, indexed exclusions, selection rules, both restart transcripts, `x0.json`, `xb.json`, `x1.json`, exact projection paths, `differences.json`, program logs and `go-test.log`.
+`announcements.json` retains the head commit, the complete leader GET request/response and its connection's server INFO version.
+`<side>.stream-bytes.json` holds each byte reconciliation with its per-sequence sizes and sources; `cursor-proof.json`, `cursor-migration.<side>.sql` and the two proof logs hold the PostgreSQL proofs.
+Failed steps also retain per-stack raw transcripts.
+CONNECT credentials are removed.
+A successful run ends with `wire-capture: PASS` and an empty `differences.json`; a failure ends with `wire-capture: FAIL`.
+A commit the clone lacks is fetched by whole id from `github`, if configured, or `origin`.
+
+Run the capture in a builds Job, never the issue pod.
+PostgreSQL databases belong to the test on `LEGION_TEST_PG_DSN`'s server; NATS stores also belong to the test.
+
+```sh
+legion-remote-test.sh --ref <harness-commit> --title infra-8588-wire --out <log> --mem 8Gi \
+  --sh 'packages/envoy/scripts/wire-capture.sh --base <baseline> --head <target> --out "$RUNNER_TEMP/wire"'
+```
+
+`TestWireCaptureFailsWithNoBaseline` exercises the missing-baseline control against real programs.
+`TestTheFixtureHoldsEachStepKind` and the untagged `wirerecord` controls run without building the program stack.
+
+## consumer-snapshot.sh
+
+Records, before a change to Envoy's bus merges, what is deployed and where each consumer of the production store stands: the store's identity and every consumer of every stream, with its position.
+After the deploy, the same read is compared with this one.
+Each consumer that is not a session's `s-<session>` consumer must stand with the same name and settings, and with a delivered position and an ack floor at or past the snapshot's.
+Session consumers are made and reaped by design, so they are left out of that comparison only, never out of the snapshot.
+
+```bash
+packages/envoy/scripts/consumer-snapshot.sh read --context <kube-context> --out snapshot.json [--token-file <path>] [--inbox-prefix <prefix>]
+packages/envoy/scripts/consumer-snapshot.sh check snapshot.json
+```
+
+`read` writes one new file and never overwrites one.
+The file holds:
+
+- the UTC times the read began and ended (`started_at`, `finished_at`);
+
+- the deployment read (`deployments`): for `envoy` and `dispatch`, each Deployment and StatefulSet with its kind, name and namespace, and the name and image of each container and init container, from `kubectl get deploy,statefulset -n <namespace> -o json`;
+
+- the commit of each `ghcr.io/cybermonklabs/legion/` image that read names (`revisions`).
+  These images are pinned by digest, with no commit in their tag, so `read` takes the commit from the image's own `org.opencontainers.image.revision` label (`packages/envoy/docker/Dockerfile`).
+  It reads the label from GHCR with an anonymous pull token: first the image index at the digest, then its first `linux` manifest, then that manifest's config blob.
+  An image of any other registry keeps its digest alone;
+
+- the NATS read (`nats`): every page of `$JS.API.STREAM.NAMES`, and for each stream listed its `$JS.API.STREAM.INFO` answer and every page of its `$JS.API.CONSUMER.LIST`, session consumers included.
+  Each answer is kept as the server gave it, undecoded, with the `nats` CLI's exit status and its standard error, so a read that the identity's grant refuses is recorded with its refusal.
+
+The NATS read runs in the one-off Job that `legacy-subjects-gate.sh` runs in namespace `envoy`.
+The Job uses the nats-box image that gate pins, and the ServiceAccount, `NATS_URLS` and NATS credential of `envoy/envoy-listener` as it is deployed.
+`--token-file <path>` and `--inbox-prefix <prefix>` mean what they mean for the gate.
+Production's listener presents a projected token, so give `--token-file` the path that the Deployment's `NATS_SERVICE_TOKEN_FILE` names.
+The Job's script is `lib/legacy-subjects-gate-nats.sh` up to that script's first read, so it reads with the same `request` and `next_page` and names the credential as the gate does.
+The snapshot's own reads come after that part.
+`read` makes no write to NATS.
+The only Kubernetes object it changes is that Job, which it deletes after it reads the log, and then it checks that the Job is gone.
+It prints `READ` or `UNREAD` for each part, and exits 0 when it read every part, 1 when the file lacks a part, and 2 on a usage error, which reads nothing.
+It needs kubectl with a context that may read Deployments and StatefulSets in `envoy` and `dispatch`, and may create, read, read the logs of and delete Jobs and pods in `envoy`.
+Where your identity cannot make the NATS read, report the missing grant: the check cannot pass without that read.
+
+`check` passes a file only when it is a whole snapshot:
+
+- both times are present and in order;
+
+- the deployment read names at least one Deployment in each namespace, each item has an image, and each legion image has a 40-hex revision;
+
+- the NATS read's log ends with its last line;
+
+- the stream list is complete by its pages and holds `ENVOY_NOTIFICATIONS`;
+
+- each listed stream has its info answer, or a recorded refusal.
+  The answer holds `created` and its first and last sequence.
+  On `ENVOY_NOTIFICATIONS` it also holds the stream id (`config.metadata` `envoy_stream_id`), which no other stream carries;
+
+- each stream's consumer pages are contiguous by offset, each page beginning at the last item of the page before, and their consumers number the first page's `total`.
+  On `ENVOY_NOTIFICATIONS` that total is above 0;
+
+- each consumer has a name, a filter, an ack policy, a delivered position and an ack floor.
+
+It prints each legion image's revision (`REVISION`), each stream with its id and consumer count (`STREAM`), each refused read (`REFUSED`), which you name in your result for the architect to judge, and each missing part (`INCOMPLETE`).
+Its last line is `COMPLETE` (exit 0) or `INCOMPLETE` (exit 1).
+A file that is no snapshot of this version exits 2.
+
+`consumer-snapshot.test.sh` is the check's negative control.
+It runs `check` on `testdata/consumer-snapshot/snapshot.json`, which must pass.
+Then it runs `check` on four copies of that file, each of which must fail: one with a consumer removed, one with a consumer's ack floor removed, one with the start time removed, and one with a legion image's revision removed.
+`testdata/consumer-snapshot/capture.sh` makes the fixture by running `read` itself.
+The deployment read and the revisions come from production and GHCR.
+For the NATS read, the Job's own script runs against a local nats-server (`internal/testnats/cmd/natsd`) with three streams made by `nats` commands, behind a stand-in kubectl.
+Where the repository does not already hold the name of a Deployment or StatefulSet, the capture replaces that name with a placeholder.

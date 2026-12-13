@@ -48,7 +48,7 @@ func (e reconnectingSend) Unwrap() []error { return []error{ErrReconnecting, e.r
 //     any error a request returns while the connection reconnects, and which wraps every such
 //     context the package builds and every one a caller builds through it (JetStreamOn), and
 //     every one a caller hands it (namedJetStream): the client's own, which Client.JS hands its
-//     callers, the stream ensure's, the subject read's, the leader read of a key
+//     callers, the stream ensure's, the leader read of a key
 //     (KeyValue.GetFromLeader), the known-session store's lookup of its bucket
 //     (internal/session), and the contexts EnsureKeyValue, OpenKeyValue and SetKeyValueMaxAge are
 //     handed;
@@ -414,14 +414,14 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 // nats.go takes the lock before it starts any timer of the call's or waits on its context, so a
 // timeout or a nats.Context passed to such a call bounds only what follows the lock:
 //   - a core publish and its flush (publishConfirmed, confirmFlushed), a window's request publish
-//     (window.request) and its probe's flush (window.Probe), and legacy JetStream writes other
-//     than sendStored's publishes under nats.Context. A send left running could still go out
-//     after its caller was told it did not;
+//     (window.request) and its probe's flush (window.Probe), and JetStream writes other than
+//     sendStored's publishes, which carry their caller's context. A send left running could still
+//     go out after its caller was told it did not;
 //   - the subscribe of a request's reply inbox (requestConfirmedOn, RequestCore, window.request,
 //     StartRequestStoredTo), the status listener a request of the client's own registers before
 //     it on a connection nothing follows yet (lifeOf), and the unsubscribe of one a reply answered
 //     (endReplies);
-//   - a legacy JetStream read or stored publish with no context that can end (namedRead,
+//   - a JetStream read or stored publish with no context that can end (namedRead,
 //     sendStored), including its read of the connection's state (namedOn);
 //   - SubOK, CoreSubOK and a recovery's subscriptionsHealthy, which hold no lock of the client's
 //     across the read (connOpen). Connected reads no state of nats.go's at all
