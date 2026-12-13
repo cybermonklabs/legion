@@ -159,12 +159,10 @@ func wantScopes() map[string][]scopeCase {
 		// linkReadOf), so it takes the merge's scope beside its issue's tree.
 		"PullRequestLinkReadDone": {
 			{name: "a read of an open pull request", fact: PullRequestLinkReadDone{Issue: scopeIssue}, want: issue},
-			{name: "a read that shows the merge", fact: PullRequestLinkReadDone{Issue: scopeIssue, Repo: scopeRepo, Number: 7, State: record.PullRequestMerged, Base: "main"},
-				want: func() treelock.Scope {
-					scope := treelock.ForMergedPullRequest(scopeRepo, 7, "main")
-					scope.Issues = []string{scopeIssue}
-					return scope
-				}()},
+			{name: "a read that shows the merge", fact: PullRequestLinkReadDone{Issue: scopeIssue, Repo: scopeRepo, Number: 7,
+				State: record.PullRequestMerged, Base: "main", Branch: "fix/foo"},
+				want: treelock.Scope{Kind: treelock.KindTrees, Issues: []string{scopeIssue},
+					Merged: &treelock.MergedRef{Repo: scopeRepo, Number: 7, Base: "main", Branch: "fix/foo"}}},
 		},
 		"PullRequestBranchReadDone": one(PullRequestBranchReadDone{Issue: scopeIssue}, issue),
 		"PullRequestMissing":        one(PullRequestMissing{Issue: scopeIssue}, issue),
