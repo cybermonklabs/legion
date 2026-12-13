@@ -30,7 +30,7 @@ Part | Content
 `Summary` | The change in the reader's terms, at most 100 words
 `Problem` | What goes wrong, for whom, with counts
 `Goals and non-goals` | What is in and out of scope
-`Requirements` | Each outcome the person cares about and its limits: a `:::requirement` block each, `**R1.**` on, its source (`From:`)
+`Requirements` | Each outcome the person cares about and its limits: a `:::requirement` block each, `**R1.**` on, its source (`From:` linking the person's own post)
 `Verification` | Observable failures and evidence for outcomes, in the issue's `verification.md`
 `Design` | How it meets them; a value and its reason for each limit, size and time
 `Decisions` | The choices the spec rests on (Decisions below)
@@ -60,7 +60,10 @@ For the spec:
 
 - Write about the current design, never the person or how people reached it, and never quote or upload their words.
 
-- Link each source where the person wrote it.
+- Link each source to the person's own post, not an agent's relay.
+  Name the post by the question it answered.
+  Attribute only what that post says.
+  State anything further as the spec's own design.
   With no link, state the design.
 
 - Treat a stated preference as evidence of taste.
@@ -90,7 +93,8 @@ Read `skill://asking-well` before asking a person.
 A choice earns an entry in the spec's `## Decisions` part only if a disagreeing reader would act differently; keep others to one spec line each.
 Write it in the spec, never in a separate document:
 the choice first, then the reason and the options weighed, as a `:::decision` block once the server's block types include `decision`.
-A person's answered ask is their decision: it stays in the spec where it was asked.
+A person's answered ask is their answer to that question, not their decision.
+Keep it in the spec where it was asked.
 
 ## Old specs
 

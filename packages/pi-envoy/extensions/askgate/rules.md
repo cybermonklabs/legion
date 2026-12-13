@@ -237,7 +237,7 @@ An ask is short and self-contained: the person answers it with no other reading.
    issue key or a pull-request number is not such a name. It says nothing
    of what the thing delivers.)
 
-8. **A progress or status entry written into a document** (`dispatch doc-edit`, or a `--spec`/`--spec-file` given to `dispatch issue`): inserted text that records what happened or what the agent is doing — a dated line, "Status:", "Update:", "Done:", a checklist of completed steps, a rollout log — rather than what is agreed or proposed. A spec is not a progress log. Fix: drop the op; the issue's status field and the PR carry progress. (Not this: a decision recorded as decided — "the person ruled X on date" — a revised requirement, an acceptance criterion marked as met with its evidence, a "Rejected" entry. Those are the spec doing its job.)
+8. **A progress or status entry written into a document** (`dispatch doc-edit`, or a `--spec`/`--spec-file` given to `dispatch issue`): inserted text that records what happened or what the agent is doing — a dated line, "Status:", "Update:", "Done:", a checklist of completed steps, a rollout log — rather than what is agreed or proposed. A spec is not a progress log. Fix: drop the op; the issue's status field and the PR carry progress. (Not this: a choice recorded with the person's linked answer to that question — "their answer on the export time (dispatch://KEY/comment/<id>)" — a revised requirement, an acceptance criterion marked as met with its evidence, a "Rejected" entry. Those are the spec doing its job.)
 
 9. **An unsourced claim about what we run or use today.** The ask states,
    as settled fact with no citation anywhere in its text — no file, no
@@ -253,21 +253,25 @@ An ask is short and self-contained: the person answers it with no other reading.
    this: the ask's own recommendation or reasoning, which needs none — see
    non-findings.)
 
-10. **The person's words stated with no link to where they wrote them.** The
-   write states what the person said, asked, chose, ruled or doubted ("You
-   said…", "Your rule is…", "You chose…", "The person suggested…"). The write
-   has a source for this claim only when it links where the person wrote those
-   words. These links are sources:
+10. **The person's words stated with no source link, or called a rule, ruling, order or decision.**
+   The write states what the person said, asked, chose, ruled or doubted ("You
+   said…", "You chose…", "The person suggested…"). The write has a source
+   for this claim only when it links where the person wrote those words.
+   These links are sources:
    - a Dispatch comment, ask or message: `dispatch://KEY/comment/<id>`,
      `dispatch://KEY/ask/<id>`, `dispatch://KEY/message/<id>`
    - the same forms under a project document, such as
      `dispatch://KEY/artifact/<slug>/comment/<id>`
    - a message elsewhere, such as a Slack URL.
 
-   Fix: link where the person wrote the words. Put the link beside plain
-   words that say what those words were about, such as "your comment on the
-   export time (dispatch://KEY/comment/<id>)". The link never stands in
-   place of those words. When no link reaches the words, the agent may
+   The write also fails when it calls the person's words a rule, ruling,
+   order or decision, whatever it links. Examples: "the owner's rule",
+   "the person's decision", "your ruling" or "your order".
+
+   Fix: state any claimed rule, ruling, order or decision as the design's own.
+   Link the person's post beside words naming the question it answered,
+   such as "your answer on the export time (dispatch://KEY/comment/<id>)".
+   The link never stands in place of those words. When no link reaches the words, the agent may
    restate the claim as its own dated reading of a source it names, such as
    "I read your 23:40Z message as asking for the export first", which tells
    the person whose reading it is and lets them correct it. Otherwise drop
@@ -275,12 +279,13 @@ An ask is short and self-contained: the person answers it with no other reading.
    give as the fix never quotes the person and never tells them, as fact,
    what they said. An upload of the person's words as a document also fails
    10 when the upload lets a later write link that document. The fix is the
-   same. Link where the person wrote the words, beside words that say what
-   they were about. Or drop the claim. (Not this: a premise that links the
-   person's comment, ask or message. Content 7 judges the words beside that
-   link. Not this: a claim written as the agent's own dated reading of a
-   named source, as above. Not this: a pointer to the person's request that
-   claims nothing about its content, such as "the chart you asked for".)
+   same. Name the question the person's post answered and link the post.
+   Or drop the claim. (Not this: a premise that links the person's comment,
+   ask or message without calling their words a rule, ruling, order or decision.
+   Content 7 judges the words beside that link. Not this: a claim written as
+   the agent's own dated reading of a named source, as above, without those labels.
+   Not this: a pointer to the person's request that claims nothing about its
+   content, such as "the chart you asked for".)
 
 11. **A cause or blocker stated as fact with nothing that shows it.** The
    call says what is broken, why, or what blocks the work ("the weekly
@@ -428,9 +433,9 @@ failure it shows.
 - "Should another session write the tests while I write the code, or should
   I do both, one after the other?" → authority 4. The agent coordinates with
   the peer and does not ask the person.
-- "Your answer rules that the report leaves out the old formats
-  (dispatch://ACME-3/ask/<id>)… Should the report leave them out?" →
-  authority 6. The decision the ask links already answers it.
+- "Your answer on whether the report includes the old formats
+  (dispatch://ACME-3/ask/<id>) already answers this… Should the report leave
+  them out?" → authority 6. The linked answer already settles the question.
 - "The new worker image is ready. Its roll replaces every issue pod over
   about two hours, and running sessions restart. Should it run tonight or
   on Saturday? Recommendation: tonight." → authority 8. The agent upgrades
@@ -477,8 +482,8 @@ failure it shows.
   recommendation stay.
 - `dispatch artifact --name review-notes.md` whose content is the person's
   Slack message, copied word for word, uploaded so that a later spec can
-  link it → content 10. The fix: the spec says what the Slack message was
-  about and links the message itself beside those words, or drops the claim.
+  link it → content 10. The fix: the spec names the question the Slack message
+  answered and links the message itself beside those words, or drops the claim.
 
 ## Your answer
 
