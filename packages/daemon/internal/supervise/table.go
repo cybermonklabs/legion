@@ -141,8 +141,11 @@ type StreamClosed struct{ Claim claim.Token }
 type StreamLateRefusal struct {
 	Claim      claim.Token
 	DeliveryID string
-	Error      string
-	Outcome    runtime.Outcome
+	// SendID is the send the refusal answers (runtime.Send): the worker lane records the refusal
+	// under it (recordPromptRefused).
+	SendID  string
+	Error   string
+	Outcome runtime.Outcome
 	// Replayed is a refusal the connection did not send the prompt for: the shim's backlog
 	// replaying what Oh My Pi answered while no daemon was connected. It answers an earlier prompt,
 	// possibly of the very delivery this connection is re-sending, so it charges nothing, and it

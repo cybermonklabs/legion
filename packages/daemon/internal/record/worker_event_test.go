@@ -66,7 +66,7 @@ func TestAReleaseWithAnUnreadPodSaysSoWithoutRefusingTheRelease(t *testing.T) {
 func TestPromptResultRetainsOutcomeInOutbox(t *testing.T) {
 	now := time.Now()
 	event := WorkerEvent{Project: "LEGION", Run: "run-1", At: now, Events: []WorkerEventItem{{
-		Kind: "prompt_result", Issue: "LEGION-1", Role: "implementer", Session: "session-1", Delivery: "delivery-1", Outcome: "refused",
+		Kind: "prompt_result", Issue: "LEGION-1", Role: "implementer", Session: "session-1", Delivery: "delivery-1", Send: "delivery-1.a", Outcome: "refused",
 	}}}
 	row, err := NewOutboxRow("LEGION", event, now)
 	if err != nil {
@@ -79,7 +79,7 @@ func TestPromptResultRetainsOutcomeInOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(message.Events) != 1 || message.Events[0]["kind"] != "prompt_result" || message.Events[0]["outcome"] != "refused" ||
-		message.Events[0]["delivery"] != "delivery-1" {
+		message.Events[0]["delivery"] != "delivery-1" || message.Events[0]["send"] != "delivery-1.a" {
 		t.Fatalf("stored events = %+v", message.Events)
 	}
 	event.Events[0].Outcome = ""
@@ -90,12 +90,16 @@ func TestPromptResultRetainsOutcomeInOutbox(t *testing.T) {
 	if _, err := NewOutboxRow("LEGION", event, now); err == nil {
 		t.Fatal("prompt result without its delivery was accepted")
 	}
+	event.Events[0].Delivery, event.Events[0].Send = "delivery-1", ""
+	if _, err := NewOutboxRow("LEGION", event, now); err == nil {
+		t.Fatal("prompt result without its send was accepted")
+	}
 }
 
 func TestPromptRefusedRetainsItsReasonInOutbox(t *testing.T) {
 	now := time.Now()
 	event := WorkerEvent{Project: "LEGION", Run: "run-1", At: now, Events: []WorkerEventItem{{
-		Kind: "prompt_refused", Issue: "LEGION-1", Role: "implementer", Session: "session-1", Delivery: "delivery-1", Reason: "agent_busy",
+		Kind: "prompt_refused", Issue: "LEGION-1", Role: "implementer", Session: "session-1", Delivery: "delivery-1", Send: "delivery-1.a", Reason: "agent_busy",
 	}}}
 	row, err := NewOutboxRow("LEGION", event, now)
 	if err != nil {
@@ -108,7 +112,7 @@ func TestPromptRefusedRetainsItsReasonInOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(message.Events) != 1 || message.Events[0]["kind"] != "prompt_refused" || message.Events[0]["reason"] != "agent_busy" ||
-		message.Events[0]["delivery"] != "delivery-1" {
+		message.Events[0]["delivery"] != "delivery-1" || message.Events[0]["send"] != "delivery-1.a" {
 		t.Fatalf("stored events = %+v", message.Events)
 	}
 	event.Events[0].Reason = ""
@@ -120,5 +124,10 @@ func TestPromptRefusedRetainsItsReasonInOutbox(t *testing.T) {
 		if _, err := NewOutboxRow("LEGION", event, now); err == nil {
 			t.Fatalf("a %s without its delivery was accepted", kind)
 		}
+		event.Events[0].Delivery, event.Events[0].Send = "delivery-1", ""
+		if _, err := NewOutboxRow("LEGION", event, now); err == nil {
+			t.Fatalf("a %s without its send was accepted", kind)
+		}
+		event.Events[0].Send = "delivery-1.a"
 	}
 }

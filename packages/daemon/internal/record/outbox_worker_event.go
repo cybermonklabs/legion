@@ -44,14 +44,16 @@ func (e WorkerEventItem) MarshalJSON() ([]byte, error) {
 		return json.Marshal(struct {
 			identity
 			Delivery string `json:"delivery"`
+			Send     string `json:"send"`
 			Reason   string `json:"reason"`
-		}{id, e.Delivery, e.Reason})
+		}{id, e.Delivery, e.Send, e.Reason})
 	case supervise.WorkerEventPromptResult:
 		return json.Marshal(struct {
 			identity
 			Delivery string `json:"delivery"`
+			Send     string `json:"send"`
 			Outcome  string `json:"outcome"`
-		}{id, e.Delivery, e.Outcome})
+		}{id, e.Delivery, e.Send, e.Outcome})
 	case supervise.WorkerEventRelease:
 		return json.Marshal(struct {
 			identity
@@ -78,12 +80,12 @@ func (e WorkerEvent) validate() error {
 				return errors.New("worker launch requires its release and a fresh or resumed session")
 			}
 		case supervise.WorkerEventPrompt, supervise.WorkerEventPromptRefused:
-			if event.Delivery == "" || event.Reason == "" {
-				return fmt.Errorf("worker %s requires its delivery and its reason", event.Kind)
+			if event.Delivery == "" || event.Send == "" || event.Reason == "" {
+				return fmt.Errorf("worker %s requires its delivery, its send and its reason", event.Kind)
 			}
 		case supervise.WorkerEventPromptResult:
-			if event.Delivery == "" || event.Outcome == "" {
-				return errors.New("worker prompt result requires its delivery and its outcome")
+			if event.Delivery == "" || event.Send == "" || event.Outcome == "" {
+				return errors.New("worker prompt result requires its delivery, its send and its outcome")
 			}
 		case supervise.WorkerEventRelease, supervise.WorkerEventEnd:
 		default:

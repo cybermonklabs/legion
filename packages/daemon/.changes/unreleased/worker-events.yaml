@@ -3,8 +3,9 @@ body: |-
   Publish worker launches, prompts, idle releases and ends on the project's worker event lane.
   Each event names its issue, role and session; a launch names its requested model selector and
   daemon release, and a pod launch also names its worker image. Each prompt names the reason it
-  is sent and its delivery, its send's result names the same delivery, and every refusal a worker
-  gives after it accepted a prompt is recorded once by that prompt's delivery. A prompt the
-  daemon's store cannot record is not sent, and is logged as the store's failure.
+  is sent, its delivery and its send (the stream request id of that send); its result names the
+  same send, and every refusal a worker gives after it accepted a send is recorded once under that
+  send, a refusal the shim replays included. A prompt the daemon's store cannot record is not sent,
+  and is logged as the store's failure.
 custom:
   Issue: worker-events

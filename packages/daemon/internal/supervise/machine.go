@@ -2317,10 +2317,10 @@ type Machine struct {
 	// also marks that prompt's sending record answered, so fenceOutcome drops a later
 	// acknowledgement before acked and takeAck see it. It is memory only.
 	resulted string
-	// prompts are the deliveries of the prompts the worker lane recorded last for this machine,
-	// newest last, with the session each went to, which a later refusal names (recordPromptRefused).
-	// It is memory only, and bounded (maxRecordedPrompts).
-	prompts []recordedPrompt
+	// sends are the sends the worker lane recorded a prompt of last for this machine, newest last,
+	// with the session each went to and what Conn.Prompt answered it, which a later refusal of it
+	// reads (recordPromptRefused). It is memory only, and bounded (maxRecordedSends).
+	sends []recordedSend
 	// ranTask is the pending delivery's id when promptResulted last took a result as a turn that
 	// ran with no provider error — the task that result completed, under whichever id the task held
 	// then. resulted names the prompt, which can be an earlier prompt of the task whose wait for its
@@ -3117,6 +3117,12 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	m.decide(ev)
 	if token := claimOf(ev); token != m.claim.Token {
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
+	}
+	// A refusal is a fact of the worker lane whatever this decision makes of it, so it is recorded
+	// under its send before any step can end the decision: a read owed, a refused repair, a failed
+	// settle, or the fence (recordPromptRefused).
+	if refusal, ok := ev.(StreamLateRefusal); ok {
+		m.recordPromptRefused(ctx, refusal)
 	}
 	// While the read of the claim's row after a refused claim write is owed, nothing is decided over
 	// the memory that decision left: not the repair, not the settle, no row. A request is answered
@@ -4313,9 +4319,6 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case StreamLateRefusal:
-		// Every refusal is recorded on the worker lane by its delivery first, whether or not the
-		// fence lets it through: it says that prompt did not run (recordPromptRefused).
-		m.recordPromptRefused(ctx, ev)
 		// A refusal naming the prompt that set the mark always reaches the table. One naming the
 		// pending id, or a prompt of the pending task still outstanding, does when its connection
 		// sent that prompt, or when it takes back a task a turn not its own confirmed

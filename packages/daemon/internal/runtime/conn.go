@@ -2,12 +2,42 @@ package runtime
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
+
+// Send is one send of a delivery's prompt (Conn.Prompt). One delivery can be sent more than once,
+// after a restart or a lost transport, and the worker answers each send under its own id, the
+// stream request id of that send: its delivery id, SendSeparator, and random text that never holds
+// the separator.
+type Send struct {
+	Delivery string
+	ID       string
+}
+
+// SendSeparator ends the delivery id a send's id begins with. Neither kind of delivery id the daemon
+// makes holds it: random text, or an outbox row's `outbox:<row>`.
+const SendSeparator = "."
+
+// NewSend is a send of delivery under a fresh id.
+func NewSend(delivery string) Send {
+	return Send{Delivery: delivery, ID: delivery + SendSeparator + rand.Text()}
+}
+
+// SendDelivery is the delivery a send's id names, or "" for an id no send carried. It splits at
+// the last separator, the one NewSend put before its own suffix.
+func SendDelivery(id string) string {
+	at := strings.LastIndex(id, SendSeparator)
+	if at < 0 {
+		return ""
+	}
+	return id[:at]
+}
 
 // ErrPromptRefused is Oh My Pi answering a prompt frame with `success: false`. Prompt wraps it
 // for a refusal and for nothing else, because the two failures are charged differently: an agent
@@ -151,9 +181,11 @@ type Conn interface {
 	// and the agent may still run it. Every other error is transport and wraps neither, a deadline
 	// that passes before the prompt frame is written among them, such as a protocol
 	// negotiation's: an implementation wraps ErrPromptUnanswered only once the frame is written.
-	// The turn it may start is observed on the stream. The delivery id is the daemon's: an agent
-	// that receives the same id twice answers it without starting a second turn.
-	Prompt(ctx context.Context, deliveryID, message string) error
+	// The turn it may start is observed on the stream. The send's delivery id is the daemon's: an
+	// agent that receives the same delivery twice answers it without starting a second turn. The
+	// send's own id is the stream request id of this send, which the agent's answer to it names,
+	// a refusal replayed on a later connection among them (Send).
+	Prompt(ctx context.Context, send Send, message string) error
 	// GetState asks the agent what it is doing. The one field the daemon reads back is whether
 	// a turn is in flight, which is how a restart tells a delivery already in progress from one
 	// that never arrived.

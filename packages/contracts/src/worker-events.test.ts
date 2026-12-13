@@ -25,6 +25,7 @@ test("worker events use their own subject and carry each lifecycle kind", () => 
         role: "implementer",
         session: "s1",
         delivery: "d1",
+        send: "d1.a",
         reason: "start",
       },
       {
@@ -33,6 +34,7 @@ test("worker events use their own subject and carry each lifecycle kind", () => 
         role: "implementer",
         session: "s1",
         delivery: "d1",
+        send: "d1.a",
         outcome: "sent",
       },
       {
@@ -41,6 +43,7 @@ test("worker events use their own subject and carry each lifecycle kind", () => 
         role: "implementer",
         session: "s1",
         delivery: "d1",
+        send: "d1.a",
         reason: "agent_busy",
       },
       { kind: "release", issue: "LEGION-1", role: "implementer", session: "s1", pod: "pod1" },
@@ -133,7 +136,7 @@ test("a launch without its daemon release is rejected", () => {
   expect(api.legionWorkerMessage.safeParse(message).success).toBe(false);
 });
 
-test("prompt results require their delivery and an outcome", () => {
+test("prompt results require their delivery, their send and an outcome", () => {
   const message = {
     project: "LEGION",
     run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
@@ -145,6 +148,7 @@ test("prompt results require their delivery and an outcome", () => {
         role: "implementer",
         session: "s1",
         delivery: "d1",
+        send: "d1.a",
         outcome: "",
       },
     ],
@@ -158,21 +162,24 @@ test("prompt results require their delivery and an outcome", () => {
       }).success
     ).toBe(true);
   }
-  expect(
-    api.legionWorkerMessage.safeParse({
-      ...message,
-      events: [{ ...message.events[0], outcome: "sent", delivery: undefined }],
-    }).success
-  ).toBe(false);
+  for (const missing of ["delivery", "send"]) {
+    expect(
+      api.legionWorkerMessage.safeParse({
+        ...message,
+        events: [{ ...message.events[0], outcome: "sent", [missing]: undefined }],
+      }).success
+    ).toBe(false);
+  }
 });
 
-test("each fact of a prompt names its delivery, and a late refusal names why", () => {
+test("each fact of a send names its delivery and its send, and a late refusal names why", () => {
   const refused = {
     kind: "prompt_refused",
     issue: "LEGION-1",
     role: "implementer",
     session: "s1",
     delivery: "d1",
+    send: "d1.a",
     reason: "agent_busy",
   };
   const message = {
@@ -186,11 +193,13 @@ test("each fact of a prompt names its delivery, and a late refusal names why", (
     api.legionWorkerMessage.safeParse({ ...message, events: [{ ...refused, reason: "" }] }).success
   ).toBe(false);
   for (const kind of ["prompt", "prompt_refused"]) {
-    expect(
-      api.legionWorkerMessage.safeParse({
-        ...message,
-        events: [{ ...refused, kind, delivery: "" }],
-      }).success
-    ).toBe(false);
+    for (const missing of ["delivery", "send"]) {
+      expect(
+        api.legionWorkerMessage.safeParse({
+          ...message,
+          events: [{ ...refused, kind, [missing]: "" }],
+        }).success
+      ).toBe(false);
+    }
   }
 });

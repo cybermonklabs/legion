@@ -50,11 +50,11 @@ func TestWorkerEventsGolden(t *testing.T) {
 	resume := launch
 	resume.Start, resume.Resumes, resume.Image = "resume", "session-1", "worker:v1"
 	prompt := identity
-	prompt.Kind, prompt.Delivery, prompt.Reason = "prompt", "delivery-1", "implementing phase task"
+	prompt.Kind, prompt.Delivery, prompt.Send, prompt.Reason = "prompt", "delivery-1", "delivery-1.send-1", "implementing phase task"
 	result := identity
-	result.Kind, result.Delivery, result.Outcome = "prompt_result", "delivery-1", "sent"
+	result.Kind, result.Delivery, result.Send, result.Outcome = "prompt_result", "delivery-1", "delivery-1.send-1", "sent"
 	refused := identity
-	refused.Kind, refused.Delivery, refused.Reason = "prompt_refused", "delivery-1", "agent_busy"
+	refused.Kind, refused.Delivery, refused.Send, refused.Reason = "prompt_refused", "delivery-1", "delivery-1.send-1", "agent_busy"
 	release := identity
 	release.Kind, release.Pod = "release", "pod-1"
 	end := identity

@@ -2505,9 +2505,10 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	}
 	prompt, carried := d.message(m.claim)
 	recordsPrompt := m.deps.WorkerEvent != nil && m.claim.Issue != "" && m.claim.Session != ""
+	prompted := runtime.NewSend(d.ID)
 	var workerEvent WorkerEvent
 	if recordsPrompt {
-		workerEvent = m.promptEvent(d)
+		workerEvent = m.promptEvent(d, prompted)
 	}
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
 	m.carried.ended = m.carried.ended || carried.ended
@@ -2545,14 +2546,17 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		}
 		if err == nil && recordsPrompt {
 			if err = m.writeWorkerEvent(working, workerEvent); err != nil {
-				err = fmt.Errorf("%w: record the prompt of delivery %s: %w", runtime.ErrWorkerEventUnavailable, d.ID, err)
+				err = fmt.Errorf("%w: record the prompt of send %s: %w", runtime.ErrWorkerEventUnavailable, prompted.ID, err)
 			}
 		}
 		if err == nil {
 			sending, cancel := context.WithTimeout(working, m.deps.Timeouts.RPC)
-			err = conn.Prompt(sending, d.ID, prompt)
+			err = conn.Prompt(sending, prompted, prompt)
 			cancel()
 			if recordsPrompt {
+				m.mu.Lock()
+				m.sendAnswered(prompted.ID, err == nil)
+				m.mu.Unlock()
 				m.recordPromptResult(working, workerEvent, err)
 			}
 		}

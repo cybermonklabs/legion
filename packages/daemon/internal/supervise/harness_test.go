@@ -1389,20 +1389,32 @@ type gatedConn struct {
 	*fake.Conn
 	entered chan string
 	release chan struct{}
+	mu      sync.Mutex
+	sends   []runtime.Send
 }
 
 func newGatedConn() *gatedConn {
 	return &gatedConn{Conn: fake.NewConn(), entered: make(chan string, 8), release: make(chan struct{}, 8)}
 }
 
-func (g *gatedConn) Prompt(ctx context.Context, deliveryID, message string) error {
-	g.entered <- deliveryID
+func (g *gatedConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
+	g.mu.Lock()
+	g.sends = append(g.sends, send)
+	g.mu.Unlock()
+	g.entered <- send.Delivery
 	select {
 	case <-g.release:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	return g.Conn.Prompt(ctx, deliveryID, message)
+	return g.Conn.Prompt(ctx, send, message)
+}
+
+// lastSend is the send that entered the gate last.
+func (g *gatedConn) lastSend() runtime.Send {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.sends[len(g.sends)-1]
 }
 
 // gatedRuntime holds Suspend until the test lets it through.

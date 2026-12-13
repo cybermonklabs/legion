@@ -21,13 +21,15 @@ const (
 )
 
 // WorkerEvent is one event of the worker lane: the fields its kind carries, the rest empty.
-// A prompt's three kinds name its delivery, which is how a reader pairs them.
+// A prompt's three kinds name its delivery and its send (runtime.Send), and a reader pairs them by
+// the send: one delivery can be sent more than once.
 type WorkerEvent struct {
 	Kind     string `json:"kind"`
 	Issue    string `json:"issue"`
 	Role     string `json:"role"`
 	Session  string `json:"session"`
 	Delivery string `json:"delivery,omitempty"`
+	Send     string `json:"send,omitempty"`
 	Model    string `json:"model,omitempty"`
 	Release  string `json:"release,omitempty"`
 	Image    string `json:"image,omitempty"`
@@ -38,17 +40,20 @@ type WorkerEvent struct {
 	Pod      string `json:"pod,omitempty"`
 }
 
-// recordedPrompt is a delivery the worker lane recorded a prompt of (Machine.prompts): the session
-// the prompt went to, and whether the lane has recorded a refusal of it.
-type recordedPrompt struct {
-	delivery string
+// recordedSend is a send the worker lane recorded a prompt of (Machine.sends): the session it went
+// to, what Conn.Prompt answered it (answered, and accepted when that answer was an
+// acknowledgement), and whether the lane has recorded a refusal of it.
+type recordedSend struct {
+	id       string
 	session  string
+	answered bool
+	accepted bool
 	refused  bool
 }
 
-// maxRecordedPrompts bounds Machine.prompts. A late refusal names a prompt still outstanding, one
-// of the last few the claim sent; a refusal of an older one names the claim's session.
-const maxRecordedPrompts = 32
+// maxRecordedSends bounds Machine.sends. A late refusal names a send still outstanding, one of the
+// last few the claim made; a refusal of an older one names the claim's session.
+const maxRecordedSends = 32
 
 // promptReason is why the daemon sends this task to role. A start the outbox queued names its
 // wake (the daemon's wakeReason), and the operator's task names itself; every other task names
@@ -85,24 +90,34 @@ func (d Delivery) promptReason(role claim.Role) string {
 	return reason
 }
 
-// promptEvent is the worker lane's prompt of delivery d, which the machine remembers with the
-// session it goes to so that a later refusal of it names that session (recordPromptRefused).
-func (m *Machine) promptEvent(d Delivery) WorkerEvent {
-	m.rememberPrompt(recordedPrompt{delivery: d.ID, session: m.claim.Session})
+// promptEvent is the worker lane's prompt of send, which the machine remembers with the session it
+// goes to (recordPromptRefused).
+func (m *Machine) promptEvent(d Delivery, send runtime.Send) WorkerEvent {
+	m.rememberSend(recordedSend{id: send.ID, session: m.claim.Session})
 	return WorkerEvent{Kind: WorkerEventPrompt, Issue: m.claim.Issue, Role: string(m.claim.Role),
-		Session: m.claim.Session, Delivery: d.ID, Reason: d.promptReason(m.claim.Role)}
+		Session: m.claim.Session, Delivery: d.ID, Send: send.ID, Reason: d.promptReason(m.claim.Role)}
 }
 
-// rememberPrompt keeps p as the newest of Machine.prompts. A delivery sent again is one prompt to
-// the worker, whose shim runs a delivery once, so it keeps its one entry and the newest session.
-func (m *Machine) rememberPrompt(p recordedPrompt) {
-	if at := slices.IndexFunc(m.prompts, func(r recordedPrompt) bool { return r.delivery == p.delivery }); at >= 0 {
-		p.refused = p.refused || m.prompts[at].refused
-		m.prompts = slices.Delete(m.prompts, at, at+1)
+// rememberSend keeps s as the newest of Machine.sends.
+func (m *Machine) rememberSend(s recordedSend) {
+	if at := m.sendAt(s.id); at >= 0 {
+		m.sends = slices.Delete(m.sends, at, at+1)
 	}
-	m.prompts = append(m.prompts, p)
-	if over := len(m.prompts) - maxRecordedPrompts; over > 0 {
-		m.prompts = slices.Delete(m.prompts, 0, over)
+	m.sends = append(m.sends, s)
+	if over := len(m.sends) - maxRecordedSends; over > 0 {
+		m.sends = slices.Delete(m.sends, 0, over)
+	}
+}
+
+func (m *Machine) sendAt(id string) int {
+	return slices.IndexFunc(m.sends, func(s recordedSend) bool { return s.id == id })
+}
+
+// sendAnswered records what Conn.Prompt answered send id: an acknowledgement, which accepted it,
+// or anything else. The machine's lock must be held.
+func (m *Machine) sendAnswered(id string, accepted bool) {
+	if at := m.sendAt(id); at >= 0 {
+		m.sends[at].answered, m.sends[at].accepted = true, accepted
 	}
 }
 
@@ -118,28 +133,33 @@ func (m *Machine) recordPromptResult(ctx context.Context, prompt WorkerEvent, er
 	m.recordWorkerEvent(ctx, result)
 }
 
-// recordPromptRefused records the worker refusing a prompt it had accepted, by the prompt's
-// delivery, whichever of the claim's prompts it names and whatever the machine does with the
-// refusal: the pending one, an earlier one still outstanding after a re-queue, one whose send the
-// machine forgot, or one an earlier connection sent. A reader reads a prompt as delivered when its
-// result is sent and no refusal names its delivery, so the order of the two does not matter, and a
-// second refusal of the same delivery (the shim answers every request of a delivery it ran once)
-// records nothing.
+// recordPromptRefused records the worker refusing a send it had accepted, under the id of the send
+// the refusal names, whatever the machine then does with it: one of the pending delivery, of an
+// earlier one still outstanding after a re-queue, of a send the machine forgot, or of a send an
+// earlier connection made, which the shim replays from its backlog. A reader reads a send as
+// delivered when its result is sent and no refusal names it, so the order of the two does not
+// matter. A refusal arriving live answers the send the connection acknowledged, so it is always
+// recorded. A replayed one is not when this machine saw the send it names answered with anything
+// but an acknowledgement: that send was never accepted, and the refusal is the copy of the one
+// answer the shim gives every send of a delivery it ran once. A replayed refusal of a send this
+// machine never made, an earlier daemon's, is recorded: whether that send was accepted is that
+// daemon's record. A second refusal of one send records nothing.
 func (m *Machine) recordPromptRefused(ctx context.Context, r StreamLateRefusal) {
-	if m.deps.WorkerEvent == nil || m.claim.Issue == "" || r.DeliveryID == "" {
+	if m.deps.WorkerEvent == nil || m.claim.Issue == "" || r.SendID == "" {
 		return
 	}
-	prompt := recordedPrompt{delivery: r.DeliveryID, session: m.claim.Session}
-	if at := slices.IndexFunc(m.prompts, func(p recordedPrompt) bool { return p.delivery == r.DeliveryID }); at >= 0 {
-		prompt = m.prompts[at]
+	send := recordedSend{id: r.SendID, session: m.claim.Session}
+	if at := m.sendAt(r.SendID); at >= 0 {
+		send = m.sends[at]
 	}
-	if prompt.refused || prompt.session == "" {
+	if send.refused || (r.Replayed && send.answered && !send.accepted) || send.session == "" {
 		return
 	}
-	prompt.refused = true
-	m.rememberPrompt(prompt)
+	send.refused = true
+	m.rememberSend(send)
 	m.recordWorkerEvent(ctx, WorkerEvent{Kind: WorkerEventPromptRefused, Issue: m.claim.Issue, Role: string(m.claim.Role),
-		Session: prompt.session, Delivery: r.DeliveryID, Reason: cmp.Or(string(r.Outcome), "unrecognised")})
+		Session: send.session, Delivery: cmp.Or(r.DeliveryID, runtime.SendDelivery(r.SendID)), Send: r.SendID,
+		Reason: cmp.Or(string(r.Outcome), "unrecognised")})
 }
 
 // recordWorkerEvent queues a worker event whose loss leaves the lane short of one fact and

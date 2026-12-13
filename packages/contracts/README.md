@@ -66,11 +66,12 @@ Launches name the issue, role, session, requested model selector and daemon rele
 A pod launch also names its worker image; a tmux launch, and a pod launch whose image the daemon could not read, has none.
 Resumed launches name the session resumed.
 Each prompt records the decision to send and the reason the daemon sends it, which every prompt names.
-A prompt's events name its delivery, and a reader pairs them by that id, never by their order.
+One delivery can be sent more than once, after a restart or a lost transport, so a prompt's events name both its delivery and its send, the stream request id of that send, and a reader pairs them by the send, never by the delivery alone or by their order.
 A separate prompt result records `sent`, `refused`, or the send error after the call returns.
-A worker that refuses a prompt after it accepted it, as a busy answer does, adds a `prompt_refused` with the refusal's code that names the prompt's delivery, whichever of the claim's outstanding prompts it is, and the daemon sends the task again under a new delivery.
-A prompt was delivered when its result is `sent` and no `prompt_refused` names its delivery.
-A prompt without a result has an unknown outcome.
+A worker that refuses a send after it accepted it, as a busy answer does, adds a `prompt_refused` with the refusal's code under that send, a refusal the shim replays from its backlog included, and the daemon sends the task again.
+A copy of an answer to a send the daemon saw answered with anything but an acknowledgement records no `prompt_refused`: that send was never accepted.
+A send was delivered when its result is `sent` and no `prompt_refused` names it; a delivery was delivered when one of its sends was.
+A send without a result has an unknown outcome.
 Releases name the pod, and ends name the session.
 An empty pod name means the runtime could not read its identity.
 Each message's `dedupe_key` is its outbox key, `legion-outbox:<row id>`, and the listener stores it under a `Nats-Msg-Id` made of that key, the subject and a hash of the message's content.

@@ -18,6 +18,7 @@
       "role": "implementer",
       "session": "session-1",
       "delivery": "delivery-1",
+      "send": "delivery-1.send-1",
       "reason": "implementing phase task"
     },
     {
@@ -26,6 +27,7 @@
       "role": "implementer",
       "session": "session-1",
       "delivery": "delivery-1",
+      "send": "delivery-1.send-1",
       "outcome": "sent"
     },
     {
@@ -34,6 +36,7 @@
       "role": "implementer",
       "session": "session-1",
       "delivery": "delivery-1",
+      "send": "delivery-1.send-1",
       "reason": "agent_busy"
     },
     {

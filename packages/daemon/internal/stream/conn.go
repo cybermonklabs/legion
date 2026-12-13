@@ -205,7 +205,7 @@ type Conn struct {
 	acked *ackedPrompt
 	// sent holds the request ids of the prompts this connection wrote. A prompt refusal naming one
 	// it did not write was replayed from the shim's backlog, answering a prompt an earlier
-	// connection sent (promptDelivery).
+	// connection sent (runtime.SendDelivery).
 	sent   map[string]struct{}
 	closed bool
 	done   chan struct{}
@@ -287,15 +287,22 @@ func (c *Conn) Negotiate(ctx context.Context) error {
 // well as its own cause: the prompt went out, and Oh My Pi may still run it. A negotiation that
 // times out comes before that write and is not. Nor is a bound that runs out while the prompt
 // waits for the writer or is written, since the request's bound covers both (request).
-func (c *Conn) Prompt(ctx context.Context, deliveryID, message string) error {
-	if deliveryID == "" {
+//
+// The send's id is the prompt's request id (runtime.Send). OMP's answer carries only the request
+// id, and a refusal it gave while no daemon was connected reaches a later connection, which never
+// sent that request; the id is how that refusal still names its send and its delivery
+// (runtime.SendDelivery).
+func (c *Conn) Prompt(ctx context.Context, send runtime.Send, message string) error {
+	if send.Delivery == "" {
 		return fmt.Errorf("worker-stream: %s: a prompt needs a delivery id, the one thing the shim dedupes a retry on", c.claim)
+	}
+	if runtime.SendDelivery(send.ID) != send.Delivery {
+		return fmt.Errorf("worker-stream: %s: send %q does not name its delivery %s", c.claim, send.ID, send.Delivery)
 	}
 	if err := c.Negotiate(ctx); err != nil {
 		return err
 	}
-	id := deliveryID + promptIDSeparator + rand.Text()
-	_, err := c.call(ctx, shimwire.Prompt{ID: id, DeliveryID: deliveryID, Message: message}, id, deliveryID)
+	_, err := c.call(ctx, shimwire.Prompt{ID: send.ID, DeliveryID: send.Delivery, Message: message}, send.ID, send.Delivery)
 	var written *writtenError
 	if errors.As(err, &written) && (errors.Is(err, runtime.ErrNoAnswer) || errors.Is(err, context.DeadlineExceeded)) {
 		return fmt.Errorf("%w: %w", runtime.ErrPromptUnanswered, err)
@@ -305,23 +312,6 @@ func (c *Conn) Prompt(ctx context.Context, deliveryID, message string) error {
 
 // Sequence is the order the listener registered this connection in (Listener.register).
 func (c *Conn) Sequence() uint64 { return c.seq }
-
-// promptIDSeparator ends the delivery id a prompt's request id begins with. OMP's answer carries
-// only the request id, and a refusal it gave while no daemon was connected reaches a later
-// connection, which never sent that request; the id is how that refusal still names its delivery.
-// The random suffix Prompt appends never holds the separator, and neither does either kind of
-// delivery id the daemon makes: random text, or an outbox row's `outbox:<row>`.
-const promptIDSeparator = "."
-
-// promptDelivery is the delivery a prompt's request id names, or "" for an id no prompt carried.
-// It splits at the last separator, the one Prompt put before its own suffix.
-func promptDelivery(requestID string) string {
-	at := strings.LastIndex(requestID, promptIDSeparator)
-	if at < 0 {
-		return ""
-	}
-	return requestID[:at]
-}
 
 // GetState asks OMP whether a turn is running. An answer that does not say is an error, never
 // "not streaming": a restart decides between confirming a delivery and re-sending it on this.
@@ -878,7 +868,7 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 		c.events.push(ToolStep{Claim: c.claim, Tool: paneuser.CutText(frame.ToolName), CallID: paneuser.CutText(frame.ToolCallID),
 			End: true, ConnSequence: c.seq})
 	case shimwire.PromptResult:
-		if delivery := promptDelivery(frame.ID); delivery != "" {
+		if delivery := runtime.SendDelivery(frame.ID); delivery != "" {
 			event := PromptResult{
 				Claim: c.claim, DeliveryID: paneuser.CutText(delivery), AgentInvoked: frame.AgentInvoked, Status: frame.Status, Error: paneuser.CutText(frame.Reason()),
 			}
@@ -1043,7 +1033,7 @@ func (c *Conn) answer(response shimwire.Response) {
 	case refusal && c.acked != nil && c.acked.requestID == response.ID:
 		late, c.acked = c.acked, nil
 	case refusal && !sentHere:
-		earlier = promptDelivery(response.ID)
+		earlier = runtime.SendDelivery(response.ID)
 	}
 	c.mu.Unlock()
 
@@ -1054,13 +1044,13 @@ func (c *Conn) answer(response shimwire.Response) {
 		reason := paneuser.CutText(response.Error)
 		c.log.Warn("worker-stream: prompt refused after its acknowledgement", append([]any{
 			"claim", c.claim, "deliveryId", late.deliveryID, "error", reason}, paneuser.CutAttrs("code", response.Code)...)...)
-		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: late.deliveryID, Error: reason,
+		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: late.deliveryID, SendID: late.requestID, Error: reason,
 			Outcome: c.promptRefusal(reason, response.Code), ConnSequence: c.seq})
 	case earlier != "":
 		reason, delivery := paneuser.CutText(response.Error), paneuser.CutText(earlier)
 		c.log.Warn("worker-stream: a refusal replayed from an earlier connection names its delivery", append([]any{
 			"claim", c.claim, "deliveryId", delivery, "error", reason}, paneuser.CutAttrs("code", response.Code)...)...)
-		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: delivery, Error: reason,
+		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: delivery, SendID: paneuser.CutText(response.ID), Error: reason,
 			Outcome: c.promptRefusal(reason, response.Code), Replayed: true, ConnSequence: c.seq})
 	case refusal:
 		c.log.Warn("worker-stream: refusal for a prompt request this connection is not waiting on", append([]any{
