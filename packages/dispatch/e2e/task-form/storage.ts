@@ -3,6 +3,7 @@ import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import {
   createIssue,
   createIssueArtifact,
+  createProject,
   documentBase,
   editArtifact,
   getArtifactText,
@@ -278,12 +279,42 @@ export function isRefusal(answer: unknown): answer is Refusal {
   return answer !== null && typeof answer === "object" && "refused" in answer;
 }
 
+const POINTER = /dispatch:\/\/(([A-Z][A-Z0-9]*)-(\d+))\/artifact\/([a-z0-9-]+)-md#b-([A-Za-z0-9-]+)/g;
+
+/** Makes, in the row's own database, each document a block pointer of `markdown` names
+ *  (`serves`, `needs`): its issue, and in it the document `<name>.md` holding a requirement block
+ *  of each id the pointers name. A published write refuses a pointer whose target no document
+ *  holds, so without the targets it never reaches the form. Returns the pointers it made. */
+async function makePointerTargets(markdown: string): Promise<string[]> {
+  const ids = new Map<string, Set<string>>();
+  for (const [, key, , , name, id] of markdown.matchAll(POINTER)) {
+    const address = `${key}/${name}`;
+    ids.set(address, (ids.get(address) ?? new Set<string>()).add(id));
+  }
+  const projects = new Set<string>();
+  for (const [address, blocks] of ids) {
+    const [key, name] = address.split("/");
+    const [project, number] = key.split("-");
+    if (!projects.has(project)) await createProject({ key: project, name: project });
+    projects.add(project);
+    for (let made = 0; made < Number(number); made++) {
+      const issue = await createIssue({ force: true, project, title: `Pointer target ${key}` });
+      if (issue.key === key) break;
+    }
+    const content = [...blocks].map((id) => `:::requirement{#${id}}\nA block a pointer names.\n:::\n`);
+    await createIssueArtifact(key, { content: content.join("\n"), name: `${name}.md` });
+  }
+  return [...markdown.matchAll(POINTER)].map((match) => match[0]);
+}
+
 export async function publishedWrites(
   entry: Entry,
   issueKey: string,
   record: RowRecord,
   stagedTypes: readonly string[]
 ): Promise<void> {
+  const targets = await makePointerTargets(entry.markdown);
+  if (targets.length > 0) record.reads.pointer_targets = targets;
   const accept = async <T>(
     name: string,
     send: () => Promise<T>,
@@ -301,7 +332,7 @@ export async function publishedWrites(
         );
         return;
       }
-      if (isRefusal(answer)) return;
+      if (isRefusal(answer)) throw new Error(answer.refused);
       const id = artifact(answer as T);
       const live = await getArtifactText(id, trees);
       const stored = await storedRows(id);
