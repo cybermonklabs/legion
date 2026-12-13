@@ -58,29 +58,52 @@ const ASSIGNMENT = `Implement ${ISSUE}. WATCH-ROLE-ASSIGNMENT.`;
  * `roleToken` builds (`packages/contracts/src/legion-roles.ts`). */
 export const ARCHITECT_TOPIC = `notifications.role.legion-${PROJECT}-${TREE.toLowerCase()}-architect`;
 
-/** The bound for a call no deadline judges (`LEGION_STALL_CALL_BOUND_MS`): six seconds, so a
- * wedged cell is overdue one sweep after it starts rather than four hours later. */
-export const BOUND_MS = 6_000;
+/** The bound for a call no deadline judges (`LEGION_STALL_CALL_BOUND_MS`): four seconds, so a
+ * wedged cell is overdue seconds after it starts rather than four hours later. It holds what a
+ * case needs done inside a call before the watch may judge it: the wedging cell's 1.5-second wait
+ * past its gate and its child's start (`wedgeCell`), the warming cell's kernel start (about
+ * 1.4 s, measurement 2 in `extensions/legion-stall-watchdog-omp.test.ts`'s header), and the
+ * control case's cell, which starts the kernel and returns. */
+export const BOUND_MS = 4_000;
 
-/** The gap between the ladder's steps (`LEGION_STALL_STEP_MS`): five seconds, which is the gap
- * the steps had when they landed on the plugin's old 5-second sweep, and longer than the host's
- * own `abort()` takes to end a turn (about five seconds, the measurements in
- * `extensions/legion-stall-watchdog-omp.test.ts`'s header), so the step after the abort never
- * runs while the abort is still landing. */
+/** The gap between the ladder's steps (`LEGION_STALL_STEP_MS`) on a pane that names no `stepMs`
+ * of its own: five seconds, which is the gap the steps had when they landed on the plugin's old
+ * 5-second sweep, and longer than the host's own `abort()` takes to end a turn (about five
+ * seconds, the measurements in `extensions/legion-stall-watchdog-omp.test.ts`'s header), so the
+ * step after the abort never runs while the abort is still landing. */
 export const STEP_MS = 5_000;
 
-/** How often the plugin sweeps its book on that gap (`stallSweepMs`): a quarter of it, 1.25 s. */
+/** The gap between the ladder's steps on a pane whose host has no `abort()` (`denyAbort`): two
+ * and a half seconds. `STEP_MS` is as long as it is to outlast an abort that is still landing,
+ * and on that host the abort fails at once, so no abort is landing when the step after it runs.
+ * The plugin then sweeps every second, `stallSweepMs`'s floor. */
+export const NO_ABORT_STEP_MS = 2_500;
+
+/** How often the plugin sweeps its book on the `STEP_MS` gap (`stallSweepMs`): a quarter of it,
+ * 1.25 s. A pane given a `stepMs` of its own sweeps every `stallSweepMs({ stepMs })` instead. */
 export const SWEEP_MS = stallSweepMs({ stepMs: STEP_MS });
+
+/** The grace the watch gives a call past the deadline its own arguments declare
+ * (`LEGION_STALL_CALL_GRACE_MS`): one second. */
+export const GRACE_MS = 1_000;
 
 /** The deadline the backgrounded-call case's shell command declares, which is the rule that
  * would judge that call were its record still open, and also when the host kills the job it
- * backgrounded: twenty seconds, long enough that the steer's background always lands inside it
- * and short enough that the rule comes due well within the case. */
-export const SHELL_DEADLINE_MS = 20_000;
+ * backgrounded: ten seconds. The steer backgrounds the call the moment it begins (measurement 5
+ * in `@legion/pi-shared/stall-watchdog`'s header), so the background lands well inside it, and
+ * the rule comes due well within the case. */
+export const SHELL_DEADLINE_MS = 10_000;
+
+/** How long a case watches for something that must not happen once a moment `dueMs` passes,
+ * when a record due then would be written by the next sweep: past `dueMs` by two of the
+ * plugin's sweeps (`SWEEP_MS`) and a margin of two seconds. */
+export function quietPast(dueMs: number): number {
+  return dueMs + 2 * SWEEP_MS + 2_000;
+}
 
 /** How long a case watches for something that must not happen: the bound, two of the plugin's
- * sweeps, and a margin. */
-export const QUIET_MS = BOUND_MS + 2 * SWEEP_MS + 2_000;
+ * sweeps, and a margin (`quietPast`). */
+export const QUIET_MS = quietPast(BOUND_MS);
 
 export const cleanup: Cleanup = [];
 
