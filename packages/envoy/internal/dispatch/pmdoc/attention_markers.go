@@ -536,7 +536,7 @@ func (c *mathAttentionClosure) fixable(index int, side mathEdges, j, lo, hi int)
 // either edge of a one-code-point text. The browser writes each such reference as a node before
 // it flanks attention runs, so to its scanner the edge is punctuation.
 func (c *mathAttentionClosure) writesReference(index int, last bool) bool {
-	edges, side := mathWrittenEdges(c.nodes, c.marks, index, c.cell), mathReferenceFirst
+	edges, side := c.written[index], mathReferenceFirst
 	if last {
 		side = mathReferenceLast
 	}
@@ -548,8 +548,8 @@ func (c *mathAttentionClosure) writesReference(index int, last bool) bool {
 // writes as a reference (mathWrittenEdges), which the browser holds as a reference node.
 func (c *mathAttentionClosure) text(index int) bool {
 	node := c.nodes[index]
-	return node.Type == "text" && !mathBareLink(c.nodes, c.marks, index) &&
-		!(mathOneCodePoint(node.Text) && mathWrittenEdges(c.nodes, c.marks, index, c.cell) != 0)
+	return node.Type == "text" && !c.bare[index] &&
+		!(mathOneCodePoint(node.Text) && c.written[index] != 0)
 }
 
 // leafSide is what stands beside a run at side of nodes[index]: the line's start or end beyond
@@ -562,7 +562,7 @@ func (c *mathAttentionClosure) leafSide(index int, last bool) mathSide {
 	}
 	node := c.nodes[index]
 	switch {
-	case node.Type == "math_inline" || mathBareLink(c.nodes, c.marks, index):
+	case node.Type == "math_inline" || c.bare[index]:
 		return mathSyntax
 	case node.Type != "text" || node.Text == "":
 		return mathSide{}

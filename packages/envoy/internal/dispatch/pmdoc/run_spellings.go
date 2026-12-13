@@ -140,13 +140,13 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return
 	}
 	base := string(r.b.Bytes()[from:])
-	for _, spelling := range []runSpelling{
-		{escapes: delimitersAll, angleURLs: true, tildeBackslash: true, codeAlone: true, order: marksLinksInside},
-		{escapes: delimitersAll, angleURLs: true, tildeBackslash: true, codeAlone: true, separateAttention: true},
-	} {
-		if spelling.order == marksLinksInside && !attentionInLabel(nodes, context.boundaries.cell) {
-			continue
-		}
+	separated := runSpelling{escapes: delimitersAll, angleURLs: true, tildeBackslash: true, codeAlone: true, separateAttention: true}
+	spellings := []runSpelling{separated}
+	if attentionInLabel(nodes, context.boundaries.cell) {
+		linksInside := runSpelling{escapes: delimitersAll, angleURLs: true, tildeBackslash: true, codeAlone: true, order: marksLinksInside}
+		spellings = []runSpelling{linksInside, separated}
+	}
+	for _, spelling := range spellings {
 		r.b.Truncate(from)
 		r.writeInlineRun(nodes, prefix, context, spelling)
 		if r.err != nil || readbacks.depth(inlineReadbackSource(r.b.Bytes()[from:], prefix), true) > 0 {
@@ -181,7 +181,11 @@ func attentionInLabel(nodes []*Node, escapePipes bool) bool {
 func (r *renderer) spellRun(nodes []*Node, prefix string, context inlineContext, readbacks *inlineReadbacks) bool {
 	markers := context.mathMarkers != nil
 	from := r.b.Len()
-	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{})
+	first := runSpelling{}
+	if context.formulaAttention {
+		first = formulaSpellings([]runSpelling{first})[0]
+	}
+	fused := r.writeInlineRun(nodes, prefix, context, first)
 	needs := runNeedsOf(nodes, context, fused, r.misflanked(from))
 	if r.err != nil || needs == (runNeeds{}) && !context.formulaAttention {
 		return true
@@ -262,7 +266,7 @@ func (r *renderer) spellRun(nodes []*Node, prefix string, context inlineContext,
 	}
 	spellings := runSpellings(needs)
 	if context.formulaAttention {
-		spellings = slices.DeleteFunc(spellings, unsharedSpelling)
+		spellings = formulaSpellings(spellings)
 	}
 	if keepsDeeper(spellings) {
 		return true
@@ -271,7 +275,7 @@ func (r *renderer) spellRun(nodes []*Node, prefix string, context inlineContext,
 		last := lastResorts(needs, spellings)
 		final := finalResorts(needs, nestsMarks(nodes))
 		if context.formulaAttention {
-			last, final = slices.DeleteFunc(last, unsharedSpelling), slices.DeleteFunc(final, unsharedSpelling)
+			last, final = formulaSpellings(last), formulaSpellings(final)
 		}
 		if keepsDeeper(last) || keepsDeeper(final) ||
 			segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) {
@@ -388,6 +392,26 @@ func (s runSpelling) discardsFused() bool {
 // one (pairBackslash), or marks ordered otherwise than as written.
 func unsharedSpelling(s runSpelling) bool {
 	return s.order != marksAsWritten || s.flanking || s.flankingFused || s.flankingAll || s.pairBackslash
+}
+
+// formulaSpellings is spellings as a formula attention writing tries them
+// (inlineContext.formulaAttention), in their order: none the browser editor's writer has no
+// counterpart of (unsharedSpelling), and each escaping every `*`, `_` and `~` of its text with a
+// backslash, as that writer does, since whether a run beside one holds depends on that spelling.
+// A spelling that then repeats one before it writes the same bytes, so only the first is kept, and
+// the earliest writing of the greatest depth is the one it was. It reuses spellings' array.
+func formulaSpellings(spellings []runSpelling) []runSpelling {
+	kept := spellings[:0]
+	for _, spelling := range spellings {
+		if unsharedSpelling(spelling) {
+			continue
+		}
+		spelling.escapes, spelling.tildeBackslash = delimitersAll, true
+		if !slices.Contains(kept, spelling) {
+			kept = append(kept, spelling)
+		}
+	}
+	return kept
 }
 
 // markOrder is the order writeInlineNodes opens a text's marks in, after those written open before

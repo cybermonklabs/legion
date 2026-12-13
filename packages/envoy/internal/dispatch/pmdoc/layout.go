@@ -355,7 +355,7 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 //     bytes start with the character itself, or the old first block, behind a block now, while
 //     markdown starts with a reference to it (leadingMarkReferences): the renderer writes that
 //     character as a reference where it would be the rendering's first character, `&#xFEFF;`
-//     (writeInlineText) or, beside an attention run of a document holding a formula, `&#65279;`
+//     (writeInlineText) or, in a document holding a formula, `&#65279;`
 //     (flankFirst), and as itself elsewhere, so such a block's kept bytes are not what a whole
 //     render writes in its new place.
 //

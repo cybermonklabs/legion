@@ -58,7 +58,7 @@ type inlineContext struct {
 	// whole, escapes every `*`, `_` and `~` of its text as the browser editor's writer does, and
 	// tries no spelling that writes a flanking reference beyond the plan's or orders marks otherwise
 	// than as written, which that writer has no counterpart of, so that both writers try the same
-	// candidates.
+	// candidates (formulaSpellings).
 	formulaAttention bool
 }
 
@@ -331,9 +331,15 @@ func mathAttentionFlanks(nodes []*Node, escapePipes bool) mathAttentionPlan {
 			marks[index] = writtenMarks(node, escapePipes, true)
 		}
 	}
-	closure := mathAttentionClosure{nodes: nodes, marks: marks, cell: escapePipes, boundaries: make([]mathBoundary, len(nodes)), deferring: true}
+	written := make([]mathEdges, len(nodes))
+	bare := make([]bool, len(nodes))
+	for index := range nodes {
+		written[index] = mathWrittenEdges(nodes, marks, index, escapePipes)
+		bare[index] = mathBareLink(nodes, marks, index)
+	}
+	closure := mathAttentionClosure{nodes: nodes, marks: marks, written: written, bare: bare, boundaries: make([]mathBoundary, len(nodes)), deferring: true}
 	for index := 1; index < len(nodes); index++ {
-		closure.boundaries[index] = mathBoundaryAt(nodes, marks, index, escapePipes)
+		closure.boundaries[index] = mathBoundaryAt(nodes, marks, written, bare, index)
 	}
 	for lo := 1; lo < len(nodes); {
 		hi := closure.extent(lo)
@@ -432,10 +438,9 @@ type mathBoundary struct {
 }
 
 // mathBoundaryAt is the mathBoundary between nodes[index-1] and nodes[index], each written under
-// its marks, in a table cell where cell says so. An edge the text writer writes as a reference is
-// already punctuation (mathWrittenEdges), and so is a link the writer writes as its address
-// (mathBareLink).
-func mathBoundaryAt(nodes []*Node, marks [][]Mark, index int, cell bool) mathBoundary {
+// its marks. An edge the text writer writes as a reference is already punctuation (written,
+// mathWrittenEdges), and so is a link the writer writes as its address (bare, mathBareLink).
+func mathBoundaryAt(nodes []*Node, marks [][]Mark, written []mathEdges, bare []bool, index int) mathBoundary {
 	before, after := marks[index-1], marks[index]
 	shared := sharedMarks(before, after)
 	if containsMark(before[:shared], "link") {
@@ -449,8 +454,8 @@ func mathBoundaryAt(nodes []*Node, marks [][]Mark, index int, cell bool) mathBou
 	if !closes && !opens {
 		return mathBoundary{}
 	}
-	left, leftKnown := mathAttentionEdge(nodes[index-1], before, true, mathWrittenEdges(nodes, marks, index-1, cell), mathBareLink(nodes, marks, index-1))
-	right, rightKnown := mathAttentionEdge(nodes[index], after, false, mathWrittenEdges(nodes, marks, index, cell), mathBareLink(nodes, marks, index))
+	left, leftKnown := mathAttentionEdge(nodes[index-1], before, true, written[index-1], bare[index-1])
+	right, rightKnown := mathAttentionEdge(nodes[index], after, false, written[index], bare[index])
 	if !leftKnown || !rightKnown {
 		return mathBoundary{}
 	}
@@ -470,17 +475,18 @@ func attentionRunOf(marks []Mark) byte {
 }
 
 // mathAttentionClosure is mathAttentionFlanks's reference closure over one run: each node's
-// written marks and each boundary, whether the run is a table cell's, the references and markers
-// kept so far, the edges the transaction running now has referenced, staged until it ends, the
-// run's edges it reads once its own junctions hold (settle), whether the main pass lets a
-// transaction wait for the run's end, whether the one running now waits, and the components that
-// wait (decide), and a palette's working state (tryPalette): the spans it writes with `_`, the
-// junctions it still meets, each span's ends, made at the run's first transaction that reads them,
-// and one junction's syntax.
+// written marks, edges referenced before any plan and whether it is a bare link, each boundary,
+// the references and markers kept so far, the edges the transaction running now has referenced,
+// staged until it ends, the run's edges it reads once its own junctions hold (settle), whether the
+// main pass lets a transaction wait for the run's end, whether the one running now waits, and the
+// waiting components (decide), and a palette's working state (tryPalette): the spans it writes with
+// `_`, the junctions it still meets, each span's ends, made at the run's first transaction that
+// reads them, and one junction's syntax.
 type mathAttentionClosure struct {
 	nodes                []*Node
 	marks                [][]Mark
-	cell                 bool
+	written              []mathEdges
+	bare                 []bool
 	boundaries           []mathBoundary
 	references           []mathEdges
 	staged               []mathStagedEdge
@@ -734,7 +740,7 @@ func separatorAfter(next, following []Mark, common int) bool {
 // attentionMark reports whether mark is one of the attention kinds a document holding a formula
 // plans (mathAttentionFlanks): strong, emphasis or strikethrough.
 func attentionMark(mark Mark) bool {
-	return mark.Type == "strong" || mark.Type == "emphasis" || mark.Type == "strike_through"
+	return markDelimiter(mark) != 0
 }
 
 // wwwMayFollow reports whether the markdown written so far ends where the browser editor's engine,
@@ -1185,11 +1191,6 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				segment:      textSegment,
 			}
 			text.spell(first, hasLink, bareURL)
-			if context.formulaAttention {
-				// The browser escapes every `*`, `_` and `~` of phrasing with a backslash, and whether a
-				// run beside one holds depends on that spelling, so both writers' candidates share it.
-				text.delimiters, text.tildeBackslash = delimitersAll, true
-			}
 			r.writeInlineText(n, &position, prefix, text)
 		case "hardbreak":
 			r.closeMarks(active, nodes[:index], escapePipes, spelling.separateAttention)
@@ -1573,8 +1574,8 @@ func (r *renderer) withLineSlots(node *Node) string {
 const leadingMarkReference = "&#xFEFF;"
 
 // leadingMarkReferences are each reference the renderer writes for a U+FEFF of a text where it
-// would be the rendering's first character: leadingMarkReference, and, beside an attention run of
-// a document holding a formula, the decimal reference its flanking writes (flankFirst).
+// would be the rendering's first character: leadingMarkReference, and, in a document holding a
+// formula, the decimal reference its flanking writes (flankFirst).
 var leadingMarkReferences = []string{leadingMarkReference, numericEntity('\uFEFF')}
 
 func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix string, context escapeContext) {

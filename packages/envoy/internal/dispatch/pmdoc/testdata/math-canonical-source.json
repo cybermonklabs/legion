@@ -16272,6 +16272,104 @@
         ]
       },
       "written": "$x$\n\n| h |\n| --- |\n| &#32;[]()~~[]()﻿[]()~~[]() |\n"
+    },
+    {
+      "name": "an unmarked cell text with a space at each edge",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "cell-row-1"
+            },
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "table",
+            "attrs": {
+              "blockId": "cell-row-2"
+            },
+            "content": [
+              {
+                "type": "table_header_row",
+                "attrs": {
+                  "blockId": "cell-row-3"
+                },
+                "content": [
+                  {
+                    "type": "table_header",
+                    "attrs": {
+                      "alignment": null,
+                      "blockId": "cell-row-4",
+                      "colspan": 1,
+                      "colwidth": null,
+                      "rowspan": 1
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": "cell-row-5"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "h"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "table_row",
+                "attrs": {
+                  "blockId": "cell-row-6"
+                },
+                "content": [
+                  {
+                    "type": "table_cell",
+                    "attrs": {
+                      "alignment": null,
+                      "blockId": "cell-row-7",
+                      "colspan": 1,
+                      "colwidth": null,
+                      "rowspan": 1
+                    },
+                    "content": [
+                      {
+                        "type": "paragraph",
+                        "attrs": {
+                          "blockId": "cell-row-8"
+                        },
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": " b c "
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n| h |\n| --- |\n| &#32;b c&#32; |\n"
     }
   ],
   "named_texts": [
