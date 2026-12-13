@@ -73,6 +73,7 @@ export function useAskCardMenu({
   marks,
   onDeclined,
   palette,
+  rewritable,
   rewriting,
   root,
   uploading,
@@ -90,6 +91,9 @@ export function useAskCardMenu({
   onDeclined?: (id: string) => void;
   /** The palette Decline to answer's dialog draws in. */
   palette: AskPalette;
+  /** Whether the question's source takes a write; a retired document's does not, and offers no
+   *  Rewrite. */
+  rewritable: boolean;
   rewriting: AskRewrite;
   /** The body's root while it draws an ask to answer: Define reads the words selected in it. */
   root: HTMLElement | null;
@@ -237,7 +241,7 @@ export function useAskCardMenu({
           define,
           handOn: isOpen && !handOnHeld ? () => setHandOnOpen(true) : undefined,
           hasSelection: () => wordsInCard() !== null,
-          rewrite: isApproval || !isOpen ? undefined : rewriting.start,
+          rewrite: isApproval || !isOpen || !rewritable ? undefined : rewriting.start,
           // An answer sent before a pasted picture lands would go without it, so the card's key
           // waits for the upload, as Answer and the answer box's own modified Enter do.
           send: () => {
@@ -253,7 +257,7 @@ export function useAskCardMenu({
     ? []
     : [
         [
-          ...(isApproval
+          ...(isApproval || !rewritable
             ? []
             : [
                 {

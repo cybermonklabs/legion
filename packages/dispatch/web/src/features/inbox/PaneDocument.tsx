@@ -28,13 +28,14 @@ import { createPortal } from "react-dom";
 
 import { api } from "../../api/client";
 import { askThreadQuery, issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, Ask, AuthenticatedUser } from "../../api/types";
+import type { Artifact, Ask, AskRead, AuthenticatedUser } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE, PRESS_LIMIT_MS } from "../../lib/timing-contract";
 import { quoteAccentBorder } from "../../theme/classes";
 import { borderDefault, focusVisibleRing, surfaceBg } from "../../theme/shell-classes";
+import { markdownText } from "../ask-body/ask-text";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { AskBlockFooter, AskBlockHeaderContent } from "../doc/AskBlockFooter";
 import {
@@ -52,7 +53,6 @@ import {
 import { moveTheBox, placeInView, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { askBlockFacts, servedAskOfBlock } from "../doc/typed-block-drawing";
-import { MarkdownBody } from "../refs/MarkdownBody";
 import type { DocumentOwner as ProjectDocument } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
 import { decisionReadinessQuery, readinessNode } from "./decision-readiness";
@@ -988,33 +988,28 @@ function DocumentPaneBody({
     if (underBlock) return null;
     return (
       <div data-inbox-pane-body={paneBody} data-inbox-pane-early="">
-        <section
-          aria-label="Decision"
-          className={`rounded-xl border p-4 ${borderDefault} ${surfaceBg}`}
-        >
-          <AskBlockHeaderContent
-            ask={decisionAsk}
-            choice={askBlockHeaderChoice(decisionFooter, earlyForm.facts, decisionAsk)}
-            facts={earlyForm.facts}
-            owner={decision.owner}
-          />
-          <InboxOpenPaintScope threadId={item}>
-            <div
-              className="mt-2"
-              data-ask-question=""
-              data-inbox-decision-question={item}
-              {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}
-            >
-              <MarkdownBody
-                markdown={earlyForm.facts.question}
-                source={textSourceOf("ask", decisionAsk.id, decisionAsk.issue_key)}
-                surface="ask-card-question"
-                wholeText
-              />
+        <InboxOpenPaintScope threadId={item}>
+          <section
+            aria-label="Decision"
+            className={`rounded-xl border p-4 ${borderDefault} ${surfaceBg}`}
+            data-inbox-decision={item}
+          >
+            <AskBlockHeaderContent
+              ask={decisionAsk}
+              choice={askBlockHeaderChoice(decisionFooter, earlyForm.facts, decisionAsk)}
+              facts={earlyForm.facts}
+              owner={decision.owner}
+            />
+            <div className="mt-2" data-ask-question="" {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}>
+              {markdownText({
+                markdown: earlyForm.facts.question,
+                source: textSourceOf("ask", decisionAsk.id, decisionAsk.issue_key),
+                surface: "ask-card-question",
+              })}
             </div>
-          </InboxOpenPaintScope>
-          <ThreadHost hold={holdAlone} />
-        </section>
+            <ThreadHost hold={holdAlone} />
+          </section>
+        </InboxOpenPaintScope>
       </div>
     );
   };

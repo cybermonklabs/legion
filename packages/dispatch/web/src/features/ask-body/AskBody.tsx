@@ -194,6 +194,9 @@ export interface AskBodyProps {
    *  question, the options' labels and descriptions, and in the record the answer, the earlier
    *  answers, the reason a question was closed and the question's earlier wordings. */
   renderText: AskTextRenderer;
+  /** Whether the question's source takes a write. False for a retired document, which refuses
+   *  one, so Rewrite is not offered. Default `true`. */
+  rewritable?: boolean;
   /** Rewrite's write (`ask-writes.ts`'s `rewriteAsk`): the card's menu and its `r` press it. */
   rewrite: (id: string, bounds: WriteBounds) => Promise<AskRewriteAnswer>;
   /** Whether the body draws, beside the ask's kind on the first line, the words a card leaves
@@ -265,6 +268,7 @@ export function AskBody({
   palette = "main",
   quote,
   renderText,
+  rewritable = true,
   rewrite,
   thread,
 }: AskBodyProps): ReactNode {
@@ -436,6 +440,7 @@ export function AskBody({
     marks,
     onDeclined: onAnswered,
     palette,
+    rewritable,
     rewriting,
     root,
     uploading,

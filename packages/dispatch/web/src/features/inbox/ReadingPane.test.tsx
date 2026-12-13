@@ -3912,7 +3912,7 @@ test("a decision whose document refuses this page draws no early form and takes 
 });
 
 test("a decision on the column's path to its document scopes its own placed card for the open, and no other block's", async () => {
-  const ask = decisionAsk();
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
   const other = decisionAsk({
     block_id: "hold_it",
     id: "ask-other",
@@ -3948,16 +3948,20 @@ test("a decision on the column's path to its document scopes its own placed card
       if (card === null) throw new Error(`block ${id} draws no card`);
       return card;
     };
-    const selected = await waitFor(() => {
-      const witness = cardOf("ship_it").querySelector(`[elementtiming^="inbox-open:${ask.id}:"]`);
-      if (witness === null) throw new Error("the selected block's card draws no witness");
-      return witness;
-    });
-    expect(selected.closest("[data-inbox-open-body]")).not.toBeNull();
+    await waitFor(() =>
+      expect(cardOf("ship_it").querySelectorAll("[data-inbox-open-body]").length).toBeGreaterThan(0)
+    );
     expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
     const other = await waitFor(() => cardOf("hold_it"));
     expect(other.querySelector('[elementtiming^="inbox-open:"]')).toBeNull();
     expect(other.querySelector("[data-inbox-open-body]")).toBeNull();
+    const selector = inboxOpenResultSelector(ask.id, "ask");
+    expect(
+      view.container.querySelector('[data-dispatch-ask-block="ship_it"]')?.matches(selector)
+    ).toBe(true);
+    expect(
+      view.container.querySelector('[data-dispatch-ask-block="hold_it"]')?.matches(selector)
+    ).toBe(false);
   } finally {
     view.unmount();
     asks.mockRestore();

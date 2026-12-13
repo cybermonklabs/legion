@@ -89,6 +89,8 @@ export interface AskCardProps {
   /** What the ask's thread is on, which each reply's head names (`ThreadOn`): passed only by the
    *  Inbox's thread body, which draws the thread inline. Every other surface names nothing. */
   threadOn?: OpenAskOwner | null;
+  /** The question's source document is retired, so it takes no write: no Rewrite is offered. */
+  sourceRetired?: boolean;
 }
 
 /** The card's urgency accent inside `NoTooltips`, in the new issue page's colours: blocking
@@ -133,6 +135,7 @@ export function AskCard({
   unread,
   currentReplyId,
   threadOn,
+  sourceRetired = false,
 }: AskCardProps): ReactNode {
   // Only a card on screen or near it reads its thread, so a refresh of every query (an
   // incomplete replay's) asks nothing for the cards a long page holds out of sight. Such a card
@@ -324,6 +327,7 @@ export function AskCard({
       owner={askOwner}
       quote={{ answer: answerQuoteKey, record: settledRef }}
       renderText={markdownText}
+      rewritable={!sourceRetired}
       rewrite={rewriteAsk}
       thread={completed === null ? threadNode : undefined}
     />

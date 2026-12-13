@@ -3,6 +3,7 @@
 import type { Browser } from "@playwright/test";
 
 import {
+  answerAsk,
   createArtifactComment,
   createComment,
   createIssue,
@@ -532,13 +533,15 @@ async function indexedDecision(blockId: string): Promise<{ artifactId: string; a
   return { artifactId, askId };
 }
 
-/** An issue whose spec holds the decision block `blockId` under a heading, and the session's
- *  comment in its ask's thread, so alice's Inbox lists the decision twice: its question row and
- *  a Reply row, the two ways the Inbox opens one. */
-async function seedDecision(blockId: string) {
-  await createProject({ key: "DECIDE", name: "Decisions" });
+/** An issue whose spec holds the decision block `blockId` under a heading, and the row alice's
+ *  Inbox opens it from. An open decision is a question row of its own. An `answered` one has left
+ *  her questions, and the session's comment under her answer makes it a Reply row, as the press
+ *  seed's answered decisions are. */
+async function seedDecision(blockId: string, answered = false) {
+  const project = answered ? "ANSWERED" : "DECIDE";
+  await createProject({ key: project, name: answered ? "Answered decisions" : "Decisions" });
   const issue = await createIssue({
-    project: "DECIDE",
+    project,
     spec: [
       "# Rollout",
       "",
@@ -551,8 +554,18 @@ async function seedDecision(blockId: string) {
     title: "Rollout order",
   });
   const { artifactId, askId } = await indexedDecision(blockId);
-  await createComment(issue.key, { ask_id: askId, body: "Ledger first, I think." }, asSession());
-  return { artifactId, askId, blockId, issueKey: issue.key, rows: [askId, replyRowId(askId)] };
+  if (answered) {
+    await answerAsk(askId, { expected_edited_at: null, selected: ["Ledger first"] });
+    await createComment(issue.key, { ask_id: askId, body: "Ledger first, I think." }, asSession());
+  }
+  return {
+    answered,
+    artifactId,
+    askId,
+    blockId,
+    issueKey: issue.key,
+    row: answered ? replyRowId(askId) : askId,
+  };
 }
 
 /** An issue whose spec holds two decisions in one section, as the press seed's does: the first
@@ -618,12 +631,14 @@ async function watchEarlyDecision(page: Page): Promise<() => Promise<boolean>> {
     );
 }
 
-// SLOW(>=2s): a decision seeded, opened from each of its rows with readiness and document held.
+// SLOW(>=2s): an open and an answered decision seeded, each opened from its own row with its
+// readiness and document held.
 test("a decision draws nothing of its own until its readiness answers, then its question and the placed card's controls before its document, and is placed under its block with no further press", async ({
   browser,
 }) => {
-  const seeded = await seedDecision("place-order");
-  for (const rowId of seeded.rows) {
+  for (const answered of [false, true]) {
+    const seeded = await seedDecision(answered ? "place-reply" : "place-order", answered);
+    const rowId = seeded.row;
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
@@ -642,9 +657,16 @@ test("a decision draws nothing of its own until its readiness answers, then its 
       releaseReadiness();
       const early = earlyDecision(pane);
       await expect(early).toContainText(DECISION_QUESTION);
-      await expect(early.getByRole("radio", { exact: true, name: "Ledger first" })).toBeVisible();
-      await expect(early.getByRole("radio", { exact: true, name: "Mirrors first" })).toBeVisible();
-      await expect(early.getByRole("button", { exact: true, name: "Ask back" })).toBeVisible();
+      if (answered) {
+        await expect(early.getByRole("button", { name: "Change answer" })).toBeVisible();
+        await expect(early.getByRole("radio")).toHaveCount(0);
+      } else {
+        await expect(early.getByRole("radio", { exact: true, name: "Ledger first" })).toBeVisible();
+        await expect(
+          early.getByRole("radio", { exact: true, name: "Mirrors first" })
+        ).toBeVisible();
+        await expect(early.getByRole("button", { exact: true, name: "Ask back" })).toBeVisible();
+      }
       expect(rooms()).toEqual([]);
 
       releaseDocument();
@@ -663,35 +685,33 @@ test("a decision's answer box keeps its pick, draft, focus, caret and selection 
   browser,
 }) => {
   const seeded = await seedDecision("draft-order");
-  for (const rowId of seeded.rows) {
-    const alice = await asUser(browser, "alice");
-    try {
-      const page = await alice.newPage();
-      const releaseDocument = await holdDocument(page, seeded.artifactId);
-      await holdReadMarks(page);
-      await page.goto("/");
-      await selectInboxRow(page, rowId);
-      const pane = inboxPane(page);
-      const early = earlyDecision(pane);
-      await early.getByRole("radio", { exact: true, name: "Ledger first" }).click();
-      const box = early.locator("[data-ask-answer]");
-      await box.fill("Ledger first, the mirrors after.");
-      await box.evaluate((field) => {
-        if (!(field instanceof HTMLTextAreaElement))
-          throw new Error("the answer box is no textarea");
-        field.setSelectionRange(2, 6, "backward");
-      });
+  const rowId = seeded.row;
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const releaseDocument = await holdDocument(page, seeded.artifactId);
+    await holdReadMarks(page);
+    await page.goto("/");
+    await selectInboxRow(page, rowId);
+    const pane = inboxPane(page);
+    const early = earlyDecision(pane);
+    await early.getByRole("radio", { exact: true, name: "Ledger first" }).click();
+    const box = early.locator("[data-ask-answer]");
+    await box.fill("Ledger first, the mirrors after.");
+    await box.evaluate((field) => {
+      if (!(field instanceof HTMLTextAreaElement)) throw new Error("the answer box is no textarea");
+      field.setSelectionRange(2, 6, "backward");
+    });
 
-      releaseDocument();
-      const placed = placedDecision(pane, seeded.blockId, seeded.askId);
-      await expect(placed).toBeVisible();
-      const field = placed.locator("[data-ask-answer]");
-      await expect(field).toHaveValue("Ledger first, the mirrors after.");
-      expect(await caretOf(field)).toEqual({ caret: [2, 6, "backward"], focused: true });
-      await expect(placed.getByRole("radio", { exact: true, name: "Ledger first" })).toBeChecked();
-    } finally {
-      await alice.close();
-    }
+    releaseDocument();
+    const placed = placedDecision(pane, seeded.blockId, seeded.askId);
+    await expect(placed).toBeVisible();
+    const field = placed.locator("[data-ask-answer]");
+    await expect(field).toHaveValue("Ledger first, the mirrors after.");
+    expect(await caretOf(field)).toEqual({ caret: [2, 6, "backward"], focused: true });
+    await expect(placed.getByRole("radio", { exact: true, name: "Ledger first" })).toBeChecked();
+  } finally {
+    await alice.close();
   }
 });
 
@@ -700,33 +720,32 @@ test("a decision's answer still out when the document places it stays out, and i
   browser,
 }) => {
   const seeded = await seedDecision("refuse-order");
-  for (const rowId of seeded.rows) {
-    const alice = await asUser(browser, "alice");
-    try {
-      const page = await alice.newPage();
-      const releaseDocument = await holdDocument(page, seeded.artifactId);
-      const refuse = await refusePosts(page, `**/api/v1/asks/${seeded.askId}/answer`);
-      await holdReadMarks(page);
-      await page.goto("/");
-      await selectInboxRow(page, rowId);
-      const pane = inboxPane(page);
-      const early = earlyDecision(pane);
-      await early.getByRole("radio", { exact: true, name: "Ledger first" }).click();
-      await early.getByRole("button", { exact: true, name: "Answer" }).click();
-      await expect(early.getByRole("button", { name: "Answering…" })).toBeVisible();
+  const rowId = seeded.row;
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const releaseDocument = await holdDocument(page, seeded.artifactId);
+    const refuse = await refusePosts(page, `**/api/v1/asks/${seeded.askId}/answer`);
+    await holdReadMarks(page);
+    await page.goto("/");
+    await selectInboxRow(page, rowId);
+    const pane = inboxPane(page);
+    const early = earlyDecision(pane);
+    await early.getByRole("radio", { exact: true, name: "Ledger first" }).click();
+    await early.getByRole("button", { exact: true, name: "Answer" }).click();
+    await expect(early.getByRole("button", { name: "Answering…" })).toBeVisible();
 
-      releaseDocument();
-      const placed = placedDecision(pane, seeded.blockId, seeded.askId);
-      await expect(placed).toBeVisible();
-      await expect(placed.getByRole("button", { name: "Answering…" })).toBeVisible();
+    releaseDocument();
+    const placed = placedDecision(pane, seeded.blockId, seeded.askId);
+    await expect(placed).toBeVisible();
+    await expect(placed.getByRole("button", { name: "Answering…" })).toBeVisible();
 
-      refuse();
-      await expect(placed.getByRole("alert")).toContainText("Could not save your answer.");
-      await expect(placed.getByRole("radio", { exact: true, name: "Ledger first" })).toBeChecked();
-      await expect(pane.locator("[data-ask-card]")).toHaveCount(1);
-    } finally {
-      await alice.close();
-    }
+    refuse();
+    await expect(placed.getByRole("alert")).toContainText("Could not save your answer.");
+    await expect(placed.getByRole("radio", { exact: true, name: "Ledger first" })).toBeChecked();
+    await expect(pane.locator("[data-ask-card]")).toHaveCount(1);
+  } finally {
+    await alice.close();
   }
 });
 
@@ -739,8 +758,8 @@ test("a decision's early form waits for its readiness and its issue's closed sta
   const seeded = await seedDecision("order-order");
   const owner = `**/api/v1/issues/${seeded.issueKey}`;
   for (const [rowId, first] of [
-    [seeded.askId, READINESS],
-    [replyRowId(seeded.askId), owner],
+    [seeded.row, READINESS],
+    [seeded.row, owner],
   ] as const) {
     const alice = await asUser(browser, "alice");
     try {
@@ -842,8 +861,9 @@ async function failReadiness(page: Page): Promise<void> {
 test("a decision whose readiness read fails draws no early form and opens as the base opens it", async ({
   browser,
 }) => {
-  const seeded = await seedDecision("failed-order");
-  for (const rowId of seeded.rows) {
+  for (const answered of [false, true]) {
+    const seeded = await seedDecision(answered ? "failed-reply" : "failed-order", answered);
+    const rowId = seeded.row;
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
@@ -861,7 +881,11 @@ test("a decision whose readiness read fails draws no early form and opens as the
 
       releaseDocument();
       const card = pane.locator(`[data-dispatch-ask-block="${seeded.blockId}"] [data-ask-card]`);
-      await expect(card.getByRole("radio", { exact: true, name: "Ledger first" })).toBeVisible();
+      await expect(
+        answered
+          ? card.getByRole("button", { name: "Change answer" })
+          : card.getByRole("radio", { exact: true, name: "Ledger first" })
+      ).toBeVisible();
       await expect(pane.locator("[data-inbox-decision-footer]")).toHaveCount(0);
       expect(await sawEarly()).toBe(false);
     } finally {
@@ -909,14 +933,18 @@ async function placedControls(
 test("a decision placed through its early form offers the controls the base's placed card offers, open and closed", async ({
   browser,
 }) => {
-  const seeded = await seedDecision("parity-order");
-  const reply = replyRowId(seeded.askId);
-  const open = await placedControls(browser, reply, seeded.blockId, "served");
-  expect(open).toContainEqual('- radio "Ledger first"');
-  expect(open).toEqual(await placedControls(browser, reply, seeded.blockId, "failed"));
+  const open = await seedDecision("parity-order");
+  const opened = await placedControls(browser, open.row, open.blockId, "served");
+  expect(opened).toContainEqual('- radio "Ledger first"');
+  expect(opened).toEqual(await placedControls(browser, open.row, open.blockId, "failed"));
 
-  await patchIssue(seeded.issueKey, { status: "done" });
-  const closed = await placedControls(browser, reply, seeded.blockId, "served");
+  const answered = await seedDecision("parity-reply", true);
+  const reply = await placedControls(browser, answered.row, answered.blockId, "served");
+  expect(reply).toContainEqual('- button "Change answer"');
+  expect(reply).toEqual(await placedControls(browser, answered.row, answered.blockId, "failed"));
+
+  await patchIssue(answered.issueKey, { status: "done" });
+  const closed = await placedControls(browser, answered.row, answered.blockId, "served");
   expect(closed.filter((line) => line.startsWith("- radio"))).toEqual([]);
-  expect(closed).toEqual(await placedControls(browser, reply, seeded.blockId, "failed"));
+  expect(closed).toEqual(await placedControls(browser, answered.row, answered.blockId, "failed"));
 });

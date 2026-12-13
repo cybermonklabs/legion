@@ -194,11 +194,11 @@ export function useInboxAskRead(threadId: string) {
 }
 
 /** Where the open's result for `threadId` stands in the reading column. An ask's result is its
- *  card, its record, an approval's question, or a decision's question its early form draws. */
+ *  card, its record, an approval's question, or a decision: its early form, or its placed block. */
 export function inboxOpenResultSelector(threadId: string, target: "thread" | "ask"): string {
   const id = CSS.escape(threadId);
   return target === "ask"
-    ? `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], [data-inbox-approval-question="${id}"], [data-inbox-decision-question="${id}"])`
+    ? `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], [data-inbox-approval-question="${id}"], [data-inbox-decision="${id}"])`
     : `#inbox-pane [data-inbox-thread="${id}"]`;
 }
 

@@ -1587,6 +1587,7 @@ export function ProofDocument({
               footer={selected?.footer}
               host={host}
               inBody={false}
+              inboxResult={selected?.threadId}
               key={host.key}
               onAnswered={blockAnswered}
               owner={owner.kind === "document" ? owner : undefined}

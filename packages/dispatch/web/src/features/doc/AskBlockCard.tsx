@@ -4,12 +4,12 @@ import { createPortal } from "react-dom";
 import type { Ask } from "../../api/types";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import type { DocumentOwner } from "../refs/routes";
+import { AskBlockFooter, AskBlockHeaderContent } from "./AskBlockFooter";
 import {
   type AskBlockFooterHost,
   askBlockFooterChoice,
   askBlockHeaderChoice,
 } from "./ask-block-footer";
-import { AskBlockFooter, AskBlockHeaderContent } from "./AskBlockFooter";
 import { type AskBlockHost, askBlockFacts, type ServedAsk } from "./typed-block-drawing";
 
 export interface AskBlockCardProps {
@@ -27,6 +27,9 @@ export interface AskBlockCardProps {
    *  document surface draws the same block without that line, a preview of a document among
    *  them. */
   inBody: boolean;
+  /** The selected Inbox decision's result, whose boundary encloses the header, question and
+   *  whichever footer this block draws. */
+  inboxResult?: string;
   /** Called once the server has recorded the reader's answer from this block. */
   onAnswered?: AskAnswered;
   /** The project document holding the block, for an ask that has no issue to be referenced
@@ -66,6 +69,7 @@ export function AskBlockCard({
   footer: moved,
   host,
   inBody,
+  inboxResult,
   onAnswered,
   owner,
   readOnly,
@@ -82,6 +86,12 @@ export function AskBlockCard({
   useLayoutEffect(() => {
     host.header.parentElement?.setAttribute("data-dispatch-ask-state", facts.state);
   }, [host, facts.state]);
+  useLayoutEffect(() => {
+    const block = host.header.parentElement;
+    if (inboxResult === undefined || block === null) return;
+    block.setAttribute("data-inbox-decision", inboxResult);
+    return () => block.removeAttribute("data-inbox-decision");
+  }, [host, inboxResult]);
   const onPlaced = moved?.onPlaced;
   useLayoutEffect(() => {
     onPlaced?.({ facts, readOnly, rowResolution });
@@ -131,4 +141,3 @@ export function TextAskBlockCard({ host }: { host: AskBlockHost }): ReactNode {
     />
   );
 }
-
