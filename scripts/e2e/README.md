@@ -57,6 +57,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ### [Event rows older than the replay](docs/live-conversation.md#event-rows-older-than-the-replay)
 
+### [A row the runtime copies onto a new branch](docs/live-conversation.md#a-row-the-runtime-copies-onto-a-new-branch)
+
 ### [A row's sender from its delivery](docs/live-conversation.md#a-rows-sender-from-its-delivery)
 
 ### [The order of a person's Send](docs/live-conversation.md#the-order-of-a-persons-send)

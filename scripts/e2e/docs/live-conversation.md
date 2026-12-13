@@ -362,6 +362,36 @@ Each phase's `earlier turns` case records the presses in each observation, wheth
 A baseline of `--history-page` with either Claude Code step names `--plugins-from`, since their baselines differ.
 On one stack with them the step runs after the Stop and before the commands, whose model pick comes last.
 
+## A row the runtime copies onto a new branch
+
+`--copied-rows` runs one step on the regular proof's stack, alone or with the other focused steps on one stack (`<head|baseline>-copied-rows-trace.zip` and `report.json`):
+
+```sh
+SESSION_DELIVERY_DISPATCH_BIN="$MAIN_DISPATCH" \
+  bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --copied-rows --baseline --older-dispatch --web-dist "$MAIN_WEB"  # expect exit 1
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --copied-rows --web-dist "$HEAD_WEB"                                 # expect exit 0
+```
+
+When a recovery drops a stored turn, the pinned Oh My Pi copies the rows after it onto a new branch, each under a new entry id with `copyOf` naming its original (`SessionManager.appendEntryCopies`).
+The step has the runtime do so on its own path; the driver writes no journal row and no frame.
+It starts an Oh My Pi of its own in RPC mode, the release `SESSION_DELIVERY_OMP` names, with a local stand-in model on `127.0.0.1` that answers each of three prompts and refuses any other request.
+The first process turns compaction off (`set_auto_compaction`), gets a reply to its first prompt and an empty `length` stop to its second, which stays the branch's last turn.
+A second process resumes the session with the stack's packed pi-envoy and the test extension, with compaction on as by default, and the live view opens on it.
+The extension's `/conversation-context` saves its five context messages and its context note after the stopped turn, each a row the head's plugin sends as an event keyed by its journal entry id; the step waits until the journal holds them and, on the head, until the view draws them.
+The third prompt's recovery drops the stopped turn and copies those rows in its place before the prompt's own turn.
+The case's report (`copied rows`) records the journal lines that prove the copy: the dropped turn, and each copy with its `copyOf`, its original's line and whether it stands on the new branch, which runs from the last reply back to the root.
+It fails unless each case's row has a copy on that branch and its original is off it, the stopped turn is off it, and the stand-in answered prompts 1, 2 and 3 in turn.
+
+Each row must be drawn once, under its sender with its words, in the new branch's order: the first prompt and reply, the second prompt, the copies, and the third prompt and its reply.
+Each copy is checked under its own entry id, and a second row or frame of a copy's words is its original drawn beside it.
+The live observation reads only the frames sent once the third prompt goes in, since the thread then leaves the conversation whose frames drew the originals, and reads the thread itself for any original still drawn.
+Those frames are the live ones and the replay the page asks for when the session replaces its conversation (`checkPhase`'s `liveReplay`), since `main`'s plugin sends the new branch only in that replay.
+The driver then reloads and checks the same.
+It then writes 201 visible Envoy cards with no turn, opens the view again, and checks the same rows as [Event rows older than the replay](#event-rows-older-than-the-replay) checks its targets: absent from the opening replay, then each drawn once from the pages "Load earlier turns" reads, above every row the replay drew and in order, and again after a reload.
+The baseline builds the plugins from [main `47db6179`](https://github.com/cybermonklabs/legion/commit/47db61791228a58a99b917bcb3a630bedf5d3ede), which deploys the pin that makes these copies, and runs on that revision's web app and Dispatch.
+Its plugin sends no event, so each context row's copy is an omission (`omission witnessed`), while the prompts and the replies must each be drawn once and in order, live, after a reload and in the earlier turns; the control exits 1.
+A baseline of `--copied-rows` with another focused step names `--plugins-from`, since their baselines differ.
+
 ## A row's sender from its delivery
 
 `--sender-origin` runs the native Codex **0.154.0** producer, the stack's installed Codex plugin, the real listener/NATS/Dispatch path, and one Chromium view.

@@ -27,6 +27,9 @@ const claudeMainRevision = "f038551e7c3440bf5c3a087b4471834a6b65f95a";
 // The first `main` whose sessions answer a view's "Load earlier turns" with history pages:
 // the control of the earlier-turns step.
 const historyMainRevision = "5f38fc74b966fd82f7a4f125c4661574a24e112e";
+// The `main` that deploys the Oh My Pi pin whose recoveries copy rows onto a new branch: the
+// control of the copied-rows step.
+const copiedRowsMainRevision = "47db61791228a58a99b917bcb3a630bedf5d3ede";
 // The merge base on `main` of this change's branch: the Codex host whose frames carry no order
 // (c-codex-old-plugin) and that answers no history page (c-codex-history's control).
 const codexBaseRevision = "6b508202a09d55743b6aedc3fef4daad7d1e94a2";
@@ -44,6 +47,7 @@ async function drive(): Promise<number> {
       "codex-history": { type: "boolean" },
       "codex-old-plugin": { type: "boolean" },
       "codex-reference": { type: "string" },
+      "copied-rows": { type: "boolean" },
       help: { short: "h", type: "boolean" },
       "history-page": { type: "boolean" },
       "main-reference": { type: "string" },
@@ -59,7 +63,7 @@ async function drive(): Promise<number> {
   });
   if (values.help) {
     console.log(`bun scripts/e2e/live-conversation.ts [--baseline] [--plugins-from REV] [--web-dist DIR] [--chromium PATH]
-                                       [--native-attachments plan|normal|mentions | --claude-stop --claude-commands --history-page
+                                       [--native-attachments plan|normal|mentions | --claude-stop --claude-commands --history-page --copied-rows
                                         | --sender-origin [--native-codex PATH] --send-order [--send-order-case 1|3] --codex-history
                                         | --codex-old-plugin (--codex-reference FILE | --older-dispatch)]
                                        [--older-dispatch] [--main-reference FILE]
@@ -69,9 +73,13 @@ Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevisi
 --history-page: only the step that opens an Oh My Pi session, a Claude Code pane and a Claude
 Code terminal after event rows older than the replay window, then presses the live view's "Load
 earlier turns".
-Each of the three runs without the regular cases, alone or with the others on one stack.
+--copied-rows: only the step that has the pinned Oh My Pi copy a session's rows onto a new branch,
+by dropping a stored empty length stop at the next prompt, with the live view open, and checks
+each row once, in the new branch's order, live, after a reload and in "Load earlier turns".
+Each of the four runs without the regular cases, alone or with the others on one stack.
 The Claude Code steps' --baseline defaults to ${claudeMainRevision}, --history-page's to
-${historyMainRevision}; a baseline of --history-page with either names --plugins-from.
+${historyMainRevision}, --copied-rows' to ${copiedRowsMainRevision}; a baseline of --history-page
+or --copied-rows with another of these steps names --plugins-from.
 --sender-origin (c-sender-origin), --send-order (c-send-order) and --codex-history
 (c-codex-history) run on a stack with a Codex session, alone or together, without the other
 steps. --sender-origin's --baseline defaults to ${orderBaseRevision}, --codex-history's to
@@ -113,9 +121,9 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   ) {
     throw new Error("--native-attachments needs plan, normal or mentions");
   }
-  const focused = (["claude-stop", "claude-commands", "history-page"] as const).filter(
-    (name) => values[name]
-  );
+  const focused = (
+    ["claude-stop", "claude-commands", "history-page", "copied-rows"] as const
+  ).filter((name) => values[name]);
   // The proofs of a stack with a Codex session, in the order they run.
   const codexSteps = (["sender-origin", "send-order", "codex-history"] as const).filter(
     (name) => values[name]
@@ -124,7 +132,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   const codexStack = oldPlugin || codexSteps.length > 0;
   if (focused.length > 0 && profile !== undefined) {
     throw new Error(
-      "--claude-stop, --claude-commands and --history-page run without --native-attachments"
+      "--claude-stop, --claude-commands, --history-page and --copied-rows run without --native-attachments"
     );
   }
   if (codexStack && (focused.length > 0 || profile !== undefined)) {
@@ -186,16 +194,17 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   }
   if (
     values.baseline &&
-    ((focused.includes("history-page") && focused.length > 1) ||
+    (((focused.includes("history-page") || focused.includes("copied-rows")) &&
+      focused.length > 1) ||
       (codexSteps.includes("codex-history") && codexSteps.length > 1)) &&
     values["plugins-from"] === undefined
   ) {
     throw new Error(
-      `Run --history-page's baseline (${historyMainRevision}) apart from the Claude Code steps' (${claudeMainRevision}), and --codex-history's (${codexBaseRevision}) apart from --sender-origin's (${orderBaseRevision}), or name --plugins-from`
+      `Run --history-page's baseline (${historyMainRevision}) and --copied-rows' (${copiedRowsMainRevision}) apart from each other and from the Claude Code steps' (${claudeMainRevision}), and --codex-history's (${codexBaseRevision}) apart from --sender-origin's (${orderBaseRevision}), or name --plugins-from`
     );
   }
   const omp = process.env.SESSION_DELIVERY_OMP ?? "";
-  if (profile === "normal" && !isAbsolute(omp)) {
+  if ((profile === "normal" || focused.includes("copied-rows")) && !isAbsolute(omp)) {
     throw new Error("Set SESSION_DELIVERY_OMP to the absolute path of the Oh My Pi in .omp-pin");
   }
   const scratch = process.env.TMPDIR;
@@ -219,6 +228,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     if (codexSteps.includes("codex-history")) return codexBaseRevision;
     if (codexSteps.length > 0) return orderBaseRevision;
     if (focused.includes("history-page")) return historyMainRevision;
+    if (focused.includes("copied-rows")) return copiedRowsMainRevision;
     return focused.length > 0 ? claudeMainRevision : mainRevision;
   };
   const rev = values["plugins-from"] ?? defaultRevision();
@@ -248,6 +258,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     { codexHistoryScenario, codexOldPluginScenario },
     { senderOriginScenario },
     { sendOrderScenario },
+    { copiedRowsScenario },
     { dispatchLogRefusals, MainReference },
   ] = await Promise.all([
     import("./lib/live-conversation-browser"),
@@ -255,6 +266,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     import("./lib/live-conversation-codex"),
     import("./lib/live-conversation-sender-origin"),
     import("./lib/live-conversation-send-order"),
+    import("./lib/live-conversation-copied-rows"),
     import("./lib/live-conversation-check"),
   ]);
   // `main`'s own drawing of these plugins, which each case of a --main-reference run must match.
@@ -450,6 +462,16 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
                 cli: join(work, "bin/claude"),
                 plugin: join(work, "claude-envoy"),
                 envoyConfig: join(checkedRig.cc.home, "config/envoy.json"),
+              }))
+            );
+          }
+          if (focused.includes("copied-rows")) {
+            reports.push(
+              ...(await copiedRowsScenario(view, values.baseline === true, {
+                omp,
+                evidence,
+                plugin: join(work, "pi-envoy/dist/envoy.js"),
+                envoyConfig: join(checkedRig.pi.home, "home/.config/legion/envoy.json"),
               }))
             );
           }

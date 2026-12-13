@@ -382,14 +382,15 @@ export function takePlaceInversions(
   return { aboveEarlier, belowLater };
 }
 
-function currentFrames(wires: Wire[], mode: "frame" | "replay"): Captured {
+function currentFrames(wires: Wire[], mode: "frame" | "replay", liveReplay = false): Captured {
   // Keep final snapshots, including malformed ones: newer output cannot be excused by an
   // earlier, valid frame for the same ID. Never compare the transport sequence across reloads.
-  // A history page the thread read belongs to either observation.
+  // A history page the thread read belongs to either observation, and with `liveReplay` so does
+  // a replay the live document asked for.
   const messages = new Map<string, Fields>();
   const results = new Map<string, Fields>();
   for (const { frame, mode: actual } of wires) {
-    if (actual !== mode && actual !== "page") continue;
+    if (actual !== mode && actual !== "page" && !(liveReplay && actual === "replay")) continue;
     const map = frame.kind === "message" ? messages : frame.kind === "tool-result" ? results : null;
     if (map === null) continue;
     const id = text(
@@ -1264,6 +1265,7 @@ export async function checkPhase({
   historyOffered = true,
   journalLine,
   reference,
+  liveReplay = false,
 }: {
   view: ConversationPage;
   journal: Journal;
@@ -1297,6 +1299,12 @@ export async function checkPhase({
    * what that run drew of it (`referenceProblems`), not against its baseline expectation.
    */
   reference?: MainReference;
+  /**
+   * The session replaces its conversation while the view is live (a branch move), and the live
+   * document draws the new conversation from the replay it then asks for: the live observation
+   * reads that replay's frames beside the live ones.
+   */
+  liveReplay?: boolean;
 }): Promise<Report[]> {
   const expected = cases.map((check): Baseline => {
     if (!baseline && check.baseline !== "withheld") return "shown";
@@ -1485,7 +1493,7 @@ export async function checkPhase({
       await waitFor(
         "the browser to draw this phase's settled rows",
         async (budget) => {
-          const frames = currentFrames(view.frames, transport);
+          const frames = currentFrames(view.frames, transport, liveReplay);
           // Event IDs come from native rows, so the browser opens only disclosures under test.
           const rows = await view.rows(budget, expandTools, eventIds);
           drawn = rows;
@@ -1608,7 +1616,7 @@ export async function checkPhase({
       lines:
         lineOf === undefined
           ? []
-          : drawnLines(drawn, currentFrames(view.frames, transport).messages, lineOf),
+          : drawnLines(drawn, currentFrames(view.frames, transport, liveReplay).messages, lineOf),
       results,
       settled,
       capturedFrames: view.frames.length,

@@ -139,7 +139,7 @@ const roleIs = (role: string) => (row: TranscriptRow) => roleOf(row) === role;
 const attachment = (type: string) => (row: TranscriptRow) =>
   row.type === "attachment" && fields(row.attachment).type === type;
 
-const nonempty = (value: unknown): string[] =>
+export const nonempty = (value: unknown): string[] =>
   typeof value === "string" && value !== "" ? [value] : [];
 
 function contentParts(value: unknown): string[] {
@@ -150,7 +150,8 @@ function contentParts(value: unknown): string[] {
 }
 
 export const messageBody = (row: TranscriptRow) => contentParts(fields(row.message).content);
-const customBody = (row: TranscriptRow) => contentParts(row.content ?? fields(row.message).content);
+export const customBody = (row: TranscriptRow) =>
+  contentParts(row.content ?? fields(row.message).content);
 const piSummary = (row: TranscriptRow) => nonempty(row.summary);
 
 function executionBody(row: TranscriptRow): string[] {
