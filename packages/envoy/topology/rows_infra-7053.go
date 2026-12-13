@@ -2,7 +2,6 @@ package topology
 
 import (
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -124,20 +123,29 @@ func rowsINFRA7053(inputs Inputs) []Store {
 // each grown by the two fields INFRA-8633's absence census adds to every registry write. A held
 // row takes the larger of its measured ten times and this input.
 func sessionRegistrySizing() *Sizing {
-	growth := len(`,"admission_token":"`+strings.Repeat("f", 32)+`"`) + len(`,"written_at":`+strings.Repeat("9", 19))
+	growth := len(`,"admission_token":""`) + 32 + len(`,"written_at":`) + 19
 	return &Sizing{
 		Terms: []Term{
 			{
-				What: "session registrations",
+				What: "measured session-registration population",
 				Size: Number{
-					Value:       strconv.Itoa(2_052_652+growth*3_155) + "/3155",
-					Source:      "testdata/measured-2026-12-10.json: the bucket's 7-day maximum of 2,052,652 bytes over its 3,155 subjects, the mean stored record, plus INFRA-8633's admission_token (32 lowercase hex) and written_at (a positive int64 of at most 19 digits) in each record (internal/session registry.go SessionEntry; TestCensusEncodedBounds)",
+					Value:       "2052652",
+					Source:      "testdata/measured-2026-12-10.json: the entire bucket's 7-day maximum stored bytes, not an average record size",
 					Query:       `max by (stream_name) (max_over_time(nats_stream_total_bytes{namespace="envoy"}[7d:1h]))`,
 					EvaluatedAt: measuredAt,
 				},
+				Count:   &Number{Value: "10", Source: "INFRA-7052 storage-bytes: ten times the measured population"},
+				History: oneRecordPerKey(),
+			},
+			{
+				What: "census fields added to session registrations",
+				Size: Number{
+					Value:  strconv.Itoa(growth),
+					Source: "internal/session SessionEntry and TestTheCensusFieldsAtTheirLargestGrowAnEncodedRegistrationByEightySixBytes: admission_token adds 53 JSON bytes and written_at adds 33 at their maximum emitted lengths",
+				},
 				Count: &Number{
 					Value:       "31550",
-					Source:      "testdata/measured-2026-12-10.json: KV_envoy_sessions held at most 3,155 subjects in the 7 days, at ten times",
+					Source:      "testdata/measured-2026-12-10.json: ten times KV_envoy_sessions' 7-day maximum of 3,155 subjects",
 					Query:       `max by (stream_name) (max_over_time(nats_stream_subject_count{namespace="envoy"}[7d]))`,
 					EvaluatedAt: subjectsReadAt,
 				},
@@ -169,14 +177,14 @@ func knownSessionSizing() *Sizing {
 	return &Sizing{
 		Terms: []Term{
 			{
-				What: "known-session records",
+				What: "measured known-session population",
 				Size: Number{
-					Value:       "15202377/35413",
-					Source:      "testdata/measured-2026-12-10.json: the bucket's 7-day maximum of 15,202,377 bytes over its 35,413 subjects, the mean stored record",
+					Value:       "15202377",
+					Source:      "testdata/measured-2026-12-10.json: the entire bucket's 7-day maximum stored bytes, not an average record size",
 					Query:       `max by (stream_name) (max_over_time(nats_stream_total_bytes{namespace="envoy"}[7d:1h]))`,
 					EvaluatedAt: measuredAt,
 				},
-				Count:   &sessions,
+				Count:   &Number{Value: "10", Source: "INFRA-7052 storage-bytes: ten times the measured population"},
 				History: oneRecordPerKey(),
 			},
 			{
