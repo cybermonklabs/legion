@@ -319,12 +319,12 @@ func TestAFactWithNoTreeReadsItsConditionInItsTransaction(t *testing.T) {
 			if hook.armed.Load() {
 				t.Fatalf("the %s took no shared take with no tree key, so nothing recorded #%d during its transaction; fallbacks %v", tc.action, a.number, r.fallbacks())
 			}
+			if problem := tc.wrote(r, a, second); problem != "" {
+				t.Fatalf("after the %s of #%d, recorded during its transaction, %s; fallbacks %v", tc.action, a.number, problem, r.fallbacks())
+			}
 			want := "intake.PullRequest" + map[string]string{"synchronize": "Synchronized", "close": "Closed", "dequeue": "Dequeued"}[tc.action] + " (condition)"
 			if got := r.fallbacks(); !slices.Equal(got, []string{want}) {
 				t.Fatalf("fallbacks %v; want %s, the %s's read finding #%d recorded", got, want, tc.action, a.number)
-			}
-			if problem := tc.wrote(r, a, second); problem != "" {
-				t.Fatalf("after the %s's exclusive run, %s", tc.action, problem)
 			}
 		})
 	}
