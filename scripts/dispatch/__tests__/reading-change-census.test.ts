@@ -418,7 +418,7 @@ describe("a census run", () => {
 
   test("without a change to compare is refused, since both trees would be the base", async () => {
     await expect(
-      census({ ...options, rows: "rows.txt", work: join(work, "unchanged") })
+      census({ ...options, rows: join(work, "unchanged-rows.txt"), work: join(work, "unchanged") })
     ).rejects.toThrow(/--corrected or --corrected-patch is required/);
   });
 
@@ -470,15 +470,20 @@ describe("a census run", () => {
   test("with its work directory outside $TMPDIR is refused, since that directory holds stored text", async () => {
     const outside = join(tmpdir(), "..", "reading-change-census-outside");
     await expect(
-      census({ ...options, correctedPatch: "change.diff", rows: "rows.txt", work: outside })
+      census({
+        ...options,
+        correctedPatch: "change.diff",
+        rows: join(work, "outside-rows.txt"),
+        work: outside,
+      })
     ).rejects.toThrow(/not under \$TMPDIR/);
   });
 
-  test("that fails removes the stored text it wrote, and with --remove-rows its rows", async () => {
+  test("that fails removes the stored text it wrote, its rows among it", async () => {
     const failed = join(work, "failed");
     const rows = rowsFile("failing.txt", dataRows);
     await expect(
-      census({ ...options, correctedPatch: "change.diff", rows, removeRows: true, work: failed })
+      census({ ...options, correctedPatch: "change.diff", rows, work: failed })
     ).rejects.toThrow(/no snapshot row/);
     expect(existsSync(join(failed, "texts.jsonl"))).toBe(false);
     expect(existsSync(join(failed, "issues.txt"))).toBe(false);
@@ -505,7 +510,7 @@ describe("a census run", () => {
       [
         censusBun,
         join(import.meta.dir, "..", "reading-change-census.ts"),
-        ...["--rows", rows, "--remove-rows", "--base", "HEAD"],
+        ...["--rows", rows, "--base", "HEAD"],
         ...["--corrected-patch", "change.diff", "--work", stopped],
       ],
       {

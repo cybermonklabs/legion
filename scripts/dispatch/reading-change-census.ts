@@ -27,7 +27,10 @@
 // texttrees.ModeOfKind, and questionBlocks' attributes). A text a reader did not read in either
 // tree (the engine stopped even at its raised limits, threw or is not in the build, the reader
 // panicked, or Bun's runtime ran out of stack or heap) has no reading to compare: none of its
-// readers' readings is counted, and the report lists it as unknown exposure.
+// readers' readings is counted, and the report lists it as unknown exposure. What a reader
+// returns is its reading, its own fallbacks included: where the engine host or a reader answers a
+// failed piece with literal text, a refusal or no card, production shows that answer, and the
+// census counts it as production would show it.
 //
 // Each tree's engine runs with its limits raised out of any stored text's reach (ENGINE_LIMITS,
 // raiseEngineLimits; the report states them): a call stopped at its CPU time or heap limit gives
@@ -59,14 +62,15 @@
 // ## Running it
 //
 //   bun scripts/dispatch/reading-change-census.ts --print-sql > census.sql
-//   bun scripts/dispatch/reading-change-census.ts --rows "$rows" --remove-rows --base <rev> \
+//   bun scripts/dispatch/reading-change-census.ts --rows "$rows" --base <rev> \
 //     --corrected <rev> [--corrected-patch <file>] [--work <dir>] [--json]
 //   bun scripts/dispatch/reading-change-census.ts --seeded <seed.json> --server <postgres-url> \
 //     --base <rev> --corrected <rev> [--corrected-patch <file>] [--work <dir>] [--json]
 //
 // `--corrected` or `--corrected-patch` is required, and without a patch `--corrected` must name
-// another commit than `--base`: else both trees are the base. `--remove-rows` removes the `--rows`
-// file as the run ends. The work directory stands under $TMPDIR. Every file that holds stored
+// another commit than `--base`: else both trees are the base. The `--rows` file holds every
+// stored text, so the census removes it as the run ends; a rerun reads the database again. The
+// work directory stands under $TMPDIR. Every file that holds stored
 // text (the rows, and the work directory's texts.jsonl, issues.txt and shards/, and the seeded
 // run's rows.txt) is its owner's alone (mode 0600, its directories 0700, every child under umask
 // 077) and is removed as the run ends, whether it passed, failed or was stopped by SIGINT or
@@ -1432,8 +1436,6 @@ interface RunOptions {
   readonly correctedPatch?: string;
   readonly work: string;
   readonly json: boolean;
-  /** Remove the rows file as the run ends, as the work directory's stored text is. */
-  readonly removeRows?: boolean;
 }
 
 function parseArguments(argv: readonly string[]): RunOptions {
@@ -1449,7 +1451,6 @@ function parseArguments(argv: readonly string[]): RunOptions {
       "corrected-patch": { type: "string" },
       work: { type: "string" },
       json: { type: "boolean" },
-      "remove-rows": { type: "boolean" },
     },
     strict: true,
   });
@@ -1463,18 +1464,17 @@ function parseArguments(argv: readonly string[]): RunOptions {
     correctedPatch: values["corrected-patch"],
     work: values.work ?? join(tmpdir(), "reading-change-census"),
     json: values.json === true,
-    removeRows: values["remove-rows"] === true,
   };
 }
 
 /**
  * Reads options.rows in both trees and classes every text. Every file that holds stored text, the
- * work directory's and, with --remove-rows, the rows, is removed as the run ends, whether it
- * passed or failed (storedText).
+ * rows and the work directory's, is removed as the run ends, whether it passed or failed
+ * (storedText).
  */
 export async function census(options: RunOptions): Promise<CensusReport> {
   if (options.rows === undefined) throw new Error("--rows is required");
-  const held = options.removeRows === true ? [options.rows] : [];
+  const held = [options.rows];
   for (const path of held) storedText.add(path);
   try {
     const specs = treeSpecs(options);
