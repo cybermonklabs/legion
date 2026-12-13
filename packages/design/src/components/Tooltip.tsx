@@ -4,6 +4,7 @@ import {
   cloneElement,
   type ReactElement,
   type ReactNode,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -173,6 +174,9 @@ function AllowedTooltip({
   // the focused control is what the tooltip describes. It takes no Tab stop of its own.
   const plain = !triggerTakesFocus(trigger);
   const triggerRef = useRef<HTMLElement | null>(null);
+  const attachTrigger = useCallback((node: HTMLElement | null) => {
+    triggerRef.current = node;
+  }, []);
   const [owner, setOwner] = useState<FocusOwner | null>(null);
   // Read at every commit: the trigger's node, and the control around or inside it, can change
   // while the trigger stays plain and live.
@@ -250,7 +254,7 @@ function AllowedTooltip({
         <BaseTooltip.Trigger
           disabled={!live}
           id={triggerId}
-          ref={triggerRef}
+          ref={attachTrigger}
           render={children}
           delay={delay}
         />

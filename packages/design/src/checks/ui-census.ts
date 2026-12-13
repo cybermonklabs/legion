@@ -159,6 +159,29 @@ function componentName(node: ts.Node): string | undefined {
   return undefined;
 }
 
+/** The top-level declaration a JSX element is drawn in when no component holds it - a hook, a
+ *  render helper, or a module's own table of columns - named as that file declares it, so what it
+ *  draws is counted as that caller's rather than as nobody's. */
+function helperCaller(
+  opening: Opening
+): { readonly name: string; readonly at: ts.Node } | undefined {
+  let at: ts.Node = opening;
+  for (; at.parent !== undefined && !ts.isSourceFile(at.parent); at = at.parent) {
+    if (componentName(at.parent)) return undefined;
+  }
+  if (ts.isFunctionDeclaration(at) || ts.isClassDeclaration(at))
+    return { name: at.name?.text ?? "default", at };
+  if (ts.isVariableStatement(at)) {
+    const declaration = at.declarationList.declarations.find(
+      (one) => one.pos <= opening.pos && opening.end <= one.end
+    );
+    if (declaration !== undefined && ts.isIdentifier(declaration.name))
+      return { name: declaration.name.text, at: declaration };
+  }
+  if (ts.isExportAssignment(at)) return { name: "default", at };
+  return { name: "(module)", at };
+}
+
 function visitComponent(component: Component, visit: (opening: Opening) => void): void {
   const walk = (node: ts.Node): void => {
     if (node !== component && componentName(node)) return;
@@ -1157,7 +1180,7 @@ function inspectSource(
   colors: ReadonlySet<string>,
   record: RecordItem,
   props: (container: PropsContainer) => void,
-  onComponent: (name: string, node: Component, header: boolean, tooltip: boolean) => void
+  onComponent: (name: string, node: ts.Node, header: boolean, tooltip: boolean) => void
 ): void {
   const design = designImports(source);
   /** Each local name of an `@assistant-ui/react` value import: the export it names, or undefined
@@ -1217,6 +1240,10 @@ function inspectSource(
       onComponent(name, node, header, tooltip);
     }
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      if (design(node) === "Tooltip") {
+        const caller = helperCaller(node);
+        if (caller !== undefined) onComponent(caller.name, caller.at, false, true);
+      }
       const tag = node.tagName.getText();
       const type = stringBranches(attributeExpression(attribute(node, "type")));
       const hidden =

@@ -981,6 +981,28 @@ describe("header composition", () => {
     ]);
   });
 
+  test("a tooltip drawn in a hook, a render helper or a module's column table is that caller's", () => {
+    const result = census({
+      "columns.tsx": [
+        'import { Tooltip } from "@legion/design";',
+        "export function usePRColumns() {",
+        '  return [{ cell: () => <Tooltip content="Checks"><span>3</span></Tooltip> }];',
+        "}",
+        "function renderCellData(value: string) {",
+        "  return <Tooltip content={value}><span>{value}</span></Tooltip>;",
+        "}",
+        'export const COLUMNS = [{ cell: () => <Tooltip content="Place"><span>1</span></Tooltip> }];',
+        'export function Table() { return <Tooltip content="Rows"><span>{renderCellData("a")}</span></Tooltip>; }',
+      ].join("\n"),
+    });
+    expect(result.tooltipComponents).toEqual([
+      { component: "usePRColumns", file: "columns.tsx" },
+      { component: "renderCellData", file: "columns.tsx" },
+      { component: "COLUMNS", file: "columns.tsx" },
+      { component: "Table", file: "columns.tsx" },
+    ]);
+  });
+
   test("local namesakes do not satisfy headerCards, populate inventories, or protect a byline", () => {
     const result = census(
       {
