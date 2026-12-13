@@ -801,6 +801,7 @@ job_steps_test(
         "//:go_work",
         "//:native_go_legs",
         "//packages/envoy:go.mod",
+        "//packages/envoy/cmd/event-store:all_files",
         # backend-count.sh counts a store for each non-test Go file of the registry, by its name
         # and whatever its build constraint (packages/envoy/scripts/backend-count.sh).
         "//packages/envoy/internal/cipher/secretstore/backends:go_files",

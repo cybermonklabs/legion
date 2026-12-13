@@ -55,10 +55,14 @@ func TestCoverageDoesNotCoverMessagePublishedAfterConsumerRead(t *testing.T) {
 	if w.covered != 0 {
 		t.Fatalf("covered through %d; message 1 is still pending", w.covered)
 	}
-	info, err := js.ConsumerInfo(streamName, "event-store")
-	if err != nil || info.NumPending != 1 {
-		t.Fatalf("control: pending=%+v error=%v", info, err)
-	}
+	// JetStream acknowledges the publish before its consumer's pending count is updated.
+	waitUntil(t, "the published message to become pending", 30*time.Second, func() bool {
+		info, err := js.ConsumerInfo(streamName, "event-store")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.NumPending == 1
+	})
 }
 
 func TestCoveredExcludedMessagesExpireWithoutGap(t *testing.T) {

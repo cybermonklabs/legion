@@ -25,6 +25,7 @@ go_binary(
 go_test(
     name = "event-store_test",
     srcs = [
+        "acceptance_test.go",  # keep: selected only with the eventstorelive Go build tag
         "capture_test.go",
         "checkpoint_test.go",
         "coverage_test.go",
@@ -36,7 +37,7 @@ go_test(
         "restore_test.go",
         "writer_test.go",
     ],
-    data = glob(["testdata/**"]) + ["acceptance_test.go"],  # keep
+    data = glob(["testdata/**"]),  # keep
     embed = [":event-store_lib"],
     deps = select({
         "@rules_go//go/platform:aix": [
