@@ -1,5 +1,6 @@
 /** @stack real scoped reads, reader authorization, stored delivery, live changes and visibility dwell need Dispatch and PostgreSQL rather than recorded answers. */
 import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
 import { setTimeout as pause } from "node:timers/promises";
 import type { LiveServerFrame } from "../web/src/api/types";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
@@ -520,16 +521,15 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
       `/api/v1/issues/${seed.press.issue}/messages/${seed.threads["issue-message"].id}`,
       "/api/v1/me/replies?state=inbox",
     ];
-    const sanitize = (value: unknown): Json => {
+    const sanitize = (value: unknown, root = false): Json => {
+      if (typeof value === "string") return "[redacted]";
       if (value === null || typeof value !== "object") return value as Json;
-      if (Array.isArray(value)) return value.map(sanitize);
+      if (Array.isArray(value)) return value.map((item) => sanitize(item));
       return Object.fromEntries(
         Object.entries(value).map(([key, item]) => [
           key,
-          /(?:^|_)(?:body|text|quote|question|title|summary|description|content|tree|preview|filename|name|url|path)(?:_|$)/.test(
-            key
-          )
-            ? "[redacted]"
+          root && (key === "code" || key === "error") && typeof item === "string"
+            ? item
             : sanitize(item),
         ])
       );
@@ -541,12 +541,17 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
         return { path, status: response.status(), body };
       })
     );
-    await info.attach("owner-access-responses", {
-      body: JSON.stringify(
-        access.map(({ path, status, body }) => ({ path, status, body: sanitize(body) })),
+    const responsesPath = info.outputPath("owner-access-responses.json");
+    await writeFile(
+      responsesPath,
+      JSON.stringify(
+        access.map(({ path, status, body }) => ({ path, status, body: sanitize(body, true) })),
         null,
         2
-      ),
+      )
+    );
+    await info.attach("owner-access-responses", {
+      path: responsesPath,
       contentType: "application/json",
     });
     const listed = (access[4].body.rows ?? []).some(
@@ -561,10 +566,9 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
     if (listed && access[readerKind === "issue-comment" ? 0 : 1].status === 200)
       await openParityThread(page, seed, thread);
     const threadDrawn = await inboxPane(page).locator(threadSelector(thread)).first().isVisible();
-    await info.attach("owner-access-inbox", {
-      body: JSON.stringify({ listed, threadDrawn }),
-      contentType: "application/json",
-    });
+    const inboxPath = info.outputPath("owner-access-inbox.json");
+    await writeFile(inboxPath, JSON.stringify({ listed, threadDrawn }));
+    await info.attach("owner-access-inbox", { path: inboxPath, contentType: "application/json" });
     await expect(inboxPane(page).locator(threadSelector(thread))).toHaveCount(0);
     expect(access[0].status).toBe(404);
     expect(access[1].status).toBe(404);
