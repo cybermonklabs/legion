@@ -799,7 +799,7 @@ mapfile -t engine_calls <"$calls_file"
 if [[ ${engine_calls[0]:-} != "engine $src_phys editor" ||
   ${engine_calls[1]:-} != "engine go build -o ${engine_root_phys}/bin/envoy-dispatch ./cmd/dispatch" ||
   ${engine_calls[2]:-} != "engine $src_phys editor" ||
-  ${engine_calls[5]:-} != "engine go build -o ${engine_root_phys}/bin/loadgen ./loadtest" ]]; then
+  ${engine_calls[6]:-} != "engine go build -o ${engine_root_phys}/bin/loadgen ./loadtest" ]]; then
   engine_calls_fail "setup did not get the Dispatch and loadgen checkouts' engines ready before their builds"
 fi
 printf 'PASS: setup gets the Dispatch and loadgen checkouts'"'"' engines ready before their builds\n'
