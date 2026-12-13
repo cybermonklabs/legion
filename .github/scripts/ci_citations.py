@@ -40,9 +40,16 @@ What this check claims, and all it claims:
   its backticks left off, or one inside a code span that other text starts, such as a span
   whose first word is see. Such a span's path is not its first word, so the rule above does not
   read it. A Markdown file's path, a hash and a heading's anchor is a link to that heading, and
-  passes. A hash and a number is the line-number rule's.
+  passes when the path names a tracked file. A hash and a number is the line-number rule's.
   Inside a code span the path does not start, a colon after it is read as prose, being a
   command's or an annotation's, as in ::error file=ci.yaml::x, and so is a space before a hash.
+- A link to a Markdown file that is no tracked file fails: a word that ends in .md, then a hash
+  and an anchor, outside a token, where the word names no tracked file, as a token naming no
+  tracked file fails. Such a word is no path word, so no rule above reads it, and a deleted note
+  would otherwise leave its links passing. The anchor is not held to the note's headings.
+  DELETED_LINKS names each such link that stays on purpose, with the citing file, why it stays
+  and the tracked change that removes it, and the check fails on an entry that matches no such
+  link in its citing file, so the list cannot outlive the links it names.
 - A line number written beside a path word, in a spelling this check knows, fails: a colon, an
   L or a hash and the number right after the path, the path at the end of a line and the number
   at the start of the next, and the words line or lines with a number beside the path (before
@@ -114,6 +121,18 @@ TS_SCANNER = ".github/scripts/ci_citations_code.ts"
 GO_SCANNER = ".github/scripts/ci_citations_code.go"
 SCOPE = ".github/"
 BACKTICK = "\x60"
+
+# Each link to a Markdown file that is no tracked file and stays on purpose: (citing file, linked
+# path, anchor) and why. The link is written apart here, path and anchor, so this file's own text
+# holds no such link. An entry that matches no link of its citing file fails the check.
+DELETED_LINKS = {
+    (".github/workflows/ci-image-build.yaml", ".github/ci-notes/ci.md",
+     "the-daily-run-every-job-a-merge-group-can-run-at-mains-tip"):
+        "#8462 deleted the note and kept this link: the build recipe of both built CI images hashes "
+        "every byte of this workflow (.github/scripts/ci_images.py, recipe_sha256), so any edit to it "
+        "rebuilds both images and moves their pins. INFRA-8066's own change deletes every link into "
+        ".github/ci-notes/ (dispatch://INFRA-8066/spec#b-r-prose), this one in its image move.",
+}
 
 
 def token(path, name):
@@ -473,6 +492,26 @@ def beside_problems(citing, repo):
                                              f"the sentence")
 
 
+def deleted_link_problems(path, citing, repo, kept):
+    """Each link to a Markdown file that is no tracked file, outside a token: a word that ends in
+    .md, then a hash and an anchor, where the word names no tracked file. Such a word is no path
+    word, so no rule above reads it. A link DELETED_LINKS names for this citing file is added to
+    kept and passes."""
+    for m in CANDIDATE.finditer(citing.text):
+        word = m.group(2).rstrip(".")
+        if not word.endswith(".md") or repo.names(word):
+            continue
+        link = HASH_NAME.match(citing.text, m.start(2) + len(word))
+        if link is None or not ANCHOR.fullmatch(link.group(1)):
+            continue
+        anchor = re.match(r"[\w-]+", link.group(1)).group(0)
+        if (path, word, anchor) in DELETED_LINKS:
+            kept.add((path, word, anchor))
+            continue
+        yield citing.line(m.start()), (f"{word}#{anchor} links to {word}, which is no tracked file: point "
+                                       f"the link at the file that now holds that text, or delete it")
+
+
 # ---- the scan ---------------------------------------------------------------------------------
 
 def texts(repo):
@@ -498,11 +537,15 @@ def main(argv):
     except ScanFailed as failure:
         print(f"ci_citations.py: {failure}")
         return 1
-    found = []
+    found, kept = [], set()
     for path, c in citing:
         problems = [*token_problems(c, repo), *line_number_problems(c, repo), *span_problems(c, repo),
-                    *hash_problems(c, repo), *beside_problems(c, repo)]
+                    *hash_problems(c, repo), *beside_problems(c, repo),
+                    *deleted_link_problems(path, c, repo, kept)]
         found.extend(f"{path}:{number}: {message}" for number, message in sorted(problems))
+    for citing_path, linked, anchor in sorted(set(DELETED_LINKS) - kept):
+        found.append(f"ci_citations.py: DELETED_LINKS names the link to {linked}, anchor {anchor}, in "
+                     f"{citing_path}, which holds no such link: delete the entry")
     tokens = sum(len(c.tokens) for _, c in citing)
     holding = sum(1 for _, c in citing if c.tokens)
     for problem in found:
@@ -514,7 +557,8 @@ def main(argv):
               "none holds none, so this is a failure, not a pass")
         return 1
     print(f"{tokens} citation tokens in {holding} of the {len(citing)} text files under {SCOPE} "
-          f"name text their files hold, and no citation there is of another shape")
+          f"name text their files hold, no citation there is of another shape, and every link to a "
+          f"Markdown file that is no tracked file is one of the {len(DELETED_LINKS)} DELETED_LINKS names")
     return 0
 
 
