@@ -64,7 +64,13 @@ type factRuns struct {
 	settled       bool
 	parentChanged bool
 	owesSlot      bool
-	beforeSettle  []func(context.Context, pgx.Tx) error
+	beforeSettle  []factSettleRead
+}
+
+// factSettleRead keeps the reader in a field so the claims statement walk can resolve every
+// callee given the fact's transaction, even when the settle ranges over several readers.
+type factSettleRead struct {
+	read func(context.Context, pgx.Tx) error
 }
 
 // factRunsKey is the context key of a fact's factRuns.
@@ -137,7 +143,7 @@ func noteSlotOwed(ctx context.Context) {
 // registers nothing.
 func BeforeSettle(ctx context.Context, fn func(context.Context, pgx.Tx) error) {
 	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok {
-		runs.beforeSettle = append(runs.beforeSettle, fn)
+		runs.beforeSettle = append(runs.beforeSettle, factSettleRead{read: fn})
 	}
 }
 
@@ -159,7 +165,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	}
 	runs.settled = true
 	for _, before := range runs.beforeSettle {
-		if err := before(ctx, tx); err != nil {
+		if err := before.read(ctx, tx); err != nil {
 			return err
 		}
 	}
