@@ -399,8 +399,15 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	// The ready's rows and selected run keep review history and entry on this task.
 	named := NamesTheRound(role)
 	if named {
-		row := reviewRunRow(phaseRowIn(rows, issue, scope.walk, role), entry)
-		other, err := otherReviewForRound(issue, at, scope.plan, rows, row)
+		row := phaseRowIn(rows, issue, scope.walk, role)
+		if !e.keepsOneCommit(scope.walk, role) {
+			row, err = reviewHistoryRow(ctx, tx, e.store, issue, scope.walk.Task, row, []record.Run{entry})
+			if err != nil {
+				return err
+			}
+		}
+		row = reviewRunRow(row, entry)
+		other, err := otherReviewForRound(ctx, tx, e.store, issue, at, scope.plan, rows, row)
 		if err != nil {
 			return err
 		}

@@ -1050,9 +1050,11 @@ export function createLegionTool(deps: {
         "A task that tests or reviews other tasks may omit it. Such a task reads the pull request Legion opens from the joined work. " +
         "A step may name a key after its role, as in `planner:k implementer:k tester reviewer`. Keys contain lowercase " +
         "letters, digits and hyphens, start with a letter, and have at most 32 bytes. Acceptance uses `owner`. Other roles " +
-        "may use another key or no key. A key names one agent, including across roles. Do not assign an implementation " +
-        "agent to pass its own work. A retained key keeps its stored agent name. Other agents take free role or numbered " +
-        "names. Each step runs on its named claim. Unkeyed steps have agents of their own. " +
+        "may use another key or no key. A key names one agent identity. Do not assign an implementation " +
+        "agent to pass its own work. A retained key keeps its stored agent name; an agent that needs a reserved name " +
+        "takes a numbered name such as implementer-2. A step runs on its stored name when that name is its own role's " +
+        "name or a numbered name of that role; a keyed step on another role runs on that role's own claim, so a shared " +
+        "key does not reuse a session across roles. Unkeyed steps have agents of their own. " +
         "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts after each need " +
         "passes its own steps, from their joined work. That pass is not an attestation permitting merge. Independent tasks " +
         "run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +

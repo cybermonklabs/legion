@@ -602,21 +602,20 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 	}
 }
 
-// A same-place agent change must retain both heads without changing the old row's map or
-// crediting its legacy head to the entering worker. Empty claims normalize to the own token.
-func TestReviewHistoryClonesMapsAndFoldsLegacyHeadsBeforeAgentChanges(t *testing.T) {
+func TestReviewHistoryClonesMapsWithoutAttributingLegacyHeads(t *testing.T) {
 	t.Parallel()
 	const own claim.Token = "legion-legion-legion-208-critic"
 	const second claim.Token = "legion-legion-legion-208-critic-2"
-	row := PhaseRow{Issue: "LEGION-208", Role: "critic", StepTask: "a", StepPlace: 2, Entry: 3, ReviewedHead: "first"}
+	row := PhaseRow{Issue: "LEGION-208", Role: "critic", Claim: own, StepTask: "a", StepPlace: 2, Entry: 3, ReviewedHead: "first"}
 	history, err := ReviewHistory("legion", row)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (ReviewRead{Head: "first", Entry: 3}); history[own] != want {
-		t.Fatalf("legacy history = %v, want %s: %+v", history, own, want)
+	if history != nil {
+		t.Fatalf("phase metadata attributed a retained head: %v", history)
 	}
-	row.Reviews = history
+	row.Reviews = map[claim.Token]ReviewRead{own: {Head: "first", Entry: 3}}
+	history = row.Reviews
 	before := row
 	row.Claim, row.Entry, row.ReviewedHead = second, 4, ""
 	if err := RecordReview("legion", &row, "second"); err != nil {
@@ -629,10 +628,90 @@ func TestReviewHistoryClonesMapsAndFoldsLegacyHeadsBeforeAgentChanges(t *testing
 		row.ReviewedHead != "second" {
 		t.Fatalf("recording the second agent lost history or its projection: %+v", row)
 	}
-	row.Claim, row.ReviewedHead = "", ""
+	row.Claim, row.ReviewedHead = own, ""
 	head, err := AnotherAgentsReview("legion", []PhaseRow{before}, row)
 	if err != nil || head != "second" {
-		t.Fatalf("implicit own claim's other-agent head = %q, %v; want second", head, err)
+		t.Fatalf("the returning agent's other-agent head = %q, %v; want second", head, err)
+	}
+	row.Entry = 5
+	if err := RecordReview("legion", &row, "returned"); err != nil {
+		t.Fatal(err)
+	}
+	if row.Reviews[own] != (ReviewRead{Head: "returned", Entry: 5}) ||
+		row.Reviews[second] != (ReviewRead{Head: "second", Entry: 4}) || len(before.Reviews) != 1 {
+		t.Fatalf("the returning agent lost or changed review history: row %+v, original %v", row, before.Reviews)
+	}
+	legacy := before
+	legacy.Claim, legacy.StepTask, legacy.Reviews = second, "", nil
+	if history, err := ReviewHistory("legion", legacy); err != nil || history != nil {
+		t.Fatalf("the retained head acquired an owner from phase metadata: %v, %v", history, err)
+	}
+	legacy.StepTask = "a"
+	if latest, err := LatestReview("legion", []PhaseRow{before}, legacy, second); err != nil || latest.Head != "" {
+		t.Fatalf("the supplied legacy row acquired a review: %+v, %v", latest, err)
+	}
+	for _, tc := range []struct {
+		name  string
+		owner claim.Token
+	}{
+		{name: "invalid", owner: "critic"},
+		{name: "another project", owner: "legion-other-legion-208-critic"},
+		{name: "another issue", owner: "legion-legion-legion-209-critic"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unowned := before
+			unowned.Claim, unowned.Reviews = tc.owner, nil
+			if history, err := ReviewHistory("legion", unowned); err == nil || history != nil {
+				t.Fatalf("the legacy head with owner %q = %v, %v; want an ownership error", tc.owner, history, err)
+			}
+			if _, err := LatestReview("legion", nil, unowned, own); err == nil {
+				t.Fatal("the supplied legacy row with no valid owner was read without an ownership error")
+			}
+			current := PhaseRow{Issue: row.Issue, Role: row.Role, Claim: second, StepTask: "a", StepPlace: 3, Entry: 6}
+			if _, err := LatestReview("legion", []PhaseRow{unowned}, current, own); err == nil {
+				t.Fatal("a legacy snapshot with no valid owner was read without an ownership error")
+			}
+			if _, err := AnotherAgentsReview("legion", []PhaseRow{unowned}, current); err == nil {
+				t.Fatal("a legacy snapshot with no valid owner was assigned to another agent")
+			}
+			current.Claim = tc.owner
+			if _, err := AnotherAgentsReview("legion", []PhaseRow{before}, current); err == nil {
+				t.Fatal("a current agent with no valid stored owner was inferred from its role")
+			}
+			for _, history := range []map[claim.Token]ReviewRead{nil, before.Reviews} {
+				unowned.Reviews = history
+				unchanged := unowned
+				if err := RecordReview("legion", &unowned, "replacement"); err == nil {
+					t.Fatal("a review with no valid stored owner was accepted")
+				}
+				if !reflect.DeepEqual(unowned, unchanged) || len(before.Reviews) != 1 {
+					t.Fatalf("the refused review changed the stored history: got %+v, want %+v", unowned, unchanged)
+				}
+			}
+			kept, err := ReviewHistory("legion", unowned)
+			if err != nil || !reflect.DeepEqual(kept, before.Reviews) {
+				t.Fatalf("explicit historical owners were lost behind missing current metadata: %v, %v", kept, err)
+			}
+		})
+	}
+	unowned := before
+	unowned.Claim, unowned.Reviews = "", nil
+	if history, err := ReviewHistory("legion", unowned); err != nil || history != nil {
+		t.Fatalf("a missing legacy owner = %v, %v; want uncredited history", history, err)
+	}
+	current := PhaseRow{Issue: row.Issue, Role: row.Role, Claim: second, StepTask: "a", StepPlace: 3, Entry: 6}
+	if latest, err := LatestReview("legion", []PhaseRow{unowned}, current, own); err != nil || latest.Head != "" {
+		t.Fatalf("an unknown legacy head became own history: %+v, %v", latest, err)
+	}
+	if other, err := AnotherAgentsReview("legion", []PhaseRow{unowned}, current); err != nil || other != "" {
+		t.Fatalf("an unknown legacy head became another agent's history: %q, %v", other, err)
+	}
+	current.Claim = ""
+	if _, err := AnotherAgentsReview("legion", []PhaseRow{before}, current); err == nil {
+		t.Fatal("a missing reporting identity was inferred from its role")
+	}
+	if err := RecordReview("legion", &current, "replacement"); err == nil {
+		t.Fatal("a new review without a stored reporting identity was accepted")
 	}
 }
 
@@ -642,7 +721,7 @@ func TestAnotherAgentsReviewUsesTheReviewEntryAndTokenWithinOneTask(t *testing.T
 	t.Parallel()
 	const second claim.Token = "legion-legion-legion-208-critic-2"
 	const third claim.Token = "legion-legion-legion-208-critic-3"
-	row := PhaseRow{Issue: "LEGION-208", Role: "critic", StepTask: "a", StepPlace: 2, Entry: 30}
+	row := PhaseRow{Issue: "LEGION-208", Role: "critic", Claim: "legion-legion-legion-208-critic", StepTask: "a", StepPlace: 2, Entry: 30}
 	rows := []PhaseRow{
 		{Issue: row.Issue, Role: row.Role, StepTask: "a", StepPlace: 1, Entry: 20,
 			Reviews: map[claim.Token]ReviewRead{second: {Head: "stale", Entry: 1}}},

@@ -1866,11 +1866,11 @@ type PhaseRow struct {
 	// A carried hand-over keeps its rows, commits and history. Empty until such a review, and on
 	// every row written before the column existed.
 	ReviewedHead string
-	// Reviews keeps the heads each normalized worker claim reviewed at this place, with each
-	// review's original entry (ReviewRead). Treat the map as immutable: ReviewHistory and
+	// Reviews keeps the heads each explicit stored worker claim reviewed at this place, with
+	// each review's original entry (ReviewRead). Treat the map as immutable: ReviewHistory and
 	// RecordReview clone before a write. A new place inherits no map; entry resolution takes
-	// only its entering agent's newest record on the same task and role. An empty map with a
-	// ReviewedHead is a legacy row, attributed to its stored worker at its stored entry.
+	// only its entering agent's newest record on the same task and role. A legacy ReviewedHead
+	// with no map stays uncredited unless stored review provenance establishes its owner and entry.
 	Reviews map[claim.Token]ReviewRead
 	// CompletedAt is when the workflow applied the role's completion of its current phase, zero until
 	// then. The reviewer's orders the reviews its round receives against the completion (workflow's

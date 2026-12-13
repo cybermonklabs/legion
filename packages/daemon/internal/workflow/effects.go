@@ -361,20 +361,33 @@ func roundTaskOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue s
 	if scope, ok := scopeOn(*standing, stored, run.Ref.Task().String()); ok {
 		at = scope.at()
 	}
+	var roles []record.PlanRole
+	if stored != nil {
+		roles = stored.Roles
+	}
+	if !keepsOneReviewCommit(roles, start.Role) {
+		row, err = reviewHistoryRow(ctx, tx, store, *standing, run.Ref.Task().String(), row, []record.Run{run})
+		if err != nil {
+			return "", err
+		}
+	}
 	row = reviewRunRow(row, run)
-	other, err := otherReviewForRound(*standing, at, stored, rows, row)
+	other, err := otherReviewForRound(ctx, tx, store, *standing, at, stored, rows, row)
 	if err != nil {
 		return "", err
 	}
 	return namingReviewRun(start.Task, run.Role, at, stored, row, run, other), nil
 }
 
-// namingReviewRun uses the entry of the run and the reviewed head of its own phase row.
+// A stored run keeps its type when a later plan changes the role or type at its place.
 func namingReviewRun(task string, role claim.Role, at phase.Phase, stored *record.StoredPlan, row record.PhaseRow, run record.Run, other string) string {
-	if claim.IsDeploymentRole(role) && plan.Type(run.Kept.Type) != plan.TypeReview {
-		return task
+	if claim.IsDeploymentRole(role) {
+		if !stepTypeNamesTheRound(role, at) || plan.Type(run.Kept.Type) != plan.TypeReview {
+			return task
+		}
+		return namingReviewHead(task, row.ReviewedHead, other)
 	}
-	return namingTheReviewRound(task, role, at, stored, reviewRunRow(row, run), other)
+	return namingTheReviewRound(task, role, at, stored, row, other)
 }
 
 // status queues the Dispatch write for a status the workflow has just given issue. reason is the
@@ -526,6 +539,13 @@ func (e *Engine) clearHandoff(ctx context.Context, tx pgx.Tx, issue record.Issue
 	// Nothing to clear is nothing to write.
 	if handoffOf(row) == (phaseHandoff{}) {
 		return nil
+	}
+	if recordsSteps(issue) && !e.keepsOneCommit(w, role) && len(row.Reviews) == 0 && row.ReviewedHead != "" {
+		prepared, err := reviewHistoryRow(ctx, tx, e.store, issue, w.Task, row, nil)
+		if err != nil {
+			return err
+		}
+		row.Reviews = prepared.Reviews
 	}
 	return e.store.PutPhase(ctx, tx, phaseHandoff{}.onto(row))
 }
@@ -1193,8 +1213,15 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 					return err
 				}
 			}
-			row := reviewRunRow(phaseRowIn(rows, s.issue, s.walk, role), run)
-			other, err := otherReviewForRound(s.issue, at, s.plan, rows, row)
+			row := phaseRowIn(rows, s.issue, s.walk, role)
+			if !e.keepsOneCommit(s.walk, role) {
+				row, err = reviewHistoryRow(ctx, tx, e.store, s.issue, s.walk.Task, row, []record.Run{run})
+				if err != nil {
+					return err
+				}
+			}
+			row = reviewRunRow(row, run)
+			other, err := otherReviewForRound(ctx, tx, e.store, s.issue, at, s.plan, rows, row)
 			if err != nil {
 				return err
 			}
@@ -1875,7 +1902,10 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	}
 	raised := row
 	raised.Entry, raised.EntryTask, raised.Claim = entry, sent, token
-	other, err := otherReviewForRound(issue, works, s.plan, rows, raised)
+	if recordsSteps(issue) && !e.keepsOneCommit(w, role) {
+		raised.ReviewedHead = raised.Reviews[token].Head
+	}
+	other, err := otherReviewForRound(ctx, tx, e.store, issue, works, s.plan, rows, raised)
 	if err != nil {
 		return 0, "", err
 	}
@@ -1928,23 +1958,11 @@ func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, s TaskScope, rows []
 		if project, err = claim.ProjectToken(issue.Project); err != nil {
 			return record.PhaseRow{}, err
 		}
-		for i, row := range rows {
-			if row.Role != role || row.StepTask != w.Task || len(row.Reviews) != 0 || row.ReviewedHead == "" {
-				continue
-			}
-			step := record.RunningStep{Task: row.StepTask, Place: record.TaskPlace{Kind: record.PlaceStep, Position: row.StepPlace}}
-			if run, ok := record.RunOfStep(entries, issue.Key, step); ok && run.Ref.Generation() == issue.Generation && run.Role == role {
-				rows[i] = reviewRunRow(row, run)
-			}
-		}
-	}
-	row, place, found := roleRowIn(rows, w, role)
-	if perAgent && found != record.NoRowOfTheStep {
-		var err error
-		if row.Reviews, err = record.ReviewHistory(project, row); err != nil {
+		if err := reviewHistoryRows(ctx, tx, e.store, issue, w.Task, role, rows, entries); err != nil {
 			return record.PhaseRow{}, err
 		}
 	}
+	row, place, found := roleRowIn(rows, w, role)
 	switch found {
 	case record.RowOfTheStep:
 		row.LastHandoff = now.LastHandoff
@@ -1967,12 +1985,18 @@ func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, s TaskScope, rows []
 		if err != nil {
 			return record.PhaseRow{}, err
 		}
-		row.ReviewedHead = own.Head
-		if own.Head != "" {
+		if own.Head != "" && row.Reviews[token] != own {
+			if row.Reviews, err = record.ReviewHistory(project, row); err != nil {
+				return record.PhaseRow{}, err
+			}
 			if row.Reviews == nil {
 				row.Reviews = make(map[claim.Token]record.ReviewRead, 1)
 			}
 			row.Reviews[token] = own
+		}
+		// The scalar may be the only surviving legacy data; entry text uses explicit history.
+		if own.Head != "" || len(row.Reviews) != 0 {
+			row.ReviewedHead = own.Head
 		}
 	}
 	return row, nil

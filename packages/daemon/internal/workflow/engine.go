@@ -1660,7 +1660,7 @@ func (e *Engine) recordStepReview(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			"step", run.Ref.Position(), "commit", fact.Commit, "completion_entry", fact.Entry, "entry", run.Entry.Entry)
 		return nil
 	}
-	if err := recordReview(s.issue, row, run, fact.Commit); err != nil {
+	if err := recordReview(ctx, tx, e.store, s.issue, row, run, fact.Commit); err != nil {
 		return err
 	}
 	return e.store.PutPhase(ctx, tx, *row)
@@ -1874,6 +1874,13 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		return intake.Result{}, err
 	}
 	found := e.reviewRound(at, row, pulls)
+	if row.ReviewedHead != "" && len(row.Reviews) == 0 && !e.keepsOneCommit(s.walk, fact.Role) {
+		prepared, err := reviewHistoryRow(ctx, tx, e.store, *issue, s.walk.Task, row, []record.Run{entry})
+		if err != nil {
+			return intake.Result{}, err
+		}
+		row.Reviews = prepared.Reviews
+	}
 	row.Claim, row.HandoffCommit, row.Verdict, row.Summary, row.CompletedAt = fact.Claim, fact.Commit, fact.Verdict, fact.Summary, e.now()
 	row.HandoffRecord, row.HandoffVersion = fact.HandoffRecord, fact.HandoffVersion
 	if current && e.technicalReviewReadOwed(*issue, at, row, pr) {

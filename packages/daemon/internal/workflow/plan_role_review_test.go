@@ -318,8 +318,7 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 	}
 }
 
-// The builtin reviewer's GitHub decision can leave the own claim implicit on its phases row.
-// A later key keeps that head only for the same agent, just as a custom review completion does.
+// A deciding review's stored footer identifies the historical run before an agent key changes.
 func TestAReviewerKeyChangeDoesNotInheritAnotherAgentsReviewedHead(t *testing.T) {
 	t.Parallel()
 	for _, agent := range []string{"one", "two"} {
@@ -341,8 +340,13 @@ func TestAReviewerKeyChangeDoesNotInheritAnotherAgentsReviewedHead(t *testing.T)
 			seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 			applyRefusingNothing(t, pool, engine, reviewAt(t, pool, 1, "changes_requested", stepCommitX, reviewTestedAt))
 			first := rowNowOf(t, pool, root.Key, claim.RoleReviewer)
-			if first.ReviewedHead != stepCommitX || first.Claim != "" {
-				t.Fatalf("the first review did not leave implicit-own history: %+v", first)
+			previous := roleEntryOf(t, pool, engine, root.Key, claim.RoleReviewer)
+			seedLegacyReviewEnd(t, pool, previous, stepCommitX, "ses-reviewer")
+			if got := first.Reviews[previous.Claim]; first.ReviewedHead != stepCommitX || got.Head != stepCommitX || got.Entry != previous.Entry.Entry {
+				t.Fatalf("the first review did not retain its run's owner and original entry: %+v, run %+v", first, previous)
+			}
+			if _, err := pool.Exec(t.Context(), "update phases set claim = '', entry = $2, reviewed_heads = '{}'::jsonb where issue = $1 and role = 'reviewer'", root.Key, previous.Entry.Entry); err != nil {
+				t.Fatal(err)
 			}
 			mustTake(t, "stop", applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")))
 			give(2, agent, "Build and review the updated change.")
@@ -371,7 +375,8 @@ func TestReviewHistoryKeepsRoleEntryCountersSeparate(t *testing.T) {
 		{Task: "a", Position: 3, Role: "critic", Type: plan.TypeReview},
 		{Task: "a", Position: 4, Role: "auditor", Type: plan.TypeReview},
 	}
-	stored := &record.StoredPlan{Steps: map[string][]record.PlanStep{"a": steps}}
+	stored := &record.StoredPlan{Steps: map[string][]record.PlanStep{"a": steps},
+		Roles: []record.PlanRole{{Role: "critic", Type: plan.TypeReview}, {Role: "auditor", Type: plan.TypeReview}}}
 	for _, tc := range []struct {
 		role      claim.Role
 		place     int
@@ -399,7 +404,7 @@ func TestReviewHistoryKeepsRoleEntryCountersSeparate(t *testing.T) {
 				if !hasOwn {
 					token = claim.Token(treeRoleToken(t, issue.Key, tc.role)) + "-2"
 				}
-				walk := Walk{Stored: true, Task: "a", Steps: steps, Place: record.TaskPlace{Kind: record.PlaceStep, Position: tc.place}}
+				walk := Walk{Stored: true, Task: "a", Steps: steps, Roles: stored.Roles, Place: record.TaskPlace{Kind: record.PlaceStep, Position: tc.place}}
 				engine := returnEngine()
 				s := TaskScope{issue: issue, walk: walk, plan: stored}
 				row, err := engine.stepRunRow(t.Context(), nil, s, rows, nil, record.RoleRowNow(rows, nil, issue.Key, tc.role), tc.role, token)
@@ -411,7 +416,7 @@ func TestReviewHistoryKeepsRoleEntryCountersSeparate(t *testing.T) {
 				if hasOwn {
 					wantOwn, wantOther = tc.head, ""
 				}
-				other, err := otherReviewForRound(issue, phase.Step, stored, rows, row)
+				other, err := otherReviewForRound(t.Context(), nil, nil, issue, phase.Step, stored, rows, row)
 				if err != nil {
 					t.Fatal(err)
 				}
