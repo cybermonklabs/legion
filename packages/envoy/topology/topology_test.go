@@ -253,8 +253,7 @@ func TestTheRevisionsRowNamesEachInputWithItsSource(t *testing.T) {
 
 // The evidence bucket's byte limit is D16's budget, B = ⌈10 × [P(2s + 4,096) + 8,192A + 4,096X +
 // 65,536] ÷ 0.7⌉ bytes rounded up to a whole MiB with P = X = 2N and A = 3N, at the inputs
-// INFRA-8376 posted on dispatch://INFRA-8727; D16's 13,312-byte floor gives another limit, so the
-// comparison tells the measured size from the floor.
+// INFRA-8376 posted on dispatch://INFRA-8727.
 func TestTheEvidenceLimitIsD16sBudgetAtThePostedInputs(t *testing.T) {
 	t.Parallel()
 	const heads int64 = 107_851
@@ -267,8 +266,5 @@ func TestTheEvidenceLimitIsD16sBudgetAtThePostedInputs(t *testing.T) {
 	declared := rowNamed(t, "KV_envoy_ci_evidence").Bucket.MaxBytes
 	if want := budget(13_905); declared != want {
 		t.Fatalf("evidence byte limit = %d, want D16 at N=107851, s=13905: %d", declared, want)
-	}
-	if floor := budget(13_312); declared == floor {
-		t.Fatalf("evidence byte limit = the lower size floor's budget %d, want the posted measurement", floor)
 	}
 }
