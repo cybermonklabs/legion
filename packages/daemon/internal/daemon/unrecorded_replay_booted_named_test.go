@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -8,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -46,6 +49,12 @@ func replayNamedSubtests(t *testing.T) {
 	// pg_locks shows that wait). The kept facts apply before the live synchronize, and the final
 	// record holds its head.
 	//
+	// The same hook then takes the fact lock (intake.SerializeFacts' key) on a connection of the
+	// test, and holds it until the live synchronize has committed, for at most replayOvertake. No
+	// fact of the row takes that lock, so it holds nothing back here. A replay of the kept facts in a
+	// transaction of its own after the recorder commits takes it first, and so waits while the live
+	// synchronize, which already holds the identity lock, commits ahead of it.
+	//
 	// Control: apply the kept facts in a transaction of their own after the recorder commits, or the
 	// kept review after the live synchronize, and the live synchronize applies first.
 	t.Run("order", func(t *testing.T) {
@@ -65,16 +74,26 @@ func replayNamedSubtests(t *testing.T) {
 		r.publishKind("live", "")
 		live.awaitReached(t, "the live synchronize")
 		var released, waited atomic.Bool
+		unlocked := make(chan error, 1)
 		r.whenApplied(func(name string) {
 			if name != "link read" || !released.CompareAndSwap(false, true) {
 				return
 			}
 			live.free()
 			waited.Store(testwait.Holds(bootedReplayWait, 10*time.Millisecond, func() bool { return identityLockWaiters(t, r.b.pool) > 0 }))
+			r.holdFactLockUntil(liveID, unlocked)
 		})
 		read.free()
 		end()
 		r.awaitMark("github", liveID)
+		select {
+		case err := <-unlocked:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(bootedReplayWait):
+			t.Fatal("the test's hold of the fact lock never ended")
+		}
 		r.settle()
 		// The same synchronize can be named twice in a row: the apply hook runs before the commit,
 		// so an attempt that does not commit is named too, and the daemon's own read of the pull
@@ -303,4 +322,42 @@ func replayNamedSubtests(t *testing.T) {
 		}
 	})
 	t.Logf("the named boot: boot %s, boots again %s: %s", b.bootTook.Round(time.Millisecond), b.secondBoot.Round(time.Millisecond), replayRowTimes(b.rows))
+}
+
+// replayOvertake bounds the test's hold of the fact lock (holdFactLockUntil).
+const replayOvertake = 5 * time.Second
+
+// holdFactLockUntil takes the fact lock (intake.SerializeFacts' key) now, on a connection of the
+// test's own, and frees it on a goroutine of its own once the row's fact eventID is marked or
+// replayOvertake passed; done is told the error that ended the hold, nil for none. It returns
+// without waiting, so an apply hook inside a transaction may call it.
+func (r *replayRow) holdFactLockUntil(eventID string, done chan<- error) {
+	ctx := context.Background()
+	// The pool's own connection settings, copied, so the side connection reaches the database the
+	// way the pool does (a connection from its connection string alone was refused).
+	conn, err := pgx.ConnectConfig(ctx, r.b.pool.Config().ConnConfig.Copy())
+	if err != nil {
+		done <- fmt.Errorf("connect to hold the fact lock: %w", err)
+		return
+	}
+	var taken bool
+	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock(hashtext('legion.apply_fact'))`).Scan(&taken); err != nil || !taken {
+		_ = conn.Close(ctx)
+		done <- fmt.Errorf("take the fact lock = %v, %v: something the row runs holds it", taken, err)
+		return
+	}
+	go func() {
+		deadline := time.Now().Add(replayOvertake)
+		for marked := false; !marked && time.Now().Before(deadline); {
+			if err := conn.QueryRow(ctx, `select exists (select 1 from processed_events where source = 'github' and event_id = $1)`, eventID).Scan(&marked); err != nil {
+				break
+			}
+			if !marked {
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		_, err := conn.Exec(ctx, `select pg_advisory_unlock(hashtext('legion.apply_fact'))`)
+		_ = conn.Close(ctx)
+		done <- err
+	}()
 }
