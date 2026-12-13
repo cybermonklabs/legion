@@ -1,0 +1,13 @@
+code 8b873693820471e5e506a4eb7a51696e9a65bcde
+harness own ce41a3771871970742d13d84cb3187b3732fe55ec615ec82fc45a64d1df3c7ae
+fixture fixture.497e31d84cba23496552152d7d30d45b53b01400.json 77599e6718669ccb027863f984c05e043e93e4f4ac93f3d02f1a879431eb9162
+PMDOC_CAPTURE_BASE=8b873693820471e5e506a4eb7a51696e9a65bcde PMDOC_CAPTURE_ROWS=testdata/corpus/empty-items-before-a-block-outside-their-item.md,testdata/corpus/empty-items-holding-the-next-line.md,testdata/corpus/generated-indented-code-g22-g9908-round6.md,testdata/corpus/nested-empty-items.md,testdata/corpus/tables-then-empty-items.md,empty-items-before-a-block-outside-their-item,empty-items-holding-the-next-line,generated-indented-code-g22-g9908-round6,nested-empty-items,tables-then-empty-items PMDOC_CAPTURE_REASON=dispatch://LINUX-3425/spec
+go: downloading github.com/cybermonklabs/ygo v1.55.1-legion.17
+go: downloading golang.org/x/text v0.44.0
+go: downloading golang.org/x/sys v0.50.0
+go: downloading golang.org/x/net v0.62.0
+--- FAIL: TestEveryAttributeEncodingIsTheBases (0.01s)
+    attribute_encodings_test.go:276: no in-memory capture row "empty-items-before-a-block-outside-their-item"
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/dispatch/pmdoc	0.029s
+FAIL

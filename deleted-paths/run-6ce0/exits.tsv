@@ -1,0 +1,20 @@
+1df7a8a2 install	0
+1df7a8a2 delimiter-corpus	0
+1df7a8a2 exhaustive-corpus	0
+1df7a8a2 indented-code-corpus	0
+1df7a8a2 leaf-marks-corpus	0
+1df7a8a2 reference-corpus	0
+1df7a8a2 url-corpus	0
+1df7a8a2 go tests	0
+38030052 install	0
+38030052 delimiter-corpus	0
+38030052 exhaustive-corpus	0
+38030052 indented-code-corpus	0
+38030052 leaf-marks-corpus	0
+38030052 reference-corpus	0
+38030052 url-corpus	0
+38030052 go tests	0
+1df7a8a2 differential --base 1df7a8a2	1
+38030052 differential --base 1df7a8a2	1
+recapture3 own harness	1
+recapture3 harness 8d26bf9c	0

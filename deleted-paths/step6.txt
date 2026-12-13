@@ -1,0 +1,31 @@
+Step (6): comparison paths that #8766 deletes, and whether the evidence manifest (df350902) records their results.
+Diff: git diff main...be3e4ee2 (merge base 9e78cb99) under packages/envoy/internal/dispatch/pmdoc and packages/proof-editor/scripts.
+The current head of #8766, bae67844, deletes the same 39 files and the same 43 test functions (checked by the same diff).
+Under packages/proof-editor/scripts nothing is deleted; parity-fuzz.ts loses its Go check (the TestDifferentialDump refusal pass).
+
+Path (deleted at be3e4ee2)                                  | at baseline 1df7a8a2 | at reference 38030052 | manifest records results at baseline | at reference
+gen/differential.sh, gen/differential.ts                     | present              | present               | no                                    | no
+differential_test.go (TestDifferentialDump)                  | present              | present               | no (census/DESIGN.md names it as a tool; census runs are at the census branch, not the baseline) | no
+differential_gate_test.go (TestDifferentialCompare, TestTheGateAnswersAPanicInItsReParse; TestDifferentialCompareWithNoBase is main-only) | present | present | no | no
+differential_display_test.go                                 | present              | present               | no                                    | no
+gen/differential.test.sh                                     | absent (main only)   | absent                | n/a                                   | n/a
+gen corpus generators feeding the differential: delimiter-, exhaustive-, indented-code-, leaf-marks-, reference-, url-corpus.ts | present | present | no | no
+gen/compare-writers.ts, gen/editor-states.ts (writer comparison) | absent (main only) | absent              | n/a                                   | n/a
+node_exchange_test.go, node_exchange_line_endings_test.go, render_blocks_test.go | absent (main only) | absent | n/a                          | n/a
+gen.ts live-editor and headless serialize answers (writeWithProofEditor, writeWithHeadlessProof) | absent at baseline (no engine-answers there) | absent | n/a | n/a (recorded only at main+correction: answers/*)
+parity-fuzz.ts Go refusal pass (via TestDifferentialDump)     | (script at main)     | -                     | no                                    | no
+Tests removed from kept files that compare Go with goldmark or the browser (exist at baseline and reference):
+  TestBrowserListSpacingRefusesWhatItCannotRead               | present              | present               | no (recorded only at main 49c6a355 + the reference's Go change: parity/main-corrected.corrected-fixtures.txt passes, pmdoc-tests/main+e7542214-go.failures.txt fails 14) | no
+  TestFindTableRowsReadsWhatGoldmarkReads, TestParseChargesEveryTableGoldmarkReads, TestUnescapeTablePipesLeavesTheTreeGoldmarksTransformerDoes,
+  TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem, TestFlankingDivergenceIsReportedOnlyWhereTheRulesDiffer, FuzzReadBackSkips,
+  FuzzImageAltMatchesFrozen, BenchmarkImageAlt, TestImageAltReadsAPlainAltBack, TestARunOfBracketsTheirClosersTurnBackIntoTextIsOneText,
+  TestInlineReadBackRefusesDefinitionsNestedPastTheBound, TestLiteralURLReadsEachOffsetAsAFreshRead, TestParseRefusesACodeLanguageTheBrowserDecodes,
+  TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers, TestRenderReadsEachWritingBackUnderAReaderOnce, TestABareEmailLinkIsWhatTheTransformLinksWhole
+                                                              | present              | present               | no                                    | no (only implied by the failures-only file pmdoc-tests/main+38030052-go.failures.txt, a run at main 49c6a355 with the reference's Go change; its whole log is in the Job archive, not on the branch)
+  Main-only removed tests (absent at baseline and reference): TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine,
+  TestALargeRunNoOneSpellingReadsBackIsReadBackAFewTimesItsLength, TestARunNoOneSpellingReadsBackIsWrittenInOneForEachSegment,
+  TestASearchSnippetsRunMarksEachMatchItsHitsTreeMarks, TestNoReaderRegistersGoldmarksTableASTTransformer, the 15 node-exchange tests, TestRenderBlocks
+                                                              | absent               | absent                | n/a                                   | n/a
+Paths the evidence's own routes use and #8766 keeps: TestEveryAttributeEncodingIsTheBases (changed, 223 lines), TestParseMatchesMilkdownForFixtures,
+TestRenderParseRoundTrip, TestQuestionBlocksReadTheAskBlocksPmdocReads, gen/gen.ts (changed). The routes run them in exports of the old commits,
+which #8766 does not change.

@@ -1,0 +1,3 @@
+10 committed rows named by the command (10 names)
+harness-8d26bf9c: 10 of 10 named rows equal main's committed rows
+own: no output; last lines:     attribute_encodings_test.go:276: no in-memory capture row "empty-items-before-a-block-outside-their-item" | FAIL | FAIL	github.com/sjawhar/envoy/internal/dispatch/pmdoc	0.029s | FAIL

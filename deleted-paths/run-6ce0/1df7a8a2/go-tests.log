@@ -1,0 +1,280 @@
+go: downloading github.com/sjawhar/ygo v1.55.1-sami.14
+go: downloading github.com/google/uuid v1.6.0
+go: downloading github.com/yuin/goldmark v1.8.6
+go: downloading golang.org/x/text v0.43.0
+go: downloading github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
+go: downloading golang.org/x/sys v0.49.0
+go: downloading github.com/gorilla/websocket v1.5.3
+go: downloading github.com/jackc/pgx/v5 v5.13.0
+go: downloading golang.org/x/net v0.61.0
+go: downloading github.com/jackc/pgpassfile v1.0.0
+go: downloading github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761
+=== RUN   TestTheGateAnswersAPanicInItsReParse
+--- PASS: TestTheGateAnswersAPanicInItsReParse (0.00s)
+=== RUN   TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers
+=== PAUSE TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers
+=== RUN   TestFlankingDivergenceIsReportedOnlyWhereTheRulesDiffer
+=== PAUSE TestFlankingDivergenceIsReportedOnlyWhereTheRulesDiffer
+=== RUN   TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem
+=== PAUSE TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem
+=== RUN   TestImageAltReadsAPlainAltBack
+--- PASS: TestImageAltReadsAPlainAltBack (0.00s)
+=== RUN   TestLiteralURLReadsEachOffsetAsAFreshRead
+=== PAUSE TestLiteralURLReadsEachOffsetAsAFreshRead
+=== RUN   TestBrowserListSpacingRefusesWhatItCannotRead
+=== PAUSE TestBrowserListSpacingRefusesWhatItCannotRead
+=== RUN   TestInlineReadBackRefusesDefinitionsNestedPastTheBound
+=== PAUSE TestInlineReadBackRefusesDefinitionsNestedPastTheBound
+=== RUN   TestARunOfBracketsTheirClosersTurnBackIntoTextIsOneText
+=== PAUSE TestARunOfBracketsTheirClosersTurnBackIntoTextIsOneText
+=== RUN   TestRenderReadsEachWritingBackUnderAReaderOnce
+--- PASS: TestRenderReadsEachWritingBackUnderAReaderOnce (0.02s)
+=== RUN   TestParseRefusesACodeLanguageTheBrowserDecodes
+=== PAUSE TestParseRefusesACodeLanguageTheBrowserDecodes
+=== RUN   TestABareEmailLinkIsWhatTheTransformLinksWhole
+=== PAUSE TestABareEmailLinkIsWhatTheTransformLinksWhole
+=== RUN   TestFindTableRowsReadsWhatGoldmarkReads
+=== PAUSE TestFindTableRowsReadsWhatGoldmarkReads
+=== RUN   TestParseChargesEveryTableGoldmarkReads
+=== RUN   TestParseChargesEveryTableGoldmarkReads/500_one-cell_rows_under_a_500-column_delimiter_row/Parse
+    table_test.go:205: allocated=390648
+=== RUN   TestParseChargesEveryTableGoldmarkReads/500_one-cell_rows_under_a_500-column_delimiter_row/ParseForWrite
+    table_test.go:205: allocated=390648
+=== RUN   TestParseChargesEveryTableGoldmarkReads/a_setext_underline_under_the_table/Parse
+    table_test.go:205: allocated=403720
+=== RUN   TestParseChargesEveryTableGoldmarkReads/a_setext_underline_under_the_table/ParseForWrite
+    table_test.go:205: allocated=403720
+=== RUN   TestParseChargesEveryTableGoldmarkReads/400_rows_of_=_under_a_300-column_header/Parse
+    table_test.go:205: allocated=211592
+=== RUN   TestParseChargesEveryTableGoldmarkReads/400_rows_of_=_under_a_300-column_header/ParseForWrite
+    table_test.go:205: allocated=210600
+--- PASS: TestParseChargesEveryTableGoldmarkReads (0.02s)
+    --- PASS: TestParseChargesEveryTableGoldmarkReads/500_one-cell_rows_under_a_500-column_delimiter_row/Parse (0.00s)
+    --- PASS: TestParseChargesEveryTableGoldmarkReads/500_one-cell_rows_under_a_500-column_delimiter_row/ParseForWrite (0.00s)
+    --- PASS: TestParseChargesEveryTableGoldmarkReads/a_setext_underline_under_the_table/Parse (0.00s)
+    --- PASS: TestParseChargesEveryTableGoldmarkReads/a_setext_underline_under_the_table/ParseForWrite (0.00s)
+    --- PASS: TestParseChargesEveryTableGoldmarkReads/400_rows_of_=_under_a_300-column_header/Parse (0.00s)
+    --- PASS: TestParseChargesEveryTableGoldmarkReads/400_rows_of_=_under_a_300-column_header/ParseForWrite (0.00s)
+=== RUN   TestUnescapeTablePipesLeavesTheTreeGoldmarksTransformerDoes
+=== PAUSE TestUnescapeTablePipesLeavesTheTreeGoldmarksTransformerDoes
+=== CONT  TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers
+=== CONT  TestARunOfBracketsTheirClosersTurnBackIntoTextIsOneText
+=== CONT  TestLiteralURLReadsEachOffsetAsAFreshRead
+=== CONT  TestInlineReadBackRefusesDefinitionsNestedPastTheBound
+=== CONT  TestBrowserListSpacingRefusesWhatItCannotRead
+=== RUN   TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_followed_by_a_blank_line_in_a_list_in_a_quote_in_a_list_item
+=== CONT  TestABareEmailLinkIsWhatTheTransformLinksWhole
+=== CONT  TestParseRefusesACodeLanguageTheBrowserDecodes
+=== CONT  TestFindTableRowsReadsWhatGoldmarkReads
+=== CONT  TestFlankingDivergenceIsReportedOnlyWhereTheRulesDiffer
+=== CONT  TestUnescapeTablePipesLeavesTheTreeGoldmarksTransformerDoes
+--- PASS: TestLiteralURLReadsEachOffsetAsAFreshRead (0.00s)
+--- PASS: TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers (0.00s)
+=== CONT  TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem
+--- PASS: TestABareEmailLinkIsWhatTheTransformLinksWhole (0.00s)
+=== RUN   TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_followed_by_a_blank_quote_line_in_a_list_item_in_two_quotes
+--- PASS: TestParseRefusesACodeLanguageTheBrowserDecodes (0.00s)
+--- PASS: TestInlineReadBackRefusesDefinitionsNestedPastTheBound (0.00s)
+=== RUN   TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem/repeated_references
+=== RUN   TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_followed_by_a_blank_quote_line_and_the_next_item_of_a_list_further_out
+--- PASS: TestFlankingDivergenceIsReportedOnlyWhereTheRulesDiffer (0.00s)
+=== RUN   TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_in_a_quote_in_a_list_item,_then_blank_quote_lines_the_outer_item_holds
+=== RUN   TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem/references_to_no_definition
+=== RUN   TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_in_a_quoted_item,_then_that_quote's_next_item_in_the_list_item_around_it
+=== RUN   TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem/a_label_defined_twice
+=== RUN   TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem/a_label_of_1,500_characters
+=== RUN   TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem/an_image's_!_before_a_reference
+=== RUN   TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_in_a_quote_in_a_list_item,_then_a_quote_that_item_holds_after_a_blank_line
+=== RUN   TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem/references_after_their_definitions
+=== RUN   TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_in_a_list_item_in_a_list_item,_then_a_footnote_definition_the_outermost_holds
+=== RUN   TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_in_an_item_whose_marker_line_holds_nothing,_then_that_item's_next_list_item
+=== RUN   TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem/no_definition_at_all
+=== RUN   TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_in_a_quote_in_an_item_opening_with_indented_code,_then_a_paragraph_the_quote_holds
+--- PASS: TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem (0.00s)
+    --- PASS: TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem/repeated_references (0.00s)
+    --- PASS: TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem/references_to_no_definition (0.00s)
+    --- PASS: TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem/a_label_defined_twice (0.00s)
+    --- PASS: TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem/a_label_of_1,500_characters (0.00s)
+    --- PASS: TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem/an_image's_!_before_a_reference (0.00s)
+    --- PASS: TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem/references_after_their_definitions (0.00s)
+    --- PASS: TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem/no_definition_at_all (0.00s)
+=== RUN   TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_holding_a_list_on_its_next_line,_then_a_blank_line_and_a_paragraph
+=== RUN   TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_followed_by_a_blank_quote_line_and_a_quote_in_the_list_item_around_it
+=== RUN   TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_before_a_paragraph_its_outer_item_holds
+=== RUN   TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_in_an_item_opening_a_definition_indented_in_its_quote
+=== RUN   TestBrowserListSpacingRefusesWhatItCannotRead/the_same,_indented_by_a_tab_after_the_quote's_marker
+--- PASS: TestBrowserListSpacingRefusesWhatItCannotRead (0.01s)
+    --- PASS: TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_followed_by_a_blank_line_in_a_list_in_a_quote_in_a_list_item (0.00s)
+    --- PASS: TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_followed_by_a_blank_quote_line_in_a_list_item_in_two_quotes (0.00s)
+    --- PASS: TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_followed_by_a_blank_quote_line_and_the_next_item_of_a_list_further_out (0.00s)
+    --- PASS: TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_in_a_quote_in_a_list_item,_then_blank_quote_lines_the_outer_item_holds (0.00s)
+    --- PASS: TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_in_a_quoted_item,_then_that_quote's_next_item_in_the_list_item_around_it (0.00s)
+    --- PASS: TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_in_a_quote_in_a_list_item,_then_a_quote_that_item_holds_after_a_blank_line (0.00s)
+    --- PASS: TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_in_a_list_item_in_a_list_item,_then_a_footnote_definition_the_outermost_holds (0.00s)
+    --- PASS: TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_in_an_item_whose_marker_line_holds_nothing,_then_that_item's_next_list_item (0.00s)
+    --- PASS: TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_in_a_quote_in_an_item_opening_with_indented_code,_then_a_paragraph_the_quote_holds (0.00s)
+    --- PASS: TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_holding_a_list_on_its_next_line,_then_a_blank_line_and_a_paragraph (0.00s)
+    --- PASS: TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_followed_by_a_blank_quote_line_and_a_quote_in_the_list_item_around_it (0.00s)
+    --- PASS: TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_before_a_paragraph_its_outer_item_holds (0.00s)
+    --- PASS: TestBrowserListSpacingRefusesWhatItCannotRead/an_empty_list_item_in_an_item_opening_a_definition_indented_in_its_quote (0.00s)
+    --- PASS: TestBrowserListSpacingRefusesWhatItCannotRead/the_same,_indented_by_a_tab_after_the_quote's_marker (0.00s)
+--- PASS: TestFindTableRowsReadsWhatGoldmarkReads (0.06s)
+--- PASS: TestARunOfBracketsTheirClosersTurnBackIntoTextIsOneText (0.09s)
+=== NAME  TestUnescapeTablePipesLeavesTheTreeGoldmarksTransformerDoes
+    table_test.go:557: 5208 inputs compared, 5020 read a table, 2623 had a pipe unescaped; 16174 split a cell and were not compared
+--- PASS: TestUnescapeTablePipesLeavesTheTreeGoldmarksTransformerDoes (1.89s)
+=== RUN   FuzzReadBackSkips
+=== RUN   FuzzReadBackSkips/seed#0
+=== RUN   FuzzReadBackSkips/seed#1
+=== RUN   FuzzReadBackSkips/seed#2
+=== RUN   FuzzReadBackSkips/seed#3
+=== RUN   FuzzReadBackSkips/seed#4
+=== RUN   FuzzReadBackSkips/seed#5
+=== RUN   FuzzReadBackSkips/seed#6
+=== RUN   FuzzReadBackSkips/seed#7
+=== RUN   FuzzReadBackSkips/seed#8
+=== RUN   FuzzReadBackSkips/seed#9
+=== RUN   FuzzReadBackSkips/seed#10
+=== RUN   FuzzReadBackSkips/seed#11
+=== RUN   FuzzReadBackSkips/seed#12
+=== RUN   FuzzReadBackSkips/seed#13
+=== RUN   FuzzReadBackSkips/seed#14
+=== RUN   FuzzReadBackSkips/seed#15
+=== RUN   FuzzReadBackSkips/seed#16
+=== RUN   FuzzReadBackSkips/seed#17
+=== RUN   FuzzReadBackSkips/seed#18
+=== RUN   FuzzReadBackSkips/seed#19
+=== RUN   FuzzReadBackSkips/seed#20
+=== RUN   FuzzReadBackSkips/seed#21
+=== RUN   FuzzReadBackSkips/seed#22
+=== RUN   FuzzReadBackSkips/seed#23
+=== RUN   FuzzReadBackSkips/seed#24
+=== RUN   FuzzReadBackSkips/seed#25
+=== RUN   FuzzReadBackSkips/seed#26
+=== RUN   FuzzReadBackSkips/seed#27
+=== RUN   FuzzReadBackSkips/seed#28
+=== RUN   FuzzReadBackSkips/seed#29
+=== RUN   FuzzReadBackSkips/seed#30
+=== RUN   FuzzReadBackSkips/seed#31
+=== RUN   FuzzReadBackSkips/seed#32
+=== RUN   FuzzReadBackSkips/seed#33
+=== RUN   FuzzReadBackSkips/seed#34
+=== RUN   FuzzReadBackSkips/seed#35
+=== RUN   FuzzReadBackSkips/seed#36
+=== RUN   FuzzReadBackSkips/seed#37
+=== RUN   FuzzReadBackSkips/seed#38
+=== RUN   FuzzReadBackSkips/seed#39
+=== RUN   FuzzReadBackSkips/seed#40
+=== RUN   FuzzReadBackSkips/seed#41
+=== RUN   FuzzReadBackSkips/seed#42
+=== RUN   FuzzReadBackSkips/seed#43
+--- PASS: FuzzReadBackSkips (0.01s)
+    --- PASS: FuzzReadBackSkips/seed#0 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#1 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#2 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#3 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#4 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#5 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#6 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#7 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#8 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#9 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#10 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#11 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#12 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#13 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#14 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#15 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#16 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#17 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#18 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#19 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#20 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#21 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#22 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#23 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#24 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#25 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#26 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#27 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#28 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#29 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#30 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#31 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#32 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#33 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#34 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#35 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#36 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#37 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#38 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#39 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#40 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#41 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#42 (0.00s)
+    --- PASS: FuzzReadBackSkips/seed#43 (0.00s)
+=== RUN   FuzzImageAltMatchesFrozen
+=== RUN   FuzzImageAltMatchesFrozen/seed#0
+=== RUN   FuzzImageAltMatchesFrozen/seed#1
+=== RUN   FuzzImageAltMatchesFrozen/seed#2
+=== RUN   FuzzImageAltMatchesFrozen/seed#3
+=== RUN   FuzzImageAltMatchesFrozen/seed#4
+=== RUN   FuzzImageAltMatchesFrozen/seed#5
+=== RUN   FuzzImageAltMatchesFrozen/seed#6
+=== RUN   FuzzImageAltMatchesFrozen/seed#7
+=== RUN   FuzzImageAltMatchesFrozen/seed#8
+=== RUN   FuzzImageAltMatchesFrozen/seed#9
+=== RUN   FuzzImageAltMatchesFrozen/seed#10
+=== RUN   FuzzImageAltMatchesFrozen/seed#11
+=== RUN   FuzzImageAltMatchesFrozen/seed#12
+=== RUN   FuzzImageAltMatchesFrozen/seed#13
+=== RUN   FuzzImageAltMatchesFrozen/seed#14
+=== RUN   FuzzImageAltMatchesFrozen/seed#15
+=== RUN   FuzzImageAltMatchesFrozen/seed#16
+=== RUN   FuzzImageAltMatchesFrozen/seed#17
+=== RUN   FuzzImageAltMatchesFrozen/seed#18
+=== RUN   FuzzImageAltMatchesFrozen/seed#19
+=== RUN   FuzzImageAltMatchesFrozen/seed#20
+=== RUN   FuzzImageAltMatchesFrozen/seed#21
+=== RUN   FuzzImageAltMatchesFrozen/seed#22
+--- PASS: FuzzImageAltMatchesFrozen (0.01s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#0 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#1 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#2 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#3 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#4 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#5 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#6 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#7 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#8 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#9 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#10 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#11 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#12 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#13 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#14 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#15 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#16 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#17 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#18 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#19 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#20 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#21 (0.00s)
+    --- PASS: FuzzImageAltMatchesFrozen/seed#22 (0.00s)
+goos: linux
+goarch: amd64
+pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc
+cpu: AMD EPYC 7B12
+BenchmarkImageAlt
+BenchmarkImageAlt/no_punctuation
+BenchmarkImageAlt/no_punctuation/live
+BenchmarkImageAlt/no_punctuation/live-7    	       1	      2770 ns/op	       0 B/op	       0 allocs/op
+BenchmarkImageAlt/no_punctuation/frozen
+BenchmarkImageAlt/no_punctuation/frozen-7  	       1	    294160 ns/op	   48768 B/op	     118 allocs/op
+BenchmarkImageAlt/punctuation
+BenchmarkImageAlt/punctuation/live
+BenchmarkImageAlt/punctuation/live-7       	       1	    515130 ns/op	   73224 B/op	     307 allocs/op
+BenchmarkImageAlt/punctuation/frozen
+BenchmarkImageAlt/punctuation/frozen-7     	       1	    195260 ns/op	   73224 B/op	     307 allocs/op
+PASS
+ok  	github.com/sjawhar/envoy/internal/dispatch/pmdoc	1.988s

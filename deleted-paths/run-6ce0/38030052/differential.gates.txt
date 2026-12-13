@@ -1,0 +1,12 @@
+GATE regressions (base stores correctly, head does not)                                     0
+GATE misreads (base refuses, head stores what reads back otherwise)                         0
+GATE churn (base stores correctly, head's bytes differ)                                     0
+GATE engine-tree regressions (base renders the engine's tree correctly, head does not)      0
+GATE engine-tree churn (base renders the engine's tree correctly, head's bytes differ)      0
+GATE head panics (recovered or not)                                                         0
+GATE head panics in the gate's re-read of a refused write                                   0
+GATE lost fixed points (base reads the markdown as the engine and writes it back as read, head does not) 0
+GATE newly refused by the writer (base stores, head refuses the rendering it would store)   0
+GATE engine readings Go's schema refuses (FromJSON cannot hold what the engine read)        0
+GATE display readings unlike the read-only engine's (the head alone, block ids ignored)     2587
+GATE version readings unlike the editing engine's (the head alone, block ids ignored)       2587

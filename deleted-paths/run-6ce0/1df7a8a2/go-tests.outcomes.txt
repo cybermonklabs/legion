@@ -1,0 +1,30 @@
+--- PASS: TestTheGateAnswersAPanicInItsReParse (0.00s)
+--- PASS: TestImageAltReadsAPlainAltBack (0.00s)
+--- PASS: TestRenderReadsEachWritingBackUnderAReaderOnce (0.02s)
+--- PASS: TestParseChargesEveryTableGoldmarkReads (0.02s)
+--- PASS: TestLiteralURLReadsEachOffsetAsAFreshRead (0.00s)
+--- PASS: TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers (0.00s)
+--- PASS: TestABareEmailLinkIsWhatTheTransformLinksWhole (0.00s)
+--- PASS: TestParseRefusesACodeLanguageTheBrowserDecodes (0.00s)
+--- PASS: TestInlineReadBackRefusesDefinitionsNestedPastTheBound (0.00s)
+--- PASS: TestFlankingDivergenceIsReportedOnlyWhereTheRulesDiffer (0.00s)
+--- PASS: TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem (0.00s)
+--- PASS: TestBrowserListSpacingRefusesWhatItCannotRead (0.01s)
+--- PASS: TestFindTableRowsReadsWhatGoldmarkReads (0.06s)
+--- PASS: TestARunOfBracketsTheirClosersTurnBackIntoTextIsOneText (0.09s)
+--- PASS: TestUnescapeTablePipesLeavesTheTreeGoldmarksTransformerDoes (1.89s)
+--- PASS: FuzzReadBackSkips (0.01s)
+--- PASS: FuzzImageAltMatchesFrozen (0.01s)
+BenchmarkImageAlt
+BenchmarkImageAlt/no_punctuation
+BenchmarkImageAlt/no_punctuation/live
+BenchmarkImageAlt/no_punctuation/live-7    	       1	      2770 ns/op	       0 B/op	       0 allocs/op
+BenchmarkImageAlt/no_punctuation/frozen
+BenchmarkImageAlt/no_punctuation/frozen-7  	       1	    294160 ns/op	   48768 B/op	     118 allocs/op
+BenchmarkImageAlt/punctuation
+BenchmarkImageAlt/punctuation/live
+BenchmarkImageAlt/punctuation/live-7       	       1	    515130 ns/op	   73224 B/op	     307 allocs/op
+BenchmarkImageAlt/punctuation/frozen
+BenchmarkImageAlt/punctuation/frozen-7     	       1	    195260 ns/op	   73224 B/op	     307 allocs/op
+PASS
+ok  	github.com/sjawhar/envoy/internal/dispatch/pmdoc	1.988s

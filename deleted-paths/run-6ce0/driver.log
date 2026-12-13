@@ -1,0 +1,58 @@
+2026-12-13T19:39:03Z environment
+go version go1.27.3 linux/amd64
+1.4.4
+git version 2.47.3
+Python 3.13.5
+8
+jq-1.7
+2026-12-13T19:39:03Z fetch the commits
+1df7a8a205d2fee021c983d5a5c1ba62ce06adec tree 036aa2afff0c9589fa0c28f66dd9397cbb9b1590
+380300521e7f24762564cf188773949d70c06fd7 tree 1aa370aa453f1363793d5816a26997a9cc382a11
+8b873693820471e5e506a4eb7a51696e9a65bcde tree 5d8dc69dd80b8ebab8e138c837a888dbea59da20
+8d26bf9c73068d797d594ec9899c0e6901d83fb9 tree 0d83cab59907b4e68db72b6b0583c12b68a112aa
+497e31d84cba23496552152d7d30d45b53b01400 tree 251eaca1fb5d7526bc5301e0cca8cbf8b1b919f9
+9e78cb990a2efe948a5a6f99921e11fcb0d1f243 tree b0eff71e24335c24a213c48e19d17a9ecc46f20a
+2026-12-13T19:39:34Z == 1df7a8a2: worktree and install
+2026-12-13T19:39:52Z 1df7a8a2 install exit 0
+2026-12-13T19:39:52Z == 1df7a8a2: the six corpus generators
+2026-12-13T19:39:52Z 1df7a8a2 delimiter-corpus exit 0
+2026-12-13T19:39:53Z 1df7a8a2 exhaustive-corpus exit 0
+2026-12-13T19:39:53Z 1df7a8a2 indented-code-corpus exit 0
+2026-12-13T19:39:53Z 1df7a8a2 leaf-marks-corpus exit 0
+2026-12-13T19:39:53Z 1df7a8a2 reference-corpus exit 0
+2026-12-13T19:39:53Z 1df7a8a2 url-corpus exit 0
+  20000 /work/out/1df7a8a2/corpora/delimiter.jsonl
+  55986 /work/out/1df7a8a2/corpora/exhaustive.jsonl
+   4000 /work/out/1df7a8a2/corpora/indented-code.jsonl
+   2005 /work/out/1df7a8a2/corpora/leaf-marks.jsonl
+   8000 /work/out/1df7a8a2/corpora/reference.jsonl
+  10000 /work/out/1df7a8a2/corpora/url.jsonl
+  99991 total
+2026-12-13T19:39:53Z == 1df7a8a2: the tests #8766 removes, and the gate's unit test
+2026-12-13T19:40:11Z 1df7a8a2 go tests exit 0
+2026-12-13T19:40:11Z == 38030052: worktree and install
+2026-12-13T19:40:19Z 38030052 install exit 0
+2026-12-13T19:40:19Z == 38030052: the six corpus generators
+2026-12-13T19:40:19Z 38030052 delimiter-corpus exit 0
+2026-12-13T19:40:19Z 38030052 exhaustive-corpus exit 0
+2026-12-13T19:40:20Z 38030052 indented-code-corpus exit 0
+2026-12-13T19:40:20Z 38030052 leaf-marks-corpus exit 0
+2026-12-13T19:40:20Z 38030052 reference-corpus exit 0
+2026-12-13T19:40:20Z 38030052 url-corpus exit 0
+  20000 /work/out/38030052/corpora/delimiter.jsonl
+  55986 /work/out/38030052/corpora/exhaustive.jsonl
+   4000 /work/out/38030052/corpora/indented-code.jsonl
+   2005 /work/out/38030052/corpora/leaf-marks.jsonl
+   8000 /work/out/38030052/corpora/reference.jsonl
+  10000 /work/out/38030052/corpora/url.jsonl
+  99991 total
+2026-12-13T19:40:20Z == 38030052: the tests #8766 removes, and the gate's unit test
+2026-12-13T19:40:30Z 38030052 go tests exit 0
+2026-12-13T19:40:30Z == the differential: the baseline against itself, and the reference against the baseline
+2026-12-13T19:42:54Z 1df7a8a2 differential --base 1df7a8a2 exit 1
+2026-12-13T19:45:11Z 38030052 differential --base 1df7a8a2 exit 1
+2026-12-13T19:45:11Z == main's third recapture (8b873693): its own harness, and #8655's merge's harness
+2026-12-13T19:45:24Z recapture3 own harness exit 1
+2026-12-13T19:45:37Z recapture3 harness 8d26bf9c exit 0
+2026-12-13T19:45:37Z == hash the outputs, and compress the large ones
+2026-12-13T19:45:46Z done
