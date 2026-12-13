@@ -917,7 +917,8 @@ function joinedRunReference(
  * reference, or into the character itself where that reference decodes as U+FFFD
  * (./whole-character-references.ts). The mark asks for no low half whose high half the mark before
  * a text of that one character asked for (`highHalfAskedFor`), so the phrasing writes one half of
- * a pair as a reference at most.
+ * a pair as a reference at most. A character outside that stays as it is, its reference decoding
+ * as U+FFFD, has an empty link written between it and the run instead (`emptyLinkBeside`).
  *
  * Where a strong or emphasis written with `*` touches this mark, written with `*` too, their two
  * runs are one, which must close the first and open the second, and turns only
@@ -1049,10 +1050,36 @@ function attentionHandler({ construct, length, marker }: DelimiterRun): Handle &
       after: close.outside,
       before: open.outside && !highHalfAskedFor(parent, index, outsideBefore),
     });
-    return before + between + after;
+    const linkBefore = emptyLinkBeside(beside(parent, index, outsideBefore, -1), head, char, state);
+    const linkAfter = emptyLinkBeside(beside(parent, index, outsideAfter, 1), tail, char, state);
+    return `${linkBefore}${before}${between}${after}${linkAfter}`;
   };
   handle.peek = marker;
   return handle;
+}
+
+/**
+ * An empty link, which the readers keep no node of, for a run of `marker` that forms only beside
+ * whitespace or punctuation where the character `outside` it is neither and stays as it is,
+ * because the readers decode its reference as U+FFFD (`decodesAsReplacement`): its `)` before an
+ * opening run, or its `[` after a closing run, is the punctuation the run needs, and the character
+ * keeps its place. A link cannot stand inside a link's text or a picture's description, so a mark
+ * there gets none.
+ */
+function emptyLinkBeside(outside: number, inside: number, marker: string, state: State): string {
+  if (!decodesAsReplacement(outside) || state.stack.includes("label")) return "";
+  return sidesUnder(engineKind(outside), engineKind(inside), marker).outside ? "[]()" : "";
+}
+
+/** The character `code` beside a mark, whole: where the phrasing handed the mark only one half of
+ *  a surrogate pair, the character the text node at `offset` from the mark ends (-1) or starts (1)
+ *  with. A character the readers decode as U+FFFD is written as it is, so that text is what stands
+ *  beside the run. */
+function beside(parent: Parent | undefined, index: number, code: number, offset: -1 | 1): number {
+  if (parent === undefined || index < 0 || code < 0xd800 || code > 0xdfff) return code;
+  const text = parent.children[index + offset];
+  if (text?.type !== "text") return code;
+  return offset < 0 ? lastCodePoint(text.value) : firstCodePoint(text.value);
 }
 
 /** The marker of a strong or emphasis mark, for the writer option of that name, as

@@ -1164,7 +1164,9 @@ test("astral symbol run edges keep their marks", async ({ browser }) => {
 // strong run right beside U+000B, U+0085 or a noncharacter, keep the character itself in both
 // browser writers, the headless engine's and the live editor's: no writer spells a numeric
 // character reference that the engine decodes as U+FFFD, so the engine and Go each read the
-// character once and no U+FFFD. The mark may be lost; the row holds the character, not the mark.
+// character once and no U+FFFD. The mark over the character may be lost; a character outside every
+// mark keeps each mark's exact range in both readings, since an empty link stands between it and a
+// run that forms only beside whitespace or punctuation.
 // Then the paragraphs that hold `&#xD834;&#xDD1E;` as literal text, inline code with no mark,
 // beside strong or emphasis runs or inside a strong, built as the editor's whole document, keep
 // those sixteen characters and every mark through both writers, as the engine and Go each read
@@ -1217,6 +1219,23 @@ test("characters that decode as U+FFFD are written raw", async ({ browser }) => 
             go: { character: 1, replacement: false },
             reference: false,
           });
+          const declared = REPLACED_DECLARED[at]?.reading;
+          const place = [...(declared?.text ?? "")].indexOf(character);
+          if (
+            declared !== undefined &&
+            !declared.marks.some(([, from, to]) => from <= place && place < to)
+          ) {
+            const exact = { text: declared.text, marks: declared.marks };
+            for (const [reader, reading] of [
+              ["engine", engine[at]],
+              ["Go", go[at]],
+            ] as const) {
+              soft(
+                { text: reading?.text, marks: reading?.marks },
+                `${name}: ${reader}'s reading of the ${writer} writing, the character outside every mark`
+              ).toEqual(exact);
+            }
+          }
           return {
             engine: { codePoints: codePoints(engine[at]?.text), marks: engine[at]?.marks },
             go: { codePoints: codePoints(go[at]?.text), marks: go[at]?.marks },

@@ -68,8 +68,8 @@
  * the same trees Go's
  * `TestAMarkWhoseRunCannotOpenOrCloseBesideU000BOrU0085IsWrittenAsNoMark`
  * (`pmdoc/render_readback_test.go`) holds Go's writer to; one row for each character at the start
- * or end of a mark's words, and controls where the mark is kept; and nine
- * more generated trees in which the browser writers write a run otherwise than Go's writer: two
+ * or end of a mark's words, and controls where the mark is kept; and nine more generated trees in
+ * which the browser writers wrote a run otherwise than the retired Go writer: two
  * touching marks of one type with two markers, a mark the writer must open outside a link or
  * outside another mark so that no junction of its runs stands beside the character, a run of `*`
  * closing after an escaped `_` or opening before a strikethrough's `~~` right beside U+0085, and
@@ -416,11 +416,11 @@ test("characters that decode as U+FFFD are written raw", () => {
   // whose words start or end with punctuation, where a letter would be written as a reference:
   // U+000B, U+0085, and U+1FFFE, which the writer meets one half of its surrogate pair at a time.
   // And one holds U+10FFFF right before a run whose words start with a no-break space, where both
-  // would be written as references. No Markdown spelling of these nineteen reads as its tree in
-  // both readers. Two more hold U+1D11E or U+1F600 alone between two strong runs whose words end
-  // and start with `!`, each of which would ask for the character beside it as a reference: the
-  // first asks for the high half of its surrogate pair, and the second then for nothing, so the
-  // writer meets one half as a reference and joins it with the other into the whole character's.
+  // would be written as references. Two more hold U+1D11E or U+1F600 alone between two strong runs
+  // whose words end and start with `!`, each of which would ask for the character beside it as a
+  // reference: the first asks for the high half of its surrogate pair, and the second then for
+  // nothing, so the writer meets one half as a reference and joins it with the other into the
+  // whole character's.
   const rows = trees.replaced.map(({ name, character, runs, reading }) => ({
     name,
     character,
@@ -436,8 +436,8 @@ test("characters that decode as U+FFFD are written raw", () => {
   });
   expect(inputs, "the input trees that are not their declared paragraphs").toEqual([]);
 
-  // The mark may be lost: beside such a character as it is, a run may open or close for neither
-  // reader, or for one alone.
+  // The mark over the character may be lost: beside such a character as it is, a run may open or
+  // close for neither reader, or for one alone.
   const changed = rows.flatMap(({ name, character, doc }) => {
     const written = engine.serializeMarkdown(doc);
     const reading = readingOf(engine.parseMarkdown(written));
@@ -454,6 +454,25 @@ test("characters that decode as U+FFFD are written raw", () => {
   expect(
     changed,
     "the headless writings that hold a reference a reader decodes as U+FFFD, or that the engine reads without the character once or with U+FFFD"
+  ).toEqual([]);
+
+  // A character outside every mark keeps each mark's exact range too: where the run beside it
+  // forms only beside whitespace or punctuation, an empty link stands between them. Writing the
+  // reading again gives the same bytes.
+  const outside = rows.flatMap(({ name, character, doc, declared }) => {
+    const at = [...declared.text].indexOf(character);
+    if (declared.marks.some(([, from, to]) => from <= at && at < to)) return [];
+    const written = engine.serializeMarkdown(doc);
+    const read = engine.parseMarkdown(written);
+    const again = engine.serializeMarkdown(read);
+    const reading = readingOf(read);
+    return Bun.deepEquals(reading, declared, true) && again === written
+      ? []
+      : [{ name, written, reading, again }];
+  });
+  expect(
+    outside,
+    "the rows whose character stands outside every mark that do not read back as declared, or whose writing is no fixed point"
   ).toEqual([]);
 
   // The paragraphs of the shared trees' `literal` set, each built as the document: inline code
@@ -486,8 +505,8 @@ test("astral symbol run edges keep their marks", () => {
   // the Basic Multilingual Plane, a flag of two regional indicators or a ZWJ sequence alone under
   // strong, emphasis or strikethrough, or under strong and emphasis after a space or a strong
   // space; and an emphasis over U+1F600 or U+1D11E alone, or over U+1F600 and `Zed`, right after
-  // a strong. Goldmark takes U+1F600 and U+1D11E for punctuation and the engine for a letter, so
-  // the run of `*` that joins the strong's to the emphasis's is written between two references.
+  // a strong. The run of `*` that joins the strong's to the emphasis's is written between two
+  // references.
   expectRowsReadBack(trees.astral, "the astral set");
 });
 
@@ -749,9 +768,10 @@ const UNDELIMITABLE_ROWS: readonly UndelimitableRow[] = [
     kept: [["strong", 2, 4]],
     dropped: [],
   },
-  // Marks that go where the runs the writer would write fail, from the generated trees. In a
-  // quote, emphasis and strong held with `_` over U+FEFF, U+000B and `a` right after U+0085, a
-  // byte-order mark being whitespace to micromark: both go, and the strikethroughs stay.
+  // From the generated trees, in a quote: emphasis and strong held with `_` over U+FEFF, U+000B and
+  // `a` right after U+0085, a byte-order mark being whitespace to micromark. Their joined run of `*`
+  // opens before the reference to U+FEFF only after whitespace or punctuation, so an empty link
+  // stands between U+0085 and the run, and every mark keeps its range.
   {
     name: "F 4940",
     block: "blockquote",
@@ -765,12 +785,11 @@ const UNDELIMITABLE_ROWS: readonly UndelimitableRow[] = [
     ],
     kept: [
       ["strike_through", 0, 2],
-      ["strike_through", 8, 9],
-    ],
-    dropped: [
       ["emphasis", 4, 7],
       ["strong", 4, 8],
+      ["strike_through", 8, 9],
     ],
+    dropped: [],
   },
   // In a quote, splitting the enclosing strikethrough across the U+0085/`\` junction lets every
   // mark keep its range without encoding U+0085.
