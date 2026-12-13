@@ -78,6 +78,8 @@ type TreeCheck struct {
 	Conclusion                string
 	IntendedAt                time.Time // database time
 	SendingAt                 time.Time // database time of the latest post or CI send claim
+	RevokedAt                 time.Time
+	RevokedReason             string
 }
 
 const (
@@ -122,6 +124,9 @@ func (b *Bot) treeStep(ctx context.Context, repo string) {
 			}
 			if !active {
 				return pass.retireTreeCheck(ctx, c)
+			}
+			if c.Kind == TreeKindHead && !c.SubjectActive {
+				return pass.revokeTreeCheck(ctx, c)
 			}
 			return pass.resumeTreeCheck(ctx, c, now)
 		})
@@ -253,6 +258,12 @@ func (b *treePass) bindTreeCheck(ctx context.Context, c TreeCheck, now time.Time
 
 func treeCheckPost(c TreeCheck) githubapp.CheckRunPost {
 	p := githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: c.HeadSHA, ExternalID: c.ID.String(), Status: "completed", Conclusion: "success"}
+	if !c.RevokedAt.IsZero() {
+		p.Conclusion = "failure"
+		p.Title = "the tested group of this head was discarded: " + c.RevokedReason
+		p.Summary = p.Title
+		return p
+	}
 	switch c.Verdict {
 	case TreeTestedTree:
 		p.Title = fmt.Sprintf("the tested tree of staging %s", c.Staging)
@@ -367,8 +378,21 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 				return err
 			}
 			changed, err := b.TreeChecks.AdvanceTreeCheck(ctx, c.Repo, c.ID, TreePostSending, next)
-			if err != nil || !changed {
+			if err != nil {
 				return err
+			}
+			if !changed {
+				current, found, err := b.TreeChecks.TreeCheck(ctx, c.Repo, c.ID)
+				if err != nil || !found || current.RevokedAt.IsZero() {
+					return err
+				}
+				title := "the tested group of this head was discarded: " + current.RevokedReason
+				for _, id := range next.CheckRuns {
+					if err := b.Writes.CompleteCheck(ctx, c.Repo, id, "failure", title, title); err != nil {
+						return err
+					}
+				}
+				return b.TreeChecks.RecordTreeReconciled(ctx, c.Repo, c.ID, next.CheckRuns, true)
 			}
 			c = next
 		}
@@ -397,6 +421,17 @@ func (b *treePass) postTreeCheck(ctx context.Context, c TreeCheck) (TreeCheck, e
 	if err != nil {
 		return c, err
 	}
+	fresh, found, err := b.TreeChecks.TreeCheck(ctx, c.Repo, c.ID)
+	if err != nil || !found {
+		if err == nil {
+			err = errors.New("tree-check intent disappeared before posting")
+		}
+		return c, err
+	}
+	if fresh.State != TreePostSending || fresh.Claimant != c.Claimant {
+		return c, errors.New("tree-check posting claim changed")
+	}
+	c = fresh
 	if len(ids) == 0 {
 		id, err := b.Writes.PostCheck(ctx, c.Repo, treeCheckPost(c))
 		if err != nil {
@@ -407,6 +442,22 @@ func (b *treePass) postTreeCheck(ctx context.Context, c TreeCheck) (TreeCheck, e
 		}
 		ids = []int64{id}
 	}
+	fresh, found, err = b.TreeChecks.TreeCheck(ctx, c.Repo, c.ID)
+	if err != nil || !found {
+		if err == nil {
+			err = errors.New("tree-check intent disappeared after posting")
+		}
+		return c, err
+	}
+	if !fresh.RevokedAt.IsZero() {
+		title := "the tested group of this head was discarded: " + fresh.RevokedReason
+		for _, id := range ids {
+			if err := b.Writes.CompleteCheck(ctx, c.Repo, id, "failure", title, title); err != nil {
+				return c, err
+			}
+		}
+	}
+	c = fresh
 	slices.Sort(ids)
 	c.CheckRuns = slices.Compact(ids)
 	c.CheckRun = c.CheckRuns[0]
@@ -466,6 +517,27 @@ func (b *treePass) retireTreeCheck(ctx context.Context, c TreeCheck) error {
 	return b.TreeChecks.RecordTreeReconciled(ctx, c.Repo, c.ID, c.CheckRuns, false)
 }
 
+func (b *treePass) revokeTreeCheck(ctx context.Context, c TreeCheck) error {
+	runs, err := b.TreeGitHub.TreeCheckRuns(ctx, c.Repo, c.HeadSHA, "merge-bot", c.ID.String())
+	if err != nil {
+		return err
+	}
+	ids := slices.Clone(c.CheckRuns)
+	if c.CheckRun != 0 {
+		ids = append(ids, c.CheckRun)
+	}
+	for _, run := range runs {
+		ids = append(ids, run.ID)
+	}
+	slices.Sort(ids)
+	for _, id := range slices.Compact(ids) {
+		if err := b.Writes.CompleteCheck(ctx, c.Repo, id, "failure", "staging discarded", "staging discarded"); err != nil {
+			return err
+		}
+	}
+	return b.TreeChecks.RevokeTreeCheck(ctx, c.Repo, c.ID)
+}
+
 func (b *treePass) reconcileTreeCheck(ctx context.Context, c TreeCheck) error {
 	active, err := b.treeSubjectActive(ctx, c)
 	if err != nil {
@@ -473,6 +545,9 @@ func (b *treePass) reconcileTreeCheck(ctx context.Context, c TreeCheck) error {
 	}
 	if !active {
 		return b.retireTreeCheck(ctx, c)
+	}
+	if c.Kind == TreeKindHead && !c.SubjectActive {
+		return b.revokeTreeCheck(ctx, c)
 	}
 	runs, err := b.TreeGitHub.TreeCheckRuns(ctx, c.Repo, c.HeadSHA, "merge-bot", c.ID.String())
 	if err != nil {

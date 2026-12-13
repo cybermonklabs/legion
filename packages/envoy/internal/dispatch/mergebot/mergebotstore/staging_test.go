@@ -147,6 +147,23 @@ func TestEndStagingRefusesStaleStateAndRollsBackLeftFailure(t *testing.T) {
 		t.Fatalf("untold = %v %v", untold, err)
 	}
 }
+
+func TestPassingLandingVerdictIsRecordedOnlyOnce(t *testing.T) {
+	s, p, g := pushStaging(t)
+	if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
+		t.Fatalf("first verdict = %t %v", ok, err)
+	}
+	var before, after time.Time
+	if err := p.QueryRow(t.Context(), `select tested_at from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); ok || err != nil {
+		t.Fatalf("duplicate verdict = %t %v", ok, err)
+	}
+	if err := p.QueryRow(t.Context(), `select tested_at from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&after); err != nil || !after.Equal(before) {
+		t.Fatalf("tested time moved from %v to %v: %v", before, after, err)
+	}
+}
 func TestMarkPushSentKeepsTheFirstDatabaseTime(t *testing.T) {
 	t.Parallel()
 	s, _, g := pushStaging(t)

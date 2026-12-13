@@ -21,8 +21,8 @@ func (s *Store) NewMergeGroups(ctx context.Context, repo string, limit int) ([]m
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	rows, err := tx.Query(ctx, `select id, sha, members from merge_bot_stagings
-		where repo=$1 and ended_at is not null and ended_mode='land' and verdict in ('passed','lands') and tree_heads_recorded_at is null
-		order by ended_at,id limit $2 for update skip locked`, repo, limit)
+		where repo=$1 and (ended_at is not null or tested_at is not null) and ended_mode='land' and verdict in ('passed','lands') and discarded_at is null and tree_heads_recorded_at is null
+		order by coalesce(tested_at,ended_at),id limit $2 for update skip locked`, repo, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -72,10 +72,36 @@ func (s *Store) NewMergeGroups(ctx context.Context, repo string, limit int) ([]m
 }
 
 func (s *Store) StartTreeCheck(ctx context.Context, c mergebot.TreeCheck) (bool, error) {
-	result, err := s.pool.Exec(ctx, `insert into merge_bot_tree_checks(repo,id,kind,head_sha,head_ref,base_sha,members,verdict,staging,state,check_run,ci_run,ci_sends,conclusion,claimant,number,check_runs,sending_at)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if c.Staging != uuid.Nil {
+		allowed, err := lockStagingAuthority(ctx, tx, c.Repo, c.Staging)
+		if err != nil || !allowed {
+			return false, err
+		}
+	}
+	result, err := tx.Exec(ctx, `insert into merge_bot_tree_checks(repo,id,kind,head_sha,head_ref,base_sha,members,verdict,staging,state,check_run,ci_run,ci_sends,conclusion,claimant,number,check_runs,sending_at)
  values($1,$2,$3,$4,$5,$6,$7,nullif($8,''),$9,$10,nullif($11,0),nullif($12,0),$13,nullif($14,''),$15,$16,coalesce($17,'[]'::jsonb),case when $10='post_sending' then clock_timestamp() end) on conflict do nothing`,
 		c.Repo, c.ID, c.Kind, c.HeadSHA, c.HeadRef, c.BaseSHA, queueEntryRowsOf(c.Members), c.Verdict, optionalUUID(c.Staging), c.State, c.CheckRun, c.CIRun, c.CISends, c.Conclusion, optionalUUID(c.Claimant), c.Number, c.CheckRuns)
-	return result.RowsAffected() == 1, err
+	if err != nil || result.RowsAffected() != 1 {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func lockStagingAuthority(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID) (bool, error) {
+	var marker int
+	err := tx.QueryRow(ctx, `select 1 from merge_bot_stagings where repo=$1 and id=$2 and discarded_at is null and verdict in ('passed','lands') for share`, repo, id).Scan(&marker)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 func optionalUUID(id uuid.UUID) any {
 	if id == uuid.Nil {
@@ -109,14 +135,14 @@ func queueEntriesOf(rows []queueEntryRow) []mergebot.QueueEntry {
 }
 
 const treeCheckColumns = `c.repo,c.id,c.kind,c.head_sha,c.head_ref,c.base_sha,c.members,coalesce(c.verdict,''),c.staging,c.state,
- coalesce(c.check_run,0),coalesce(c.ci_run,0),c.ci_sends,coalesce(c.conclusion,''),c.intended_at,c.sending_at,c.claimant,c.number,c.check_runs`
+ coalesce(c.check_run,0),coalesce(c.ci_run,0),c.ci_sends,coalesce(c.conclusion,''),c.intended_at,c.sending_at,c.claimant,c.number,c.check_runs,c.revoked_at,coalesce(c.revoked_reason,'')`
 
 func scanTreeCheck(row pgx.Row, now *time.Time) (mergebot.TreeCheck, error) {
 	var c mergebot.TreeCheck
 	var members []queueEntryRow
 	var staging, claimant *uuid.UUID
-	var sending *time.Time
-	err := row.Scan(now, &c.SubjectActive, &c.Repo, &c.ID, &c.Kind, &c.HeadSHA, &c.HeadRef, &c.BaseSHA, &members, &c.Verdict, &staging, &c.State, &c.CheckRun, &c.CIRun, &c.CISends, &c.Conclusion, &c.IntendedAt, &sending, &claimant, &c.Number, &c.CheckRuns)
+	var sending, revoked *time.Time
+	err := row.Scan(now, &c.SubjectActive, &c.Repo, &c.ID, &c.Kind, &c.HeadSHA, &c.HeadRef, &c.BaseSHA, &members, &c.Verdict, &staging, &c.State, &c.CheckRun, &c.CIRun, &c.CISends, &c.Conclusion, &c.IntendedAt, &sending, &claimant, &c.Number, &c.CheckRuns, &revoked, &c.RevokedReason)
 	c.Members = queueEntriesOf(members)
 	if staging != nil {
 		c.Staging = *staging
@@ -127,16 +153,31 @@ func scanTreeCheck(row pgx.Row, now *time.Time) (mergebot.TreeCheck, error) {
 	if sending != nil {
 		c.SendingAt = *sending
 	}
+	if revoked != nil {
+		c.RevokedAt = *revoked
+	}
 	return c, err
 }
 
 // Both work queues use the same database-time subject lifetime.
 // received_at uses the merge-group row's now() default.
-const treeCheckSubjectActiveSQL = `case when c.kind='head' then true else exists(
+const treeCheckSubjectActiveSQL = `case when c.kind='head' then exists(
+ select 1 from merge_bot_stagings s where s.repo=c.repo and s.id=c.staging
+ and s.verdict in ('passed','lands') and s.discarded_at is null and (s.ended_at is not null or s.tested_at is not null)
+ ) else exists(
  select 1 from merge_window_merge_groups g where g.repo=c.repo and g.head_sha=c.head_sha and g.destroyed_at is null
  and coalesce(g.received_at,(select min(q.read_at) from merge_bot_queue_reads q where q.repo=c.repo
  and q.groups @> jsonb_build_array(jsonb_build_object('group_sha',c.head_sha))))>clock_timestamp()-$3::bigint*interval '1 microsecond'
  ) end`
+
+func (s *Store) TreeCheck(ctx context.Context, repo string, id uuid.UUID) (mergebot.TreeCheck, bool, error) {
+	var now time.Time
+	c, err := scanTreeCheck(s.pool.QueryRow(ctx, `select clock_timestamp(),`+treeCheckSubjectActiveSQL+`,`+treeCheckColumns+` from merge_bot_tree_checks c where c.repo=$1 and c.id=$2`, repo, id, mergebot.OutcomeReach.Microseconds()), &now)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return mergebot.TreeCheck{}, false, nil
+	}
+	return c, err == nil, err
+}
 
 // UnfinishedTreeChecks rotates a bounded batch and omits subjects already retired.
 func (s *Store) UnfinishedTreeChecks(ctx context.Context, repo string, limit int) ([]mergebot.TreeCheck, time.Time, error) {
@@ -158,7 +199,18 @@ func (s *Store) UnfinishedTreeChecks(ctx context.Context, repo string, limit int
 // AdvanceTreeCheck compares the source state; sending counts and timestamps belong to this write.
 // Reopening a CI send also compares the observed send generation: the same state can recur.
 func (s *Store) AdvanceTreeCheck(ctx context.Context, repo string, id uuid.UUID, from mergebot.TreeCheckState, to mergebot.TreeCheck) (bool, error) {
-	result, err := s.pool.Exec(ctx, `update merge_bot_tree_checks set members=$4,verdict=nullif($5,''),staging=$6,state=$7,
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if from == mergebot.TreeBinding && to.Staging != uuid.Nil {
+		allowed, err := lockStagingAuthority(ctx, tx, repo, to.Staging)
+		if err != nil || !allowed {
+			return false, err
+		}
+	}
+	result, err := tx.Exec(ctx, `update merge_bot_tree_checks set members=$4,verdict=nullif($5,''),staging=$6,state=$7,
  check_run=least(check_run,nullif($8,0)),ci_run=coalesce(ci_run,nullif($9,0)),conclusion=coalesce(conclusion,nullif($10,'')),
  ci_sends=case when $3='ci_intended' and $7='ci_sending' then ci_sends+1 else ci_sends end,
  sending_at=case when $7 in ('ci_sending','post_sending') and ($7<>$3 or $7='post_sending') then clock_timestamp() else sending_at end,
@@ -169,9 +221,16 @@ func (s *Store) AdvanceTreeCheck(ctx context.Context, repo string, id uuid.UUID,
  where repo=$1 and id=$2 and state=$3 and
  ($3<>'post_sending' or ($7<>'post_sending' and claimant=$11) or
  ($7='post_sending' and coalesce(sending_at,'-infinity'::timestamptz)<=clock_timestamp()-$13::bigint*interval '1 microsecond'))
- and ($7<>'ci_intended' or $3 not in ('ci_sending','ci_dispatched') or ci_sends=$14)`,
+ and ($7<>'ci_intended' or $3 not in ('ci_sending','ci_dispatched') or ci_sends=$14)
+ and (revoked_at is null or $10='' or $10='failure')`,
 		repo, id, from, queueEntryRowsOf(to.Members), to.Verdict, optionalUUID(to.Staging), to.State, to.CheckRun, to.CIRun, to.Conclusion, optionalUUID(to.Claimant), to.CheckRuns, mergebot.PostClaimGrace.Microseconds(), to.CISends)
-	return result.RowsAffected() == 1, err
+	if err != nil || result.RowsAffected() != 1 {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *Store) QueueReadHolding(ctx context.Context, repo, groupSHA string) (mergebot.QueueRead, bool, error) {
@@ -227,13 +286,13 @@ func (s *Store) PassedStagingFor(ctx context.Context, repo string, members []mer
 		}
 		var staging mergebot.Staging
 		var entries []memberRow
-		err = s.pool.QueryRow(ctx, `select s.repo,s.id,s.group_id,s.base_sha,s.members,s.sha,s.tree,s.commits,s.verdict,s.started_at,s.ended_at
+		err = s.pool.QueryRow(ctx, `select s.repo,s.id,s.group_id,s.base_sha,s.members,s.sha,s.tree,s.commits,s.verdict,s.started_at,coalesce(s.tested_at,s.ended_at)
    from merge_bot_staging_prefixes p join merge_bot_stagings s on s.repo=p.repo and s.id=p.staging
-   where p.repo=$1 and p.prefix_key=$2::jsonb::text and p.is_whole=$3 and s.ended_at is not null and s.verdict in ('passed','lands')
-   and ($4::timestamptz is null or s.ended_at>$4) and s.ended_at<=$5
+   where p.repo=$1 and p.prefix_key=$2::jsonb::text and p.is_whole=$3 and coalesce(s.tested_at,s.ended_at) is not null and s.verdict in ('passed','lands') and s.discarded_at is null
+   and ($4::timestamptz is null or coalesce(s.tested_at,s.ended_at)>$4) and coalesce(s.tested_at,s.ended_at)<=$5
    and ($3 or (
      select count(queued.position)=jsonb_array_length(s.members)-$7::int
-       and coalesce(bool_and(coalesce(queued.started_at>s.ended_at and queued.position>queued.previous_position,false)),false)
+       and coalesce(bool_and(coalesce(queued.started_at>coalesce(s.tested_at,s.ended_at) and queued.position>queued.previous_position,false)),false)
      from (
        select stay.position,stay.started_at,lag(stay.position,1,$7::int) over(order by member.ordinal) previous_position
        from jsonb_array_elements(s.members) with ordinality member(value,ordinal)
@@ -243,7 +302,7 @@ func (s *Store) PassedStagingFor(ctx context.Context, repo string, members []mer
        where member.ordinal>$7::int
      ) queued
    ))
-   order by s.ended_at desc,s.id desc limit 1`, repo, key, whole, after, at, suffixes, len(members)).Scan(&staging.Repo, &staging.ID, &staging.Group, &staging.BaseSHA, &entries, &staging.SHA, &staging.Tree, &staging.Commits, &staging.Verdict, &staging.StartedAt, &staging.EndedAt)
+   order by coalesce(s.tested_at,s.ended_at) desc,s.id desc limit 1`, repo, key, whole, after, at, suffixes, len(members)).Scan(&staging.Repo, &staging.ID, &staging.Group, &staging.BaseSHA, &entries, &staging.SHA, &staging.Tree, &staging.Commits, &staging.Verdict, &staging.StartedAt, &staging.EndedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = nil
 			continue
@@ -339,5 +398,10 @@ func (s *Store) RecordTreeReconciled(ctx context.Context, repo string, id uuid.U
  check_runs=(select coalesce(jsonb_agg(id order by id),'[]'::jsonb) from
  (select distinct value::bigint id from jsonb_array_elements_text(check_runs||coalesce($3,'[]'::jsonb))) ids),
  check_run=least(check_run,nullif($4,0)),reconcile_active=reconcile_active and $5 where repo=$1 and id=$2`, repo, id, checks, first, active)
+	return err
+}
+
+func (s *Store) RevokeTreeCheck(ctx context.Context, repo string, id uuid.UUID) error {
+	_, err := s.pool.Exec(ctx, `update merge_bot_tree_checks set conclusion='failure', state='done' where repo=$1 and id=$2`, repo, id)
 	return err
 }

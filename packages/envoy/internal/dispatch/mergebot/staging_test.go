@@ -261,6 +261,23 @@ func (r *stagingRig) first(t *testing.T) mergebot.Staging {
 	return all[0]
 }
 
+func TestPassedLandStagingRemainsInFlightUntilLandingEnds(t *testing.T) {
+	r := newStagingRig(t)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	r.step(t)
+	staging := r.first(t)
+	if staging.Verdict != mergebot.StagingPassed || !staging.EndedAt.IsZero() {
+		t.Fatalf("passing land staging = %+v, want a passed in-flight staging", staging)
+	}
+	active, _, found, err := r.s.InFlightStaging(t.Context(), stagingRepo)
+	if err != nil || !found || active.ID != staging.ID {
+		t.Fatalf("in-flight staging = %+v, %t, %v", active, found, err)
+	}
+	r.step(t)
+	if all := r.all(t); len(all) != 1 {
+		t.Fatalf("started another staging before landing finished: %+v", all)
+	}
+}
 
 func TestMergeBotStagingTakesOnlyTheRunOnItsOwnRef(t *testing.T) {
 	t.Parallel()

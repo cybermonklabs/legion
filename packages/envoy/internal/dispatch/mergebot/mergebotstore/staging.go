@@ -295,7 +295,10 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 				return false, err
 			}
 		}
-		if _, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,halves=$4,hold_count=0,cooldown_count=$5,ended_at=now(),ended_mode=$6 where repo=$1 and id=$2`, repo, id, verdict, halves, count, mode); err != nil {
+		tag, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,halves=$4,hold_count=0,cooldown_count=$5,
+			ended_at=case when $6='land' and $3 in ('passed','lands') then null else now() end,
+			tested_at=case when $3 in ('passed','lands') then now() else tested_at end,ended_mode=$6 where repo=$1 and id=$2 and verdict is null`, repo, id, verdict, halves, count, mode)
+		if err != nil || tag.RowsAffected() != 1 {
 			return false, err
 		}
 		for _, l := range left {

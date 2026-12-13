@@ -70,10 +70,12 @@ type TreeCheckStore interface {
 	ClaimTreeStep(ctx context.Context, repo string, interval time.Duration) (bool, error)
 	NewMergeGroups(ctx context.Context, repo string, limit int) ([]MergeGroup, error)
 	StartTreeCheck(ctx context.Context, c TreeCheck) (bool, error)
+	TreeCheck(ctx context.Context, repo string, id uuid.UUID) (TreeCheck, bool, error)
 	UnfinishedTreeChecks(ctx context.Context, repo string, limit int) ([]TreeCheck, time.Time, error)
 	AdvanceTreeCheck(ctx context.Context, repo string, id uuid.UUID, from TreeCheckState, to TreeCheck) (bool, error)
 	QueueReadHolding(ctx context.Context, repo, groupSHA string) (QueueRead, bool, error)
 	PassedStagingFor(ctx context.Context, repo string, members []Member, at time.Time) (exact, prefix Staging, hasExact, hasPrefix bool, err error)
 	TreeChecksToReconcile(ctx context.Context, repo string, limit int) ([]TreeCheck, time.Time, error)
 	RecordTreeReconciled(ctx context.Context, repo string, id uuid.UUID, checks []int64, active bool) error
+	RevokeTreeCheck(ctx context.Context, repo string, id uuid.UUID) error
 }
