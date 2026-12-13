@@ -1,0 +1,2206 @@
+[
+  {
+    "key": "[{\"file\":\"p1.json\",\"id\":\"bullet/sublist-sibling|k1-close-pre|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "attrs": {
+                        "value": "</pre>"
+                      },
+                      "type": "html"
+                    }
+                  ],
+                  "type": "paragraph"
+                },
+                {
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "attrs": {
+                        "checked": null,
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false
+                      },
+                      "content": [
+                        {
+                          "attrs": {},
+                          "content": [
+                            {
+                              "text": "Bravo",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        }
+                      ],
+                      "type": "list_item"
+                    }
+                  ],
+                  "type": "bullet_list"
+                }
+              ],
+              "type": "list_item"
+            },
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Charlie",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "bullet_list"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "* </pre>\n  * Bravo\n* Charlie\n",
+    "baselineMarkdown": "- </pre>\n  - Bravo\n- Charlie\n"
+  },
+  {
+    "key": "[{\"file\":\"p3.json\",\"id\":\"bullet/sibling|u-pre|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "attrs": {
+                        "value": "<pre"
+                      },
+                      "type": "html"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            },
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Charlie",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "bullet_list"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "* <pre\n* Charlie\n",
+    "baselineMarkdown": "- <pre\n- Charlie\n"
+  },
+  {
+    "key": "[{\"file\":\"p3.json\",\"id\":\"footnote/para|u-script|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {},
+          "content": [
+            {
+              "text": "Text",
+              "type": "text"
+            },
+            {
+              "attrs": {
+                "label": "z"
+              },
+              "type": "footnote_reference"
+            },
+            {
+              "text": ".",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "attrs": {
+            "label": "z"
+          },
+          "content": [
+            {
+              "attrs": {},
+              "content": [
+                {
+                  "attrs": {
+                    "value": "<script"
+                  },
+                  "type": "html"
+                }
+              ],
+              "type": "paragraph"
+            }
+          ],
+          "type": "footnote_definition"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "Text[^z].\n\n[^z]: <script\n",
+    "baselineMarkdown": "Text[^z].\n\n[^z]: <script\n"
+  },
+  {
+    "key": "[{\"file\":\"p1.json\",\"id\":\"bullet/sibling|k1-pre|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "attrs": {
+                        "value": "<pre>"
+                      },
+                      "type": "html"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            },
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Charlie",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "bullet_list"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "* <pre>\n* Charlie\n",
+    "baselineMarkdown": "- <pre>\n- Charlie\n"
+  },
+  {
+    "key": "[{\"file\":\"p1.json\",\"id\":\"bullet/sibling|k1-script|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "attrs": {
+                        "value": "<script>"
+                      },
+                      "type": "html"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            },
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Charlie",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "bullet_list"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "* <script>\n* Charlie\n",
+    "baselineMarkdown": "- <script>\n- Charlie\n"
+  },
+  {
+    "key": "[{\"file\":\"p1.json\",\"id\":\"bullet/later-item-sublist|k1-close-pre|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Alpha",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            },
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "attrs": {
+                        "value": "</pre>"
+                      },
+                      "type": "html"
+                    }
+                  ],
+                  "type": "paragraph"
+                },
+                {
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "attrs": {
+                        "checked": null,
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false
+                      },
+                      "content": [
+                        {
+                          "attrs": {},
+                          "content": [
+                            {
+                              "text": "Bravo",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        }
+                      ],
+                      "type": "list_item"
+                    }
+                  ],
+                  "type": "bullet_list"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "bullet_list"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "* Alpha\n* </pre>\n  * Bravo\n",
+    "baselineMarkdown": "- Alpha\n- </pre>\n  - Bravo\n"
+  },
+  {
+    "key": "[{\"file\":\"p1.json\",\"id\":\"ordered/sublist-sibling|k1-close-pre|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "order": 1,
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "attrs": {
+                        "value": "</pre>"
+                      },
+                      "type": "html"
+                    }
+                  ],
+                  "type": "paragraph"
+                },
+                {
+                  "attrs": {
+                    "order": 1,
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "attrs": {
+                        "checked": null,
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false
+                      },
+                      "content": [
+                        {
+                          "attrs": {},
+                          "content": [
+                            {
+                              "text": "Bravo",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        }
+                      ],
+                      "type": "list_item"
+                    }
+                  ],
+                  "type": "ordered_list"
+                }
+              ],
+              "type": "list_item"
+            },
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Charlie",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "ordered_list"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "1. </pre>\n   1. Bravo\n2. Charlie\n",
+    "baselineMarkdown": "1. </pre>\n   1. Bravo\n2. Charlie\n"
+  },
+  {
+    "key": "[{\"file\":\"p1.json\",\"id\":\"ordered/sibling|k1-pre|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "order": 1,
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "attrs": {
+                        "value": "<pre>"
+                      },
+                      "type": "html"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            },
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Charlie",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "ordered_list"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "1. <pre>\n2. Charlie\n",
+    "baselineMarkdown": "1. <pre>\n2. Charlie\n"
+  },
+  {
+    "key": "[{\"file\":\"p1.json\",\"id\":\"ordered/sibling|k1-script|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "order": 1,
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "attrs": {
+                        "value": "<script>"
+                      },
+                      "type": "html"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            },
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Charlie",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "ordered_list"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "1. <script>\n2. Charlie\n",
+    "baselineMarkdown": "1. <script>\n2. Charlie\n"
+  },
+  {
+    "key": "[{\"file\":\"p1.json\",\"id\":\"quote/bullet-sublist|k1-close-pre|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {},
+          "content": [
+            {
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {
+                    "checked": null,
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "attrs": {},
+                      "content": [
+                        {
+                          "attrs": {
+                            "value": "</pre>"
+                          },
+                          "type": "html"
+                        }
+                      ],
+                      "type": "paragraph"
+                    },
+                    {
+                      "attrs": {
+                        "spread": false
+                      },
+                      "content": [
+                        {
+                          "attrs": {
+                            "checked": null,
+                            "label": "•",
+                            "listType": "bullet",
+                            "spread": false
+                          },
+                          "content": [
+                            {
+                              "attrs": {},
+                              "content": [
+                                {
+                                  "text": "Bravo",
+                                  "type": "text"
+                                }
+                              ],
+                              "type": "paragraph"
+                            }
+                          ],
+                          "type": "list_item"
+                        }
+                      ],
+                      "type": "bullet_list"
+                    }
+                  ],
+                  "type": "list_item"
+                },
+                {
+                  "attrs": {
+                    "checked": null,
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "attrs": {},
+                      "content": [
+                        {
+                          "text": "Charlie",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "paragraph"
+                    }
+                  ],
+                  "type": "list_item"
+                }
+              ],
+              "type": "bullet_list"
+            }
+          ],
+          "type": "blockquote"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "> * </pre>\n>   * Bravo\n> * Charlie\n",
+    "baselineMarkdown": "> - </pre>\n>   - Bravo\n> - Charlie\n"
+  },
+  {
+    "key": "[{\"file\":\"p1.json\",\"id\":\"ordered/nested-sublist|k1-close-pre|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "order": 1,
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Alpha",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                },
+                {
+                  "attrs": {
+                    "order": 1,
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "attrs": {
+                        "checked": null,
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false
+                      },
+                      "content": [
+                        {
+                          "attrs": {},
+                          "content": [
+                            {
+                              "attrs": {
+                                "value": "</pre>"
+                              },
+                              "type": "html"
+                            }
+                          ],
+                          "type": "paragraph"
+                        },
+                        {
+                          "attrs": {
+                            "order": 1,
+                            "spread": false
+                          },
+                          "content": [
+                            {
+                              "attrs": {
+                                "checked": null,
+                                "label": "•",
+                                "listType": "bullet",
+                                "spread": false
+                              },
+                              "content": [
+                                {
+                                  "attrs": {},
+                                  "content": [
+                                    {
+                                      "text": "Bravo",
+                                      "type": "text"
+                                    }
+                                  ],
+                                  "type": "paragraph"
+                                }
+                              ],
+                              "type": "list_item"
+                            }
+                          ],
+                          "type": "ordered_list"
+                        }
+                      ],
+                      "type": "list_item"
+                    }
+                  ],
+                  "type": "ordered_list"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "ordered_list"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "1. Alpha\n   1. </pre>\n      1. Bravo\n",
+    "baselineMarkdown": "1. Alpha\n   1. </pre>\n      1. Bravo\n"
+  },
+  {
+    "key": "[{\"file\":\"p1.json\",\"id\":\"footnote/para|k1-pre|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {},
+          "content": [
+            {
+              "text": "Text",
+              "type": "text"
+            },
+            {
+              "attrs": {
+                "label": "z"
+              },
+              "type": "footnote_reference"
+            },
+            {
+              "text": ".",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "attrs": {
+            "label": "z"
+          },
+          "content": [
+            {
+              "attrs": {},
+              "content": [
+                {
+                  "attrs": {
+                    "value": "<pre>"
+                  },
+                  "type": "html"
+                }
+              ],
+              "type": "paragraph"
+            }
+          ],
+          "type": "footnote_definition"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "Text[^z].\n\n[^z]: <pre>\n",
+    "baselineMarkdown": "Text[^z].\n\n[^z]: <pre>\n"
+  },
+  {
+    "key": "[{\"file\":\"p1.json\",\"id\":\"footnote/para|k1-script|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {},
+          "content": [
+            {
+              "text": "Text",
+              "type": "text"
+            },
+            {
+              "attrs": {
+                "label": "z"
+              },
+              "type": "footnote_reference"
+            },
+            {
+              "text": ".",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "attrs": {
+            "label": "z"
+          },
+          "content": [
+            {
+              "attrs": {},
+              "content": [
+                {
+                  "attrs": {
+                    "value": "<script>"
+                  },
+                  "type": "html"
+                }
+              ],
+              "type": "paragraph"
+            }
+          ],
+          "type": "footnote_definition"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "Text[^z].\n\n[^z]: <script>\n",
+    "baselineMarkdown": "Text[^z].\n\n[^z]: <script>\n"
+  },
+  {
+    "key": "[{\"file\":\"p3.json\",\"id\":\"bullet/sibling|u-comment|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "attrs": {
+                        "value": "<!-- c"
+                      },
+                      "type": "html"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            },
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Charlie",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "bullet_list"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "* <!-- c\n* Charlie\n",
+    "baselineMarkdown": "- <!-- c\n- Charlie\n"
+  },
+  {
+    "key": "[{\"file\":\"p3.json\",\"id\":\"bullet/sibling|u-pi|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "attrs": {
+                        "value": "<?x"
+                      },
+                      "type": "html"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            },
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Charlie",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "bullet_list"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "* <?x\n* Charlie\n",
+    "baselineMarkdown": "- <?x\n- Charlie\n"
+  },
+  {
+    "key": "[{\"file\":\"p3.json\",\"id\":\"bullet/sibling|u-cdata|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "attrs": {
+                        "value": "<![CDATA[x"
+                      },
+                      "type": "html"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            },
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Charlie",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "bullet_list"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "* <![CDATA[x\n* Charlie\n",
+    "baselineMarkdown": "- <![CDATA[x\n- Charlie\n"
+  },
+  {
+    "key": "[{\"file\":\"p3.json\",\"id\":\"bullet/sibling|u-decl|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "attrs": {
+                        "value": "<!X"
+                      },
+                      "type": "html"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            },
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Charlie",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "bullet_list"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "* <!X\n* Charlie\n",
+    "baselineMarkdown": "- <!X\n- Charlie\n"
+  },
+  {
+    "key": "[{\"file\":\"p3.json\",\"id\":\"bullet/sibling|u-script|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "attrs": {
+                        "value": "<script"
+                      },
+                      "type": "html"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            },
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Charlie",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "bullet_list"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "* <script\n* Charlie\n",
+    "baselineMarkdown": "- <script\n- Charlie\n"
+  },
+  {
+    "key": "[{\"file\":\"p3.json\",\"id\":\"ordered/sibling|u-comment|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "order": 1,
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "attrs": {
+                        "value": "<!-- c"
+                      },
+                      "type": "html"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            },
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Charlie",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "ordered_list"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "1. <!-- c\n2. Charlie\n",
+    "baselineMarkdown": "1. <!-- c\n2. Charlie\n"
+  },
+  {
+    "key": "[{\"file\":\"p3.json\",\"id\":\"ordered/sibling|u-pi|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "order": 1,
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "attrs": {
+                        "value": "<?x"
+                      },
+                      "type": "html"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            },
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Charlie",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "ordered_list"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "1. <?x\n2. Charlie\n",
+    "baselineMarkdown": "1. <?x\n2. Charlie\n"
+  },
+  {
+    "key": "[{\"file\":\"p3.json\",\"id\":\"ordered/sibling|u-cdata|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "order": 1,
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "attrs": {
+                        "value": "<![CDATA[x"
+                      },
+                      "type": "html"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            },
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Charlie",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "ordered_list"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "1. <![CDATA[x\n2. Charlie\n",
+    "baselineMarkdown": "1. <![CDATA[x\n2. Charlie\n"
+  },
+  {
+    "key": "[{\"file\":\"p3.json\",\"id\":\"ordered/sibling|u-decl|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "order": 1,
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "attrs": {
+                        "value": "<!X"
+                      },
+                      "type": "html"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            },
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Charlie",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "ordered_list"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "1. <!X\n2. Charlie\n",
+    "baselineMarkdown": "1. <!X\n2. Charlie\n"
+  },
+  {
+    "key": "[{\"file\":\"p3.json\",\"id\":\"ordered/sibling|u-pre|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "order": 1,
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "attrs": {
+                        "value": "<pre"
+                      },
+                      "type": "html"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            },
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Charlie",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "ordered_list"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "1. <pre\n2. Charlie\n",
+    "baselineMarkdown": "1. <pre\n2. Charlie\n"
+  },
+  {
+    "key": "[{\"file\":\"p3.json\",\"id\":\"ordered/sibling|u-script|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "order": 1,
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "attrs": {
+                        "value": "<script"
+                      },
+                      "type": "html"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            },
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Charlie",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "ordered_list"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "1. <script\n2. Charlie\n",
+    "baselineMarkdown": "1. <script\n2. Charlie\n"
+  },
+  {
+    "key": "[{\"file\":\"p3.json\",\"id\":\"footnote/para|u-comment|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {},
+          "content": [
+            {
+              "text": "Text",
+              "type": "text"
+            },
+            {
+              "attrs": {
+                "label": "z"
+              },
+              "type": "footnote_reference"
+            },
+            {
+              "text": ".",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "attrs": {
+            "label": "z"
+          },
+          "content": [
+            {
+              "attrs": {},
+              "content": [
+                {
+                  "attrs": {
+                    "value": "<!-- c"
+                  },
+                  "type": "html"
+                }
+              ],
+              "type": "paragraph"
+            }
+          ],
+          "type": "footnote_definition"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "Text[^z].\n\n[^z]: <!-- c\n",
+    "baselineMarkdown": "Text[^z].\n\n[^z]: <!-- c\n"
+  },
+  {
+    "key": "[{\"file\":\"p3.json\",\"id\":\"footnote/para|u-pi|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {},
+          "content": [
+            {
+              "text": "Text",
+              "type": "text"
+            },
+            {
+              "attrs": {
+                "label": "z"
+              },
+              "type": "footnote_reference"
+            },
+            {
+              "text": ".",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "attrs": {
+            "label": "z"
+          },
+          "content": [
+            {
+              "attrs": {},
+              "content": [
+                {
+                  "attrs": {
+                    "value": "<?x"
+                  },
+                  "type": "html"
+                }
+              ],
+              "type": "paragraph"
+            }
+          ],
+          "type": "footnote_definition"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "Text[^z].\n\n[^z]: <?x\n",
+    "baselineMarkdown": "Text[^z].\n\n[^z]: <?x\n"
+  },
+  {
+    "key": "[{\"file\":\"p3.json\",\"id\":\"footnote/para|u-cdata|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {},
+          "content": [
+            {
+              "text": "Text",
+              "type": "text"
+            },
+            {
+              "attrs": {
+                "label": "z"
+              },
+              "type": "footnote_reference"
+            },
+            {
+              "text": ".",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "attrs": {
+            "label": "z"
+          },
+          "content": [
+            {
+              "attrs": {},
+              "content": [
+                {
+                  "attrs": {
+                    "value": "<![CDATA[x"
+                  },
+                  "type": "html"
+                }
+              ],
+              "type": "paragraph"
+            }
+          ],
+          "type": "footnote_definition"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "Text[^z].\n\n[^z]: <![CDATA[x\n",
+    "baselineMarkdown": "Text[^z].\n\n[^z]: <![CDATA[x\n"
+  },
+  {
+    "key": "[{\"file\":\"p3.json\",\"id\":\"footnote/para|u-decl|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {},
+          "content": [
+            {
+              "text": "Text",
+              "type": "text"
+            },
+            {
+              "attrs": {
+                "label": "z"
+              },
+              "type": "footnote_reference"
+            },
+            {
+              "text": ".",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "attrs": {
+            "label": "z"
+          },
+          "content": [
+            {
+              "attrs": {},
+              "content": [
+                {
+                  "attrs": {
+                    "value": "<!X"
+                  },
+                  "type": "html"
+                }
+              ],
+              "type": "paragraph"
+            }
+          ],
+          "type": "footnote_definition"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "Text[^z].\n\n[^z]: <!X\n",
+    "baselineMarkdown": "Text[^z].\n\n[^z]: <!X\n"
+  },
+  {
+    "key": "[{\"file\":\"p3.json\",\"id\":\"footnote/para|u-pre|alone\"}]",
+    "tree": {
+      "content": [
+        {
+          "attrs": {},
+          "content": [
+            {
+              "text": "Text",
+              "type": "text"
+            },
+            {
+              "attrs": {
+                "label": "z"
+              },
+              "type": "footnote_reference"
+            },
+            {
+              "text": ".",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "attrs": {
+            "label": "z"
+          },
+          "content": [
+            {
+              "attrs": {},
+              "content": [
+                {
+                  "attrs": {
+                    "value": "<pre"
+                  },
+                  "type": "html"
+                }
+              ],
+              "type": "paragraph"
+            }
+          ],
+          "type": "footnote_definition"
+        }
+      ],
+      "type": "doc"
+    },
+    "browserMarkdown": "Text[^z].\n\n[^z]: <pre\n",
+    "baselineMarkdown": "Text[^z].\n\n[^z]: <pre\n"
+  },
+  {
+    "key": "paired-5",
+    "tree": {
+      "content": [
+        {
+          "attrs": {},
+          "content": [
+            {
+              "attrs": {
+                "value": "<span data-proof=\"comment\" data-id=\"c1\" data-by=\"ai:x\">"
+              },
+              "type": "html"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "attrs": {},
+          "content": [
+            {
+              "text": "After",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        }
+      ],
+      "type": "doc"
+    }
+  },
+  {
+    "key": "paired-6",
+    "tree": {
+      "content": [
+        {
+          "attrs": {},
+          "content": [
+            {
+              "attrs": {
+                "value": "<span data-proof=\"authored\" data-by=\"ai:x\">"
+              },
+              "type": "html"
+            },
+            {
+              "attrs": {
+                "isInline": false
+              },
+              "type": "hardbreak"
+            },
+            {
+              "text": "next",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "attrs": {},
+          "content": [
+            {
+              "text": "After",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        }
+      ],
+      "type": "doc"
+    }
+  },
+  {
+    "key": "paired-7",
+    "tree": {
+      "content": [
+        {
+          "attrs": {},
+          "content": [
+            {
+              "attrs": {
+                "value": "<span data-proof=\"comment\" data-id=\"c1\" data-by=\"ai:x\">"
+              },
+              "type": "html"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "After",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "bullet_list"
+        }
+      ],
+      "type": "doc"
+    }
+  },
+  {
+    "key": "paired-8",
+    "tree": {
+      "content": [
+        {
+          "attrs": {},
+          "content": [
+            {
+              "attrs": {},
+              "content": [
+                {
+                  "attrs": {
+                    "value": "<span data-proof=\"comment\" data-id=\"c1\" data-by=\"ai:x\">"
+                  },
+                  "type": "html"
+                }
+              ],
+              "type": "paragraph"
+            },
+            {
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "attrs": {
+                    "checked": null,
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "attrs": {},
+                      "content": [
+                        {
+                          "text": "After",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "paragraph"
+                    }
+                  ],
+                  "type": "list_item"
+                }
+              ],
+              "type": "bullet_list"
+            }
+          ],
+          "type": "blockquote"
+        }
+      ],
+      "type": "doc"
+    }
+  },
+  {
+    "key": "paired-9",
+    "tree": {
+      "content": [
+        {
+          "attrs": {},
+          "content": [
+            {
+              "attrs": {},
+              "content": [
+                {
+                  "attrs": {
+                    "value": "<span data-proof=\"comment\" data-id=\"c1\" data-by=\"ai:x\">"
+                  },
+                  "type": "html"
+                }
+              ],
+              "type": "paragraph"
+            }
+          ],
+          "type": "blockquote"
+        }
+      ],
+      "type": "doc"
+    }
+  },
+  {
+    "key": "paired-10",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "spread": false
+          },
+          "content": [
+            {
+              "attrs": {
+                "checked": null,
+                "label": "•",
+                "listType": "bullet",
+                "spread": true
+              },
+              "content": [
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "text": "Alpha",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                },
+                {
+                  "attrs": {},
+                  "content": [
+                    {
+                      "attrs": {
+                        "value": "<span data-proof=\"comment\" data-id=\"c1\" data-by=\"ai:x\">"
+                      },
+                      "type": "html"
+                    }
+                  ],
+                  "type": "paragraph"
+                },
+                {
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "attrs": {
+                        "checked": null,
+                        "label": "•",
+                        "listType": "bullet",
+                        "spread": false
+                      },
+                      "content": [
+                        {
+                          "attrs": {},
+                          "content": [
+                            {
+                              "text": "Bravo",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        }
+                      ],
+                      "type": "list_item"
+                    }
+                  ],
+                  "type": "bullet_list"
+                }
+              ],
+              "type": "list_item"
+            }
+          ],
+          "type": "bullet_list"
+        }
+      ],
+      "type": "doc"
+    }
+  },
+  {
+    "key": "paired-11",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "id": "",
+            "level": 1
+          },
+          "content": [
+            {
+              "attrs": {
+                "value": "<span data-proof=\"authored\" data-by=\"ai:x\">"
+              },
+              "type": "html"
+            }
+          ],
+          "type": "heading"
+        }
+      ],
+      "type": "doc"
+    }
+  },
+  {
+    "key": "paired-12",
+    "tree": {
+      "content": [
+        {
+          "attrs": {
+            "id": "",
+            "level": 1
+          },
+          "content": [
+            {
+              "attrs": {
+                "value": "<span data-proof=\"authored\" data-by=\"ai:x\">"
+              },
+              "type": "html"
+            },
+            {
+              "attrs": {
+                "value": "<i>"
+              },
+              "type": "html"
+            }
+          ],
+          "type": "heading"
+        }
+      ],
+      "type": "doc"
+    }
+  }
+]
