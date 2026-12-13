@@ -362,8 +362,10 @@ var writerRows = []writerRow{
 	onBarrierRig("supervise loop: the start authorization", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.st.CheckLaunch(ctx, barrierClaim)
 	}),
+	// The backstop pass's fact names the pod it is due for, as the timer queues it: the barrier
+	// claim's issue, a tree a fact holds, so it waits behind them.
 	onBarrierRig("timer: the backstop pass's PodBackstopDue", nil, func(ctx context.Context, rig *barrierRig) error {
-		_, err := intake.ApplyFact(ctx, rig.pool, "backstop", "barrier-backstop", intake.PodBackstopDue{})
+		_, err := intake.ApplyFact(ctx, rig.pool, "backstop", "barrier-backstop", intake.PodBackstopDue{Issue: barrierClaim.Issue, Role: barrierClaim.Role})
 		return err
 	}),
 	onBarrierRig("timer: the owed-pass timer's OwedPass", nil, func(ctx context.Context, rig *barrierRig) error {
