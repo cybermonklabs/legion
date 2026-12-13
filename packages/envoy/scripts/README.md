@@ -2873,6 +2873,10 @@ A missing sequence, a residual or any other change refuses, and `state.bytes` st
 `envoy-catchup`'s three read subscriptions (`read.session.*.*`, `read.daemon.*` and `read.>`, queue group `envoy-catchup`, one connection) share one handler, so a delivery compares as one subscription-id class where the receiving subscription's pattern matches the subject.
 Every other part of the delivery and its answer stays strict.
 
+A program can read its own durable at startup while its startup publications are stored and delivered to it.
+So in a `CONSUMER.LIST` or `CONSUMER.INFO` answer a program receives during `startup`, the durable's `delivered`, `ack_floor`, `num_ack_pending`, `num_pending` and `num_redelivered` compare as equal only when, in each run, they together equal one whole state that the same program's startup deliveries and `+ACK`s to that durable pass through.
+Any other state, a durable the program did not consume at startup, any other field and any read after `startup` stay strict.
+
 Only these response observation paths are omitted from equality, never from raw evidence:
 
 | Response | Paths |

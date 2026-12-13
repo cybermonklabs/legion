@@ -101,10 +101,12 @@ func Compare(base, head Capture, deltas Deltas) []Difference {
 
 // Selected and unclassified operations retain counts and one shared bijection. Only classified
 // housekeeping is summarized by client-operation form; every raw exclusion keeps its reason.
+// A startup consumer read compares under startupConsumerStates, before steps relabel startup.
 func CompareSteps(base, head Capture, steps []StepSelection, deltas Deltas) []Difference {
 	differences := compareKeptExpiry(base, head)
 	differences = append(differences, compareStoredSequences(base, head)...)
 	base, head = canonicalStreamBytes(base), canonicalStreamBytes(head)
+	base, head = startupConsumerStates(base), startupConsumerStates(head)
 	differences = append(differences, Compare(strictCapture(base, steps), strictCapture(head, steps), deltas)...)
 	baseRest, headRest := Normalize(Rest(base, steps)), Normalize(Rest(head, steps))
 	for _, program := range programNames(baseRest.Programs, headRest.Programs) {
