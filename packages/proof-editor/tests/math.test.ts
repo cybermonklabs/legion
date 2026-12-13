@@ -25,7 +25,7 @@ import {
 } from "./cpu-time";
 import { withDomWindow } from "./dom-window";
 import { formulasDrawn, press, withMarksEditor } from "./marks-editor";
-import { mathCanonicalData } from "./math-testdata";
+import { mathCanonicalData, withoutIds } from "./math-testdata";
 
 const table = JSON.parse(
   readFileSync(
@@ -304,28 +304,38 @@ test("a paragraph holding a formula escapes a line the readers refuse as a direc
   }
 });
 
-test("a document holding a formula keeps the edge spaces of a mark's text and of a cell's text through a save", async () => {
-  // Milkdown's serializer moves a mark's edge spaces out of the mark, and GFM trims a cell's edge
-  // spaces; in a document holding a formula the writer keeps both, as pmdoc's writer does, so on
-  // an engine that creates math and on one that only writes stored math the tree reads back whole.
+test("a formula document keeps literal hexadecimal references through two saves", async () => {
   const ordinary = await createHeadlessProof({ blockSchema });
   const staged = await createHeadlessProof({ blockSchema: stagedSchema });
-  const stored = staged.parseMarkdown(
-    "$x$ &#97;**&#32;**[ ](/target)\n\n| h |\n| --- |\n| &#32;b c&#32; |\n"
-  );
-  const texts: [string, string[]][] = [];
-  stored.descendants((node) => {
-    if (node.isText) texts.push([node.text ?? "", node.marks.map((mark) => mark.type.name)]);
-  });
-  expect(formulas(stored)).toEqual(["x"]);
-  expect(texts).toContainEqual([" ", ["strong"]]);
-  expect(texts).toContainEqual([" ", ["link"]]);
-  expect(texts).toContainEqual([" b c ", []]);
-  const shape = (doc: ProseMirrorNode) =>
-    JSON.stringify(doc.toJSON(), (key, value) => (key === "blockId" ? undefined : value));
-  for (const engine of [ordinary, staged]) {
-    const written = engine.serializeMarkdown(stored);
-    expect(shape(staged.parseMarkdown(written))).toBe(shape(stored));
+  const { schema } = staged;
+  for (const prefix of ["", "\\", "\\\\", "\\\\\\"]) {
+    const literal = `${prefix}&#x41;`;
+    const stored = schema.node("doc", null, [
+      schema.node("paragraph", null, [
+        schema.node("math_inline", null, schema.text("x")),
+        schema.text(` a ${literal} b `),
+        schema.text(`s ${literal} s`, [schema.marks.strong.create()]),
+        schema.text(" "),
+        schema.text(`d ${literal} d`, [schema.marks.strike_through.create()]),
+        schema.text(" "),
+        schema.text("b", [schema.marks.link.create({ href: "u", title: `t ${literal}` })]),
+        schema.text(" "),
+        schema.node("image", { src: "image", alt: `a ${literal}`, title: null }),
+      ]),
+    ]);
+    const before = stored.toJSON();
+    for (const engine of [ordinary, staged]) {
+      let current = stored;
+      let first = "";
+      for (const save of [1, 2]) {
+        const written = engine.serializeMarkdown(current);
+        if (save === 1) first = written;
+        else expect(written).toBe(first);
+        current = staged.parseMarkdown(written);
+        expect(withoutIds(current.toJSON())).toEqual(withoutIds(before));
+      }
+      expect(stored.toJSON()).toEqual(before);
+    }
   }
 });
 

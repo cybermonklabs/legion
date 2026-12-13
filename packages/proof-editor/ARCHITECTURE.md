@@ -16,9 +16,14 @@
 - `src/math.ts` holds the math schemas and Markdown grammar, with creation gated by the manifest.
   `src/math-dom.ts`, served as `@legion/proof-editor/math`, draws formulas and loads `src/math-katex.ts` and KaTeX on first use.
 
+- `src/formula-writing-setup.ts` prepares the writer of a document holding a formula before attention planning.
+  It writes mark-edge and cell-edge whitespace as decimal references, which a shared edge-text pass splits off.
+  It also replaces mdast-util-to-markdown's strong and emphasis handlers so they add no hexadecimal reference of their own.
+  `src/math.ts` installs those handlers before the planner and readback guard wrap them.
+
 - `src/fused-delimiter-runs.ts` plans the attention references and markers of a document holding a formula, for strong, emphasis and strikethrough alike: it walks the writer's tree and keeps or takes back each component's choice.
   It plans no junction inside a link label.
-  Every reference it adds is decimal, as Go's writer writes it, and mdast-util-to-markdown's strong and emphasis handlers write no reference of their own there.
+  Every reference it adds is decimal, as Go's writer writes it.
   The rules it reads, each reader's class of a character beside a delimiter run, whether such a run opens and closes, and which characters a reference keeps, are in `src/attention-rules.ts`, which reads no tree and keeps no state.
 
 - `src/attention-readback.ts` keeps unplanned textblock copies and checks each affected writing as a whole, so delimiter pairing across reference components cannot retain a partial repair.

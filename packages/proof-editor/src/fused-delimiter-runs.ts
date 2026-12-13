@@ -18,18 +18,18 @@
  * pairing can cross a longer text. `attention-readback.ts` chooses a common writing among the
  * candidates Go's inlineWithEscapes tries, in its order.
  *
- * Every reference this write adds beside an attention run is decimal, as Go writes it: the
- * plan's, and a space or a tab just inside a strong, emphasis or strikethrough run, which Go's text
- * writer writes as one (`writeEdgeWhitespace`); the strong and emphasis handlers write none of
- * mdast-util-to-markdown's own (`writeAttentionUnencoded`). A palette's markers are this write's
- * own choice for whole strong and emphasis nodes, never a document attribute: the scanner, the
- * strong and emphasis handlers and their `peek` read one node-to-marker map (`spellMarkers`). A
- * tree with no formula keeps the base writer's bytes. The readers' rules for a character beside a
- * run are `./attention-rules`'s; this module walks the tree and plans with them.
+ * Every reference this plan adds beside an attention run is decimal, as Go writes it.
+ * `./formula-writing-setup` supplies the mark-edge whitespace references and unencoded attention
+ * handlers before the plan. A palette's markers are this write's own choice for whole strong and
+ * emphasis nodes, never a document attribute: the scanner, the strong and emphasis handlers and
+ * their `peek` read one node-to-marker map (`spellMarkers`). A tree with no formula keeps the base
+ * writer's bytes. The readers' rules for a character beside a run are `./attention-rules`'s;
+ * this module walks the tree and plans with them.
  */
 import type { Handle, State } from "mdast-util-to-markdown";
 import {
   type AttentionWriting,
+  attentionTypes,
   copyWriting,
   unitTypes,
   type WriteNode,
@@ -321,96 +321,7 @@ function spellMarkers(
   }
 }
 
-const attentionTypes: Record<string, true | undefined> = {
-  strong: true,
-  emphasis: true,
-  delete: true,
-};
-
-/**
- * Writes the space or tab that opens or ends a strong, emphasis or strikethrough node's own text,
- * just inside its delimiter run, as the decimal reference Go's text writer writes there
- * (needsInlineEscape's opener and closer): a delimiter beside whitespace opens or closes nothing.
- * It runs before the plan, so the planner reads each such edge as the punctuation it is written
- * as, as Go's mathWrittenEdges does, and every writing of the unit holds it.
- */
-function writeEdgeWhitespace(node: WriteNode): void {
-  for (const child of node.children ?? []) writeEdgeWhitespace(child);
-  if (attentionTypes[node.type] !== true) return;
-  const children = node.children ?? [];
-  const first = edgeChild(node, false);
-  const last = edgeChild(node, true);
-  const edges = new Map<WriteNode, number>();
-  for (const [text, end] of [
-    [first, referenceFirst],
-    [last, referenceLast],
-  ] as const) {
-    const character =
-      text?.type === "text" ? edgeCharacter(text.value ?? "", end === referenceLast) : undefined;
-    if (text !== undefined && (character === " " || character === "\t")) {
-      edges.set(text, (edges.get(text) ?? 0) | end);
-    }
-  }
-  if (edges.size === 0) return;
-  const written: WriteNode[] = [];
-  for (const child of children) {
-    const ends = edges.get(child);
-    if (ends === undefined) {
-      written.push(child);
-      continue;
-    }
-    let value = child.value ?? "";
-    if (ends & referenceFirst) {
-      written.push({ type: "dispatchNumericReference", value: value[0] });
-      value = value.slice(1);
-    }
-    const tail =
-      ends & referenceLast && value !== ""
-        ? { type: "dispatchNumericReference", value: value.slice(-1) }
-        : undefined;
-    if (tail !== undefined) value = value.slice(0, -1);
-    child.value = value;
-    if (value !== "") written.push(child);
-    if (tail !== undefined) written.push(tail);
-  }
-  node.children = written;
-}
-
-/**
- * Writes strong and emphasis as mdast-util-to-markdown's handlers do, without their encodeInfo:
- * in a document holding a formula a reference beside an attention run is the plan's or the text
- * writer's, decimal, as Go writes it, never the base writer's own hexadecimal one, which Go has no
- * counterpart of.
- */
-function writeAttentionUnencoded(state: State): void {
-  for (const type of ["strong", "emphasis"] as const) {
-    const handle = state.handlers[type] as Handle & { peek?: Handle };
-    state.handlers[type] = Object.assign(
-      (...[node, , current, info]: Parameters<Handle>) => {
-        const marker = current.options[type] ?? "*";
-        const run = type === "strong" ? marker + marker : marker;
-        const exit = current.enter(type);
-        const tracker = current.createTracker(info);
-        const before = tracker.move(run);
-        const between = tracker.move(
-          current.containerPhrasing(node as Parameters<State["containerPhrasing"]>[0], {
-            after: marker,
-            before,
-            ...tracker.current(),
-          })
-        );
-        const after = tracker.move(run);
-        exit();
-        return before + between + after;
-      },
-      { peek: handle.peek }
-    );
-  }
-}
-
 export function flankFusedRuns(node: WriteNode, state: State): AttentionWriting | undefined {
-  writeEdgeWhitespace(node);
-  writeAttentionUnencoded(state);
   let labels = 0;
   const pending: Boundary[] = [];
   const originals = new Map<WriteNode, WriteNode>();
@@ -975,7 +886,7 @@ export function flankFusedRuns(node: WriteNode, state: State): AttentionWriting 
   function collect(node: WriteNode): WrittenNode {
     const from = pending.length;
     const attentionFrom = attentions;
-    if (attentionTypes[node.type] === true) attentions++;
+    if (attentionTypes.has(node.type)) attentions++;
     const linked = node.type === "link" || node.type === "linkReference";
     if (linked) labels++;
     let first: WrittenNode | undefined;

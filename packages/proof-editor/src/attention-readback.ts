@@ -24,6 +24,8 @@ const unitTypeNames = ["paragraph", "heading", "tableCell", "root"] as const;
 /** The nodes whose phrasing is one unit: the inline run Go's mathAttentionFlanks takes. */
 export const unitTypes: ReadonlySet<string> = new Set(unitTypeNames);
 
+export const attentionTypes: ReadonlySet<string> = new Set(["strong", "emphasis", "delete"]);
+
 /** Keep an unplanned copy only for units whose attention the planner visits. */
 export function copyWriting(node: WriteNode, links: WeakMap<WriteNode, WriteNode>): WriteNode {
   // Opaque leaves retain the writer's source-boundary metadata, keyed by identity.
@@ -260,8 +262,6 @@ export function protectLeadingMathText(state: State): void {
  */
 function linksInside(unit: WriteNode, links: WeakMap<WriteNode, WriteNode>): WriteNode | undefined {
   let moved = false;
-  const attention = (node: WriteNode) =>
-    node.type === "strong" || node.type === "emphasis" || node.type === "delete";
   const piece = (link: WriteNode, children: WriteNode[]): WriteNode => {
     // The brackets now flank the attention run. Its inner edge's space or tab belongs to the
     // label, where Go writes it literally rather than as delimiter-adjacent whitespace.
@@ -280,7 +280,7 @@ function linksInside(unit: WriteNode, links: WeakMap<WriteNode, WriteNode>): Wri
     const pieces: WriteNode[] = [];
     let run: WriteNode[] = [];
     for (const child of link.children ?? []) {
-      if (!attention(child)) {
+      if (!attentionTypes.has(child.type)) {
         run.push(child);
         continue;
       }
@@ -305,7 +305,7 @@ function linksInside(unit: WriteNode, links: WeakMap<WriteNode, WriteNode>): Wri
             ];
       for (const next of pieces) {
         const last = lifted.at(-1);
-        if (last !== undefined && attention(next) && last.type === next.type) {
+        if (last !== undefined && attentionTypes.has(next.type) && last.type === next.type) {
           lifted[lifted.length - 1] = {
             ...last,
             children: lift([...(last.children ?? []), ...(next.children ?? [])]),

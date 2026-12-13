@@ -22,6 +22,11 @@ import { type Processor, type Transformer, unified } from "unified";
 import { guardAttentionWriting, protectLeadingMathText } from "./attention-readback";
 import { type BlockSchema, creatable } from "./block-schema";
 import { withBlockIdSpec } from "./editor/schema/block-ids";
+import {
+  writeAttentionUnencoded,
+  writeCellEdgeWhitespace,
+  writeEdgeWhitespace,
+} from "./formula-writing-setup";
 import { flankFusedRuns } from "./fused-delimiter-runs";
 
 interface MathLiteral extends Literal {
@@ -1686,9 +1691,11 @@ export function withMathBoundaries(root: Handle, keepsCodeLine: (line: string) =
     const holdsFormula = writeDigitsAfterFormulas(node as MathWriteNode);
     if (holdsFormula) {
       writeCellEdgeWhitespace(node as MathWriteNode);
+      writeEdgeWhitespace(node as MathWriteNode);
       const hexSafe = state.safe;
       state.safe = (value, config) => decimalReferences(hexSafe.call(state, value, config));
       protectLeadingMathText(state);
+      writeAttentionUnencoded(state);
       const writing = flankFusedRuns(node as MathWriteNode, state);
       if (writing !== undefined) {
         guardAttentionWriting(state, writing, parseAttentionWriting, canonicalInlineSource);
@@ -1698,46 +1705,16 @@ export function withMathBoundaries(root: Handle, keepsCodeLine: (line: string) =
   };
 }
 
-/**
- * Writes the first character of a leading run of spaces or tabs of each table cell's own text, and
- * the last of a trailing one, as the decimal reference pmdoc writes there: GFM trims a cell's
- * edge whitespace, so written bare it would read back as no text. Whitespace at the edge of a
- * mark inside the cell is the attention planner's. Milkdown gives a cell its text inside one
- * paragraph.
- */
-function writeCellEdgeWhitespace(node: MathWriteNode): void {
-  if (node.type !== "tableCell") {
-    for (const child of node.children ?? []) writeCellEdgeWhitespace(child);
-    return;
-  }
-  const only = node.children?.length === 1 ? node.children[0] : undefined;
-  const children = only?.type === "paragraph" ? only.children : node.children;
-  if (children === undefined) return;
-  for (const last of [false, true]) {
-    let index = last ? children.length - 1 : 0;
-    while (children[index]?.type === "text" && children[index]?.value === "")
-      index += last ? -1 : 1;
-    const edge = children[index];
-    const value = edge?.value ?? "";
-    if (edge?.type !== "text" || !(last ? /[ \t]$/ : /^[ \t]/).test(value)) continue;
-    const reference = {
-      type: "dispatchNumericReference",
-      value: last ? value.slice(-1) : value[0],
-    };
-    const rest = { ...edge, value: last ? value.slice(0, -1) : value.slice(1) };
-    const kept = rest.value === "" ? [] : [rest];
-    children.splice(index, 1, ...(last ? [...kept, reference] : [reference, ...kept]));
-  }
-}
-
 /** `written` with each hexadecimal character reference mdast-util-to-markdown wrote as the
- *  decimal one pmdoc writes for the same character. `safe` escapes a text's own `&` wherever a
- *  `#` follows it, so each `&#x` here is a reference the writer made. */
+ *  decimal one pmdoc writes for the same character. `safe` writes a text's own `&` before `#` as
+ *  `\&`, and writes a literal backslash before a reference it makes as `\\`, so only a `&#x` after
+ *  an even run of backslashes is a reference the writer made. */
 function decimalReferences(written: string): string {
-  return written.replace(
-    /&#x([0-9A-Fa-f]+);/g,
-    (_, hex: string) => `&#${Number.parseInt(hex, 16)};`
-  );
+  return written.replace(/&#x([0-9A-Fa-f]+);/g, (reference, hex: string, at: number) => {
+    let start = at;
+    while (start > 0 && written[start - 1] === "\\") start--;
+    return (at - start) % 2 === 0 ? `&#${Number.parseInt(hex, 16)};` : reference;
+  });
 }
 
 /**
