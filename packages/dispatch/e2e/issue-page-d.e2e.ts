@@ -11,7 +11,12 @@ import {
   createIssueArtifact,
   createProject,
   createProjectDocument,
+  getArtifact,
+  getAsk,
+  requestApproval,
+  withOpenedAsk,
 } from "./api";
+import { nextFrames, scrollOffsets } from "./frames";
 import {
   closeDetails,
   contentsPane,
@@ -40,9 +45,13 @@ import {
   viewportAt,
 } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
+import { seedTallSpec } from "./issue-page-j";
 import { withIssuePage } from "./issue-page-option";
+import { modKey } from "./keyboard-palette";
+import { searchable, searchPath, searchSession } from "./search";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
+import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
@@ -1326,6 +1335,158 @@ test("the issue page's skeleton fits a phone and names no tab @phone", async ({ 
       held.resolve();
       await arrival;
       await page.unroute("**/assets/IssuePage-*.js", hold);
+    }
+  });
+});
+
+const APPROVAL_SEARCH_WORDS = "supportingapproval";
+const APPROVAL_SUMMARY = "Supportingapproval needs review.";
+
+async function seedSupportingApproval() {
+  const seeded = await seedTallSpec();
+  const supporting = await createIssueArtifact(
+    seeded.key,
+    {
+      content: "The supporting document needs a review of its own.\n",
+      name: "supporting-design.md",
+    },
+    searchSession
+  );
+  const requested = withOpenedAsk(
+    await requestApproval(supporting.artifact.id, { summary: APPROVAL_SUMMARY }, searchSession)
+  );
+  const artifact = await getArtifact(supporting.artifact.id);
+  expect(artifact, "the approval's document is not a secondary document of the issue").toMatchObject({
+    id: supporting.artifact.id,
+    issue_key: seeded.key,
+    kind: "doc",
+    primary: false,
+  });
+  expect(artifact.id, "the approval's document is the primary spec").not.toBe(seeded.specArtifactId);
+  expect((await getAsk(requested.ask.id)).ask).toMatchObject({
+    anchor: null,
+    approval: { artifact_id: artifact.id },
+    id: requested.ask.id,
+    kind: "approval",
+    state: "open",
+  });
+  await searchable(APPROVAL_SEARCH_WORDS, "ask", requested.ask.id);
+  return { ...seeded, approvalId: requested.ask.id, supportingSlug: artifact.slug };
+}
+
+// @webkit: exercises "Delayed margin disclosures" in README.md's Playwright configuration;
+// this fallback's empty phone Details reproduced in both Chromium and WebKit.
+// SLOW(>=2s): seeds a secondary-document approval, waits for indexing, and follows its Search fallback.
+test("an approval's real Search fallback at 390 px leaves Details shut without a document card and preserves focus and scroll @webkit", async ({
+  browser,
+}) => {
+  await phase(browser, seedSupportingApproval, async (page, seeded) => {
+    const { approvalId, key, requirements, supportingSlug } = seeded;
+    await page.setViewportSize(viewportAt(390));
+    await gotoIssue(page, presetPath(key, "spec"));
+    await expect(issuePage(page).locator("[data-spec-statement]")).toHaveCount(requirements.length);
+    await focusThePage(page);
+    await page.keyboard.press("t");
+    await page.keyboard.press("c");
+    await expect(page).toHaveURL(presetPath(key, "conversation"));
+    await expectOpeningLanded(page);
+    await expect(issuePage(page).locator(`[data-node-id$="${approvalId}"]`)).toHaveCount(0);
+    const main = page.getByRole("main");
+    await main.evaluate((element) => element.focus({ preventScroll: true }));
+    await page
+      .locator(":root")
+      .evaluate((element) => element.scrollTo({ behavior: "instant", top: 400 }));
+    await nextFrames(page);
+    await expect(main).toBeFocused();
+    expect(await page.locator(":root").evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+
+    const askRead = `/api/v1/asks/${approvalId}`;
+    const release = Promise.withResolvers<void>();
+    let held = 0;
+    const hold = async (route: Route) => {
+      if (route.request().method() === "GET") {
+        held += 1;
+        await release.promise;
+      }
+      await route.continue();
+    };
+    await page.route((url) => url.pathname === askRead, hold);
+    const traffic = watchApiRequests(page);
+    try {
+      await page.keyboard.press(`${await modKey(page)}+k`);
+      const searchDialog = page.getByRole("dialog", { exact: true, name: "Search" });
+      const search = searchDialog.getByRole("combobox", { exact: true, name: "Search" });
+      await expect(search).toBeFocused();
+      const answered = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return searchPath(url) && url.searchParams.get("q") === APPROVAL_SEARCH_WORDS;
+      });
+      await search.fill(APPROVAL_SEARCH_WORDS);
+      const response = await answered;
+      expect(response.ok(), "Search refused the approval read").toBe(true);
+      const { results } = (await response.json()) as {
+        results: { href: string; id: string; kind: string }[];
+      };
+      const hits = results.filter((result) => result.kind === "ask" && result.id === approvalId);
+      expect(hits, "Search returned no single approval result").toHaveLength(1);
+      const href = hits[0]?.href ?? "";
+      expect(href, "the server's approval result has no address").not.toBe("");
+      const optionId = `search-option-ask-${approvalId}`;
+      const option = searchDialog.locator(`#${optionId}`);
+      await expect(option).toHaveCount(1);
+      await expect(option).toBeVisible();
+      await expect(option).toContainText(APPROVAL_SUMMARY);
+      const optionIds = await searchDialog
+        .getByRole("option")
+        .evaluateAll((options) => options.map((element) => element.id));
+      const target = optionIds.indexOf(optionId);
+      const start = optionIds.indexOf((await search.getAttribute("aria-activedescendant")) ?? "");
+      expect(target, "the approval is not among the drawn Search options").toBeGreaterThan(-1);
+      expect(start, "Search highlights no drawn option").toBeGreaterThan(-1);
+      const step = target < start ? -1 : 1;
+      for (let row = start; row !== target; row += step) {
+        await search.press(step < 0 ? "ArrowUp" : "ArrowDown");
+        await expect(search).toHaveAttribute("aria-activedescendant", optionIds[row + step] ?? "");
+      }
+      await expect(search).toHaveAttribute("aria-activedescendant", optionId);
+      await search.press("Enter");
+      await expect(searchDialog).toHaveCount(0);
+      await expect
+        .poll(() => held, "the real approval read never reached its hold")
+        .toBeGreaterThan(0);
+      await expect(page, "Search changed the server's result address").toHaveURL(href);
+      await expect(main, "Search did not return focus to its connected opener").toBeFocused();
+      const approvalAnswered = page.waitForResponse(
+        (answer) => new URL(answer.url()).pathname === askRead && answer.request().method() === "GET"
+      );
+      release.resolve();
+      expect((await approvalAnswered).ok(), "the held approval read failed").toBe(true);
+      await expect(page, "the real fallback did not address the secondary document").toHaveURL(
+        `/issues/${key}/artifacts/${supportingSlug}?mark=${approvalId}`
+      );
+      await expectLoadSettled(traffic);
+      await nextFrames(page);
+      const details = page.getByRole("dialog", { exact: true, name: "Details" });
+      await expect(
+        details,
+        "the fallback opened empty Details without its document card"
+      ).toHaveCount(0);
+      await expect(marginShell(page)).toBeHidden();
+      await expect(
+        page.locator(".ProseMirror"),
+        "the absent document unexpectedly bound an editor"
+      ).toHaveCount(0);
+      await expect(page.locator(`[data-margin-item="${approvalId}"]`)).toHaveCount(0);
+      await expect(main, "the fallback moved focus away from Search's actual return").toBeFocused();
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+      await nextFrames(page);
+      await expect(details, "a late landing opened empty Details").toHaveCount(0);
+      await expect(main, "a late landing moved the fallback's focus").toBeFocused();
+      expect(await offsets(), "a late landing scrolled the page or a captured box").toEqual(before);
+    } finally {
+      release.resolve();
+      await page.unrouteAll({ behavior: "ignoreErrors" });
     }
   });
 });
