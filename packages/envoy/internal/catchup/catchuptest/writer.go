@@ -59,6 +59,9 @@ type SessionCopy struct {
 	// direct subject under CopyProject. Envoy-Origin-Project is the project fan-out resolves for
 	// it (contracts.SubjectProject), none for a subject of no project.
 	OriginSubject string
+	// SourceStreamID is the ENVOY_NOTIFICATIONS identity fan-out read the source under,
+	// Envoy-Source-Stream-Id; empty for NotificationsIdentity at the write.
+	SourceStreamID string
 	// SourceSeq is the source's sequence in ENVOY_NOTIFICATIONS, Envoy-Source-Seq; 0 for 1.
 	SourceSeq uint64
 	// Sender is the source's stated sender, which its publication digest takes; empty for
@@ -86,6 +89,10 @@ func (w *Writer) SessionCopy(c SessionCopy) uint64 {
 	if identity == "" {
 		identity = w.MailboxIdentity()
 	}
+	sourceIdentity := c.SourceStreamID
+	if sourceIdentity == "" {
+		sourceIdentity = w.NotificationsIdentity()
+	}
 	contexts := c.SessionContexts
 	if len(contexts) == 0 {
 		contexts = []string{c.ContextID}
@@ -103,7 +110,7 @@ func (w *Writer) SessionCopy(c SessionCopy) uint64 {
 	}
 	headers, err := native.BuildFanoutCopyHeader(native.FanoutCopy{
 		SourceSubject:   origin,
-		SourceStreamID:  "source-" + id.New(),
+		SourceStreamID:  sourceIdentity,
 		SourceSeq:       max(c.SourceSeq, 1),
 		Sender:          cmp.Or(c.Sender, "ses_catchup_sender"),
 		PublicationID:   native.MsgIDPublicationID(id.New()),
@@ -265,6 +272,23 @@ func (w *Writer) SetMailboxIdentity(identity string) {
 func (w *Writer) SetNotificationsIdentity(identity string) {
 	w.t.Helper()
 	w.setIdentity(w.notifications().Config, identity)
+}
+
+// RestoreNotifications writes a test-written recovery record of the declared form into
+// ENVOY_NOTIFICATIONS' configuration metadata and gives the stream the record's new identity,
+// keeping its other metadata, settings and stored messages.
+func (w *Writer) RestoreNotifications(record listenerwire.CatchupRecoveryRecord) {
+	w.t.Helper()
+	raw, err := listenerwire.EncodeCatchup(record)
+	if err != nil {
+		w.t.Fatalf("encode a recovery record of %s: %v", bus.Stream, err)
+	}
+	config := w.notifications().Config
+	if config.Metadata == nil {
+		config.Metadata = map[string]string{}
+	}
+	config.Metadata[listenerwire.CatchupRecoveryMetadataPrefix+record.StreamID] = string(raw)
+	w.setIdentity(config, record.StreamID)
 }
 
 // setIdentity gives the stream that config declares the identity identity under the metadata key

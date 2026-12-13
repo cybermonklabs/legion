@@ -46,9 +46,15 @@ function listItems(editor: Locator): Promise<[string, string | null][]> {
   );
 }
 
-async function blockControl(page: Page, source: Locator, name?: string) {
-  // Clicking supplies the caret block on touch; hovering supplies the pointed-at block on desktop.
-  await source.click();
+async function blockControl(
+  page: Page,
+  source: Locator,
+  name?: string,
+  { click = true }: { click?: boolean } = {}
+) {
+  // Clicking supplies the caret block on touch; hovering supplies the pointed-at block on desktop,
+  // where a row may leave the click out and keep the caret where it was.
+  if (click) await source.click();
   await source.hover();
   const controls = page.locator(".proof-outline-controls:visible");
   const id = await settledValue("source block ID", () =>
@@ -387,6 +393,69 @@ test("heading and list folds are reader-local and preserve remote edits", async 
     await parentFold.click();
     await expect(nested).not.toHaveAttribute("hidden");
     await expect(editor.locator("li > p", { hasText: "Hidden needle" })).toBeVisible();
+  } finally {
+    await bob.close();
+  }
+});
+
+// SLOW(>=2s): One reader folds and unfolds two list items by the gutter and by key in the live
+// editor, then a second reader opens the stored document.
+test("a list item folded on its own by the gutter or by key shows its child list the moment it unfolds", async ({
+  page,
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    title: "List item folds",
+    spec: "# Section\n\nIntro words\n\n- Parent\n  - Child item\n- Second item\n\n# Alone\n\n- Only item\n  - Only child\n\n# End\n\nVisible tail\n",
+  });
+  // A document change redraws a child list that an unfold left hidden, so the folds start once
+  // the server holds the heading ids the editor writes as it opens the document.
+  await openSpecAndAwaitHeadingIds(page, issue.key, issue.primary_artifact_id, "Visible tail");
+  const editor = documentEditor(page);
+  const key = await keys(page);
+  const before = await getArtifactText(issue.primary_artifact_id);
+  // The reader is alone until every unfold is read: a second reader's caret adds decorations of
+  // its own, and a change to them would redraw such a list too.
+  for (const [parent, child] of [
+    // Beside a sibling item, after a paragraph of its section.
+    ["Parent", "Child item"],
+    // Alone in its section, straight after the heading.
+    ["Only item", "Only child"],
+  ] as const) {
+    const item = editor.locator("li > p", { hasText: parent });
+    const nested = editor.locator("li", { hasText: parent }).locator(":scope > ul");
+    const folded = async () => {
+      await expect(nested).toHaveAttribute("hidden", "until-found");
+      await expect(item).toBeVisible();
+    };
+    // Read straight after the unfold, with no edit or selection change between them.
+    const unfolded = async () => {
+      await expect(nested).not.toHaveAttribute("hidden");
+      await expect(editor.locator("li > p", { hasText: child })).toBeVisible();
+    };
+    for (const click of [true, false]) {
+      await (await blockControl(page, item, "Fold block")).click();
+      await folded();
+      await (await blockControl(page, item, "Unfold block", { click })).click();
+      await unfolded();
+    }
+    await placeCaret(page, "after", parent);
+    await page.keyboard.press(`${key.mod}+Alt+f`);
+    await folded();
+    await page.keyboard.press(`${key.mod}+Alt+f`);
+    await unfolded();
+  }
+  await expect(editor.locator("[hidden='until-found']")).toHaveCount(0);
+  const after = await getArtifactText(issue.primary_artifact_id);
+  expect(after.token).toBe(before.token);
+  expect(after.markdown).toBe(before.markdown);
+  const bob = await asUser(browser, "bob");
+  try {
+    const other = await bob.newPage();
+    await openSpec(other, issue.key, "Visible tail");
+    await expect(documentEditor(other).locator("[hidden='until-found']")).toHaveCount(0);
   } finally {
     await bob.close();
   }
