@@ -433,9 +433,21 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // of the marking rule reads that time or orders by it. So it moves no document in or out of what
 // a pass of rule 1 owes, rule 1 stays, and the digest below holds the kept time with everything
 // 6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a held.
+//
+// Rule 2 is #7796's: a document whose store does not hold the complete canonical facts of its
+// version (document_block_versions.facts_version) is owed a pass, as one whose blocks another
+// release indexed is. The tick's marking (markVersionedDocuments) and the stale-document mark's
+// selection and mark (graphcensus.StaleDocumentsStatement, graphcensus.StaleBatchMarkStatement)
+// mark such a row too, the complete-facts claim (refs.CompleteFactsStatement) clears the mark a
+// complete pass pays, and the payment trigger and version-insert function that migration
+// 20261212234652 installs clear the claim at every payment and keep the work a rule-2 mark names.
+// A pass of rule 1 neither marks nor pays that work, so the rule rose, and rule 1's digest stays
+// recorded for its builds, which run beside one of rule 2 during a roll or after a rollback. The
+// migration is read whole from its file: a released migration does not change, so its text is the
+// installed functions'.
 var markingStatementDigests = map[int]string{
 	1: "764e2bdd7518ab1e7b7ded0505b3768129f6378d6e126ef550e7d0d53e6154d5",
-	2: "8587c1f0ed460f34c180b4816941dc06249ff78168c9dc3524c680c4c96cda6d",
+	2: "12a64a75a967de0ec266634bab10faf9e4444abf732efe82d90fc0542c92f472",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks
@@ -468,23 +480,14 @@ type namedStatement struct{ name, sql string }
 // graphcensus.StaleDocumentsStatement, graphcensus.StaleBatchMarkStatement), the two marks of
 // a debt (oweDocumentIndexStatement, refs.RebuildMarkStatement), the condition under which a build
 // lists a marked document as owed (refs.OwedMarkListed), which the owed listing, its re-read under
-// the owner's lock and the backlog all read, and the revision fence that decides whether a pass
-// wins and clears a mark (refs.RevisionFenceStatement). The read is recorded without running it,
-// and CommentWrite.Queue's real producer queues its statements on a batch whose SQL is inspected
-// without sending it. No copy of their text or fake successful transaction is used.
+// the owner's lock and the backlog all read, the revision fence that decides whether a pass wins
+// and clears a mark (refs.RevisionFenceStatement), the complete-facts claim that clears the mark a
+// complete pass pays (refs.CompleteFactsStatement), and the payment trigger and version-insert
+// function migration 20261212234652 installs (factsMigration). The read is recorded without
+// running it, and CommentWrite.Queue's real producer queues its statements on a batch whose SQL is
+// inspected without sending it. No copy of their text or fake successful transaction is used.
 func markingStatements(t *testing.T) []namedStatement {
 	t.Helper()
-	if refs.BlockIndexMarkingRule >= 2 {
-		var statements []namedStatement
-		for _, path := range markingRuleTwoSources {
-			body, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("read marking-rule source %s: %v", path, err)
-			}
-			statements = append(statements, namedStatement{path, string(body)})
-		}
-		return statements
-	}
 	ctx := context.Background()
 	statements := []namedStatement{
 		{"docs.readEventPage", readEventPage},
@@ -515,6 +518,10 @@ func markingStatements(t *testing.T) []namedStatement {
 	for index, sql := range sent {
 		statements = append(statements, namedStatement{fmt.Sprintf("refs.CommentWrite.Queue %d", index), sql})
 	}
+	migration, err := os.ReadFile(factsMigration)
+	if err != nil {
+		t.Fatalf("read %s: %v", factsMigration, err)
+	}
 	return append(statements,
 		namedStatement{"graphcensus.BlockRowsStatement", graphcensus.BlockRowsStatement},
 		namedStatement{"graphcensus.HeldBlockRowsStatement", graphcensus.HeldBlockRowsStatement},
@@ -525,31 +532,12 @@ func markingStatements(t *testing.T) []namedStatement {
 		namedStatement{"refs.RebuildMarkStatement", refs.RebuildMarkStatement},
 		namedStatement{"refs.OwedMarkListed", refs.OwedMarkListed("b", "$1::integer")},
 		namedStatement{"refs.RevisionFenceStatement", refs.RevisionFenceStatement},
+		namedStatement{"refs.CompleteFactsStatement", refs.CompleteFactsStatement},
+		namedStatement{"store/migrations/20261212234652_document_block_facts.up.sql", string(migration)},
 	)
 }
 
-// Rule 2 also pins the producers and installed functions, not just their marking SQL:
-// otherwise changing what constitutes complete facts would not change the rule's digest.
-var markingRuleTwoSources = []string{
-	"block_index_roll.go",
-	"block_index.go",
-	"reference_excerpts.go",
-	"../refs/block_stand.go",
-	"../refs/rebuild.go",
-	"../refs/comment_nodes.go",
-	"../refs/block_facts.go",
-	"../refs/authored_nodes.go",
-	"../refs/blocks.go",
-	"../refs/block_nodes.go",
-	"../refs/decision_nodes.go",
-	"../refs/typed_facts.go",
-	"../graphcensus/backfill_blocks.go",
-	"../graphcensus/backfill_marks.go",
-	"../graphstore/write.go",
-	"../graphstore/arms.go",
-	"../graphstore/append.go",
-	"../store/migrations/20261212234652_document_block_facts.up.sql",
-}
+const factsMigration = "../store/migrations/20261212234652_document_block_facts.up.sql"
 
 // errRecorded is what the stand-ins that record a statement answer in place of running it.
 var errRecorded = errors.New("recorded, not run")
