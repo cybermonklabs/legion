@@ -1011,7 +1011,7 @@ func r4NativeCaseOutputsDestination(t *testing.T, h *identifierRefusalsHarness) 
 	defer hUp.stop(t)
 
 	beforeLen := len(hUp.Stack.Process.Output.String())
-	ansBody, _ := json.Marshal(map[string]any{"text": "clean answer triggering destination fan-out"})
+	ansBody, _ := json.Marshal(map[string]any{"text": "clean answer triggering destination fan-out", "expected_edited_at": nil})
 	cAns, _, _ := hUp.Stack.sendBuilt(t, identifierBuiltRequest{
 		Method: http.MethodPost, Path: "/api/v1/asks/" + askOut.ID + "/answer", Body: string(ansBody),
 		Credential: credPersonCookie, UserAgent: h.nextUserAgent("d10-h-answer"),

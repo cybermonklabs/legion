@@ -316,7 +316,14 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 			hzAns := doHTTPRequest(t, hUp.Stack.DirectHTTP, http.MethodGet, hUp.Stack.Process.url("/healthz"), "", http.Header{}, "")
 			allLogs := append(setLogs, strings.Split(hUp.Stack.Process.Output.String(), "\n")...)
 			tokens := []identifierSideTokenPair{{FieldID: "deploy_workflow_path", Left: leftTok, Right: rightTok}}
-			r4NativeAssertNoLeakOnH(t, "r4/github/workflow/"+mode.name+"/settings", setAns.body, setAns.header, nil, tokens, nil)
+			var settingsRead struct {
+				Workflow string `json:"deploy_workflow_path"`
+			}
+			if err := json.Unmarshal(setAns.body, &settingsRead); err != nil || settingsRead.Workflow != wfCR {
+				t.Fatalf("H %s: settings did not retain the original workflow selector", mode.name)
+			}
+			r4NativeAssertNoLeakOnH(t, "r4/github/workflow/"+mode.name+"/settings", setAns.body, setAns.header, nil, tokens,
+				[]identifierStructuredException{{JSONPath: "$.deploy_workflow_path", CallerReadSHA: sha256HexString(settingsRead.Workflow)}})
 			r4NativeAssertNoLeakOnH(t, "r4/github/workflow/"+mode.name+"/healthz", hzAns.body, hzAns.header, allLogs, tokens, nil)
 
 			var scope string
@@ -414,7 +421,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 		hasLoneCR bool
 		setup     func(gh *r4NativeGitHubStandIn, body string)
 	}
-	splitCRLF := strings.Repeat("a", 509) + "\r\n" + "tail"
+	splitCRLF := strings.Repeat("a", 511) + "\r\n" + "tail"
 	cases := []contribCase{
 		{
 			name:      "workflow-page-404-lone-cr",
@@ -566,7 +573,7 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 		if cPtr != nil {
 			cause = *cPtr
 		}
-		return lastErr, cause
+		return strings.ReplaceAll(lastErr, gh.URL, "http://github-stand-in"), strings.ReplaceAll(cause, gh.URL, "http://github-stand-in")
 	}
 
 	for _, tc := range cases {
@@ -654,7 +661,7 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 		bodyText  string
 		hasLoneCR bool
 	}
-	splitCRLF := strings.Repeat("j", 509) + "\r\n" + "tail"
+	splitCRLF := strings.Repeat("j", 511) + "\r\n" + "tail"
 	cases := []permCase{
 		{name: "interior-cr", runID: 8101, bodyText: "PERMJOBAA\rPERMJOBBB", hasLoneCR: true},
 		{name: "split-crlf-512", runID: 8102, bodyText: splitCRLF, hasLoneCR: true},
