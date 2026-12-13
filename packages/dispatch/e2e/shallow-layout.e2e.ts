@@ -113,6 +113,7 @@ const DOCUMENT_MS = 180_000;
  *  left out; a refusal of any other document, or under another code, fails the row. */
 const REFUSED_TEXTS: Readonly<Record<string, string>> = {
   "ask-opening-with-a-list": "INVALID_ASK_BLOCK",
+  "byte-order-mark-before-a-nul-and-crlf-line-endings": "NUL_CHARACTER",
   "footnote-definition-ask-opening-with-a-list": "INVALID_ASK_BLOCK",
   "nul-characters": "NUL_CHARACTER",
   "nul-in-a-directive-attribute": "NUL_CHARACTER",
