@@ -54,13 +54,28 @@ func oracleWriteNulsAsReplacement(node *Node) {
 func oracleWriteLineBreaksIn(node *Node) {
 	switch node.Type {
 	case "paragraph", "heading":
-		node.Children = writtenLineBreaks(node.Children)
+		node.Children = writtenLineBreaks(oracleWithoutSoftFinalRun(node.Children), nil)
 	case "code_block":
 	default:
 		for _, child := range node.Children {
 			oracleWriteLineBreaksIn(child)
 		}
 	}
+}
+
+// oracleWithoutSoftFinalRun is nodes without their final run of hard breaks where that run holds a
+// soft line break: asWritten takes such a run off before it writes the soft break as a space, which
+// would end the block in whitespace (childrenAsWritten).
+func oracleWithoutSoftFinalRun(nodes []*Node) []*Node {
+	end, soft := len(nodes), false
+	for end > 0 && nodes[end-1].Type == "hardbreak" {
+		end--
+		soft = soft || attrsOf[HardbreakAttrs](nodes[end].Attrs.Core).IsInline.Value()
+	}
+	if !soft {
+		return nodes
+	}
+	return nodes[:end]
 }
 
 func writtenCommentMark(id string) Mark {

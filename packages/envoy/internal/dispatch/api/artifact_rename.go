@@ -15,30 +15,36 @@ import (
 
 // renameArtifactInput is the body of PATCH /api/v1/artifacts/{id} and of PATCH
 // /api/v2/artifacts/{id} (renameArtifactV2).
+//
+// actor is who makes the correction, for a bearer caller that names its own session, as an edit
+// of a comment names it (editCommentInput). A person's own credential names them and carries no
+// actor at all.
 type renameArtifactInput struct {
-	Name string `json:"name" required:"true"`
+	Name  string       `json:"name" required:"true"`
+	Actor *model.Actor `json:"actor,omitempty"`
 }
 
 // renameArtifact corrects a document's title. It writes artifacts.name and nothing else: the
 // slug, the reference key that slug gives and the role the document plays are its address and
 // its part, which the first title fixed. A correction moves none of them, so every
 // `dispatch://KEY/artifact/<slug>` reference, every anchored comment and the issue's plan or
-// Verification document still name the same row. It needs the person scope (its route's OAuthScopes)
-// because a title is what every reader of the issue sees the document by, so only a credential
-// acting as its person corrects one.
+// Verification document still name the same row. Every credential that may write the document
+// corrects its title, and the artifact.renamed event records the writer correctionActor
+// resolves: the session a broker token proves or the body names, or the person of a browser or
+// of a credential that holds the person scope and names no writer.
 //
 // The owner's lock is taken before the owner's names are read, as an upload's is
 // (storeArtifact). Two corrections of one owner at once would otherwise each miss the other and
 // leave two documents that one name finds. The name write and the artifact.renamed event commit
 // in one transaction, so no failure leaves a corrected title without its event.
 func (s *server) renameArtifact(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
 	var input renameArtifactInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	actor, ok := s.correctionActor(w, r, input.Actor)
+	if !ok {
 		return
 	}
 	renamed, ok := s.renameArtifactTo(w, r, actor, input)

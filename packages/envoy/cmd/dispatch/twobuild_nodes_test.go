@@ -351,13 +351,13 @@ func runTwoBuildStoreCensus(t *testing.T, builds *twoBuilds) string {
 // answers its output, failing the test unless it exits with one of wants.
 func runCurrentCommand(t *testing.T, builds *twoBuilds, wants []int, args ...string) string {
 	t.Helper()
-	return runCommand(t, builds, wants, strings.Join(args, " "), exec.Command(builds.binary, args...))
+	return runCommand(t, builds, wants, strings.Join(args, " "), exec.Command(builds.executable.path, args...))
 }
 
 func runCommand(t *testing.T, builds *twoBuilds, wants []int, shown string, command *exec.Cmd) string {
 	t.Helper()
 	command.Env = append(command.Environ(), "DATABASE_URL="+builds.databaseURL(t))
-	output, err := command.CombinedOutput()
+	output, err := runTwoBuildCommand(t, builds.executable, command)
 	code := 0
 	var exit *exec.ExitError
 	switch {
