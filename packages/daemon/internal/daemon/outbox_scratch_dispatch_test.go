@@ -555,6 +555,7 @@ type scratchDispatchOptions struct {
 	// binary is the executable of an archived checkout, or empty to build for this process.
 	binary string
 	// testhooks selects dispatchd-test for this tree's server; ordinary callers keep production.
+	// A set binary wins: an archived checkout's server is that binary whatever testhooks says.
 	testhooks bool
 	// log, when set, receives the server's output as well.
 	log io.Writer

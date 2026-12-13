@@ -91,7 +91,7 @@ const (
 // to the background (buildSearchIndexesAtBoot), on the process's context, so it stops with the
 // server; a build it is in the middle of then runs on in its backend to the index's end
 // (store.BuildSearchIndexes). Its retry is api.SearchIndexBuildRetry, or
-// DISPATCH_TEST_SEARCH_INDEX_RETRY's under the test hooks.
+// DISPATCH_TEST_SEARCH_INDEX_RETRY's in dispatchd-test.
 func (startup *startupState) startSearchIndexBuild() {
 	if !startup.searchIndexesInBackground {
 		return

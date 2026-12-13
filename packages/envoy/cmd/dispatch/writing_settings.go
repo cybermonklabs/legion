@@ -111,11 +111,11 @@ type writingSettings struct {
 	// DeploymentQuotas is each deployment's tokens-per-minute quota by its name
 	// (DISPATCH_MODEL_DEPLOYMENT_QUOTAS), which the process's pacer (modelpace) takes.
 	DeploymentQuotas map[string]int
-	// TestModelURL is DISPATCH_TEST_MODEL_URL, read only under the test hooks: the stand-in
+	// TestModelURL is DISPATCH_TEST_MODEL_URL, read only in dispatchd-test: the stand-in
 	// model every set group's Endpoint is.
 	TestModelURL string
 	// TestModels are the models a test request may name in its Dispatch-Test-Model header
-	// (DISPATCH_TEST_MODELS), read only under the test hooks, by name: each is the group of its
+	// (DISPATCH_TEST_MODELS), read only in dispatchd-test, by name: each is the group of its
 	// kind's DISPATCH_TEST_MODELS_<KIND>_* settings with the name's id as its Deployment and the
 	// name's effort, if it names one, as its Effort. The production build's type is empty.
 	TestModels testModelGroups

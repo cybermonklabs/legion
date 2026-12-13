@@ -66,7 +66,7 @@ func DispatchTestBinary(t testing.TB) string {
 func envoyBinary(t testing.TB, command, name, tags string) string {
 	t.Helper()
 	if !shared.main {
-		t.Fatal("testbuild.EnvoyBinary needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(testbuild.Main(m.Run)) }")
+		t.Fatal("testbuild needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(testbuild.Main(m.Run)) }")
 	}
 	built := memo(name)
 	built.once.Do(func() { built.path, built.err = buildEnvoy(command, name, tags) })
@@ -145,7 +145,7 @@ func buildEnvoy(command, name, tags string) (string, error) {
 	}
 	build := exec.Command("go", append(args, command)...)
 	if output, err := build.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("build %s in %s: %v\n%s", command, module, err, output)
+		return "", fmt.Errorf("build %s as %s (tags %q) in %s: %v\n%s", command, name, tags, module, err, output)
 	}
 	fmt.Fprintf(os.Stderr, "testbuild: built %s in %s\n", name, time.Since(started).Round(time.Millisecond))
 	return binary, nil

@@ -174,6 +174,7 @@ Envoy's `internal/testpg` imports testcontainers.
 A test that needs one of envoy's binaries takes it from
 `packages/daemon/internal/testbuild`'s `EnvoyBinary`, which builds each command once per test
 process and removes the directory when `testbuild.Main` ends the run.
+A test that starts Dispatch with a `DISPATCH_TEST_*` setting takes `testbuild.DispatchTestBinary` instead, which builds `./cmd/dispatch` with `-tags testhooks` as `dispatchd-test`, since the production build that `EnvoyBinary` makes refuses each such setting at boot.
 
 A test that needs the Envoy listener production runs, rather than the checkout's, takes `packages/daemon/internal/testenvoy`'s `Start` with the binary `testenvoy.PinnedBinary` answers:
 the listener `scripts/e2e/lib/live-rig.sh` builds from the commit `pinned.go` names.
