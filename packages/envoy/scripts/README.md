@@ -2688,22 +2688,75 @@ DISPATCH_BENCH_DATABASE_URL=<one of the three> \
 
 ## Timing the windows of a new vector set
 
-`TestANewSetWindowsEveryOwnerOfTheCopy`, in `internal/dispatch/docs`, is the window probe of dispatch://INFRA-5538: the time a new vector set of text version 2 takes to get the windows of every owner, which the `--estimate` sum of a copy run leaves out.
-It registers a set of the new store under an identity of its own, which no embedder has, so it makes no embedding call.
-It runs the backfill that marks every owner for the set (`vectorsets.MarkOwners`).
-Then it runs the block-index tick (`ReconcileBlockIndex`) until no mark of the set is left, or until 30 ticks in a row move none.
-It prints the owners marked, the owners windowed a minute, the owners it could not window and the total time.
-It fails where an owner could not be windowed, since a set that holds such a mark is never filled.
+`TestANewSetWindowsEveryOwnerOfTheCopy`, in `internal/dispatch/docs`, measures the time a new vector set of text version 2 takes to get its owners' windows, which the `--estimate` sum of a copy run leaves out.
+Serve this branch with production's settings: Cohere Embed v4 current and no next embedder.
+The probe registers a set under its own `window-probe:<time>` identity, which no embedder has, so no embedding call is made for that set.
+The served build, not the probe, writes its windows.
+The probe constructs no document service and runs no block-index tick.
+
+Preparation takes `BlockIndexLease` through `duty.Exclusive` with no period, retrying for at most 10 minutes.
+A pass with no period reads and records no period (`duty.Exclusive`), so it makes the served loop skip no later tick.
+While holding the lease, the probe registers its set, times `vectorsets.MarkOwners`, and snapshots the marked owners in a temporary table on a dedicated connection.
+Holding the lease prevents the served loop from deleting earlier backfill pages' marks before the snapshot.
+Each snapshot owner is classified by whether it holds a current block: any `document_blocks` row for a document, or a positioned row in `comment_blocks`, `message_blocks` or `ask_blocks` for an item.
+An indexed empty document and a suggestion-only comment have no current block and correctly get no window row.
+They are counted separately, never treated as missing-window failures.
+The probe prints its lease hold's start and end in UTC (`RFC3339Nano`) on its `window probe lease hold:` line, then frees the lease before observing.
+
+A goroutine re-registers the same set every 2 minutes, from registration through the end of the run, independently of the backfill and the polls.
+This is inside `vectorsets`' 10-minute `namedGrace`; a naming failure refuses the run.
+Every 5 seconds the probe counts the set's marks and checks its catalog row.
+A missing or dropped set refuses the run as **not a measurement**, even if its marks disappeared.
+The arm ends at the first poll that finds zero marks, and the catalog row is read once more before the owners are checked.
+It passes only if every snapshot owner that held a current block has at least one `embedding_set_rows` row of this set, matched by kind and owner key.
+A deleted mark alone is not success.
+A current-block owner without a row fails with counts by kind and up to five example keys.
+A version the served build cannot read back is such a failure.
+
+An unchanged mark count for 10 minutes ends the arm with a failure that lists the owners still owed as owners that could not be windowed.
+That bound allows 20 of the served loop's 30-second idle intervals (`BlockIndexReconcileInterval`), or 300 of its 2-second full-batch steps (`blockIndexStep`), to make progress.
+It is an idle bound, not a deadline for draining a healthy backlog.
+The arm starts when the lease is freed and includes the served loop's wait to start; the first poll that sees a mark removed reports that wait separately, at 5-second granularity.
+The probe prints owners marked, current-block and no-block counts, backfill time, owners windowed, windows written, owners windowed a minute, owners not windowed, owners missing rows, the arm span and the total time, and repeats them as `key=value` fields on its `window probe result:` line.
+Backfill and arm run one after the other, so their sum is an upper bound, not the overlapping boot time.
+The arm's end is observed at the poll, not the exact instant of the last window write.
+
+At every poll the probe records the distinct block-index lease holders' PostgreSQL PIDs, `application_name` and `backend_start`, plus `processes.Live` IDs and commits.
+It derives the lease's lock identity from its own preparation session after `duty.LeaseHeld` confirms the hold; it copies no private lease key.
+No live server process, more than one, or more than one commit read over the arm fails the run.
+Lease samples can miss short passes between polls.
+Pass `-window-probe-server-log FILE` to print the count and first and last `dispatch: block index` tick lines in the arm span.
+The same reader fails a run with a block-index tick or a completed leased pass strictly inside the preparation hold.
+The served text log has millisecond timestamps, so that check excludes the hold's boundary milliseconds.
+Without the flag the probe states that the log was not given.
 
 The probe writes to the database it measures.
-At its end it records its set dropped, and the set's rows stay until a served build's drop deletes them.
-So on a seeded database run it after the reads measurement, which reads `embedding_set_rows`.
-It runs only with `DISPATCH_BENCH_DATABASE_URL`, which names a copy of the corpus or a seeded database.
-In a copy run's Job it reads a document's links with the served build's origin, `COPY_RUN_URL`.
+At its end it stops the naming goroutine, then records its set dropped; the set's rows stay until a served build's drop deletes them.
+On a seeded database run it after the reads measurement, which reads `embedding_set_rows`.
+It runs only with `DISPATCH_BENCH_DATABASE_URL`, naming a copy of the corpus or a seeded database.
 
 ```bash
-cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<a copy or a seeded database> \
-  go test ./internal/dispatch/docs -run '^TestANewSetWindowsEveryOwnerOfTheCopy$' -v -count=1 -timeout 0
+cd packages/envoy
+DISPATCH_BENCH_DATABASE_URL='<a served copy or a seeded database>' \
+  go test ./internal/dispatch/docs -run '^TestANewSetWindowsEveryOwnerOfTheCopy$' -v -count=1 -timeout 0 \
+  -args -window-probe-server-log '<served build directory>/server.log'
+```
+
+In a copy run spec, put this entry in the branch build's `scripts` list, with `starts_server` left false.
+`scripts/search-measure/copy_run_job.py`'s `CopyJob.serve` writes `build-<n>/server.log` and keeps the server running through the scripts.
+`CopyJob.run_script` passes that build directory as `{out}` through `CopyJob.placeholders`, so `{out}/server.log` names that served build's log.
+The tracked `subreaper.py` executes the command in its arguments; `go -C` selects the module because scripts start at the checkout root.
+The Job supplies `DISPATCH_BENCH_DATABASE_URL`.
+
+```json
+{
+  "path": "scripts/e2e/lib/subreaper.py",
+  "args": [
+    "go", "-C", "packages/envoy", "test", "./internal/dispatch/docs",
+    "-run", "^TestANewSetWindowsEveryOwnerOfTheCopy$", "-v", "-count=1", "-timeout", "0",
+    "-args", "-window-probe-server-log", "{out}/server.log"
+  ]
+}
 ```
 
 ## Measuring Dispatch's statements and its write routes on the seeded database
