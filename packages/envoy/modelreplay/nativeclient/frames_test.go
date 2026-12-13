@@ -1,8 +1,6 @@
 package nativeclient
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -28,12 +26,13 @@ const (
 	contextCap = 4
 )
 
-// registrationStream is the registration_stream of every registration of the model: each record
-// lands under sourceStream, which never changes, and catch-up names a registration by that
-// identity's SHA-256 as 64 lowercase hexadecimal characters.
+// Every model registration lands under the source identity its marker names.
 var registrationStream = func() string {
-	sum := sha256.Sum256([]byte(sourceStream))
-	return hex.EncodeToString(sum[:])
+	stream, err := native.RegistrationStream(sourceStream)
+	if err != nil {
+		panic(err)
+	}
+	return stream
 }()
 
 // t0 is the start of the model's retention epoch 0.

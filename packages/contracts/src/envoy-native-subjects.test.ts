@@ -18,6 +18,8 @@ import {
   daemonReplyPrefix,
   deadLetterSubject,
   ENVOY_AUTHORITY_PASS_SUBJECT,
+  ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES,
+  ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
@@ -31,6 +33,7 @@ import {
   projectWakeSubject,
   readNativeOrigin,
   repositoryAuthoritySubject,
+  roleCatchupSubject,
   roleMailboxSubject,
   sessionLiveSubject,
   sessionMailboxSubject,
@@ -39,7 +42,15 @@ import {
   transferKeySubject,
 } from "./envoy-native-subjects";
 import { roleSessionSubject } from "./envoy-native-roles";
-import { agentSubject, NO_PROJECT, SUBJECT_MAX_BYTES } from "./subject";
+import { RANDOM_ID_HEX_LENGTH } from "./envoy-native-text";
+import {
+  agentSubject,
+  NATS_MAX_CONTROL_LINE_BYTES,
+  NATS_SIZE_FIELD_MAX_DIGITS,
+  NATS_SUBSCRIPTION_ID_MAX_DIGITS,
+  NO_PROJECT,
+  SUBJECT_MAX_BYTES,
+} from "./subject";
 import { subjectProject, subjectProjectFamilies } from "./subject-project";
 
 // The native subject and agent-input vectors, fixtures/envoy-native/subjects.json and
@@ -73,6 +84,10 @@ const subjects = vectors<{
   session_id_bound: {
     native_max_bytes: number;
     legacy_max_bytes: number;
+    control_line_max_bytes: number;
+    reply_suffix_max_bytes: number;
+    size_field_max_digits: number;
+    subscription_id_max_digits: number;
     fill: string;
     native: BoundCase[];
     legacy: BoundCase[];
@@ -108,6 +123,7 @@ const builders: Record<string, (args: Args) => string> = {
   contextSubject: (a) => contextSubject(text(a, 0), text(a, 1)),
   sessionServiceSubject: (a) => sessionServiceSubject(text(a, 0), text(a, 1), text(a, 2)),
   roleSessionSubject: (a) => roleSessionSubject(text(a, 0), text(a, 1), text(a, 2)),
+  roleCatchupSubject: (a) => roleCatchupSubject(text(a, 0), text(a, 1)),
   sessionReplyPrefix: (a) => sessionReplyPrefix(text(a, 0), text(a, 1)),
   copyFenceSubject: (a) => copyFenceSubject(a[0] as number),
   mailboxFenceSubject: (a) => mailboxFenceSubject(a[0] as number),
@@ -203,7 +219,7 @@ test("each native family's names answer no project even where a token is a proje
   }
 });
 
-test("a session id is one subject token of at most 3,926 bytes on the native path and 253 on the legacy path", () => {
+test(`a session id is one subject token of at most ${ENVOY_NATIVE_SESSION_ID_MAX_BYTES} bytes on the native path and ${ENVOY_SESSION_ID_MAX_BYTES} on the legacy path`, () => {
   for (const { sid, native, legacy } of subjects.sessionIds) {
     expect({ sid, native: isNativeSessionId(sid), legacy: isLegacySessionId(sid) }).toEqual({
       sid,
@@ -222,6 +238,7 @@ const SESSION_ID_BUILDERS = [
   "deadLetterSubject",
   "sessionReplyPrefix",
   "sessionServiceSubject",
+  "roleCatchupSubject",
   "transferKeySubject",
   "presenceKeySubject",
   "nativePositionKeySubject",
@@ -242,27 +259,180 @@ function buildAt(row: BoundCase, bytes: number): string {
   return build(row.args.map((arg) => arg.replaceAll("{sid}", sid)));
 }
 
-// The native session-id bound is computed from the builders: each subject's length at a one-byte
-// session id and at a two-byte one gives how many bytes each byte of the id adds, and so the
-// longest id for which it fits SUBJECT_MAX_BYTES; a digest key adds none and bounds nothing. The
-// least of those is the bound, so a builder whose subject grows lowers it and fails here, and a
-// bound taken from the session mailbox subject alone, 3,931, fails as well.
-test("the native session-id bound is the largest session id for which every session subject fits", () => {
-  expect(ENVOY_NATIVE_SESSION_ID_MAX_BYTES).toBe(bound.native_max_bytes);
-  expect(ENVOY_SESSION_ID_MAX_BYTES).toBe(bound.legacy_max_bytes);
-  expect(ENVOY_NATIVE_SESSION_ID_MAX_BYTES).toBeLessThanOrEqual(3926);
+// The session_id_bound section names every builder that takes a session id, and its bounds and the
+// inputs of the native bound are the exported ones, which the Go test holds to the same section.
+test("the session-id bound vectors name every builder that takes a session id, with the exported bounds and limits", () => {
+  expect({
+    native: ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
+    legacy: ENVOY_SESSION_ID_MAX_BYTES,
+    controlLine: NATS_MAX_CONTROL_LINE_BYTES,
+    replySuffix: ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
+    sizeField: NATS_SIZE_FIELD_MAX_DIGITS,
+    subscriptionId: NATS_SUBSCRIPTION_ID_MAX_DIGITS,
+  }).toEqual({
+    native: bound.native_max_bytes,
+    legacy: bound.legacy_max_bytes,
+    controlLine: bound.control_line_max_bytes,
+    replySuffix: bound.reply_suffix_max_bytes,
+    sizeField: bound.size_field_max_digits,
+    subscriptionId: bound.subscription_id_max_digits,
+  });
+  expect({
+    controlLine: bound.control_line_max_bytes,
+    replySuffix: bound.reply_suffix_max_bytes,
+  }).toEqual({
+    controlLine: 4096,
+    replySuffix: 66,
+  });
   expect([...new Set([...bound.native, ...bound.legacy].map((row) => row.fn))].sort()).toEqual(
     [...SESSION_ID_BUILDERS].sort()
   );
-  let computed = Number.POSITIVE_INFINITY;
+});
+
+/** One whole protocol line a client sends: its verb, each argument after a space, and CRLF. */
+function clientLine(verb: string, ...args: string[]): string {
+  return `${verb} ${args.join(" ")}\r\n`;
+}
+
+/** A context id for the reply prefixes of the bound's lines. */
+const BOUND_CTX = "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace";
+
+// The inputs of the bound, built as their sources build them: the native libraries' reply suffix, a
+// dot and a 128-bit hexadecimal inbox id, then a dot and a request id of the same form; the largest
+// size field nats-server's parseSize reads, 999,999,999; and nats.go's largest subscription id, the
+// largest int64.
+const NATIVE_REPLY_SUFFIX = `.${"a".repeat(RANDOM_ID_HEX_LENGTH)}.${"b".repeat(RANDOM_ID_HEX_LENGTH)}`;
+const LARGEST_SIZE = "999999999";
+const LARGEST_SUBSCRIPTION_ID = (2n ** 63n - 1n).toString();
+
+/** What a session's client sends for a session id of `bytes` bytes of the fill: each session
+ *  subject the bound's native cases build, each reply subject (the session's reply prefix and the
+ *  native reply suffix) and each line that carries them. The session subjects are built by string
+ *  from the case at the bound when `bytes` is past it, where the builders refuse the session id. A
+ *  builder that refuses a session id at or below the bound is an entry no limit admits. */
+function sentAt(bytes: number): { name: string; text: string; limit: number }[] {
+  const sid = bound.fill.repeat(bytes);
+  const atBound = bound.fill.repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES);
+  const withSid = (built: string) =>
+    bytes > ENVOY_NATIVE_SESSION_ID_MAX_BYTES ? built.replace(atBound, sid) : built;
+  const at = Math.min(bytes, ENVOY_NATIVE_SESSION_ID_MAX_BYTES);
+  const reply = withSid(sessionReplyPrefix(bound.fill.repeat(at), BOUND_CTX)) + NATIVE_REPLY_SUFFIX;
+  const sent = [{ name: "the reply subject", text: reply, limit: SUBJECT_MAX_BYTES }];
   for (const row of bound.native) {
-    const one = buildAt(row, 1).length;
-    const perByte = buildAt(row, 2).length - one;
-    if (perByte > 0) {
-      computed = Math.min(computed, Math.floor((SUBJECT_MAX_BYTES - one) / perByte) + 1);
+    const name = `${row.fn}(${row.args.join(", ")})`;
+    let subject: string;
+    try {
+      subject = withSid(buildAt(row, at));
+    } catch (error) {
+      const why = (error as Error).message.split(":")[0];
+      sent.push({ name: `${name} refused at ${at} bytes (${why})`, text: "x", limit: 0 });
+      continue;
     }
+    sent.push(
+      { name, text: subject, limit: SUBJECT_MAX_BYTES },
+      {
+        name: `PUB of ${name}`,
+        text: clientLine("PUB", subject, reply, LARGEST_SIZE),
+        limit: NATS_MAX_CONTROL_LINE_BYTES,
+      },
+      {
+        name: `HPUB of ${name}`,
+        text: clientLine("HPUB", subject, reply, LARGEST_SIZE, LARGEST_SIZE),
+        limit: NATS_MAX_CONTROL_LINE_BYTES,
+      },
+      {
+        name: `SUB of ${name}`,
+        text: clientLine("SUB", subject, LARGEST_SUBSCRIPTION_ID),
+        limit: NATS_MAX_CONTROL_LINE_BYTES,
+      }
+    );
   }
-  expect(computed).toBe(ENVOY_NATIVE_SESSION_ID_MAX_BYTES);
+  sent.push({
+    name: "SUB of the reply subject",
+    text: clientLine("SUB", reply, LARGEST_SUBSCRIPTION_ID),
+    limit: NATS_MAX_CONTROL_LINE_BYTES,
+  });
+  return sent;
+}
+
+// The twin of TestNativeSessionIDBoundFitsEveryLine. Each line is measured whole: its verb, its
+// spaces and its closing CRLF, a few bytes more than the argument nats-server measures against its
+// max_control_line. The bound is derived from the two limits with the builders: each subject's,
+// reply subject's and line's length at a one-byte and a two-byte session id gives what each byte
+// of the id adds, and so the longest id for which it fits its limit. That is the exported bound, at
+// it every subject and line fits, among them a presence put's request on the presence key of the
+// longest instance id, and one byte past it the builders refuse the id and the same subjects and
+// lines built by string break a limit, so the bound is the largest that fits.
+test("the native session-id bound is derived from both limits: at it every subject and whole line fits, one byte past it one does not", () => {
+  // nats.go's and nats.js's mux suffix, a dot, a 22-character NUID, a dot and an 8-character token,
+  // and nats.js's inbox with no mux, a dot and a NUID, are within the native libraries' suffix.
+  expect(`.${"N".repeat(22)}.${"t".repeat(8)}`.length).toBeLessThanOrEqual(
+    NATIVE_REPLY_SUFFIX.length
+  );
+  expect(`.${"N".repeat(22)}`.length).toBeLessThanOrEqual(NATIVE_REPLY_SUFFIX.length);
+
+  const one = sentAt(1);
+  const two = sentAt(2);
+  let derived = Number.POSITIVE_INFINITY;
+  one.forEach(({ text, limit }, i) => {
+    const perByte = utf8Bytes(two[i]?.text ?? "") - utf8Bytes(text);
+    if (perByte > 0) {
+      derived = Math.min(derived, Math.floor((limit - utf8Bytes(text)) / perByte) + 1);
+    }
+  });
+
+  // A presence put's request: HPUB on the presence key of the longest instance id, whose token is
+  // 86 characters, with the longest reply subject.
+  const instance = bound.native.find((row) => row.fn === "presenceKeySubject" && row.args[1] !== "")
+    ?.args[1];
+  const atTheBound = sentAt(ENVOY_NATIVE_SESSION_ID_MAX_BYTES);
+  const presencePut = atTheBound.find(
+    ({ name }) => name === `HPUB of presenceKeySubject({sid}, ${instance})`
+  );
+  const over = ({ text, limit }: { text: string; limit: number }) => utf8Bytes(text) > limit;
+  const accepted = bound.native.flatMap((row) => {
+    if (row.refuses === false) return [];
+    try {
+      buildAt(row, ENVOY_NATIVE_SESSION_ID_MAX_BYTES + 1);
+      return [row.fn];
+    } catch {
+      return [];
+    }
+  });
+  // Every check at once, so a failure names each part that broke: the inputs as their sources
+  // build them, the derived bound, the presence put's whole line at the bound, every subject and
+  // whole line past its limit at the bound, every builder that takes the id one byte past it, and
+  // whether anything breaks one byte past it.
+  expect({
+    replySuffix: NATIVE_REPLY_SUFFIX.length,
+    sizeField: LARGEST_SIZE.length,
+    subscriptionId: LARGEST_SUBSCRIPTION_ID.length,
+    derived,
+    belowThePresenceKeyAlone: ENVOY_NATIVE_SESSION_ID_MAX_BYTES < 3926,
+    admitsEveryLegacyId: ENVOY_NATIVE_SESSION_ID_MAX_BYTES >= ENVOY_SESSION_ID_MAX_BYTES + 1,
+    instanceIdBytes: utf8Bytes(instance ?? ""),
+    presencePutLineFits:
+      presencePut !== undefined && utf8Bytes(presencePut.text) <= NATS_MAX_CONTROL_LINE_BYTES,
+    overTheLimitAtTheBound: atTheBound
+      .filter(over)
+      .map(
+        ({ name, text, limit }) => `${name}: ${utf8Bytes(text)} bytes, measured whole, > ${limit}`
+      ),
+    acceptedOneBytePastTheBound: accepted,
+    somethingBreaksOneBytePastTheBound: sentAt(ENVOY_NATIVE_SESSION_ID_MAX_BYTES + 1).some(over),
+  }).toEqual({
+    replySuffix: ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
+    sizeField: NATS_SIZE_FIELD_MAX_DIGITS,
+    subscriptionId: NATS_SUBSCRIPTION_ID_MAX_DIGITS,
+    derived: ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
+    belowThePresenceKeyAlone: true,
+    admitsEveryLegacyId: true,
+    instanceIdBytes: ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES,
+    presencePutLineFits: true,
+    overTheLimitAtTheBound: [],
+    acceptedOneBytePastTheBound: [],
+    somethingBreaksOneBytePastTheBound: true,
+  });
 });
 
 // Each native builder takes a 254-byte session id, past the legacy bound, and one at the native

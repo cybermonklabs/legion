@@ -25,6 +25,11 @@ var ErrNoMessage = errors.New("bus: the stream's leader holds no such message")
 // hold.
 var ErrNoStream = errors.New("bus: the stream does not exist")
 
+// ErrNoStreamResponder is wrapped by StoreMessage and PublishIfLastSubjectSequence when the
+// server answers that no stream captures the write's subject. Nothing was stored. The error also
+// wraps nats.ErrNoResponders and is not ErrUnacknowledged or the room API's ErrNoResponders.
+var ErrNoStreamResponder = errors.New("bus: no stream answers the write's subject")
+
 // ErrNoConsumer is wrapped by the error of an operation that names a durable the stream does not
 // hold.
 var ErrNoConsumer = errors.New("bus: the durable does not exist")

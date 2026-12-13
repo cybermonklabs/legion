@@ -351,7 +351,8 @@ func manifestFields(m native.ContextManifest) map[string]any {
 // Each change codec writes its vector's bytes from its record and reads its record back from them:
 // a commit answer naming registration_seq and registration_stream, a part request whose items give
 // back their bytes unchanged (one of them no UTF-8 text), a manifest of each kind, a part answer and
-// a refusal answer of each word; and each refused vector is refused.
+// a refusal answer of each of the nine words, retired and unknown among them; and each refused
+// vector is refused.
 func TestContextChangeCodecVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readContextRecordVectors(t)
@@ -363,7 +364,7 @@ func TestContextChangeCodecVectors(t *testing.T) {
 	atLeast(t, "manifest refusals", len(vectors.ManifestRefused), 15)
 	atLeast(t, "part answers", len(vectors.PartAnswers), 2)
 	atLeast(t, "part answer refusals", len(vectors.PartAnswerRefused), 5)
-	atLeast(t, "refusal answers", len(vectors.Refusals), 7)
+	atLeast(t, "refusal answers", len(vectors.Refusals), 9)
 	atLeast(t, "refusal answer refusals", len(vectors.RefusalRefused), 7)
 
 	for _, row := range vectors.CommitAnswers {
@@ -427,7 +428,9 @@ func TestContextChangeCodecVectors(t *testing.T) {
 		}
 		words = append(words, a.Refused)
 	}
-	if want := []string{native.ContextRefusalTooManyTopics, native.ContextRefusalTooManyContexts, native.ContextRefusalTransferPending, native.ContextRefusalUnavailable, native.ContextRefusalTextMissing, native.ContextRefusalAuthorityMissing, native.ContextRefusalAuthorityMismatch}; !slices.Equal(words, want) {
+	// The spec's words, written here as it writes them, so that a word gone from the generated list
+	// fails this run rather than its build.
+	if want := []string{"too_many_topics", "too_many_contexts", "transfer_pending", "unavailable", "text_missing", "authority_missing", "authority_mismatch", "retired", "unknown"}; !slices.Equal(words, want) {
 		t.Errorf("the refusal answers name %q, want each of %q", words, want)
 	}
 	notText := 0

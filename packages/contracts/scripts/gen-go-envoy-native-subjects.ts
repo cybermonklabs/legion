@@ -24,10 +24,12 @@ import {
   ENVOY_DAEMON_INBOX_PREFIX,
   ENVOY_DEAD_LETTER_PREFIX,
   ENVOY_MAILBOX_FENCE_PREFIX,
+  ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
   ENVOY_RETIRE_PREFIX,
+  ENVOY_ROLE_CATCHUP_VERB,
   ENVOY_ROLE_MAILBOX_PREFIX,
   ENVOY_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_ID_PATTERN,
@@ -97,14 +99,24 @@ const (
 )
 
 // NativeSessionIDMaxBytes is the most bytes a session id of the native path holds: the largest
-// session id for which every session subject the builders of this package make fits
-// SubjectMaxBytes, which the presence key subject of the longest instance token holds to 4,032 -
-// 19 - 1 - 86 bytes. LegacySessionIDMaxBytes is the most a session id of the legacy path holds,
-// which <sid>.legacy and the legacy consumer's name hold. Generated from
-// ENVOY_NATIVE_SESSION_ID_MAX_BYTES and ENVOY_SESSION_ID_MAX_BYTES, whose comments give their
-// derivations.
+// session id for which every session subject and every reply subject of a session's request fits
+// SubjectMaxBytes, and every protocol line a session's client sends, measured whole (its verb,
+// spaces and closing CRLF), fits NatsMaxControlLineBytes. The longest line sets it:
+// HPUB <subject> <reply> <header size> <total size>\\r\\n of a request on the longest session subject,
+// 106 bytes besides the session id (the presence key subject of the longest instance token, which a
+// presence put requests on, and the session service subject of the longest verb), with the longest
+// reply subject, 152 besides it (the session's reply prefix and NativeReplySuffixMaxBytes), and both
+// sizes at NatsSizeFieldMaxDigits: 4 + 1 + (106 + sid) + 1 + (152 + sid) + 1 + 9 + 1 + 9 + 2 =
+// 2·sid + 286 ≤ 4,096, so sid ≤ 1,905. NativeReplySuffixMaxBytes is the most a reply subject that a
+// native library sends holds after its session context's reply prefix: a dot and a 32-character
+// hexadecimal inbox id, then a dot and a 32-character hexadecimal request id, which covers the 32
+// bytes nats.go and nats.js v3 append for a mux request's reply. LegacySessionIDMaxBytes is the
+// most a session id of the legacy path holds, which <sid>.legacy and the legacy consumer's name
+// hold. Generated from ENVOY_NATIVE_SESSION_ID_MAX_BYTES, ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES and
+// ENVOY_SESSION_ID_MAX_BYTES, whose comments give their derivations.
 const (
 	NativeSessionIDMaxBytes = ${ENVOY_NATIVE_SESSION_ID_MAX_BYTES}
+	NativeReplySuffixMaxBytes = ${ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES}
 	LegacySessionIDMaxBytes = ${ENVOY_SESSION_ID_MAX_BYTES}
 )
 
@@ -119,6 +131,11 @@ var sessionIDPattern = ${goRegexp(ENVOY_SESSION_ID_PATTERN)}
 const CatchupVerbMaxBytes = ${ENVOY_CATCHUP_VERB_MAX_BYTES}
 
 var catchupVerbPattern = ${goRegexp(ENVOY_CATCHUP_VERB_PATTERN)}
+
+// RoleCatchupVerb is the verb of the ordered role catch-up, whose request goes on the session
+// service subject of the context that sends it (RoleCatchupSubject). Generated from
+// ENVOY_ROLE_CATCHUP_VERB.
+const RoleCatchupVerb = ${JSON.stringify(ENVOY_ROLE_CATCHUP_VERB)}
 
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:
 // notifications.legion.<token>.input.v1.<sid>.<kind>. Generated from AGENT_INPUT_SEGMENT and

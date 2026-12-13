@@ -5,12 +5,13 @@ package native
 
 import "regexp"
 
-// The protocol version each record carries; a decoder refuses any other. Generated from
-// ENVOY_PRESENCE_PROTOCOL, ENVOY_POSITION_PROTOCOL and ENVOY_TRANSFER_PROTOCOL.
+// The protocol version a presence and a position carry, and the version a transfer state carries
+// in v; a decoder refuses any other. Generated from ENVOY_PRESENCE_PROTOCOL,
+// ENVOY_POSITION_PROTOCOL and ENVOY_TRANSFER_VERSION.
 const (
 	PresenceProtocol = 1
 	PositionProtocol = 1
-	TransferProtocol = 1
+	TransferVersion  = 1
 )
 
 // PresenceMissingInstance is the presence key's instance token for a client that sent no instance
@@ -68,9 +69,39 @@ var transferStates = []TransferState{TransferPrepared, TransferCommitted, Transf
 // transfer id. Generated from ENVOY_TRANSFER_REASON_PREFIX.
 const TransferReasonPrefix = "envoy-transfer:"
 
-// capabilityPattern is one capability word a session advertises, and visibleASCII a profile's
-// name and version and a role-side cut's identity. Generated from ENVOY_CAPABILITY_PATTERN and
-// ENVOY_VISIBLE_ASCII_PATTERN.
+// The name of a transfer's target profile. Generated from ENVOY_TRANSFER_PROFILES.
+const (
+	TransferProfileLegacy = "legacy"
+	TransferProfileNative = "native"
+)
+
+// transferProfiles is every profile name, in ENVOY_TRANSFER_PROFILES's order.
+var transferProfiles = []string{TransferProfileLegacy, TransferProfileNative}
+
+// FloorUnknownReason is why a committed transfer's start is the source stream's retained start
+// rather than the legacy consumer's acknowledgement floor. Generated from
+// ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS, whose comment says what each word names.
+type FloorUnknownReason string
+
+const (
+	FloorUnknownConsumerMissing FloorUnknownReason = "consumer_missing"
+	FloorUnknownExpired         FloorUnknownReason = "expired"
+	FloorUnknownStreamReplaced  FloorUnknownReason = "stream_replaced"
+)
+
+// floorUnknownReasons is every reason, in ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS's order.
+var floorUnknownReasons = []FloorUnknownReason{FloorUnknownConsumerMissing, FloorUnknownExpired, FloorUnknownStreamReplaced}
+
+// TransferTopicKeyToken opens a transfer's topic key, t.<tkey>.<topic>, whose tkey is a digest of
+// domain tag TransferKeyTag. Generated from ENVOY_TRANSFER_TOPIC_KEY_TOKEN and
+// ENVOY_TRANSFER_KEY_TAG.
+const (
+	TransferTopicKeyToken = "t"
+	TransferKeyTag        = "envoy-transfer-key-v1"
+)
+
+// capabilityPattern is one capability word a session advertises, and visibleASCII a role-side
+// cut's identity. Generated from ENVOY_CAPABILITY_PATTERN and ENVOY_VISIBLE_ASCII_PATTERN.
 var (
 	capabilityPattern = regexp.MustCompile("^[a-z][a-z0-9-]*$")
 	visibleASCII      = regexp.MustCompile("^[\\x21-\\x7e]+$")
@@ -93,12 +124,15 @@ const (
 	PresenceTmuxIndexMax             = 2147483647
 )
 
-// The bound of each transfer field, and of the whole encoded transfer value. Generated from
-// ENVOY_TRANSFER_LIMITS and ENVOY_TRANSFER_VALUE_MAX_BYTES, whose comment gives its derivation.
+// The bounds of a transfer: the most followed subjects a committed state names, the longest
+// role-side cut, and the encoded maximum of a committed, an open and an activated state.
+// Generated from ENVOY_TRANSFER_MAX_TOPICS, ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES,
+// ENVOY_TRANSFER_COMMITTED_MAX_BYTES, ENVOY_TRANSFER_OPEN_MAX_BYTES and
+// ENVOY_TRANSFER_ACTIVATED_MAX_BYTES, whose comment gives the derivation.
 const (
-	TransferTargetProfileMaxBytes        = 64
-	TransferTargetProfileVersionMaxBytes = 64
-	TransferFloorUnknownReasonMaxBytes   = 1024
-	TransferRoleCutMaxBytes              = 256
-	TransferValueMaxBytes                = 1047552
+	TransferMaxTopics         = 256
+	TransferRoleCutMaxBytes   = 256
+	TransferCommittedMaxBytes = 41880
+	TransferOpenMaxBytes      = 42401
+	TransferActivatedMaxBytes = 42406
 )

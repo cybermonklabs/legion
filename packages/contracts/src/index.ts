@@ -21,6 +21,7 @@ export * from "./envelope";
 export * from "./envoy-catchup";
 export * from "./envoy-catchup-codec";
 export * from "./envoy-catchup-shapes";
+export * from "./envoy-native-catchup";
 export * from "./envoy-native-context";
 export * from "./envoy-native-context-records";
 export * from "./envoy-native-digest";

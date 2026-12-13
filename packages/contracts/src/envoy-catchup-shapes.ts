@@ -37,7 +37,8 @@ import {
  *   CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES, which leaves no room for `protocol`: the record rule,
  *   with the version `v` (CATCHUP_BUDGET_RECORD_VERSION) first in place of `protocol`;
  * - `record_part`, an object inside a record, a context value or a budget record: no protocol of
- *   its own, and the refusal of a field it does not know.
+ *   its own, and the refusal of a field it does not know, which it keeps where a body carries it
+ *   too (a head's activation member, CatchupHeadTransfer, in a registration's answer).
  */
 
 /** The JSON type and rule of one field. */
@@ -90,8 +91,6 @@ export type CatchupFieldType =
     }
   /** The native catch-up gap (`CatchupGap`): always present, null for none. */
   | { readonly of: "gap" }
-  /** The native transfer registration (`EnvoyTransferRegistration`). */
-  | { readonly of: "transfer" }
   /** The native stored-read page (`StoredReadPage`), as `encodeStoredReadPage` writes it. */
   | { readonly of: "page" }
   /** The native context commit answer (`EnvoyContextCommitAnswer`), as
@@ -425,9 +424,9 @@ export const CATCHUP_SHAPES = {
       {
         name: "transfer",
         go: "Transfer",
-        type: { of: "transfer" },
+        type: { of: "object", shape: "CatchupHeadTransfer" },
         optional: true,
-        doc: "For an activation: the transfer id, start, floor_unknown and followed subjects taken from the transfer key.",
+        doc: "For an activation: the transfer id, start and floor_unknown the registration copied from the open transfer key, the head's activation member (CatchupHeadTransfer). The registration follows the subjects of the transfer's topic keys, never the request's.",
       },
     ],
   },
@@ -761,9 +760,9 @@ export const CATCHUP_SHAPES = {
       {
         name: "transfer",
         go: "Transfer",
-        type: { of: "transfer" },
+        type: { of: "object", shape: "CatchupHeadTransfer" },
         optional: true,
-        doc: "For a registration that activated a transfer: the fields it copied from the open transfer key.",
+        doc: "For a registration that activated a transfer: the transfer id, start and floor_unknown it copied from the open transfer key, the head's activation member (CatchupHeadTransfer); every later record of the registration repeats it.",
       },
       {
         name: "term",
@@ -922,7 +921,7 @@ export const CATCHUP_SHAPES = {
   },
   CatchupHeadTransfer: {
     kind: "record_part",
-    doc: "The transfer a registration activated.",
+    doc: "A head's activation member: the transfer a registration activated, by the transfer id, start and floor_unknown it copied from the open transfer key. A registration's answer and its context record carry the same member, which refuses a field it does not know there as in a head.",
     fields: [
       { name: "id", go: "ID", type: { of: "random_id" }, doc: "The transfer id." },
       { name: "start", go: "Start", type: seq(), doc: "The transfer's start." },

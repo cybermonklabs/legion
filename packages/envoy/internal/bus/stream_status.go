@@ -23,15 +23,18 @@ var errIncompleteSubjectList = errors.New("the stream's subject list did not add
 
 // StreamStatus is one stream's state as its leader answers it: its identity (ID, the
 // StreamIDMetadataKey metadata it carries, empty for a stream that carries none), when it was
-// created, the first and last sequences it holds, the largest message it takes (MaxMessageSize, 0
-// or less for the server's max payload), whether it allows a per-message TTL (Nats-TTL), and, for a
-// read under a filter, the count of messages it holds on each subject under that filter. A bucket's
-// status is its stream's, KV_<bucket>.
+// created, the first and last sequences it holds, its stored bytes (Bytes), its configuration
+// metadata (Metadata), the largest message it takes (MaxMessageSize, 0 or less for the server's
+// max payload), whether it allows a per-message TTL (Nats-TTL), and, for a read under a filter,
+// the count of messages it holds on each subject under that filter. A bucket's status is its
+// stream's, KV_<bucket>.
 type StreamStatus struct {
 	ID               string
 	Created          time.Time
 	FirstSequence    uint64
 	LastSequence     uint64
+	Bytes            uint64
+	Metadata         map[string]string
 	MaxMessageSize   int32
 	AllowsMessageTTL bool
 	Subjects         map[string]uint64
@@ -151,6 +154,8 @@ func (page *streamStatusPage) status() StreamStatus {
 		Created:          page.Created,
 		FirstSequence:    page.State.FirstSeq,
 		LastSequence:     page.State.LastSeq,
+		Bytes:            page.State.Bytes,
+		Metadata:         page.Config.Metadata,
 		MaxMessageSize:   page.Config.MaxMsgSize,
 		AllowsMessageTTL: page.Config.AllowMsgTTL,
 	}

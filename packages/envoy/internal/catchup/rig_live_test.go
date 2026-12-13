@@ -397,6 +397,10 @@ type client struct {
 	// log is every frame and answer the client received, in the order its connection delivered
 	// them.
 	log *recorder[delivery]
+	// lose, where a test sets it, is a network that loses deliveries: catchUpBy passes over each
+	// one it reports true for, as a delivery that never reached the library. It is asked once of
+	// each delivery catchUpBy reads, in order.
+	lose func(delivery) bool
 }
 
 // delivery is one message a client received: a frame on its live subject, or an answer on the
@@ -632,6 +636,9 @@ func (c *client) catchUpBy(cursor uint64, toTail bool, request func(requestID st
 			d := waitFor(c.t, "the next delivery of attempt "+requestID, c.log, func(log []delivery) (delivery, bool) {
 				for ; from < len(log); from++ {
 					d := log[from]
+					if c.lose != nil && c.lose(d) {
+						continue
+					}
 					if d.isFrame() && d.err == nil && d.frame.Kind == native.FrameKindCatchup && d.frame.CatchupRequestID == requestID {
 						from++
 						return d, true

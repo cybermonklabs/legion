@@ -1187,12 +1187,11 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 			// ancestor's basis, which go with `gatedSteps` itself for a caller this far back
 			// (withoutGateBasis), with `dispatchCredential` gone, the key dispatchCredentialContract
 			// added (withoutDispatchCredential), with `daemon.stateSeq`, `daemon.stateId` and
-			// `daemon.stateRun` gone, the keys stateSeqContract added (withoutStateSeq), and with the
+			// `daemon.stateRun` gone, the keys stateSeqContract added (withoutStateSeq), with the
 			// roles of the deployment taken out, an issue at step served as implementing and no claim of
-			// such a role, which deploymentRolesContract added (servedWithoutDeploymentRoles). Every row
-			// that reaches here is below all of them, so every one of them goes whatever the row is;
-			// contract 132's strip takes a word of the line's `kind` and no key, and this fixture stands
-			// no member of that kind.
+			// such a role, which deploymentRolesContract added (servedWithoutDeploymentRoles). Every row that reaches here is below all of them, so
+			// every one of them goes whatever the row is; contract 132's strip takes a word of the
+			// line's `kind` and no key, and this fixture stands no member of that kind.
 			var want, got map[string]any
 			if err := json.Unmarshal(withRepositoriesAt152(t, full), &want); err != nil {
 				t.Fatal(err)

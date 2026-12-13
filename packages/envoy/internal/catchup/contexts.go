@@ -2,8 +2,6 @@ package catchup
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -127,14 +125,6 @@ func commitAnswer(change string, seq, registrationSeq uint64, record listenerwir
 		RegistrationStream: record.RegistrationStream,
 		Watermark:          native.ContextWatermark{Seq: record.TailSeq, At: record.TailAt},
 	}
-}
-
-// registrationStream is the registration_stream of a registration whose record lands in
-// ENVOY_NOTIFICATIONS under the stream identity identity: the identity's SHA-256, as 64 lowercase
-// hexadecimal characters.
-func registrationStream(identity string) string {
-	sum := sha256.Sum256([]byte(identity))
-	return hex.EncodeToString(sum[:])
 }
 
 // changeRecord is the record that the change change, of kind, stored on subject, the record subject
@@ -449,11 +439,12 @@ func (s *Service) serveRegister(ctx context.Context, req *bus.ServiceRequest, re
 // on the newer records, so two registrations racing for the last slot, on one replica or two,
 // cannot both take it.
 //
-// The record keeps its registration_stream: the SHA-256 of ENVOY_NOTIFICATIONS' identity, read at
-// the stream's leader just before the write (notificationsIdentity), the identity the record lands
-// under unless a restore of the stream comes between the read and the write. Every later record of
-// the context repeats it, and every answer takes it from the record, never from the stream's
-// identity at the answer.
+// The record keeps its registration_stream: native.RegistrationStream of ENVOY_NOTIFICATIONS'
+// identity, read at the stream's leader just before the write (notificationsIdentity), the identity
+// the record lands under unless a restore of the stream comes between the read and the write. An
+// identity RegistrationStream refuses fails the registration as a failed read of the stream does,
+// and it stores nothing. Every later record of the context repeats it, and every answer takes it
+// from the record, never from the stream's identity at the answer.
 func (s *Service) register(ctx context.Context, sid, cid string, request listenerwire.CatchupRegisterRequest) (listenerwire.CatchupRegisterResult, error) {
 	gate, err := s.readProfile(ctx, sid)
 	if err != nil {
@@ -482,9 +473,9 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 		case own.registered():
 			return s.registrationResult(ctx, sid, request.Change, own.record, own.registrationSeq(), pair.identity, session.ids())
 		}
-		var transfer *native.TransferRegistration
+		var activated *activation
 		if gate.moved {
-			if transfer, err = s.admitTransfer(ctx, sid, gate.transferID); err != nil {
+			if activated, err = s.admitTransfer(ctx, sid, gate.transferID); err != nil {
 				return listenerwire.CatchupRegisterResult{}, err
 			}
 		}
@@ -495,6 +486,10 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 		if err != nil {
 			return listenerwire.CatchupRegisterResult{}, err
 		}
+		stream, err := native.RegistrationStream(notifications)
+		if err != nil {
+			return listenerwire.CatchupRegisterResult{}, fmt.Errorf("the registration_stream of %s's identity: %w", bus.Stream, err)
+		}
 		record := listenerwire.CatchupContextRecord{
 			SessionID:          sid,
 			ContextID:          cid,
@@ -504,19 +499,16 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 			ReadOnly:           request.ReadOnly,
 			Projects:           request.Projects,
 			Topics:             slices.Sorted(slices.Values(request.Topics)),
-			RegistrationStream: registrationStream(notifications),
+			RegistrationStream: stream,
 			MailboxStreamID:    pair.identity,
 			TailSeq:            pair.tail,
 			TailAt:             pair.at,
 		}
-		if transfer != nil {
-			// An activation follows the subjects its transfer key names, whatever the request asks.
-			record.Topics = make([]string, len(transfer.Followed))
-			for i, followed := range transfer.Followed {
-				record.Topics[i] = followed.Subject
-			}
-			slices.Sort(record.Topics)
-			record.Transfer = transfer
+		if activated != nil {
+			// An activation follows the subjects of its transfer's topic keys, whatever the request
+			// asks, and keeps the head's activation member, which its answer carries too.
+			record.Topics = activated.followed
+			record.Transfer = &activated.transfer
 		}
 		seq, stored, err := s.writeRecord(ctx, subject, record, contextFilter(sid), session.last)
 		if err != nil {

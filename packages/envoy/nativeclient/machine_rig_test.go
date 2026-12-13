@@ -31,15 +31,23 @@ const (
 	contextCap = 4
 	// registrationSeq is the record sequence of positionAt's registration in force.
 	registrationSeq = 5
-	// registrationStream is the registration_stream of positionAt's registration in force, and of
-	// each registration a test's answer names unless it names another: the digest of the
-	// ENVOY_NOTIFICATIONS identity the registration's record landed under. restoredStream is that
-	// of a registration whose record landed after a restore gave the stream another identity.
-	registrationStream = "5ea1ed5ea1ed5ea1ed5ea1ed5ea1ed5ea1ed5ea1ed5ea1ed5ea1ed5ea1ed5ea1"
-	restoredStream     = "4e57043ed4e57043ed4e57043ed4e57043ed4e57043ed4e57043ed4e57043ed0"
+)
+
+// Each registration stream is derived from the source identity its markers actually name.
+var (
+	registrationStream = registrationStreamOf(sourceStream)
+	restoredStream     = registrationStreamOf("src-restored")
 )
 
 var t0 = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+func registrationStreamOf(identity string) string {
+	stream, err := native.RegistrationStream(identity)
+	if err != nil {
+		panic(err)
+	}
+	return stream
+}
 
 type rig struct {
 	t                       *testing.T

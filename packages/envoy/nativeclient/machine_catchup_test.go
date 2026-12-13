@@ -644,7 +644,10 @@ func TestARegistrationWithNoWatermarkMakesTheFirstReadReportARetentionGapFirst(t
 	}
 	id := read.Request.RequestID
 
-	effects = r.live(r.catchCopy(id, r.siblingMailbox, 21, 0))
+	frame := r.catchCopy(id, r.siblingMailbox, 21, 0)
+	frame.header[native.HeaderGapKind] = []string{native.GapKindRetention}
+	frame.header[native.HeaderGapFirstSeq] = []string{native.FormatSequence(21)}
+	effects = r.live(frame)
 	none[nativeclient.Deliver](t, effects)
 	g := one[nativeclient.ReportGap](t, effects)
 	if g.Gap.Kind != native.GapKindRetention || g.Gap.FirstSeq != 21 {

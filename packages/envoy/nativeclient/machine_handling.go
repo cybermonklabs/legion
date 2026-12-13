@@ -115,9 +115,9 @@ func (m *Machine) takeChained(c *contextState, i int) {
 		m.count(c, CountNotInView, f.Subject)
 		return
 	}
-	if f.Item.Type == native.ItemTypeCopy && c.gapDue && !c.gapReported && !c.gapQueued && f.Sequence > c.pos.AccountedSeq {
+	if g := f.GapBefore; g != nil && !c.gapReported && !c.gapQueued {
 		c.gapReported = true
-		m.reportGap(c, Gap{Kind: native.GapKindRetention, MailboxStreamID: c.pos.MailboxStreamID, FirstSeq: f.Sequence}, nil)
+		m.reportGap(c, Gap{Kind: g.Kind, MailboxStreamID: f.MailboxStreamID, FirstSeq: g.FirstSeq}, nil)
 		return
 	}
 	c.remove(i)
@@ -230,13 +230,10 @@ func (m *Machine) advance(c *contextState, f *native.Frame) {
 }
 
 // activatesAt says frame f, of the context's own mailbox, is the marker its activation waits for
-// (activation): the registration marker that names the registration in force, whose
-// Envoy-Source-Seq is registration_seq, and on the stream_replaced path a rebuild_complete marker
-// too, each only when it is stored above restored_through. A registration marker of another
-// registration, an earlier one or one that never came into force, passes without activating. The
-// marker's Envoy-Source-Stream-Id is not yet compared with registration_stream, which the context
-// holds from its commit answer: that match hashes the marker's stream identity by the contracts'
-// own digest, which they do not declare yet, and the library computes no digest of its own.
+// (activation): the registration marker whose Envoy-Source-Seq is registration_seq and whose
+// Envoy-Source-Stream-Id hashes to registration_stream through native.RegistrationStream. On the
+// stream_replaced path a rebuild_complete marker activates too, each only when it is stored above
+// restored_through. A marker of another registration passes without activating.
 func (c *contextState) activatesAt(f *native.Frame) bool {
 	if f.Item.Type != native.ItemTypeMarker {
 		return false
@@ -250,7 +247,11 @@ func (c *contextState) activatesAt(f *native.Frame) bool {
 		return true
 	}
 	src := f.Item.MarkerSource
-	return f.Item.Marker == native.MarkerRegistration && src != nil && src.Seq == c.pos.RegistrationSeq
+	if f.Item.Marker != native.MarkerRegistration || src == nil || src.Seq != c.pos.RegistrationSeq {
+		return false
+	}
+	stream, err := native.RegistrationStream(src.StreamID)
+	return err == nil && stream == c.pos.RegistrationStream
 }
 
 // hostAnswer takes the host's answer for the item with it, the context's or a role mailbox's.

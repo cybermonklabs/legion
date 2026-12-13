@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/micro"
@@ -185,4 +186,36 @@ func TestAServiceLogsAnAsynchronousSubscriptionErrorAtErrorWithTheClientsLogger(
 	}
 	logtest.AwaitLogged(t, &logs, "the service's subscription error, logged at ERROR",
 		`"level":"ERROR"`, `"msg":"envoy nats service subscription failed"`, `"service":"slow"`, `"subject":"svc.slow"`, "slow consumer")
+}
+
+// An endpoint is not ready until its subscription is flushed on the connection that created the
+// service. Holding that connection while the client holds another makes the flush fail within the
+// client's request wait, rather than confirming the replacement connection or returning nil.
+func TestAServiceEndpointWaitsForItsOriginalConnectionsFlush(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	proxy := testnats.StartProxy(t, uri)
+	client := serverClient(t, proxy.URL(), WithRequestWait(50*time.Millisecond))
+	service := addService(t, client, ServiceConfig{Name: "held", Version: "1.0.0"})
+	original := client.Connection()
+	replacement := testnats.Connect(t, uri)
+	t.Cleanup(replacement.Close)
+	proxy.Freeze()
+	t.Cleanup(proxy.Restore)
+	client.mu.Lock()
+	client.Conn = replacement
+	client.mu.Unlock()
+	t.Cleanup(func() {
+		client.mu.Lock()
+		client.Conn = original
+		client.mu.Unlock()
+	})
+
+	_, err := runCall(func() (struct{}, error) {
+		return struct{}{}, service.AddEndpoint("held", "svc.held", func(context.Context, *ServiceRequest) {})
+	}).await(t, "the endpoint's unanswered flush to end within the request wait")
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrReconnecting) ||
+		!strings.Contains(err.Error(), "endpoint held on svc.held") {
+		t.Fatalf("AddEndpoint while its original connection is held = %v, want the endpoint's flush deadline, not confirmation of the replacement connection", err)
+	}
 }
