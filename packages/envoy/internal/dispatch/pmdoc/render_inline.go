@@ -1506,6 +1506,11 @@ func (r *renderer) withLineSlots(node *Node) string {
 	return value.String()
 }
 
+// leadingMarkReference is what the renderer writes for a U+FEFF of a text where it would be the
+// rendering's first character (writeInlineText): a character reference, which a whole text's
+// reader reads as the character, where it drops a U+FEFF written as itself.
+const leadingMarkReference = "&#xFEFF;"
+
 func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix string, context escapeContext) {
 	// One switch decides a text's kind, so a text that holds no line slot pays nothing for them.
 	value := node.Text
@@ -1601,8 +1606,25 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 			r.writeText(value[segmentStart:byteOffset])
 			r.writeSyntax(textEscape(char, context.tildeBackslash))
 			segmentStart = byteOffset + width
-		} else if char == '<' {
-			r.openers = append(r.openers, angleOpener{at: r.b.Len() + byteOffset - segmentStart, node: node, offset: byteOffset})
+		} else {
+			// One switch for the two characters left, so a character that is neither costs the one
+			// comparison it cost before either was read here.
+			switch char {
+			case '\ufeff':
+				if r.b.Len()+byteOffset-segmentStart == 0 {
+					// A whole text's reader drops the U+FEFF it starts with as a byte order mark
+					// (text.WithoutLeadingMark), as the browser editor's parser does, so a U+FEFF of
+					// the text that would be the markdown's first byte is written as the reference
+					// `&#xFEFF;`, which that reader reads back as the character. Every spelling of the
+					// run writes it from the same byte (inlineWithEscapes), so each writes it so, and
+					// the run's read-back, which drops no U+FEFF (readsBackUnder), reads the character
+					// too. A U+FEFF anywhere else is written as it is: no reader drops it there.
+					r.writeSyntax(leadingMarkReference)
+					segmentStart = byteOffset + width
+				}
+			case '<':
+				r.openers = append(r.openers, angleOpener{at: r.b.Len() + byteOffset - segmentStart, node: node, offset: byteOffset})
+			}
 		}
 		lineEnd := char == '\n'
 		if lineEnd {

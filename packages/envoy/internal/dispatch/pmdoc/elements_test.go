@@ -80,7 +80,7 @@ func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 			parse func(string, *WriteBudget) error
 		}{
 			{"document", func(markdown string, budget *WriteBudget) error {
-				_, err := parseForWrite(markdown, nil, true, "", budget)
+				_, err := parseForWrite(markdown, nil, budget)
 				return err
 			}},
 			{"fragment", func(markdown string, budget *WriteBudget) error {
@@ -255,7 +255,7 @@ func TestMeasureDocumentCountsTheRenderGrammar(t *testing.T) {
 	}
 	for _, math := range []bool{false, true} {
 		budget := NewWriteBudget()
-		parsed, err := parseMarkdown(blockReader.withMath(math, true), markdown, fromStart, true, "", budget, nil)
+		parsed, err := parseMarkdown(blockReader.withMath(math, true), markdown, fromStart, dropLeadingMark, true, "", budget, nil)
 		if err != nil {
 			t.Fatalf("read the rendering in math %t: %v", math, err)
 		}
@@ -380,6 +380,29 @@ func TestATableThePaddingRefusesMeasuresPastTheLimit(t *testing.T) {
 	}
 }
 
+// A document that starts with a byte order mark measures the elements of the document without
+// it, as the upload's parse reads it past the mark: front matter behind the mark weighs nothing,
+// and the blocks behind it weigh what they weigh at the start. Its bytes are its own, the mark's
+// three among them. A second mark is text, so the front matter behind two marks is a heading and
+// its text, which weigh more.
+func TestMeasureDocumentDropsOneLeadingByteOrderMark(t *testing.T) {
+	t.Parallel()
+	const frontMatter = "---\ntitle: x\n---\n\n# a\n"
+	for _, text := range []string{frontMatter, "# a\n\n- [x] b\n\n| h |\n| - |\n| c |\n"} {
+		plain := MeasureDocument(text, false)
+		markdown := "\ufeff" + text
+		want := DocumentSize{Bytes: len(text) + 3, Elements: plain.Elements, Counted: true}
+		if size := MeasureDocument(markdown, false); !plain.Counted || size != want {
+			t.Errorf("MeasureDocument(%q) = %+v, want %+v, the elements of %q (%+v) and the mark's bytes", markdown, size, want, text, plain)
+		}
+	}
+	plain := MeasureDocument(frontMatter, false)
+	twice := "\ufeff\ufeff" + frontMatter
+	if size := MeasureDocument(twice, false); !size.Counted || size.Elements <= plain.Elements || size.Bytes != len(twice) {
+		t.Errorf("MeasureDocument(%q) = %+v, want more elements than the %d of %q, the second mark's line no front matter", twice, size, plain.Elements, frontMatter)
+	}
+}
+
 // Every node the Proof tree makes is an element of the live document or a text in one, and costs
 // the server memory in each stage of a write and in every load of the document it stores. An
 // element costs about what two inline nodes do: a hard line break, a piece of inline HTML, an
@@ -466,7 +489,7 @@ func TestEveryNodeOfTheSchemaWeighsWhatItMakes(t *testing.T) {
 					// Existing math opts in for one read. Do not change the process-wide
 					// staged setting while this parallel test measures the actual budget.
 					budget := NewWriteBudget()
-					tree, err = parseMarkdown(blockReader.withMath(true, false), markdown, fromStart, true, "", budget, nil)
+					tree, err = parseMarkdown(blockReader.withMath(true, false), markdown, fromStart, dropLeadingMark, true, "", budget, nil)
 					weight = budget.elements.made
 				} else {
 					size := MeasureDocument(markdown, false)

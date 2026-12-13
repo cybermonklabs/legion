@@ -34,7 +34,7 @@ func DisplayExact(sum [32]byte, markdown string) bool {
 		return exact
 	}
 	verdict := displayExactNo
-	if _, err := parseUnstamped(LineFeeds(markdown), fromStart, true, NewWriteBudget()); err == nil {
+	if _, err := parseUnstamped(LineFeeds(markdown), NewWriteBudget()); err == nil {
 		verdict = displayExactYes
 	}
 	displayExactCache.PutSize(sum, verdict, displayExactEntryBytes)

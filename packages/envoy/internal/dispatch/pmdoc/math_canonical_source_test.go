@@ -2232,9 +2232,11 @@ func TestMathAttentionSeparatorsLeaveNoFormulaWritingUnchanged(t *testing.T) {
 			if written, err := Render(tree); err != nil || written != want {
 				t.Fatalf("no-formula writing = %q, %v; want %q", written, err, want)
 			}
+			// A text's leading U+FEFF is written as a reference, as main writes it, so a reader of the
+			// whole text keeps it as content (TestRenderWritesALeadingByteOrderMarkOfTheTextAsAReference).
 			plain := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: mathText("\uFEFFplain")}}}
-			if written, err := Render(plain); err != nil || written != "\uFEFFplain\n" {
-				t.Fatalf("no-formula FEFF writing = %q, %v; want a literal leading FEFF", written, err)
+			if written, err := Render(plain); err != nil || written != "&#xFEFF;plain\n" {
+				t.Fatalf("no-formula FEFF writing = %q, %v; want main's leading reference", written, err)
 			}
 		})
 	}

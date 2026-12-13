@@ -28,9 +28,19 @@ import (
 // read is how markdown is read back (pmdoc.RenderingRead), which gives the grammar its tree is
 // read in (pmdoc.RenderingRead.Grammar): a rendering's grammar is that of the text's own render,
 // or the stamp of the version it was cut from.
+// Each caller sets piece itself: the reads of footnotes answer labels alone.
 type blockTreeSource struct {
 	labels []string
 	read   pmdoc.RenderingRead
+	// piece is whether markdown is a piece cut from inside a text, whose leading U+FEFF is read
+	// as text: the text of a document's block or of a block of a comment's or a message's body, a
+	// typed block's content, or a cut of one. Such a U+FEFF is content where it stands, or the mark
+	// a comment's or a message's body starts with, which the block index keeps as the first
+	// character of its first block (itemblocks.Split). Unset, markdown is a whole text read from
+	// its start, whose leading U+FEFF is the byte order mark a read drops: a part of an ask, a
+	// finding of a lens, a run's words, the head of an item's text, a name, or a decision entry's
+	// text.
+	piece bool
 }
 
 type renderingText struct {
@@ -38,12 +48,12 @@ type renderingText struct {
 	read pmdoc.RenderingRead
 }
 
-// registerBlockTree registers with trees, as field, the display tree of markdown, the content of
-// a document's block, read with source beside it. Every read that answers a block's tree
-// registers it here: the coverage read's requirements, the results read's checks, the batched
-// reference read's blocks, the decisions read's decisions, the reference graph read's texts of
-// documents' blocks and the proposed-node read's excerpts of documents' blocks, so one block
-// answers one tree in each read that draws it whole, and each of them reads a call as the
+// registerBlockTree registers with trees, as field, the display tree of markdown, the text of a
+// block, a cut of one or a text a read draws beside them, read with source beside it. Every read
+// that answers a block's tree registers it here: the coverage read's requirements, the results
+// read's checks, the batched reference read's blocks, the decisions read's decisions, the
+// reference graph read's texts and the proposed-node read's excerpts (graphTextPiece), so one
+// block answers one tree in each read that draws it whole, and each of them reads a call as the
 // document does. The markdown is cut out of the document, so it holds no definition the document
 // writes outside the block, and read alone it reads a call of such a label as text, where the
 // document reads, and the browser editor holds, a reference. So the markdown of a block with
@@ -51,6 +61,15 @@ type renderingText struct {
 // (pmdoc.WithStandInDefinitions), and the stand-ins, those the markdown refers to and those it
 // does not, are taken out of the tree before it is set (withoutStandInDefinitions); a block with
 // none registers its markdown as it stands.
+//
+// A U+FEFF that starts a piece (blockTreeSource.piece) is read as the piece's first character,
+// where the display read drops a U+FEFF its text starts with as a byte order mark: it is content
+// where the piece stands in its text, or the mark a comment's or a message's body starts with,
+// which the block index keeps in the body's first block. So a piece's markdown is written so that
+// the read keeps that character as the first of its first line (pmdoc.PieceMarkdown) before
+// anything reads it: the tree with the stand-ins, the tree of the markdown alone and the key the
+// display cache and the stored trees hold it under all read the same markdown. A whole text is
+// read as it stands.
 //
 // mode is the reading of the text the markdown is cut from (texttrees.ModeOfKind): the latest one
 // for a document's block, and the body mode for a block of a comment's or a message's body or a
@@ -72,6 +91,9 @@ type renderingText struct {
 func registerBlockTree(trees *displayTreeReader, mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, markdown string, source blockTreeSource) {
 	if trees == nil || markdown == "" {
 		return
+	}
+	if source.piece {
+		markdown = pmdoc.PieceMarkdown(markdown)
 	}
 	if len(source.labels) == 0 {
 		trees.textInGrammar(mode, field, markdown, source.read.Grammar())

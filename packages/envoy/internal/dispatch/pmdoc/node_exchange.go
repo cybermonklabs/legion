@@ -684,7 +684,8 @@ func (p *exchangeReader) refusal(format string, args ...any) error {
 // document reads its rendering (ParseRendered), and where it does not, every dollar reads as
 // text, whatever this build creates: the header the exchange carries decides it (ExchangeFormat).
 // Markdown that reads as anything but one paragraph is refused, since a paragraph's text is all a
-// body of inline Markdown holds, and so is markdown that a stand-in takes any line of.
+// body of inline Markdown holds, and so is markdown that a stand-in takes any line of. body is a
+// piece of the exchange, so a U+FEFF it starts with is its first character (keepLeadingMark).
 func readExchangeInline(body string, keys FootnoteLabelKeys, line int, readMath bool, budget *WriteBudget) ([]*Node, error) {
 	labels := keys.Written(body)
 	var standIns strings.Builder
@@ -694,7 +695,7 @@ func readExchangeInline(body string, keys FootnoteLabelKeys, line int, readMath 
 	}
 	prefix := standIns.String()
 	reader := blockReader.withMath(readMath, true)
-	doc, err := parseMarkdown(reader, prefix+body, origin{line: line - strings.Count(prefix, "\n"), server: len(prefix)}, false, "", budget, nil)
+	doc, err := parseMarkdown(reader, prefix+body, origin{line: line - strings.Count(prefix, "\n"), server: len(prefix)}, keepLeadingMark, false, "", budget, nil)
 	if err != nil {
 		return nil, err
 	}

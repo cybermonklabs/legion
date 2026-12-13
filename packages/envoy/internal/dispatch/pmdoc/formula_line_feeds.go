@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/yuin/goldmark/ast"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // lineFeeds is text with its line endings read as reader reads them: each CR LF and each lone
@@ -28,7 +30,8 @@ import (
 // answered reads the blocks LineFeeds' copy reads: the parse ends each display formula's line at
 // a lone carriage return too (lastLineColumns), and a math fence's text ends before its last line
 // ending. readFrontmatter is whether the text's reader reads a closed front-matter block opening
-// it (parseMarkdown), whose lines hold no formula.
+// it (parseMarkdown), whose lines hold no formula. leading chooses whether a U+FEFF at the start is
+// a byte order mark or content; the returned text keeps the mark in either case.
 //
 // A text with no carriage return is answered as it is, with no copy. One read in a grammar that
 // reads no math, or holding neither a dollar fence nor a math fence that grammar reads as a formula,
@@ -37,7 +40,7 @@ import (
 // formulas (displayFormulaBodies). A parse that panics answers no text and ErrPanic (recoverPanic),
 // as a parse of the text itself would: a text whose formulas this cannot find has no reading that
 // keeps their bytes.
-func (reader markdownReader) lineFeeds(text string, readFrontmatter bool) (lineFed string, err error) {
+func (reader markdownReader) lineFeeds(text string, readFrontmatter bool, leading leadingMark) (lineFed string, err error) {
 	if !strings.Contains(text, "\r") {
 		return text, nil
 	}
@@ -46,7 +49,7 @@ func (reader markdownReader) lineFeeds(text string, readFrontmatter bool) (lineF
 		return normalized, nil
 	}
 	defer recoverPanic(&lineFed, &err, "reading a text's display formulas")
-	bodies := reader.displayFormulaBodies(text, normalized, readFrontmatter)
+	bodies := reader.displayFormulaBodies(text, normalized, readFrontmatter, leading)
 	if !slices.ContainsFunc(bodies, func(body textRange) bool { return strings.Contains(text[body.start:body.stop], "\r") }) {
 		return normalized, nil
 	}
@@ -70,7 +73,7 @@ func (reader markdownReader) lineFeeds(text string, readFrontmatter bool) (lineF
 // stood. The bodies are found as lineFeeds finds them (displayFormulaBodies), and only where a lone
 // carriage return was written and reader's grammar reads math. A parse that panics answers ErrPanic
 // (recoverPanic), as a parse of the text itself would.
-func (reader markdownReader) loneCRsAsLineFeeds(text string, source []byte, readFrontmatter bool) (wrote bool, err error) {
+func (reader markdownReader) loneCRsAsLineFeeds(text string, source []byte, readFrontmatter bool, leading leadingMark) (wrote bool, err error) {
 	if !loneCRsAsLineFeeds(source) {
 		return false, nil
 	}
@@ -78,7 +81,7 @@ func (reader markdownReader) loneCRsAsLineFeeds(text string, source []byte, read
 		return true, nil
 	}
 	defer recoverPanic(&wrote, &err, "reading a text's display formulas")
-	bodies := reader.displayFormulaBodies(text, lineEndings.Replace(text), readFrontmatter)
+	bodies := reader.displayFormulaBodies(text, lineEndings.Replace(text), readFrontmatter, leading)
 	if len(bodies) == 0 {
 		return true, nil
 	}
@@ -98,12 +101,12 @@ func (reader markdownReader) readsMathNow() bool {
 // formulaBodies finds them in normalized, text's line-feed copy, read with math: none, with no
 // parse, where normalized holds neither a dollar fence nor a math fence reader reads as a formula
 // (keepMathCode).
-func (reader markdownReader) displayFormulaBodies(text, normalized string, readFrontmatter bool) []textRange {
+func (reader markdownReader) displayFormulaBodies(text, normalized string, readFrontmatter bool, leading leadingMark) []textRange {
 	fenceFormula := !reader.keepMathCode && mayHoldMathFence(normalized)
 	if !fenceFormula && !strings.Contains(normalized, "$$") {
 		return nil
 	}
-	return reader.withMath(true, reader.keepMathCode).formulaBodies(text, normalized, readFrontmatter)
+	return reader.withMath(true, reader.keepMathCode).formulaBodies(text, normalized, readFrontmatter, leading)
 }
 
 // formulaBodies is where the body of each display formula of normalized, text's line-feed copy,
@@ -112,8 +115,12 @@ func (reader markdownReader) displayFormulaBodies(text, normalized string, readF
 // each range of that parse mapped back to text's bytes (storedOffsets). The parse is goldmark's tree
 // alone (readSource), refusing nothing, spending the read-back's budget, and walked through its
 // blocks only, which the nesting guard bounds.
-func (reader markdownReader) formulaBodies(text, normalized string, readFrontmatter bool) []textRange {
-	source := []byte(nulAsReplacement(normalized))
+func (reader markdownReader) formulaBodies(markdown, normalized string, readFrontmatter bool, leading leadingMark) []textRange {
+	unmarked, mark := normalized, 0
+	if leading == dropLeadingMark {
+		unmarked, mark = text.WithoutLeadingMark(normalized)
+	}
+	source := []byte(nulAsReplacement(unmarked))
 	rest, unclosed := 0, false
 	if readFrontmatter {
 		_, rest, unclosed = parseFrontmatterBlock(source)
@@ -121,7 +128,11 @@ func (reader markdownReader) formulaBodies(text, normalized string, readFrontmat
 	}
 	pc, _ := reader.readContext(unclosed, readBackBudget(), 0)
 	root := readSource(reader.md.Parser(), source, pc)
-	inText := storedOffsets(text, normalized, rest)
+	offsets := markdownOffsets{mark: mark}
+	if strings.IndexByte(unmarked, 0) >= 0 {
+		offsets.nuls = replacementsIn(unmarked)
+	}
+	inText := storedOffsets(markdown, normalized, rest, offsets)
 	var bodies []textRange
 	add := func(start, stop int) {
 		start, stop = inText(start), inText(stop)
@@ -151,7 +162,7 @@ func (reader markdownReader) formulaBodies(text, normalized string, readFrontmat
 					add(piece.at, piece.at+piece.to-piece.from)
 				}
 				if last := len(bodies) - 1; len(pieces) > 0 && last >= 0 {
-					if stop := bodies[last].stop; text[stop-1] == '\r' && strings.HasPrefix(text[stop:], "\r\n") {
+					if stop := bodies[last].stop; markdown[stop-1] == '\r' && strings.HasPrefix(markdown[stop:], "\r\n") {
 						bodies[last].stop += len("\r\n")
 					}
 				}
@@ -173,7 +184,7 @@ func (reader markdownReader) formulaBodies(text, normalized string, readFrontmat
 // answer's - is stored so, so its display read gives each formula the source it was sent with. A
 // read that panics is ErrPanic, which the write refuses as it refuses any other.
 func (g DisplayGrammar) LineFeeds(text string) (string, error) {
-	return displayReader.withMath(g.math, g.keepMathCode).lineFeeds(text, true)
+	return displayReader.withMath(g.math, g.keepMathCode).lineFeeds(text, true, dropLeadingMark)
 }
 
 // LoneCRLineFeeds is text as g's display read reads its lone carriage returns: LoneCRLineFeeds of
@@ -189,7 +200,7 @@ func (g DisplayGrammar) LoneCRLineFeeds(text string) (string, error) {
 		return text, nil
 	}
 	written := []byte(text)
-	wrote, err := displayReader.withMath(g.math, g.keepMathCode).loneCRsAsLineFeeds(text, written, true)
+	wrote, err := displayReader.withMath(g.math, g.keepMathCode).loneCRsAsLineFeeds(text, written, true, dropLeadingMark)
 	if err != nil {
 		return "", err
 	}
@@ -205,7 +216,7 @@ func (g DisplayGrammar) LoneCRLineFeeds(text string) (string, error) {
 // base-grammar rendering, and one whose formulas hold no carriage return, is LineFeeds of it. A
 // read that panics is ErrPanic, as a parse of the rendering that panics is.
 func RenderingLineFeeds(markdown string, math bool) (string, error) {
-	return blockReader.withMath(math, true).lineFeeds(markdown, true)
+	return blockReader.withMath(math, true).lineFeeds(markdown, true, dropLeadingMark)
 }
 
 // FragmentLineFeeds is markdown a caller writes into held - an edit's insert or replacement, an
@@ -216,5 +227,5 @@ func RenderingLineFeeds(markdown string, math bool) (string, error) {
 // would stand keeps its bytes for the write's own parse, which reads its line endings again. A
 // read that panics is ErrPanic, as the write's own parse that panics is.
 func FragmentLineFeeds(markdown string, held *Node) (string, error) {
-	return writeReader(nil, held).lineFeeds(markdown, false)
+	return writeReader(nil, held).lineFeeds(markdown, false, keepLeadingMark)
 }

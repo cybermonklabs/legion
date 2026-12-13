@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // PremortemConverter is the actor `envoy-dispatch premortem-convert` writes as: the server's own
@@ -309,7 +310,10 @@ func markdownHeading(line string) (int, string) {
 // markdownHeading reads its line as a heading. So a heading line inside a display formula, a code
 // block or an HTML block bounds no section, nor does a heading inside a list item, a quote or a
 // footnote definition, which the line scan never reads either; a heading inside a typed block
-// bounds one, as it does in the line scan.
+// bounds one, as it does in the line scan. In both grammars a byte order mark the markdown starts
+// with is dropped before its first line is read, as the browser's reader drops it, so a heading or
+// a fence on that line opens what it opens without the mark; a second mark is that line's first
+// character.
 //
 // Each text it answers is a cut of the version's text in that grammar, which the conversion then
 // writes in this build's input grammar (premortem.inInputGrammar, which lists the cuts it
@@ -329,7 +333,8 @@ func markdownHeading(line string) (int, string) {
 // A panic (pmdoc.ErrPanic) is none of these: it is answered as it is (premortemReadError).
 func parsePremortem(markdown string, math bool) (premortem, error) {
 	normalized := strings.ReplaceAll(markdown, "\r\n", "\n")
-	lines := strings.Split(normalized, "\n")
+	unmarked, _ := text.WithoutLeadingMark(normalized)
+	lines := strings.Split(unmarked, "\n")
 	var headings []documentHeading
 	if math {
 		outline, err := pmdoc.RenderingOutline(normalized, true)
@@ -348,8 +353,8 @@ func parsePremortem(markdown string, math bool) (premortem, error) {
 			}
 			index += strings.Count(normalized[counted:at.LineStart], "\n")
 			counted = at.LineStart
-			if level, text := markdownHeading(lines[index]); level > 0 {
-				headings = append(headings, documentHeading{line: index, level: level, text: text})
+			if level, title := markdownHeading(lines[index]); level > 0 {
+				headings = append(headings, documentHeading{line: index, level: level, text: title})
 			}
 		}
 	} else {
@@ -359,8 +364,8 @@ func parsePremortem(markdown string, math bool) (premortem, error) {
 			if fenced, fenceLine = fenceAfter(fenced, line); fenceLine || fenced != "" {
 				continue
 			}
-			if level, text := markdownHeading(line); level > 0 {
-				headings = append(headings, documentHeading{line: index, level: level, text: text})
+			if level, title := markdownHeading(line); level > 0 {
+				headings = append(headings, documentHeading{line: index, level: level, text: title})
 			}
 		}
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -362,13 +363,20 @@ type replyBlockRead struct {
 
 // newReplyBlockRead is the block a reply answers shaped for the dashboard, nil for a reply that
 // names none. The block is one of a comment, a message or an ask (replyBlockOwner), and its
-// excerpt is read in the mode of that item (texttrees.ModeOfKind).
+// excerpt is read in the mode of that item (texttrees.ModeOfKind). The excerpt of a block of a
+// comment's or a message's body is a piece of that body, so a U+FEFF it starts with is read as
+// text (pmdoc.PieceMarkdown); that of a part of an ask is read as the whole text it is
+// (itemBodyBlock).
 func newReplyBlockRead(block *model.ReplyBlock, reader *displayTreeReader) *replyBlockRead {
 	if block == nil {
 		return nil
 	}
 	read := &replyBlockRead{ReplyBlock: *block}
-	reader.textIn(texttrees.ModeOfKind(string(replyBlockOwner(block.Node))), &read.TextTree, block.Text)
+	owner, excerpt := replyBlockOwner(block.Node), block.Text
+	if itemBodyBlock(owner) {
+		excerpt = pmdoc.PieceMarkdown(excerpt)
+	}
+	reader.textIn(texttrees.ModeOfKind(string(owner)), &read.TextTree, excerpt)
 	return read
 }
 
@@ -555,7 +563,8 @@ type graphNodeRead struct {
 // that document (readGraphFootnotes). The footnotes are read from the texts as stored, which call
 // the same labels. Every other node's prefixes are empty (readGraphPrefixes), and withoutPrefix
 // answers a text with no prefix as it stands, so its texts are registered as they stand, in the
-// input grammar. Both texts are read in the node's mode (graphTextMode). Whether the node is a
+// input grammar. Both texts are read in the node's mode (graphTextMode), as the piece a block's
+// text is or as the whole text any other text is (graphTextPiece). Whether the node is a
 // document's block is read off its parent (graphDocumentBlock), and its texts are drawn by
 // shapeTexts.
 func (n *graphNodeRead) shape(reader *displayTreeReader, footnotes graphFootnotes, prefixes graphPrefixes) {
@@ -571,6 +580,8 @@ func (n *graphNodeRead) shape(reader *displayTreeReader, footnotes graphFootnote
 // the read that answered the link (shapeDecisionLinks).
 func (n *graphNodeRead) shapeTexts(reader *displayTreeReader, document bool, footnotes graphFootnotes, prefixes graphPrefixes) {
 	mode := graphTextMode(n.GraphNode)
+	piece := graphTextPiece(n.GraphNode, document)
+	footnotes.node.piece, footnotes.pin.piece = piece, piece
 	n.Pin = nil
 	if pin := n.GraphNode.Pin; pin != nil {
 		n.Pin = &blockPinRead{BlockPin: *pin}
@@ -667,6 +678,17 @@ func shapeDecisionLinks(links []decisionLinkRead, reader *displayTreeReader) {
 	}
 }
 
+// graphTextPiece reports whether a text of node that a read of the graph draws - its own text, its
+// pin's, an excerpt of it or its name - is a piece (blockTreeSource.piece): a text of a document's
+// block (document, graphDocumentBlock), cut from its document's markdown, and of a block of a
+// comment's or a message's body (itemBodyBlock), whose parent is that item. Every other text such
+// a read draws is a whole text read from its start, whose leading U+FEFF is the byte order mark a
+// read drops: a part of an ask, a finding of a lens, a run's words, the head of an item's text and
+// a name.
+func graphTextPiece(node model.GraphNode, document bool) bool {
+	return document || node.Kind == "block" && node.Parent != nil && itemBodyBlock(refs.ItemKind(node.Parent.Kind))
+}
+
 // graphExcerptRead is the excerpt an edge shows, with the tree of its text. Every excerpt that
 // has a text carries one, a name's as well as a body's head: the head of a block, of an ask, a
 // comment or a message, or a document's mention at the block holding it, is drawn through the
@@ -735,7 +757,9 @@ func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockT
 // every excerpt with a text carries a tree (graphExcerptRead).
 func registerGraphExcerpt(reader *displayTreeReader, node model.GraphNode, excerpt model.GraphExcerpt, field *displaymodel.DisplayTree, footnotes blockTreeSource) {
 	_, document := graphDocumentBlock(node, excerpt.BlockID)
-	registerBlockTree(reader, graphTextMode(node), field, excerpt.Text, graphTextSource(footnotes, document, excerpt.TextMath))
+	source := graphTextSource(footnotes, document, excerpt.TextMath)
+	source.piece = graphTextPiece(node, document)
+	registerBlockTree(reader, graphTextMode(node), field, excerpt.Text, source)
 }
 
 // graphReferencesRead is what GET /api/v1/references answers, and the read GET /api/v2/references
@@ -787,8 +811,10 @@ func newIssueReferencesRead(references model.IssueReferences, trees bool) issueR
 }
 
 // referenceLinkReads is rows shaped to carry each name's tree, an absent list staying absent and
-// an empty one empty. The list is made whole before any name is registered, since each tree field
-// must stand where it will still stand when reader resolves.
+// an empty one empty. A block's name is its excerpt, a piece of the text the block is cut from
+// where the block is a document's, a comment's or a message's, and every other name is read as
+// the whole text it is (graphTextPiece). The list is made whole before any name is registered,
+// since each tree field must stand where it will still stand when reader resolves.
 func referenceLinkReads(rows []model.ReferenceLink, reader *displayTreeReader) []referenceLinkRead {
 	if rows == nil {
 		return nil
@@ -796,7 +822,9 @@ func referenceLinkReads(rows []model.ReferenceLink, reader *displayTreeReader) [
 	reads := make([]referenceLinkRead, len(rows))
 	for index, row := range rows {
 		reads[index] = referenceLinkRead{Node: row.Node, Name: row.Name, Kinds: row.Kinds, Via: row.Via}
-		reader.textIn(graphTextMode(row.Node), &reads[index].NameTree, row.Name)
+		_, document := graphDocumentBlock(row.Node, "")
+		source := blockTreeSource{piece: graphTextPiece(row.Node, document)}
+		registerBlockTree(reader, graphTextMode(row.Node), &reads[index].NameTree, row.Name, source)
 	}
 	return reads
 }

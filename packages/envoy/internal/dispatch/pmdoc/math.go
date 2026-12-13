@@ -147,7 +147,7 @@ func ParseRendered(markdown string, math bool) (*Node, error) {
 // without one, under ParseWithBlockIDs' contract for mint: the one body of ParseRendered and
 // ParseRenderingWithBlockIDs, so both read a rendering with one reader and one budget.
 func parseRendered(markdown string, math bool, mint func() string) (*Node, error) {
-	doc, err := parseMarkdown(blockReader.withMath(math, true), markdown, fromStart, true, "", readBackBudget(), nil)
+	doc, err := parseMarkdown(blockReader.withMath(math, true), markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), nil)
 	if err != nil {
 		return nil, err
 	}

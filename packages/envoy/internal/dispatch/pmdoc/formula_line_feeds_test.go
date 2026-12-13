@@ -159,8 +159,8 @@ func TestABaseGrammarTextWithCarriageReturnsReadsAsItsLineFeedCopy(t *testing.T)
 		"a body":               read(DisplayGrammarNow().LineFeeds(text)),
 		"a version":            read(DisplayRenderingGrammar(false).LineFeeds(text)),
 		"a fragment":           read(FragmentLineFeeds(text, nil)),
-		"a written document":   read(blockReader.lineFeeds(text, true)),
-		"a document's display": read(displayReader.withMath(false, false).lineFeeds(text, true)),
+		"a written document":   read(blockReader.lineFeeds(text, true, dropLeadingMark)),
+		"a document's display": read(displayReader.withMath(false, false).lineFeeds(text, true, dropLeadingMark)),
 	} {
 		if got != lineFed {
 			t.Errorf("%s reads %q as %q, want LineFeeds' %q", name, text, got, lineFed)
@@ -222,5 +222,44 @@ func TestALoneCRWriteKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 	}
 	if got := read(DisplayRenderingGrammar(false).LoneCRLineFeeds(text)); got != LoneCRLineFeeds(text) {
 		t.Errorf("the base grammar's LoneCRLineFeeds(%q) = %q, want LoneCRLineFeeds' %q", text, got, LoneCRLineFeeds(text))
+	}
+}
+
+// A whole text's leading U+FEFF is dropped before display formulas are found. Its formula keeps
+// every carriage return in the stored body, replacement, read-back and display read. In a fragment
+// that mark is content, so only the last fence opens a formula, with an empty body.
+func TestLeadingByteOrderMarkKeepsFormulaCarriageReturns(t *testing.T) {
+	defer CreateStagedForTest()()
+	const markdown = "\ufeff$$\r\na\r\nb\rc\n$$\r\n"
+	const normalized = "\ufeff$$\na\r\nb\rc\n$$\n"
+	const source = "a\r\nb\rc"
+	read := lineEndingsOf(t)
+	for name, got := range map[string]string{
+		"rendering": read(RenderingLineFeeds(markdown, true)),
+		"body":      read(DisplayGrammarNow().LineFeeds(markdown)),
+	} {
+		if got != normalized {
+			t.Errorf("%s normalizes %q to %q, want %q", name, markdown, got, normalized)
+		}
+	}
+	doc, back, err := ParseWrittenAsReplacement(markdown)
+	if err != nil {
+		t.Fatalf("replace with %q: %v", markdown, err)
+	}
+	for name, tree := range map[string]*Node{
+		"replacement": doc,
+		"read-back":   back.Tree,
+		"display":     DisplayRenderingGrammar(true).ReadForDisplay(markdown, DisplayVersion),
+	} {
+		if got := formulaSources(tree, "math_block"); !slices.Equal(got, []string{source}) {
+			t.Errorf("%s reads formula sources %q, want %q", name, got, source)
+		}
+	}
+	fragment, err := ParseFragment(markdown, true, NewWriteBudget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := formulaSources(fragment, "math_block"); !slices.Equal(got, []string{""}) {
+		t.Errorf("a fragment's leading U+FEFF is content, but reads formulas %q, want only the empty formula its last fence opens", got)
 	}
 }

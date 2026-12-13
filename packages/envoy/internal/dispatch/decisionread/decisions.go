@@ -814,13 +814,16 @@ func (w *walker) changed(ctx context.Context, node heldNode, isType func(blockTy
 		words, block, held := blockWords(read.tree, isType, node.blockID)
 		return words, block, held, read.at, false
 	}
-	// fromRow is the block's words in the text row records, and whether it holds the block.
+	// fromRow is the block's words in the text row records, and whether it holds the block. The
+	// text is the block's, cut from inside its version's markdown, so a U+FEFF it starts with is
+	// read as the character it is there (pmdoc.PieceMarkdown), as the read of that markdown whole
+	// reads it.
 	fromRow := func(row int) (renderedWords, *pmdoc.Node, bool, bool) {
 		text := node.texts[row].Text
 		if text == nil {
 			return renderedWords{}, nil, false, false
 		}
-		tree, err := pmdoc.ParseStoredRendering(*text, node.texts[row].Stamp)
+		tree, err := pmdoc.ParseStoredRendering(pmdoc.PieceMarkdown(*text), node.texts[row].Stamp)
 		if err != nil {
 			return renderedWords{}, nil, false, true
 		}

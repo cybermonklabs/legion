@@ -39,7 +39,13 @@ const typedOpener = (text: string) => {
 test.each([...MATH_CASES])("readAskBlocks: $name", ({ markdown, math, ids }) => {
   const lines = markdown.split("\n");
   for (const bodies of [false, true]) {
-    const blocks = readAskBlocks(lines, { frontMatter: true, bodies, math, typedOpener });
+    const blocks = readAskBlocks(lines, {
+      frontMatter: true,
+      wholeText: true,
+      bodies,
+      math,
+      typedOpener,
+    });
     expect(blocks.flatMap(({ opener }) => askOpenerBlockId(opener) ?? [])).toEqual([...ids]);
   }
 });

@@ -32,19 +32,27 @@ import (
 // candidates read with it (refs.Candidate.FirstLineMath); an ask's, a comment's and a message's
 // first line is authored, read in the input grammar. A first line is a cut, which the table holds
 // no row of, so the ten candidates at most are read where they stand (shapeBuilt).
+// A first line is read by the rule it was cut by (refs.Candidate.FirstLinePiece): an item's line
+// that starts at its body's first byte as the whole text it starts, and a document block's, cut
+// from inside its document's markdown, or an item's that starts past its body's first byte, as a
+// piece, so a U+FEFF it starts with is read as the character it is there (pmdoc.PieceMarkdown).
 func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.ErrPrefixAmbiguous) {
 	candidates := ambiguous.Candidates
 	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
 		for index := range candidates {
 			candidate := &candidates[index]
 			mode := texttrees.ModeOfKind(candidate.Kind)
+			line := candidate.FirstLine
+			if candidate.FirstLinePiece {
+				line = pmdoc.PieceMarkdown(line)
+			}
 			switch candidate.Kind {
 			case "artifact":
 				// A document's first line is its file's name, drawn as the characters it is.
 			case "block":
-				reader.textInGrammar(mode, &candidate.FirstLineTree, candidate.FirstLine, pmdoc.DisplayRenderingGrammar(candidate.FirstLineMath))
+				reader.textInGrammar(mode, &candidate.FirstLineTree, line, pmdoc.DisplayRenderingGrammar(candidate.FirstLineMath))
 			default:
-				reader.textIn(mode, &candidate.FirstLineTree, candidate.FirstLine)
+				reader.textIn(mode, &candidate.FirstLineTree, line)
 			}
 		}
 	})

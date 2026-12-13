@@ -583,7 +583,7 @@ func mathFailedLookahead(openers int) string {
 // rather than through CreateStagedForTest: a counted leaf's parent runs the leaf's operation beside
 // the package's other tests, which that process-wide switch would reach.
 func parseCreatingMath(markdown string) (*Node, error) {
-	doc, err := parseMarkdown(blockReader.withMath(true, false), markdown, fromStart, true, "", NewWriteBudget(), nil)
+	doc, err := parseMarkdown(blockReader.withMath(true, false), markdown, fromStart, dropLeadingMark, true, "", NewWriteBudget(), nil)
 	if err != nil {
 		return nil, err
 	}
