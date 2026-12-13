@@ -15,6 +15,7 @@ exports_files(
         "delivery-promise/delivery_promise.qnt",
     ],
     visibility = [
+        "//packages/envoy/internal/fanout/replay:__pkg__",
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
     ],
 )

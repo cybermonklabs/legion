@@ -33,10 +33,12 @@ var ErrUnconfirmed = errors.New("store: the head key settles no position of the 
 // registration, which already holds the bytes of the head the bucket's source stores in
 // ENVOY_NOTIFICATIONS: no reading, no further charge, and no refusal at the soft limit.
 //
-// A refusal on that revision means a later write came first; an unanswered write may have landed
-// or not. Either is decided by the head key, read at the bucket stream's leader (settle). A head key
-// still at rec.Revision after an unanswered write is written again, on that revision only; the
-// owner never confirms on a newer revision. A stopped owner writes nothing and answers its stop.
+// Before it writes, the owner reads the head key at the bucket stream's leader, and over a head that
+// carries a loss mark it writes nothing and applies nothing (lost). A refusal on that revision means
+// a later write came first; an unanswered write may have landed or not. Either is decided by the
+// head key, read again (settle). A head key still at rec.Revision after an unanswered write is
+// written again, on that revision only; the owner never confirms on a newer revision. A stopped
+// owner writes nothing and answers its stop.
 func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, rec protocol.ContextRecord, epoch uint64) (*protocol.ContextRecord, error) {
 	if o.cfg.Partition == RouterSlot {
 		return nil, errors.New("store: the router confirms no registration")
@@ -61,6 +63,14 @@ func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, re
 	}
 	atOwn := rec
 	atOwn.Head = &own
+	msg, err := o.h.client.LastBySubject(ctx, ContextRecordsStream, subject)
+	switch {
+	case errors.Is(err, bus.ErrNoMessage):
+	case err != nil:
+		return nil, fmt.Errorf("store: read %s at its leader before a confirmation: %w", subject, err)
+	case o.lost(msg, subject, rec.Head.Registration.ID):
+		return nil, nil
+	}
 	for range maxAttempts {
 		if err := o.Err(); err != nil {
 			return nil, err
@@ -92,9 +102,8 @@ func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, re
 // or nil where it applies nothing, or again where the head key is still at rec.Revision. atOwn is
 // rec at its own sourced record's position, the position its confirmation holds.
 //
-//   - A head that carries a loss mark, of whatever registration and with or without a position:
-//     nothing, since the context is lost under the rule in force, which the mark's own sourced
-//     record then applies.
+//   - A head that carries a loss mark, of whatever registration, with or without a position and at
+//     whatever revision: nothing (lost).
 //   - A head of the same registration with its position: rec at that stored position.
 //   - A head of another registration, or a collection record: every writer confirms a registration
 //     before it writes over it, so the registration took effect, and the owner applies it once, at
@@ -122,6 +131,8 @@ func (o *Owner) settle(ctx context.Context, subject string, rec, atOwn protocol.
 		return ended()
 	case err != nil:
 		return nil, false, fmt.Errorf("store: read %s at its leader after a confirmation: %w", subject, err)
+	case o.lost(msg, subject, id):
+		return nil, false, nil
 	case msg.Sequence == rec.Revision:
 		return nil, true, nil
 	case msg.Sequence < rec.Revision:
@@ -136,10 +147,6 @@ func (o *Owner) settle(ctx context.Context, subject string, rec, atOwn protocol.
 	switch {
 	case err != nil:
 		return nil, false, fmt.Errorf("%w: %s holds a value the head codec refuses: %w", ErrUnconfirmed, subject, err)
-	case head.Lost != "":
-		o.log.Info("a loss mark replaced an unconfirmed registration; the owner applies nothing of it",
-			"partition", o.cfg.Partition, "subject", subject, "registration", id, "head_registration", head.Registration.ID, "lost", head.Lost)
-		return nil, false, nil
 	case head.Registration.ID == id && head.Registration.Seq != nil:
 		stored := *rec.Head
 		stored.Registration.Seq, stored.Registration.Stream = head.Registration.Seq, head.Registration.Stream
@@ -149,4 +156,24 @@ func (o *Owner) settle(ctx context.Context, subject string, rec, atOwn protocol.
 		return superseded(head.Registration.ID)
 	}
 	return nil, false, fmt.Errorf("%w: %s moved past revision %d without the position of registration %s", ErrUnconfirmed, subject, rec.Revision, id)
+}
+
+// lost reports whether msg, the head key's newest message, is a head that carries a loss mark, and
+// logs it where it is: the context is lost under the rule in force, so the owner confirms nothing
+// over it and applies nothing of the registration id, and the mark's own sourced record applies the
+// loss. The owner reads the mark from the head itself, before its write and after a refusal,
+// whatever the head's revision: a restore of the bucket reuses revisions, so a write conditional on
+// the registration's revision can land over a mark the restore wrote at that revision, and a
+// refusal does not say what came first.
+func (o *Owner) lost(msg bus.SubjectMessage, subject, id string) bool {
+	if nats.Header(msg.Header).Get(kvOperationHeader) != "" {
+		return false
+	}
+	head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
+	if err != nil || head.Lost == "" {
+		return false
+	}
+	o.log.Info("the head key carries a loss mark; the owner confirms nothing and applies nothing of the registration",
+		"partition", o.cfg.Partition, "subject", subject, "registration", id, "head_registration", head.Registration.ID, "lost", head.Lost)
+	return true
 }

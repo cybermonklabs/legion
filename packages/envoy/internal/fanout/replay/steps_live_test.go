@@ -5,11 +5,11 @@ package replay_test
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -286,7 +286,7 @@ func (r *replay) recover(term int, after modelState) error {
 		r.absorbed = true
 		return ra.awaitRecovery(term, r.rebuildCompletes(after))
 	}
-	began, err := r.arm.recoverAfterHold(term)
+	began, err := r.arm.(*scanArm).recoverAfterHold(term)
 	if err != nil {
 		return err
 	}
@@ -314,8 +314,12 @@ func (r *replay) rebuildCompletes(after modelState) []string {
 	return nil
 }
 
-// rebuildStep takes the live owner's rebuild step; the router arm's owner ran its rebuild whole
-// within its run.
+// rebuildStep takes the live owner's rebuild through the model's rebuild step: each arm record
+// through the arm's record of the model's record at rebuildAt, or, once rebuildAt reaches the
+// restore boundary, every arm record left and the rebuild_complete markers. A record a restore lost
+// is no source of the arm's rebuild. Where the arm's rebuild has ended before the model's, the step
+// takes nothing, and the comparison reports it. The router arm's owner ran its rebuild whole within
+// its run.
 func (r *replay) rebuildStep(before, after modelState) error {
 	term, err := after.pickInt("t")
 	if err != nil {
@@ -327,7 +331,22 @@ func (r *replay) rebuildStep(before, after modelState) error {
 		}
 		return nil
 	}
-	done, err := r.arm.rebuildStep(term)
+	if !r.rebuilding[term] {
+		return nil
+	}
+	through := uint64(math.MaxUint64)
+	if at := before.fanout.rebuildAt; at < before.fanout.rebuildTo {
+		p := live(before, at)
+		if p == 0 {
+			return nil
+		}
+		seq, ok := r.seqIn(p, r.identity())
+		if !ok {
+			return fmt.Errorf("the model's record %d has no record in ENVOY_NOTIFICATIONS now", p)
+		}
+		through = seq
+	}
+	done, err := r.arm.(*scanArm).rebuildThrough(term, through)
 	if err != nil {
 		if r.arm.stopped(term) != nil {
 			return nil
@@ -503,5 +522,3 @@ func (s modelState) pickBool(name string) (bool, error) {
 	}
 	return b, nil
 }
-
-var _ = store.ContextRecordsStream

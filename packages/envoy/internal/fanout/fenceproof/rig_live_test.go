@@ -297,10 +297,6 @@ func (w *world) provePausedHolder(moving bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	authority, err := old.AuthorityWriter(w.authority)
-	if err != nil {
-		t.Fatal(err)
-	}
 	// Stop the holder's interval goroutines without closing its connection or draining its
 	// deliveries. It can still resume with its old term and revision after the takeover.
 	running, cancel := context.WithCancel(context.Background())
@@ -355,14 +351,6 @@ func (w *world) provePausedHolder(moving bool) {
 	mailbox, _ := native.SessionMailboxSubject(c.SID, c.Ctx)
 	if got := w.messages(native.MailboxStream, mailbox); len(got) != 0 {
 		t.Fatalf("the stale copy is stored: %+v", got)
-	}
-	w.move(moving)
-	// Authority records are additional coverage of the shared copy-fenced control publisher.
-	if err := authority.Pass(w.ctx()); !errors.Is(err, bus.ErrWrongLastSequence) {
-		t.Fatalf("the paused holder's authority record landed or was not refused by the copy fence: %v", err)
-	}
-	if got := w.messages(bus.Stream, native.AuthorityRecordPrefix+">"); len(got) != 0 {
-		t.Fatalf("the stale authority record is stored: %+v", got)
 	}
 	var acknowledged atomic.Bool
 	for _, msg := range held {
@@ -456,6 +444,44 @@ func (w *world) proveStaleRetirement(moving bool) {
 	w.requireCopies(c, src.Seq)
 }
 
+// proveStaleAuthority has a former owner of partition 0, its partition taken over, make an
+// authority pass: the copy fence refuses its first record, which stops the owner
+// (store.ErrFenceRefused), so no authority record of its lands and its next pass writes nothing;
+// then the real arm resumes delivery.
+func (w *world) proveStaleAuthority(moving bool) {
+	t := w.t
+	old := w.acquire(w.conn, 0, "paused-authority-holder")
+	authority, err := old.AuthorityWriter(w.authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := w.heads.Context("ses_authority", native.ProjectScopePerson, false, "INFRA")
+	c.Register(followed)
+	last := w.crashAcquisitions(0, old.Term(), moving)
+	next := w.acquire(w.conn, 0, "authority-takeover")
+	if next.Term() <= last {
+		t.Fatalf("authority takeover term %d did not pass %d", next.Term(), last)
+	}
+	w.move(moving)
+	err = authority.Pass(w.ctx())
+	if !fenceRefused(err) || !errors.Is(err, store.ErrFenceRefused) {
+		t.Fatalf("the paused holder's authority record landed or bypassed the copy fence: %v", err)
+	}
+	if !errors.Is(old.Err(), store.ErrFenceRefused) {
+		t.Fatalf("the stale authority writer did not stop: %v", old.Err())
+	}
+	if err := authority.Pass(w.ctx()); !errors.Is(err, store.ErrFenceRefused) {
+		t.Fatalf("the stopped holder's next authority pass: %v; want its stop", err)
+	}
+	if got := w.messages(bus.Stream, "notifications.envoy.authority.>"); len(got) != 0 {
+		t.Fatalf("the stale authority record is stored: %+v", got)
+	}
+	w.startArm(nil)
+	src := w.publish(followed)
+	w.awaitCheckpoint(src.Seq)
+	w.requireCopies(c, src.Seq)
+}
+
 func (w *world) proveExpiredFence() {
 	t := w.t
 	old := w.acquire(w.conn, 0, "expired-fence-holder")
@@ -471,14 +497,17 @@ func (w *world) proveExpiredFence() {
 		}
 		return errors.Is(err, bus.ErrNoMessage), errors.Is(err, bus.ErrNoMessage)
 	})
-	if err := authority.Pass(w.ctx()); !errors.Is(err, bus.ErrWrongLastSequence) {
-		t.Fatalf("an expired copy fence accepted a guarded authority write: %v", err)
+	if err := authority.Pass(w.ctx()); !fenceRefused(err) || !errors.Is(err, store.ErrFenceRefused) {
+		t.Fatalf("an expired copy fence accepted a guarded authority write, or its refusal did not stop the owner: %v", err)
 	}
 	c := w.heads.Context("ses_expired_request", native.ProjectScopePerson, false, "INFRA")
 	c.Register()
 	revision := w.headRevision(c)
-	if _, err := old.RequestRetirement(w.ctx(), c.SID, c.Ctx, revision); !fenceRefused(err) {
-		t.Fatalf("an expired copy fence accepted a retirement request: %v", err)
+	if _, err := old.RequestRetirement(w.ctx(), c.SID, c.Ctx, revision); !errors.Is(err, store.ErrFenceRefused) {
+		t.Fatalf("the owner the expired copy fence stopped made a retirement request: %v", err)
+	}
+	if got := w.messages(bus.Stream, native.RetirementRequestSubject(0)); len(got) != 0 {
+		t.Fatalf("the stopped owner's retirement request is stored: %+v", got)
 	}
 	next := w.acquire(w.conn, 0, "new-fence-holder")
 	if next.CopyFence().Seq <= oldSeq {

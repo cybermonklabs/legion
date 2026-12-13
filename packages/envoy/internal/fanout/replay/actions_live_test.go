@@ -5,12 +5,10 @@ package replay_test
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/modelreplay"
@@ -98,13 +96,13 @@ func modelStepActions(t *testing.T) []string {
 		t.Fatalf("model replay unavailable: %v", err)
 	}
 	root := repositoryRoot(t)
-	out := filepath.Join(t.TempDir(), "ir.json")
-	cmd := exec.CommandContext(t.Context(), quint, "parse", filepath.Join(root, model), "--out="+out)
+	irPath := filepath.Join(t.TempDir(), "ir.json")
+	cmd := exec.CommandContext(t.Context(), quint, "parse", filepath.Join(root, model), "--out="+irPath)
 	cmd.Dir = filepath.Dir(filepath.Join(root, model))
 	if text, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("model replay unavailable: quint parse %s: %v\n%s", model, err, text)
 	}
-	data, err := os.ReadFile(out)
+	data, err := os.ReadFile(irPath)
 	if err != nil {
 		t.Fatalf("model replay unavailable: %v", err)
 	}
@@ -233,10 +231,8 @@ func repositoryRoot(t *testing.T) string {
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			t.Fatalf("no repository holds %s", strings.Join([]string{".github", "ci-tools.yaml"}, "/"))
+			t.Fatal("no repository above the test's directory holds .github/ci-tools.yaml")
 		}
 		dir = parent
 	}
 }
-
-var _ = fmt.Sprint

@@ -135,9 +135,10 @@ var (
 	// not store, an older one it could not delete before storing, or the owner revision it could not
 	// confirm before the write or record after it.
 	ErrFenceWriteFailed = errors.New("store: a fence write failed")
-	// ErrFenceRefused is the stop at a retirement request the stream refused because the owner's
-	// copy-fence sequence is no longer current.
-	ErrFenceRefused = errors.New("store: the copy fence refused a retirement request")
+	// ErrFenceRefused is the stop at a control record the stream refused because the owner's
+	// copy-fence sequence is no longer current: a retirement request, or an authority change or pass
+	// record.
+	ErrFenceRefused = errors.New("store: the copy fence refused a control record")
 	// ErrActivationRefused is the stop at a contender's activation: the owner key is no longer at
 	// the revision the contender wrote, or the contender has not installed both fences.
 	ErrActivationRefused = errors.New("store: the activation was refused")

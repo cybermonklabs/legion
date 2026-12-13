@@ -3,15 +3,28 @@ load("//bazel/go:defs.bzl", "go_test")
 go_test(
     name = "replay_test",
     srcs = [
+        "actions_live_test.go",
+        "arm_live_test.go",
+        "compare_live_test.go",
         "model_live_test.go",
+        "replay_live_test.go",
+        "steps_live_test.go",
         "world_live_test.go",
+    ],
+    data = [
+        "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
     ],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/router",
+        "//packages/envoy/internal/fanout/scan",
         "//packages/envoy/internal/fanout/store",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/softlimit",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",

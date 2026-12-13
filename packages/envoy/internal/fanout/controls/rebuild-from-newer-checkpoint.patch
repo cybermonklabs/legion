@@ -1,0 +1,20 @@
+Control rebuild-from-newer-checkpoint of fanout-v-bench-replay: after a restore of
+ENVOY_MAILBOXES, the rebuild starts from the partition's checkpoint, which is newer than the restored
+mailbox stream, so the copies the restored stream lacks are never rebuilt.
+It must fail a restore-profile trace of each arm, TestTheScanArmAgreesWithTheDeliveryPromiseModel
+and TestTheRouterArmAgreesWithTheDeliveryPromiseModel:
+  go -C packages/envoy test -tags natslive -count=1 -run '^(TestTheScanArmAgreesWithTheDeliveryPromiseModel|TestTheRouterArmAgreesWithTheDeliveryPromiseModel)$' ./internal/fanout/replay/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -316,7 +316,9 @@ func (w *CopyWriter) recoverCheckpoint(ctx context.Context, rec *Recovery, streams recoveryStreams, checkpoint listenerwire.FanoutCheckpoint, floor uint64) (bool, error) {
+ 		}
+ 		rec.Restores = append(rec.Restores, links...)
+ 		rec.Gaps = append(rec.Gaps, gap)
+-		after = min(after, start)
++		// Control rebuild-from-newer-checkpoint: after a restore of ENVOY_MAILBOXES the rebuild
++		// starts from the checkpoint, which is newer than the restored stream.
++		_ = start
+ 	}
+ 	if sourceGap != nil {
+ 		rec.Gaps = append(rec.Gaps, *sourceGap)

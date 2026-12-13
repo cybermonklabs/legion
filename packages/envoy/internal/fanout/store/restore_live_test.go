@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -697,6 +698,97 @@ func TestAPausedFormerHolderStopsAtARestoreThatPutsItsMailboxFenceBack(t *testin
 		t.Fatalf("the former holder's recovery in place: %v, want its stop for the restore", err)
 	}
 	requireStop(t, "A after the restore", a.Err(), store.ErrRestored)
+}
+
+// A commit while a live owner's rebuild in place runs moves the partition's checkpoint to the last
+// source the owner had settled when it recovered in place, never behind the one it committed, and
+// names the identities before the restore, so the restore stays owed until the rebuild ends.
+// Partition 1's routed owner, on a storage connection that reconnects, applies a registration and
+// copies s1; ENVOY_MAILBOXES is snapshotted; the owner copies s2 and commits it, then copies s3. The
+// stream is restored from the snapshot under a new identity while the owner's connection is held,
+// and the owner recovers in place: its rebuild starts before s1, whose copy is the newest the
+// restored stream holds, below its checkpoint. A commit step before the rebuild's first step moves
+// the checkpoint to s3 under the old mailbox identity, and the router's commit step then moves
+// nothing. Then either the owner goes on, and once its rebuild has ended a commit names the
+// restored identity and the restore's recovery; or it stops there, and the owner that takes the
+// partition over recovers from that checkpoint, still owes the restore, and rebuilds the copies of
+// s2 and s3 the restore lost. Each mailbox ends holding every copy once.
+func TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		restart bool
+	}{{name: "the owner goes on"}, {name: "the owner stops mid-rebuild", restart: true}} {
+		t.Run(row.name, func(t *testing.T) {
+			r := startRestoreRig(t)
+			o := confirmingOwnerIn(t, r.world, reconnecting()...)
+			ctx := testnats.Context(t)
+			o.decideThrough(t, o.c.Register(restoreTopic))
+			mailbox := mailboxOf(t, o.c.SID, o.c.Ctx)
+			s1 := r.publish(t, restoreTopic, bus.Stream)
+			o.decide(t, s1)
+			snap := r.snapshot(t, native.MailboxStream)
+			s2 := r.publish(t, restoreTopic, bus.Stream)
+			o.decide(t, s2)
+			if err := o.owner.CommitStep(ctx); err != nil {
+				t.Fatalf("commit through s2: %v", err)
+			}
+			s3 := r.publish(t, restoreTopic, bus.Stream)
+			o.decide(t, s3)
+			before, ok := r.checkpoint(t, 1)
+			if !ok || before.SourceSeq != s2 {
+				t.Fatalf("partition 1's checkpoint is %+v (present %t), want s2's, %d", before, ok, s2)
+			}
+			const restored, recovery = "mailboxes-restored", "restore-mailboxes-1"
+			r.restore(t, native.MailboxStream, snap, restored, recovery)
+			holdWriter(t, o.conn, o.proxy)
+			if began, err := o.owner.RecoverAfterHold(ctx); err != nil || !began {
+				t.Fatalf("the owner's recovery in place after the restore: began %t, %v; want a rebuild", began, err)
+			}
+			requireOwed := func(what string) {
+				t.Helper()
+				got, ok := r.checkpoint(t, 1)
+				if !ok || got.SourceStreamID != before.SourceStreamID || got.SourceSeq != s3 || got.MailboxStreamID != before.MailboxStreamID || got.RecoveryID != "" {
+					t.Fatalf("after %s during the rebuild in place, partition 1's checkpoint is %+v (present %t); want s3's, %d, under the identities before the restore, %s and %s, with no restore passed", what, got, ok, s3, before.SourceStreamID, before.MailboxStreamID)
+				}
+			}
+			if err := o.owner.CommitStep(ctx); err != nil {
+				t.Fatalf("a commit step during the rebuild in place: %v", err)
+			}
+			requireOwed("a commit step")
+			if err := o.owner.CommitThrough(ctx, s3+1); err != nil {
+				t.Fatalf("the router's commit step during the rebuild in place: %v", err)
+			}
+			requireOwed("the router's commit step")
+
+			if row.restart {
+				o.owner.Close()
+				conn, _ := r.rig.ConnectFanout(t, 1)
+				b, err := scan.ActivateRouted(ctx, conn, routedConfig(holderB), 1)
+				if err != nil {
+					t.Fatalf("activate partition 1 as %s after the owner stopped mid-rebuild: %v", holderB, err)
+				}
+				t.Cleanup(b.Close)
+			} else {
+				for done := false; !done; {
+					var err error
+					if done, err = o.owner.RebuildStep(ctx); err != nil {
+						t.Fatalf("a step of the rebuild in place: %v", err)
+					}
+				}
+				if err := o.owner.CommitStep(ctx); err != nil {
+					t.Fatalf("the commit after the rebuild in place: %v", err)
+				}
+			}
+			if got, ok := r.checkpoint(t, 1); !ok || got.SourceSeq != s3 || got.MailboxStreamID != restored || got.RecoveryID != recovery {
+				t.Fatalf("once the rebuild has ended, partition 1's checkpoint is %+v (present %t), want s3's, %d, under %s and recovery %s", got, ok, s3, restored, recovery)
+			}
+			notifications := r.streamID(t, bus.Stream)
+			r.requireLog(t, mailbox,
+				native.MarkerRegistration, copyAt(notifications, s1),
+				"gap "+native.GapKindStreamReplaced,
+				copyAt(notifications, s2), copyAt(notifications, s3), native.MarkerRebuildComplete)
+		})
+	}
 }
 
 // A restarted owner rebuilds only to its checkpoint, and loses no copy: the sources past it are

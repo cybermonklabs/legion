@@ -6,13 +6,11 @@ It must fail TestANoticeBehindAnotherSessionsWaitingSourceStoresWhileTheCheckpoi
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -362,7 +362,8 @@ func (p *Partition) CommitStep(ctx context.Context) error {
- 	if err := p.stopped(ctx); err != nil {
- 		return err
- 	}
+@@ -645,5 +645,6 @@
+ func (p *Partition) commitProgress(ctx context.Context) error {
 -	through, state := p.checkpointState()
 +	// Control checkpoint-past-waiting: the checkpoint goes to the last source decided.
 +	through, state := p.decided(), p.core.State()
- 	changed, next, err := p.changes(state)
- 	if err != nil {
- 		return err
+ 	identity, mailboxes := p.identity, ""
+ 	if k := p.kept; k != nil {
+ 		through, state, identity, mailboxes = k.through, k.state, k.source, k.mailboxes

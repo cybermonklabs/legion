@@ -12,6 +12,21 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+// The replay's two rules where the arm's form differs from the model's, as INFRA-8633's architect
+// decided them (dispatch://INFRA-8633/comment/1b95fb29-9c08-431b-8d52-da58d4047b11).
+//
+// The restart mapping. The model's restartOwner keeps the owner's term. The arm restarts an owner
+// only by activating its holder again, which takes the next term (store.Contender.TakeOwnerKey)
+// and installs both fences again, so no write of the old process can land. So the arm's term after
+// a restart stands for the same model term, which must have risen by exactly one (restartOwner),
+// and each fence's position is weighed at the first arm version of its model term (fenceAt).
+//
+// The acknowledgement rule. An owner acknowledges only the deliveries it holds, and after a
+// takeover or a restore of ENVOY_NOTIFICATIONS it may hold none of the sources the model has
+// acknowledged. So at every state the arm's acknowledgement floor is at or below the model's, and
+// equal to it after each commit step in which the arm's own commit acknowledged a delivery it
+// holds, which a move of the floor during that step shows (ackedOwn).
+
 // entry is one message of a context's mailbox as the comparison weighs it: its kind and the model
 // position of the source it names, 0 for a marker that names none. The model keys a copy by its
 // mailbox, kind and source, and the comparison does too, never by a copy id.
@@ -29,8 +44,10 @@ type view struct {
 	ownerPhase string
 	revisions  map[int]bool
 	// checkpoint and acked are the newest record the checkpoint and the acknowledgement floor have
-	// passed, a record a restore lost aside.
+	// passed, a record a restore lost aside; ackedOwn is whether the arm's own commit moved its
+	// floor in the step that led to the state.
 	checkpoint, acked int
+	ackedOwn          bool
 	// copied is the newest record whose copy step completed, a record a restore lost aside; the
 	// router arm's owners hold theirs within their runs, which the comparison does not read.
 	copied *int
@@ -41,8 +58,9 @@ type view struct {
 	roles                   map[int]string
 	// mailboxes are each context's messages, oldest first, a repeat of an earlier message of its
 	// mailbox aside: the model's rebuild stores repeats a receiver answers as already applied, and
-	// the arm's copy ids may leave them out. Consecutive stream_replaced markers are one: the
-	// model's restore of both streams writes one marker where the arm writes one for each stream.
+	// the arm's copy ids may leave them out. Consecutive stream_replaced markers are one, and so are
+	// consecutive rebuild_complete markers: the model's restore of both streams writes one marker of
+	// each kind where the arm writes one for each stream's recovery record.
 	mailboxes map[string][]entry
 }
 
@@ -62,7 +80,12 @@ func (r *replay) compare(st modelState) string {
 	add("owner phase", m.ownerPhase, a.ownerPhase)
 	add("owner key at each process's revision", m.revisions, a.revisions)
 	add("checkpoint", m.checkpoint, a.checkpoint)
-	add("acknowledged through", m.acked, a.acked)
+	switch {
+	case a.acked > m.acked:
+		diffs = append(diffs, fmt.Sprintf("  acknowledged through: model %d, arm %d, past the model's", m.acked, a.acked))
+	case a.ackedOwn && a.acked != m.acked:
+		diffs = append(diffs, fmt.Sprintf("  acknowledged through, after the arm's own commit: model %d, arm %d", m.acked, a.acked))
+	}
 	if a.copied != nil {
 		add("copied through", *m.copied, *a.copied)
 	}
@@ -119,7 +142,7 @@ func (r *replay) modelView(st modelState) view {
 }
 
 // armView is the arm's state as the comparison weighs it in the model's terms, beside the model's
-// state st, whose acknowledgement the arm's floor is waited for.
+// state st: after a commit step its acknowledgement floor is waited for up to st's.
 func (r *replay) armView(st modelState) view {
 	v := view{revisions: map[int]bool{}, roles: map[int]string{}, mailboxes: map[string][]entry{}}
 	identity := r.identity()
@@ -146,14 +169,20 @@ func (r *replay) armView(st modelState) view {
 	if p := live(st, st.fanout.acked); p > 0 {
 		want, _ = r.seqIn(p, identity)
 	}
-	v.acked = r.modelAt(identity, r.awaitAck(want))
+	floor := r.w.ackFloor()
+	if st.action == "commitStep" {
+		floor = r.awaitAck(want)
+	}
+	v.acked = r.modelAt(identity, floor)
+	v.ackedOwn = st.action == "commitStep" && floor != r.floor
+	r.floor = floor
 	if _, ok := r.arm.settled(1); ok {
-		copied := 0
 		for term := range st.fanout.procs {
 			if seq, _ := r.arm.settled(term); seq > 0 {
-				copied = max(copied, r.modelAt(identity, seq))
+				r.copied = max(r.copied, r.modelAt(identity, seq))
 			}
 		}
+		copied := live(st, r.copied)
 		v.copied = &copied
 	}
 	if fence, ok := r.w.last(bus.Stream, native.CopyFenceSubject(0)); ok {
@@ -161,26 +190,30 @@ func (r *replay) armView(st modelState) view {
 		if err != nil {
 			r.t.Fatalf("decode the copy fence: %v", err)
 		}
+		term := r.modelTerm(version.Term)
+		first := r.fenceAt(bus.Stream, term, fence.Sequence)
 		before := 0
 		for p := 1; p <= len(r.records); p++ {
-			if seq, ok := r.seqIn(p, identity); ok && seq < fence.Sequence {
+			if seq, ok := r.seqIn(p, identity); ok && seq < first {
 				before++
 			}
 		}
-		v.copyFence = modelFence{term: r.modelTerm(version.Term), at: before}
+		v.copyFence = modelFence{term: term, at: before}
 	}
 	if fence, ok := r.w.last(native.MailboxStream, native.MailboxFenceSubject(0)); ok {
 		version, err := listenerwire.DecodeFanout[listenerwire.FanoutFence](fence.Data)
 		if err != nil {
 			r.t.Fatalf("decode the mailbox fence: %v", err)
 		}
+		term := r.modelTerm(version.Term)
+		first := r.fenceAt(native.MailboxStream, term, fence.Sequence)
 		before := 0
 		for _, seq := range r.armItems() {
-			if seq < fence.Sequence {
+			if seq < first {
 				before++
 			}
 		}
-		v.mailboxFence = modelFence{term: r.modelTerm(version.Term), at: before}
+		v.mailboxFence = modelFence{term: term, at: before}
 	}
 	v.rebuilding = len(r.rebuilding) > 0
 	for term := range st.fanout.procs {
@@ -196,6 +229,24 @@ func (r *replay) armView(st modelState) view {
 		v.mailboxes[c] = weigh(entries)
 	}
 	return v
+}
+
+// fenceAt is the sequence of the first version of stream's fence the arm stored under model term,
+// by the restart mapping; seq, the current version's, records it where none is recorded yet. The
+// comparison runs after every step, so the first version it records is the term's first install.
+func (r *replay) fenceAt(stream string, term int, seq uint64) uint64 {
+	key := fenceKey{stream: stream, term: term}
+	if first, ok := r.fences[key]; ok {
+		return first
+	}
+	r.fences[key] = seq
+	return seq
+}
+
+// fenceKey is a fence by its stream and the model term of its version.
+type fenceKey struct {
+	stream string
+	term   int
 }
 
 // modelTerm is the model's term of the arm's term, its negation where the replay made no
@@ -248,13 +299,13 @@ func (r *replay) withheldSource(c, msgID string) int {
 }
 
 // weigh is a mailbox's entries as the comparison weighs them: a repeat of an earlier entry that
-// names a source aside, and consecutive stream_replaced markers taken as one.
+// names a source aside, and consecutive stream_replaced or rebuild_complete markers taken as one.
 func weigh(entries []entry) []entry {
 	var out []entry
 	for _, e := range entries {
 		switch {
 		case e.src > 0 && slices.Contains(out, e):
-		case e.kind == native.GapKindStreamReplaced && len(out) > 0 && out[len(out)-1] == e:
+		case (e.kind == native.GapKindStreamReplaced || e.kind == "rebuild_complete") && len(out) > 0 && out[len(out)-1] == e:
 		default:
 			out = append(out, e)
 		}

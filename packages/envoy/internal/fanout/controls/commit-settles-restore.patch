@@ -1,0 +1,19 @@
+Control commit-settles-restore of fanout-v-engine: a commit step while a rebuild in place runs
+moves the checkpoint to the position the owner reached but names the restored identities, so the
+checkpoint says no restore is owed, and an owner that takes the partition over before the rebuild
+ends rebuilds nothing: the copies the restore lost stay lost.
+It must fail TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -646,7 +646,8 @@
+ 	through, state := p.checkpointState()
+ 	identity, mailboxes := p.identity, ""
+ 	if k := p.kept; k != nil {
+-		through, state, identity, mailboxes = k.through, k.state, k.source, k.mailboxes
++		// Control commit-settles-restore: the commit names the identities the owner reads now.
++		through, state = k.through, k.state
+ 	}
+ 	changed, next, err := p.changes(state)
+ 	if err != nil {

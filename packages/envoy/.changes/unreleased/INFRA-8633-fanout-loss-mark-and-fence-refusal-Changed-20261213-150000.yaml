@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A fan-out owner reads the context's head key at its leader before it confirms a registration,
+  and over a head that carries a loss mark it writes no confirmation and applies nothing, whatever
+  the head's revision, since a restore of the bucket reuses revisions; after a refused
+  confirmation it reads the loss mark first too. An authority change or pass record the copy fence
+  refuses now stops its owner with `store.ErrFenceRefused`, as a refused retirement request does,
+  instead of holding the partition's later sources while the owner goes on: every copy-fenced
+  control record goes through one attempt that reads the fence and publishes under the owner's
+  lock.
+time: 2026-12-13T15:00:00Z
+custom:
+    Issue: INFRA-8633

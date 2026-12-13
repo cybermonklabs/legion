@@ -5,7 +5,6 @@ package store_test
 import (
 	"bytes"
 	"context"
-	"errors"
 	"math"
 	"slices"
 	"testing"
@@ -42,15 +41,25 @@ type confirmingOwner struct {
 
 func newConfirmingOwner(t *testing.T) *confirmingOwner {
 	t.Helper()
-	const partition, partitions = uint32(1), uint32(2)
-	w := startWorld(t)
-	r := &confirmingOwner{w: w, heads: fanouttest.ContextHeads(t, w.operatorConn)}
-	r.conn, r.proxy = w.rig.ConnectFanout(t, 0)
-	owner, err := scan.ActivateRouted(testnats.Context(t), r.conn, scan.Config{
-		Partitions: partitions, Holder: holderA,
+	return confirmingOwnerIn(t, startWorld(t))
+}
+
+// routedConfig is the configuration of holder's routed owner of partition 1 of 2 in these tests.
+func routedConfig(holder string) scan.Config {
+	return scan.Config{
+		Partitions: 2, Holder: holder,
 		Mailboxes: unboundedAdmission, Notifications: unboundedAdmission,
 		ContextCap: contextCap, ScopePermits: native.ScopePermits, Visibility: privateProjects{},
-	}, partition)
+	}
+}
+
+// confirmingOwnerIn is newConfirmingOwner's rig in w, the owner's connection made with opts.
+func confirmingOwnerIn(t *testing.T, w *world, opts ...natsgo.Option) *confirmingOwner {
+	t.Helper()
+	const partition, partitions = uint32(1), uint32(2)
+	r := &confirmingOwner{w: w, heads: fanouttest.ContextHeads(t, w.operatorConn)}
+	r.conn, r.proxy = w.rig.ConnectFanout(t, 0, opts...)
+	owner, err := scan.ActivateRouted(testnats.Context(t), r.conn, routedConfig(holderA), partition)
 	if err != nil {
 		t.Fatalf("activate the owner of partition %d: %v", partition, err)
 	}
@@ -96,23 +105,29 @@ func (r *confirmingOwner) headKey(t *testing.T) bus.SubjectMessage {
 }
 
 // decideThrough hands the owner each source of the context's head subject after the last it was
-// handed, through seq, each decided in one turn, which must leave no source held.
+// handed, through seq, each decided in one turn (decide).
 func (r *confirmingOwner) decideThrough(t *testing.T, seq uint64) {
 	t.Helper()
 	for _, msg := range r.w.messagesOn(t, bus.Stream, r.headSubject) {
-		if msg.Sequence <= r.offered || msg.Sequence > seq {
-			continue
+		if msg.Sequence > r.offered && msg.Sequence <= seq {
+			r.decide(t, msg.Sequence)
 		}
-		if err := r.owner.Offer(r.w.storedSource(t, msg.Sequence)); err != nil {
-			t.Fatalf("hand the owner the head at %d: %v", msg.Sequence, err)
-		}
-		r.offered = msg.Sequence
-		if err := r.owner.Turn(testnats.Context(t)); err != nil {
-			t.Fatalf("decide the head at %d: %v", msg.Sequence, err)
-		}
-		if r.owner.Settled() != msg.Sequence {
-			t.Fatalf("the head at %d is held unsettled: the owner settled through %d", msg.Sequence, r.owner.Settled())
-		}
+	}
+}
+
+// decide hands the owner the source at seq, as the router hands it a source of its partition, and
+// decides it in one turn, which must leave no source held.
+func (r *confirmingOwner) decide(t *testing.T, seq uint64) {
+	t.Helper()
+	if err := r.owner.Offer(r.w.storedSource(t, seq)); err != nil {
+		t.Fatalf("hand the owner the source at %d: %v", seq, err)
+	}
+	r.offered = seq
+	if err := r.owner.Turn(testnats.Context(t)); err != nil {
+		t.Fatalf("decide the source at %d: %v", seq, err)
+	}
+	if r.owner.Settled() != seq {
+		t.Fatalf("the source at %d is held unsettled: the owner settled through %d", seq, r.owner.Settled())
 	}
 }
 
@@ -293,8 +308,13 @@ func TestARegistrationWhoseKeyEndedAppliesOnceAtItsOwnPosition(t *testing.T) {
 	testSuperseded(t, "end")
 }
 
-// A loss mark rules out registration even when its head already holds a position or names a
-// different registration. Otherwise settling a refused confirmation could revive a lost context.
+// Case (m9) of fanout-v-eligibility: a restore marks a context lost over its unconfirmed
+// registration, and a stand-in collector that never confirms writes the collection record over
+// the mark, keeping it; no other writer touches the head key. The owner then meets the
+// registration unconfirmed under that lost head, whose mark it reads from the head itself, of
+// whatever registration and with or without a position: it writes nothing to the head key and
+// applies nothing, so no confirmation head lands after the collection record, and fan-out copies
+// nothing to the context until a later registration ends the loss.
 func TestARefusedConfirmationOverALossMarkAppliesNothing(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -308,7 +328,44 @@ func TestARefusedConfirmationOverALossMarkAppliesNothing(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newConfirmingOwner(t)
-			src, revision := commitUnconfirmedRegistration(t, r.w, r.c)
+			bucket := r.w.bucket(t, native.ContextRecordsBucket)
+			// write writes head into the head key on revision on, and answers the revision it took
+			// and the sequence its sourced head landed at, once the bucket's source stored it.
+			write := func(what string, head listenerwire.CatchupContextHead, on uint64) (uint64, uint64) {
+				t.Helper()
+				value, err := listenerwire.EncodeCatchup(head)
+				if err != nil {
+					t.Fatalf("encode %s: %v", what, err)
+				}
+				revision, err := bucket.Update(testnats.Context(t), r.key, value, on)
+				if err != nil {
+					t.Fatalf("write %s on revision %d: %v", what, on, err)
+				}
+				return revision, testwait.Until(t, what+" to be sourced", func() (uint64, bool) {
+					msg, err := r.w.leader.LastBySubject(testnats.Context(t), bus.Stream, r.headSubject)
+					if err != nil {
+						t.Fatalf("read the context's newest sourced head: %v", err)
+					}
+					return msg.Sequence, bytes.Equal(msg.Data, value)
+				})
+			}
+			mailbox := mailboxOf(t, r.c.SID, r.c.Ctx)
+			// mailboxLog is each message of the context's mailbox, by its marker kind, or "copy",
+			// and the source sequence it names.
+			mailboxLog := func() []string {
+				out := []string{}
+				for _, msg := range r.w.messagesOn(t, native.MailboxStream, mailbox) {
+					header := natsgo.Header(msg.Header)
+					kind := header.Get(native.HeaderMarker)
+					if kind == "" {
+						kind = "copy"
+					}
+					out = append(out, kind+" "+header.Get(native.HeaderSourceSeq))
+				}
+				return out
+			}
+
+			src, revision := commitUnconfirmedRegistration(t, r.w, r.c, backfillTopic)
 			head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](src.Data)
 			if err != nil {
 				t.Fatalf("decode the unconfirmed registration: %v", err)
@@ -325,24 +382,11 @@ func TestARefusedConfirmationOverALossMarkAppliesNothing(t *testing.T) {
 				head.Registration.ID = "22222222222222222222222222222222"
 				head.Change.ID = head.Registration.ID
 			}
-			value, err := listenerwire.EncodeCatchup(head)
-			if err != nil {
-				t.Fatalf("encode the loss mark: %v", err)
-			}
-			if _, err := r.w.bucket(t, native.ContextRecordsBucket).Update(testnats.Context(t), r.key, value, revision); err != nil {
-				t.Fatalf("write the loss mark over the unconfirmed registration: %v", err)
-			}
-			mark := testwait.Until(t, "the loss mark to be sourced", func() (uint64, bool) {
-				msg, err := r.w.leader.LastBySubject(testnats.Context(t), bus.Stream, r.headSubject)
-				if errors.Is(err, bus.ErrNoMessage) {
-					return 0, false
-				}
-				if err != nil {
-					t.Fatalf("read the context's newest sourced head: %v", err)
-				}
-				return msg.Sequence, bytes.Equal(msg.Data, value)
-			})
+			markRevision, mark := write("the restore's loss mark", head, revision)
+			head.Collect = &listenerwire.CatchupHeadCollect{Keys: 1}
+			_, collected := write("the collection record", head, markRevision)
 			written := r.headKey(t)
+			r.proxy.TakeSubjects(t)
 
 			r.decideThrough(t, src.Seq)
 			if st, ok := r.state(); ok && st.Status == listenerwire.FanoutContextStatusRegistered {
@@ -355,8 +399,38 @@ func TestARefusedConfirmationOverALossMarkAppliesNothing(t *testing.T) {
 			if st, ok := r.state(); !ok || st.Status != protocol.StatusUnknown {
 				t.Fatalf("after the loss mark the context is %+v, present=%t; want it unknown", st, ok)
 			}
+			r.decideThrough(t, collected)
+			if st, ok := r.state(); !ok || st.Status != protocol.StatusUnknown {
+				t.Fatalf("after the collection record the context is %+v, present=%t; want it unknown", st, ok)
+			}
+			lostSource := r.w.publish(t, backfillTopic, bus.Stream)
+			r.decide(t, lostSource)
+			if err := r.conn.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the owner's connection: %v", err)
+			}
+
 			if stored := r.headKey(t); stored.Sequence != written.Sequence || !bytes.Equal(stored.Data, written.Data) {
-				t.Fatalf("the owner confirmed over the loss mark: the head key is at revision %d, want the mark's %d", stored.Sequence, written.Sequence)
+				t.Fatalf("the owner confirmed over the loss mark: the head key is at revision %d, want the collection record's %d", stored.Sequence, written.Sequence)
+			}
+			if got := r.w.messagesOn(t, bus.Stream, r.headSubject); len(got) != 4 || got[3].Sequence != collected {
+				t.Fatalf("the head subject holds %d records; want the creation, the commit, the loss mark and the collection record at %d last", len(got), collected)
+			}
+			if slices.Contains(r.proxy.TakeSubjects(t), r.subject) {
+				t.Fatalf("the owner wrote to the head key %s over the loss mark", r.subject)
+			}
+			if got := mailboxLog(); len(got) != 0 {
+				t.Fatalf("the lost context's mailbox holds %q; want nothing before a registration ends the loss", got)
+			}
+
+			_, again := write("a later registration", *registrationOf(backfillTopic).Head, written.Sequence)
+			r.decideThrough(t, again)
+			if st, ok := r.state(); !ok || st.Status != listenerwire.FanoutContextStatusRegistered || st.Cut != again {
+				t.Fatalf("after the later registration the context is %+v, present=%t; want it registered at %d", st, ok, again)
+			}
+			later := r.w.publish(t, backfillTopic, bus.Stream)
+			r.decide(t, later)
+			if got, want := mailboxLog(), []string{native.MarkerRegistration + " " + native.FormatSequence(again), "copy " + native.FormatSequence(later)}; !slices.Equal(got, want) {
+				t.Fatalf("the context's mailbox holds %q; want %q, no copy of the source at %d decided while it was lost", got, want, lostSource)
 			}
 		})
 	}

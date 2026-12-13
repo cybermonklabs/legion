@@ -127,13 +127,14 @@ func (p *Partition) Turn(ctx context.Context) error {
 }
 
 // CommitThrough is CommitStep at the router's commit step, which asks for a checkpoint through
-// through. Where the owner holds no source undecided, held or unsettled, every source it was
-// handed is settled, and since the router hands an owner each source of its partition, none
-// between the last it handed and through is the partition's: Seen and Settled move to through,
-// where through is above them, so a partition no source concerned keeps its checkpoint beside the
-// router's. Otherwise the checkpoint goes where CommitStep puts it.
+// through. Where the owner holds no source undecided, held or unsettled and runs no rebuild, every
+// source it was handed is settled, and since the router hands an owner each source of its
+// partition, none between the last it handed and through is the partition's: Seen and Settled
+// move to through, where through is above them, so a partition no source concerned keeps its
+// checkpoint beside the router's. Otherwise the checkpoint goes where CommitStep puts it, and
+// stays where it is while a rebuild in place runs.
 func (p *Partition) CommitThrough(ctx context.Context, through uint64) error {
-	if p.held == nil && len(p.incoming) == 0 && len(p.queue) == 0 {
+	if p.rebuild == nil && p.held == nil && len(p.incoming) == 0 && len(p.queue) == 0 {
 		p.seen = max(p.seen, through)
 		p.settled = max(p.settled, p.seen)
 	}

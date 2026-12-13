@@ -546,7 +546,7 @@ func TestAMessageIdTheDigestRefusesCountsAsNoMessageId(t *testing.T) {
 	unsupported := []byte(`{"sender":{"session_id":"ses_a"}}`)
 	third := refused("refused-\xfe-third", unsupported)
 	thirdWrite := copyTo(third, "ses_refused_fourth", ctxN(1))
-	thirdWant := digestOf(t, native.StatedSender(unsupported), native.PositionPublicationID(third.StreamID, third.Seq), third.Subject)
+	thirdWant := digestOf(t, "", native.PositionPublicationID(third.StreamID, third.Seq), third.Subject)
 	thirdCopy := w.requireOneMessage(t, thirdWrite.Mailbox, storeOne(t, aw, thirdWrite, third))
 	requireHeader(t, "the copy of a source whose body is no supported envelope", thirdCopy, native.HeaderPublicationDigest, thirdWant.String())
 	requireRefused(aw, "after the copy of a third such source", 3)

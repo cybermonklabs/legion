@@ -4,14 +4,15 @@ package replay_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -56,8 +57,8 @@ const (
 var unbounded = softlimit.Settings{SoftLimit: 1 << 50, ReadingAge: time.Hour, WriterBytes: 1 << 50}
 
 // arm is one prototype as a replay drives it. Model term t's process is the arm's owner of the
-// t-th acquisition the replay made, on a connection of its own; each operation is one the arm's
-// code exposes, run with nothing turned off.
+// replay's acquisition for t, on a connection of its own; each operation is one the arm's code
+// exposes, run with nothing turned off.
 type arm interface {
 	// contend begins term's acquisition and takes its first step, the owner key.
 	contend(term int) error
@@ -69,6 +70,8 @@ type arm interface {
 	rebuildStep(term int) (bool, error)
 	// start ends term's activation once its rebuild has ended.
 	start(term int) error
+	// stop stops term's owner as its process ends: it commits nothing more and writes nothing.
+	stop(term int)
 	// copyThrough takes term's copy steps until the arm has decided its source at seq.
 	copyThrough(term int, seq uint64) error
 	// commit takes term's commit step.
@@ -77,8 +80,6 @@ type arm interface {
 	pass(term int) error
 	// checkAbsence has term's owner check absence at the fake clock's time.
 	checkAbsence(term int) error
-	// recoverAfterHold has term's live owner read the restore a writer hold came with.
-	recoverAfterHold(term int) (bool, error)
 	// hold breaks every storage connection of the arm until heal, as a restore holds its writers.
 	hold()
 	heal()
@@ -91,11 +92,11 @@ type arm interface {
 	// settled is the last source term's owner has settled every write through, false where the arm
 	// does not read it from outside its owner's goroutine.
 	settled(term int) (uint64, bool)
-	// terms is the arm's term of each model term it acquired.
+	// armTerm is the arm's term of model term, 0 before the replay acquired it.
 	armTerm(term int) uint64
 }
 
-// holders name each model term's replica.
+// holder names model term's replica.
 func holder(term int) string { return "replica-" + strconv.Itoa(term) }
 
 // connect is a storage connection for model term's owner, through a proxy a hold cuts, which
@@ -135,12 +136,11 @@ type connection struct {
 // scanArm drives the scan arm: each model term's owner is a scan.Partition the replay steps
 // itself (CopyStep, CommitStep, RebuildStep, Pass, CheckAbsence, RecoverAfterHold).
 type scanArm struct {
-	w      *world
-	clock  *clocktest.Fake
-	acq    map[int]*scan.Acquisition
-	parts  map[int]*scan.Partition
-	conns  map[int]connection
-	cut    []*testnats.Proxy
+	w     *world
+	clock *clocktest.Fake
+	acq   map[int]*scan.Acquisition
+	parts map[int]*scan.Partition
+	conns map[int]connection
 }
 
 func newScanArm(w *world) *scanArm {
@@ -207,6 +207,28 @@ func (a *scanArm) rebuildStep(term int) (bool, error) {
 	return p.RebuildStep(ctx)
 }
 
+// rebuildThrough takes term's rebuild steps until the rebuild has handed its owner the source at
+// seq, after every one before it, or until the rebuild has ended, and reports whether it has: at
+// most one step for each source up to seq and one more for its rebuild_complete markers.
+func (a *scanArm) rebuildThrough(term int, seq uint64) (bool, error) {
+	p, err := a.owner(term)
+	if err != nil {
+		return false, err
+	}
+	last := a.w.streamLast(bus.Stream)
+	limit := int(min(seq, last)-min(seq, last, p.Seen())) + 1
+	for steps := 0; p.Seen() < seq; steps++ {
+		if steps > limit {
+			return false, fmt.Errorf("term %d's rebuild did not hand its owner source %d in %d steps: it handed %d", term, seq, steps, p.Seen())
+		}
+		done, err := a.rebuildStep(term)
+		if err != nil || done {
+			return done, err
+		}
+	}
+	return false, nil
+}
+
 func (a *scanArm) start(term int) error {
 	p, err := a.owner(term)
 	if err != nil {
@@ -217,6 +239,12 @@ func (a *scanArm) start(term int) error {
 	return p.Start(ctx)
 }
 
+func (a *scanArm) stop(term int) {
+	if acq, ok := a.acq[term]; ok {
+		acq.Close()
+	}
+}
+
 // copyThrough takes term's copy steps until its owner has settled seq, at most one for each
 // source up to seq and one more for a source held for a read.
 func (a *scanArm) copyThrough(term int, seq uint64) error {
@@ -224,8 +252,9 @@ func (a *scanArm) copyThrough(term int, seq uint64) error {
 	if err != nil {
 		return err
 	}
+	limit := int(seq-min(seq, p.Settled())) + 1
 	for steps := 0; p.Settled() < seq; steps++ {
-		if steps > int(seq-min(seq, p.Settled()))+1 {
+		if steps > limit {
 			return fmt.Errorf("term %d's owner did not settle source %d in %d copy steps: it settled %d", term, seq, steps, p.Settled())
 		}
 		ctx, cancel := stepContext(a.w.t)
@@ -345,14 +374,20 @@ type routerArm struct {
 	clocks map[int]*clocktest.Fake
 	acq    map[int]*router.OwnerAcquisition
 	owners map[int]*router.Owner
-	runs   map[int]chan error
+	stops  map[int]func()
 	conns  map[int]connection
+	// watch is a storage connection no hold cuts, on which marks takes each mark of the router's
+	// tail of envoy_presence routed to partition 0; tailed is each model term whose owner holds it.
+	watch  *natsgo.Conn
+	marks  chan struct{}
+	tailed map[int]bool
 }
 
 func newRouterArm(w *world) *routerArm {
 	return &routerArm{
 		w: w, clocks: map[int]*clocktest.Fake{}, acq: map[int]*router.OwnerAcquisition{},
-		owners: map[int]*router.Owner{}, runs: map[int]chan error{}, conns: map[int]connection{},
+		owners: map[int]*router.Owner{}, stops: map[int]func(){}, conns: map[int]connection{},
+		marks: make(chan struct{}, 16), tailed: map[int]bool{},
 	}
 }
 
@@ -368,7 +403,8 @@ func routerConfig(w *world, term int, clk *clocktest.Fake) router.Config {
 	return cfg
 }
 
-// activateRouter activates the router in setup.
+// activateRouter activates the router in setup, and watches the routes to partition 0 for the
+// marks of the router's tail of envoy_presence (awaitTail).
 func (a *routerArm) activateRouter() error {
 	conn, proxy := connect(a.w, 1)
 	a.rconn = connection{conn, proxy}
@@ -380,6 +416,62 @@ func (a *routerArm) activateRouter() error {
 	}
 	a.router = r
 	a.w.t.Cleanup(r.Close)
+	a.watch, _ = a.w.rig.ConnectFanout(a.w.t, 2)
+	if _, err := a.watch.Subscribe(router.RouteSubject(0), func(msg *natsgo.Msg) {
+		var route router.Route
+		if json.Unmarshal(msg.Data, &route) == nil && route.Step == router.StepPresence && route.Write != nil && route.Write.ReachesTail {
+			select {
+			case a.marks <- struct{}{}:
+			default:
+			}
+		}
+	}); err != nil {
+		return fmt.Errorf("watch the routes to partition 0: %w", err)
+	}
+	return a.watch.Flush()
+}
+
+// awaitTail waits until term's owner holds the router's tail of envoy_presence, before which a
+// routed owner weighs no absence (scan.Partition.CheckAbsence). The owner asks the router for its
+// tail at its run's turns, and asks again only once its own clock passes its route bound, so while
+// no mark of the tail comes the owner's clock moves by that bound. A commit step the owner answers
+// behind, sent once the mark came, is answered only after the owner took every route before it.
+func (a *routerArm) awaitTail(term int) error {
+	if a.tailed[term] {
+		return nil
+	}
+	o, err := a.owner(term)
+	if err != nil {
+		return err
+	}
+	routeWait := routerConfig(a.w, term, nil).RouteWait
+	testwait.Until(a.w.t, fmt.Sprintf("the router's tail of envoy_presence routed to term %d's owner", term), func() (bool, bool) {
+		select {
+		case <-a.marks:
+			return true, true
+		case <-time.After(routeWait):
+			a.clocks[term].Advance(routeWait)
+			return false, o.Err() != nil
+		}
+	})
+	if o.Err() != nil {
+		return nil
+	}
+	probe, err := json.Marshal(router.Route{Step: router.StepCommit, Term: a.router.Term(), StreamID: a.w.identity(bus.Stream), After: math.MaxUint64})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := stepContext(a.w.t)
+	defer cancel()
+	msg, err := a.watch.RequestWithContext(ctx, router.RouteSubject(0), probe)
+	if err != nil {
+		return fmt.Errorf("ask term %d's owner a commit step it is behind: %w", term, err)
+	}
+	var answer router.Confirmation
+	if err := json.Unmarshal(msg.Data, &answer); err != nil || answer.Status != router.StatusBehind {
+		return fmt.Errorf("term %d's owner answered a commit step it is behind with %s, %v", term, msg.Data, err)
+	}
+	a.tailed[term] = true
 	return nil
 }
 
@@ -444,27 +536,47 @@ func (a *routerArm) rebuildStep(term int) (bool, error) {
 	return o.RebuildStep(ctx)
 }
 
-// start starts term's owner and its Run, which serves its routes until the test ends.
+// start starts term's owner and its Run, which serves its routes until the test ends. A mark of
+// the router's tail routed before it is no answer to this owner's tail request.
 func (a *routerArm) start(term int) error {
 	o, err := a.owner(term)
 	if err != nil {
 		return err
+	}
+	for len(a.marks) > 0 {
+		<-a.marks
 	}
 	ctx, cancel := stepContext(a.w.t)
 	defer cancel()
 	if err := o.Start(ctx); err != nil {
 		return err
 	}
-	run, stop := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- o.Run(run) }()
-	a.runs[term] = done
-	a.w.t.Cleanup(func() {
-		stop()
-		<-done
-		o.Close()
-	})
+	run, cancelRun := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = o.Run(run)
+	}()
+	var once sync.Once
+	halt := func() {
+		once.Do(func() {
+			cancelRun()
+			<-done
+			o.Close()
+		})
+	}
+	a.stops[term] = halt
+	a.w.t.Cleanup(halt)
 	return nil
+}
+
+func (a *routerArm) stop(term int) {
+	if halt, ok := a.stops[term]; ok {
+		halt()
+	} else if acq, ok := a.acq[term]; ok {
+		acq.Close()
+	}
+	a.tailed[term] = false
 }
 
 // copyThrough has the router route each source up to seq, one copy step each: the owner it
@@ -513,17 +625,13 @@ func (a *routerArm) pass(term int) error {
 }
 
 // checkAbsence moves term's owner's clock to its next checkpoint interval, at which its run checks
-// absence.
+// absence, once the owner holds the router's tail of envoy_presence.
 func (a *routerArm) checkAbsence(term int) error {
-	if _, err := a.owner(term); err != nil {
+	if err := a.awaitTail(term); err != nil {
 		return err
 	}
 	a.clocks[term].Advance(absenceEvery)
 	return nil
-}
-
-func (a *routerArm) recoverAfterHold(term int) (bool, error) {
-	return false, errors.New("the router arm's owner recovers in place within its own run (scan.Partition.Turn), which the replay does not step")
 }
 
 func (a *routerArm) hold() {
@@ -586,5 +694,3 @@ func (a *routerArm) armTerm(term int) uint64 {
 	}
 	return 0
 }
-
-var _ = jetstream.ConsumerConfig{}

@@ -5,10 +5,8 @@ package replay_test
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -221,7 +219,7 @@ func (w *world) stateKey(key string) ([]byte, uint64, bool) {
 	return msg.Data, msg.Sequence, true
 }
 
-// streamState is stream's state, read with its information at its leader.
+// streamInfo is stream's information, read at its leader.
 func (w *world) streamInfo(stream string) *jetstream.StreamInfo {
 	w.t.Helper()
 	s, err := w.operator.Stream(testnats.Context(w.t), stream)

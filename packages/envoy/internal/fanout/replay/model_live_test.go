@@ -33,8 +33,8 @@ type modelItem struct {
 
 // modelProc is one fan-out process of a term (promise's Proc).
 type modelProc struct {
-	role, step string
-	cur, orev  int
+	role      string
+	cur, orev int
 }
 
 // modelFence is a fence's term and the length of its stream when that term installed it.
@@ -42,15 +42,15 @@ type modelFence struct{ term, at int }
 
 // modelFanout is the model's fanout record.
 type modelFanout struct {
-	ownerTerm             int
-	ownerPhase            string
-	ownerRev              int
-	cpSeq                 int
-	copyFence, mboxFence  modelFence
-	procs                 map[int]modelProc
-	acked                 int
-	copied                []int
-	rebuildAt, rebuildTo  int
+	ownerTerm            int
+	ownerPhase           string
+	ownerRev             int
+	cpSeq                int
+	copyFence, mboxFence modelFence
+	procs                map[int]modelProc
+	acked                int
+	copied               []int
+	rebuildAt, rebuildTo int
 }
 
 // modelState is one state of a trace as the replay reads it: the action that led to it and the
@@ -113,7 +113,7 @@ func decodeState(s modelreplay.State) (modelState, error) {
 	for _, e := range d.mapOf(f["procs"], "procs") {
 		r := d.record(e.Value, "proc")
 		st.fanout.procs[d.int(e.Key, "proc term")] = modelProc{
-			role: d.str(r["role"], "role"), step: d.str(r["step"], "step"), cur: d.int(r["cur"], "cur"), orev: d.int(r["orev"], "orev"),
+			role: d.str(r["role"], "role"), cur: d.int(r["cur"], "cur"), orev: d.int(r["orev"], "orev"),
 		}
 	}
 	for _, v := range d.set(f["copied"], "copied") {
@@ -176,14 +176,6 @@ func (d *decoder) list(v modelreplay.Value, what string) modelreplay.List {
 
 func (d *decoder) set(v modelreplay.Value, what string) modelreplay.Set {
 	s, ok := v.(modelreplay.Set)
-	if !ok {
-		d.fail(what, v)
-	}
-	return s
-}
-
-func (d *decoder) tuple(v modelreplay.Value, what string) modelreplay.Tuple {
-	s, ok := v.(modelreplay.Tuple)
 	if !ok {
 		d.fail(what, v)
 	}

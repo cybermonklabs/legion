@@ -101,10 +101,11 @@ type AuthorityConfig struct {
 // Each record is an ordinary write admitted through the owner's admission of ENVOY_NOTIFICATIONS
 // (Config.Notifications), so at the stream's soft limit no record is stored. A write the admission
 // or the stream refuses discards the whole pass: it stores nothing further and no pass record, and
-// the next pass stores what is still owed. A write whose acknowledgement does not come is read
-// back: the writer reads its subject at the stream's leader, and takes the write as stored only
-// where the newest message there is that record under the same copy fence, newer than any record
-// of the writer's own on the subject, or stores it again.
+// the next pass stores what is still owed; a refusal by the copy fence also stops the owner
+// (ErrFenceRefused), as a refused retirement request does. A write whose acknowledgement does not
+// come is read back: the writer reads its subject at the stream's leader, and takes the write as
+// stored only where the newest message there is that record under the same copy fence, newer than
+// any record of the writer's own on the subject, or stores it again.
 //
 // A project's answer whose authority state, one project's keys and its last pass as a partition
 // stores them under authority.<partition>.<project> (listenerwire.FanoutAuthorityState), would pass
@@ -460,15 +461,15 @@ func union(a, b []string) []string {
 	return slices.Compact(out)
 }
 
-// write stores body on subject in ENVOY_NOTIFICATIONS, a control record of the owner's
-// (controlAttempt), and answers the sequence it is stored at. A write the admission or the stream
-// refuses is its error. A write whose answer does not come is read back (readBack): found, it is
-// stored; not found, it is stored again, maxAttempts times in all.
+// write stores body on subject in ENVOY_NOTIFICATIONS, a control record of the owner's under its
+// copy fence (fencedControl), and answers the sequence it is stored at. A write the admission or
+// the stream refuses is its error, and a refusal by the copy fence stops the owner. A write whose
+// answer does not come is read back (readBack): found, it is stored; not found, it is stored again,
+// maxAttempts times in all.
 func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte) (uint64, error) {
-	fence := a.owner.CopyFence()
 	var lost error
 	for range maxAttempts {
-		admitted, seq, err := a.owner.controlAttempt(ctx, fence, subject, body)
+		fence, admitted, seq, err := a.owner.fencedControl(ctx, subject, body)
 		if admitted == nil {
 			return 0, err
 		}
@@ -516,6 +517,27 @@ func (o *Owner) controlAttempt(ctx context.Context, fence Fence, subject string,
 	seq, err := o.h.client.PublishIfLastSubjectSequence(ctx, fence.Stream, bus.SubjectWrite{Subject: subject, Data: body}, fence.Subject, fence.Seq)
 	answer(admitted, err)
 	return admitted, seq, err
+}
+
+// fencedControl makes one attempt at a control record on subject (controlAttempt) under the
+// owner's copy fence as the owner key records it, read and written under the owner's lock, so the
+// owner's own refresh (RefreshFences) never moves the fence in between; it answers the fence the
+// attempt named. A stopped owner writes nothing and answers its stop. A refusal by the fence stops
+// the owner (ErrFenceRefused): a later term's version or a restore replaced the owner's, so no
+// control record and no copy of the owner's may follow.
+func (o *Owner) fencedControl(ctx context.Context, subject string, body []byte) (Fence, *softlimit.Write, uint64, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.stopped != nil {
+		return Fence{}, nil, 0, o.stopped
+	}
+	fence := copyFenceOf(o.cfg.Partition)
+	fence.Seq = o.record.CopyFenceSeq
+	admitted, seq, err := o.controlAttempt(ctx, fence, subject, body)
+	if errors.Is(err, bus.ErrWrongLastSequence) {
+		err = o.stopLocked(ErrFenceRefused, err)
+	}
+	return fence, admitted, seq, err
 }
 
 // readBack reads the newest message on subject at ENVOY_NOTIFICATIONS' leader, after a write of

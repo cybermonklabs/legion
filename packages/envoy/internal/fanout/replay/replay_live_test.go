@@ -7,7 +7,6 @@
 package replay_test
 
 import (
-	"fmt"
 	"os"
 	"strconv"
 	"testing"
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/modelreplay"
@@ -31,10 +29,10 @@ const seed = "0x51a7"
 
 // traceModules are the model's trace modules, each of which starts from one profile and stops once
 // a settled session holds a message with its outcome.
-var traceModules = []string{"deliveredTrace", "retentionTrace", "storeLossTrace", "contextRetiredTrace", "repositoryWithheldTrace"}
+var traceModules = []string{"deliveredTrace", "retentionTrace", "storeLossTrace", "contextRetiredTrace", "repositoryWithheldTrace", "restartTrace"}
 
 // profiles are the model's profiles, each of which the sampled traces cover.
-var profiles = []string{"window", "takeover", "move", "restore", "authority", "absence"}
+var profiles = []string{"window", "takeover", "move", "restore", "restartRestore", "restartFanoutRestore", "authority", "absence"}
 
 // perProfile is how many sampled traces of deliveryPromise each profile replays: at the model's
 // ci depth, which formal-models runs within the model's limit, and at deep, which samples more.
@@ -141,6 +139,14 @@ type replay struct {
 	mailboxSeqs map[int][]uint64
 	// epoch is the stored time of the first record of the authority profile's current epoch.
 	epoch time.Time
+	// copied is the newest model record whose copy step an owner of the arm has completed so far:
+	// an owner's settled source moves back to its rebuild's start at a recovery, while the model's
+	// set of copied records never shrinks.
+	copied int
+	// floor is the arm's acknowledgement floor the last comparison read, and fences the first arm
+	// version of each fence under each model term (fenceAt).
+	floor  uint64
+	fences map[fenceKey]uint64
 }
 
 // replayTrace replays trace against the arm of kind.
@@ -166,14 +172,14 @@ func replayTrace(t *testing.T, kind string, trace modelreplay.Trace) {
 		baseline: map[uint64]bool{}, expired: map[uint64]bool{}, terms: map[uint64]int{}, orev: map[int]uint64{},
 		rebuilding: map[int]bool{}, mailboxSnaps: map[int]testnats.StreamSnapshot{},
 		notificationSnaps: map[int]testnats.StreamSnapshot{}, stateSnaps: map[int]testnats.StreamSnapshot{},
-		mailboxSeqs: map[int][]uint64{},
+		mailboxSeqs: map[int][]uint64{}, fences: map[fenceKey]uint64{},
 	}
 	if kind == "router" {
 		r.arm = newRouterArm(w)
 	} else {
 		r.arm = newScanArm(w)
 	}
-	r.setup(states[0])
+	r.setup()
 	if diff := r.compare(states[0]); diff != "" {
 		t.Fatalf("%s: the arm's state after the setup differs from the model's initial state of profile %s:\n%s", trace.Name, r.profile, diff)
 	}
@@ -207,14 +213,21 @@ func initialTopics(profile, c string) []string {
 	return nil
 }
 
+// restoreProfile reports whether profile starts after O handled two direct messages and takes one
+// restore (promise's restoreProfile).
+func restoreProfile(profile string) bool {
+	return profile == "restore" || profile == "restartRestore" || profile == "restartFanoutRestore"
+}
+
 // setup brings the arm to the model's initial state of the first state's profile: each context the
 // profile registers at the start registered as catch-up commits it, model term 1's owner acquired
 // in every step and its sources so far decided and committed; for the authority profile a pass of
 // the authority writer that makes the repository's set in force, stored a freshness window before
-// the trace; for the restore profile the two direct messages O handled, with the snapshots a
-// restore takes; for the absence profile the owner's first check of absence, which starts the
-// absence clocks. The mailbox messages the setup stored are the baseline the comparison leaves out.
-func (r *replay) setup(first modelState) {
+// the trace; for a restore profile the two direct messages O handled, with the snapshots a restore
+// takes; for the absence profile the owner's first check of absence, which starts the absence
+// clocks. The mailbox messages the setup stored for none of these are the baseline the comparison
+// leaves out.
+func (r *replay) setup() {
 	t := r.t
 	for _, c := range modelContexts {
 		if topics := initialTopics(r.profile, c); len(topics) > 0 {
@@ -240,7 +253,8 @@ func (r *replay) setup(first modelState) {
 		r.must("check absence once, which starts the absence clocks", r.arm.checkAbsence(1))
 		r.must("decide the setup's sources", r.settleAll(1))
 	}
-	if r.profile == "restore" {
+	if restoreProfile(r.profile) {
+		r.addBaseline()
 		r.snapshotAt(0, 0, 0)
 		for i := 1; i <= 2; i++ {
 			r.records = append(r.records, position{r.w.identity(bus.Stream), r.w.publish("D")})
@@ -248,6 +262,12 @@ func (r *replay) setup(first modelState) {
 			r.snapshotAt(i, i, i)
 		}
 	}
+	r.addBaseline()
+}
+
+// addBaseline adds each mailbox message of a model context that stands for no model mailbox
+// message to the baseline.
+func (r *replay) addBaseline() {
 	for _, c := range modelContexts {
 		for _, m := range r.w.mailbox(c) {
 			if !r.isRecordedItem(m.seq) {
@@ -255,7 +275,6 @@ func (r *replay) setup(first modelState) {
 			}
 		}
 	}
-	_ = first
 }
 
 // isRecordedItem reports whether the mailbox message at seq stands for a model mailbox message the
@@ -351,9 +370,9 @@ func (r *replay) snapshotAt(items, records, checkpoint int) {
 	}
 }
 
-// snapshotAfter takes the restore profile's snapshots after a step, until its restore.
+// snapshotAfter takes a restore profile's snapshots after a step, until its restore.
 func (r *replay) snapshotAfter(after modelState) {
-	if r.profile != "restore" || len(r.links) > 0 || after.sid > 1 || after.fanout.rebuildTo > 0 {
+	if !restoreProfile(r.profile) || len(r.links) > 0 || after.sid > 1 || after.fanout.rebuildTo > 0 {
 		return
 	}
 	r.snapshotAt(len(after.items), len(after.stream), after.fanout.cpSeq)
@@ -456,6 +475,3 @@ func (r *replay) awaitAck(seq uint64) uint64 {
 	}
 	return floor
 }
-
-var _ = testwait.Poll
-var _ = fmt.Sprint
