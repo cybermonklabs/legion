@@ -25,7 +25,7 @@ import {
   quotedListSpacingJoin,
 } from "./quoted-list-spacing.js";
 import { tableContinuationJoin } from "./table-continuation.js";
-import { tightItemDefinitionJoin, writtenFootnoteHandlers } from "./written-footnotes.js";
+import { writtenFootnoteHandlers } from "./written-footnotes.js";
 
 const directive = directiveToMarkdown().handlers?.containerDirective;
 if (directive === undefined) throw new Error("the directive extension has no container writer");
@@ -146,7 +146,7 @@ const extension: Options = {
     ...codeSpanHandlers,
     ...quotedListSpacingHandlers,
   },
-  join: [tableContinuationJoin, tightItemDefinitionJoin, quotedListSpacingJoin],
+  join: [tableContinuationJoin, quotedListSpacingJoin],
   unsafe: [
     // A `<` in a destination written raw is escaped: a leading one would open an angle-bracket
     // destination, and the escape of any other reads back as the same character.

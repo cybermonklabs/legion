@@ -22,7 +22,8 @@
  *   ends in a quote, which takes one of them. The quote's handler writes them inside the quote,
  *   so they carry its prefix.
  */
-import type { Handle, Join, State } from "mdast-util-to-markdown";
+import { defaultHandlers, type Handle, type Join, type State } from "mdast-util-to-markdown";
+import { continuesTable } from "./table-continuation.js";
 
 export interface Block {
   readonly type: string;
@@ -184,6 +185,43 @@ export function opensAfterParagraph(block: Block): boolean {
   }
 }
 
+/** Whether `right` opens on the line after `left` without a blank line: what `opensAfterParagraph`
+ *  says of it, except a table opens only after a paragraph (after a list or quote its lines read
+ *  as a lazy continuation), and a list opens after any non-paragraph container whatever its first
+ *  item holds. */
+function opensAfterBlock(left: Block, right: Block): boolean {
+  if (right.type === "table") return left.type === "paragraph";
+  if (isList(right) && left.type !== "paragraph") return true;
+  return opensAfterParagraph(right);
+}
+
+/** Whether `left` and `right` need a blank line between them in a tight item (or a typed block or
+ *  footnote definition inside one) so the reader keeps them as separate blocks rather than merging
+ *  `right` into `left`. */
+function itemBlocksNeedBlankLine(left: Block, right: Block): boolean {
+  if (left.type === "paragraph" && right.type === "paragraph") return true;
+  if (left.type === "table" && continuesTable(right)) return true;
+  if (left.type === "blockquote" && right.type === "blockquote") return true;
+  return !opensAfterBlock(left, right) && endsInParagraph(left);
+}
+
+/** Stack of tight-item state per active serializer state: true while writing inside a tight list
+ *  item with no quote between, false inside a spread item or a quote. */
+const tightItemsBelowQuotes = new WeakMap<State, boolean[]>();
+
+function tightStack(state: State): boolean[] {
+  let stack = tightItemsBelowQuotes.get(state);
+  if (stack === undefined) {
+    stack = [];
+    tightItemsBelowQuotes.set(state, stack);
+  }
+  return stack;
+}
+
+function inTightItemBelowQuotes(state: State): boolean {
+  return tightItemsBelowQuotes.get(state)?.at(-1) === true;
+}
+
 /** The blank lines after `item`, in a list in a quote outside any definition, where it ends in a
  *  footnote definition, before `next`: those lines are the definition's. */
 function afterDefinitionItem(scope: Scope, item: Block, next: Block | undefined): number {
@@ -277,23 +315,34 @@ function betweenItems(scope: Scope, item: Block, next: Block): number | undefine
 
 export const quotedListSpacingJoin: Join = (left, right, parent, state) => {
   const scope = scopeOf(state);
-  if (scope.quotes === 0 && !scope.definition) return;
-  // In a quote, the blank lines after an item's footnote definition are the definition's: one
-  // keeps a later paragraph out of it, and two spread the item.
-  if (
-    scope.quotes > 0 &&
-    !scope.definition &&
-    parent.type === "listItem" &&
-    left.type === "footnoteDefinition" &&
-    endsInParagraph(lastChild(left as Block)) &&
-    !opensAfterParagraph(right as Block)
-  ) {
-    return parent.spread === true ? 2 : 1;
+  const leftBlock = left as Block;
+  const rightBlock = right as Block;
+  const inTightFlow =
+    (parent.type === "listItem" && (parent as Block).spread !== true) ||
+    ((parent.type === "containerDirective" || parent.type === "footnoteDefinition") &&
+      inTightItemBelowQuotes(state));
+  if (scope.quotes > 0 || scope.definition) {
+    // In a quote, the blank lines after an item's footnote definition are the definition's: one
+    // keeps a later paragraph out of it, and two spread the item.
+    if (
+      scope.quotes > 0 &&
+      !scope.definition &&
+      parent.type === "listItem" &&
+      left.type === "footnoteDefinition" &&
+      endsInParagraph(lastChild(leftBlock)) &&
+      !opensAfterParagraph(rightBlock)
+    ) {
+      return parent.spread === true ? 2 : 1;
+    }
+    if (parent.type === "list" && left.type === "listItem" && right.type === "listItem") {
+      return betweenItems(scope, leftBlock, rightBlock);
+    }
+    if (left.type === "list") {
+      const after = afterList(scope, leftBlock, rightBlock);
+      if (after !== undefined) return after;
+    }
   }
-  if (parent.type === "list" && left.type === "listItem" && right.type === "listItem") {
-    return betweenItems(scope, left as Block, right as Block);
-  }
-  if (left.type === "list") return afterList(scope, left as Block, right as Block);
+  if (inTightFlow) return itemBlocksNeedBlankLine(leftBlock, rightBlock) ? 1 : 0;
 };
 
 /** The blank lines that end `node`, a quote or a typed block inside one, whose blocks end in a
@@ -322,33 +371,51 @@ function opensWithListAfterParagraph(block: Block): boolean {
  *  interrupt a paragraph: the reader still holds the item's paragraph open on the quote's first
  *  line, and reads such a list there as more text. */
 const blockquote: Handle = (node, parent, state, info) => {
+  const stack = tightStack(state);
+  stack.push(false);
   const exit = state.enter("blockquote");
-  const tracker = state.createTracker(info);
-  tracker.move("> ");
-  tracker.shift(2);
-  // A quote that is a typed block's last block ends at that block's fence.
-  const atFence =
-    scopeOf(state).quotedTyped &&
-    parent?.type === "containerDirective" &&
-    parent.children.at(-1) === node;
-  const siblings = (parent?.children ?? []) as readonly Block[];
-  const before = siblings[siblings.indexOf(node as Block) - 1];
-  const opensBlank =
-    parent?.type === "listItem" &&
-    parent.spread !== true &&
-    endsInParagraph(before) &&
-    opensWithListAfterParagraph(node as Block);
-  if (opensBlank) tracker.move("\n> ");
-  const flow =
-    (opensBlank ? "\n" : "") +
-    state.containerFlow(node, tracker.current()) +
-    endingQuotedListBlanks(node, state, atFence);
-  const value = state.indentLines(flow, (line, _index, blank) => `>${blank ? "" : " "}${line}`);
-  exit();
-  return value;
+  try {
+    const tracker = state.createTracker(info);
+    tracker.move("> ");
+    tracker.shift(2);
+    // A quote that is a typed block's last block ends at that block's fence.
+    const atFence =
+      scopeOf(state).quotedTyped &&
+      parent?.type === "containerDirective" &&
+      parent.children.at(-1) === node;
+    const siblings = (parent?.children ?? []) as readonly Block[];
+    const before = siblings[siblings.indexOf(node as Block) - 1];
+    const opensBlank =
+      parent?.type === "listItem" &&
+      parent.spread !== true &&
+      endsInParagraph(before) &&
+      opensWithListAfterParagraph(node as Block);
+    if (opensBlank) tracker.move("\n> ");
+    const flow =
+      (opensBlank ? "\n" : "") +
+      state.containerFlow(node, tracker.current()) +
+      endingQuotedListBlanks(node, state, atFence);
+    return state.indentLines(flow, (line, _index, blank) => `>${blank ? "" : " "}${line}`);
+  } finally {
+    exit();
+    stack.pop();
+  }
 };
 
-export const quotedListSpacingHandlers = { blockquote };
+/** Tracks whether the active container sits inside a tight list item with no quote between, so
+ *  typed blocks and footnote definitions inside a tight item write their children without blank
+ *  lines that would spread the item. */
+const listItem: Handle = (node, parent, state, info) => {
+  const stack = tightStack(state);
+  stack.push((node as Block).spread !== true);
+  try {
+    return defaultHandlers.listItem(node, parent, state, info);
+  } finally {
+    stack.pop();
+  }
+};
+
+export const quotedListSpacingHandlers = { blockquote, listItem };
 
 /** Whether `node`, a block `parent` holds, is the only block a spread list item writes, so the
  *  line that spreads the item must stand inside it. */

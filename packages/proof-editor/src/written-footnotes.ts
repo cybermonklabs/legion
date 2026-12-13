@@ -11,17 +11,12 @@
  * block a spread list item writes, with nothing else to spread it, opens its content on the line
  * after its label, which the reader reads as a blank line of the item, spreading it; its content
  * is written from that line on, so the position each of its blocks is written at is its own. In a
- * list item that is not spread, a block that can stand right after a paragraph follows the
- * definition's paragraph with no blank line between (`tightItemDefinitionJoin`): the reader
- * spreads an item that a blank line stands in.
+ * list item that is not spread, blank lines between the definition's blocks follow the item's own
+ * tight-flow rule (./quoted-list-spacing.ts): the reader spreads an item that a blank line stands
+ * in.
  */
-import type { Handle, Join } from "mdast-util-to-markdown";
-import {
-  type Block,
-  itemWritesOnly,
-  opensAfterParagraph,
-  spreadByItsOwnLines,
-} from "./quoted-list-spacing.js";
+import type { Handle } from "mdast-util-to-markdown";
+import { type Block, itemWritesOnly, spreadByItsOwnLines } from "./quoted-list-spacing.js";
 
 /** A decoded label's one spelling, shared by its call and definition. A `|` is a reference too,
  *  so a call in a table cell does not end the cell. */
@@ -33,13 +28,9 @@ const footnoteReference: Handle & { peek?: () => string } = (node, _parent, stat
   `[^${labelValue(state.associationId(node))}]`;
 footnoteReference.peek = () => "[";
 
-/** The definitions being written right inside a list item that is not spread. */
-const inTightItem = new WeakSet<object>();
-
 const footnoteDefinition: Handle = (node, parent, state, info) => {
   const tracker = state.createTracker(info);
   const exit = state.enter("footnoteDefinition");
-  if (parent?.type === "listItem" && (parent as Block).spread !== true) inTightItem.add(node);
   let value = tracker.move(`[^${labelValue(state.associationId(node))}]:`);
   if (node.children !== undefined && node.children.length > 0) {
     const later =
@@ -65,11 +56,3 @@ const footnoteDefinition: Handle = (node, parent, state, info) => {
 };
 
 export const writtenFootnoteHandlers = { footnoteDefinition, footnoteReference };
-
-/** No blank line between the paragraph of a definition right inside a list item that is not
- *  spread and a block that can stand right after a paragraph, a list that can interrupt it among
- *  them. */
-export const tightItemDefinitionJoin: Join = (left, right, parent) =>
-  inTightItem.has(parent) && left.type === "paragraph" && opensAfterParagraph(right as Block)
-    ? 0
-    : undefined;
