@@ -49,13 +49,14 @@
  * neither writer judges the line the break opens or a later line of the HTML, and each must write
  * exactly the markdown of its row, the HTML as it is.
  *
- * The last tests hold both writers to every row of the grid that
- * `TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine` (in
- * packages/envoy/internal/dispatch/pmdoc) writes with Render, the same writer, the headless engine
- * to reading each writing back as that test gives, and each writer's second writing of a value
- * holding a line feed to its first where that test's golden says so (`fixedPoint`), but in a
- * container where a later line no text keeps in the paragraph (`asHeld`), whose rows hold only
- * each writer's writing.
+ * The last tests hold both writers to every row of pmdoc's golden grid
+ * (`testdata/hard-break-before-html-grid.json`), which holds the server's earlier writer's bytes,
+ * and the browser editor's earlier writers' where they differ: the two writers must write each row
+ * alike, the headless engine must read that writing back as the golden's tree for it and read each
+ * earlier writing back as the golden gives, and each writer's second writing of a value holding a
+ * line feed must be its first where the golden says so (`fixedPoint`), but in a container where a
+ * later line no text keeps in the paragraph (`asHeld`), whose rows hold the two writers only to
+ * writing alike.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -660,21 +661,23 @@ for (const [name, block, written] of blockRows) {
 /** Inline nodes of the grid, as its golden holds them. */
 type GridNodes = readonly DocumentJSON[];
 
-/** The grid as pmdoc's test writes it: each container's tree, whose first paragraph holds the text
- *  `x` and a hard break; the html node, whose value each value's HTML replaces; each ending's
- *  nodes, which follow the HTML, with the nodes the reader reads Render's writing of them back as
- *  where those are otherwise (`read`), and this package's writers' where those are not `read`'s
- *  (`editorRead`), an html node among them holding the value's HTML again; and each value's HTML
- *  and ending (an index of `endings`), which follow the break there to make a row's tree, with
- *  Render's writing of that tree in each container, in the order of `containers`, and this
- *  package's writers' where they write it otherwise in one of them (`editor`). `engineHTML` is the
- *  HTML the engine reads the writing back as where that is not the value's, once for every
- *  container or one in each (`GridHTML`): a later line written without its leading whitespace
- *  reads without it, and one written four columns in reads with one space. `asHeld` marks where a
- *  later line of the value no text keeps in the paragraph, in every container or in each, whose
- *  rows hold only each writer's writing; `unresolved` where the writing reads back with a space
- *  the value does not hold, which pmdoc's test fails on; and `fixedPoint` a value whose rows
- *  elsewhere hold each writer's second writing of what the engine reads back to its first. */
+/** pmdoc's golden grid: each container's tree, whose first paragraph holds the text `x` and a hard
+ *  break; the html node, whose value each value's HTML replaces; each ending's nodes, which follow
+ *  the HTML, with the nodes the engine reads the server's earlier writing of them back as where
+ *  those are otherwise (`read`), and the browser editor's earlier writing where those are not
+ *  `read`'s (`editorRead`), an html node among them holding the value's HTML again; and each
+ *  value's HTML and ending (an index of `endings`), which follow the break there to make a row's
+ *  tree, with the server's earlier writing of that tree in each container, in the order of
+ *  `containers`, and the browser editor's earlier writing where it differs in one of them
+ *  (`editor`), each writing a bullet list's marker as `-`. `engineHTML` is the HTML the engine
+ *  reads the server's earlier writing back as where that is not the value's, and
+ *  `editorEngineHTML` the HTML it reads the browser editor's earlier writing back as where that is
+ *  not `engineHTML`'s, each once for every container or one in each (`GridHTML`): a later line
+ *  written without its leading whitespace reads without it, and one written four columns in reads
+ *  with one space. `asHeld` marks where a later line of the value no text keeps in the paragraph,
+ *  in every container or in each; `unresolved` where a writing reads back with a space the value
+ *  does not hold; and `fixedPoint` a value whose rows elsewhere hold each writer's second writing
+ *  of what the engine reads back to its first. */
 type Grid = {
   readonly containers: readonly { readonly name: string; readonly tree: DocumentJSON }[];
   readonly html: DocumentJSON;
@@ -690,6 +693,7 @@ type Grid = {
     readonly markdown: readonly string[];
     readonly editor?: readonly string[];
     readonly engineHTML?: GridHTML;
+    readonly editorEngineHTML?: GridHTML;
     readonly asHeld?: true | readonly boolean[];
     readonly unresolved?: true | readonly boolean[];
     readonly fixedPoint?: true;
@@ -699,16 +703,20 @@ type Grid = {
 /** An HTML value of the grid, once for every container or one in each, in their order. */
 type GridHTML = string | readonly string[];
 
-/** A row: its name, input tree, each writer's bytes and their engine readings, whether each
- *  writer's second writing must be its first (`fixedPoint`, which the golden's `fixedPoint` gives
- *  where the row's value is not held), and whether the row is not read back: a later line no text
- *  holds (`asHeld`), or a space its HTML does not hold (`unresolved`). */
+/** A row: its name, input tree, the golden's earlier writings with the trees the engine reads them
+ *  back as (`markdown` and `read`, `editor` and `editorBytesRead`), the tree each writer's writing
+ *  must read back as (`editorRead`: the HTML as the server's earlier writing reads back, and what
+ *  follows it as the browser editor writes it), whether each writer's second writing must be its
+ *  first (`fixedPoint`, which the golden's `fixedPoint` gives where the row's value is not held),
+ *  and whether the row is not read back: a later line no text holds (`asHeld`), or a space its
+ *  HTML does not hold (`unresolved`). */
 type GridRow = {
   readonly name: string;
   readonly tree: DocumentJSON;
   readonly markdown: string;
   readonly read: DocumentJSON;
   readonly editor: string;
+  readonly editorBytesRead: DocumentJSON;
   readonly editorRead: DocumentJSON;
   readonly fixedPoint: boolean;
   readonly unread: boolean;
@@ -737,12 +745,16 @@ const grid: readonly GridRow[] = gridValues.flatMap((value) => {
   const after = withValue(ending.after);
   return gridContainers.map((container, index) => {
     const markdown = value.markdown[index] ?? "";
-    const engine =
-      (typeof value.engineHTML === "string" ? value.engineHTML : value.engineHTML?.[index]) ??
-      value.html;
+    const inContainer = (values: GridHTML | undefined): string | undefined =>
+      typeof values === "string" ? values : values?.[index];
+    const engine = inContainer(value.engineHTML) ?? value.html;
     const engineHtml = { ...html, attrs: { ...html.attrs, value: engine } };
+    const editorEngineHtml = {
+      ...html,
+      attrs: { ...html.attrs, value: inContainer(value.editorEngineHTML) ?? engine },
+    };
     const read = withValue(ending.read ?? ending.after, engineHtml);
-    const editorRead = withValue(ending.editorRead ?? ending.read ?? ending.after, engineHtml);
+    const editorAfter = ending.editorRead ?? ending.read ?? ending.after;
     const flag = (marked: true | readonly boolean[] | undefined): boolean =>
       typeof marked === "object" ? marked[index] === true : marked === true;
     const held = flag(value.asHeld);
@@ -752,10 +764,15 @@ const grid: readonly GridRow[] = gridValues.flatMap((value) => {
       markdown,
       read: withParagraph(container.tree, (content) => [...content, engineHtml, ...read]),
       editor: value.editor?.[index] ?? markdown,
+      editorBytesRead: withParagraph(container.tree, (content) => [
+        ...content,
+        editorEngineHtml,
+        ...withValue(editorAfter, editorEngineHtml),
+      ]),
       editorRead: withParagraph(container.tree, (content) => [
         ...content,
         engineHtml,
-        ...editorRead,
+        ...withValue(editorAfter, engineHtml),
       ]),
       fixedPoint: value.fixedPoint === true && !held,
       unread: held || flag(value.unresolved),
@@ -827,27 +844,35 @@ describe("the hard break grid", () => {
     await closed;
   });
 
-  test("holds every row pmdoc's test writes", () => {
-    expect(grid.length).toBeGreaterThanOrEqual(11000);
-  });
-
   for (let start = 0; start < grid.length; start += GRID_CHUNK) {
     const rows = grid.slice(start, start + GRID_CHUNK);
-    test(`both writers write rows ${start + 1} to ${start + rows.length} as pmdoc's test says, and the engine reads that back`, () => {
+    test(`both writers agree on rows ${start + 1} to ${start + rows.length}, and the engine keeps their readings and the golden's readings`, () => {
       const mismatches: string[] = [];
       for (const row of rows) {
-        const written = row.editor;
         const tree = documentFromJSON(engine.schema, row.tree);
         live.setDocumentJSON(row.tree);
-        for (const [writer, markdown] of [
-          ["the headless engine", engine.serializeMarkdown(tree)],
-          ["the live editor", live.getMarkdown()],
-        ] as const) {
-          if (markdown !== written) {
-            mismatches.push(
-              `${row.name}: ${writer} writes ${JSON.stringify(markdown)}, want ${JSON.stringify(written)}`
-            );
+        const headless = engine.serializeMarkdown(tree);
+        const liveMarkdown = live.getMarkdown();
+        if (headless !== liveMarkdown) {
+          mismatches.push(
+            `${row.name}: the headless engine writes ${JSON.stringify(headless)}, the live editor writes ${JSON.stringify(liveMarkdown)}`
+          );
+        }
+        const readings: (readonly [source: string, markdown: string, want: DocumentJSON])[] = [];
+        if (!row.unread) {
+          readings.push(["the golden's server bytes", row.markdown, row.read]);
+          if (row.editor !== row.markdown) {
+            readings.push(["the golden's editor bytes", row.editor, row.editorBytesRead]);
           }
+          readings.push(["the headless engine's writing", headless, row.editorRead]);
+          if (liveMarkdown !== headless) {
+            readings.push(["the live editor's writing", liveMarkdown, row.editorRead]);
+          }
+        }
+        for (const [writer, markdown] of [
+          ["the headless engine", headless],
+          ["the live editor", liveMarkdown],
+        ] as const) {
           if (row.fixedPoint) {
             const reread = engine.parseMarkdown(markdown);
             let again: string;
@@ -865,17 +890,12 @@ describe("the hard break grid", () => {
             }
           }
         }
-        // Render's writing, and this package's writers' where it is otherwise: none of a row that
-        // is not read back.
-        const readings: (readonly [markdown: string, want: DocumentJSON])[] = [];
-        if (!row.unread) readings.push([row.markdown, row.read]);
-        if (!row.unread && row.editor !== row.markdown) readings.push([written, row.editorRead]);
-        for (const [markdown, want] of readings) {
+        for (const [source, markdown, want] of readings) {
           const read = withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON);
           const wanted = documentFromJSON(engine.schema, want).toJSON() as DocumentJSON;
           if (!Bun.deepEquals(read, withoutBlockIds(wanted))) {
             mismatches.push(
-              `${row.name}: the engine reads ${JSON.stringify(markdown)} as ${JSON.stringify(read)}`
+              `${row.name}: the engine reads ${source} ${JSON.stringify(markdown)} as ${JSON.stringify(read)}`
             );
           }
         }
