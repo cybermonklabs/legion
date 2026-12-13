@@ -166,9 +166,10 @@ and [RetireStagingHalf](https://github.com/cybermonklabs/legion/blob/main/packag
 A failed job is not automatically blamed on a member.
 [FindCause and Cause.Verdict](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/cause.go)
 use each failed job's failed-target artifact and the built members' complete changed-file reads.
-A target reaches a member only when a changed file is a recorded graph input. The artifact also
-names global files, global directories and package BUILD files that must occur in every relevant
-target's input set. This is graph evidence, not normalized-error or test-name matching.
+A target reaches a member when a changed file is a recorded input. The artifact also names
+global files, optional global directories and package BUILD files. The producer adds the files
+and tools executed by staging CI to each target's inputs. This is graph evidence, not
+normalized-error or test-name matching.
 
 - `leaves` names members that alone reach a failed target.
 - `splits` applies when a failed target reaches several members without a uniquely attributable
