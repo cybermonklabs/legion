@@ -34,9 +34,11 @@ type Layout struct {
 // units of its reads (codeLineReadBudget) and of its writings again (codeLineWritingBudget). While
 // the render reaches no bound, each probe reads the block's containers, the run's prefix and the
 // run's own lines, and each writing again writes the run, so a block spends the same work wherever
-// it is written with the same footnote labels and other-list-marker flag, by a renderer carrying
-// nothing past the blocks before it: the conditions under which Splice writes a block's bytes as
-// the whole render does (G4, G5, carriesNothingPastABlock).
+// it is written with the same footnote labels, other-list-marker flag and spelling of a leading
+// U+FEFF of its text (the reference `&#xFEFF;` as the rendering's first character, the character
+// itself elsewhere: leadingMarkReference), by a renderer carrying nothing past the blocks before
+// it: the conditions under which Splice writes a block's bytes as the whole render does (G4, G5,
+// G9, carriesNothingPastABlock).
 type codeBlockWork struct {
 	readUnits, writingUnits uint32
 }
@@ -356,7 +358,7 @@ func AppendBlockRun(runs []BlockRun, edit BlockEdit, blocks int) []BlockRun {
 //     writes in its new place;
 //   - G10 the old render reached no bound of the code line budget (finish), and the rendered blocks
 //     reach none either, from a budget that starts at the old totals less the old work of the
-//     changed and deleted blocks: under G4, G5 and carriesNothingPastABlock each block spends the
+//     changed and deleted blocks: under G4, G5, G9 and carriesNothingPastABlock each block spends the
 //     work it spends in a whole render (codeBlockWork), so that start plus what the rendered blocks
 //     spend is exactly what the whole render of the new document spends, and at each block no less
 //     than that render has spent there, which then reaches no bound either and decides every code
