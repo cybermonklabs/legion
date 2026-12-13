@@ -15,6 +15,7 @@ import {
 import { documentEditor, holdFirstRequest } from "./editor";
 import { barAction } from "./filters";
 import { expectStillOnBody, scrollOffsets } from "./frames";
+import { issueSidebar } from "./issue-page";
 import { onBody } from "./keyboard-issue";
 import { safariPress } from "./safari-press";
 import { resetDatabase } from "./seed";
@@ -140,7 +141,7 @@ const claimant = { id: "e2e-way-back-claimant", kind: "session" as const };
 // correction keeps the focus in its form until it lands, and the form hands that focus back to
 // Correct title as it closes. A focus on the page's body as it lands says only that a control
 // went, not who took it. Here the reader moves to Release, beside the claim on the issue's
-// header, while the correction is out, and the agent holding the claim then gives it up in
+// sidebar, while the correction is out, and the agent holding the claim then gives it up in
 // Dispatch: the page reads the release through its live feed, Release goes with the claim, and
 // the focus falls to the body, where the correction landing leaves it, scrolling nothing. A form
 // that took any focus on the body as it closed for the correction's own would move it to Correct
@@ -175,9 +176,10 @@ test("a correction that lands after a live update took away the control the read
   const header = page.getByTestId("artifact-header");
   await expect(documentEditor(page)).toBeAttached();
   await expect(header.getByRole("heading", { name: "Lauch notes" })).toBeVisible();
-  const release = page
-    .getByTestId("issue-attention")
+  const release = issueSidebar(page)
+    .locator('[data-sidebar-row="Claimed by"]')
     .getByRole("button", { name: `Release the claim on ${issue.key}` });
+  await expect(release).toHaveCount(1);
   await expect(release).toBeVisible();
 
   // The reader corrects the title by the keyboard, so the focus is in the form as it goes out.

@@ -3,7 +3,7 @@
  *  reader's key. */
 import { createIssue, createProject } from "./api";
 import { nextFrames, scrollOffsets } from "./frames";
-import { issuePage, issueRead, marginShell } from "./issue-page";
+import { issuePage, issueRead, issueSidebar } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -86,9 +86,10 @@ test("tester probe a collaborators address answered after the reader's first act
     release.resolve();
     expect((await answered).ok(), "the held issue read failed").toBe(true);
     await issueRead(page);
-    const collaborators = marginShell(page)
-      .locator('[data-details-row="collaborators"]')
-      .getByRole("button", { exact: true, name: "Collaborators" });
+    const collaborators = issueSidebar(page)
+      .locator('[data-sidebar-row="Collaborators"]')
+      .locator("[data-sidebar-collaborators]");
+    await expect(collaborators).toHaveCount(1);
     await expect(collaborators).toBeVisible();
     await expect(collaborators).toHaveAttribute("aria-expanded", "true");
     await nextFrames(page);

@@ -279,7 +279,12 @@ test("tester probe reopening an ask after an unrelated live focus loss leaves fo
     await patchIssue(issue.key, { status: "done" }, { login: "bob" });
     await expect(header.getByRole("button", { name: "Reopen issue", exact: true })).toBeVisible();
     await expect(editTitle, "the close did not remove the reader's title control").toHaveCount(0);
-    await expect(turn.getByTestId("ask-resolution-badge")).toHaveText("Withdrawn");
+    const state = turn
+      .locator(`[data-ask-card="${ask.id}"]`)
+      .locator("[data-ask-card-head] [data-ask-state]");
+    await expect(state).toHaveCount(1);
+    await expect(state).toBeVisible();
+    await expect(state).toHaveText("Withdrawn");
     await expect(answer).toHaveCount(0);
     await expect
       .poll(() => page.evaluate(() => document.activeElement === document.body), {
@@ -329,7 +334,7 @@ test("tester probe reopening an ask after an unrelated live focus loss leaves fo
     // No reader press follows the loss. The same AskCard's form state survives its record.
     await patchIssue(issue.key, { status: "backlog" }, { login: "bob" });
     await expect(editTitle, "the live reopen did not reach the page").toBeVisible();
-    await expect(turn.getByTestId("ask-resolution-badge")).toHaveCount(0);
+    await expect(state).toHaveCount(0);
     await expect(answer).toBeVisible();
     await expect(answer).toHaveValue(QUESTION_DRAFT);
     await nextFrames(page);

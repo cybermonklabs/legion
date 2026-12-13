@@ -157,7 +157,7 @@ async function seedThreads(): Promise<Seeded> {
 /** The parts of a thread whose places the order decides: its root, each reply and its box. */
 function parts(thread: Drawn): Record<string, Locator> {
   const named: Record<string, Locator> = {};
-  if (thread.root !== undefined) named.root = thread.scope.getByText(thread.root).first();
+  if (thread.root !== undefined) named.root = thread.scope.getByText(thread.root, { exact: true });
   thread.replies.forEach((line, index) => {
     named[`reply-${index + 1}`] = thread.scope.getByText(line).first();
   });
@@ -175,6 +175,11 @@ function placesIn(thread: Drawn, order: Order): string[] {
 }
 
 async function expectOrder(thread: Drawn, order: Order): Promise<void> {
+  const root = parts(thread).root;
+  if (root !== undefined) {
+    await expect(root, `${thread.name}: exactly one root question`).toHaveCount(1);
+    await expect(root, `${thread.name}: the root question is visible`).toBeVisible();
+  }
   await expect
     .poll(() => verticalOrder(parts(thread)), { message: `${thread.name}, ${order}` })
     .toEqual(placesIn(thread, order));
