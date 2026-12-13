@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The daemon's live-proof rig builds and runs the listener production now runs,
+  `legion-envoy-v36.7.0` at `6cece6d2631cdcae657df24b08c873a9acc6e08d` (image
+  `ghcr.io/cybermonklabs/legion/envoy@sha256:ac00a0034882625f315cd1339aa8a5cda6fec901fd9fc1b11a3009dbd60402e4`),
+  in place of `legion-envoy-v35.131.0`. The grants pin (`envoy-infra-v10.130.0`) and the rig's
+  session age (2 hours) stay, since production still runs both.
+time: 2026-12-12T02:48:41Z
+custom:
+    Issue: pr9113

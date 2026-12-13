@@ -236,11 +236,11 @@ type keptPublisher struct {
 }
 
 func (p *keptPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (string, error) {
-	return "", p.publish(topic, message, payload, key, false)
+	return "", p.publish(topic, message, unmarked(payload), key, false)
 }
 
 func (p *keptPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
-	return false, p.publish(topic, message, payload, key, true)
+	return false, p.publish(topic, message, unmarked(payload), key, true)
 }
 
 func (p *keptPublisher) publish(topic, message string, payload any, key string, keep bool) error {
@@ -1210,9 +1210,9 @@ func (r *keptRun) restart() {
 		log: r.outboxLog(), pool: r.pool, dispatchProject: "LEGION", records: r.records, notices: r.publisher,
 		supervisor: sup, trees: r.trees, tokens: outboxTokens{}, handlers: []intake.Handler{r.engine}, engine: r.engine,
 		project: "legion", stateDir: r.stateDir, now: time.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: r.t.TempDir(), Bookmark: "legion/" + keptRoot}, nil
-		},
+		}},
 	}
 	if len(unfinished) > 0 {
 		boot := &supervision{log: quietLogger(), supervisor: sup, refreshGate: supervise.NewRefreshGate(0)}

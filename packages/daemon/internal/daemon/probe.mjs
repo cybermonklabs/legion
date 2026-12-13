@@ -45,9 +45,15 @@ export default async function probeLegionPluginLoaded(pi) {
       }
     : undefined;
   const cwd = process.cwd();
+  // Probe the plugin's one agent catalog, its package root, without changing the roots an actual
+  // role launch selects.
+  const agentRoots = {
+    ...(roots ?? { mode: "merge" }),
+    explicit: [...(loaded?.agentCatalogs ?? []), ...(roots?.explicit ?? [])],
+  };
   const agents = await resolve("LEGION_PROMPT_AGENTS", async () => {
     const { discoverAgents } = await import("@oh-my-pi/pi-coding-agent/task/discovery");
-    return (await discoverAgents(cwd, undefined, roots)).agents;
+    return (await discoverAgents(cwd, undefined, agentRoots)).agents;
   });
   // Each of those agents' models, resolved once the session's model registry exists: Oh My Pi hands
   // it to extensions only in an event, and `omp models` emits session_shutdown.
@@ -60,11 +66,17 @@ export default async function probeLegionPluginLoaded(pi) {
       "@oh-my-pi/pi-coding-agent/extensibility/settings"
     );
     const { settings } = await import("@oh-my-pi/pi-coding-agent/config/settings");
+    // The Legion plugin declares no skill directory of its own: its extension gives each session
+    // the skills of its role's row through one `resources_discover` collection
+    // (packages/pi-legion/src/role-skills.ts). The marker's `everyRowSkills` makes the collection
+    // of every skill some row names, and the scan reads it as a session reads a contributed directory.
+    const everyRowSkills = loaded?.everyRowSkills?.();
     const options = {
       ...cfgSkills.get(settings),
       cwd,
       disabledExtensions: cfgDisabledExtensions.get(settings),
       extensionRoots: roots,
+      ...(everyRowSkills === undefined ? {} : { extensionDirectories: [everyRowSkills] }),
     };
     return (await loadSkills(options)).skills;
   });

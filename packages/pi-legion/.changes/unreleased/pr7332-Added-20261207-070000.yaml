@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The controller the daemon launches is offered the skills of its project's default repository,
+  which its registration carries because it works no checkout where Oh My Pi would find them: the
+  plugin writes each file into a private directory and returns its .omp/skills and .claude/skills
+  from resources_discover beside the role's row. A file at a path under neither directory gives the
+  controller none of them, and the log says why.
+time: 2026-12-07T07:00:00Z
+custom:
+  Issue: pr7332

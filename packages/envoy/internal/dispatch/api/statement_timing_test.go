@@ -159,7 +159,7 @@ func TestStatementTimings(t *testing.T) {
 	relatedArguments := []any{lexemeQuery, subjects.Project, suggestionSearchDepth,
 		subjects.RareWord, headlineOptions, 0, contracts.SearchKindDepth, searchFusionK}
 
-	// Both meaning queries run in the transaction beginMeaningScan opens, which sets
+	// Both meaning queries run under searchMeaningScan, which sets
 	// hnsw.ef_search, hnsw.iterative_scan and client_connection_check_interval
 	// (searchMeaningScan), so a measurement without them would be of a statement production never
 	// runs. The server's own bound on the statement (searchStatementBound), which beginSearchScan
@@ -252,7 +252,7 @@ func TestStatementTimings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %q: %v", afterParameters.text, err)
 	}
-	read := benchtime.Statement{SQL: present.bm25Read, Args: searchBM25ReadArguments(afterParameters, engine)}
+	read := benchtime.Statement{SQL: present.bm25Read, Args: searchBM25ReadArguments(afterParameters, engine, present.bm25ReadNames)}
 	runner.PairSeries(t, "searchQuery, keywords only",
 		benchtime.Statement{SQL: mainSearchQuery, Args: searchArguments},
 		[]benchtime.Statement{read, {SQL: present.keyword,

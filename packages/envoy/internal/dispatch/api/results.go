@@ -274,9 +274,9 @@ type resultRole struct {
 // session that holds none and for a person, whose actor names no session. It reads the by-session
 // table, so a result a second session of a role records stores that role. While the issue's project
 // records proven sessions, a session's role is taken only from a credential that proves that
-// session (model.Actor.Proven), as refuseNewChildP0WithoutScope and judgeSpecWriter take an
-// architect's, so a credential that proves no session, such as the shared token, records with no
-// role whatever session it names. It is the recording issue's role, not the check's issue's: a
+// session (model.Actor.Proven), as refuseNewChildP0WithoutScope takes an architect's, so a
+// credential that proves no session, such as the shared token, records with no role whatever
+// session it names. It is the recording issue's role, not the check's issue's: a
 // Legion session holds its role on the issue it works, and a child's run of a parent's check is
 // recorded on the child. The request's own role never enters it (dispatch://INFRA-3994).
 func resultRoleOf(ctx context.Context, q queryer, issueKey string, actor model.Actor) (resultRole, error) {
@@ -361,7 +361,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 func refuseMissingNegativeControl(blockID, when string, input checkResultInput) error {
 	if input.Verdict == "pass" && when == docs.CheckWhenBeforeMerge && strings.TrimSpace(input.NegativeControl) == "" {
 		return errorf(apicode.NegativeControlRequired,
-			"negative_control is required: a pass of %s, a before_merge check, states the negative control that would have caught its failure (the deliberately broken input and the refusal seen)", blockID)
+			"negative_control is required: a pass of %s, a before_merge check, states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
 	}
 	return nil
 }
@@ -659,8 +659,8 @@ func (s *server) recordResultUnderOwnerLocks(
 		return recordedCheckResult{}, indexedCheck{}, errorf(apicode.IssueClosed,
 			"issue is closed: only a result for a check whose when is after_merge or default_branch is recorded there, and %s is %s", check.BlockID, resolved.Attributes.When)
 	}
-	// A passing before_merge result states the negative control that would have caught its
-	// failure: the deliberately broken input and the refusal seen. A pass of an after_merge or
+	// A control must break the behaviour proved, not merely fail on unrelated invalid input.
+	// A pass states the removed rule or property, or an input that rule must refuse. An after_merge or
 	// default_branch check and any fail may leave it empty, and a row stored with an empty one
 	// before this rule reads back as it was stored. It is judged after the closed-issue refusal,
 	// so a closed issue answers ISSUE_CLOSED whatever the result states.

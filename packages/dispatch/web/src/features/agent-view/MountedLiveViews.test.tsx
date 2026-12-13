@@ -550,7 +550,14 @@ test("a lingering view leaves the tab's name to the view in front", async () => 
     await queryClient.invalidateQueries({ queryKey: ["agents"] });
   });
 
-  await waitFor(() => expect(within(viewOf(PLANNER)).getByText(/Planner on INFRA-9/)).toBeTruthy());
+  // The header names the session; the empty composer's hint names it too, so read the header.
+  await waitFor(() =>
+    expect(
+      within(within(viewOf(PLANNER)).getByTestId("agent-view-header")).getByText(
+        /Planner on INFRA-9/
+      )
+    ).toBeTruthy()
+  );
   expect(document.title).toContain("Reviewer");
   expect(document.title).not.toContain("INFRA-9");
 });
@@ -974,8 +981,8 @@ test("a pane area that narrows in a window of the same width and takes away the 
 // press at the workspace's root (`app.tsx`), then shows the sidebar, which narrows the pane area
 // below two panes' room. React commits that width in a task of its scheduler, which can come after
 // a press that nothing holds has ended, a frame and a task after it (`afterComponents` in
-// `focus-place.ts`). The workspace holds the press from its measure to its next commit, so the
-// focus the narrowing takes from the right pane goes to the left pane.
+// `components/after-components.ts`). The workspace holds the press from its measure to its next
+// commit, so the focus the narrowing takes from the right pane goes to the left pane.
 test("a press armed at the workspace's root, as Shift+S arms it, hands the right pane's focus to the left pane once the pane area it narrowed commits a frame and a task later", async () => {
   mockDispatch();
   renderShell(`/agents/${PLANNER}/live?beside=${REVIEWER}`);

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // heldPublisher answers no publish until the test answers it, as NATS answers a publish a round
@@ -297,8 +298,9 @@ func TestABacklogPublishedAcrossANATSOutageKeepsItsOrder(t *testing.T) {
 	t.Parallel()
 	const issues, count = 2, 20
 	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, url)
-	client, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithPromptReconnect())
+	client, err := bus.Connect([]string{proxy.URL()}, bus.WithPromptReconnect())
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -358,7 +360,8 @@ func TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossT
 	t.Parallel()
 	ctx := context.Background()
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url})
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -524,8 +527,9 @@ func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
 	t.Parallel()
 	const issues, count = 4, 2 * batchSize
 	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, url)
-	client, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithPromptReconnect(),
+	client, err := bus.Connect([]string{proxy.URL()}, bus.WithPromptReconnect(),
 		bus.WithPublishAcknowledgementClock(clocktest.New(time.Time{})))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
@@ -585,7 +589,8 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 	t.Parallel()
 	const issues, count = 2, 10
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url})
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}

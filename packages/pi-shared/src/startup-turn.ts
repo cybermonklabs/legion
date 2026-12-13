@@ -2,10 +2,10 @@ import { envoyPluginInterface, readEnvoyPluginInterface } from "./interface";
 
 // The startup-turn mark (`EnvoyPluginInterface.startupTurn`) names a session whose first run has
 // not started while its start is due or on the way: the start message the operator-launched
-// controller's `/legion-controller-start` sends after Oh My Pi's startup (due from that session's
-// `session_start`, `markStartupTurnPending`), the start message the Legion entry sends to an idle
-// session, or the start prompt the daemon delivers once its controller reports ready. The Legion
-// entry marks it sent right before that start (`markStartupTurnSent`) and clears it from that
+// controller's `/legion-controller-start` sends after Oh My Pi's startup, or the daemon's prompt
+// after its controller reports ready. The operator's controller with a start message, and the
+// daemon's controller, mark it at `session_start`.
+// Legion marks it sent just before the start (`markStartupTurnSent`) and clears it from that
 // session's `agent_start` and `session_shutdown`, an unsent one when a controller claim fails
 // before the send with no other claim queued behind it or hands over to a new session, and a sent
 // one when the host fails the start message's send (the operator-launched controller's)

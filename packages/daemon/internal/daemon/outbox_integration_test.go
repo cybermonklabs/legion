@@ -287,7 +287,7 @@ func (d *blockingDispatch) HandOver(context.Context, dispatch.Issue, string) err
 func (d *blockingDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("blockingDispatch releases no claim")
 }
-func (d *blockingDispatch) PostMessage(context.Context, string, string) error { return nil }
+func (d *blockingDispatch) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *blockingDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
@@ -507,7 +507,7 @@ func (d *refusingDispatch) HandOver(context.Context, dispatch.Issue, string) err
 func (d *refusingDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("refusingDispatch releases no claim")
 }
-func (d *refusingDispatch) PostMessage(context.Context, string, string) error { return nil }
+func (d *refusingDispatch) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *refusingDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
@@ -595,7 +595,7 @@ func (d *boardDispatch) HandOver(context.Context, dispatch.Issue, string) error 
 func (d *boardDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("boardDispatch releases no claim")
 }
-func (d *boardDispatch) PostMessage(_ context.Context, _ string, body string) error {
+func (d *boardDispatch) PostMessage(_ context.Context, _ string, body, _ string) error {
 	d.posted = append(d.posted, body)
 	return nil
 }
@@ -653,8 +653,7 @@ func (d *boardDispatch) PutDesignGates(context.Context, string, []dispatch.Desig
 // statuses, every such row was dropped without writing and logged as having left a workflow its
 // issue had never entered; and the read applied on the triage path told admission the label was
 // nobody's — a read of Dispatch names no actor, so it carries no LabelSetter — which queued a
-// `triage` wake for a root the controller is told to leave alone
-// (skills/legion-controller/references/triage.md).
+// `triage` wake for a root the controller is told to leave alone.
 //
 // The runner holds a real pool and the two handlers that would queue that wake (workflow.New and
 // admit.New, the pair the hand-over tests wire): with a nil pool applyRead returns before applying
@@ -1352,9 +1351,9 @@ func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 	runner := &outbox{
 		pool: pool, records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		log: quietLogger(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		},
+		}},
 	}
 
 	// The workflow starts the implementer on its phase, through the outbox row that mints the

@@ -131,7 +131,7 @@ import { createCodexUserTurnRouter } from "./codex-user-turns"
  */
 
 const CODEX_INSTRUCTIONS =
-  "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through this server's `dispatch` tool (the `dispatch` skill teaches its commands). Dispatch asks stay on Dispatch."
+  "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through this server's `dispatch` tool (the `using-dispatch` skill teaches its commands). Dispatch asks stay on Dispatch."
 
 /** How often the session record is looked at while the server waits for it, and after. */
 const RECORD_POLL_MS = 250
@@ -288,6 +288,7 @@ const JOB_RESULT_REASON =
  * table to every subcommand `dispatch.js --help` lists.
  */
 export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand>> = {
+  "accept-suggestion": SESSION_COMMAND,
   answer: SESSION_COMMAND,
   answers: SESSION_COMMAND,
   api: {
@@ -300,6 +301,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "architecture-source": SESSION_COMMAND,
   "architecture-sync": SESSION_COMMAND,
   artifact: SESSION_COMMAND,
+  "artifact-rename": SESSION_COMMAND,
   ask: SESSION_COMMAND,
   claim: SESSION_COMMAND,
   comment: SESSION_COMMAND,
@@ -317,6 +319,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "edit-message": SESSION_COMMAND,
   finding: SESSION_COMMAND,
   follow: SESSION_COMMAND,
+  followers: SESSION_COMMAND,
   "handoff-read": SESSION_COMMAND,
   "handoff-write": SESSION_COMMAND,
   inbox: SESSION_COMMAND,
@@ -333,6 +336,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
     signIn:
       "replaces the machine's shared device sign-in at the secrets broker for every session on this host",
   },
+  "merge-bot-shadow": SESSION_COMMAND,
   message: SESSION_COMMAND,
   "open-asks": SESSION_COMMAND,
   "plan-approve": SESSION_COMMAND,
@@ -350,7 +354,9 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
     signIn: null,
   },
   read: SESSION_COMMAND,
+  "reject-suggestion": SESSION_COMMAND,
   related: SESSION_COMMAND,
+  "reopen-comment": SESSION_COMMAND,
   "request-approval": SESSION_COMMAND,
   "resolve-ask": SESSION_COMMAND,
   "resolve-comment": SESSION_COMMAND,

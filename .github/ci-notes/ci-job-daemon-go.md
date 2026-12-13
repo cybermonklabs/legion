@@ -16,9 +16,8 @@ The daemon steps call the [install-tmux action](../actions/install-tmux/action.y
 Each step has a five-minute limit so a stalled mirror does not hold the job until its own timeout.
 daemon-go-race-rest's PostgreSQL 18 install has a five-minute limit of its own.
 
-To measure this setup on a non-draft pull request whose change Bazel's answer says reaches the daemon lane,
-add [`lane:daemon_go_tests`](ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request) before
-pushing the head to test. Read the start and finish of `Install tmux` in the daemon legs that run it.
+To measure this setup, read the start and finish of `Install tmux` in the daemon legs that run it.
+On a pull request only plain leg 2 is admitted; merge groups request every eligible daemon leg.
 
 ## Why the PostgreSQL installer avoids the LLVM dependency chain
 
@@ -77,9 +76,9 @@ import-path order, so one long package that came late set the step's time. In me
   group's time.
 
 So each step runs in legs: one runner per leg, all at the same time.
-`.github/workflows/ci-job-daemon-go.yaml` declares each runner shape as a Bazel unit
-(`BAZEL_UNIT` and `BAZEL_TARGETS`), and `bazel/bazel-select.sh` splits each unit's reached test
-targets across its legs in contiguous runs of equal count. The leg counts rest on these
+`.github/ci/configurations.json` declares each runner shape as a configured population, and
+`bazel-shards plan` assigns each unit's full sorted target list to contiguous legs before graph
+reach or pull-request placement. The leg counts rest on these
 measurements:
 
 - **The plain step takes three legs.** Its long packages compete for the runner's cores and its
@@ -101,20 +100,24 @@ The rules the legs keep under Bazel:
 - **Each target runs once, in one unit.** A package added under `packages/daemon` lands in
   `//packages/daemon/...` (subtracting the race, text-check and standalone units) with no hand
   edit; `bazel/test-inventory.sh` holds every test file to a test target, and
-  `.github/scripts/ci-bazel-jobs.test.sh` every test target to a unit. `bazel/bazel-select.sh`
-  splits a unit's reached targets across its legs in contiguous runs of equal count with no target
-  dropped, and starts only the legs that received targets.
+  `.github/scripts/ci-bazel-jobs.test.sh` every test target to a configured population.
+  `bazel-shards plan` assigns each unit's full sorted targets across its legs in contiguous runs of
+  equal count before reach/placement filtering, so withheld labels never migrate into fast siblings.
 - **Each leg runs in its unit's mode.** A unit's legs are one matrix job running
   `.github/actions/bazel-test` with the same `flags` (`--config=race`, timeouts, `--test_env`), so
   the flags are the unit's and no leg's own.
 - **ci-ok reads the legs through the caller.** It needs `.github/workflows/ci.yaml#daemon-go`,
-  whose result GitHub makes out of every job of this file, legs included, so no job here waits
-  for the legs only to pass their result on
-  ([ci.md](ci.md#a-job-split-into-legs-is-judged-through-its-caller)). Each leg also ends with the
-  ci-ok report, so a leg that fails while its merge group is at the front of the queue posts the
-  group's failing ci-ok without waiting for the others. A leg whose runner is lost never reaches
-  that step, and a leg that fails while its group is behind the front posts nothing; in both cases
-  ci.yaml's ci-ok job carries the failing verdict at the end of the run.
+  whose result GitHub makes out of every job of this file, legs included.
+  The producers run independently; only the stable memory-guard case proof waits for the plain legs.
+  It judges the selected legs' artifacts and every case its declaration in
+  `.github/ci/stable-proofs.json` requires, without running tests again, and refuses a producer
+  matrix whose result is not success.
+  Each producer leg ends with the ci-ok report, so a leg that fails while its merge group is at
+  the front of the queue posts the group's failing ci-ok without waiting for the others.
+  A leg whose runner is lost never reaches that step, and a leg that fails while its group is
+  behind the front posts nothing; in both cases ci.yaml's ci-ok job carries the failing verdict
+  at the end of the run.
+  The stable proof has no report step of its own, matching the component-input proof's convention.
 
 What it costs:
 

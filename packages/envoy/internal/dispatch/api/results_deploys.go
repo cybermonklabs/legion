@@ -190,6 +190,13 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if late := (*delivery.DeployNotNewest)(nil); errors.As(err, &late) {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployNotNewest, "%s", late.Error())
 	}
+	if created {
+		// A new deploy owes its deploy.recorded events, which the fan-out worker appends on the
+		// issues that hold a live check of the program after this answer (delivery.RunDeployFanOut),
+		// so the answer cannot name who the write reaches. A build named again records nothing
+		// and owes no event.
+		partialWriteRecipients(ctx)
+	}
 	return deploy, created, err
 }
 
@@ -274,6 +281,10 @@ func (c *comparisonReader) withLiveDeploy(ctx context.Context, check displaymode
 		compared.deployReason = "read_failed"
 		return compared
 	}
+	var commitRepo *string
+	if scope := c.server.ciRepoScope(check); scope != "" {
+		repo, commitRepo = &scope, &scope
+	}
 	if c.deploys == nil {
 		c.deploys = map[string]currentDeploysAnswer{}
 	}
@@ -293,7 +304,9 @@ func (c *comparisonReader) withLiveDeploy(ctx context.Context, check displaymode
 	for _, deploy := range answer.deploys {
 		if deploy.Program == compared.program {
 			compared.deploy = &displaymodel.CheckDeploy{Program: deploy.Program, Commit: deploy.Commit, DeployedAt: deploy.DeployedAt}
-			compared.deployHolds = c.commitStands(ctx, check, compared, displaymodel.CheckResult{CommitSHA: deploy.Commit, CheckIssueKey: check.IssueKey})
+			compared.deployHolds = c.commitStands(ctx, check, compared, displaymodel.CheckResult{
+				CommitSHA: deploy.Commit, CheckIssueKey: check.IssueKey, CommitRepo: commitRepo,
+			})
 			return compared
 		}
 	}

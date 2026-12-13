@@ -15,9 +15,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
@@ -60,6 +62,15 @@ type Image struct {
 	// Chromium. The daemon's probe Sandbox never sets it, so a Sandbox pod's image is always
 	// checked for the browser.
 	SkipBrowser bool
+	// PaneUser is the Unix user a deployment's panes run as, whose switch runs every command of
+	// a check as that user, in a `legion worker-shim host run` of its own (runWithin); nil where
+	// the deployment names no pane user, which runs each command in this process as it always
+	// has. Only the daemon's boot gate sets it (internal/daemon's prepareTmux): the capability
+	// reads it makes — the model-fallback read and each role's overlays — start the Oh My Pi a
+	// pane starts, which under a pane user resolves that user's profile, plugins and sessions and
+	// may write in none of the daemon's own directories. `legion probe-image` sets none: it runs
+	// inside the worker image, where there is one user.
+	PaneUser *paneuser.Deployment
 	// cuts counts the commands the end of the caller's context stopped, or kept from starting
 	// (ran.cut), so CheckImage, which sets it on its own copy, tells a row whose check that end cut
 	// from one its own commands decided. A copy of the Image keeps the same count; nil counts
@@ -264,11 +275,12 @@ func evalPython(ctx context.Context, img Image) (string, bool) {
 	return "omp setup python --check reports available=true", true
 }
 
-// browser runs the Chromium Oh My Pi's browser tools would launch, resolved as Oh My Pi resolves
-// it — the executable PUPPETEER_EXECUTABLE_PATH names, else `chromium` on PATH — with --version.
-// Running it, not merely finding it, is the point: a shared library the image lacks fails the
-// loader, which no stat shows, and a wrong PUPPETEER_EXECUTABLE_PATH in the operator's pod env
-// fails here rather than in every worker's first browser call.
+// browser runs the executable Oh My Pi's browser tools would launch, resolved as Oh My Pi
+// resolves it — PUPPETEER_EXECUTABLE_PATH, else `chromium` on PATH — with --version.
+// The worker image's chromium is a first-use downloader: --version reads only its pin and
+// downloads nothing. This row proves that launcher runs, not that Chrome or its shared libraries
+// load; the first real browser launch checks those. An operator-supplied executable still runs
+// its own --version here, so a wrong PUPPETEER_EXECUTABLE_PATH fails before workers start.
 func browser(ctx context.Context, img Image) (string, bool) {
 	path, how := envValue(img.Env, "PUPPETEER_EXECUTABLE_PATH"), "PUPPETEER_EXECUTABLE_PATH"
 	switch {
@@ -322,7 +334,7 @@ func claudeCode(_ context.Context, img Image) (string, bool) {
 	} else if err := CheckClaudePlugin(img.ClaudeRoot); err != nil {
 		why = append(why, err.Error())
 	} else {
-		evidence = append(evidence, img.ClaudeRoot+" holds "+strings.Join(claudePluginFiles, " and "))
+		evidence = append(evidence, img.ClaudeRoot+" holds "+claudePluginEvidence)
 	}
 	if img.ClaudeCodePin == "" {
 		why = append(why, "no Claude Code pin was given to check")
@@ -342,17 +354,22 @@ func claudeCode(_ context.Context, img Image) (string, bool) {
 	return strings.Join(evidence, "; "), true
 }
 
-// claudePluginFiles are the two files under the claude-envoy root a worker on the `claude` backend
-// loads (packages/daemon/internal/claudelaunch), slash-separated: the built channel server, the
-// worker's one MCP server, and the generated Legion plugin's manifest, which makes `legion/` the
-// second plugin directory Claude Code loads.
-var claudePluginFiles = []string{"dist/envoy-channel.js", "legion/.claude-plugin/plugin.json"}
+// claudePluginEvidence is what the Claude Code capability reports of a root that holds every file
+// ClaudePluginFiles names.
+const claudePluginEvidence = "dist/envoy-channel.js and legion/roles/<role>/<plugin>/.claude-plugin/plugin.json for every rebuilt role plugin"
+
+// ClaudePluginFiles are the files under the claude-envoy root a worker on the `claude` backend
+// loads (packages/daemon/internal/claudelaunch), slash-separated: the built channel server and
+// every rebuilt role plugin's manifest.
+func ClaudePluginFiles() []string {
+	return claudelaunch.PluginFiles()
+}
 
 // CheckClaudePlugin holds the claude-envoy root to the files a worker on the `claude` backend
-// loads from it (claudePluginFiles), each a regular file: a directory at either path is no file a
-// worker could load. The error names the first that is not, and why.
+// loads from it (ClaudePluginFiles), each a regular file: a directory at any of those paths is no
+// file a worker could load. The error names the first that is not, and why.
 func CheckClaudePlugin(root string) error {
-	for _, name := range claudePluginFiles {
+	for _, name := range ClaudePluginFiles() {
 		file := filepath.Join(root, filepath.FromSlash(name))
 		info, err := os.Stat(file)
 		if err == nil && !info.Mode().IsRegular() {
@@ -360,7 +377,7 @@ func CheckClaudePlugin(root string) error {
 		}
 		if err != nil {
 			return fmt.Errorf("the claude-envoy root %s holds no %s (%v): a worker on the `claude` backend loads it as Claude Code's plugin directory",
-				root, filepath.Base(file), err)
+				root, name, err)
 		}
 	}
 	return nil
@@ -644,8 +661,10 @@ func (img Image) run(ctx context.Context, name string, args ...string) ran {
 	return img.runWithin(ctx, commandTimeout, name, args...)
 }
 
-// runWithin is run with budget in place of commandTimeout. What ended the command is read from the
-// run itself: whether the end of its attempt's context signalled its process group (killed), and
+// runWithin is run with budget in place of commandTimeout. Under a pane user (img.PaneUser) the
+// command runs as that user, in a helper of its own, and the two paths answer alike
+// (runAsThePaneUser). What ended the command is read from the run itself: whether the end of its
+// attempt's context signalled its process group (killed), and
 // which end that context recorded as its cause when the end fired, errCommandTimeout for budget or
 // the cause of ctx's own end. The cause is read, and not ctx.Err() once the command is gone,
 // because a stop can take up to procgroup.StopGrace and procgroup.WaitDelay after the end that
@@ -656,6 +675,9 @@ func (img Image) run(ctx context.Context, name string, args ...string) ran {
 func (img Image) runWithin(ctx context.Context, budget time.Duration, name string, args ...string) ran {
 	attempt, cancel := context.WithTimeoutCause(ctx, budget, errCommandTimeout)
 	defer cancel()
+	if img.PaneUser != nil {
+		return img.counted(img.runAsThePaneUser(attempt, budget, name, args))
+	}
 	cmd := exec.CommandContext(attempt, name, args...)
 	cmd.Env = img.Env
 	cmd.Dir = img.WorkDir
@@ -677,8 +699,53 @@ func (img Image) runWithin(ctx context.Context, budget time.Duration, name strin
 	default:
 		r.exit = cmd.ProcessState.ExitCode()
 	}
+	return img.counted(r)
+}
+
+// counted records a cut command on img.cuts, which CheckImage reads, and answers the run.
+func (img Image) counted(r ran) ran {
 	if r.cut && img.cuts != nil {
 		img.cuts.Add(1)
+	}
+	return r
+}
+
+// runAsThePaneUser is one command of a check run as the pane user, in a `legion worker-shim host
+// run` of its own: the helper runs it in a process group of its own, under the helper's own
+// environment with img's over it — the gate environment, which is what a pane's Oh My Pi starts
+// with — in img's working directory, which under a pane user is the one directory below the
+// state directory that user writes. attempt is the run's own budget over the caller's context,
+// as the command run here has, and the switch holds the helper to it or to the run op's own bound
+// (paneuser.Bounds), whichever ends first; that end rides in the request as the helper's deadline,
+// so a helper whose daemon is gone ends the command's group itself, and a helper that does not
+// stop at it is ended by the switch.
+//
+// The helper's own words for a command that never reached an exit of its own are the run's error,
+// as procgroup's are for a command this process ran, except where the budget passed: that is this
+// run's own end and reads as it does here, so a caller tells its timeout from the caller's stop
+// whichever user ran the command. A helper that could not be started at all, or that answered
+// nothing, is such a run too: nothing of the command was learned.
+//
+// The helper is the pane user's, which writes its answer as long as it likes: its words, and the
+// decode's error of a line that is no answer, which quotes a number the helper wrote whole, are
+// cut to paneuser.LineKept with the bytes cut named where the answer is read (paneuser.HostOne).
+// What the command printed reaches the run whole, since the checks parse it, and a check quotes it
+// only through oneLine, which keeps maxDetail bytes of it.
+func (img Image) runAsThePaneUser(attempt context.Context, budget time.Duration, name string, args []string) ran {
+	asked := paneuser.RunRequest{Argv: append([]string{name}, args...), Dir: img.WorkDir, Env: envMap(img.Env)}
+	answer, unfinished := paneuser.HostOne[paneuser.RunAnswer](attempt, img.PaneUser.Switch(), paneuser.OpRun, asked)
+	// Read before the caller's deferred cancel, as the run in this process reads it.
+	cause := context.Cause(attempt)
+	timedOut := errors.Is(cause, errCommandTimeout)
+	r := ran{stdout: omplaunch.PrefixMasked(answer.Stdout, img.Prefix), stderr: omplaunch.PrefixMasked(answer.Stderr, img.Prefix)}
+	switch {
+	case unfinished == nil:
+		// A command that reached an exit of its own keeps it, whenever either end fired.
+		r.exit = answer.Exit
+	case timedOut:
+		r.err = fmt.Errorf("timed out after %s", budget)
+	default:
+		r.err, r.cut = unfinished, cause != nil
 	}
 	return r
 }

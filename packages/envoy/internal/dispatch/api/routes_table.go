@@ -286,9 +286,9 @@ type routeDecl struct {
 	// box sign-in's token, which holds `person` and `approve` (brokerSignInApproveScopes) and is
 	// refused 403 BROWSER_SIGN_IN_REQUIRED on the routes that create or approve a credential
 	// (CreatesCredential, refuseLimitedToken); and a Dispatch sign-in's token, which holds the ones
-	// of `person` and `p0` its person approved; no other broker-issued token holds `p0`. The
-	// shared token, a pod's service-account token, a project-scoped session's token and a
-	// broker-issued token that names a service and no person hold none of them.
+	// of `person`, `p0` and `issue-create` its person approved; no other broker-issued token holds
+	// `p0` or `issue-create`. The shared token, a pod's service-account token, a project-scoped
+	// session's token and a broker-issued token that names a service and no person hold none of them.
 	//
 	// The scope `read` a read-only token holds is never one of these: a scope here is one the
 	// caller must hold, and no person holds that one. The limited-token gate (refuseLimitedToken)
@@ -533,7 +533,7 @@ type routeIndexEntry struct {
 }
 
 // routeIndexDocs names the agent-facing guide for the routes below.
-const routeIndexDocs = "skills/dispatch/SKILL.md"
+const routeIndexDocs = "skills/using-dispatch/SKILL.md"
 
 func searchRefusalDescription() string {
 	return fmt.Sprintf("Each keyword and meaning statement has a %s time limit. ", searchStatementBound) +
@@ -541,7 +541,8 @@ func searchRefusalDescription() string {
 		"Otherwise a statement timeout returns 503 SEARCH_TIMEOUT: the search did not finish, so its result is unknown, and it is not an empty result; a narrower query may finish inside the bound. " +
 		fmt.Sprintf("A search that finds every meaning slot held waits up to %s for one; if none comes free it searches by keywords alone and returns hits with degraded=%s, as when no query embedding came back, ", meaningSlotWait, contracts.SearchDegradedEmbedderUnavailable) +
 		fmt.Sprintf("or 503 SEARCH_BUSY with Retry-After: %d where that keyword search found nothing, since its meaning half never ran and its result is unknown. ", searchBusyRetryAfterSeconds) +
-		"A search of the present asked while the search table is still filling with the items written before it existed, while the fill's record of its progress is missing, or while the table's search indexes are still being built after a deploy, returns 503 SEARCH_ITEMS_NOT_FILLED; try again in a few minutes. The index build took 18 to 20 minutes at production's size, so after a first rollout expect that refusal for up to about 30 minutes. " +
+		"A search of the present asked while the search table is still filling with the items written before it existed, or while the fill's record of its progress is missing, returns 503 SEARCH_ITEMS_NOT_FILLED; try again in a few minutes. " +
+		fmt.Sprintf("While the table's search indexes are still being built after a deploy, which can take over an hour at production's size, a search of the present answers from the indexes that are built and returns its hits with degraded=%s, unless its meaning half already marked them: its keywords may then miss the items of a kind whose index is not built yet, the title list, the exact count or the ranking across kinds. ", contracts.SearchDegradedIndexesBuilding) +
 		"A q Postgres's query parser cannot hold, more than about 30 dashes before one word, returns 400 INVALID_QUERY."
 }
 
@@ -676,7 +677,14 @@ func (s *server) routes() []apiRoute {
 			routes = append(routes, testHookRoutes(s, declaration)...)
 		}
 	}
+	// computations are the rows of kind kindComputation, by method and version-free pattern, as a
+	// route file's successor names its /api/v2 route: each stores nothing, and neither does a
+	// /api/v1 route file that one of them answers for.
+	computations := map[string]bool{}
 	for _, row := range s.routeRows() {
+		if row.Kind == kindComputation {
+			computations[row.Method+" "+row.Pattern] = true
+		}
 		routes = append(routes, mountRow(row)...)
 	}
 	// What each route's read class says of as_of (asOfDescription), on every route whose query the
@@ -687,6 +695,8 @@ func (s *server) routes() []apiRoute {
 	// index, the OpenAPI document and each client generated from it carry it, and the
 	// declarations keep their own text: each route is this table's copy.
 	for index, route := range routes {
+		routes[index].storesNothing = route.Kind == kindComputation ||
+			(!route.columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
 		if !route.decoded() {
 			routes[index].Description += asOfDescription(route.Method+" "+route.Pattern, route.Read)
 		}
