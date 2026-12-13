@@ -125,10 +125,14 @@ func membershipPSQL(t *testing.T, dsn, sql string) (int, string) {
 		}
 	}
 	code := ""
-	for _, line := range strings.Split(stderr.String(), "\n") {
-		if state, ok := strings.CutPrefix(line, "ERROR:  "); ok {
-			if slices.Contains([]string{"42501", "40001", "40P01", "55P03", "23505"}, state) {
-				code = state
+	for line := range bytes.Lines(stderr.Bytes()) {
+		if state, ok := bytes.CutPrefix(line, []byte("ERROR:  ")); ok {
+			state = bytes.TrimSuffix(state, []byte("\n"))
+			for _, allowed := range [...]string{"42501", "40001", "40P01", "55P03", "23505"} {
+				if bytes.Equal(state, []byte(allowed)) {
+					code = allowed
+					break
+				}
 			}
 			break
 		}
