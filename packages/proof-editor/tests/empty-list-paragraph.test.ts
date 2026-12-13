@@ -856,11 +856,13 @@ for (const [state, seed, written, tightWritten] of [
 }
 
 // A tight item holding words, a table and then a block whose first line, on the line right after
-// the table's last row, would not read back as that block: a paragraph, a table, an ordered sublist
-// starting past 1, and a sublist whose only item is empty, bullet and ordered. Each writer puts a
-// blank line between the table and that block, and the item then reads back spread. In the last row
-// the sublist's first item holds an empty paragraph and then a code block: its fence opens on the
-// item's marker line, right after the table, which interrupts the table, and the item stays tight.
+// the table's last row, would not read back as that block: a paragraph, a table and an ordered
+// sublist starting past 1. Each writer puts a blank line between the table and that block, and the
+// item then reads back spread. A sublist whose only item is empty, bullet and ordered, is written
+// on the line after the table, where the engine reads its bare marker as the sublist, so the item
+// stays tight, as the editor made it. In the last row the sublist's first item holds an empty
+// paragraph and then a code block: its fence opens on the item's marker line, right after the
+// table, which interrupts the table, and the item stays tight.
 for (const [state, seed, make, written, spread] of [
   [
     "a table and then a paragraph in a tight item",
@@ -887,15 +889,15 @@ for (const [state, seed, make, written, spread] of [
     "Z deleted from a tight item's bullet sublist right after a table, its only item",
     "- P\n  | a |\n  | - |\n  | b |\n\n  - Z\n",
     deleteWord("Z", true),
-    "* P\n  | a |\n  | - |\n  | b |\n\n  *\n",
-    true,
+    "* P\n  | a |\n  | - |\n  | b |\n  *\n",
+    false,
   ],
   [
     "Z deleted from a tight item's ordered sublist right after a table, its only item",
     "- P\n  | a |\n  | - |\n  | b |\n\n  1. Z\n",
     deleteWord("Z", true),
-    "* P\n  | a |\n  | - |\n  | b |\n\n  1.\n",
-    true,
+    "* P\n  | a |\n  | - |\n  | b |\n  1.\n",
+    false,
   ],
   [
     "Z deleted before a code block in a sub-item right after a table in a tight item",

@@ -157,7 +157,9 @@ export async function buildDispatchServer(build: DispatchServerBuild): Promise<s
     stderr: "pipe",
   });
   if (engine.exitCode !== 0) {
-    throw new Error(`the Dispatch stack's Markdown engine is not ready: ${engine.stderr.toString()}`);
+    throw new Error(
+      `the Dispatch stack's Markdown engine is not ready: ${engine.stderr.toString()}`
+    );
   }
   await buildGoBinaries({
     bin: build.bin,

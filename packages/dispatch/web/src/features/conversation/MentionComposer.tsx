@@ -1396,7 +1396,6 @@ export function MentionComposer({
    *  party at all, which is what decides that a typed `/btw` is a command. */
   const preparedParties = preparedComment?.parties;
   const engine = useLoadedMarkdownEngine();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the engine's load is a trigger; `draftParties` reads the loaded engine itself
   const sendParties = useMemo(
     () => preparedParties ?? draftParties(body),
     [body, engine, preparedParties]
@@ -1408,7 +1407,6 @@ export function MentionComposer({
   // reader typed meanwhile, as a seed is always written, and once: the host's address
   // (`seedHostedDraft`), a new reply's prefill (`replyPrefill`) or the channel's mentions
   // (`seededDraft`), each but for a party the draft names already.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the engine's load is the trigger; the draft and its seed are read as they stand at it
   useLayoutEffect(() => {
     if (engine === undefined || (!seedOwed.current && mentionsOwed.current === undefined)) return;
     let seeded = body;
@@ -1631,7 +1629,6 @@ export function MentionComposer({
   };
   // The Send that waited for the engine (`pressWaits`), made at the first render after the load
   // whose draft holds the seed the load wrote, if it wrote one.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the press is made once, by the render the load and its seed bring
   useEffect(() => {
     if (
       !pressWaits ||

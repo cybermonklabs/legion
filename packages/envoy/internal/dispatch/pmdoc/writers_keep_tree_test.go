@@ -849,9 +849,9 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		{"two markers right after a table in an item (`*` marker)", "- | a |\n  | - |\n  | b |\n\n  * - X\n", spreadUnasserted},
 		{"two markers right after a table in an item (ordered marker)", "- | a |\n  | - |\n  | b |\n\n  1. - X\n", spreadUnasserted},
 		// For the `*` row the writer writes a lone `-` there, which ends the table; for the ordered
-		// row it writes a blank line before the list, which reads back spread.
+		// row a bare `1.`, which the engine reads as the list. Each keeps the item tight.
 		{"an empty item right after a table in an item (`*` marker)", "- | a |\n  | - |\n  | b |\n\n  * X\n", readsTight},
-		{"an empty item right after a table in an item (ordered marker)", "- | a |\n  | - |\n  | b |\n\n  1. X\n", readsSpread},
+		{"an empty item right after a table in an item (ordered marker)", "- | a |\n  | - |\n  | b |\n\n  1. X\n", readsTight},
 		// Both writers write the code block's fence on the item's marker line.
 		{"an empty paragraph and a code block right after a table in an item", "- | a |\n  | - |\n  | b |\n\n  * X\n    ```\n    c\n    ```\n", spreadUnasserted},
 		{"a paragraph right after a table in an item", "- | a |\n  | - |\n  | b |\n\n  X Y\n", readsSpread},
@@ -1344,14 +1344,12 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 	}
 	// The pairs whose second block, on the line right after the first, would read as part of it:
 	// as a row of the table, or as a lazy line of the paragraph the quote or the sublist ends in.
-	// In a tight item, each writer writes a blank line between the two, but for the two exceptions
-	// below.
+	// In a tight item, each writer writes a blank line between the two, but for the exception
+	// below. An empty item after a table is no such pair: it is written on the line after the
+	// table, where the engine reads its bare marker as the list, and the item stays tight.
 	keptApart := map[string]bool{
 		"a table then a paragraph":                        true,
 		"a table then a table":                            true,
-		"a table then an empty item, `-`":                 true,
-		"a table then an empty item, `*`":                 true,
-		"a table then an empty item, ordered":             true,
 		"a table then an item with words, ordered past 1": true,
 		"a quote then a paragraph":                        true,
 		"a quote then a table":                            true,
@@ -1387,17 +1385,14 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 								seed, where = quoted(seed), ", in a quote"
 							}
 							row := writerTreeRow{name: fmt.Sprintf("grid: %s then %s, %s item %s, %s%s", first.name, second.name, kind, opening, spread, where)}
-							if tight && keptApart[first.name+" then "+second.name] {
+							switch {
+							case tight && first.name == "a sublist ending in words" && inQuote && keptApart[first.name+" then "+second.name]:
+								// As for `y` after a sublist in a quote, above.
+								row.proofSpread = readsTight
+							case tight && keptApart[first.name+" then "+second.name]:
 								row.proofSpread = readsSpread
-								switch {
-								case first.name == "a sublist ending in words" && inQuote:
-									// As for `y` after a sublist in a quote, above.
-									row.proofSpread = readsTight
-								case first.name == "a table" && words == "X" && strings.HasPrefix(second.name, "an empty item, `"):
-									// The empty item is written as a lone `-`, which ends the table and keeps
-									// the item tight.
-									row.proofSpread = readsTight
-								}
+							case tight && first.name == "a table" && strings.HasPrefix(second.name, "an empty item, "):
+								row.proofSpread = readsTight
 							}
 							add(row, seed, edits...)
 						}
@@ -1417,7 +1412,7 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		"Enter before Bravo, three markers":                                              "* Alpha\n*\n  *\n    *\n    * Bravo\n",
 		"Enter at the end of Zed over an empty sub-item":                                 "* Zed\n*\n  *\n",
 		"grid: a table then a paragraph, bullet item with words, tight":                  "* P\n\n  | a |\n  | - |\n  | b |\n\n  y\n",
-		"grid: a table then an empty item, ordered, bullet item with words, tight":       "* P\n  | a |\n  | - |\n  | b |\n\n  1.\n",
+		"grid: a table then an empty item, ordered, bullet item with words, tight":       "* P\n  | a |\n  | - |\n  | b |\n  1.\n",
 		"2 hard breaks as nodes after Zed: a quote's paragraph":                          "> Zed\n",
 		"2 hard breaks as nodes in a paragraph of breaks alone: a list item's paragraph": "*\n",
 		"X deleted (Backspace) from a task before a code block, tight":                   "*\n  ```\n  c\n  ```\n",

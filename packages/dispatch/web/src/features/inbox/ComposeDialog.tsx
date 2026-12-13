@@ -635,7 +635,6 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
 
   // A Send pressed while the engine was loading, made again with this render's draft once it has
   // loaded (`sendIssueComment`).
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the press is made once, by the render the engine's load brings
   useEffect(() => {
     if (!sendOnLoad || engine === undefined) return;
     setSendOnLoad(false);
