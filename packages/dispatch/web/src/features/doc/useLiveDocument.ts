@@ -18,11 +18,10 @@ import {
   isDocumentUnloadable,
 } from "../../api/client";
 import {
-  awaitsAcknowledgement,
   type ConnectionState,
+  createPendingReports,
   dropPendingEdits,
   lastReadDeleteCount,
-  pendingNotice,
   recordDeleteCount,
 } from "./connection";
 import { liveTextQueryOptions } from "./document-queries";
@@ -83,7 +82,7 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
   latest.current = options;
   const [phase, setPhase] = useState<Phase>("admitting");
   const [connection, setConnection] = useState<ConnectionState>("connecting");
-  const [pending, setPending] = useState<PendingState>();
+  const [pending] = useState(createPendingReports);
   const [admission, setAdmission] = useState<AdmissionBlock>();
   const [loadError, setLoadError] = useState<string>();
   const [schemaReadOnly, setSchemaReadOnly] = useState(false);
@@ -118,33 +117,14 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
     let newerReads = 0;
     let retryTimer: number | undefined;
     let status: ConnectionState = "connecting";
-    let pendingReport: PendingState | undefined;
-    let lastNotice: string | undefined;
-    let lastAwaitingCount = 0;
-    let lastOldestAt: number | undefined;
-    // While connected edits await acknowledgement, the header times their wait from `oldestAt`
-    // and names their count once it is late (`ConnectionDot`).
-    const publishPendingNotice = () => {
-      const pending = pendingReport;
-      const notice = pendingNotice(status, pending);
-      const awaiting = pending !== undefined && awaitsAcknowledgement(status, pending);
-      const count = awaiting ? pending.count : 0;
-      const oldestAt = awaiting ? pending.oldestAt : undefined;
-      if (notice === lastNotice && count === lastAwaitingCount && oldestAt === lastOldestAt) return;
-      lastNotice = notice;
-      lastAwaitingCount = count;
-      lastOldestAt = oldestAt;
-      setPending(pending);
-    };
     const reportConnection = (next: ConnectionState) => {
       if (status === next) return;
       status = next;
       setConnection(next);
-      publishPendingNotice();
     };
     setPhase("admitting");
     setConnection("connecting");
-    setPending(undefined);
+    pending.report(undefined);
     setAdmission(undefined);
     setLoadError(undefined);
     schemaReadOnlyRef.current = false;
@@ -277,9 +257,7 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
             },
             onPending: (state) => {
               if (!active) return;
-              // The waiter needs every report; React needs only what the header draws of one.
-              pendingReport = state;
-              publishPendingNotice();
+              pending.report(state);
               latest.current.onPending?.(artifactId, state);
             },
             onSynced: () => {
@@ -350,7 +328,16 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
       readmitBlocked.current = undefined;
       closeConnection?.();
     };
-  }, [artifactId, createEditor, editorOptions, loadTransport, queryClient, root, textQueryOptions]);
+  }, [
+    artifactId,
+    createEditor,
+    editorOptions,
+    loadTransport,
+    pending,
+    queryClient,
+    root,
+    textQueryOptions,
+  ]);
 
   // Repair and rebuild refetch the text. Only a blocked admission needs to try again on success.
   const textReadAt = liveTextQuery.isSuccess ? liveTextQuery.dataUpdatedAt : undefined;

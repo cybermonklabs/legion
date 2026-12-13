@@ -1,7 +1,7 @@
 import type { BlockMark } from "@legion/proof-editor";
 import { quoteAnchor } from "@legion/proof-editor/display";
 import { bindRemoteMarks, FRAGMENT_NAME } from "@legion/proof-editor/roots";
-import type { DocumentConnection, PendingState } from "@legion/proof-editor/transport";
+import type { DocumentConnection } from "@legion/proof-editor/transport";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -28,7 +28,7 @@ import { keyTokens, useKeymap } from "../shell/keymap";
 import { COMPACT_VIEWPORT_QUERY, COMPACT_VIEWPORT_REM } from "../shell/useDialog";
 import { AskBlockCard } from "./AskBlockCard";
 import type { RequirementBlockHost } from "./ask-block";
-import { type ConnectionState, colorForLogin } from "./connection";
+import { type ConnectionState, colorForLogin, type PendingReports } from "./connection";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "./DocumentView";
@@ -125,7 +125,7 @@ function referencedBlocks(
 /** Live work the page needs to show in its status lines and toolbar. */
 export interface LiveDocumentStatus {
   readonly connection: ConnectionState;
-  readonly pending: PendingState | undefined;
+  readonly pending: PendingReports;
   readonly admission: AdmissionBlock | undefined;
   readonly loadError: string | undefined;
   readonly schemaReadOnly: boolean;

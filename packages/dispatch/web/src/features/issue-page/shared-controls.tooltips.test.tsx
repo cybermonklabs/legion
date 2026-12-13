@@ -38,6 +38,7 @@ import {
 import { ComponentPicker } from "../architecture/ComponentPicker";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
+import { createPendingReports } from "../doc/connection";
 import { AskCard } from "../inbox/AskCard";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
@@ -630,17 +631,18 @@ const MOUNTS: readonly Mount[] = [
   },
   {
     name: "ConnectionDot, each state and a pending notice",
-    node: () => (
-      <>
-        <ConnectionDot connection="connected" pending={undefined} />
-        <ConnectionDot connection="connecting" pending={undefined} />
-        <ConnectionDot connection="failed" pending={undefined} />
-        <ConnectionDot
-          connection="offline"
-          pending={{ count: 2, readOnly: false, rebuiltAt: undefined, stored: true }}
-        />
-      </>
-    ),
+    node: () => {
+      const pending = createPendingReports();
+      pending.report({ count: 2, readOnly: false, rebuiltAt: undefined, stored: true });
+      return (
+        <>
+          <ConnectionDot connection="connected" pending={undefined} />
+          <ConnectionDot connection="connecting" pending={undefined} />
+          <ConnectionDot connection="failed" pending={undefined} />
+          <ConnectionDot connection="offline" pending={pending} />
+        </>
+      );
+    },
   },
   {
     name: "ProofDocument, two open decisions and a block's references",

@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-editor/testing";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { installCssHighlights } from "../../__tests__/css-highlights";
@@ -33,11 +33,13 @@ import { marginComposeSendKey, useMargin } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { artifactTextQuery, EVENT_FRESH } from "../refs/reference-target";
 import { appKeymap } from "../shell/keymap";
+import { ConnectionDot } from "./ConnectionDot";
 import { colorForLogin } from "./connection";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "./DocumentView";
 import { readDocumentCounts } from "./document-counters";
 import { liveTextQueryOptions } from "./document-queries";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
+import type { DocumentToolbar } from "./ProofDocument";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -635,7 +637,7 @@ test("ProofDocument reports connection status and pending edits through the tool
       status("offline");
     });
     await waitFor(() =>
-      expect(toolbar.current?.pending).toEqual({
+      expect(toolbar.current?.pending?.read()).toEqual({
         count: 2,
         readOnly: false,
         rebuiltAt: undefined,
@@ -1535,6 +1537,10 @@ test.each(["pending", "placement"] as const)(
       };
       return handle;
     };
+    const drawHeader = (toolbar: DocumentToolbar | undefined) => (
+      <ConnectionDot connection={toolbar?.connection ?? "connecting"} pending={toolbar?.pending} />
+    );
+    let header: RenderResult | undefined;
     const { connections, margin, pending, status, sync, toolbar, view } = renderProofDocument({
       fake,
       onCommit: () => commits++,
@@ -1548,6 +1554,7 @@ test.each(["pending", "placement"] as const)(
       });
       await act(frameAndTasks);
       const initialReads = reads;
+      header = render(drawHeader(toolbar.current));
       const initialCommits = commits;
       const paragraph = connections[0]?.doc.getXmlFragment("prosemirror").get(0);
       const text = paragraph instanceof Y.XmlElement ? paragraph.get(0) : undefined;
@@ -1570,9 +1577,17 @@ test.each(["pending", "placement"] as const)(
       expect(commits - initialCommits).toBeLessThanOrEqual(1);
       if (source === "pending") {
         act(() => status("offline"));
-        await waitFor(() => expect(toolbar.current?.pending?.count).toBe(20));
+        await waitFor(() => {
+          expect(toolbar.current?.connection).toBe("offline");
+          expect(toolbar.current?.pending?.read()?.count).toBe(20);
+        });
+        header.rerender(drawHeader(toolbar.current));
+        expect(
+          header.getByText("20 edits saved in this browser, not confirmed by Dispatch yet.")
+        ).toBeVisible();
       }
     } finally {
+      header?.unmount();
       view.unmount();
     }
   }

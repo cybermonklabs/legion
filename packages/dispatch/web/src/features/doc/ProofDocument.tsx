@@ -1,6 +1,5 @@
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
-import type { PendingState } from "@legion/proof-editor/transport";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
@@ -21,7 +20,7 @@ import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
-import type { ConnectionState } from "./connection";
+import type { ConnectionState, PendingReports } from "./connection";
 import { documentPlace } from "./document-define";
 import {
   artifactQueryOptions,
@@ -62,7 +61,8 @@ const artifactVersions = (artifact: Artifact) => artifact.versions;
  * Spec tab row. Project document pages retain their artifact-header toolbar. */
 export interface DocumentToolbar {
   connection: ConnectionState | undefined;
-  pending: PendingState | undefined;
+  /** Read and subscribe at the indicator; a report alone does not republish this toolbar. */
+  pending: PendingReports | undefined;
   isNamingVersion: boolean;
   requestNamedVersion(): void;
   copyBlockLink(): Promise<boolean>;

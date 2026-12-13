@@ -1,5 +1,4 @@
-import type { PendingState } from "@legion/proof-editor/transport";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import {
@@ -15,6 +14,7 @@ import {
   awaitsAcknowledgement,
   type ConnectionState,
   connectionLabel,
+  type PendingReports,
   pendingNotice,
 } from "./connection";
 
@@ -35,6 +35,8 @@ const PAGE_DOT_CLASS_BY_STATE: Record<ConnectionState, string> = {
   offline: "bg-page-not-run",
 };
 
+const noReports = () => () => {};
+
 /** The document's live-connection indicator. A pending-edit notice expands it only while the
  * reader needs one; otherwise it stays a compact dot in the document header. */
 export function ConnectionDot({
@@ -42,17 +44,24 @@ export function ConnectionDot({
   pending,
 }: {
   connection: ConnectionState;
-  pending: PendingState | undefined;
+  pending: PendingReports | undefined;
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
-  const waitingForAcknowledgement = awaitsAcknowledgement(connection, pending);
+  const subscribe = pending?.subscribe ?? noReports;
+  // A count change alone draws nothing until the wait is late.
+  const waitingForAcknowledgement = useSyncExternalStore(subscribe, () =>
+    awaitsAcknowledgement(connection, pending?.read())
+  );
   // Give the room time to acknowledge an edit before the status region announces it, timed from
   // when the oldest edit still unacknowledged was recorded. More typing does not restart the wait
   // for an edit the room has not acknowledged, and its acknowledgement starts the next edit's
   // wait from that edit's own recording, so a room that acknowledges every edit in time is never
   // late however long the typing runs.
-  const oldestAt = waitingForAcknowledgement ? pending?.oldestAt : undefined;
+  const oldestAt = useSyncExternalStore(subscribe, () => {
+    const report = pending?.read();
+    return awaitsAcknowledgement(connection, report) ? report?.oldestAt : undefined;
+  });
   // The oldest edit whose wait ran out while this drew it, by its `oldestAt`: the acknowledgement
   // that moves `oldestAt` on leaves it behind in the same render.
   const [lateForOldestAt, setLateForOldestAt] = useState<number | undefined>(undefined);
@@ -78,7 +87,9 @@ export function ConnectionDot({
     oldestAt === undefined
       ? waitLate
       : lateForOldestAt === oldestAt || oldestAt + SEND_DEADLINE_MS <= Date.now();
-  const notice = pendingNotice(connection, pending, acknowledgementLate);
+  const notice = useSyncExternalStore(subscribe, () =>
+    pendingNotice(connection, pending?.read(), acknowledgementLate)
+  );
   const label = connectionLabel(connection, notice);
   // Inside `NoTooltips` the dot is named by `aria-label`, not by a `title`: that surface draws
   // no tooltip (`components/tooltips.tsx`, the new issue page), and the indicator still has to

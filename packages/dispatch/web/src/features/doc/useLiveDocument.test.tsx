@@ -5,13 +5,15 @@ import {
   openPendingEdits,
 } from "@legion/proof-editor/transport";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { act, type RenderResult, render, renderHook, waitFor } from "@testing-library/react";
+import { Profiler, type ReactNode } from "react";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
 import type { ArtifactText } from "../../api/types";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { ConnectionDot } from "./ConnectionDot";
 import type { ConnectDocument } from "./connection";
 import type { EditorHandle } from "./editor";
 import { createPendingWaiter } from "./pending-waiter";
@@ -402,35 +404,123 @@ test("H15: losing and recovering the socket keeps the editor and pending edits r
   expect(result.current).toMatchObject({ phase: "built", connection: "offline", editor });
   const initial = { count: 1, readOnly: false, rebuiltAt: undefined, stored: true };
   act(() => f.fake.pending(initial));
-  expect(result.current.pending).toEqual(initial);
+  expect(result.current.pending.read()).toEqual(initial);
   const sent = mock(() => {});
   void f.waiter.whenSent(ID, 60_000).then(sent);
   await flush();
   expect(sent).not.toHaveBeenCalled();
   const drained = { ...initial, count: 0 };
   await act(async () => f.fake.pending(drained));
-  expect(result.current.pending).toEqual(drained);
+  expect(result.current.pending.read()).toEqual(drained);
   expect(sent).toHaveBeenCalledTimes(1);
   act(() => f.fake.status("connected"));
   expect(result.current).toMatchObject({ phase: "built", connection: "connected", editor });
 });
 
 test("H22: the header gets a connected document's kept edits, their clearing by its admission, and a later edit's wait", async () => {
-  const f = fixture();
-  const { result } = f.render();
-  await flush();
-  const kept = { count: 4, oldestAt: 1_000, readOnly: false, rebuiltAt: undefined, stored: true };
-  act(() => f.fake.pending(kept));
-  act(() => f.fake.status("connected"));
-  await act(async () => f.fake.sync());
-  expect(result.current).toMatchObject({ connection: "connected", pending: kept });
-  const cleared = { count: 0, readOnly: false, rebuiltAt: undefined, stored: true };
-  await act(async () => f.fake.pending(cleared));
-  expect(result.current.pending).toEqual(cleared);
-  const typed = { ...kept, count: 1, oldestAt: 2_000 };
-  await act(async () => f.fake.pending(typed));
-  expect(result.current.pending).toEqual(typed);
+  await onFakeClock(async () => {
+    const f = fixture();
+    const hook = f.render();
+    let header: RenderResult | undefined;
+    try {
+      await flush();
+      const kept = {
+        count: 4,
+        oldestAt: Date.now() - SEND_DEADLINE_MS + 1_000,
+        readOnly: false,
+        rebuiltAt: undefined,
+        stored: true,
+      };
+      act(() => f.fake.pending(kept));
+      act(() => f.fake.status("connected"));
+      await act(async () => f.fake.sync());
+      expect(hook.result.current.connection).toBe("connected");
+      expect(hook.result.current.pending.read()).toEqual(kept);
+      header = render(
+        <ConnectionDot
+          connection={hook.result.current.connection}
+          pending={hook.result.current.pending}
+        />
+      );
+      await advance(999);
+      expect(header.getByRole("status")).toHaveTextContent(/^connected$/u);
+      await advance(1);
+      expect(
+        header.getByText("4 edits saved in this browser, not confirmed by Dispatch yet.")
+      ).toBeVisible();
+
+      const cleared = { count: 0, readOnly: false, rebuiltAt: undefined, stored: true };
+      await act(async () => f.fake.pending(cleared));
+      expect(hook.result.current.pending.read()).toEqual(cleared);
+      expect(header.getByRole("status")).toHaveTextContent(/^connected$/u);
+      const typed = { ...kept, count: 1, oldestAt: Date.now() };
+      await act(async () => f.fake.pending(typed));
+      expect(hook.result.current.pending.read()).toEqual(typed);
+      await advance(SEND_DEADLINE_MS - 1);
+      expect(header.getByRole("status")).toHaveTextContent(/^connected$/u);
+      await advance(1);
+      expect(
+        header.getByText("1 edit saved in this browser, not confirmed by Dispatch yet.")
+      ).toBeVisible();
+    } finally {
+      header?.unmount();
+      hook.unmount();
+    }
+  });
 });
+
+test.each([true, false])(
+  "H25: the header reads growing counts at its unchanged deadline (oldest timestamp: %s)",
+  async (timestamped) => {
+    await onFakeClock(async () => {
+      const f = fixture();
+      const hook = f.render();
+      let header: RenderResult | undefined;
+      try {
+        await flush();
+        act(() => f.fake.status("connected"));
+        await act(async () => f.fake.sync());
+        const first = {
+          count: 1,
+          readOnly: false,
+          rebuiltAt: undefined,
+          stored: true,
+          ...(timestamped ? { oldestAt: Date.now() } : {}),
+        };
+        act(() => f.fake.pending(first));
+        let commits = 0;
+        header = render(
+          <Profiler id="pending-header" onRender={() => commits++}>
+            <ConnectionDot
+              connection={hook.result.current.connection}
+              pending={hook.result.current.pending}
+            />
+          </Profiler>
+        );
+        const initialCommits = commits;
+        await advance(1_000);
+        act(() => f.fake.pending({ ...first, count: 3 }));
+        expect(hook.result.current.pending.read()?.count).toBe(3);
+        await advance(SEND_DEADLINE_MS - 1_001);
+        expect(header.getByRole("status")).toHaveTextContent(/^connected$/u);
+        expect(commits - initialCommits).toBe(0);
+        await advance(1);
+        expect(
+          header.getByText("3 edits saved in this browser, not confirmed by Dispatch yet.")
+        ).toBeVisible();
+        act(() => f.fake.pending({ ...first, count: 4 }));
+        expect(
+          header.getByText("4 edits saved in this browser, not confirmed by Dispatch yet.")
+        ).toBeVisible();
+        act(() => f.fake.pending({ ...first, count: 0, oldestAt: undefined }));
+        expect(header.getByRole("status")).toHaveTextContent(/^connected$/u);
+      } finally {
+        header?.unmount();
+        hook.unmount();
+      }
+    });
+  }
+);
 
 test.each(["onOutsideSchema", "onDeletedSinceOpened"] as const)(
   "H16: consecutive %s closes back off and the sixth stops with a reload message",

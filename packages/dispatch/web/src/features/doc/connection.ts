@@ -22,6 +22,33 @@ const PRESENCE_COLOR_TOKENS = [
 /** What the page shows of a document's connection: the transport's status, or that the document
  *  could not load. */
 export type ConnectionState = ConnectionStatus | "failed";
+
+/** Pending reports are read at the header, so typing need not redraw the document or toolbar. */
+export interface PendingReports {
+  read(): PendingState | undefined;
+  subscribe(listener: () => void): () => void;
+}
+
+export function createPendingReports(): PendingReports & {
+  report(pending: PendingState | undefined): void;
+} {
+  let pending: PendingState | undefined;
+  const listeners = new Set<() => void>();
+  return {
+    read: () => pending,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    report: (next: PendingState | undefined) => {
+      pending = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
 function savedEdits(count: number): string {
   return count === 1 ? "1 edit" : `${count} edits`;
 }

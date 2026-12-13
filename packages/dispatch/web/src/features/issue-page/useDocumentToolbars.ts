@@ -36,9 +36,8 @@ const NO_TOOLBARS: DocumentToolbars = {
 
 const DocumentToolbarsContext = createContext<DocumentToolbars>(NO_TOOLBARS);
 
-/** The sink alone, in a context of its own whose value never changes: an editor publishes a
- *  toolbar each time its connection, its unsent changes or its versions move, and a reader of
- *  the sink - the body, which draws the whole outline - is not drawn again for any of them. */
+/** The sink's identity stays fixed, so publishing connection or version changes does not redraw
+ * the outline body that reads it. Pending reports go directly to the toolbar's indicator. */
 const ToolbarSinkContext = createContext<ToolbarSink>(NO_TOOLBARS.toolbarSink);
 
 /**
