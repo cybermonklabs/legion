@@ -135,7 +135,8 @@ export function untilBound(started: number): number {
 
 export class BrowserDraws {
   #observer: PerformanceObserver | undefined;
-  readonly #drawings = new Set<(entry: ElementPaint) => void>();
+  /** Each watcher's per-entry callback, and what it runs once a batch of entries has passed. */
+  readonly #drawings = new Map<(entry: ElementPaint) => void, (() => void) | undefined>();
 
   observe(): void {
     this.#observer = new PerformanceObserver((list) => this.#accept(list.getEntries()));
@@ -143,9 +144,11 @@ export class BrowserDraws {
   }
 
   #accept(entries: PerformanceEntry[]): void {
+    if (entries.length === 0) return;
     for (const entry of entries as ElementPaint[]) {
-      for (const draw of this.#drawings) draw(entry);
+      for (const draw of this.#drawings.keys()) draw(entry);
     }
+    for (const settled of this.#drawings.values()) settled?.();
   }
 
   flush(): void {
@@ -163,7 +166,8 @@ export class BrowserDraws {
     sample: () => void,
     watchScroll: boolean,
     attributeFilter = DRAW_ATTRIBUTES,
-    onMutation?: () => void
+    onMutation?: () => void,
+    settled?: () => void
   ) {
     let frame = 0;
     let watching = true;
@@ -190,7 +194,7 @@ export class BrowserDraws {
       if (watchScroll) window.removeEventListener("scroll", queue, true);
       if (frame !== 0) cancelAnimationFrame(frame);
     };
-    this.#drawings.add(drawn);
+    this.#drawings.set(drawn, settled);
     observer.observe(root, {
       attributeFilter,
       attributes: true,
@@ -234,6 +238,7 @@ export class BrowserDraws {
     }
   ): () => void {
     let frameBound: Draw | undefined;
+    let painted = false;
     const paints = inboxOpen === undefined ? undefined : new Map<Element, InboxPaint>();
     const visibleTargets = inboxOpen === undefined ? undefined : new Map<Element, string>();
     const finish = (): boolean => {
@@ -250,24 +255,37 @@ export class BrowserDraws {
         return false;
       }
       visibleTargets.clear();
+      // Each visibility read lays the page out, so a body's answer is kept for this pass and a
+      // target in a body that is not shown takes none of its own: a long thread holds thousands
+      // of targets, nearly all of them below the fold.
+      const shown = new Map<Element, boolean>();
+      const bodyShown = (body: Element): boolean => {
+        let answer = shown.get(body);
+        if (answer === undefined) {
+          answer = body.closest(selector) !== null && visible(body, true);
+          shown.set(body, answer);
+        }
+        return answer;
+      };
       for (const element of root.querySelectorAll("[elementtiming]")) {
         const identifier = element.getAttribute("elementtiming");
         if (
           identifier === null ||
           !identifier.startsWith(inboxOpen.identifierPrefix) ||
           identifier.length === inboxOpen.identifierPrefix.length ||
-          element.closest(selector) === null ||
-          !visible(element, true)
+          element.closest(selector) === null
         ) {
           continue;
         }
+        const body = element.closest(INBOX_OPEN_BODIES);
+        if ((body !== null && !bodyShown(body)) || !visible(element, true)) continue;
         if (element.closest("[data-markdown-pending]") !== null) return false;
         visibleTargets.set(element, identifier);
       }
       // A visible body can precede the final text that Chromium is allowed to time.
       let bodies = 0;
       for (const body of root.querySelectorAll(INBOX_OPEN_BODIES)) {
-        if (body.closest(selector) === null || !visible(body, true)) continue;
+        if (!bodyShown(body)) continue;
         bodies++;
         if (body.closest("[data-markdown-pending]") !== null) return false;
         for (const pending of body.querySelectorAll("[data-markdown-pending]")) {
@@ -317,7 +335,9 @@ export class BrowserDraws {
           ) {
             paints.set(element, { at: renderTime, identifier: entry.identifier });
           }
-          completeContent();
+          // The content is checked once the batch has passed, not per entry: Chromium hands over
+          // a long thread's paints in batches of thousands.
+          painted = true;
         }
       }
     };
@@ -348,7 +368,13 @@ export class BrowserDraws {
       drawn,
       sample,
       watchScroll,
-      inboxOpen === undefined ? DRAW_ATTRIBUTES : INBOX_OPEN_ATTRIBUTES
+      inboxOpen === undefined ? DRAW_ATTRIBUTES : INBOX_OPEN_ATTRIBUTES,
+      undefined,
+      () => {
+        if (!painted) return;
+        painted = false;
+        completeContent();
+      }
     );
     let timeout = setTimeout(finish, untilBound(started));
     return finish;
