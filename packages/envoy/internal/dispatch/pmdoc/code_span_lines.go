@@ -701,8 +701,9 @@ func (r *renderer) paragraphProbeHead() []byte {
 //
 // After such a break, an ASCII-letter-led line opens no block or directive, and needs no parse.
 // A line that a CRLF ends is read both with its CR, as Go's reader reads the stored bytes, and
-// without it, as Go's write path (LineFeeds) and the browser editor's reader read them. Both
-// readings refuse what Go's write path refuses (refuseBlocks).
+// without it, as Go's write path (LineFeeds) and the browser editor's strict reader read them,
+// each time with Go's refusals (refuseBlocks). A refusal that the CR ending the line defeats, as it
+// defeats that of a typed block's opening, is made only in the reading without it.
 //
 // A line written behind less than the prefix of the lines of the typed block around the
 // paragraph, which only a list item, a quote or a footnote definition around that typed block

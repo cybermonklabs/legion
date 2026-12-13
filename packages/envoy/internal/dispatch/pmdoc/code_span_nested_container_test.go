@@ -5,11 +5,11 @@ import (
 )
 
 // A code line that takesCodeLineIndent matches is written behind its containers' prefix, also
-// where a quote is inside a list item. Go's reader, and Go's write path, which reads the line feeds
-// the browser editor's reader reads (LineFeeds), read each source below back unchanged, so each of
-// its line endings changes nothing, and Go writes it back with the same bytes. A line holding a
-// typed block's opening, which the write path refuses on a paragraph's later line, changes the
-// paragraph instead: testdata/code-span-lines.json holds those rows.
+// where a quote is inside a list item. Go's reader reads each source below back unchanged, and Go's
+// write path, which reads each CR LF as a line feed (LineFeeds), reads the same code with line
+// feeds, so each of its line endings changes nothing, and Go writes it back with the same bytes. A
+// line holding a typed block's opening, which the write path refuses on a paragraph's later line,
+// changes the paragraph instead: testdata/code-span-lines.json holds those rows.
 func TestCodeSpanInANestedQuoteKeepsALineThatChangesNothing(t *testing.T) {
 	t.Parallel()
 	codeOf := func(tree *Node) string {

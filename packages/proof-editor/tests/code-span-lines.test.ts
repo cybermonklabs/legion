@@ -8,8 +8,9 @@
  * line one of its `atBreak` patterns matches, before the closing fence after a last line of spaces
  * and tabs, and before a line that opens a directive Go's reader refuses (the root patch of
  * `mdast-util-to-markdown@2.1.2`); Go's writer only where the line changes the paragraph. Here this
- * editor, built with the block schema the document service serves, so that it refuses what a
- * browser's editor refuses, writes the rows it writes, and reads every row's markdown, Go's bytes
+ * editor, built with the block schema the document service serves, so that it reads as the strict
+ * headless reader (`mode: "strict"` in `src/lib-headless.ts`), which refuses the paragraph lines
+ * Go's write path refuses, writes the rows it writes, and reads every row's markdown, Go's bytes
  * among them; Go reads each row's markdown in its own test.
  */
 

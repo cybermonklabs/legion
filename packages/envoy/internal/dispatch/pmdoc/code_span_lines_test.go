@@ -40,9 +40,10 @@ func renderedTree(doc *Node) (string, *Node, error) {
 // written, changes the paragraph, and the browser editor's writer where one of its `atBreak`
 // patterns matches that line or the line opens a directive Go's reader refuses; each row holds
 // each writer's bytes as they are, and the code's text each reader reads them as, none derived from
-// either writer. Go's reader and Go's write path, which reads the line feeds the browser editor's
-// reader reads (LineFeeds), read each writer's bytes here, and the browser editor's reader through
-// testdata/engine-answers.json; the tree Go's writer says it wrote is the tree they read.
+// either writer. Go's reader and Go's write path, which reads each CR LF as a line feed
+// (LineFeeds), read each writer's bytes here, and the browser editor's reader through
+// testdata/engine-answers.json. Go's reader and the browser editor's read the tree Go's writer says
+// it wrote; Go's write path reads that tree with each CR LF of the code as a line feed.
 func TestCodeSpanLinesReadBackInTheirParagraph(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(codeSpanLinesPath)
