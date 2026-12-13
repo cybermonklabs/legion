@@ -65,6 +65,9 @@ func seedRuleProjectRealProducers(t *testing.T, world *driveWorld) []ruleProject
 		}
 	}()
 	awaitSettledDocuments(t, world.raw)
+	// Attribution events use the database clock, so the writer's first results read must
+	// precede the snapshot rather than append a different event in each comparison clone.
+	world.as(t, rlsOwner, http.MethodGet, world.fill(t, readRowDrives["GET /api/v1/issues/{key}/results"].target), nil, http.StatusOK)
 	world.as(t, ruleProjectProducerPerson, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
 	awaitSettledDocuments(t, world.raw)
 	if err := embedqueue.Cover(t.Context(), embedqueue.Deps{Store: world.raw, Embedder: &fakeEmbedder{}}); err != nil {
@@ -74,6 +77,15 @@ func seedRuleProjectRealProducers(t *testing.T, world *driveWorld) []ruleProject
 	drainSearchItems(t, t.Context(), world.raw)
 	if err := world.waitReadWork(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	var attributed bool
+	if err := world.raw.Pool.QueryRow(t.Context(), `select exists (
+		select from pull_request_heads h join events e on e.issue_key=h.issue_key
+		where h.issue_key=$1 and h.repo=$2 and h.head_sha=$3
+		and e.type='issue.pull_request_attribution_changed'
+		and e.payload->>'repo'=h.repo and e.payload->>'number'=h.number::text
+	)`, world.values["issue"], driveRepo, headCommit).Scan(&attributed); err != nil || !attributed {
+		t.Fatalf("the writer's results producer left no learned head and attribution event: present=%t error=%v", attributed, err)
 	}
 	for _, name := range names {
 		if seed := ruleProjectProducerFamilies[name].AfterDrain; seed != nil {
@@ -284,7 +296,8 @@ func init() {
 	add("PUT issue design-gates, plans, steps, role-holders; POST handoffs", "design_gates", "workflow_nodes", "workflow_tuples", "issue_role_holders", "issue_role_session_holders", "issue_sessions", "handoffs")
 	add("POST priorities and PATCH issue advances -> prioritystore.Write", "priority_tuples")
 	add("PUT me issue state/document read", "user_issue_state", "user_document_reads")
-	add("real API writes -> events.Broker and graphstore.Write", "events", "graph_nodes", "graph_tuples", "refs")
+	add("real API writes, including writer GET /api/v1/issues/{key}/results -> delivery.StoreCommitPulls -> writeHeadAttributionAndLinkRead -> events.Broker", "events")
+	add("real API writes -> graphstore.Write", "graph_nodes", "graph_tuples", "refs")
 	add("recordGoingRequest; appendGoingEvent; recordGoingPosts (goingBodies consumer)", "going_requests", "going_events", "going_request_posts")
 	ruleProjectProducerFamilies["api_core"] = ruleProjectProducerFamily{Tables: tables, Seed: seedRuleProjectAPICore}
 }

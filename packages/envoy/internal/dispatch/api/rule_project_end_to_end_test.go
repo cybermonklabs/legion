@@ -66,7 +66,7 @@ func testRuleProjectEndToEndAnswers(t *testing.T) {
 					base, corpus := baseline(), routeCorpus()
 					worlds := map[string]*driveWorld{}
 					readers := map[string]ruleProjectReader{}
-					for _, phase := range []string{"base", "half_filled", "filled", "reading_off"} {
+					openPhase := func(t *testing.T, phase string) {
 						world := corpus.open(t)
 						if visibility == "one_project_private" {
 							makeRLSPrivate(t, world.raw, world.rig.deps.Events, driveProject)
@@ -78,6 +78,9 @@ func testRuleProjectEndToEndAnswers(t *testing.T) {
 							}
 						}
 						worlds[phase] = world
+					}
+					for _, phase := range []string{"base", "half_filled", "filled", "reading_off"} {
+						openPhase(t, phase)
 					}
 					var schemaTuples int
 					if err := worlds["filled"].raw.Pool.QueryRow(t.Context(), `select count(*) from graph_tuples
@@ -120,6 +123,9 @@ func testRuleProjectEndToEndAnswers(t *testing.T) {
 						}
 					})
 					t.Run("reading_off_uses_the_changed_sources", func(t *testing.T) {
+						// GETs can persist read-through state; both changed-source worlds need
+						// the same request history, not the base already driven above.
+						openPhase(t, "base")
 						ruleProjectStaleSources(t, worlds["base"].raw)
 						ruleProjectStaleSources(t, worlds["reading_off"].raw)
 						for _, route := range sendOrder(t, routes, drives) {
