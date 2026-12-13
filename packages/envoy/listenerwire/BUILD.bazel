@@ -38,6 +38,8 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//packages/contracts:fixtures/envoy-native/frames.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/inherited-read.json",  # keep
         "//packages/contracts:fixtures/role-claim.json",  # keep
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
         "//packages/envoy/loadtest:files_any_go_but_all_any_test_go",  # keep

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Add CatchupPredecessorProgress, the value of a successor's p.<pred> key in
+  envoy_session_positions: mailbox_stream_id, progress and sent_through, with progress never
+  above sent_through and an encoding of at most CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, in
+  TypeScript and the generated Go of listenerwire, held to shared vectors.
+time: 2026-12-13T12:00:00Z
+custom:
+    Issue: INFRA-8632
