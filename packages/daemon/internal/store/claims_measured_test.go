@@ -103,7 +103,7 @@ func measurementInventory(t *testing.T) map[string]inventoryLine {
 }
 
 // problemIdentifiers is the identifiers, in production's pg_stat_statements and Query Insights, of
-// the problem statements. StepAgentClaims' Query Insights hash in defect 145 is included.
+// the problem statements, StepAgentClaims' Query Insights hash among them.
 // IdlePods' hash there, 9999958406425664616, identifies its moved pair instead: its text is the
 // merge base's, so no cost bar against that base holds it here. Its bar against 0aa49c56 on a table
 // of production's shape is TestIdlePodsAndStepAgentClaimsOnATableOfProductionsShape's.
@@ -410,13 +410,13 @@ func TestTheMeasuredSchemasKeepTheBaseAndHeadSeparate(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !baseMigration || migration != wantMigration || index != wantIndex {
-			t.Errorf("%s: claims_reads=%t, change 2 migration=%t, online index valid=%t; want true, %t, %t",
+			t.Errorf("%s: claims_reads=%t, claims_without_deduplication=%t, online index valid=%t; want true, %t, %t",
 				name, baseMigration, migration, index, wantMigration, wantIndex)
 		}
 	}
 	check("merge base", false, false)
 	if ran, err := st.apply(ctx, measurementMigration(t)); err != nil || !ran {
-		t.Fatalf("apply change 2's migration alone: ran=%t, err=%v", ran, err)
+		t.Fatalf("apply claims_without_deduplication alone: ran=%t, err=%v", ran, err)
 	}
 	check("migration only", true, false)
 	migrateClaimsAtHead(t, st)
