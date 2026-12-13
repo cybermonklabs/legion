@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    Dispatch no longer opens an empty Details dialog for an addressed margin card while no
+    document editor is present. The address and selection stay available, and a document that
+    arrives later opens the card only while the reader's landing permission remains live.
+time: 2026-12-13T21:25:31Z
+custom:
+    Issue: empty-phone-details

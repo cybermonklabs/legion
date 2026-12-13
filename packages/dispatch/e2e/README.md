@@ -1367,6 +1367,8 @@ Delayed margin disclosures, whose focus and scroll frames the engine schedules: 
 marked card reaching Details after the reader's first act, and `deep-links`' document item reaching
 the phone review sheet after that act, each keeping the closed disclosure and the reader's focus;
 see the module doc of `web/src/components/focus-place.ts`.
+`issue-page-d` follows a real Search result for an approval of a secondary document at 390 px.
+Its fallback address must leave Details shut without a drawn document card, preserving the reader's focus and scroll offsets.
 `ask-card-quote`'s cached-read recovery rows hold a successful Retry after a background error while Quote reply waits for its field.
 The quote must enter the draft without taking outside focus or body focus after another session removes the reader's control.
 The rows use default browser scroll anchoring and require unchanged scroll offsets.

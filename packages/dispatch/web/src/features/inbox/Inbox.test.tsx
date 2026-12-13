@@ -4974,14 +4974,15 @@ test("Assign to me goes with its row in the commit that draws its answer, though
   const getAsk = mockAskReads([orphan, other]);
   const save = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
-  const commits = recordCommits<null>(() => drawnAssign("ask-orphan", "CORE-3"));
+  const commits = recordCommits<null>(() => drawnAssign("ask-orphan"));
   const { unmount } = renderInbox("/?assignee=unassigned", { commits, pane: false });
   try {
     await screen.findByText("Orphan question?");
     // Both rows share one band.
     expect(headings()).toEqual(["No priority (2)"]);
     expect(rowIds()).toEqual(["ask-orphan", "ask-other"]);
-    const button = screen.getByRole("button", { name: "Assign CORE-3 to me" });
+    await openCard(user, "ask-orphan");
+    const button = screen.getByRole("button", { name: "Assign to me" });
     const fromPress = commits.markAt(button, "click");
     await user.click(button);
     await waitFor(() =>

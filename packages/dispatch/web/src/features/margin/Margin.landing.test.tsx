@@ -12,7 +12,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Link,
@@ -41,6 +41,7 @@ import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { useDrawerPage } from "../issue-page/drawer-page";
 import { IssueIdentityRow } from "../issue-page/IssueIdentityRow";
+import { IssueMarginCards } from "../issue-page/IssueMargin";
 import {
   type MarginDrawer,
   type MarginDrawerPage,
@@ -274,9 +275,25 @@ const passThrough: MarginFill = (content) => content;
 /** What the new issue page's root does for Details while it is mounted: it sets the drawer's
  *  words and its address rule (`drawer-page.ts`), and, where `fills`, fills the margin's slot so
  *  the margin's cards are drawn in Details. */
-function NewPageRoot({ fills }: { fills: boolean }): null {
+function NewPageRoot({
+  fills,
+  documentCards = false,
+}: {
+  fills: boolean;
+  documentCards?: boolean;
+}): null {
   useDrawerPage(issue);
-  useFillMarginSlot(fills ? passThrough : undefined);
+  const documentUp = useMargin().documentBridge !== undefined || !documentCards;
+  const fill = useCallback(
+    (conversation: ReactNode) =>
+      documentCards ? (
+        <IssueMarginCards conversation={documentUp ? conversation : undefined} />
+      ) : (
+        passThrough(conversation)
+      ),
+    [documentCards, documentUp]
+  );
+  useFillMarginSlot(fills ? fill : undefined);
   return null;
 }
 
@@ -383,6 +400,7 @@ test("a link to a card beside its document opens Details on it, and a link to a 
           <QueryClientProvider client={landingClient([comment])}>
             <MarginProvider>
               <Details>
+                <RecordingDocument asked={[]} report={{ current: undefined }} />
                 <SelectedItemLabel />
                 <Margin />
               </Details>
@@ -457,6 +475,7 @@ for (const site of ["Details", "phone review sheet"] as const) {
         <>
           <button type="button">Outside the margin</button>
           {phone ? null : <OpenDetails />}
+          {phone ? null : <RecordingDocument asked={[]} report={{ current: undefined }} />}
           <SelectedItemLabel />
           <Margin />
         </>
@@ -1503,6 +1522,7 @@ test("a relayout's own scroll that lands after a long task leaves the hold alone
 type CloseSite = "Review panel" | "Thread" | "Details";
 interface CloseControls {
   drawer?: MarginDrawer;
+  bindDocument?: () => void;
   fail?: () => void;
   filter?: (block: string) => void;
   replaceHost?: () => void;
@@ -1533,8 +1553,12 @@ function CloseMarginControls({ controls }: { controls: CloseControls }): null {
 function CloseHosts({
   controls,
   document: runtime,
+  holdDocument = false,
+  landing = false,
 }: {
   controls: CloseControls;
+  holdDocument?: boolean;
+  landing?: boolean;
   /** The spec's live document, drawn beside the margin when given. */
   document?: DocumentRuntimeValue;
 }): ReactNode {
@@ -1556,6 +1580,8 @@ function CloseHosts({
   const [authenticated, setAuthenticated] = useState(true);
   const [portal, setPortal] = useState<Element | null>(null);
   const [marginMount, setMarginMount] = useState(0);
+  const [documentBound, setDocumentBound] = useState(!holdDocument);
+  controls.bindDocument = () => setDocumentBound(true);
   controls.drawer = drawer;
   controls.navigate = useNavigate();
   controls.fail = () => setFailed(true);
@@ -1567,6 +1593,17 @@ function CloseHosts({
       <CloseMarginControls controls={controls} />
       <MarginSlotProvider drawer={choice === "outline" ? drawer : undefined} drawsSlot>
         <button type="button">Persistent opener</button>
+        {landing ? (
+          <>
+            <OpenDetails />
+            <SelectedItemLabel />
+            <output aria-label="Margin address">
+              {location.pathname}
+              {location.search}
+              {location.hash}
+            </output>
+          </>
+        ) : null}
         <Link to="/issues/CORE-2/spec">Reader navigation</Link>
         <IssueIdentityRow
           actions={[]}
@@ -1575,7 +1612,7 @@ function CloseHosts({
           parent={null}
           project={issue.project}
         />
-        {runtime === undefined ? null : (
+        {runtime === undefined || !documentBound ? null : (
           <DocumentRuntime.Provider value={runtime}>
             <ProofDocument
               artifact={specArtifact}
@@ -1590,7 +1627,7 @@ function CloseHosts({
         )}
         {authenticated ? (
           <ErrorBoundary region="the margin">
-            {choice === "outline" ? <NewPageRoot fills /> : null}
+            {choice === "outline" ? <NewPageRoot documentCards={landing} fills /> : null}
             <Margin key={marginMount} />
             <FailingMarginRead failed={failed} />
           </ErrorBoundary>
@@ -1690,7 +1727,10 @@ async function closeFixture(
     automaticOpen = false,
     path = "/issues/CORE-1/spec",
     markDocument = false,
+    holdDocument = false,
+    landing = false,
     comments = [comment],
+    commentsPending = false,
   } = {}
 ) {
   const details = site === "Details" || inDetails;
@@ -1699,6 +1739,7 @@ async function closeFixture(
   window.localStorage.setItem(storageKey, details ? "outline" : "tabs");
   const viewport = closeViewport();
   const client = landingClient(comments);
+  if (commentsPending) client.removeQueries({ queryKey: ["comments", issue.key] });
   if (filtered) {
     client.setQueryData(
       ["comments", issue.key],
@@ -1766,12 +1807,18 @@ async function closeFixture(
     <MemoryRouter initialEntries={[projectDocument ? "/projects/CORE/documents/spec" : path]}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
-          <CloseHosts controls={controls} document={documentRuntime} />
+          <CloseHosts
+            controls={controls}
+            document={documentRuntime}
+            holdDocument={holdDocument}
+            landing={landing}
+          />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
-  if (fake !== undefined) {
+  const connectDocument = async () => {
+    if (fake === undefined) throw new Error("the fixture has no document runtime");
     const connected = fake;
     await waitFor(() => expect(connected.connections).toHaveLength(1));
     act(() => {
@@ -1795,15 +1842,17 @@ async function closeFixture(
       dom.focus();
       mark.click();
     };
-  }
+  };
+  if (fake !== undefined && !holdDocument) await connectDocument();
   const persistentOpener = screen.getByRole("button", { name: "Persistent opener" });
-  act(() => persistentOpener.focus());
-  if (details) {
-    act(() => controls.drawer?.setOpen(true, automaticOpen ? "automatic" : "reader"));
-  } else {
-    // A click dispatched without moving the focus opens the real sheet, as a key acting from
-    // another part of the document does, and leaves a connected return target outside its host.
-    act(() => screen.getByRole("button", { name: /^Open review panel/ }).click());
+  if (!landing) {
+    act(() => persistentOpener.focus());
+    if (details) {
+      act(() => controls.drawer?.setOpen(true, automaticOpen ? "automatic" : "reader"));
+    } else {
+      // A key elsewhere can open the sheet without moving focus off its connected opener.
+      act(() => screen.getByRole("button", { name: /^Open review panel/ }).click());
+    }
   }
   if (filtered) act(() => controls.filter?.("block-1"));
   const opener: HTMLElement = persistentOpener;
@@ -1815,18 +1864,30 @@ async function closeFixture(
       toggle.click();
     });
   }
-  const dialog = screen.getByRole("dialog", { name: site });
+  const dialog =
+    landing && site === "Details"
+      ? screen.getByTestId("desktop-margin-shell")
+      : screen.getByRole("dialog", { name: site });
   await nextFrame();
   await nextFrame();
-  const field = within(dialog).getByRole(site === "Thread" ? "textbox" : "button", {
-    name: site === "Thread" ? "Reply" : site === "Details" ? "Close" : /^Close review panel/,
-  });
-  act(() => field.focus());
-  expect(
-    dialog.contains(document.activeElement),
-    `${site} did not hold the focus before its close`
-  ).toBe(true);
+  const field =
+    landing && site === "Details"
+      ? within(dialog).getByTestId("details-close")
+      : within(dialog).getByRole(site === "Thread" ? "textbox" : "button", {
+          name: site === "Thread" ? "Reply" : site === "Details" ? "Close" : /^Close review panel/,
+        });
+  if (!landing) {
+    act(() => field.focus());
+    expect(
+      dialog.contains(document.activeElement),
+      `${site} did not hold the focus before its close`
+    ).toBe(true);
+  }
   return {
+    bindDocument: async () => {
+      act(() => controls.bindDocument?.());
+      await connectDocument();
+    },
     client,
     controls,
     viewport,
@@ -1842,6 +1903,138 @@ async function closeFixture(
       else window.localStorage.setItem(storageKey, stored);
     },
   };
+}
+
+test("a data-held card with no document leaves phone Details shut and keeps its address and selection", async () => {
+  const path = markedCommentPath(comment.id);
+  const fixture = await closeFixture("Details", { landing: true, path });
+  try {
+    await waitFor(() =>
+      expect(screen.getByLabelText("Selected margin item").textContent).toBe(comment.id)
+    );
+    await marginSettled();
+    expect(screen.queryByRole("dialog", { name: "Details" })).toBeNull();
+    expect(fixture.dialog).toHaveAttribute("hidden");
+    expect(screen.queryByTestId(`margin-comment-${comment.id}`)).toBeNull();
+    expect(screen.getByLabelText("Margin address").textContent).toBe(path);
+    expect(fixture.controls.openings).toEqual([]);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("a document already holding the addressed card opens phone Details with that card", async () => {
+  const path = markedCommentPath(comment.id);
+  const fixture = await closeFixture("Details", { landing: true, markDocument: true, path });
+  try {
+    const dialog = await screen.findByRole("dialog", { name: "Details" });
+    expect(within(dialog).getByTestId(`margin-comment-${comment.id}`)).toHaveTextContent(
+      comment.body
+    );
+    expect(screen.getByLabelText("Selected margin item").textContent).toBe(comment.id);
+    expect(screen.getByLabelText("Margin address").textContent).toBe(path);
+    expect(fixture.controls.openings).toEqual(["automatic"]);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("a held item read answered without a document keeps phone Details shut until its document binds", async () => {
+  const read = Promise.withResolvers<Comment[]>();
+  const listComments = spyOn(api, "listComments").mockImplementation(() => read.promise);
+  const path = markedCommentPath(comment.id);
+  const fixture = await closeFixture("Details", {
+    commentsPending: true,
+    holdDocument: true,
+    landing: true,
+    markDocument: true,
+    path,
+  });
+  try {
+    await waitFor(() => expect(listComments).toHaveBeenCalled());
+    expect(screen.queryByRole("dialog", { name: "Details" })).toBeNull();
+    await act(async () => read.resolve([comment]));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Selected margin item").textContent).toBe(comment.id)
+    );
+    await marginSettled();
+    expect(screen.queryByRole("dialog", { name: "Details" })).toBeNull();
+    expect(screen.queryByTestId(`margin-comment-${comment.id}`)).toBeNull();
+    expect(screen.getByLabelText("Margin address").textContent).toBe(path);
+    await fixture.bindDocument();
+    const dialog = await screen.findByRole("dialog", { name: "Details" });
+    expect(within(dialog).getByTestId(`margin-comment-${comment.id}`)).toHaveTextContent(
+      comment.body
+    );
+    expect(fixture.controls.openings).toEqual(["automatic"]);
+  } finally {
+    read.resolve([comment]);
+    fixture.restore();
+    listComments.mockRestore();
+  }
+});
+
+for (const permission of ["live", "reader act", "reader Close"] as const) {
+  test(`a held document arriving with ${permission} permission ${permission === "live" ? "opens phone Details with its addressed card" : "leaves phone Details shut without moving focus or scrolling"}`, async () => {
+    const linked = {
+      ...comment,
+      anchor: comment.anchor === null ? null : { ...comment.anchor, mark_id: "m-unplaced" },
+    };
+    const path = markedCommentPath(linked.id);
+    const scrolls = recordScrolls();
+    const fixture = await closeFixture("Details", {
+      comments: [linked],
+      holdDocument: true,
+      landing: true,
+      markDocument: true,
+      path,
+    });
+    try {
+      await waitFor(() =>
+        expect(screen.getByLabelText("Selected margin item").textContent).toBe(linked.id)
+      );
+      await marginSettled();
+      expect(screen.queryByRole("dialog", { name: "Details" })).toBeNull();
+      expect(screen.queryByTestId(`margin-comment-${linked.id}`)).toBeNull();
+      expect(fixture.controls.openings).toEqual([]);
+      if (permission === "reader act") await fixture.user.click(fixture.opener);
+      else if (permission === "reader Close") {
+        await fixture.user.click(screen.getByRole("button", { name: "Open Details" }));
+        await fixture.user.click(fixture.field);
+        expect(fixture.controls.drawer?.closedByReader()).toBe(true);
+      }
+      const focus = document.activeElement;
+      const boxes = [document.documentElement, document.body, fixture.dialog];
+      const offsets = boxes.map((box) => [box.scrollTop, box.scrollLeft]);
+      scrolls.scrolled.length = 0;
+      await fixture.bindDocument();
+      await screen.findByTestId(`margin-comment-${linked.id}`);
+      await marginSettled();
+      expect(screen.getByLabelText("Selected margin item").textContent).toBe(linked.id);
+      expect(screen.getByLabelText("Margin address").textContent).toBe(path);
+      if (permission === "live") {
+        const dialog = screen.getByRole("dialog", { name: "Details" });
+        expect(within(dialog).getByTestId(`margin-comment-${linked.id}`)).toHaveTextContent(
+          linked.body
+        );
+        expect(fixture.controls.openings).toEqual(["automatic"]);
+      } else {
+        expect(screen.queryByRole("dialog", { name: "Details" })).toBeNull();
+        expect(fixture.dialog).toHaveAttribute("hidden");
+        expect(document.activeElement).toBe(focus);
+        expect(boxes.map((box) => [box.scrollTop, box.scrollLeft])).toEqual(offsets);
+        expect(scrolls.scrolled).toEqual([]);
+        await fixture.user.click(screen.getByRole("button", { name: "Open Details" }));
+        const dialog = screen.getByRole("dialog", { name: "Details" });
+        expect(within(dialog).getByTestId(`margin-comment-${linked.id}`)).toHaveTextContent(
+          linked.body
+        );
+      }
+    } finally {
+      fixture.restore();
+      scrolls.restore();
+    }
+  });
 }
 
 for (const site of ["Review panel", "Thread", "Details"] as const) {
