@@ -15,6 +15,9 @@ import (
 func priorityProjectsPublicStatementSequence(t *testing.T, w priorityProjectsWorld) {
 	t.Helper()
 	systemTrace := &storetest.StatementRecorder{}
+	// The shared server outlives the traced pool owned by this helper's test.
+	originalSystem := w.served.deps.System
+	defer func() { w.served.deps.System = originalSystem }()
 	w.served.deps.System = storetest.TracedStore(t, w.database, systemTrace)
 	for _, target := range []struct {
 		path    string
