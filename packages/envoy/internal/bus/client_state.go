@@ -338,8 +338,8 @@ func (c *Client) HookStall() (time.Duration, error) {
 	return max(c.now().Sub(c.hooksDueSince), 0), c.lastHookErr
 }
 
-// now reads the clock the client takes for its reconnect reporting (WithReconnectErrClock),
-// time.Now when it took none.
+// now reads the clock the client takes for its reconnect reporting and for the keeper's no-grant
+// backoff (WithReconnectErrClock, keepBuckets), time.Now when it took none.
 func (c *Client) now() time.Time {
 	if c.reconnectErrClock == nil {
 		return time.Now()

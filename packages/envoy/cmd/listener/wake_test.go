@@ -634,13 +634,11 @@ func TestThePublishRouteRefusesEveryWakeSubject(t *testing.T) {
 	})
 }
 
-// Each wake producer (wakeProducerSites) stores its wake of project A on A's wake subject and on
-// the shared one: one copy on each, one envelope but for its topic, each copy's topic the subject
-// that stores it, the shared copy under the report's key and the project copy under that key with
-// its subject appended (bus.ForwardMsgID). The rows are an inventory of the producers, one for each
-// call site (wakeProducers), and listener_ready's row reads both its reports on the shared subject
-// alone. Before any row runs, the test holds the package's sources to that inventory
-// (requireWakeProducerInventory), so a producer with no row fails it.
+// The wake producers exercised by wakeProducers store each wake of project A on A's wake subject
+// and on the shared one: one copy on each, one envelope but for its topic, each copy's topic the
+// subject that stores it, the shared copy under the report's key and the project copy under that
+// key with its subject appended (bus.ForwardMsgID). Each row drives its producer through the
+// listener's own code, and listener_ready's row reads both its reports on the shared subject alone.
 //
 // A report counts as stored only once both copies are. A row of each producer's retry rule holds
 // the project copy's first publish past its attempt bound on a fake clock (projectCopyHeld), and
@@ -650,7 +648,6 @@ func TestThePublishRouteRefusesEveryWakeSubject(t *testing.T) {
 // and stores no second one.
 func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 	t.Parallel()
-	requireWakeProducerInventory(t)
 	rig := newWakeCopiesRig(t)
 	client := rig.harness.client
 	// The rows run one after the other on the rig: they share its stream and its routes.

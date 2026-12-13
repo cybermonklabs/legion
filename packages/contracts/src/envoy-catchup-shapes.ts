@@ -6,6 +6,7 @@ import {
   CATCHUP_CONTEXT_SYNC_MAX_BYTES,
   CATCHUP_LIMITS,
   CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
+  CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
   CATCHUP_RECOVERY_ID_MAX_BYTES,
   CATCHUP_SENDER_BURST_MAX,
   type CatchupVerb,
@@ -1375,6 +1376,31 @@ export const CATCHUP_SHAPES = {
       },
     ],
   },
+  CatchupPredecessorProgress: {
+    kind: "record",
+    maxBytes: CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
+    doc: "N's progress through predecessor P, the value of p.<pred> in envoy_session_positions, which the catch-up service alone writes, only by an update on the key's revision or a create. Under another mailbox_stream_id, or with no key, both sequences read as 0. Its encoding is at most CatchupPredecessorProgressMaxBytes.",
+    fields: [
+      {
+        name: "mailbox_stream_id",
+        go: "MailboxStreamID",
+        type: { of: "stream_id" },
+        doc: "The identity of ENVOY_MAILBOXES that both sequences count in.",
+      },
+      {
+        name: "progress",
+        go: "Progress",
+        type: seq(),
+        doc: "The sequence of the last copy of P's that N handled, never above sent_through.",
+      },
+      {
+        name: "sent_through",
+        go: "SentThrough",
+        type: seq(),
+        doc: "The sequence of the last copy of P's that the service selected to send N, raised before the first frame that sends it, so no progress report or dead letter names a copy above it.",
+      },
+    ],
+  },
 } as const satisfies Record<string, CatchupShape>;
 
 export type CatchupShapeName = keyof typeof CATCHUP_SHAPES;
@@ -1417,5 +1443,6 @@ export const CATCHUP_WIRE_TYPES = [
   "CatchupOwnerRetirementRequest",
   "CatchupRecoveryRecord",
   "CatchupBucketRecoveryRecord",
+  "CatchupPredecessorProgress",
 ] as const satisfies readonly CatchupShapeName[];
 export type CatchupWireTypeName = (typeof CATCHUP_WIRE_TYPES)[number];

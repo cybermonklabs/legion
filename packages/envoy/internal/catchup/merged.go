@@ -19,9 +19,12 @@ import (
 // another mailbox X is in the view only when its mailbox sequence is above X's floor, N's scope
 // permits it (native.ScopePermits, given its origin project's visibility), and it is direct mail of
 // N's session, or its source is before the cut of N's registration in force with its topic in that
-// registration's accepted set, or its Envoy-Session-Contexts stamp names N. N's own items are
-// always in the view. No eligibility interval and no follow history enters it, so a follow or an
-// unfollow after the registration moves no copy into or out of it.
+// registration's accepted set, or its Envoy-Session-Contexts stamp names N. The cut is the
+// registration's sequence under the ENVOY_NOTIFICATIONS identity its registration_stream names, so
+// a source compares with it only under that identity or along a recorded restore that kept the
+// source (beforeCut). N's own items are always in the view. No eligibility interval and no follow
+// history enters it, so a follow or an unfollow after the registration moves no copy into or out
+// of it.
 type mergedView struct {
 	// sid is N's session, ctx N and mailbox N's own mailbox subject.
 	sid, ctx, mailbox string
@@ -29,9 +32,18 @@ type mergedView struct {
 	identity string
 	// scope is N's scope, each context record of N naming the same, since N's id hashes it.
 	scope contextScope
-	// cut is the sequence of N's registration in force, and accepted the topics it accepted.
-	cut      uint64
-	accepted []string
+	// cut is the sequence of N's registration in force, registrationStream the registration's
+	// registration_stream, the digest of the ENVOY_NOTIFICATIONS identity the cut counts in, and
+	// accepted the topics it accepted.
+	cut                uint64
+	registrationStream string
+	accepted           []string
+	// cutChain is ENVOY_NOTIFICATIONS' chain of recorded restores whose Identity is the identity
+	// registrationStream names, read once for the read when a copy first needs it (readCutChain);
+	// cutChainRead says it was read, and cutKnown that a recorded identity has that digest.
+	cutChain     listenerwire.RecoveryChain
+	cutChainRead bool
+	cutKnown     bool
 	// floors is each other mailbox's floor, by its context, read once for the read.
 	floors map[string]uint64
 	// visibilities is what the read reads of its copies' origin projects' visibility, each project
@@ -58,14 +70,15 @@ func viewOf(sid, cid, identity string, registration listenerwire.CatchupContextR
 		return nil, err
 	}
 	return &mergedView{
-		sid:      sid,
-		ctx:      cid,
-		mailbox:  mailbox,
-		identity: identity,
-		scope:    scopeOfRecord(registration),
-		cut:      cut,
-		accepted: registration.Topics,
-		floors:   map[string]uint64{},
+		sid:                sid,
+		ctx:                cid,
+		mailbox:            mailbox,
+		identity:           identity,
+		scope:              scopeOfRecord(registration),
+		cut:                cut,
+		registrationStream: registration.RegistrationStream,
+		accepted:           registration.Topics,
+		floors:             map[string]uint64{},
 	}, nil
 }
 
@@ -74,10 +87,12 @@ func viewOf(sid, cid, identity string, registration listenerwire.CatchupContextR
 // data copy above X's floor (floor) that N's scope permits by its origin project, that project's
 // visibility (originVisibility) and its subject (contextScope.permits), and one of three holds: it
 // is direct mail of N's session (directTo), a copy of the daemon's agent-input family addressed to
-// N's session among them; its source is before N's cut and its origin subject matches a topic N's
-// registration in force accepted; or its Envoy-Session-Contexts stamp names N. A family copy
-// addressed to another session is in no view, and a family copy never matches a topic. Every other
-// item of X, a marker or gap of X's among them, is excluded.
+// N's session among them; its origin subject matches a topic N's registration in force accepted
+// and its source is before N's cut (beforeCut), for which only such a copy whose source sequence
+// is below the cut by number reads ENVOY_NOTIFICATIONS' chain of restores; or its
+// Envoy-Session-Contexts stamp names N. A family copy addressed to another session is in no view,
+// and a family copy never matches a topic. Every other item of X, a marker or gap of X's among
+// them, is excluded.
 func (s *Service) admits(ctx context.Context, v *mergedView, frame native.Frame) (bool, error) {
 	owner, ok := strings.CutPrefix(frame.Subject, native.SessionMailboxPrefix+v.sid+".")
 	if !ok {
@@ -118,10 +133,71 @@ func (s *Service) admits(ctx context.Context, v *mergedView, frame native.Frame)
 	}
 	for _, topic := range v.accepted {
 		if routing.Match(topic, item.OriginSubject) {
-			return true, nil
+			return s.beforeCut(ctx, v, item)
 		}
 	}
 	return false, nil
+}
+
+// beforeCut reports whether the source of item, a copy of a topic N's registration accepted, is
+// before v's cut. The cut counts in R, the ENVOY_NOTIFICATIONS identity the registration's
+// registration_stream names (readCutChain), so a source sequence compares with it by number only
+// under R, or under an earlier identity whose recorded restores lead to R with the source at or
+// below each restore's restored_through: RecoveryChain.Map passes such a source unchanged, and a
+// mapped sequence below the source's own means a restore on the way did not keep it. A copy under
+// any other identity, or of a registration whose identity no recorded restore leads to, is never
+// before the cut.
+func (s *Service) beforeCut(ctx context.Context, v *mergedView, item *native.FrameCopy) (bool, error) {
+	if err := s.readCutChain(ctx, v); err != nil {
+		return false, err
+	}
+	if !v.cutKnown {
+		return false, nil
+	}
+	seq := *item.SourceSeq
+	mapped, connected := v.cutChain.Map(item.SourceStreamID, seq)
+	return connected && mapped == seq && seq < v.cut, nil
+}
+
+// readCutChain finds R for v once for the read, from one read of ENVOY_NOTIFICATIONS' status at its
+// leader: it decodes the chain of restores the stream's recovery records hold
+// (listenerwire.DecodeRecoveryChain), walks it back from the identity now through each restore's
+// previous identity to the one whose native.RegistrationStream digest is the registration's
+// registration_stream, and keeps that chain with R as its Identity. A failed read, a stream with no
+// identity or a chain the decoder refuses is an error of the read, never an admission; a walk that
+// ends with no identity of that digest leaves cutKnown false.
+func (s *Service) readCutChain(ctx context.Context, v *mergedView) error {
+	if v.cutChainRead {
+		return nil
+	}
+	status, err := s.store.StreamStatus(ctx, bus.Stream, "")
+	if err != nil {
+		return fmt.Errorf("read the stream information of %s: %w", bus.Stream, err)
+	}
+	if status.ID == "" {
+		return fmt.Errorf("%s names no stream identity under its metadata key %s", bus.Stream, bus.StreamIDMetadataKey)
+	}
+	chain, err := listenerwire.DecodeRecoveryChain(bus.Stream, status.ID, status.Metadata)
+	if err != nil {
+		return fmt.Errorf("read the recovery records of %s: %w", bus.Stream, err)
+	}
+	// Each recorded restore is one metadata entry, so a walk of more steps than entries repeats a
+	// restore: the bound ends a walk round a cycle of records. A restore from a snapshot that held
+	// no identity names no previous identity, and the walk ends there too.
+	for identity, step := chain.Identity, 0; step <= len(status.Metadata); step++ {
+		if digest, err := native.RegistrationStream(identity); err == nil && digest == v.registrationStream {
+			chain.Identity = identity
+			v.cutChain, v.cutKnown = chain, true
+			break
+		}
+		link, ok := chain.LinkTo(identity)
+		if !ok {
+			break
+		}
+		identity = link.From
+	}
+	v.cutChainRead = true
+	return nil
 }
 
 // floor is the floor of the mailbox of context owner of v's session: the owner's mailbox_seq when

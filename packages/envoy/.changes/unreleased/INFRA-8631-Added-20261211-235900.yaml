@@ -25,7 +25,17 @@ body: |-
   `RetirementRequestSubject` and `ContextSyncSubject`, and the codecs of the context operation
   (`EncodeContextCommitAnswer`, `EncodeContextPartRequest`, `EncodeContextManifest`,
   `EncodeContextPartAnswer`, `EncodeContextRefusal` and their decoders), a refusal answer naming
-  one of nine words, `ContextRefusalRetired` and `ContextRefusalUnknown` among them. A session id
+  one of nine words, `ContextRefusalRetired` and `ContextRefusalUnknown` among them.
+  `catchup.go` adds `ProgressReport` and `PredecessorSeq`, the `PredecessorMail` tail-answer
+  piece, inherited-read requests and answers, and ordered role catch-up requests and answers,
+  each with its encoder and decoder. `BuildInheritedReadAnswer` pages by the stored-read byte
+  budget. `AcceptFrameMailbox` accepts a foreign session mailbox only for the pending inherited
+  read that covered it, and `DecodeFrame` exposes its `MailboxSession` and `MailboxContext`.
+  `RoleCatchupSubject` uses the verb `role`. Role answers retain gaps below the requested
+  position and distinguish scalar gaps from range descriptors through the existing digest codecs.
+  `DecodeRestoredThrough` and `EncodeRestoredThrough` carry the tail answer's optional restore
+  boundary and refuse one above its tail. Neither whole tail request nor whole tail answer is
+  declared here. A session id
   is a NATS KV key token: on the native path of at most `NativeSessionIDMaxBytes`, 1,905 bytes
   (`ValidNativeSessionID`), and on the legacy path, `<sid>.legacy`, of at most
   `LegacySessionIDMaxBytes`, 253 (`ValidLegacySessionID`). The native bound is computed from both
@@ -73,6 +83,17 @@ body: |-
   the daemon's `claim.ProjectToken` now delegates to. `contracts.SubjectProject` answers no project
   for each native family and for a transfer key, and the bus census holds every native family to a
   row.
+  `DecodeEnvelope` and its envelope types are schema-generated in both `listenerwire` and
+  `listenerwire/native`, without a runtime import between them. They read optional `format`
+  first, default absence to 1, and distinguish `UnsupportedEnvelopeFormatError` from malformed
+  supported bodies while ignoring unknown delivered fields. `StatedSender` reads the sender by the
+  TypeScript `EnvelopeSchema`'s rules from the raw fields, never a typed `Envelope`, so it agrees
+  with `statedSender` on zero, white space, numeric spellings and bounds, key case, repeated keys,
+  reply values and text that is not UTF-8; `SourcePublicationID` falls back to the source position
+  for an absent or invalid-UTF-8 message id and returns whether `msg_id_refused` should be counted. `DeadLetter`,
+  `DecodeDeadLetter`, `EncodeDeadLetter` and `DeadLetterIdentity` share session, role and inherited
+  refusal records without payload copies; inherited identity includes the refusing context,
+  predecessor mailbox and sequence.
 time: 2026-12-11T23:59:00Z
 custom:
     Issue: INFRA-8631

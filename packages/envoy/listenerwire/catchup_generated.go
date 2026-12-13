@@ -233,6 +233,11 @@ const (
 	CatchupBucketRecoveryRecordMaxBytes = 781
 )
 
+// CatchupPredecessorProgressMaxBytes is the largest encoded value of p.<pred>, past which a decoder
+// refuses. Generated from CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, whose comment gives its
+// derivation; catchup_live_test.go builds the largest legal value.
+const CatchupPredecessorProgressMaxBytes = 161
+
 // The encoded maxima of the values of a context's records, each the encoding with every field at
 // its longest and numbers of 20 digits, past which a decoder refuses, and the bytes of one
 // authority part. Generated from CATCHUP_CONTEXT_HEAD_MAX_BYTES, CATCHUP_CONTEXT_CREATION_MAX_BYTES,
@@ -1189,13 +1194,30 @@ type CatchupBudgetRecord struct {
 	Entries []CatchupBudgetEntry `json:"e"`
 }
 
+// CatchupPredecessorProgress is n's progress through predecessor P, the value of p.<pred> in
+// envoy_session_positions, which the catch-up service alone writes, only by an update on the key's
+// revision or a create. Under another mailbox_stream_id, or with no key, both sequences read as 0.
+// Its encoding is at most CatchupPredecessorProgressMaxBytes. Compatibility: it carries protocol
+// CatchupRecordProtocol, and a decoder refuses another protocol and a field it does not know, as
+// native's presence, position and transfer decoders do; a record that gains a field, which is
+// optional, takes a new protocol version.
+type CatchupPredecessorProgress struct {
+	// The identity of ENVOY_MAILBOXES that both sequences count in.
+	MailboxStreamID string `json:"mailbox_stream_id"`
+	// The sequence of the last copy of P's that N handled, never above sent_through.
+	Progress uint64 `json:"progress"`
+	// The sequence of the last copy of P's that the service selected to send N, raised before the
+	// first frame that sends it, so no progress report or dead letter names a copy above it.
+	SentThrough uint64 `json:"sent_through"`
+}
+
 // AllCatchupWireTypes is every catch-up wire type, each sent or stored on its own and each with its
 // committed vector testdata/catchup/<type>.json. Generated from CATCHUP_WIRE_TYPES.
-var AllCatchupWireTypes = []string{"CatchupTailRequest", "CatchupTailAnswer", "CatchupCatchupRequest", "CatchupCatchupAnswer", "CatchupRegisterRequest", "CatchupRegisterAnswer", "CatchupFollowRequest", "CatchupFollowAnswer", "CatchupUnfollowRequest", "CatchupUnfollowAnswer", "CatchupRetireRequest", "CatchupRetireAnswer", "CatchupDeadLetterRequest", "CatchupDeadLetterAnswer", "CatchupReserveRequest", "CatchupReserveAnswer", "CatchupSettleRequest", "CatchupSettleAnswer", "CatchupStoredReadRequest", "CatchupStoredReadAnswer", "CatchupDaemonReadRequest", "CatchupDaemonReadAnswer", "CatchupReplayRequest", "CatchupReplayAnswer", "CatchupQueuedRequest", "CatchupContextRecord", "CatchupRepositoryAuthorityRecord", "CatchupPassRecord", "CatchupDeadLetterRecord", "CatchupDeadLetterNotice", "CatchupBudgetRecord", "CatchupContextHead", "CatchupContextCreation", "CatchupContextSync", "CatchupOwnerRetirementRequest", "CatchupRecoveryRecord", "CatchupBucketRecoveryRecord"}
+var AllCatchupWireTypes = []string{"CatchupTailRequest", "CatchupTailAnswer", "CatchupCatchupRequest", "CatchupCatchupAnswer", "CatchupRegisterRequest", "CatchupRegisterAnswer", "CatchupFollowRequest", "CatchupFollowAnswer", "CatchupUnfollowRequest", "CatchupUnfollowAnswer", "CatchupRetireRequest", "CatchupRetireAnswer", "CatchupDeadLetterRequest", "CatchupDeadLetterAnswer", "CatchupReserveRequest", "CatchupReserveAnswer", "CatchupSettleRequest", "CatchupSettleAnswer", "CatchupStoredReadRequest", "CatchupStoredReadAnswer", "CatchupDaemonReadRequest", "CatchupDaemonReadAnswer", "CatchupReplayRequest", "CatchupReplayAnswer", "CatchupQueuedRequest", "CatchupContextRecord", "CatchupRepositoryAuthorityRecord", "CatchupPassRecord", "CatchupDeadLetterRecord", "CatchupDeadLetterNotice", "CatchupBudgetRecord", "CatchupContextHead", "CatchupContextCreation", "CatchupContextSync", "CatchupOwnerRetirementRequest", "CatchupRecoveryRecord", "CatchupBucketRecoveryRecord", "CatchupPredecessorProgress"}
 
 // CatchupWireType is every catch-up wire type, which DecodeCatchup and EncodeCatchup take.
 type CatchupWireType interface {
-	CatchupTailRequest | CatchupTailAnswer | CatchupCatchupRequest | CatchupCatchupAnswer | CatchupRegisterRequest | CatchupRegisterAnswer | CatchupFollowRequest | CatchupFollowAnswer | CatchupUnfollowRequest | CatchupUnfollowAnswer | CatchupRetireRequest | CatchupRetireAnswer | CatchupDeadLetterRequest | CatchupDeadLetterAnswer | CatchupReserveRequest | CatchupReserveAnswer | CatchupSettleRequest | CatchupSettleAnswer | CatchupStoredReadRequest | CatchupStoredReadAnswer | CatchupDaemonReadRequest | CatchupDaemonReadAnswer | CatchupReplayRequest | CatchupReplayAnswer | CatchupQueuedRequest | CatchupContextRecord | CatchupRepositoryAuthorityRecord | CatchupPassRecord | CatchupDeadLetterRecord | CatchupDeadLetterNotice | CatchupBudgetRecord | CatchupContextHead | CatchupContextCreation | CatchupContextSync | CatchupOwnerRetirementRequest | CatchupRecoveryRecord | CatchupBucketRecoveryRecord
+	CatchupTailRequest | CatchupTailAnswer | CatchupCatchupRequest | CatchupCatchupAnswer | CatchupRegisterRequest | CatchupRegisterAnswer | CatchupFollowRequest | CatchupFollowAnswer | CatchupUnfollowRequest | CatchupUnfollowAnswer | CatchupRetireRequest | CatchupRetireAnswer | CatchupDeadLetterRequest | CatchupDeadLetterAnswer | CatchupReserveRequest | CatchupReserveAnswer | CatchupSettleRequest | CatchupSettleAnswer | CatchupStoredReadRequest | CatchupStoredReadAnswer | CatchupDaemonReadRequest | CatchupDaemonReadAnswer | CatchupReplayRequest | CatchupReplayAnswer | CatchupQueuedRequest | CatchupContextRecord | CatchupRepositoryAuthorityRecord | CatchupPassRecord | CatchupDeadLetterRecord | CatchupDeadLetterNotice | CatchupBudgetRecord | CatchupContextHead | CatchupContextCreation | CatchupContextSync | CatchupOwnerRetirementRequest | CatchupRecoveryRecord | CatchupBucketRecoveryRecord | CatchupPredecessorProgress
 }
 
 // catchupClosedLists is the words of each closed list a field names.
@@ -1548,5 +1570,10 @@ var catchupShapes = map[string]catchupShape{
 		{json: "b", goName: "Balance", kind: catchupCount, min: 0, max: 2000},
 		{json: "t", goName: "RefilledMicros", kind: catchupCount, min: 0, max: 9007199254740991},
 		{json: "e", goName: "Entries", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupBudgetEntry"}, minItems: 0, maxItems: 7000, unique: true, by: "k"},
+	}},
+	"CatchupPredecessorProgress": {kind: catchupRecord, maxBytes: 161, fields: []catchupField{
+		{json: "mailbox_stream_id", goName: "MailboxStreamID", kind: catchupStreamID},
+		{json: "progress", goName: "Progress", kind: catchupCount, min: 0, max: 9007199254740991},
+		{json: "sent_through", goName: "SentThrough", kind: catchupCount, min: 0, max: 9007199254740991},
 	}},
 }

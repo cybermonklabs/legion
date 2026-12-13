@@ -138,6 +138,7 @@ var catchupCodecs = map[string]func([]byte) ([]byte, error){
 	"CatchupRecoveryRecord":            catchupRoundTrip[listenerwire.CatchupRecoveryRecord],
 	"CatchupBucketRecoveryRecord":      catchupRoundTrip[listenerwire.CatchupBucketRecoveryRecord],
 	"CatchupOwnerRetirementRequest":    catchupRoundTrip[listenerwire.CatchupOwnerRetirementRequest],
+	"CatchupPredecessorProgress":       catchupRoundTrip[listenerwire.CatchupPredecessorProgress],
 }
 
 // Each wire type has its committed vector file, every valid value of it decodes, encodes to its
@@ -805,5 +806,18 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 	whole := append(slices.Clone(wideParts[0]), wideParts[1]...)
 	if _, _, _, err := listenerwire.DecodeCatchupAuthorityParts(sid, wideCtx, [][]byte{whole}); err == nil {
 		t.Errorf("one authority part of CatchupAuthorityPartMaxBytes + 1 bytes decodes")
+	}
+
+	progress := listenerwire.CatchupPredecessorProgress{
+		MailboxStreamID: strings.Repeat("m", native.StreamIDMaxBytes),
+		Progress:        native.JSONSequenceMax,
+		SentThrough:     native.JSONSequenceMax,
+	}
+	if raw, err := listenerwire.EncodeCatchup(progress); err != nil || len(raw) != listenerwire.CatchupPredecessorProgressMaxBytes {
+		t.Errorf("the largest predecessor progress encodes to %d bytes, %v; want CatchupPredecessorProgressMaxBytes, %d", len(raw), err, listenerwire.CatchupPredecessorProgressMaxBytes)
+	}
+	progress.SentThrough--
+	if _, err := listenerwire.EncodeCatchup(progress); err == nil {
+		t.Errorf("a predecessor progress whose progress is past sent_through encodes")
 	}
 }

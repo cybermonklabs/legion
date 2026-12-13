@@ -320,8 +320,8 @@ func TestDeadLetterIntakeTellsTheSender(t *testing.T) {
 	}
 	c.oneNotice("the project-less copy's notice", projectless, ofCopy[0])
 
-	// A copy whose body is no envelope names no sender.
-	unsent := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: c.ctx, Data: []byte(`{"no":"envelope"}`)})
+	// A sender field in a body that is no envelope does not name a sender for its digest.
+	unsent := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: c.ctx, Data: []byte(`{"no":"envelope","sender":{"session_id":"ses_deadletter_sender"}}`)})
 	noSender := c.deadLettered(refusal(unsent))
 	letters = c.deadLetters()
 	if last := letters[len(letters)-1]; last.seq != noSender || last.record.MailboxSeq != unsent || last.record.NoticeSubject != "" || last.record.NoticeNonce != "" {
