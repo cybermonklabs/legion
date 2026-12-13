@@ -59,6 +59,7 @@ test("a heading the server stores without its default level is the editor's leve
   };
   expect(shapeDifferences("stored", shapeOf(heading(1)), shapeOf(stored))).toEqual([]);
   expect(treeSignature(stored)).toEqual(treeSignature(heading(1)));
+  expect(shapeDifferences("stored", shapeOf(heading(2)), shapeOf(stored))).not.toEqual([]);
   expect(treeSignature(stored)).not.toEqual(treeSignature(heading(2)));
 });
 
