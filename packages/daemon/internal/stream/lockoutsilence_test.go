@@ -92,6 +92,20 @@ func TestAStateRequestLeftUnansweredAfterAnAnsweredLineIsAskedAgain(t *testing.T
 	}
 }
 
+func TestAnAnsweredStateRequestIsNotAskedAgain(t *testing.T) {
+	const rpcTimeout = 100 * time.Millisecond
+	h := startListener(t, harnessOptions{rpcTimeout: rpcTimeout, resolver: generations(map[string]uint64{testToken: 3, newerToken: 4})})
+	older := h.connect(testToken)
+	refuseNewer(t, h, newerToken)
+	older.expect(shimwire.TypeShutdown)
+	older.answerState(older.expect(shimwire.TypeNegotiateProtocol).(shimwire.NegotiateProtocol))
+	select {
+	case frame := <-older.frames:
+		t.Fatalf("the daemon sent %s (%#v) after its state request was answered", frame.FrameType(), frame)
+	case <-time.After(5 * rpcTimeout):
+	}
+}
+
 func TestAnOlderConnectionThatAnswersLateIsNotEnded(t *testing.T) {
 	clock := newLockOutClock()
 	alertLog := &logRecorder{}

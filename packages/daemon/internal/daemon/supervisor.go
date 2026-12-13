@@ -730,6 +730,19 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 	return nil, fmt.Errorf("worker stream: no supervise event for a %T", ev)
 }
 
+// lockOutHold is what supervise.Deps.LockedOut answers from the stream's read of a claim's
+// lock-out: held now, or how long before now the last lock-out ended where it was the given
+// generation's, and nothing for another generation's lock-out or for none.
+func lockOutHold(out stream.LockOut, locked bool, generation uint64, now time.Time) (bool, time.Duration, bool) {
+	if locked {
+		return true, 0, false
+	}
+	if out.Ended.IsZero() || out.Newer != generation {
+		return false, 0, false
+	}
+	return false, now.Sub(out.Ended), true
+}
+
 // claimOf is the claim a stream event's supervise event is for.
 func claimOf(ev supervise.Event) claim.Token {
 	switch ev := ev.(type) {

@@ -1372,6 +1372,32 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 	}
 }
 
+// The registration deadline runs from a lock-out's end only for the launch that lock-out refused:
+// an end recorded for another generation, or none at all, gives a launch no more time.
+func TestTheSupervisorReadsALockOutsEndOnlyForTheGenerationItRefused(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC)
+	ended := stream.LockOut{Claim: "legion-legion-legion-1-implementer", Newer: 3, Ended: now.Add(-30 * time.Second)}
+	for _, tc := range []struct {
+		name                string
+		out                 stream.LockOut
+		locked              bool
+		generation          uint64
+		wantLocked, wantEnd bool
+		wantAgo             time.Duration
+	}{
+		{"held now", stream.LockOut{Newer: 3, Older: 2, Since: now.Add(-time.Minute)}, true, 3, true, false, 0},
+		{"ended for this generation", ended, false, 3, false, true, 30 * time.Second},
+		{"ended for an earlier generation", ended, false, 4, false, false, 0},
+		{"never locked out", stream.LockOut{}, false, 0, false, false, 0},
+	} {
+		locked, ago, end := lockOutHold(tc.out, tc.locked, tc.generation, now)
+		if locked != tc.wantLocked || end != tc.wantEnd || ago != tc.wantAgo {
+			t.Errorf("%s: lockOutHold = %t, %s, %t; want %t, %s, %t", tc.name, locked, ago, end, tc.wantLocked, tc.wantAgo, tc.wantEnd)
+		}
+	}
+}
+
 // endTurn ends the turn a machine is in as the agent really ends one: the agent_end, and behind
 // it the prompt_result of the prompt whose turn it was (shimwire.PromptResult), which Oh My Pi
 // writes milliseconds later and which the Claude Code bridge writes too. The delivery retires on
