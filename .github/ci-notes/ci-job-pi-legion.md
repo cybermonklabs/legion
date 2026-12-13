@@ -2,16 +2,14 @@
 
 The derivations and the history of `.github/workflows/ci-job-pi-legion.yaml` whose `# why:` lines
 point into this file, each naming the section below that holds the derivation or the record its
-step rests on. The workflow's other `# why:` lines name `.github/ci-notes/ci.md`. A value's own
-arithmetic stays beside the value.
+step rests on. A value's own arithmetic stays beside the value.
 
 ## Why pi-legion restores go-envoy-test after go-daemon
 
 pi-legion restores go-envoy-test and saves nothing, as the two-builds jobs and the envoy lanes
-with a database do (.github/ci-notes/ci.md#why-the-two-builds-jobs-restore-go-envoy-test), for the
-suite's builds of the envoy module. The suite is a Bazel test that runs the host go outside the
-sandbox (setup-bazel's `export-go-env`), so that go reads the job's restored caches. Its envoy
-builds are:
+with a database do, for the suite's builds of the envoy module. The suite is a Bazel test that
+runs the host go outside the sandbox (setup-bazel's `export-go-env`), so that go reads the job's
+restored caches. Its envoy builds are:
 
 - the Dispatch server of each of controller-start-omp.test.ts's four open-records cases
   (packages/envoy-client/test/dispatch-stack.ts, `go build ./cmd/dispatch`);
@@ -31,14 +29,15 @@ breakdown: no part of either row was timed on its own.
 Each push to main fills go-envoy-test on ubuntu-24.04, this job's runner, with the listener and
 natsd and the test binary of every package of the envoy module, built with cgo on and without
 `-trimpath` (.github/ci-notes/ci-caches.md#why-go-envoy-test-is-filled-in-a-job-of-its-own), so the
-entry holds the packages of the connections program, as the two-builds jobs' section says of their
-ceiling step, and of the Dispatch server's cgo build, which took 6.2 s and compiled one package on
-a go-envoy-test entry when it was measured for dispatch-browser.yaml's multiprocess job
-(.github/ci-notes/dispatch-browser.md#multiprocess-cache). It does not
-serve the skill scenarios' parser of Dispatch's blocks (scripts/skill-scenarios/dispatch-blocks.ts),
-which builds with `-trimpath`, so that every action ID differs from the fill's. The job sets its Go
-up from packages/daemon/go.mod and the key carries that Go's version; packages/envoy/go.mod, which
-the fill's Go comes from, names the same Go 1.27.3, so the key names the Go the fill builds with.
+entry holds the packages of the connections program and of the Dispatch server's cgo build,
+which took 6.2 s and compiled one package on a go-envoy-test entry when it was measured for
+dispatch-browser.yaml's multiprocess job
+(.github/ci-notes/dispatch-browser.md#multiprocess-cache). The x86_64 fill also builds the skill
+scenarios' parser's closure under `-trimpath`, as that parser builds it, so the parser can read
+the entry (.github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-parsers-closure-under-trimpath).
+The job sets its Go up from packages/daemon/go.mod and the key carries that Go's version;
+packages/envoy/go.mod, which the fill's Go comes from, names the same Go 1.27.3, so the key names
+the Go the fill builds with.
 The restore reads an entry that already exists, 941,935,009 bytes on 2026-12-12
 (`gh api 'repos/cybermonklabs/legion/actions/caches?key=go-envoy-test-Linux-X64'`): it adds no
 bytes to the repository's cache, no fill and no job. The job's budget counts it at 22 s, the slowest
@@ -51,8 +50,7 @@ today's entry is larger, so those runs may read more.
 go-envoy-test comes second, after the go-daemon restore, which stays as it was. Go leaves each
 module it extracts read-only, its files 0444 and its directories 0555, and the two entries can hold
 the same modules, so with nothing between the two restores the second one's tar would log
-`Cannot open: File exists` for each file of those modules, exit 2 and read as a miss
-(.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names).
+`Cannot open: File exists` for each file of those modules, exit 2 and read as a miss.
 The step between them, `if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi`,
 makes the module cache writable, as ci-caches.yaml's envoy fill did when it restored go-envoy and
 go-envoy-test in one job, whose go-envoy-test restore then logged no such line (job 138205905583,

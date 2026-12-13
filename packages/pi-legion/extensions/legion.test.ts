@@ -263,6 +263,7 @@ const environmentKeys = [
   "BUN_RUNTIME_TRANSPILER_CACHE_PATH",
   "DISPATCH_URL",
   "DISPATCH_TOKEN",
+  "DISPATCH_TOKEN_BROKER",
   "LEGION_BOOT_TOKEN_FILE",
   "LEGION_CONTROLLER_SECRET_FILE",
   "DISPATCH_TOKEN_FILE",
@@ -2882,7 +2883,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // The host starts a run before that run's messages (`agent_start`,
     // `packages/agent/src/agent-loop.ts:720-722, 787-798`). The start clears the end it saved for
-    // the run it continues (`AgentSession`, `agent-session.ts:7110-7116`), so the hidden
+    // the run it continues (`AgentSession`, `agent-session.ts:7111-7117`), so the hidden
     // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
     // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
     // report.
@@ -5838,6 +5839,16 @@ function unregisteredTopics(
 }
 
 describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", () => {
+  // The retry assertions keep the full transport wait. Each client captures Math.random when
+  // its fixture binds, so choose the longest jitter draw before the fixture is constructed.
+  let retryDraw: { mockRestore(): void } | undefined;
+  beforeEach(() => {
+    retryDraw = spyOn(Math, "random").mockReturnValue(1 - Number.EPSILON);
+  });
+  afterEach(() => {
+    retryDraw?.mockRestore();
+  });
+
   // Oh My Pi holds every send a session_start handler makes and drains them at the end of its
   // startup, and an Envoy card starts its own turn, so a role claim made there would let a card
   // take the first turn: the operator's controller claims nothing until its start command runs.
