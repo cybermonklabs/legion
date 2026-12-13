@@ -126,6 +126,11 @@ Go extraction builds one whitespace-end map per call directly from compressed ru
 The Go rows `TestContentRunsFindEveryLogicalStart`, `TestContentRunsMoveEveryLogicalPlace` and `TestContainerRunColumnsMatchDenseRecords` check lookup boundaries, non-affine remapping and coincident whitespace ends.
 `TestTypedBlockColumnCutsDoNotMultiplyDisjointContainersAndLines` grows both disjoint containers and the final typed block's lines, so a per-line scan of every container fails its cost check.
 
+`src/block-nesting.ts` reports the existing first rejected list or quote opener to the strict reader's `src/server-checks.ts` hook with its native line number, so that read stops before tokenizing the remaining tail.
+Browser/non-strict reads keep their full parse.
+A previously recorded earlier refusal still wins, and directives without a supplied opener line keep the final-tree check.
+`tests/element-stop.test.ts`, the strict rows of `tests/engine-host.test.ts`, and the marker-chain/100-item Go heavy-body leaves hold refusal ordering and readings.
+
 Run a patch's rows without it in a copy of the repository: remove its key from the copy's root `package.json`, run `bun install` there, and run the rows by name (`bun test <file> -t '<row name>'`).
 A row of `packages/dispatch/e2e/` runs with Playwright, in `packages/dispatch`: `bun run e2e -- e2e/unread-caret-keys.e2e.ts --project=chromium -g '\(case A\)'`.
 Without the `prosemirror-tables` patch, `src/table-editing.ts` finds no `__fixTable` to import (the exports and declarations), so every row that loads the editor fails.
