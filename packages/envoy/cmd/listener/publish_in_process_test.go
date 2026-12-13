@@ -751,7 +751,10 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 
 	deadline := fake.Now().Add(legionHandoffGiveUpWindow)
 	answered := make(chan bool, 1)
-	go func() { answered <- offerAgentDeliveryToLegion(cfg, message, item, handoffAgent) }()
+	go func() {
+		offered, _ := offerAgentDeliveryToLegion(cfg, message, item, handoffAgent)
+		answered <- offered
+	}()
 	defer fake.Set(deadline)
 	// The give-up's retry is a marker after its first refusal. It must retry while
 	// the fake still stands at the start of the window.

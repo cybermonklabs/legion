@@ -264,4 +264,9 @@
 20261210175931_claim_pod_session_registered.up.sql
 20261211074433_completed_phase_assignment.up.sql
 20261211093621_outbox_state_tx.up.sql
+20261211095539_outbox_project.up.sql
 20261211130303_phase_work_revision.up.sql
+20261211232919_outbox_project_kind_due.up.sql
+20261212063940_outbox_project_start.up.sql
+20261212064021_outbox_pause_due.up.sql
+20261212180706_outbox_project_todo.up.sql

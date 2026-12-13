@@ -44,6 +44,7 @@ go_test(
         "//:docs/deployment.md",  # keep
     ],
     embed = [":appauth"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",

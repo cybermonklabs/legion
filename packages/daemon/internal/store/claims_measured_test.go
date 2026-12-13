@@ -180,7 +180,7 @@ func measuredFailures(pairs []measuredPair, now, atMain map[string][]string, inv
 // their times are recorded instead.
 //
 // testdata/claims-statements-at-main.txt holds each statement text of the pull request's merge
-// base, main 398b70c60159342a5175dc81bf6a27d3dfde8aac. Regenerate it with the head's walk:
+// base, main 47db61791228a58a99b917bcb3a630bedf5d3ede. Regenerate it with the head's walk:
 // `go test ./internal/textcheck/ -run '^TestEveryStatementThatReadsClaimsIsInTheInventory$'
 // -args -root=<the merge base's packages/daemon> -dump-statements=<file>`. Unpack that tree outside
 // the workspace beside its go.work, packages/envoy and tools, which the walk's go list loads.
@@ -1165,7 +1165,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			return err
 		}),
 		"internal/record Postgres.HolderClaims 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.HolderClaims(ctx, tx, "alpha")
+			_, err := records.HolderClaims(ctx, tx, "alpha", "ALPHA")
 			return err
 		}),
 		"internal/record Postgres.StepAgentClaims 1": tx(func(ctx context.Context, tx pgx.Tx) error {
@@ -1276,7 +1276,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 
 	var table strings.Builder
 	commit := os.Getenv("LEGION_CLAIMS_MEASURE_COMMIT")
-	fmt.Fprintf(&table, "Measured at commit %s, %s. Main is merge base 398b70c60159342a5175dc81bf6a27d3dfde8aac. "+
+	fmt.Fprintf(&table, "Measured at commit %s, %s. Main is merge base 47db61791228a58a99b917bcb3a630bedf5d3ede. "+
 		"The seed holds %d claims, %d live; claims_without_deduplication took %s (under 30 s required), "+
 		"and the online build of claims_architect %s (recorded, no duration bound). Heap pages main → head: %d → %d, growth %d.\n\n",
 		commit, time.Now().UTC().Format(time.RFC3339), counts[0], counts[1], took, buildTime, mainPages, migratedPages, growth)
