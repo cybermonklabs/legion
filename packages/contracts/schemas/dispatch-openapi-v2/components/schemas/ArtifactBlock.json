@@ -7,6 +7,12 @@
       },
       "type": "array"
     },
+    "content_from": {
+      "type": "integer"
+    },
+    "content_to": {
+      "type": "integer"
+    },
     "embedding": {
       "type": "string"
     },

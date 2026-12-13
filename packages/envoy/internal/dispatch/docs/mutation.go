@@ -1815,7 +1815,9 @@ func VersionRenderingBlocks(stored string) (string, []model.ArtifactBlock, error
 // the version otherwise. Only typed blocks are listed, because only a typed block has the same id
 // in every read of the version and in every later version that keeps it: an untyped block's id
 // is named from the version's text and its place (VersionRenderingBlocks), so it is the same in
-// each read of one version and moves with any other change of the text.
+// each read of one version and moves with any other change of the text. Each typed block carries
+// its content range in the same rendering, as this build's parser reads its fence lines
+// (pmdoc.TypedBlockContents), matched by where the block's opening fence stands.
 func VersionBlocks(stored string) (string, []model.ArtifactBlock, error) {
 	markdown, blocks, err := VersionRenderingBlocks(stored)
 	if err != nil {
@@ -1824,6 +1826,22 @@ func VersionBlocks(stored string) (string, []model.ArtifactBlock, error) {
 	typed := slices.DeleteFunc(blocks, func(block model.ArtifactBlock) bool {
 		return !pmdoc.IsTypedBlock(block.Type)
 	})
+	if len(typed) == 0 {
+		return markdown, typed, nil
+	}
+	contents, err := pmdoc.TypedBlockContents(markdown)
+	if err != nil {
+		return "", nil, documentSchemaError(err)
+	}
+	at := make(map[int]pmdoc.TypedBlockContent, len(contents))
+	for _, content := range contents {
+		at[content.Block] = content
+	}
+	for index := range typed {
+		if content, read := at[typed[index].From]; read {
+			typed[index].ContentFrom, typed[index].ContentTo = &content.From, &content.To
+		}
+	}
 	return markdown, typed, nil
 }
 

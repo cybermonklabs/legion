@@ -28,6 +28,8 @@ type VersionRead struct {
 	// including a quote's trailing marker-only lines.
 	Blocks []ReadBlock
 	nodes  []*Node
+	// contents is where each typed block holds its content, in document order (TypedBlockContents).
+	contents []TypedBlockContent
 }
 
 // ForMarkdown prevents a cached parse of another spelling or line ending from being shared.
@@ -56,6 +58,27 @@ type ReadBlock struct {
 func ReadVersion(markdown string) (*VersionRead, error) {
 	_, read, err := readVersion(markdown, LineFeeds(markdown))
 	return read, err
+}
+
+// TypedBlockContent is where one typed block's content stands in the markdown read: Block is
+// where the block starts, its opening line's fence, and From and To are its content.
+type TypedBlockContent struct {
+	Block    int
+	From, To int
+}
+
+// TypedBlockContents is the content of every typed block of markdown, at every depth, in document
+// order, as ReadVersion reads markdown and its fence lines: from the start of the line after the
+// opening line to the end of the last line before the closing fence's line, the line feed before
+// that fence left out, and empty where the fence follows the opening line. A typed block no fence
+// of its own closes runs to the end the parse gives it. Every offset is into the bytes markdown
+// holds, and markdown the parser refuses is that refusal.
+func TypedBlockContents(markdown string) ([]TypedBlockContent, error) {
+	read, err := ReadVersion(markdown)
+	if err != nil {
+		return nil, err
+	}
+	return read.contents, nil
 }
 
 // A write's read-back shares its positioned read with the block plan. parsed has that reader's
@@ -279,6 +302,9 @@ func (p *blockPlacer) block(parent, node *Node, position int, g ast.Node, above,
 		from, to = p.lines(g)
 	case *typedDirective:
 		from, to = g.opener, g.endWithin(enclosing)
+		if listed && from >= 0 && to >= from {
+			p.read.contents = append(p.read.contents, p.typedContent(g, from, to))
+		}
 		p.children(node, node.Children, g, holder, to)
 	case *ast.Blockquote:
 		item := p.item
@@ -345,6 +371,19 @@ func (p *blockPlacer) add(node *Node, above int) int {
 	p.read.Blocks = append(p.read.Blocks, ReadBlock{Type: node.Type, From: -1, To: -1, Parent: above})
 	p.read.nodes = append(p.read.nodes, node)
 	return len(p.read.Blocks) - 1
+}
+
+// typedContent is where typed block g, standing from from to to in source, holds its content:
+// from the start of the line after its opening line to the end of the last line before the line
+// of its closing fence, without that line feed, or to to where no fence closes it.
+func (p *blockPlacer) typedContent(g *typedDirective, from, to int) TypedBlockContent {
+	content := min(p.nextLine(from), to)
+	end := to
+	if g.Closed && g.closer > from && g.closer <= len(p.source) {
+		content = p.nextLine(from)
+		end = max(content, bytes.LastIndexByte(p.source[:g.closer], '\n'))
+	}
+	return TypedBlockContent{Block: p.stored(from), From: p.stored(content), To: p.stored(end)}
 }
 
 // place sets the range of the listed block at index, from and to offsets into source, as offsets
