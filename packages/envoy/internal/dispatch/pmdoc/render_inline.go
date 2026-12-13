@@ -473,6 +473,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	segment := 0
+	var codeSpans []codeSuffix
 	for index, n := range nodes {
 		if r.err != nil {
 			return fused
@@ -512,7 +513,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 					fusesRuns(active, next, common) && writtenWith(next[common:], markDelimiter(next[common])) && first.flankingFused
 				flankFirst = afterRun && r.closesAfterPunctuation() && !flankingNeutral(firstRune(n.Text))
 				for _, mark := range next[common:] {
-					r.openInlineMark(mark, nodes, index, spelling.codeAlone)
+					r.openInlineMark(mark, nodes, index, spelling.codeAlone, &codeSpans)
 				}
 				r.recordMarkRuns(marksFrom, closed)
 				wroteRun := r.b.Len() > marksFrom && (r.endsWith('*') || r.endsWith('~'))
@@ -748,7 +749,10 @@ func (r *renderer) closeMarks(marks []Mark, escapePipes bool) {
 	r.recordMarkRuns(from, r.b.Len())
 }
 
-func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone bool) {
+// openInlineMark writes mark's opener before nodes[index]. A code span's fence and padding are sized
+// over the code text from nodes[index] on (codeSuffix), or over nodes[index] alone; codeSpans holds
+// the run's codeSuffixes, built at the first code span that needs them.
+func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone bool, codeSpans *[]codeSuffix) {
 	if mark.Type == "link" {
 		r.labelBrackets = linkLabelBrackets(linkLabel(nodes, index, mark))
 	}
@@ -756,10 +760,16 @@ func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone boo
 		r.writeSyntax(openMark(mark))
 		return
 	}
+	var text codeSuffix
 	if alone {
-		nodes, index = nodes[index:index+1], 0
+		text = codeSuffix{}.after(nodes[index].Text)
+	} else {
+		if *codeSpans == nil {
+			*codeSpans = codeSuffixes(nodes)
+		}
+		text = (*codeSpans)[index]
 	}
-	r.inlineCodeFence, r.inlineCodePadded = inlineCodeFence(nodes, index)
+	r.inlineCodeFence, r.inlineCodePadded = text.fence(), text.padded()
 	r.writeSyntax(r.inlineCodeFence)
 	if r.inlineCodePadded {
 		r.writeSyntax(" ")
@@ -777,28 +787,6 @@ func (r *renderer) closeInlineMark(mark Mark, escapePipes bool) {
 	r.writeSyntax(r.inlineCodeFence)
 	r.inlineCodeFence = ""
 	r.inlineCodePadded = false
-}
-
-func inlineCodeFence(nodes []*Node, index int) (string, bool) {
-	var content strings.Builder
-	for _, node := range nodes[index:] {
-		if node.Type != "text" || !HasMark(node, "inlineCode") {
-			break
-		}
-		content.WriteString(node.Text)
-	}
-	value := content.String()
-	return strings.Repeat("`", longestRun(value, '`')+1), inlineCodePadding(value)
-}
-
-// inlineCodePadding reports whether a code span's text is written with a space inside each
-// backtick fence: text that begins or ends with a backtick, and text the parser would take a
-// space or a line ending off each end of (codeSpanPadded).
-func inlineCodePadding(value string) bool {
-	if strings.HasPrefix(value, "`") || strings.HasSuffix(value, "`") {
-		return true
-	}
-	return codeSpanPadded(value)
 }
 
 // takesCodeLineIndent reports whether the containers around a code span would take columns off the
@@ -843,29 +831,6 @@ func codeLineOpensHTML(rest string) bool {
 		return false
 	}
 	return htmlFlowKind(line, 0) == ast.HTMLBlockType7
-}
-
-// writeSyntax and writeText write value to the markdown, and in a bounded render panic with
-// pastByteLimit once the markdown passes byteLimit. The panic unwinds the whole walk to the render's
-// entry point, so no step after it reads a rendering that lacks what it wrote, and recoverPanic
-// answers it as the render's error. Each is one statement, the write, on an unbounded render: the
-// counted linearity tests (linear_test.go) sum the statements a render runs, and a run's spellings
-// write it many times over.
-func (r *renderer) writeSyntax(value string) {
-	if r.b.WriteString(value); r.byteLimit > 0 && r.b.Len() > r.byteLimit {
-		panic(pastByteLimit{limit: r.byteLimit})
-	}
-}
-
-func (r *renderer) endsWith(char byte) bool {
-	rendered := r.b.Bytes()
-	return len(rendered) > 0 && rendered[len(rendered)-1] == char
-}
-
-func (r *renderer) writeText(value string) {
-	if r.b.WriteString(value); r.byteLimit > 0 && r.b.Len() > r.byteLimit {
-		panic(pastByteLimit{limit: r.byteLimit})
-	}
 }
 
 // leadingMarkReference is what the renderer writes for a U+FEFF of a text where it would be the

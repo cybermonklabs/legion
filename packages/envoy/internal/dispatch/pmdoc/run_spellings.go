@@ -211,17 +211,20 @@ func runNeedsOf(nodes []*Node, context inlineContext, fused, misflanked bool) ru
 }
 
 // splitsCodeFence reports whether a code node among nodes has a code node after it, whose text
-// inlineCodeFence sizes its fence and padding over with its own, where the two are not what its
+// sizes its fence and padding together with its own (codeSuffix), where the two are not what its
 // own text alone needs: a span of spaces padded for the backtick the next span starts with reads
 // back as those spaces and two more.
 func splitsCodeFence(nodes []*Node) bool {
+	var suffixes []codeSuffix
 	for index := range len(nodes) - 1 {
 		if nodes[index].Type != "text" || !HasMark(nodes[index], "inlineCode") || nodes[index+1].Type != "text" || !HasMark(nodes[index+1], "inlineCode") {
 			continue
 		}
-		fence, padded := inlineCodeFence(nodes, index)
-		ownFence, ownPadded := inlineCodeFence(nodes[index:index+1], 0)
-		if fence != ownFence || padded != ownPadded {
+		if suffixes == nil {
+			suffixes = codeSuffixes(nodes)
+		}
+		own := codeSuffix{}.after(nodes[index].Text)
+		if suffixes[index].longest != own.longest || suffixes[index].padded() != own.padded() {
 			return true
 		}
 	}
