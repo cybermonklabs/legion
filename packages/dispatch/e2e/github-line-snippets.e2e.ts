@@ -196,10 +196,10 @@ function linkKey(href: string): string {
   return queryKey(decodeURIComponent(url.pathname.split("/blob/")[1] ?? ""), from, to);
 }
 
-/** Every answer the snippet route gives `page` from now on, in the order each arrives. Each read
- *  goes through the test, which keeps its answer: Chromium keeps no body of a read the page ends
- *  early, so a response listener can lose one. The read carries the page read's headers and the
- *  context's cookies. A read whose page has closed is not an answer. */
+/** Every answer the snippet route gives `page` from now on, in the order the page is given each.
+ *  Each read goes through the test, which keeps its answer: Chromium keeps no body of a read the
+ *  page ends early, so a response listener can lose one. The read carries the page read's headers
+ *  and the context's cookies. A read whose page has closed is not an answer. */
 async function snippetAnswers(page: Page): Promise<SnippetAnswer[]> {
   const answers: SnippetAnswer[] = [];
   await page.route(
@@ -229,10 +229,15 @@ async function snippetAnswers(page: Page): Promise<SnippetAnswer[]> {
       if (response === null) return;
       const query = new URL(request.url()).searchParams;
       const key = queryKey(query.get("blob") ?? "", query.get("from") ?? "", query.get("to") ?? "");
-      answers.push({ body: await response.json(), key });
-      await route.fulfill({ response }).catch((error: unknown) => {
-        if (!page.isClosed()) throw error;
-      });
+      const body: unknown = await response.json();
+      const given = await route.fulfill({ response }).then(
+        () => true,
+        (error: unknown) => {
+          if (page.isClosed()) return false;
+          throw error;
+        }
+      );
+      if (given) answers.push({ body, key });
     }
   );
   return answers;
