@@ -25,9 +25,13 @@ import (
 //
 // This version writes through the editor's one serializer, shared with the browser, and reads
 // back through its one parser, which drops a U+FEFF a whole text starts with, so the serializer
-// writes such a character that would be the rendering's first as `&#xFEFF;`. It stands above
-// every version a Go writer stamped, so each rendering one stored is rendered again.
-const RendererVersion = 12
+// writes such a character that would be the rendering's first as `&#xFEFF;`. Its parser opens a
+// list on the line after indented code as CommonMark does (micromark's pull request 273), and its
+// serializer writes the blank line of a spread item between a list that ends in an empty item and
+// the item's next block. It stands above every version a Go writer stamped and above version 12,
+// which read such a list as a paragraph's text and wrote no such blank line, so each rendering
+// either stored is rendered again.
+const RendererVersion = 13
 
 // BlockOffset identifies one written block in byte offsets of the markdown, with the attributes a
 // typed block's opening line wrote, nil for every other block and for a typed block carrying none:

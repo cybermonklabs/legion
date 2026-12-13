@@ -29,9 +29,11 @@ import "sync/atomic"
 // it.
 //
 // This version reads through the editor's one parser, the browser's own, which drops a U+FEFF a
-// whole text starts with before its first line. It stands above every version a Go reader
-// stamped, so each tree one stored is read again.
-const DisplayTreeVersion = 10
+// whole text starts with before its first line, and which opens a list on the line after indented
+// code as CommonMark does (micromark's pull request 273). It stands above every version a Go
+// reader stamped and above version 10, which read such a list as a paragraph's text, so each tree
+// either stored is read again.
+const DisplayTreeVersion = 11
 
 // displayTreeVersionNow is the version this process keys a stored tree by. It is a variable
 // seeded from the constant rather than the constant itself because a test has to stand the

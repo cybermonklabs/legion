@@ -1129,14 +1129,14 @@ for (const [state, seed, quotedSpread = true] of yRows)
 
 // A spread item holding a sublist and then `y` or a code block: the sublist's only word deleted,
 // and then, but in the last row, the word of the item that holds the sublist (`P`, or `Q` a level
-// down). The sublist ends in an empty item, which both writers write as its marker alone, with the
-// item's next block on the line right after it, where the block reads back after the sublist, in
-// the item.
+// down). The sublist ends in an empty item, which both writers write as its marker alone, and the
+// item's next block after a blank line, which keeps the item spread; the block reads back after
+// the sublist, in the item.
 for (const [seed, words, written] of [
-  ["- P\n\n  - k\n\n  y\n", ["k", "P"], "-\n  -\n  y\n"],
-  ["- P\n\n  - k\n\n  ```\n  c\n  ```\n", ["k", "P"], "-\n  -\n  ```\n  c\n  ```\n"],
-  ["- P\n\n  - Q\n\n    - k\n\n    y\n", ["k", "Q"], "- P\n\n  -\n    -\n    y\n"],
-  ["- w\n\n  - k\n\n  y\n", ["k"], "- w\n\n  -\n  y\n"],
+  ["- P\n\n  - k\n\n  y\n", ["k", "P"], "-\n  -\n\n  y\n"],
+  ["- P\n\n  - k\n\n  ```\n  c\n  ```\n", ["k", "P"], "-\n  -\n\n  ```\n  c\n  ```\n"],
+  ["- P\n\n  - Q\n\n    - k\n\n    y\n", ["k", "Q"], "- P\n\n  -\n    -\n\n    y\n"],
+  ["- w\n\n  - k\n\n  y\n", ["k"], "- w\n\n  -\n\n  y\n"],
 ] as const)
   addWithQuote({
     state: `${words.join(", then ")} deleted, leaving a sublist that ends in an empty item before the item's next block`,

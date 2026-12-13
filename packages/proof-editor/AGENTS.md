@@ -22,6 +22,7 @@ Dispatch's document editor.
 - `bun run lint`, run in `packages/proof-editor`, checks the package with Biome (`bunx biome check .`, the package script).
 
 - `bun run parity-fuzz`, run in `packages/proof-editor`, compares this package's markdown engine with the unpatched packages, which are its oracle, in two domains.
+  The oracle also carries the one correctness fix of the patches, micromark's pull request 273, from `scripts/parity-oracle/`, and the run refuses a workspace or an oracle without it.
   In the dependency domain, the patched dependencies must give each document's complete expected reading: the HTML, micromark events (kind, type and positions) and mdast tree that the unpatched packages give, also once remark-inline-links has run.
   Where an unquoted attribute value holds a `/` after its first character, that reading is the unpatched packages' reading of the document with each such `/` spelled as an ordinary value character, as `micromark-core-commonmark`'s CommonMark 0.31.2 correction reads it, with upstream's HTML block selection kept.
   In the effective-engine domain, the grammar the runtime registers, `htmlFlowStrict` among it, must give each generated later-slash construction its complete expected reading: the same spelling read by the unpatched packages with the runtime's extensions.

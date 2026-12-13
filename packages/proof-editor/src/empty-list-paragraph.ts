@@ -254,17 +254,6 @@ function endsInParagraph(block: FlowNode): boolean {
 }
 
 /**
- * Whether `block` is a list whose last item holds only a paragraph that the writer writes as
- * nothing (`isEmptyMdastParagraph`), which remark writes as its marker alone, a task's box left off
- * too.
- */
-function endsInEmptyItem(block: FlowNode): boolean {
-  if (block.type !== "list") return false;
-  const last = block.children.at(-1);
-  return last?.children.length === 1 && isEmptyMdastParagraph(last.children[0]);
-}
-
-/**
  * Whether `block`, written on the line right after a quote or a list, opens there as itself.
  * A list does, whatever its first line holds, since only a paragraph of the same block takes that
  * line as its own text; a table does not, since after a container its header row reads as one
@@ -323,18 +312,13 @@ function opensAfterContainer(block: FlowNode): boolean {
  * A spread item writes that blank line already, so the rule changes a tight one alone, which then
  * reads back spread, but in a quote where the blank line follows a sublist.
  *
- * Between a list that ends in an empty item (`endsInEmptyItem`) and the next block of the item
- * that holds the list, it writes no blank line, before any block.
- * goldmark, whose block parser the server builds before the one engine read with, ends every list
- * item around an empty item at a blank line after it, so the next block would read back outside the
- * item, and such a build, which a rollout or a rollback runs on the documents this writer saves,
- * refuses that Markdown; the engine keeps the block in the item.
- * On the line right after the empty item's bare marker, at the item's indent, every block opens as
- * the item's next block: the list ends in no paragraph that the line could continue, and the line
- * stands left of the empty item's content. `*\n  *\n  y` reads back as an item
- * holding a list of one empty item and then `y`, and `* w\n\n  *\n  y` as one holding `w` first,
- * so an empty first paragraph or words before the list make no difference.
- * The item then reads back tight where that blank line was all that spread it.
+ * After a list that ends in an empty item it adds nothing, before any block: remark writes the
+ * blank line of a spread item there, which the reader reads as that item's spread (in a quote, the
+ * quote's own rule decides), and writes a tight item's next block on the line right after the empty
+ * item's bare marker. On that line, at the item's indent, every block opens as the item's next
+ * block: the list ends in no paragraph that the line could continue, and the line stands left of
+ * the empty item's content. `*\n  *\n  y` reads back as a tight item holding a list of one empty
+ * item and then `y`, and `*\n  *\n\n  y` as the same item spread.
  *
  * Between a paragraph that holds text and the list right after it, it writes one blank line when
  * that list cannot interrupt a paragraph.
@@ -376,7 +360,6 @@ export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
     !opensAfterContainer(right)
   )
     return 1;
-  if (endsInEmptyItem(left)) return 0;
   if (left.type !== "paragraph" || right.type !== "list") return;
   if (right.ordered && (right.start ?? 1) !== 1) return 1;
   // The first item's first line is a bare marker when it still opens with an empty paragraph.
