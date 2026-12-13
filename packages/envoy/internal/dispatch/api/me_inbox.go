@@ -1402,26 +1402,27 @@ func meInboxTextOf(shape meInboxShape) *meInboxText {
 // read answers (meInboxWalkedEntries).
 //
 // Under a state the entries are the page's own rows in that state, read from the caches the page's
-// lists read (meInboxPageRows), and each row reads its own relations: the tuples between the
-// person's nodes and the node the row is (meInboxPageEntries). A relation out of the person is
-// read through graph_tuples_current on its whole key, one probe a person node, kind and row.
-// The row-comparison range keeps graph_tuples_current, where an equality probe can instead read
-// the person's other targets through graph_tuples_as_of_out. Reading from the row's node instead
-// reads every tuple pointing into the thread (meInboxPageEntries gives the measurements).
-// A relation into the person is read by graph_tuples_as_of_out from the row's node, whose own
-// tuples of a kind are few. The read into the person leaves out the `to_kind <> 'value'` test,
-// which every person node passes, so graph_tuples_as_of_in - keyed by the person, which read
-// all the person's tuples of a kind for each node it was asked about (the scale check, c-p99: 8,002
-// probes, 71 s of 74, for the person whose history is a hundred times the median) - is no index its
-// plan can take. So the relations cost the state's rows and not the person's history: every
-// dismissal appends a dismissed tuple and every Mark all read a read_through tuple for each thread
-// it marks (api/read_marks.go), and a walk of every tuple read all of them for every state. At 5,000
-// dismissed threads it read state=inbox in 71 ms and state=unread in 93 ms, against 12 ms and 11 ms
-// at 250, over the same rows in either state; reading that walk and keeping the state's nodes left
-// state=inbox at 89 ms, since the plan merged the two by sorting the whole walk
-// (TestTheOneReadsInboxStatesDoNotGrowWithTheDismissedHistory holds the keyed reads to the 250's
-// figures at 5,000). The counts are the entries', each a row of the state, so they too read the
-// state's rows and no tuple past their relations.
+// lists read (meInboxPageRows), and only those rows' relations are read: the tuples between the
+// person's nodes and the nodes the rows are (meInboxPageEntries). A relation kind of which the
+// person's node holds no more tuples than the page has rows is read whole, once; any other is read
+// for each row. Out of the person that read is one probe of graph_tuples_current on the whole key,
+// a person node, kind and row. The row-comparison range keeps graph_tuples_current, where an
+// equality probe can instead read the person's other targets through graph_tuples_as_of_out.
+// Reading from the row's node instead reads every tuple pointing into the thread
+// (meInboxPageEntries gives the measurements). Into the person that read is
+// graph_tuples_as_of_out from the row's node, whose own tuples of a kind are few. It leaves out the
+// `to_kind <> 'value'` test, which every person node passes, so graph_tuples_as_of_in - keyed by
+// the person, which read all the person's tuples of a kind for each node it was asked about (the
+// scale check, c-p99: 8,002 probes, 71 s of 74, for the person whose history is a hundred times the
+// median) - is no index its plan can take. So the relations cost the state's rows and not the
+// person's history: every dismissal appends a dismissed tuple and every Mark all read a
+// read_through tuple for each thread it marks (api/read_marks.go), and a walk of every tuple read
+// all of them for every state. At 5,000 dismissed threads it read state=inbox in 71 ms and
+// state=unread in 93 ms, against 12 ms and 11 ms at 250, over the same rows in either state;
+// reading that walk and keeping the state's nodes left state=inbox at 89 ms, since the plan merged
+// the two by sorting the whole walk (TestTheOneReadsInboxStatesDoNotGrowWithTheDismissedHistory
+// holds the keyed reads to the 250's figures at 5,000). The counts are the entries', each a row of
+// the state, so they too read the state's rows and no tuple past their relations.
 //
 // Under state=dismissed the page's rows are read from their keys (page_keys,
 // meInboxDismissedKeys): the first offset + limit + 1 of the state's rows, in the order the page
@@ -1628,16 +1629,28 @@ func meInboxWalkedEntries(shape meInboxShape, atHorizon string, readKind func(st
 }
 
 // meInboxPageEntries is the entries of a shape with a state, the CTEs that follow page_rows through
-// entries: each of the page's rows, a node once (meInboxPageRows), with the relation kinds that tie
-// its node to the person, read by a lateral over that row alone (rel). The kinds that touch each of
-// the person's nodes at each end are listed once for the request (kind_lists_in, kind_lists_out, of
-// the kinds readKind reads), materialized so the lateral of every row reads the one list rather
-// than aggregate the skip again. For each of the person's nodes - their own and each session proved
-// theirs - each kind out of it is unnested and read through graph_tuples_current on its whole key,
-// one probe a person node, kind and row (graphstore.CurrentRelationRead). The relation into the
-// person is read by graph_tuples_as_of_out from the row's node (from_kind, from_id), with
-// `kind = any(...)`, through graphstore.CurrentTupleRead. Both reads cut the tuples above the
-// horizon before taking the newest tuple of each relation, and keep only asserted answers after.
+// entries: each of the page's rows the caller may see, a node once (visible_rows, meInboxPageRows),
+// with the relation kinds that tie its node to the person. The visibility predicate reads the row's
+// own node, so a row the caller may not see is left out before its relations are read and the
+// entries are counted.
+//
+// The relation kinds that touch each of the person's nodes - their own and each session proved
+// theirs - at each end (kinds_in, kinds_out, of the kinds readKind reads) are read in one of two
+// ways (kind_reads). A kind of which the person's node holds no more tuples at that end than the
+// page has rows is read whole: every tuple of that kind at the person's node, the newest of each
+// relation (graphstore.CurrentTupleRead), into the node through graph_tuples_as_of_in and out of it
+// through an index led by the node. Any other kind is read for each row: the relation into the
+// person from the row's node through graph_tuples_as_of_out, with `kind = any(...)`
+// (kind_lists_in), and the relation out of the person by one probe of graph_tuples_current on the
+// whole key, a person node, kind and row (graphstore.CurrentRelationRead, kind_lists_out). The
+// count that chooses stops one tuple past the page's rows, so a whole read never reads more tuples
+// than the page has rows, and the person's history past that is read neither way. A whole read is
+// one index range where a read for each row is an index descent a row: on c-p99's corpus the heavy
+// history's page of 4,001 rows read its two kinds out of the person whole, in place of 8,002
+// probes, and its statement ran in 129.8 ms against 171.9 ms (execution p50, timing off). Every
+// read cuts the tuples above the horizon before taking the newest tuple of each relation, and keeps
+// only asserted answers after, so a retraction hides its relation rather than exposing an older
+// assertion.
 //
 // Under the statistics autoanalyze left on the Dismissed view's browser fixture, the generic
 // plan estimated one tuple a node and chose graph_tuples_as_of_out for the outbound equalities,
@@ -1649,57 +1662,98 @@ func meInboxWalkedEntries(shape meInboxShape, atHorizon string, readKind func(st
 // the row's node through graph_tuples_as_of_in instead read every tuple pointing into each thread
 // and increased the heavy history's read from 298–382 ms to 523–615 ms.
 //
-// A row's relations are each kind and end once, with the newest moment over all of the person's
-// nodes, ordered by kind and then end as the read with no state orders them
-// (meInboxWalkedEntries), and none for a node that is one of the person's own. The lateral is an
-// aggregate with no group, so it answers one row however few relations it finds: null arrays for
-// none, which the entry answers empty and a request narrowed by relation kind reads as holding none
-// of its kinds. Each row's relations are read off the index by their whole key or the row's own
-// node: the page is neither joined to a walk of the whole person, which the generic plan looped
-// over for each row (meInboxWalkedEntries), nor grouped with one, which sorted every relation
-// beside every row of the page. The visibility predicate reads the row's own node, so a row the
-// caller may not see is left out before the entries are counted.
+// The relations are grouped once (tied): each node's kinds and ends once, with the newest moment
+// over all of the person's nodes, ordered by kind and then end as the read with no state orders
+// them (meInboxWalkedEntries), and none for a node that is one of the person's own. The page's
+// rows are put beside the groups by a full join, which Postgres runs only as a hash or a merge
+// join, under a filter on the page's side that is not strict, so Postgres cannot make it a left
+// join: under a left join the generic plan, which takes either side to hold a row or two, may loop
+// over every group for each row. A row with no relation is an entry of empty arrays, which a
+// request narrowed by relation kind reads as holding none of its kinds. The grouping, the join and
+// the whole reads' choice of the newest tuple compare node ids in the C collation: equal ids are
+// equal in either collation, and the database's compares text far more slowly than bytes.
 func meInboxPageEntries(atHorizon string, readKind func(string) string) string {
-	inbound := `t.from_kind = p.node_kind and t.from_id = p.node_id and t.kind = any(k.kinds)
-				and t.to_kind = k.node_kind and t.to_id = k.node_id and ` + atHorizon
-	kinds := func(name, from string) string {
+	whole := func(narrow string) string {
+		return `(select count(*) from (select from graph_tuples t where ` + narrow + `
+		            limit s.entries + 1) held) <= s.entries`
+	}
+	lists := func(name, direction string) string {
 		return name + `(node_kind, node_id, kinds) as materialized (
-		select k.node_kind, k.node_id, array_agg(k.kind) from ` + from + ` k where ` + readKind("k.kind") + `
-		group by k.node_kind, k.node_id
+		select r.node_kind, r.node_id, array_agg(r.kind) from kind_reads r
+		where r.direction = '` + direction + `' and not r.whole
+		group by r.node_kind, r.node_id
 	),`
 	}
 	return `
-	` + kinds("kind_lists_in", "kinds_in") + `
-	` + kinds("kind_lists_out", "kinds_out") + `
+	visible_rows(node_kind, node_id, page, moment, agent_session, agent) as materialized (
+		select p.node_kind, p.node_id, p.page, p.moment, p.agent_session, p.agent
+		from page_rows p
+		where ` + meInboxVisible("p.node_kind", "p.node_id") + `
+	),
+	page_size(entries) as materialized (
+		select count(*) from visible_rows
+	),
+	kind_reads(node_kind, node_id, kind, direction, whole) as materialized (
+		select k.node_kind, k.node_id, k.kind, '` + meInboxInbound + `',
+		       ` + whole(`t.to_kind = k.node_kind and t.to_id = k.node_id and t.kind = k.kind and t.to_kind <> '`+graphstore.KindValue+`'`) + `
+		from kinds_in k cross join page_size s
+		where ` + readKind("k.kind") + `
+		union all
+		select k.node_kind, k.node_id, k.kind, '` + meInboxOutbound + `',
+		       ` + whole(`t.from_kind = k.node_kind and t.from_id = k.node_id and t.kind = k.kind`) + `
+		from kinds_out k cross join page_size s
+		where ` + readKind("k.kind") + `
+	),
+	` + lists("kind_lists_in", meInboxInbound) + `
+	` + lists("kind_lists_out", meInboxOutbound) + `
+	related(node_kind, node_id, kind, direction, at) as (
+		select stated.from_kind, stated.from_id, r.kind, r.direction, stated.at
+		from kind_reads r
+		cross join lateral (` + graphstore.CurrentTupleRead(`t.from_id collate "C", t.from_kind collate "C"`, `t.from_kind, t.from_id, t.at, t.asserted`,
+		`t.to_kind = r.node_kind and t.to_id = r.node_id and t.kind = r.kind and t.to_kind <> '`+graphstore.KindValue+`' and `+atHorizon) + `) stated
+		where r.direction = '` + meInboxInbound + `' and r.whole and stated.asserted
+		union all
+		select p.node_kind, p.node_id, stated.kind, '` + meInboxInbound + `', stated.at
+		from visible_rows p
+		cross join kind_lists_in k
+		cross join lateral (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind`, `t.kind, t.at, t.asserted`,
+		`t.from_kind = p.node_kind and t.from_id = p.node_id and t.kind = any(k.kinds)
+				and t.to_kind = k.node_kind and t.to_id = k.node_id and `+atHorizon) + `) stated
+		where stated.asserted
+		union all
+		select stated.to_kind, stated.to_id, r.kind, r.direction, stated.at
+		from kind_reads r
+		cross join lateral (` + graphstore.CurrentTupleRead(`t.to_id collate "C", t.to_kind collate "C"`, `t.to_kind, t.to_id, t.at, t.asserted`,
+		`t.from_kind = r.node_kind and t.from_id = r.node_id and t.kind = r.kind
+				and t.to_kind <> '`+graphstore.KindValue+`' and `+meInboxOutOfPerson+` and `+atHorizon) + `) stated
+		where r.direction = '` + meInboxOutbound + `' and r.whole and stated.asserted
+		union all
+		select p.node_kind, p.node_id, kk.kind, '` + meInboxOutbound + `', stated.at
+		from visible_rows p
+		cross join kind_lists_out k
+		cross join lateral unnest(k.kinds) kk(kind)
+		cross join lateral (` + graphstore.CurrentRelationRead(`k.node_kind`, `k.node_id`, `kk.kind`, `p.node_kind`, `p.node_id`, `t.at, t.asserted`, atHorizon) + `) stated
+		where stated.asserted
+	),
+	tied(node_kind, node_id, kinds, directions, ats) as (
+		select g.node_kind, g.node_id,
+		       array_agg(g.kind order by g.kind, g.direction), array_agg(g.direction order by g.kind, g.direction),
+		       array_agg(g.at order by g.kind, g.direction)
+		from (
+			select r.node_id collate "C" as node_id, r.node_kind collate "C" as node_kind, r.kind, r.direction, max(r.at) as at
+			from related r
+			where (r.node_kind, r.node_id) not in (select kind, id from person_nodes)
+			group by r.node_id collate "C", r.node_kind collate "C", r.kind, r.direction
+		) g
+		group by g.node_id, g.node_kind
+	),
 	entries as (
 		select p.node_kind, p.node_id, p.moment,
-		       coalesce(rel.kinds, '{}') as kinds, coalesce(rel.directions, '{}') as directions, coalesce(rel.ats, '{}') as ats,
+		       coalesce(r.kinds, '{}') as kinds, coalesce(r.directions, '{}') as directions, coalesce(r.ats, '{}') as ats,
 		       p.page, p.agent_session, p.agent
-		from page_rows p
-		cross join lateral (
-			select array_agg(tied.kind order by tied.kind, tied.direction) as kinds,
-			       array_agg(tied.direction order by tied.kind, tied.direction) as directions,
-			       array_agg(tied.at order by tied.kind, tied.direction) as ats
-			from (
-				select walked.kind, walked.direction, max(walked.at) as at
-				from (
-					select stated.kind, '` + meInboxInbound + `' as direction, stated.at
-					from kind_lists_in k
-					cross join lateral (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind`, `t.from_kind, t.from_id, t.kind, t.at, t.asserted`, inbound) + `) stated
-					where stated.asserted
-					union all
-					select stated.kind, '` + meInboxOutbound + `', stated.at
-					from kind_lists_out k
-					cross join lateral unnest(k.kinds) kk(kind)
-					cross join lateral (` + graphstore.CurrentRelationRead(`k.node_kind`, `k.node_id`, `kk.kind`, `p.node_kind`, `p.node_id`, `t.kind, t.at, t.asserted`, atHorizon) + `) stated
-					where stated.asserted
-				) walked
-				where (p.node_kind, p.node_id) not in (select kind, id from person_nodes)
-				group by walked.kind, walked.direction
-			) tied
-		) rel
-		where (` + meInboxKindsParam + `::text[] is null or rel.kinds is not null)
-		  and ` + meInboxVisible("p.node_kind", "p.node_id") + `
+		from (select true as listed, v.* from visible_rows v) p
+		full join tied r on r.node_id = p.node_id collate "C" and r.node_kind = p.node_kind collate "C"
+		where coalesce(p.listed, false) and (` + meInboxKindsParam + `::text[] is null or r.kinds is not null)
 	),`
 }
 
@@ -1908,8 +1962,8 @@ func meInboxDismissedKeys(shape meInboxShape, atHorizon string) string {
 const meInboxDismissedLimit = meInboxOffset + `::bigint + ` + meInboxLimit + `::bigint + 1`
 
 // meInboxDismissedMatches is whether an arm's row, its node named by kind and id, holds a current
-// relation of one of the request's kinds at the horizon, read as meInboxPageEntries reads the
-// row's relations and stopped at the first. It is tested before each arm's cut, so the cut counts
+// relation of one of the request's kinds at the horizon, read as meInboxPageEntries reads a kind
+// for each row and stopped at the first. It is tested before each arm's cut, so the cut counts
 // only rows the entries keep and a newer row that holds none hides no older one that does; a
 // sparse selector may probe many keys before the cut fills.
 func meInboxDismissedMatches(kind, id, atHorizon string) string {

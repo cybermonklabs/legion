@@ -753,8 +753,9 @@ func TestDismissedPagesFromItsCursor(t *testing.T) {
 // of two would skip a row or answer one twice. Each page's total is the page it answers, only a
 // page that more rows follow names a cursor, and a cursor that names no thread or Agent root is
 // refused there. Each entry a page answers carries the relations the walk of every relation (the
-// read with no state) gives its node, its dismissal among them. Under this state each page row
-// reads only its own node's relations (meInboxPageEntries).
+// read with no state) gives its node, its dismissal among them. Under this state the read reads
+// relations only for the page's rows, and no more tuples of a kind than the page has rows
+// (meInboxPageEntries).
 func TestTheOneReadsDismissedViewPagesFromItsCursor(t *testing.T) {
 	// Not parallel: it reads GET /api/v1/me/inbox for what its writes through the routes stated,
 	// and that read answers only what stands at or below the event horizon (sinceHorizon), which a
