@@ -17,12 +17,14 @@
 #
 # Acquisition RUNs keep network; all other RUNs use --network=none, including publishing builds.
 # Fetches verify their bytes against the declared SHA-256, commit, module sum or committed lock
-# before use. One binding remains incomplete: the go-modules download's .info files. The tar stage
-# takes its Alpine packages from the tar-build image's digest and fetches none.
+# before use; proxy-verify checks the go-modules download's .info files, which go.sum does not
+# bind, against packages/daemon/docker/go-proxy-info.lock. The tar stage takes its Alpine packages
+# from the tar-build image's digest and fetches none.
 # Mixed RUNs separate acquisition from offline configuration and assertions.
 # Corepack's pnpm/yarn calls are the one fetch-assertion, bound to ARG COREPACK_PNPM and
-# ARG COREPACK_YARN. The runtime-base offline RUN probes snapshot.debian.org with
-# packages/envoy/docker/netprobe.sh, so a build also checks that its network mode holds.
+# ARG COREPACK_YARN. The runtime-base offline RUN probes snapshot.debian.org, and the agent-browser
+# placement probes github.com, with packages/envoy/docker/netprobe.sh, so a build also checks that
+# its network mode holds.
 #
 # Contents: pinned Bun; the Go `legion` (packages/daemon) compiled from this checkout at go.work's
 # Go version, static, at /opt/legion/bin/legion (one binary: worker-shim, launcher, workspace-init,
@@ -1272,7 +1274,8 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # and the wrapper's and no other of this stage. The first, the acquisition, fetches the release's
 # linux-x64 binary and the registry tarball of the npm package agent-browser, and checks them
 # against AGENT_BROWSER_SHA256 and AGENT_BROWSER_PACKAGE_SHA512 (the ARG block says where each
-# comes from) before it installs either; the RUN after it has no network.
+# comes from) before it installs either; the RUN after it has no network and starts with
+# netprobe.sh, which shows in the build log that it cannot reach github.com.
 # /opt/agent-browser takes that package's own bin/<binary> layout: the binary at
 # bin/agent-browser-linux-x64, and the package's skill-data/ and skills/ beside bin/, in the
 # directory the binary reads them from, its own directory's parent (find_package_root,
@@ -1303,7 +1306,9 @@ RUN set -eu; \
       "$a11y/LICENSE-axe-core.txt" "$a11y/LICENSE-axe-core-THIRD-PARTY.txt"; \
     install -m 0755 "$t/agent-browser" /opt/agent-browser/bin/agent-browser-linux-x64; \
     mv "$t/package/LICENSE" "$t/package/skill-data" "$t/package/skills" /opt/agent-browser/
-RUN --network=none set -eu; \
+RUN --network=none --mount=type=bind,source=packages/envoy/docker/netprobe.sh,target=/tmp/netprobe.sh \
+    set -eu; \
+    sh /tmp/netprobe.sh github.com 443; \
     t=/tmp/agent-browser; a11y=package/cli/src/native/a11y; \
     test -s /opt/agent-browser/skill-data/core/SKILL.md; \
     chmod -R a+rX,go-w /opt/agent-browser; \
