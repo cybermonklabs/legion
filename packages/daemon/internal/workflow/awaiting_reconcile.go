@@ -21,7 +21,7 @@ import (
 // awaiting_person, or, when a person already acted after its wait would begin, gives its
 // architect the resume task where it stands. It also answers each root waiting on a person whose
 // design gate is open (answerOpenGates). It reads only the record, so the same record gives the
-// same decision, and admission calls it on every pass (Admission.promoteHolds): a guard that
+// same decision, and admission calls it on every pass (admit.operation.promoteHolds): a guard that
 // clears on any path — a member leaving, a claim released, the label put back, the architect's
 // start taken — is seen at the next fact. issues is the caller's snapshot of project's records
 // (admission's LiveIssues, which names the project), and held names each root the caller still
