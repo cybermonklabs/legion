@@ -40,4 +40,3 @@ func (s *server) putDeliveryRankOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	s.writeDeliveryRankOrder(w, r, actor, &setting)
 }
-
