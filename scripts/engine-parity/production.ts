@@ -58,6 +58,7 @@ import type { Subprocess } from "bun";
 import { Counts, type RecordResult } from "./counts.ts";
 import { gate, query, ReadFailed, StatementTimeout } from "./database.ts";
 import { lines as fileLines } from "./jsonl.ts";
+import { writeMixedInputs } from "./mixed-inputs.ts";
 import { computationKey } from "./reuse.ts";
 import { DONE, READY } from "./serve.ts";
 
@@ -147,6 +148,7 @@ type ClassName = (typeof CLASSES)[number];
 const STEPS = [
   "base",
   "candidate",
+  "mixed",
   "browser",
   "cutBase",
   "cutHead",
@@ -436,6 +438,7 @@ function identity(): Record<string, string> {
         "dump_test.go",
         "ops/docs_dump_test.go",
         "fixtures/html-replacement.jsonl",
+        "mixed-inputs.ts",
       ]),
       ...(["replacement-reference", "replacement-candidate"] as const).flatMap(
         (option): [string, string][] => {
@@ -621,6 +624,7 @@ async function plan(id: Record<string, string>): Promise<Checkpoint> {
     steps: {
       base: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
       candidate: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
+      mixed: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
       browser: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
       cutBase: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
       cutHead: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
@@ -761,6 +765,8 @@ class Pipeline {
         stage === 2
           ? goDump("candidate", values["head-test"] as string)
           : engineDump("candidate", values.root as string),
+      // Main's dump of the bytes the head stores each text as (mixed-inputs.ts).
+      mixed: goDump("mixed", values["base-test"] as string),
       // The base engine's dump answers only the trees the comparison takes from it (compare.ts,
       // readTree): its strict and display reads. ENGINE_PARITY_BROWSER_READS=all dumps it whole.
       browser: engineDump(
@@ -1148,11 +1154,24 @@ async function runChunk(pipeline: Pipeline, chunk: Chunk) {
   if (chunk.fresh.length > 0) {
     const file = (name: string) => join(chunk.dir, name);
     const inputs = file("dump-inputs.jsonl");
-    const { base, candidate, browser, cutBase, cutHead, specBase, specOutline, specHead, compare } =
-      pipeline.servers;
+    const {
+      base,
+      candidate,
+      mixed,
+      browser,
+      cutBase,
+      cutHead,
+      specBase,
+      specOutline,
+      specHead,
+      compare,
+    } = pipeline.servers;
     const cpu = {
       base: await base.call({ in: inputs, out: file("base.jsonl") }),
       candidate: await candidate.call({ in: inputs, out: file("candidate.jsonl") }),
+      mixed: writeMixedInputs(inputs, file("candidate.jsonl"), file("mixed-inputs.jsonl"))
+        ? await mixed.call({ in: file("mixed-inputs.jsonl"), out: file("mixed.jsonl") })
+        : 0,
       browser: await browser.call({ in: inputs, out: file("browser.jsonl") }),
       cutBase: await cutBase.call({ in: inputs, out: file("base-cuts.jsonl") }),
       cutHead: await cutHead.call({ in: inputs, out: file("head-cuts.jsonl") }),
@@ -1169,6 +1188,7 @@ async function runChunk(pipeline: Pipeline, chunk: Chunk) {
         browser: file("browser.jsonl"),
         cutReference: file("base-cuts.jsonl"),
         cutCandidate: file("head-cuts.jsonl"),
+        ...(existsSync(file("mixed.jsonl")) ? { mixed: file("mixed.jsonl") } : {}),
         specReference: file("base-spec.jsonl"),
         specCandidate: file("head-spec.jsonl"),
         resultsOut: file("results.jsonl"),

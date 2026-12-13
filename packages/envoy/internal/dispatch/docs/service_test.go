@@ -484,7 +484,7 @@ func contentRowsPastLatestVersion(t *testing.T, database *store.Store, artifactI
 // renderer's spelling of a document, and a test that stores one this build does not write holds
 // at every renderer version, this one and the next.
 const (
-	looseList          = "- first\n\n- second\n\n- third\n"
+	looseList          = "* first\n\n* second\n\n* third\n"
 	respelledLooseList = "- first\n- second\n\n- third\n"
 )
 
@@ -839,10 +839,10 @@ func TestSetAskBlockTextRefusesEveryEditOfAnAskBreakingItsContentRule(t *testing
 	for name, test := range map[string]struct {
 		block, quoted, kind string
 	}{
-		"second list":              {"- Defer: Wait a week\n", `"- Defer: Wait a week"`, "bullet_list"},
-		"repeated label":           {"- Ship: Only on Fridays\n", `"- Ship: Only on Fridays"`, "bullet_list"},
-		"nested sub-item":          {"- Defer: Wait a week\n  - only if finance agrees\n", `"- Defer: Wait a week\n  - only if finance agrees"`, "bullet_list"},
-		"second item paragraph":    {"- Defer: Wait a week\n\n  Finance must sign off first.\n", `"- Defer: Wait a week\n\n  Finance must sign off first."`, "bullet_list"},
+		"second list":              {"- Defer: Wait a week\n", `"* Defer: Wait a week"`, "bullet_list"},
+		"repeated label":           {"- Ship: Only on Fridays\n", `"* Ship: Only on Fridays"`, "bullet_list"},
+		"nested sub-item":          {"- Defer: Wait a week\n  - only if finance agrees\n", `"* Defer: Wait a week\n  * only if finance agrees"`, "bullet_list"},
+		"second item paragraph":    {"- Defer: Wait a week\n\n  Finance must sign off first.\n", `"* Defer: Wait a week\n\n  Finance must sign off first."`, "bullet_list"},
 		"paragraph after the list": {"Stray words after the list\n", `"Stray words after the list"`, "paragraph"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -886,8 +886,8 @@ func TestSetAskBlockTextRefusalOfATwoListAskQuotesEveryBlock(t *testing.T) {
 		`the ask-edit route does not rebuild a decision that breaks its content rule, so delete the blocks to drop, all in one document edit (dispatch doc-edit, deleting a block by its id; one edit holding one delete per block), which keeps the question's paragraphs and the first list after them, and keeps the same of every decision nested in the blocks it keeps, deleting whole a nested decision the rule leaves nothing of; ` +
 		`the blocks to delete are ` + ids[2] + `; then edit the ask; its blocks are: ` +
 		`block ` + ids[0] + ` (paragraph) reads "Should we ship?"; ` +
-		`block ` + ids[1] + ` (bullet_list) reads "- Ship: Release it\n- Hold: Wait for review"; ` +
-		`block ` + ids[2] + ` (bullet_list) reads "- Defer: Wait a week\n  - only if finance agrees"`
+		`block ` + ids[1] + ` (bullet_list) reads "* Ship: Release it\n* Hold: Wait for review"; ` +
+		`block ` + ids[2] + ` (bullet_list) reads "* Defer: Wait a week\n  * only if finance agrees"`
 	err := sendAskOptions(service, artifactID, AskBlockEdit{Urgency: new("high")})
 	if err == nil || err.Error() != want {
 		t.Fatalf("refusal =\n%v\nwant\n%s", err, want)
@@ -1292,7 +1292,7 @@ func TestEditAskOfAnEmptyQuestionNamesTheStep(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(markdown, "![a photo](/photo.png)\n\nShould we ship?\n\n- ") {
+		if !strings.Contains(markdown, "![a photo](/photo.png)\n\nShould we ship?\n\n* ") {
 			t.Fatalf("the decision after the insert = %q, want the image, then the question, then its options", markdown)
 		}
 	})
@@ -2222,8 +2222,8 @@ func heldBackRefusal(t *testing.T, tree *pmdoc.Node) string {
 		`deleting blocks of this decision leaves every decision it changes readable: ` +
 		heldBackByItsHolder + `; its blocks are: ` +
 		`block ` + ids[0] + ` (paragraph) reads "Which day?"; ` +
-		`block ` + ids[1] + ` (bullet_list) reads "- Monday"; ` +
-		`block ` + ids[2] + ` (bullet_list) reads "- Tuesday"`
+		`block ` + ids[1] + ` (bullet_list) reads "* Monday"; ` +
+		`block ` + ids[2] + ` (bullet_list) reads "* Tuesday"`
 }
 
 // assertHeldPairRepaired checks both decisions of the held pair read as decisions, settlement
@@ -2767,7 +2767,7 @@ func TestSetAskBlockTextRefusalBeforeBlockIDsSettleNamesNoDelete(t *testing.T) {
 			if strings.Contains(reason, "the blocks to delete are") || strings.Contains(reason, "delete the blocks") {
 				t.Fatalf("err = %v, want it to name no block to delete", err)
 			}
-			if !strings.Contains(reason, `reads "- Defer: Wait a week"`) || !strings.Contains(reason, `reads "Should we ship?"`) {
+			if !strings.Contains(reason, `reads "* Defer: Wait a week"`) || !strings.Contains(reason, `reads "Should we ship?"`) {
 				t.Fatalf("err = %v, want every block quoted", err)
 			}
 			settleCurrentGeneration(t, service, artifactID)
@@ -6860,15 +6860,16 @@ func TestEditedLegacyTableCellPipeDocumentSettlesOnce(t *testing.T) {
 		t.Fatalf("seed legacy canonical markdown: %v", err)
 	}
 	const edited = "| header |\n| :--- |\n| `one\\|three` |\n"
-	if got, err := joinedReplaceText(service, artifactID, edited, model.Actor{Kind: "user", ID: "alice"}); err != nil || got != edited {
-		t.Fatalf("edit legacy document = %q (%v), want %q", got, err, edited)
+	const stored = "| header       |\n| :----------- |\n| `one\\|three` |\n"
+	if got, err := joinedReplaceText(service, artifactID, edited, model.Actor{Kind: "user", ID: "alice"}); err != nil || got != stored {
+		t.Fatalf("edit legacy document = %q (%v), want %q", got, err, stored)
 	}
-	waitForPersistedProofText(t, service.store, artifactID, edited)
+	waitForPersistedProofText(t, service.store, artifactID, stored)
 
 	settleCurrentGeneration(t, service, artifactID)
 	assertTableCellPipeVersionAndEventCounts(t, service.store, artifactID, 2, 1)
-	if got, err := service.Text(context.Background(), artifactID); err != nil || got != edited {
-		t.Fatalf("settled edited text = %q (%v), want %q", got, err, edited)
+	if got, err := service.Text(context.Background(), artifactID); err != nil || got != stored {
+		t.Fatalf("settled edited text = %q (%v), want %q", got, err, stored)
 	}
 
 	settleCurrentGeneration(t, service, artifactID)
@@ -6904,7 +6905,7 @@ func TestOpeningLegacyTableCellPipeDocumentDoesNotSettle(t *testing.T) {
 	`, artifactID, "| header |\n| :--- |\n| `one|two` |\n"); err != nil {
 		t.Fatalf("seed legacy canonical markdown: %v", err)
 	}
-	if got, err := service.Text(context.Background(), artifactID); err != nil || got != "| header |\n| :--- |\n| `one\\|two` |\n" {
+	if got, err := service.Text(context.Background(), artifactID); err != nil || got != "| header     |\n| :--------- |\n| `one\\|two` |\n" {
 		t.Fatalf("open legacy document = %q (%v)", got, err)
 	}
 	state := service.room(artifactID)

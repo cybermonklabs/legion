@@ -155,3 +155,24 @@ export function mainRefusals(
   }
   return out;
 }
+
+/** The mixed build: each class whose words main refuses the head's stored bytes of a text with,
+ *  in a read that is not a display read (mixed-inputs.ts), and whether main also refused the
+ *  original text with them. Both maps are keyed by field name. */
+export function mixedBuild(
+  original: Record<string, FieldAnswer | undefined>,
+  headBytes: Record<string, FieldAnswer | undefined>
+): [string, boolean][] {
+  const reads = (answers: Record<string, FieldAnswer | undefined>) =>
+    Object.entries(answers)
+      .filter(([field]) => field.startsWith("read:") && !field.startsWith("read:display"))
+      .map(([, answer]) => answer);
+  const out: [string, boolean][] = [];
+  for (const { name, words } of MAIN_REFUSAL_CLASSES) {
+    const refused = (answer: FieldAnswer | undefined) =>
+      words.some((phrase) => answer?.refusal?.message.includes(phrase) ?? false);
+    if (!reads(headBytes).some(refused)) continue;
+    out.push([name, reads(original).some(refused)]);
+  }
+  return out;
+}

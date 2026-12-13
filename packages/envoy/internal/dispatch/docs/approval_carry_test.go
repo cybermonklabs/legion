@@ -29,8 +29,8 @@ var expectedAskServerAttributes = [...]string{
 }
 
 // decisionBlockFixture reads one of the decision-block fixtures the browser's line-based cut uses
-// (packages/contracts/fixtures/decision-blocks), and checks it is written as pmdoc.Render writes
-// it, so a stored version of it reads back byte for byte.
+// (packages/contracts/fixtures/decision-blocks), and checks that pmdoc.Render's writing of it
+// reads back to the same tree, block ids, attributes and marks included.
 func decisionBlockFixture(t *testing.T, name string) string {
 	t.Helper()
 	content, err := os.ReadFile("../../../../contracts/fixtures/decision-blocks/" + name)
@@ -38,16 +38,13 @@ func decisionBlockFixture(t *testing.T, name string) string {
 		t.Fatalf("read fixture %s: %v", name, err)
 	}
 	markdown := string(content)
-	tree, err := pmdoc.Parse(markdown)
-	if err != nil {
-		t.Fatalf("parse fixture %s: %v", name, err)
-	}
+	tree := identifiedFixture(t, markdown)
 	rendered, err := pmdoc.Render(tree)
 	if err != nil {
 		t.Fatalf("render fixture %s: %v", name, err)
 	}
-	if rendered != markdown {
-		t.Fatalf("fixture %s is not written as pmdoc.Render writes it; rendered:\n%s", name, rendered)
+	if !identifiedFixture(t, rendered).EqualWithBlockIDs(tree) {
+		t.Fatalf("fixture %s does not read back from pmdoc.Render's writing of it; rendered:\n%s", name, rendered)
 	}
 	return markdown
 }
@@ -82,7 +79,7 @@ const (
 	ownDecided    = ownAnswered + ` selected="[&#x22;East&#x22;]" answer="The quiet one first."}` + "\n"
 	ownWithheld   = ownAnswered + "}\n"
 	ownBare       = `:::ask{#own urgency="low" multiple="false"}` + "\n"
-	ownBody       = "Which region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
+	ownBody       = "Which region goes first?\n\n* East: The quiet one.\n* West: The busy one.\n:::\n"
 	openDirective = `:::ask{#open urgency="med" multiple="false" state="open"}` + "\n"
 	openBare      = `:::ask{#open urgency="med" multiple="false"}` + "\n"
 	openBody      = "How many regions take the first wave?\n:::\n"
@@ -377,11 +374,11 @@ func TestCarryVerdictOverTheApprovedAndTheNewVersion(t *testing.T) {
 func TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval(t *testing.T) {
 	t.Parallel()
 	const prose = "# Rollout\n\nThe service ships behind a flag.\n\n"
-	const waveBody = "How many regions take the first wave?\n\n- One: One region.\n- Two: Two regions.\n:::\n"
+	const waveBody = "How many regions take the first wave?\n\n* One: One region.\n* Two: Two regions.\n:::\n"
 	own := ownWithheld + ownBody
 	waveOpen := `:::ask{#wave urgency="med" multiple="false"}` + "\n" + waveBody
 	waveAnswered := `:::ask{#wave urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="2026-10-03T10:00:00Z"}` + "\n" + waveBody
-	waveReworded := `:::ask{#wave urgency="med" multiple="false"}` + "\nHow many regions go first?\n\n- One: One region.\n- Two: Two regions.\n:::\n"
+	waveReworded := `:::ask{#wave urgency="med" multiple="false"}` + "\nHow many regions go first?\n\n* One: One region.\n* Two: Two regions.\n:::\n"
 	waveResolved := `:::ask{#wave urgency="med" multiple="false" state="resolved"}` + "\n" + waveBody
 	waveOpenInStep := `:::ask{#wave urgency="med" multiple="false" state="open"}` + "\n" + waveBody
 	approvers := map[string]bool{"wave": true}
@@ -399,7 +396,7 @@ func TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval(t *testing.
 		return strings.Join(lines, "\n") + "\n"
 	}
 	called := func(markdown string) string {
-		return `::::callout{#holder kind="note" title=""}` + "\n" + markdown + "::::\n"
+		return `::::callout{#holder kind="note" title}` + "\n" + markdown + "::::\n"
 	}
 	parse := func(markdown string) *pmdoc.Node {
 		t.Helper()

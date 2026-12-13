@@ -17,7 +17,7 @@ import (
 
 // misreadSpelled writes a strong x between an emphasised opening bracket and a y under both
 // emphasis and strong. Its character reference lets the fused delimiter run close and open.
-const misreadSpelled = "*(***&#120;*y***"
+const misreadSpelled = "*(***&#x78;*y***"
 
 var misreadReplace = model.EditOp{Op: "replace", Find: "Before.", With: misreadSpelled}
 
@@ -158,7 +158,7 @@ func TestAnEditBesideABlockThatAlreadyReadsBackOtherwiseIsStoredAndLogsTheBlock(
 	if strings.Count(lines, excusedBlockMessage) != 1 || !strings.Contains(lines, want) || strings.Contains(lines, "Body.") || strings.Contains(lines, "Changed.") || strings.Contains(lines, "two") {
 		t.Fatalf("the stale block's warning = %q, want one text-free warning with %s", lines, want)
 	}
-	if got := documentText(t, service, artifactID); got != "- Changed.\n- two\n" {
+	if got := documentText(t, service, artifactID); got != "* Changed.\n* two\n" {
 		t.Fatalf("the stored edit = %q, want the changed first item and unchanged second item", got)
 	}
 	if spread := liveTree(t, service, artifactID).Children[0].Children[1].Attrs.Core.(pmdoc.ListItemAttrs).Spread; spread != pmdoc.Some(true) {

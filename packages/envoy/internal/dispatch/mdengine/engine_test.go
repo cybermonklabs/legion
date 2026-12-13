@@ -264,29 +264,57 @@ func quotedCodeDocument(t *testing.T, depth, lines int) json.RawMessage {
 	return doc
 }
 
+// headerTableDocument is the JSON of a table of rows rows behind a header cell of width letters,
+// with `a` in every other row: the writer pads every row to the header.
+func headerTableDocument(t *testing.T, rows, width int) json.RawMessage {
+	t.Helper()
+	cell := func(kind, text string) map[string]any {
+		return map[string]any{
+			"type":    kind,
+			"attrs":   map[string]any{"alignment": nil, "colspan": 1, "colwidth": nil, "rowspan": 1},
+			"content": []any{map[string]any{"type": "paragraph", "content": []any{map[string]any{"type": "text", "text": text}}}},
+		}
+	}
+	children := []any{map[string]any{"type": "table_header_row", "content": []any{cell("table_header", strings.Repeat("w", width))}}}
+	for len(children) < rows {
+		children = append(children, map[string]any{"type": "table_row", "content": []any{cell("table_cell", "a")}})
+	}
+	doc, err := json.Marshal(map[string]any{"type": "doc", "content": []any{map[string]any{"type": "table", "content": children}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
 // A write within a ceiling stops where what its writing has assembled passes the ceiling, so a tree
-// of half a million code lines inside a hundred quotes, whose writing would be about a hundred
-// million units, answers RefusalPastCeiling within a 96 MiB heap, and the isolate answers the next
-// call. Written with no ceiling, the same tree passes that heap.
+// whose writing would be about a hundred million units answers RefusalPastCeiling within a 96 MiB
+// heap, and the isolate answers the next call: half a million code lines inside a hundred quotes,
+// each written behind every quote's marker, and 4,000 table rows each padded to a 25,000-letter
+// header, which stops before the padded rows are built. Written with no ceiling, each tree passes
+// that heap.
 func TestAWriteWithinItsCeilingStopsWithinASmallHeap(t *testing.T) {
 	f := readFixture(t)
 	engine := startEngine(t, Config{Instances: 1, HeapLimit: 96 << 20}, f.Schema)
-	doc := quotedCodeDocument(t, 100, 500_000)
 	const ceiling = 9 << 18
-	_, err := engine.WriteWithin(context.Background(), doc, ceiling)
-	var refusal *Refusal
-	if !errors.As(err, &refusal) || refusal.Kind != RefusalPastCeiling {
-		t.Fatalf("the write within %d units answered %v, want a refusal of the kind %q", ceiling, err, RefusalPastCeiling)
+	for name, doc := range map[string]json.RawMessage{
+		"quoted code":  quotedCodeDocument(t, 100, 500_000),
+		"padded table": headerTableDocument(t, 4_000, 25_000),
+	} {
+		_, err := engine.WriteWithin(context.Background(), doc, ceiling)
+		var refusal *Refusal
+		if !errors.As(err, &refusal) || refusal.Kind != RefusalPastCeiling {
+			t.Fatalf("%s: the write within %d units answered %v, want a refusal of the kind %q", name, ceiling, err, RefusalPastCeiling)
+		}
+		inst := <-engine.idle
+		heap := inst.iso.GetHeapStatistics()
+		engine.idle <- inst
+		t.Logf("%s: the write stopped with the isolate's heap at %d MiB total, %d MiB used", name, heap.TotalHeapSize>>20, heap.UsedHeapSize>>20)
+		expectFirstCall(t, engine, f)
+		if _, err := engine.Write(context.Background(), doc); !errors.Is(err, ErrMemoryLimit) {
+			t.Fatalf("%s: the write with no ceiling answered %v, want ErrMemoryLimit: the tree shows no writing past the heap", name, err)
+		}
+		expectFirstCall(t, engine, f)
 	}
-	inst := <-engine.idle
-	heap := inst.iso.GetHeapStatistics()
-	engine.idle <- inst
-	t.Logf("the write stopped with the isolate's heap at %d MiB total, %d MiB used", heap.TotalHeapSize>>20, heap.UsedHeapSize>>20)
-	expectFirstCall(t, engine, f)
-	if _, err := engine.Write(context.Background(), doc); !errors.Is(err, ErrMemoryLimit) {
-		t.Fatalf("the write with no ceiling answered %v, want ErrMemoryLimit: the tree shows no writing past the heap", err)
-	}
-	expectFirstCall(t, engine, f)
 }
 
 func TestCallsFromEightGoroutinesAnswerAsTheBundle(t *testing.T) {

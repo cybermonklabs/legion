@@ -62,6 +62,9 @@ export interface RecordResult {
   mainRefusals?: [string, string, MainAnswer, HeadAnswer][];
   /** A text within the store's 1 MiB bound: whether each revision's rendering is over it. */
   rendering?: { base: boolean; head: boolean };
+  /** A text the head stores as other bytes it reads back: each class main refuses those bytes
+   *  with, and whether main refused the original text with it too. */
+  mixedBuild?: [string, boolean][];
   /** A code block main's code reader misses and the head's reads, with its search hits. */
   snippetFence?: SnippetFence;
   blockCuts?: BlockCuts;
@@ -129,6 +132,9 @@ export class Counts {
   mainRefusalTexts: Record<string, number> = {};
   mainRefusalFields: Record<string, number> = {};
   rendering: Record<string, { texts: number; base: number; head: number; headOnly: number }> = {};
+  mixedRewritten: Record<string, number> = {};
+  mixedRefusals: Record<string, { texts: number; originalRead: number; originalRefused: number }> =
+    {};
   snippetFence: Record<
     string,
     {
@@ -208,6 +214,17 @@ export class Counts {
       if (result.rendering.base) row.base++;
       if (result.rendering.head) row.head++;
       if (result.rendering.head && !result.rendering.base) row.headOnly++;
+    }
+    if (result.mixedBuild) {
+      this.mixedRewritten[group] = (this.mixedRewritten[group] ?? 0) + 1;
+      for (const [name, originalRefused] of result.mixedBuild) {
+        const key = `${group}\t${name}`;
+        this.mixedRefusals[key] ??= { texts: 0, originalRead: 0, originalRefused: 0 };
+        const row = this.mixedRefusals[key];
+        row.texts++;
+        if (originalRefused) row.originalRefused++;
+        else row.originalRead++;
+      }
     }
     if (result.dataProof) {
       for (const [field, kind] of result.outcomes) {
@@ -368,6 +385,21 @@ export class Counts {
       );
       for (const [group, row] of byKey(this.rendering)) {
         lines.push(`${group}\t${row.texts}\t${row.base}\t${row.head}\t${row.headOnly}`);
+      }
+    }
+    if (Object.keys(this.mixedRewritten).length > 0) {
+      lines.push(
+        "",
+        "mixed build: main reading the bytes the head stores a text as, where those differ and the head reads them back",
+        "input class\ttexts the head stores otherwise"
+      );
+      for (const [group, texts] of byKey(this.mixedRewritten)) lines.push(`${group}\t${texts}`);
+      lines.push(
+        "",
+        "input class\tclass main refuses the head's bytes with\ttexts\tmain read the original\tmain refused the original"
+      );
+      for (const [key, row] of byKey(this.mixedRefusals)) {
+        lines.push(`${key}\t${row.texts}\t${row.originalRead}\t${row.originalRefused}`);
       }
     }
     if (Object.keys(this.snippetFence).length > 0) {

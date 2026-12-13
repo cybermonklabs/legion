@@ -219,7 +219,7 @@ func TestTheSettlementTreeReadOfAResidentRoomMatchesTheReadPointsTree(t *testing
 	if err != nil {
 		t.Fatalf("render the read tree: %v", err)
 	}
-	for _, want := range []string{"| row | cell edited |", "A line the browser typed.", "**bold**"} {
+	for _, want := range []string{"| row    | cell edited |", "A line the browser typed.", "**bold**"} {
 		if !strings.Contains(markdown, want) {
 			t.Fatalf("the read tree renders %q, want %q in it", markdown, want)
 		}

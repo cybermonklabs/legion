@@ -46,13 +46,12 @@ func RenderBuiltTree(doc *Node) (string, error) {
 // bytes. Every other unit of the writing is a unit of the markdown, which is at least one byte, so
 // the writing holds at most 9/4 units for each byte of the markdown.
 //
-// That holds for each tree the serializer writes once. Beside U+0085 it writes a document again in
-// other spellings of the textblocks there and may keep any of them
-// (packages/proof-editor/src/without-empty-texts.ts), and each of those writings is held to the
-// ceiling. So a tree holding U+0085 whose kept markdown fits is still refused where another of its
-// writings passes the ceiling: one whose spellings are more than 9/4 times the kept ones. No
-// multiple covers that case, since a table pads every row to its widest cell, and the longest such
-// writing found is measured by TestRenderBuiltTreeMeasuresTheLongestWritingBesideU0085.
+// Beside U+0085 the serializer writes a document again in other spellings of the textblocks there
+// and keeps one of them (packages/proof-editor/src/without-empty-texts.ts). Each writing is held to
+// the ceiling, and one that passes it is past what a document may hold, so it is a writing that
+// does not fit: the serializer goes on with the writings it may still keep, and refuses only where
+// every one of those passed the ceiling. A tree is refused, then, only where the writing it keeps
+// is longer than MaxDocumentBytes, or where every writing it could keep passes the ceiling.
 const builtTreeCeiling = MaxDocumentBytes * 9 / 4
 
 // ErrRenderTooLarge is a built tree (RenderBuiltTree) whose markdown passes MaxDocumentBytes: the

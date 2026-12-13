@@ -37,6 +37,7 @@ import type { MarkdownNode } from "@milkdown/kit/transformer";
 import type { Processor } from "unified";
 import { mergeWordMarks } from "./inline-attention.js";
 import { DELIMITER_MARKS, withoutUndelimitableMarks } from "./undelimitable-marks.js";
+import { PastTheCeiling } from "./writing-ceiling.js";
 
 /** Whether `node` is a paragraph that holds nothing. */
 function isEmptyParagraph(node: MarkdownNode): boolean {
@@ -211,6 +212,13 @@ function withReplaced(
  * run that opens after U+0085 written as it is (`withMarkersAfterNextLine`), each alone and then
  * in the document. The first that reads back as the textblock is written; where none does, the
  * textblock is written as before. A document without U+0085 is written once and read never.
+ *
+ * A write held to a ceiling (`PastTheCeiling`, ./writing-ceiling.ts) stops each writing that
+ * passes it, and a writing past the ceiling is past what a document may hold, so it is one that
+ * does not fit: the choice goes on with the writings it may still keep, and the write is refused
+ * only where every one of those passed the ceiling. Where the first writing did not fit, no read of
+ * it says which textblocks it wrote as they are held, so each textblock holding U+0085 is read from
+ * its writing alone, as each spelling tried is.
  */
 export function remarkWithoutEmptyTexts(
   this: Processor,
@@ -228,17 +236,51 @@ export function remarkWithoutEmptyTexts(
   const read = (markdown: string): MarkdownNode => readSyntax(markdown) as MarkdownNode;
   // unified types the tree as a node of any kind; it is the one Milkdown's serializer built.
   this.compiler = (tree, file) => {
+    let past: PastTheCeiling | undefined;
+    /** `node` written, or undefined where the writing passed the write's ceiling. */
+    const fitting = (node: unknown) => {
+      try {
+        return compile(node as never, file);
+      } catch (error) {
+        if (!(error instanceof PastTheCeiling)) throw error;
+        past = error;
+        return undefined;
+      }
+    };
+    /** How `block` reads written alone as a paragraph, where it writes one textblock that fits. */
+    const aloneReading = (block: MarkdownNode): string | undefined => {
+      const alone = fitting({ type: "root", children: [{ ...block, type: "paragraph" }] });
+      const [reading, ...rest] =
+        typeof alone === "string" ? textblocksOf(read(alone)).map(readingOf) : [];
+      return rest.length === 0 ? reading : undefined;
+    };
     const written = withoutEmptyTexts(tree as MarkdownNode, true);
-    const markdown = compile(written, file);
-    if (typeof markdown !== "string" || !markdown.includes("\u0085")) return markdown;
+    const markdown = fitting(written);
+    if (markdown !== undefined && (typeof markdown !== "string" || !markdown.includes("\u0085"))) {
+      return markdown;
+    }
     const held = textblocksOf(withoutEmptyTexts(tree as MarkdownNode, false));
     const blocks = textblocksOf(written);
     const wants = held.map(readingOf);
+    // The first writing did not fit: where no other may be kept, none fits.
+    if (
+      markdown === undefined &&
+      (blocks.length !== held.length || !wants.some((want) => want?.includes("\u0085")))
+    ) {
+      throw past;
+    }
     const readsAs = (candidate: string): (string | undefined)[] | undefined => {
       const have = textblocksOf(read(candidate)).map(readingOf);
       return have.length === wants.length ? have : undefined;
     };
-    const before = blocks.length === held.length ? readsAs(markdown) : undefined;
+    const before =
+      markdown === undefined
+        ? blocks.map((block, index) =>
+            wants[index]?.includes("\u0085") ? aloneReading(block) : undefined
+          )
+        : blocks.length === held.length
+          ? readsAs(markdown as string)
+          : undefined;
     if (before === undefined) return markdown;
     const replaced = new Map<MarkdownNode, MarkdownNode>();
     const tried: number[] = [];
@@ -250,23 +292,16 @@ export function remarkWithoutEmptyTexts(
         withMarkersAfterNextLine(block),
         withMarkersAfterNextLine(blocks[index] as MarkdownNode),
       ];
-      const exact = candidates.find((candidate, at) => {
-        if (candidates.indexOf(candidate) !== at) return false;
-        const alone = compile(
-          { type: "root", children: [{ ...candidate, type: "paragraph" }] } as never,
-          file
-        );
-        const [reading, ...rest] =
-          typeof alone === "string" ? textblocksOf(read(alone)).map(readingOf) : [];
-        return rest.length === 0 && reading === want;
-      });
+      const exact = candidates.find(
+        (candidate, at) => candidates.indexOf(candidate) === at && aloneReading(candidate) === want
+      );
       if (exact === undefined) return;
       replaced.set(blocks[index] as MarkdownNode, exact);
       tried.push(index);
     });
     // The last writing is the one answered, so what a writing records is that writing's.
     if (replaced.size > 0) {
-      const again = compile(withReplaced(written, replaced), file);
+      const again = fitting(withReplaced(written, replaced));
       const after = typeof again === "string" ? readsAs(again) : undefined;
       if (
         after !== undefined &&
@@ -276,6 +311,7 @@ export function remarkWithoutEmptyTexts(
         return again;
       }
     }
+    if (markdown === undefined) throw past;
     return held.some(
       (_, index) => before[index] !== wants[index] && wants[index]?.includes("\u0085")
     )

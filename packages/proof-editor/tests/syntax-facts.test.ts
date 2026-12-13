@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
+import { ContentLines } from "../src/container-content-starts.js";
 import { createHeadlessProof, type SyntaxFacts, type SyntaxTree } from "../src/lib-headless.js";
 import { remarkSyntaxFacts } from "../src/syntax-facts.js";
 import { serverBlockSchema } from "./block-schema-fixture";
@@ -549,38 +550,71 @@ test("container facts visit recorded lines rather than sparse line-number holes"
   }
   const handler = extension.exit?.gfmFootnoteDefinitionLabel;
   if (handler === undefined) throw new Error("the footnote-label fact handler was not installed");
-  const sparse: (number | undefined)[] = [];
-  sparse[1_000_003] = 71;
-  sparse[50] = 0;
-  sparse[1_000_002] = undefined;
-  sparse[1_000_001] = 23;
-  let inspected = 0;
-  const recorded = new Proxy(sparse, {
-    get(target, key, receiver) {
-      if (typeof key === "string" && /^\d+$/.test(key)) inspected += 1;
-      return Reflect.get(target, key, receiver);
-    },
-    has(target, key) {
-      if (typeof key === "string" && /^\d+$/.test(key)) inspected += 1;
-      return Reflect.has(target, key);
-    },
-  });
+  const recorded = new ContentLines();
+  recorded.record(50, 0, 0);
+  recorded.record(1_000_001, 23, 23);
+  recorded.record(1_000_003, 71, 71);
   const node: { type: string; data?: SyntaxFacts } = { type: "footnoteDefinition" };
   const point = { _bufferIndex: -1, _index: 0, column: 1, line: 1, offset: 0 };
   handler.call(
     {
       data: {},
       stack: [node],
-      tokenStack: [
-        [
-          { type: "gfmFootnoteDefinition", _contentStarts: recorded, _contentColumns: recorded },
-          undefined,
-        ],
-      ],
+      tokenStack: [[{ type: "gfmFootnoteDefinition", _contentLines: recorded }, undefined]],
     } as unknown as ThisParameterType<typeof handler>,
     { type: "gfmFootnoteDefinitionLabel", start: point, end: point }
   );
   expect(node.data?.contentStarts).toEqual([0, 23, 71]);
   expect(node.data?.contentColumns).toEqual([0, 23, 71]);
-  expect(inspected).toBeLessThanOrEqual(2 * Object.keys(sparse).length);
+});
+
+test("container content runs answer what a record by line number answers", () => {
+  let seed = 7;
+  const next = (bound: number): number => {
+    seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31;
+    return seed % bound;
+  };
+  for (let round = 0; round < 2_000; round++) {
+    const runs = new ContentLines();
+    const byLine: (readonly [number, number])[] = [];
+    let line = next(4);
+    let start = next(10);
+    for (let step = 0; step < 40; step++) {
+      const move = next(10);
+      if (move < 6) line += 1;
+      else if (move === 6) line += 2 + next(1_000_000);
+      else if (move === 9) line = Math.max(0, line - 1 - next(3));
+      start += next(4) === 0 ? next(6) : 1;
+      const column = next(4) === 0 ? next(3) : 0;
+      runs.record(line, start, column);
+      byLine[line] = [start, column];
+    }
+    expect(runs.starts()).toEqual(Object.values(byLine).map(([held]) => held));
+    expect(runs.columns()).toEqual(Object.values(byLine).map(([, column]) => column));
+  }
+});
+
+test("each container under a deep list keeps a start and a column for every blank line", async () => {
+  const lists = (await syntaxOf(`- a\n  - b\n${"\n".repeat(20)}`))
+    .filter((node) => node.type === "list")
+    .map((node) => [node.facts?.contentStarts, node.facts?.contentColumns]);
+  const blank = Array.from({ length: 21 }, (_, index) => 10 + index);
+  const zeros = blank.map(() => 0);
+  expect(lists).toEqual([
+    [
+      [2, 6, ...blank],
+      [2, 2, ...zeros],
+    ],
+    [
+      [8, ...blank],
+      [4, ...zeros],
+    ],
+  ]);
+  const spaced = (await syntaxOf(`- a\n${" \n".repeat(20)}`)).find((node) => node.type === "list");
+  expect(spaced?.facts?.contentStarts).toEqual([
+    2,
+    ...Array.from({ length: 20 }, (_, index) => 5 + 2 * index),
+    44,
+  ]);
+  expect(spaced?.facts?.contentColumns).toEqual([2, ...Array(20).fill(1), 0]);
 });

@@ -12,7 +12,7 @@ import { dataProof } from "./data-proof.ts";
 import { createParityEngine, type JSONNode } from "./engine.ts";
 import { htmlAfterBreak } from "./html-after-break.ts";
 import { tagAlone } from "./html-paragraph.ts";
-import { MAIN_REFUSAL_CLASSES, mainRefusals } from "./main-refusals.ts";
+import { MAIN_REFUSAL_CLASSES, mainRefusals, mixedBuild } from "./main-refusals.ts";
 import { nelBoundaryRanges } from "./nel-boundary.ts";
 import { renderingOverLimit, STORE_LIMIT } from "./rendering-limit.ts";
 import { framingOnly, snippetFence } from "./snippet-fence.ts";
@@ -400,6 +400,23 @@ describe("main's refusal classes", () => {
     ).toEqual([]);
     expect(mainRefusals({ "read:parse": tree }, { "read:parse": tree }, typedBlocks)).toEqual([]);
   });
+
+  test("the mixed build counts main's refusal of the head's bytes apart from the original's", () => {
+    const lazy = {
+      refusal: {
+        message:
+          "outside Proof schema: a table a line continuing its container lazily would be a row of",
+      },
+    };
+    expect(
+      mixedBuild({ "read:parse": tree }, { "read:parse": lazy, "read:display_latest": tree })
+    ).toEqual([["lazy-line-after-table", false]]);
+    expect(mixedBuild({ "read:written": lazy }, { "read:parse_rendering": lazy })).toEqual([
+      ["lazy-line-after-table", true],
+    ]);
+    // A display read that falls back is no refusal of the bytes.
+    expect(mixedBuild({ "read:parse": tree }, { "read:display_latest": lazy })).toEqual([]);
+  });
 });
 
 describe("the rendering over 1 MiB class", () => {
@@ -718,6 +735,24 @@ describe("a counts-only report", () => {
   const replacementCandidate = jsonl("replacement-candidate.jsonl", [
     { id: "html-replacement", edit: { tree: replacementTree, markdown: "Intro.\n\n<br>\n" } },
   ]);
+  // Main refuses the bytes the head stores the twelfth text as, with the lazy-table words, and
+  // read the original text.
+  const mixed = jsonl("mixed.jsonl", [
+    {
+      id: fenceID,
+      source,
+      reads: {
+        parse: {
+          refusal: {
+            classes: ["ErrSchema"],
+            message:
+              "outside Proof schema: a table a line continuing its container lazily would be a row of",
+          },
+        },
+        display_latest: { tree: fenceTree },
+      },
+    },
+  ]);
 
   const run = Bun.spawnSync(
     [
@@ -740,6 +775,8 @@ describe("a counts-only report", () => {
       replacementReference,
       "--replacement-candidate",
       replacementCandidate,
+      "--mixed",
+      mixed,
     ],
     { stdout: "pipe", stderr: "pipe" }
   );
@@ -838,6 +875,15 @@ describe("a counts-only report", () => {
         "rendering-over-1mib: stored texts within the 1 MiB bound whose rendering is over it"
       )
     ).toBe("production:comment\t1\t0\t1\t1");
+  });
+
+  test("it counts main refusing the bytes the head stores a text as, apart from the original", () => {
+    expect(
+      rowUnder(
+        "mixed build: main reading the bytes the head stores a text as, where those differ and the head reads them back"
+      )
+    ).toBe("production:comment\t1");
+    expect(lines).toContain("production:comment\tlazy-line-after-table\t1\t1\t0");
   });
 
   test("it counts the written data-proof tag and its caller outcomes", () => {

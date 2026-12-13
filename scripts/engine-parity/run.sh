@@ -340,6 +340,10 @@ else
   build_dump head "$head_tree" cgo
   go_dump "$out/head.test" "$out/inputs.jsonl" "$out/candidate.jsonl"
 fi
+# The mixed build: main's dump of the bytes the head stores each text as, where they differ.
+bun "$tool/mixed-inputs.ts" "$out/inputs.jsonl" "$out/candidate.jsonl" "$out/mixed-inputs.jsonl"
+: > "$out/mixed.jsonl"
+[ -s "$out/mixed-inputs.jsonl" ] && go_dump "$out/base.test" "$out/mixed-inputs.jsonl" "$out/mixed.jsonl"
 
 build_caller_dump base "$base" judge
 caller_dump "$out/base-judge.test" TestEngineParitySpecExtract "$out/inputs.jsonl" "$out/base-spec.jsonl"
@@ -353,7 +357,8 @@ caller_dump "$out/head-api.test" TestEngineParityBlockCuts "$out/inputs.jsonl" "
 compare=(bun "$tool/compare.ts" --stage "$stage" --root "$head_tree" --inputs "$out/inputs.jsonl"
   --reference "$out/base.jsonl" --candidate "$out/candidate.jsonl"
   --spec-reference "$out/base-spec.jsonl" --spec-candidate "$out/candidate-spec.jsonl"
-  --cut-reference "$out/base-cuts.jsonl" --cut-candidate "$out/candidate-cuts.jsonl")
+  --cut-reference "$out/base-cuts.jsonl" --cut-candidate "$out/candidate-cuts.jsonl"
+  --mixed "$out/mixed.jsonl")
 build_ops_dump base
 ops_dump "$out/base-ops.test" "$tool/fixtures/html-replacement.jsonl" "$out/replacement-base.jsonl"
 compare+=(--replacement-reference "$out/replacement-base.jsonl")
