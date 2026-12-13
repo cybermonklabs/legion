@@ -468,6 +468,113 @@ build failed, and 3 when nothing failed but a percentile was not decided, which 
 `cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-open-press-report.test.ts` runs
 the report's gates over made-up runs.
 
+### Inbox thread parity
+
+`e2e/inbox-thread-parity.e2e.ts` records the ten Inbox thread kinds against a real stack.
+Its seed extends the small open-press fixture with SQL-only legacy reply edges and rows,
+direct `answers`, nested and equal-time replies, deleted intermediate posts, block replies,
+read folds and unread marks. Its browser rows also record closed-owner actions, isolated
+readers, a reused context, API readback of sends, drafts, live add/edit/delete updates and
+the base's 75%-visible, 1,000 ms read dwell.
+The Inbox does not render a reply-block excerpt in the base. The reader check records that
+field from the content responses the browser receives, not an invented visible quote.
+
+The agent conversation exercises a live session reply and separately probes the issue-only
+`PATCH` and `DELETE /api/v1/messages/{id}` routes with that reply's author. Their observed
+refusals must preserve both stored and drawn content.
+Its withdrawal row stops turns through `POST /api/v2/agents/{session_id}/interrupts`, with
+the session's answer set through the `as=interrupt` test-hook arm of
+`POST /api/v1/agents/{session_id}/stream/_test/publish`. Both checkouts must carry that arm.
+A stop with no responder and a `nothing_to_stop` answer must change no delivery and append no
+`message.withdrawn` event. A `stopped` answer must withdraw exactly its reported messages,
+append one event per message, deliver those events on the open page's live socket and mark
+each turn withdrawn without a reload.
+The old-window row opens an unread agent root outside the newest fifty conversations.
+The session is pinned so the rail keeps a registry reader mounted if the pane empties.
+It records the response window and selected surface after the real read mark, an edit
+refusal, withdrawal-driven refresh and a registry update. An empty surface is recorded as
+empty, not called a complete thread.
+The reader rows attach redacted owner-list and focused-read responses. They compare the
+same reader's status, seeded objects, focused reply-block fields and rendered Inbox outcome
+after project visibility changes. A base refusal must remain a refusal; candidate-only
+exposure or loss fails.
+They do not define private-project policy from a successful base response.
+SQL deletion fixtures establish read parity, not live propagation.
+Run the document-stage check beside this driver for Verification v4's readiness, failed
+document/facts reads, missing blocks/anchors, placement and interaction continuity.
+
+Build and run in CI or a `builds-linux` Job, never in an issue pod. Run the same spec and
+fixture at the frozen base `d74020d5b382d8832dd4d0c84ea2475bffa7722f` and at the candidate.
+The branch carrying this check must be present in both checkouts; it changes no product code.
+From `packages/dispatch`, after installing dependencies:
+
+```bash
+bun run build:contracts && bun run build:web &&
+  DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin bunx playwright test \
+    --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 \
+    --output /work/out/results e2e/inbox-thread-parity.e2e.ts
+```
+
+Each row writes and attaches `parity.json` under its own Playwright output directory.
+Generated fixture IDs, including the document owner, use stable aliases in these snapshots.
+Keep the complete output directory from each build. The comparison reads either one JSON
+file or all `parity.json` files recursively under a directory:
+
+```bash
+bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <candidate-results>
+bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <base-results> --base
+bun test e2e/__tests__/inbox-thread-parity.test.ts
+```
+
+The comparison exits 1 on a content, order, fold, mark, quote, action, read-set or access
+difference, or a live update later than the recorded base update under equal delivery.
+It exits 2 on missing or malformed input. The only content exceptions are the selected
+legacy subtree's recovered turns and its resulting normal fold, and reply-block fields
+equal to that reader's focused API answer. The legacy expectation comes from the base's
+expanded canonical thread under the legacy row's read mark. A reference that changes an
+already drawn turn is rejected; it admits no ancestor or other branch.
+
+For each negative control, run the comparison with `--control=<name> <output.json>` after
+the two input paths. This writes the faulty candidate snapshot and must exit 1. The names
+are `drop-descendant`, `drop-answer`, `other-branch`, `reader-excerpt`, `own-refresh`,
+`missing-action`, `forbidden-action`, `mount-read`, and `wrong-read-set`. Each control
+changes only its named evidence; the unit tests run all nine without a browser.
+Use the base-derived expected candidate for controls before a candidate recording exists;
+that generated input is control data, never candidate evidence.
+
+```bash
+controls="$(mktemp -d "$TMPDIR/inbox-parity-controls.XXXXXX")"
+bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <base-results> \
+  --expected-candidate "$controls/expected.json"
+bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> "$controls/expected.json" \
+  --control=drop-descendant "$controls/drop-descendant.json"
+```
+
+Repeat the last command with each name above. Each must report its named difference and
+exit 1. Do not use the generated expected snapshot as a candidate run.
+
+For old-client compatibility, build the frozen base and give both its binary and its web
+bundle to the two-process harness, from the repository root, in the same build Job:
+The checkout must hold the base's ancestor chain and the release-floor tag. On a shallow
+Job checkout, fetch its ancestry first with
+`git fetch --unshallow --filter=blob:none origin <candidate-sha>`, then fetch
+`git fetch origin tag legion-envoy-v30.11.0` before the build command.
+
+```bash
+packages/envoy/scripts/build-dispatch-build.sh \
+  --commit d74020d5b382d8832dd4d0c84ea2475bffa7722f --out /work/base-dispatch
+cd packages/dispatch
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
+  DISPATCH_E2E_BINARY_B=/work/base-dispatch/envoy-dispatch \
+  DISPATCH_E2E_WEB_DIST_B=/work/base-dispatch/web \
+  bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
+    --output /work/out/old-client
+```
+
+`dispatch-e2e-page=b` takes each page and asset from the frozen base.
+`dispatch-e2e-api=a` takes its API, sockets and `/auth` from the candidate. The spec checks
+those assignments in the proxy's request and socket records.
+
 `e2e/acceptance/priorities-production.sh` is the driver of the check `c-both-forms-production`: it
 measures how long production's server takes to answer the priorities read in each of its two
 forms, as the p90 of the access log's `elapsed_ms`: for the full read over three hours of people's
