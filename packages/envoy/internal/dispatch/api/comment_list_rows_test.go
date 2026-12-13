@@ -40,20 +40,24 @@ func commentListBody(t *testing.T, response *httptest.ResponseRecorder, what str
 	return inflated
 }
 
-// requireKeptListAsBuilt fails unless each variant of the list at target, built from the list the
-// server kept, answers byte for byte what the whole build of the list answers now. Each variant's
-// first read after a write is the build from the kept list, which the cache's count says; the
-// whole build follows once the kept lists and kept answers are dropped, and leaves the list it
-// built kept for the next write.
-func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, target, write string) {
+// requireKeptListAsBuilt fails unless each variant of the list at target, read while the server
+// keeps a list for it, answers byte for byte what the whole build of the list answers now. Each
+// variant's first read after a write is built from the kept list, or, where fromKept is false,
+// whole, which the cache's counts say; the whole build follows once the kept lists and kept
+// answers are dropped, and leaves the list it built kept for the next write.
+func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, target, write string, fromKept bool) {
 	t.Helper()
 	kept := make([][]byte, len(commentListVariants))
 	for index, variant := range commentListVariants {
-		before := served.commentLists.updated.Load()
+		updated, built := served.commentLists.updated.Load(), served.commentLists.built.Load()
 		what := fmt.Sprintf("GET %s (trees %t, gzip %t) after %s", target, variant.trees, variant.gzip, write)
 		kept[index] = commentListBody(t, listRead(t, handler, target, variant), what)
-		if variant.gzip && served.commentLists.updated.Load() == before {
+		switch {
+		case !variant.gzip:
+		case fromKept && served.commentLists.updated.Load() == updated:
 			t.Fatalf("%s was not built from the list the server kept", what)
+		case !fromKept && served.commentLists.built.Load() == built:
+			t.Fatalf("%s was not built whole", what)
 		}
 	}
 	served.commentLists.forget()
@@ -80,7 +84,10 @@ func abbreviate(answer []byte) string {
 // write raises the mark of the comment it writes (migration 20261213074229), and a write that
 // raised none would leave the kept row stale, so that build would answer other bytes than the
 // whole one. The reply to a block shows the block's text, which a write of the post holding the
-// block changes with no write of the reply, so every build reads that block again.
+// block changes with no write of the reply, so every build reads that block again. A list's
+// watermark that went back, as a database restored under a running server takes it back, has
+// the next read build the list whole, since what was written since may carry marks below the kept
+// watermark.
 func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 	t.Parallel()
 	world, _ := newAsOfThreadWorld(t, "KEPTL")
@@ -108,35 +115,36 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 	steps := []struct {
 		write string
 		do    func()
+		whole bool
 	}{
-		{"a comment was written", func() {
+		{write: "a comment was written", do: func() {
 			written = world.comment(t, map[string]any{"body": "A **second** comment, written after the list was kept."})
 		}},
-		{"a reply named a block of the first comment", func() {
+		{write: "a reply named a block of the first comment", do: func() {
 			onParent = world.comment(t, map[string]any{"body": "On beta.", "reply_to": parent, "reply_to_block": "b2"})
 		}},
-		{"the first comment was edited, which rewrites the block its reply shows and writes no row of the reply", func() {
+		{write: "the first comment was edited, which rewrites the block its reply shows and writes no row of the reply", do: func() {
 			asOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+parent, map[string]any{"body": "Alpha.\n\nBeta, rewritten."}, "alice")
 		}},
-		{"a reply named a part of the ask", func() {
+		{write: "a reply named a part of the ask", do: func() {
 			world.comment(t, map[string]any{"body": "Monday works.", "ask_id": ask, "reply_to_block": "b2"})
 		}},
-		{"the ask was reworded, which rewrites the part its reply shows", func() {
+		{write: "the ask was reworded, which rewrites the part its reply shows", do: func() {
 			asOfSessionWrite(t, handler, http.MethodPatch, "/api/v1/asks/"+ask, map[string]any{
 				"question": "Which day do we ship?\n\nThe second paragraph, reworded.",
 			})
 		}},
-		{"the second comment was resolved", func() {
+		{write: "the second comment was resolved", do: func() {
 			asOfWrite(t, handler, http.MethodPost, "/api/v1/comments/"+written+"/resolve", map[string]any{}, "alice")
 		}},
-		{"the second comment was reopened", func() {
+		{write: "the second comment was reopened", do: func() {
 			asOfWrite(t, handler, http.MethodPost, "/api/v1/comments/"+written+"/reopen", map[string]any{}, "alice")
 		}},
-		{"a mention row was written", func() {
+		{write: "a mention row was written", do: func() {
 			exec(`insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
 				values ($1, 'session:s1', 'steer', 's1')`, written)
 		}},
-		{"a delivery attempt was claimed", func() {
+		{write: "a delivery attempt was claimed", do: func() {
 			comment := model.Comment{ID: written, IssueKey: &world.issue}
 			tx, err := served.begin(ctx)
 			if err != nil {
@@ -150,17 +158,24 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 				t.Fatalf("commit the claim: %v", err)
 			}
 		}},
-		{"the delivery attempt was removed", func() { exec(`delete from comment_deliveries where comment_id = $1`, written) }},
-		{"the mention row was removed", func() { exec(`delete from comment_mentions where comment_id = $1`, written) }},
-		{"the reply to the block was deleted by its author", func() {
+		{write: "the delivery attempt was removed", do: func() { exec(`delete from comment_deliveries where comment_id = $1`, written) }},
+		{write: "the mention row was removed", do: func() { exec(`delete from comment_mentions where comment_id = $1`, written) }},
+		{write: "the reply to the block was deleted by its author", do: func() {
 			asOfWrite(t, handler, http.MethodDelete, "/api/v1/comments/"+onParent, nil, "alice")
 		}},
-		{"the second comment's row was deleted", func() { exec(`delete from comments where id = $1`, written) }},
+		{write: "the second comment's row was deleted", do: func() { exec(`delete from comments where id = $1`, written) }},
+		{write: "the list's watermark started again and a comment was written", do: func() {
+			exec(`truncate table comment_watermarks`)
+			world.comment(t, map[string]any{"body": "A comment written once the watermark started again."})
+		}, whole: true},
+		{write: "a comment was written after the list was built whole", do: func() {
+			world.comment(t, map[string]any{"body": "A comment written after the whole build."})
+		}},
 	}
 	for _, step := range steps {
 		step.do()
 		world.settle(t)
-		requireKeptListAsBuilt(t, served, handler, target, step.write)
+		requireKeptListAsBuilt(t, served, handler, target, step.write, !step.whole)
 	}
 }
 

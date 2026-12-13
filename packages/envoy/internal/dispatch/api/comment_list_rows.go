@@ -236,6 +236,12 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 	`, ownerValue, kept.watermark).Scan(&watermark, &marked); err != nil {
 		return nil, fmt.Errorf("read the comments marked past the kept list: %w", err)
 	}
+	// A watermark below the kept one has started again - a database restored under a running
+	// server - and the marks of what was written since may not pass the kept watermark at all.
+	if watermark < kept.watermark {
+		_ = tx.Rollback(ctx)
+		return s.buildCommentList(ctx, owner, filter, trees, commentListBasis{watermark: watermark, createdAt: kept.createdAt})
+	}
 	var fresh []model.Comment
 	if len(marked) > 0 {
 		if fresh, err = readMarkedComments(ctx, tx, ownerColumn, ownerValue, filter, marked); err != nil {
