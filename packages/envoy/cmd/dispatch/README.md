@@ -1541,7 +1541,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   The per-answer logs and hourly App-check accounting are documented on `cireconcile.Reconciler.report` in `internal/dispatch/cireconcile/counts.go`.
   `DISPATCH_TEST_CI_RECONCILE_INTERVAL` replaces the 5 minutes for an end-to-end test, and a deployment never sets it.
   It is the pass's bound as well as the loop's period unless `DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE` replaces the bound.
-  That setting accepts an RFC 3339 moment or `none` for no end, and requires `DISPATCH_TEST_HOOKS=1`.
+  That setting accepts an RFC 3339 moment or `none` for no end, and only a test process takes it, never a real deployment; a build's `settings` subcommand prints the settings that build takes.
   A test that waits for a complete pass sets its own give-up moment, so a slow pass can finish despite the short interval.
 
 - Every pass also records itself in `ci_reconcile_passes`, which is that line in a table anyone can read a day later, and one thing the line does not carry: how the pass ended.
@@ -2306,7 +2306,7 @@ What the two processes share, and what each keeps to itself:
   the process whose insert into `delivery_run_warnings` (migration `0161`) writes the run's row logs it, and every other process finds the row and stays quiet.
   A database that cannot record the row leaves the process to log it anyway.
 
-- A test hook acts on every process (`DISPATCH_TEST_HOOKS=1` only, so never in a real deployment).
+- A test hook acts on every process (test processes only, so never in a real deployment).
   A browser suite against two processes holds its page's stream, delivery socket, document and conversation viewer on whichever process the page reached, and calls a hook on whichever its request reaches.
   So each process with the hooks on listens on `dispatch_test_hooks` on a connection of its own, holding on it a session-level advisory lock keyed by that connection's backend pid, which dies with the connection;
   a hook call notifies every process, each acts on itself and acknowledges, and the call answers once every process that held a lock when it was sent has acknowledged or died, or `504 TEST_HOOK_TIMEOUT` after ten seconds naming the lock keys that never answered (`api/test_hooks_fanout.go`).
@@ -2501,7 +2501,7 @@ The [deployment component](../../infra/README.md#gcpdispatch) defines the rollou
 Increase database capacity before starting processes whose combined connection demand would exceed it.
 
 Those sizes are every deployment's.
-Only a test process given `DISPATCH_TEST_POOL_BUDGET`, which is refused without `DISPATCH_TEST_HOOKS=1`, runs smaller ones: it opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
+Only a test process given `DISPATCH_TEST_POOL_BUDGET`, which a real deployment's start refuses, runs smaller ones: it opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
 
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 the server stamps each connection's accept time and answers the first request it reads at that age or later with `Connection: close`, and a request carrying an `Upgrade` header, a websocket handshake, keeps its connection.
@@ -2542,7 +2542,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   build N would ignore it and do the request without it.
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
-  A test hook (`/_test/…`, mounted only under `DISPATCH_TEST_HOOKS`) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
+  A test hook (`/_test/…`, mounted only in a test process, never in a real deployment) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
 
 - **Routes.**
   A route is added freely.
@@ -6002,7 +6002,7 @@ Its document service schedules no compaction of the documents the phase reads (`
 `census --store` prints what the phase still owes beside the store's lines: `census: decisions documents=<n> unconverted_sections=<n> specs_with_moved_answers=<n>`, and one `census: spec_with_moved_answers issue=<KEY> asks=<ids>` line for each such spec.
 The tick runs for as long as the process does.
 A tick with nothing owed and no other build live reads the live processes and the newest event, each one probe of an index, whether any document that is not retired owes its block index, which reads the owed rows through their index and past each retired document's, with one keyed probe of `artifact_retirements` for each row it reads, and every `artifact_retirements` row, with one keyed probe of each one's document, its newest version, its updates and its checkpoint (whether a retired decisions document is owed again), and no other table whole: the backfill's own probe of what it owes reads its tables to the end, so it runs at boot, on a tick that owes a catch-up and after a tick that saw another build live, and the count `/healthz` answers is read again only where it read something owed, another build was live, a phase ran, a retired decisions document is owed again, an event that can move the count was appended since it was read (an `artifact.version` counts only for an issue's spec: a count that stands at zero found no document `decisions_documents()` lists, and a document joins that list only as it is stored, under an `artifact.created` that counts of itself, or as a retired one is owed again, which the tick reads itself, since no write changes a stored document's slug or its issue or undoes its retirement, and the one write that gives a stored document a role gives the role its slug already names), or a document that is not retired owes its block index.
-`DISPATCH_TEST_HOLD_DECISIONS_STEP=1`, under `DISPATCH_TEST_HOOKS=1`, keeps a process from running any phase, so a test driver runs this command or one of the two above first; `/healthz` answers `decisions_step_owed`, one number, the total the step's last count found owed, once a tick of the step has counted, and no such member before; each count logs the three parts beside it (`decisions step counted what it owes`, with `decisions_documents`, `answers_left_spec` and `gated_steps_lists`).
+`DISPATCH_TEST_HOLD_DECISIONS_STEP=1`, which only a test process takes, never a real deployment, keeps a process from running any phase, so a test driver runs this command or one of the two above first; `/healthz` answers `decisions_step_owed`, one number, the total the step's last count found owed, once a tick of the step has counted, and no such member before; each count logs the three parts beside it (`decisions step counted what it owes`, with `decisions_documents`, `answers_left_spec` and `gated_steps_lists`).
 
 A block's parent is the one fact it does not write.
 The parent is the nesting of the rendered version, which no column of `document_blocks` holds, and the version's stored markdown cannot give it either, since a paragraph's id is no part of that text; only the server renders the document the ids belong to.
@@ -6889,14 +6889,14 @@ Set well more, since each call also carries its text: the group serves at most a
 
 ### The stand-in model
 
-`DISPATCH_TEST_MODEL_URL`, read only under `DISPATCH_TEST_HOOKS=1`, is the base URL of a stand-in model that serves Anthropic Messages and OpenAI Chat Completions over plain HTTP.
+`DISPATCH_TEST_MODEL_URL`, taken only by a test process and never by a real deployment, is the base URL of a stand-in model that serves Anthropic Messages and OpenAI Chat Completions over plain HTTP.
 The group's calls go to it with no credential, each still naming the group's deployment as the model, so a test tells the callers apart by the model each request names.
 A group beside it takes only its `_KIND`, `_DEPLOYMENT`, `_TOKENS_PER_MINUTE` and, for `azure`, `_API_VERSION`; its `_ENDPOINT`, `_KEY_FILE` and `_SCOPE` refuse the boot, and it reads no sign-in.
 The browser suite starts `packages/dispatch/e2e/fake-model.ts` and hands its URL to the server (`FAKE_MODEL_PORT`, `packages/dispatch/e2e/run-server.sh`); a Go test starts `internal/dispatch/modeltest`.
 
 ### The test models
 
-`DISPATCH_TEST_MODELS`, read only under `DISPATCH_TEST_HOOKS=1`, lists the models a test request may name in its `Dispatch-Test-Model` header: `name=kind,…`, kind `azure` or `anthropic`.
+`DISPATCH_TEST_MODELS`, taken only by a test process and never by a real deployment, lists the models a test request may name in its `Dispatch-Test-Model` header: `name=kind,…`, kind `azure` or `anthropic`.
 A person's Rewrite of an ask and a person's Define that name one call it in place of Rewrite and Define's group, with that group's bounds.
 The models of a kind are read as one model group of that kind, `DISPATCH_TEST_MODELS_AZURE_*` (`_ENDPOINT`, `_API_VERSION`, `_SCOPE`, `_TOKENS_PER_MINUTE`, with the shared Azure sign-in) or `DISPATCH_TEST_MODELS_ANTHROPIC_*` (`_ENDPOINT`, `_KEY_FILE`, `_TOKENS_PER_MINUTE`), each model's name, or its id where the name holds an effort, being the deployment its requests name.
 Beside `DISPATCH_TEST_MODEL_URL` they call the stand-in and take only `_TOKENS_PER_MINUTE` and, for `azure`, `_API_VERSION`.
