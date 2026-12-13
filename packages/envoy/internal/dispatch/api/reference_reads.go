@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"path"
+	"runtime/debug"
 	"strings"
+	"sync/atomic"
 
 	"golang.org/x/sync/errgroup"
 
@@ -140,15 +143,27 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 	listed := pageOf(query.Read, query.pageQuery)
 	ctx := context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})
 	answers := make([]referenceRead, len(listed.Items))
+	var panicked atomic.Pointer[memberPanic]
 	var group errgroup.Group
 	group.SetLimit(referenceReadsAtOnce)
 	for index, read := range listed.Items {
 		group.Go(func() error {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					panicked.CompareAndSwap(nil, &memberPanic{read: read, value: recovered, stack: debug.Stack()})
+				}
+			}()
 			answers[index] = s.referenceRead(ctx, w, r, read)
 			return nil
 		})
 	}
 	_ = group.Wait()
+	// net/http recovers a handler's panic only on the request's own goroutine, so a member's panic,
+	// held until every member settled, is raised again here: it ends this request, as it ends the
+	// single read it came from, and not the process.
+	if p := panicked.Load(); p != nil {
+		p.raise()
+	}
 	// A member whose read met its client's close says so for the request (readAnswer is an
 	// accesslog.Part) and marks nothing; the request is marked here, on its handler's goroutine,
 	// so its line reads 499 with one debug line, as a single read its client closed does.
@@ -251,4 +266,27 @@ func (a *readAnswer) WriteHeader(status int) {
 	if a.status == 0 {
 		a.status = status
 	}
+}
+
+// memberPanic is a panic one member's single read raised on its worker goroutine: the read, the
+// value it panicked with, and that goroutine's stack, which the request's goroutine that raises it
+// again (raise) no longer has.
+type memberPanic struct {
+	read  string
+	value any
+	stack []byte
+}
+
+func (p *memberPanic) Error() string {
+	return fmt.Sprintf("the single read %s panicked: %v\n\n%s", p.read, p.value, p.stack)
+}
+
+// raise panics with what the member panicked with as net/http reads it: http.ErrAbortHandler as
+// itself, which aborts the answer with no log line, and any other value as this panic, whose
+// message names the read and its own stack in the line net/http logs.
+func (p *memberPanic) raise() {
+	if err, ok := p.value.(error); ok && errors.Is(err, http.ErrAbortHandler) {
+		panic(http.ErrAbortHandler)
+	}
+	panic(p)
 }

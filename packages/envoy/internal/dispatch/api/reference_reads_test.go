@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -344,6 +345,74 @@ func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 			if got, want := compactJSON(t, member.Body), compactJSON(t, single.body); got != want {
 				t.Errorf("%s: %s answered the cut token\n%s\nin the read of several, and alone\n%s", version, read, got, want)
 			}
+		}
+	}
+}
+
+// A member whose single read panics ends only the request it is a member of, as net/http ends a
+// single read whose handler panics, and not the process: the members run on worker goroutines,
+// where nothing recovers a panic, so the handler raises the member's panic again on the request's
+// own goroutine once every member settled. There net/http recovers it, and the access log marks the
+// request aborted. The other member is still read. A panic with http.ErrAbortHandler is raised as
+// itself, which net/http aborts without a log line. The single reads are stand-in routes, one of
+// which panics on purpose.
+func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
+	for _, panicked := range []any{"the member's read broke", http.ErrAbortHandler} {
+		logged := captureDebugLog(t)
+		s := &server{}
+		var calmRead atomic.Bool
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/v1/comments/{id}", func(w http.ResponseWriter, r *http.Request) {
+			if r.PathValue("id") == "panics" {
+				panic(panicked)
+			}
+			calmRead.Store(true)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"comment":{"id":"calm"}}`))
+		})
+		s.referenceReads = mux
+		row := madeUpRow()
+		row.Query, row.List = referenceReadsQuery{}, listBounds{Default: referenceTargetsMax, Max: referenceTargetsMax}
+		route := madeUpV2Route(row)
+		handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
+			decoded, err := decodeV2Request(r, route)
+			if err != nil {
+				t.Errorf("decode the read of several records: %v", err)
+				return
+			}
+			s.listReferenceReads(w, decoded)
+		})
+		caller := context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}})
+		request := httptest.NewRequest(http.MethodGet, referenceReadsOf("v2", "/api/v1/comments/panics", "/api/v1/comments/calm"), nil).WithContext(caller)
+		response := httptest.NewRecorder()
+		recovered := func() (value any) {
+			defer func() { value = recover() }()
+			handler.ServeHTTP(response, request)
+			return nil
+		}()
+
+		if panicked == http.ErrAbortHandler {
+			if recovered != http.ErrAbortHandler {
+				t.Errorf("a member that aborted raised %v on the request's goroutine, want http.ErrAbortHandler", recovered)
+			}
+		} else {
+			member, ok := recovered.(*memberPanic)
+			if !ok || member.read != "/api/v1/comments/panics" || member.value != panicked {
+				t.Fatalf("the request's goroutine recovered %#v, want the panic of /api/v1/comments/panics", recovered)
+			}
+			if message := member.Error(); !strings.Contains(message, "the member's read broke") || !strings.Contains(message, "reference_reads_test.go") {
+				t.Errorf("the raised panic reads %q, want the member's value and the stack it panicked on", message)
+			}
+		}
+		if !calmRead.Load() {
+			t.Errorf("%v: the other member was not read", panicked)
+		}
+		if response.Body.Len() != 0 {
+			t.Errorf("%v: answered %q, want no answer for a request a member's panic ended", panicked, response.Body.String())
+		}
+		if lines := accessLines(t, logged); len(lines) != 1 || !strings.Contains(lines[0], "aborted=true") || !strings.Contains(lines[0], " status=500 ") {
+			t.Errorf("%v: request lines %q, want one marked aborted=true with status=500", panicked, lines)
 		}
 	}
 }
