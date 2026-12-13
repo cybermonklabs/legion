@@ -1793,7 +1793,64 @@
         "runner": "ubuntu-24.04-arm"
       },
       "pattern_sets": [
-        { "from": "lint/lint-checks", "patterns": ["//:lint_checks"] }
+        { "from": "lint/lint-checks", "patterns": ["//:lint_checks", "//bazel:graph_records_test"] }
+      ]
+    },
+    {
+      "name": "lint-image-trigger-paths",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [],
+      "required": true,
+      "graph_audit": { "checker": "check_image_trigger_paths" },
+      "executor": {
+        "workflow": ".github/workflows/ci-job-lint.yaml",
+        "job": "lint",
+        "matrix": [{}],
+        "deadline_minutes": 30,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        { "from": "lint/image-trigger-paths", "patterns": ["//.github/scripts:check_image_trigger_paths"] }
+      ]
+    },
+    {
+      "name": "lint-test-inventory",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [],
+      "required": true,
+      "graph_audit": { "checker": "test_inventory", "timeout_seconds": 120 },
+      "executor": {
+        "workflow": ".github/workflows/ci-job-lint.yaml",
+        "job": "lint",
+        "matrix": [{}],
+        "deadline_minutes": 30,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        { "from": "lint/test-inventory", "patterns": ["//bazel:test_inventory"] }
+      ]
+    },
+    {
+      "name": "lint-workflow-graph",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [],
+      "required": true,
+      "graph_audit": { "checker": "ci_bazel_jobs_graph", "timeout_seconds": 600 },
+      "executor": {
+        "workflow": ".github/workflows/ci-job-lint.yaml",
+        "job": "lint",
+        "matrix": [{}],
+        "deadline_minutes": 30,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        { "from": "lint/workflow-graph", "patterns": ["//.github/scripts:ci_bazel_jobs_graph"] }
       ]
     },
     {
@@ -2208,10 +2265,12 @@
             "//packages/envoy/internal/textcheck:textcheck_packages_walk_test",
             "//packages/envoy/infra/internal/textcheck:textcheck_test",
             "//packages/daemon/internal/textcheck:textcheck_test",
+            "//packages/daemon/internal/textcheck:textcheck_claims_planted_test",
             "//packages/daemon/internal/textcheck:textcheck_go_list_test",
             "//packages/daemon/internal/textcheck:textcheck_claims_walk_test",
             "//packages/daemon/internal/textcheck:textcheck_repository_walk_test",
             "//tools/...",
+            "//bazel:bazel_patterns_test",
             "//packages/envoy/internal/dispatch/api:api_source_guards_test",
             "//packages/envoy/internal/dispatch/api:api_repository_walk_test",
             "//packages/daemon/internal/supervise:supervise_table_pins_test",

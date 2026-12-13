@@ -271,6 +271,9 @@ def bazel_query(expression: str) -> tuple[list[str] | None, str]:
         return bazel_patterns.query(expression), ""
     except bazel_patterns.QueryFailed as error:
         return None, error.reason
+    except bazel_patterns.BackendUnusable as error:
+        print(f"check-image-trigger-paths.sh: incomplete graph facts: {error}", file=sys.stderr)
+        raise SystemExit(70) from None
 
 
 def source_paths(labels: list[str]) -> set[str]:

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Run synthetic-module claims checks in a separate Bazel text-checks target without
+  the daemon tree as runtime data. Keep all test sources and dependencies, and use
+  a temporary Go build cache only when an inherited absolute cache path cannot
+  be written.
+time: 2026-12-13T05:28:58Z
+custom:
+    Issue: INFRA-6606

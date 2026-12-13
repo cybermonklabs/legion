@@ -43,6 +43,7 @@ compiles it, and nothing is printed when the module holds none. The linux vet of
 envoy-linux-vet fill runs one `go vet -race` per line.
 """
 
+import ast
 import itertools
 import json
 import os
@@ -74,6 +75,7 @@ NAME = re.compile(r"[^\s()!&|,]+")
 # A file whose constraint names more tags than this is refused rather than searched.
 MAX_FILE_TAGS = 6
 LISTED = ("GoFiles", "CgoFiles", "TestGoFiles", "XTestGoFiles")
+MODULE_DIRECTIVE = re.compile(r'^[ \t]*module[ \t]+("(?:[^"\\\r\n]|\\.)*"|[^\s"]+)[ \t]*(?://[^\r\n]*)?$', re.M)
 # Every GO-prefixed uppercase/digit/underscore name, plus CGO_*, GIT_ALLOW_PROTOCOL
 # and the cgo toolchain names below.
 GO_VARIABLE = re.compile(
@@ -100,8 +102,13 @@ def go(module: Path, args: list, **env) -> str:
     caller's GOTOOLCHAIN=local with an older go first on PATH, or a caller's GOFLAGS, then changes
     no set. go_environment() drops setup-go's GOTOOLCHAIN=local too, so where go.work or go.mod
     asks for a newer go than the one installed, the first go command here downloads that
-    toolchain. go's standard error therefore goes to this script's as go writes it, so a download
-    that stalls is named while it waits; standard output is kept."""
+    toolchain. Live standard error is forwarded while Go runs, so a download that stalls is named
+    while it waits. Recording keeps successful diagnostics outside the declared native facts."""
+    if os.environ.get("BAZEL_PATTERNS_BACKEND", "live") != "live":
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bazel"))
+        import bazel_patterns
+        return bazel_patterns.go_output(module, args, {"GOENV": "off", **env},
+                                        {**go_environment(), **env})
     result = subprocess.run(["go", *args], cwd=module, env={**go_environment(), **env},
                             stdout=subprocess.PIPE, text=True)
     if result.returncode != 0:
@@ -206,6 +213,16 @@ def decode_stream(text: str) -> list:
         out.append(obj)
 
 
+def _go_fact_error(reason):
+    if os.environ.get("BAZEL_PATTERNS_BACKEND", "live") == "live":
+        return ValueError(reason)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bazel"))
+    import bazel_patterns
+    failure = (bazel_patterns.RecordingFailed
+               if os.environ["BAZEL_PATTERNS_BACKEND"] == "record" else bazel_patterns.RecordInvalid)
+    return failure(reason)
+
+
 def compiled(module: Path, goos: str, goarch: str, tags: list, dirs: list, *, race: bool = False, **env) -> set:
     """The files, as resolved paths, that go list compiles in `dirs` (each named as a directory,
     not a pattern, so a directory whose every file is excluded is still listed) for goos/goarch
@@ -216,13 +233,70 @@ def compiled(module: Path, goos: str, goarch: str, tags: list, dirs: list, *, ra
     which go reads off each directory under the build context, are the same. `env` adds to the
     environment, as CGO_ENABLED=1 does for a listing of a native runner's build from a machine of
     another GOARCH, where go would otherwise turn cgo off."""
-    base = module.resolve()
-    patterns = [_pattern(base, d) for d in dirs]
-    out = go(module, ["list", "-e", "-find", *(["-race"] if race else []), f"-json=Dir,{','.join(LISTED)}",
+    try:
+        base = module.resolve(strict=True)
+        declaration = (base / "go.mod").resolve(strict=True)
+        declaration.relative_to(base)
+        declarations = MODULE_DIRECTIVE.findall(declaration.read_text(encoding="utf-8"))
+        if len(declarations) != 1:
+            raise ValueError("one module directive is required")
+        module_path = ast.literal_eval(declarations[0]) if declarations[0].startswith('"') else declarations[0]
+        if (not module_path or any(char.isspace() for char in module_path)
+                or "\\" in module_path or any(part in ("", ".", "..") for part in module_path.split("/"))):
+            raise ValueError("the module directive does not name an import path")
+        patterns = [_pattern(base, directory) for directory in dirs]
+        directories = {}
+        for directory in dirs:
+            actual = directory.resolve(strict=True)
+            suffix = actual.relative_to(base)
+            if not actual.is_dir():
+                raise ValueError(f"{directory} is not a package directory")
+            parent = actual
+            while parent != base:
+                if (parent / "go.mod").exists():
+                    raise ValueError(f"{directory} belongs to a nested module")
+                parent = parent.parent
+            import_path = module_path + ("/" + suffix.as_posix() if suffix.parts else "")
+            if import_path in directories and directories[import_path] != actual:
+                raise ValueError(f"conflicting directories for {import_path}")
+            directories[import_path] = actual
+    except (OSError, UnicodeError, ValueError, SyntaxError, RuntimeError) as error:
+        raise _go_fact_error(f"go_build_tags.py: unavailable directory association in {module}: {error}") from error
+    out = go(module, ["list", "-e", "-find", *(["-race"] if race else []), f"-json=ImportPath,{','.join(LISTED)}",
                       "-tags", ",".join(tags), *patterns],
              GOOS=goos, GOARCH=goarch, GOPROXY="off", **env)
-    return {str((Path(package["Dir"]) / name).resolve())
-            for package in decode_stream(out) for field in LISTED for name in package.get(field) or []}
+    try:
+        found, covered = {}, set()
+        for package in decode_stream(out):
+            if not isinstance(package, dict) or set(package) - {"ImportPath", *LISTED}:
+                raise ValueError("a package has undeclared output fields")
+            import_path = package.get("ImportPath")
+            if not isinstance(import_path, str) or import_path not in directories:
+                raise ValueError(f"unknown package import path {import_path!r}")
+            files = set()
+            for field in LISTED:
+                names = package.get(field, [])
+                if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
+                    raise ValueError(f"{import_path}: {field} is not a file list")
+                for name in names:
+                    relative = Path(name)
+                    if not name or not relative.parts or relative.is_absolute() or ".." in relative.parts:
+                        raise ValueError(f"{import_path}: out-of-scope source path {name!r}")
+                    source = (directories[import_path] / relative).resolve(strict=True)
+                    source.relative_to(base)
+                    if not source.is_file():
+                        raise ValueError(f"{import_path}: unavailable source file {name!r}")
+                    files.add(str(source))
+            if import_path in found and found[import_path] != files:
+                raise ValueError(f"conflicting file lists for {import_path}")
+            found[import_path] = files
+            covered.update(files)
+        missing = directories.keys() - found.keys()
+        if missing:
+            raise ValueError(f"no package row for {', '.join(sorted(missing))}")
+        return covered
+    except (OSError, UnicodeError, ValueError, TypeError, RuntimeError) as error:
+        raise _go_fact_error(f"go_build_tags.py: unusable native file membership in {module}: {error}") from error
 
 
 def _pattern(base: Path, directory: Path) -> str:

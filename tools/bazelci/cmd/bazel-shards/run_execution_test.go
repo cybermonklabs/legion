@@ -137,8 +137,10 @@ func TestRunFollowResetsStaleEvidenceBeforeTheProducer(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("SHARD_NATIVE_FIXTURE", fixture)
+	t.Setenv("GRAPH_AUDIT_RECORDS", "/caller/records")
+	t.Setenv("GRAPH_AUDIT_HEAD", "caller-head")
 	producer := filepath.Join(t.TempDir(), "bazel")
-	body := "#!/bin/sh\nfor arg; do case \"$arg\" in --build_event_json_file=*) bep=${arg#*=};; esac; done\ncat \"$SHARD_NATIVE_FIXTURE\" >> \"$bep\"\n"
+	body := "#!/bin/sh\n[ -z \"${GRAPH_AUDIT_RECORDS+x}\" ] && [ -z \"${GRAPH_AUDIT_HEAD+x}\" ] || exit 90\nfor arg; do case \"$arg\" in --build_event_json_file=*) bep=${arg#*=};; esac; done\ncat \"$SHARD_NATIVE_FIXTURE\" >> \"$bep\"\n"
 	if err := os.WriteFile(producer, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
