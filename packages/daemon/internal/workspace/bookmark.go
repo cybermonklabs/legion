@@ -479,6 +479,22 @@ const removingSuffix = ".removing"
 // can run with the store lock let go (Remove, Provision).
 func removingPath(dir string) string { return dir + removingSuffix }
 
+// RemoveIssue removes every task working copy before the issue's own, including copies of
+// earlier generations and interrupted removals. Discovery runs as the same owner as Remove:
+// under a pane user the daemon may not read the directory holding those copies.
+func RemoveIssue(ctx context.Context, run Runner, issue Workspace, store sync.Locker) error {
+	copies, err := TaskCopies(issue)
+	if err != nil {
+		return err
+	}
+	for _, task := range copies {
+		if err := Remove(ctx, run, task, store); err != nil {
+			return fmt.Errorf("remove the working copy %s of a task of %s: %w", task.Dir, issue.Bookmark, err)
+		}
+	}
+	return Remove(ctx, run, issue, store)
+}
+
 // Remove ports workspace.ts's removeIssueWorkspace, with one addition: the workspace directory is
 // renamed aside (removingSuffix) before the slower recursive delete that actually frees the
 // space, so a kill partway through that delete leaves the renamed-aside name rather than a

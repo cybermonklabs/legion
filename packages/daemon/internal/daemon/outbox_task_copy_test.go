@@ -75,12 +75,14 @@ func newCopyRig(t *testing.T, issue record.Issue, tasks ...string) *copyRig {
 	rig.runtime = rt
 	rig.runner = &outbox{log: quietLogger(), pool: rig.pool, dispatchProject: "LEGION", records: rig.records, supervisor: sup,
 		trees: outboxTreeStore(t, rig.pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: claim.IssueBranch(issue.Key)}, nil
-		},
-		remove: func(_ context.Context, got workspace.Workspace, _ sync.Locker) error {
-			rig.removed = append(rig.removed, got)
-			return nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: claim.IssueBranch(issue.Key)}, nil
+			},
+			remove: func(_ context.Context, got workspace.Workspace, _ sync.Locker) error {
+				rig.removed = append(rig.removed, got)
+				return nil
+			},
 		},
 	}
 	return rig

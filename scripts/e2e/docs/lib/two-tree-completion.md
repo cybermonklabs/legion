@@ -54,6 +54,9 @@ A cross-tree control run must fail the driver's named `tree-identities` assertio
 `LEGION_E2E_TWO_TREE_INPUT` names this input for the live-test constructor.
 The Go launcher exposes `twoTreeBuild`, `twoTreeInputs`, `newTwoTreeHarness`, `boot`, `stop`, `pane`, and `close` in `packages/daemon/internal/daemon/two_tree_live_test.go`.
 `stop` leaves the isolated tmux server alive; `close` stops that server during teardown.
+Both the selected binary's `config check` and its daemon process receive a PATH led by `<state_dir>/bin`, followed by the harness's private executable directory and the inherited PATH.
+The launcher directory satisfies the tmux environment contract without changing the selected daemon or the helper executable swapped at its launch path.
+These traces name no pane user and do not select sudo execution.
 The pane observation records session ids, pane, helper and host PIDs, the host's process start time, executable digests, and launch-selected package paths and file digests.
 Harness launchers resolve the selected Oh My Pi profile before exec and pin Claude's plugin directories and MCP bundle path before exec.
 The pane reader obtains those immutable profile/package paths from the actual host environment or command line and requires a Claude MCP process on the canonical bundle path.
