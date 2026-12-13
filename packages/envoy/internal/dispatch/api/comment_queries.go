@@ -257,23 +257,21 @@ func (s *server) loadOwnerComments(ctx context.Context, q queryer, who model.Act
 // hydrates the page it answers (hydrateCommentSideTables reads the side tables of only the
 // comments it is given), and none of the rows before or after it.
 func readOwnerComments(ctx context.Context, q queryer, owner owner, artifactFilter string) ([]model.Comment, error) {
-	return readOwnerCommentsAmong(ctx, q, owner, artifactFilter, nil)
+	return queryOwnerComments(ctx, q, owner, artifactFilter, "")
 }
 
-// readOwnerCommentsAmong is readOwnerComments of the comments among ids alone, or of every comment
-// where ids is nil: owner's comments in list order (created_at, then id), scoped by artifactFilter
-// to those anchored in that document. A comment among ids that is gone, or that a write moved off
-// the list or out of its scope, is not among them, so a kept list built from them drops it
-// (updateCommentList).
+// readOwnerCommentsAmong reads only the comments ids names. A comment that is gone or has moved
+// off the list or out of its scope is absent, so updateCommentList drops its kept row.
 func readOwnerCommentsAmong(ctx context.Context, q queryer, owner owner, artifactFilter string, ids []string) ([]model.Comment, error) {
+	return queryOwnerComments(ctx, q, owner, artifactFilter, ` and id = any($3::uuid[])`, ids)
+}
+
+func queryOwnerComments(ctx context.Context, q queryer, owner owner, artifactFilter, among string, extra ...any) ([]model.Comment, error) {
 	column, value, err := commentOwnerColumn(owner)
 	if err != nil {
 		return nil, err
 	}
-	among, args := "", []any{value, artifactFilter}
-	if ids != nil {
-		among, args = ` and id = any($3::uuid[])`, append(args, ids)
-	}
+	args := append([]any{value, artifactFilter}, extra...)
 	rows, err := q.Query(ctx, `
 		select `+commentColumns+`
 		from comments

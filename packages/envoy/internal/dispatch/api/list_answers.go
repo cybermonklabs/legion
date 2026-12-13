@@ -9,6 +9,7 @@ import (
 	"hash"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -122,6 +123,7 @@ func (c *listAnswerCache) keep(key listAnswerKey, body listAnswerBytes) {
 	if c == nil {
 		return
 	}
+	key.owner = strings.Clone(key.owner)
 	c.PutSize(key, body, listAnswerEntrySize(key, body))
 }
 

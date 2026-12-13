@@ -12,6 +12,7 @@ import (
 	"hash/crc32"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -214,6 +215,9 @@ func (c *commentListCache) put(key commentListKey, kept *commentList) {
 		entry.list, entry.size = kept, size
 		c.order.MoveToFront(element)
 	default:
+		// The key's strings can be slices of the request's line, which can run to a mebibyte; the
+		// entry is charged their length alone, so it keeps copies of them alone.
+		key.owner, key.filter = strings.Clone(key.owner), strings.Clone(key.filter)
 		c.items[key] = c.order.PushFront(&commentListEntry{key: key, list: kept, size: size})
 		c.held += size
 	}
@@ -352,8 +356,10 @@ func (s *server) updateCommentList(ctx context.Context, kept *commentList, owner
 		_ = tx.Rollback(ctx)
 		return s.buildCommentList(ctx, owner, filter, trees, commentListBasis{commentListStamp: now, createdAt: kept.createdAt})
 	}
-	marks := mergeCommentListMarks(kept.marks, markedMarks)
-	if kept.marks == nil {
+	var marks []commentListMark
+	if kept.marks != nil {
+		marks = mergeCommentListMarks(kept.marks, markedMarks)
+	} else {
 		marks = seeded.marks()
 	}
 	ids := make([]string, len(markedMarks))

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -45,10 +46,8 @@ func commentListBody(t *testing.T, response *httptest.ResponseRecorder, what str
 	return inflated
 }
 
-// wholeCommentList is owner's list at the present, scoped to filter, as main answers it whole:
-// every comment read with its side tables as everyReader (loadOwnerComments), shaped with one read
-// of their display trees, and encoded by the list's encoder (encodeListAnswer), as the whole read
-// in answerCommentList still builds a list at a cut. A kept list answers these bytes.
+// The whole read is the byte oracle for kept lists: the list's loader, shaper and encoder run
+// without reading anything the server kept.
 func wholeCommentList(t *testing.T, served *server, owner owner, filter string, trees bool) []byte {
 	t.Helper()
 	ctx := context.Background()
@@ -93,11 +92,7 @@ func commentListCacheHolds(cache *commentListCache) (held int64, lists, evicted 
 	return cache.held, len(cache.items), cache.evicted
 }
 
-// requireKeptListAsBuilt fails unless each variant of issue's list, read while the server keeps a
-// list for it, answers byte for byte what main answers for the list now (wholeCommentList). Each
-// compressed variant's first read after a write is built from the kept list or, where fromKept is
-// false, whole, which the test tells by whether the list kept after the read shares a row with
-// the one kept before it (sharesRows).
+// Row sharing distinguishes an update from a whole build; byte equality alone cannot.
 func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, issue, write string, fromKept bool) {
 	t.Helper()
 	target := commentListOf(issue)
@@ -121,9 +116,7 @@ func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, 
 	}
 }
 
-// requireBrowserListBuilt fails unless the browser's read of issue's list answers what main
-// answers for it now, built from the list kept before the read where fromKept is true and whole
-// where it is false.
+// The browser's gzip read must build from the expected source as well as match the whole read.
 func requireBrowserListBuilt(t *testing.T, world *asOfThreadWorld, what string, fromKept bool) {
 	t.Helper()
 	target := commentListOf(world.issue)
@@ -489,9 +482,7 @@ func restoreEvents(list restoredCommentList, history commentListHistory) func(ex
 	}
 }
 
-// requireListAsMainAnswers fails unless the browser's read of list answers what main answers for
-// it now (wholeCommentList).
-func requireListAsMainAnswers(t *testing.T, world *asOfThreadWorld, list restoredCommentList, when string) {
+func requireListAsReadWhole(t *testing.T, world *asOfThreadWorld, list restoredCommentList, when string) {
 	t.Helper()
 	read := commentListBody(t, listRead(t, world.handler, list.target, browserListRead), "GET "+list.target+" "+when)
 	if whole := wholeCommentList(t, world.served, list.owner, "", true); !bytes.Equal(read, whole) {
@@ -552,7 +543,7 @@ func TestAKeptCommentListAnswersTheRestoredDatabaseOnceWritesCatchUp(t *testing.
 				case writesAfter == 5 && now <= kept:
 					t.Fatalf("five writes after the restore raised the watermark to %d, want past the %d the list was kept at, which this case is about", now, kept)
 				}
-				requireListAsMainAnswers(t, world, list, "after the restore")
+				requireListAsReadWhole(t, world, list, "after the restore")
 			})
 		}
 	}
@@ -598,7 +589,7 @@ func TestARestoreThatBringsACommentListsCountersBackAnswersNoValidatorOrAnswerGi
 		t.Fatalf("GET %s with the validator given before the restore answers other bytes than the list read whole:\n\tread:  %s\n\twhole: %s",
 			list.target, abbreviate(read), abbreviate(whole))
 	}
-	requireListAsMainAnswers(t, world, list, "after the restore")
+	requireListAsReadWhole(t, world, list, "after the restore")
 }
 
 // The /api/v2 reads of a comment list, a page of an issue's and of a document's, hash the
@@ -718,7 +709,51 @@ func TestAKeptCommentListAnswersTheRestoredDatabaseWhenTheCommentAtItsWatermarkI
 	if holder := markAt(t, served, list, kept); holder != "" {
 		t.Fatalf("after the writes, %q's mark stands at the kept watermark %d, want none, which this case is about", holder, kept)
 	}
-	requireListAsMainAnswers(t, world, list, "after the restore")
+	requireListAsReadWhole(t, world, list, "after the restore")
+}
+
+func TestReadOwnerCommentsAmongEmptyIDsReadsNoCommentList(t *testing.T) {
+	t.Parallel()
+	world, list := newRestoredCommentList(t, "AMONG", false)
+	id := list.comment("Not selected by an empty set.")
+	world.settle(t)
+	for _, ids := range [][]string{nil, {}, {id}} {
+		comments, err := readOwnerCommentsAmong(t.Context(), world.served.deps.Store.Pool, list.owner, "", ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(comments) != len(ids) {
+			t.Errorf("read among %v returned %d comments, want %d", ids, len(comments), len(ids))
+		}
+	}
+}
+
+func TestACommentListCacheKeyOwnsItsStrings(t *testing.T) {
+	t.Parallel()
+	request := strings.Repeat("x", 1<<20)
+	key := commentListKey{owner: request[10:20], filter: request[30:40]}
+	kept := newCommentList(commentListStamp{}, time.Time{}, nil, nil, nil)
+	cache := newCommentListCache(1 << 20)
+	cache.put(key, kept)
+	entry := cache.order.Front().Value.(*commentListEntry)
+	for name, stored := range map[string]string{"owner": entry.key.owner, "filter": entry.key.filter} {
+		original := key.owner
+		if name == "filter" {
+			original = key.filter
+		}
+		if unsafe.StringData(stored) == unsafe.StringData(original) {
+			t.Errorf("the kept key's %s pins the request's 1 MiB string", name)
+		}
+	}
+	for stored := range cache.items {
+		if unsafe.StringData(stored.owner) == unsafe.StringData(key.owner) ||
+			unsafe.StringData(stored.filter) == unsafe.StringData(key.filter) {
+			t.Error("the map's key pins the request's 1 MiB string")
+		}
+	}
+	if held, _, _ := commentListCacheHolds(cache); held != kept.charge+20+commentListEntryBytes {
+		t.Errorf("the empty list is charged %d bytes, want %d", held, kept.charge+20+commentListEntryBytes)
+	}
 }
 
 // A comment list's compressed answer is its pieces in one deflate stream, and it inflates to the

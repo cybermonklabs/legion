@@ -8,10 +8,7 @@ import (
 	"time"
 )
 
-// A starting server builds and keeps the browser's list of each issue with a recent event and
-// enough comments, so the first read of that list builds from the kept one and answers what main
-// answers for it. An issue with too few comments, and one with no recent event, are left to their
-// first read.
+// Warming only the active large issues leaves the small and quiet lists to their first read.
 func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 	t.Parallel()
 	world, _ := newAsOfThreadWorld(t, "WARMC")

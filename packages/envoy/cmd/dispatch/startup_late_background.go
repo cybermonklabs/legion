@@ -49,7 +49,6 @@ func (state *startupState) startLateBackgroundLoops() {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
 	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
-	// The warm-up runs as the server's detached work, which shutdown waits for once ctx has ended
-	// it (api.Background.Wait), so no build of it reads through a closing pool.
-	background.WarmCommentLists(ctx)
+	// Shutdown joins the warm-up before closing the pool it reads.
+	background.WarmCommentLists()
 }

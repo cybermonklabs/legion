@@ -18,22 +18,20 @@ import (
 // process's memory limit is unknown. Each tree is charged what keeping it costs the
 // heap - its whole array, its key and the cache's entry for it (displayCacheEntrySize) - so a full
 // cache holds about its bound and no more. The markdown the trees were read from is not counted.
-// The bound itself is a share of the process's memory (DisplayCacheBound): the trees of the
+// The bound itself is a share of the process's memory (displayCacheBound): the trees of the
 // comment list of one large issue run to megabytes, and a tree the cache has dropped is read
 // again from the database on the list's next build.
 const DisplayCacheBytes = 64 << 20
-
-// DisplayCacheBound is the byte bound fixed at first use, so a program can set its Go memory
-// limit before any display reads.
-func DisplayCacheBound() int64 { return displayCacheBound() }
 
 var displayCacheBound = sync.OnceValue(func() int64 {
 	return memorybudget.Share(memorybudget.Limit(), DisplayCacheBytes, memorybudget.Ceiling)
 })
 
-// DisplayTreeLongestKept is the largest tree array that fits with its key and entry in the
-// smallest display cache, so a stored tree can be kept by a process with any cache bound.
-const DisplayTreeLongestKept = DisplayCacheBytes - int(unsafe.Sizeof(displayCacheKey{})) - displayCacheEntryBytes
+// DisplayTreeLongestKept is the longest tree array that fits with its key and entry in the cache
+// in force.
+func DisplayTreeLongestKept() int {
+	return int(displayCacheBound()) - int(unsafe.Sizeof(displayCacheKey{})) - displayCacheEntryBytes
+}
 
 func TextSum(text string) [32]byte { return sha256.Sum256([]byte(text)) }
 
@@ -401,11 +399,9 @@ type displayCacheKey struct {
 
 // displayCache is the process's one display-tree cache, held for the process's life: a tree is
 // the reading of the text its key hashes, so nothing in it ever goes stale, and an entry leaves
-// only to make room for another (DisplayCacheBound). Every tree is put through keepDisplayTree,
-// which charges it what it holds, so the bound is on the heap the cache holds, which is what a
-// reader of DisplayCacheBound is promised.
+// only to make room for another (displayCacheBound).
 var displayCache = sync.OnceValue(func() *bytelru.Cache[displayCacheKey, json.RawMessage] {
-	return bytelru.New[displayCacheKey, json.RawMessage](DisplayCacheBound())
+	return bytelru.New[displayCacheKey, json.RawMessage](displayCacheBound())
 })
 
 // displayCacheEntryBytes is what one entry costs beyond its tree's array and its key's own bytes:
