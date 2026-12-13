@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -145,17 +146,31 @@ func readingAsksOpened(t *testing.T, handler http.Handler, issueKey string, ques
 	}
 }
 
-// requireOpenAndDeclinedAsks fails unless version number of fixture's spec, stored as markdown,
-// holds the open ask a3 and the declined ask a4 as the agent wrote them, but for the server-owned
-// attributes a stored version keeps on a decided ask's block (R10's kept form: a4's
-// state="resolved"), which both sides are compared without (askServerAttribute), and the two asks
-// still read open, and declined by alice with her note.
+// requireOpenAndDeclinedAsks fails unless version number of fixture's spec holds the open ask a3
+// and the declined ask a4 as top-level ask blocks with their questions, options and authored
+// attributes intact. The server-owned attributes are compared separately through the asks'
+// states, so a different Markdown spelling cannot hide a lost ask or a superseded approval.
 func requireOpenAndDeclinedAsks(t *testing.T, handler http.Handler, fixture readingFixture, number int, markdown string) {
 	t.Helper()
-	stored := askServerAttribute.ReplaceAllString(markdown, "")
+	tree, err := pmdoc.ParseRendering(askServerAttribute.ReplaceAllString(markdown, ""))
+	if err != nil {
+		t.Fatalf("parse version %d: %v", number, err)
+	}
 	for _, block := range []string{readingOpenAsk, readingDeclinedAsk} {
-		if written := askServerAttribute.ReplaceAllString(block, ""); !strings.Contains(stored, written) {
-			t.Fatalf("version %d reads\n%s\nwant it holding the ask block\n%s\nbut for its server-owned attributes", number, markdown, written)
+		expected, err := pmdoc.ParseRendering(block)
+		if err != nil || len(expected.Children) != 1 || expected.Children[0].Type != "ask" {
+			t.Fatalf("read the expected ask block %q: %v", block, err)
+		}
+		want := expected.Children[0]
+		var got *pmdoc.Node
+		for _, child := range tree.Children {
+			if child.ID() == want.ID() {
+				got = child
+				break
+			}
+		}
+		if got == nil || !got.Equal(want) {
+			t.Fatalf("version %d does not hold ask %q with its question, options and authored attributes:\n%s", number, want.ID(), markdown)
 		}
 	}
 	if open := readBlockAsk(t, handler, fixture.open); open.State != "open" {
