@@ -205,16 +205,18 @@ func typeScope(fact Fact) treelock.Scope {
 			// steps resting on it (workflow's readBasisOnCue) is allowed.
 			scope = treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{f.Key}, IssueKeys: []string{f.Key}}
 		} else {
-			// A labelled issue with no record is admission's to record (an admission grant), and a
-			// labelled todo of a child whose tree ended moves it to a root of its own (a move
-			// between trees): the take reads both before it takes anything and begins either
-			// exclusive, with its reason (treelock.Scope.Admits, Moves).
+			// A labelled issue with no record is admission's to record (an admission grant): the
+			// take reads that before it takes anything and begins exclusive with that reason
+			// (treelock.Scope.Admits).
 			scope = treelock.ForIssues(f.Key)
 			scope.Admits = f.Key
-			if f.Status == "todo" {
-				scope.Moves = f.Key
-			}
 		}
+		// An update that moves its issue between trees (a parent set, changed or removed, a child
+		// first recorded under a tree, a re-read of the Dispatch chain under it, or a labelled
+		// todo of a child whose tree ended) begins exclusive with the reason tree_move; the take
+		// reads that before it takes anything and again under its keys (treelock.Scope.Moves).
+		scope.Moves = &treelock.MoveRef{Issue: f.Key, Parent: f.Parent, Seq: f.Seq, Todo: f.Status == "todo",
+			LabelledTodo: f.HandedOver && f.Status == "todo", Reread: len(f.Reread) > 0}
 		if f.ShowsLeave() {
 			// The leave cue writes onto the steps of other trees resting on the issue: it holds
 			// their trees, read before its take.
@@ -240,8 +242,11 @@ func pullRequestIfRecorded(repo string, number int) treelock.Scope {
 // it, the tree of each claim of the issue, read before the take, and the issue's own key. A claim
 // fact writes its claim's rows, in the claim's tree, and an operator tree's root has claims and no
 // issue the record holds, whose own rows (its plan's) the write fence passes under that key
-// (INFRA-6726's architect's rule: the trees it writes).
+// (INFRA-6726's architect's rule: the trees it writes). A fact that names no issue runs exclusive.
 func claimScope(issue string) treelock.Scope {
+	if issue == "" {
+		return treelock.Exclusive()
+	}
 	return treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{issue}, ClaimsOfIssues: []string{issue}, IssueKeys: []string{issue}}
 }
 
