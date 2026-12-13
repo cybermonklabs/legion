@@ -15,6 +15,7 @@ import {
   expireFakeGithubAccessTokens,
   fakeGithubOAuth,
   holdFakeGithub,
+  issuedGithubTokens,
   patchFakeGithubRepo,
   renameFakeGithubRepo,
   setFakeGithubRate,
@@ -32,6 +33,7 @@ import {
   seedGithubLinking,
   settleCallback,
   startLink,
+  tokenForms,
 } from "./github-account";
 import {
   appliedEffects,
@@ -1087,6 +1089,168 @@ async function bucketOf(user: { readonly id: number }) {
   return bucket as NonNullable<typeof bucket>;
 }
 
+/** Both processes' answers to one snippet read, `[A's, B's]` (`bothLines`). */
+type BothAnswers = readonly [readonly string[] | null, readonly string[] | null];
+
+/** `expectBoth`, answering what both processes returned, for a step's receipt. */
+async function expectBothAnswers(
+  context: BrowserContext,
+  source: Source,
+  version: 1 | 2,
+  want: "lines" | "none",
+  what: string
+): Promise<BothAnswers> {
+  const wanted = want === "lines" ? tenToTwelve : null;
+  const answers = await bothLines(context, source, version);
+  expect(answers, `${what}, /api/v${version}`).toEqual([wanted, wanted]);
+  return answers;
+}
+
+/** Every scope `github_rate_limits` records, once no row of it holds a token the fake GitHub
+ *  issued, in any of its `tokenForms`: a scope names a numeric user or an installation, never a
+ *  bearer. The caller's check of which scopes exist comes after this scan, so a scope that carries
+ *  a bearer fails here rather than as a scope that is missing. */
+async function expectRateScopesClean(what: string): Promise<string[]> {
+  const tokens = await issuedGithubTokens();
+  expect(tokens.length, `${what}: the tokens the fake GitHub issued`).toBeGreaterThan(0);
+  const forms = tokens.flatMap(tokenForms);
+  const rows = (
+    await sql("select scope || E'\\t' || r::text from github_rate_limits r order by scope")
+  )
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const tab = line.indexOf("\t");
+      return { row: line.slice(tab + 1), scope: line.slice(0, tab) };
+    });
+  expect(rows.length, `${what}: the rows of github_rate_limits`).toBeGreaterThan(0);
+  expect(
+    rows
+      .filter(({ row }) => forms.some((form) => row.includes(form)))
+      .map(({ scope }) =>
+        forms.reduce((shown, form) => shown.replaceAll(form, "<issued token>"), scope)
+      ),
+    `${what}: rate scopes holding a token the fake GitHub issued`
+  ).toEqual([]);
+  return rows.map(({ scope }) => scope);
+}
+
+/** A Dispatch process's shared LISTEN connection (`dispatch-listener <process id>`,
+ *  packages/envoy/internal/dispatch/docs/room_sync.go), its backend, and whether its LISTEN stands:
+ *  the connection is named before it listens (store.Pool.Dedicated), so a named backend whose last
+ *  statement is neither the LISTEN nor the idle ping after it (pglisten.Listener) hears nothing yet. */
+interface ListenerBackend {
+  readonly name: string;
+  readonly pid: number;
+  readonly listening: boolean;
+}
+
+/** Each process's shared LISTEN connection connected now, oldest first. */
+async function listenerBackends(): Promise<ListenerBackend[]> {
+  const rows = await sql(
+    "select application_name || E'\\t' || pid || E'\\t' || " +
+      "case when query like 'listen %' or query = '-- ping' then 'listening' else 'named' end " +
+      "from pg_stat_activity " +
+      "where datname = current_database() and application_name like 'dispatch-listener %' " +
+      "order by backend_start, application_name"
+  );
+  return rows
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const [name = "", pid = "", state = ""] = line.split("\t");
+      return { listening: state === "listening", name, pid: Number(pid) };
+    });
+}
+
+/** Ends `target`'s shared LISTEN connection and holds its redial off until `reconnect`, while
+ *  `connected`, the other process's, stays up. A process names its listener connection only once
+ *  logged in (store.Pool.Dedicated), so the hold is an `on login` event trigger on each login that
+ *  carries no `dispatch-` name yet: it waits on an advisory lock this worker's psql session holds.
+ *  The trigger's own lock_timeout bounds a login the row never lets through. */
+async function disconnectListener(
+  target: ListenerBackend,
+  connected: ListenerBackend
+): Promise<{
+  expectOutage(when: string): Promise<void>;
+  reconnect(): Promise<void>;
+  release(): Promise<void>;
+}> {
+  const gate = `e2e_listener_gate_${randomBytes(6).toString("hex")}`;
+  const key = randomBytes(6).readUIntBE(0, 6);
+  let locked = false;
+  const release = async () => {
+    if (locked) {
+      locked = false;
+      await sql(`select pg_advisory_unlock(${key})`);
+    }
+    await sql(`drop event trigger if exists ${gate}`, `drop function if exists ${gate}()`);
+  };
+  const expectOutage = async (when: string) => {
+    const now = await listenerBackends();
+    expect(
+      now.filter((backend) => backend.name === target.name),
+      `${target.name}'s listener connection ${when}`
+    ).toEqual([]);
+    expect(
+      now.filter((backend) => backend.name === connected.name),
+      `${connected.name}'s listener connection ${when}`
+    ).toEqual([connected]);
+  };
+  try {
+    await sql(`select pg_advisory_lock(${key})`);
+    locked = true;
+    await sql(
+      `create function ${gate}() returns event_trigger language plpgsql as $$ begin ` +
+        "if current_setting('application_name') not like 'dispatch-%' then " +
+        "perform set_config('lock_timeout', '30s', true); " +
+        `perform pg_advisory_lock_shared(${key}); perform pg_advisory_unlock_shared(${key}); ` +
+        "end if; end $$",
+      `create event trigger ${gate} on login execute function ${gate}()`
+    );
+    expect(
+      await sql(`select pg_terminate_backend(${target.pid})`),
+      `the end of ${target.name}'s backend ${target.pid}`
+    ).toBe("t");
+    await expect
+      .poll(
+        () =>
+          sql(
+            "select count(*) from pg_locks where locktype = 'advisory' and not granted " +
+              `and classid = '${Math.floor(key / 2 ** 32)}'::oid ` +
+              `and objid = '${key % 2 ** 32}'::oid and objsubid = 1`
+          ),
+        { message: `a redial held at the login gate once ${target.name} ended`, timeout: 15_000 }
+      )
+      .not.toBe("0");
+    await expectOutage("while its redial is held");
+  } catch (error) {
+    await release();
+    throw error;
+  }
+  return {
+    expectOutage,
+    reconnect: async () => {
+      await release();
+      await expect
+        .poll(
+          async () =>
+            (await listenerBackends()).some(
+              (backend) =>
+                backend.name === target.name && backend.pid !== target.pid && backend.listening
+            ),
+          { message: `${target.name}'s LISTEN on a new backend`, timeout: 15_000 }
+        )
+        .toBe(true);
+      expect(
+        (await listenerBackends()).filter((backend) => backend.name === connected.name),
+        `${connected.name}'s listener connection once ${target.name} reconnected`
+      ).toEqual([connected]);
+    },
+    release,
+  };
+}
+
 // SLOW(>=2s): empties one user's GraphQL and REST buckets, then reads fresh Bob and App sources beside each limit.
 test("one GitHub user cannot exhaust another user or the App", async ({ page }) => {
   const alice = githubUsers.alice;
@@ -1118,6 +1282,9 @@ test("one GitHub user cannot exhaust another user or the App", async ({ page }) 
     await test.step("Alice's GraphQL bucket empty", async () => {
       await setFakeGithubRate({ graphql_remaining: 0, login: alice.login });
       const counter = await previewCounter(aliceSource.repo);
+      const bobCounter = await previewCounter(bobSource.repo);
+      const appCounter = await previewCounter(publicSource.repo);
+      const before = await fakeGithubOAuth();
       const lines = await bothLines(page.context(), aliceSource, 1);
       const aliceArrivals = (await counter.reads()).filter((read) => read.user_id === alice.id);
       expect(aliceArrivals.length, "requests made for Alice's proof").toBeGreaterThan(0);
@@ -1127,6 +1294,12 @@ test("one GitHub user cannot exhaust another user or the App", async ({ page }) 
         lines,
         `Alice's lines beside her empty GraphQL bucket: ${JSON.stringify(aliceArrivals)}`
       ).toEqual(answered ? [tenToTwelve, tenToTwelve] : [null, null]);
+      expect(
+        aliceArrivals.filter(
+          (read) => read.transport === "graphql" && read.outcome === "rate_limited"
+        ).length,
+        "Alice's GraphQL requests her empty bucket refused"
+      ).toBeGreaterThan(0);
       expect(
         aliceArrivals
           .filter((read) => read.transport === "graphql")
@@ -1139,15 +1312,17 @@ test("one GitHub user cannot exhaust another user or the App", async ({ page }) 
         ),
         "proofs of Alice's private source made with the App's or Bob's authority"
       ).toEqual([]);
+      const bobLines: Record<string, BothAnswers> = {};
+      const appLines: Record<string, BothAnswers> = {};
       for (const version of versions) {
-        await expectBoth(
+        bobLines[`v${version}`] = await expectBothAnswers(
           bobBrowser,
           bobSource,
           version,
           "lines",
           "Bob beside Alice's empty GraphQL bucket"
         );
-        await expectBoth(
+        appLines[`v${version}`] = await expectBothAnswers(
           page.context(),
           publicSource,
           version,
@@ -1157,14 +1332,67 @@ test("one GitHub user cannot exhaust another user or the App", async ({ page }) 
       }
       const bobBucket = await bucketOf(bob);
       expect(bobBucket.graphql.refused + bobBucket.core.refused, "Bob's refused requests").toBe(0);
-      for (const [installation, bucket] of Object.entries(
-        (await fakeGithubOAuth()).installation_buckets
-      )) {
+      const bobReads = await bobCounter.reads();
+      const appReads = await appCounter.reads();
+      expect(
+        bobReads.filter(
+          (read) =>
+            read.kind === "file" &&
+            read.transport === "graphql" &&
+            read.token === `user:${bob.id}` &&
+            read.outcome === "answered"
+        ).length,
+        "Bob's uncached GraphQL-step file reads that reached GitHub"
+      ).toBeGreaterThan(0);
+      expect(
+        appReads.filter(
+          (read) =>
+            read.kind === "file" &&
+            read.transport === "graphql" &&
+            read.token === "installation" &&
+            read.outcome === "answered"
+        ).length,
+        "the App's uncached GraphQL-step file reads that reached GitHub"
+      ).toBeGreaterThan(0);
+      const after = await fakeGithubOAuth();
+      expect(bobBucket.graphql.used, "Bob's GraphQL-step GitHub cost receipt").toBeGreaterThan(
+        before.buckets[String(bob.id)]?.graphql.used ?? 0
+      );
+      expect(
+        Object.values(after.installation_buckets).reduce((sum, bucket) => sum + bucket.used, 0),
+        "the App's GraphQL-step GitHub cost receipt"
+      ).toBeGreaterThan(
+        Object.values(before.installation_buckets).reduce((sum, bucket) => sum + bucket.used, 0)
+      );
+      for (const [installation, bucket] of Object.entries(after.installation_buckets)) {
         expect(bucket.refused, `refused requests of installation ${installation}`).toBe(0);
       }
+      const scopes = await expectRateScopesClean("the GraphQL step");
+      expect(scopes, "the GraphQL step's recorded rate scopes").toContain(
+        `graphql:user:${alice.id}`
+      );
+      await test.info().attach("graphql-step-github-reads-costs-and-lines", {
+        body: JSON.stringify({
+          aliceArrivals,
+          appReads,
+          bobReads,
+          costs: {
+            aliceAfter: after.buckets[String(alice.id)],
+            aliceBefore: before.buckets[String(alice.id)],
+            appAfter: after.installation_buckets,
+            appBefore: before.installation_buckets,
+            bobAfter: after.buckets[String(bob.id)],
+            bobBefore: before.buckets[String(bob.id)],
+          },
+          lines: { alice: lines, app: appLines, bob: bobLines },
+          scopes,
+        }),
+        contentType: "application/json",
+      });
     });
 
     await test.step("Alice's REST bucket empty", async () => {
+      const restBefore = await fakeGithubOAuth();
       // GitHub's /user is a REST read Dispatch makes with the person's own token when it links an
       // account: the real consumer of Alice's REST bucket.
       await setFakeGithubRate({ core_remaining: 0, graphql_remaining: 5000, login: alice.login });
@@ -1177,7 +1405,7 @@ test("one GitHub user cannot exhaust another user or the App", async ({ page }) 
         repository: aliceSource.repo,
       });
       const aliceCounter = await previewCounter(aliceSource.repo);
-      await expectBoth(
+      const aliceRestLines = await expectBothAnswers(
         page.context(),
         aliceSource,
         1,
@@ -1216,15 +1444,17 @@ test("one GitHub user cannot exhaust another user or the App", async ({ page }) 
       const bobCounter = await previewCounter(bobRestSource.repo);
       const appCounter = await previewCounter(publicRestSource.repo);
       const before = await fakeGithubOAuth();
+      const bobRestLines: Record<string, BothAnswers> = {};
+      const appRestLines: Record<string, BothAnswers> = {};
       for (const version of versions) {
-        await expectBoth(
+        bobRestLines[`v${version}`] = await expectBothAnswers(
           bobBrowser,
           bobRestSource,
           version,
           "lines",
           "Bob beside Alice's empty REST bucket"
         );
-        await expectBoth(
+        appRestLines[`v${version}`] = await expectBothAnswers(
           page.context(),
           publicRestSource,
           version,
@@ -1267,16 +1497,22 @@ test("one GitHub user cannot exhaust another user or the App", async ({ page }) 
       for (const [installation, bucket] of Object.entries(after.installation_buckets)) {
         expect(bucket.refused, `refused requests of installation ${installation}`).toBe(0);
       }
+      const scopes = await expectRateScopesClean("the REST step");
+      expect(scopes, "the REST step's recorded rate scopes").toContain(`user:${alice.id}`);
       await test.info().attach("rest-step-github-reads-and-costs", {
         body: JSON.stringify({
           appReads,
           bobReads,
           costs: {
+            aliceAfter: after.buckets[String(alice.id)],
+            aliceBefore: restBefore.buckets[String(alice.id)],
             appAfter: after.installation_buckets,
             appBefore: before.installation_buckets,
             bobAfter: after.buckets[String(bob.id)],
             bobBefore: before.buckets[String(bob.id)],
           },
+          lines: { alice: aliceRestLines, app: appRestLines, bob: bobRestLines },
+          scopes,
         }),
         contentType: "application/json",
       });
@@ -1326,7 +1562,14 @@ test("token rotation preserves the numeric-user quota", async ({ page }) => {
     withReads(bob, [later.repo]),
   ]);
   await linkThroughSettings(page, alice);
-  await expectBoth(page.context(), warm, 1, "lines", "Alice with her buckets full");
+  const before = await fakeGithubOAuth();
+  const warmLines = await expectBothAnswers(
+    page.context(),
+    warm,
+    1,
+    "lines",
+    "Alice with her buckets full"
+  );
   const firstToken = await latestToken(alice.login);
 
   // GitHub empties both of Alice's numeric user's buckets, and her token's life runs out at GitHub
@@ -1338,7 +1581,7 @@ test("token rotation preserves the numeric-user quota", async ({ page }) => {
   );
   await ageGithubState({ expiresInMs: -minutes(1), githubUserId: alice.id, kind: "token" });
   const counter = await previewCounter(exhausted.repo);
-  await expectBoth(
+  const exhaustedLines = await expectBothAnswers(
     page.context(),
     exhausted,
     1,
@@ -1360,14 +1603,19 @@ test("token rotation preserves the numeric-user quota", async ({ page }) => {
   ).toEqual(attempts.map(() => ({ outcome: "rate_limited", token_sequence: successor })));
   const refusedOnceLearned =
     (await bucketOf(alice)).graphql.refused + (await bucketOf(alice)).core.refused;
+  const scopesOnceLearned = await expectRateScopesClean("the successor's refusals");
 
   // Dispatch now knows the numeric user's buckets are empty until GitHub's reset: under the
   // successor and under any later token, it asks GitHub nothing more for her.
-  await expireFakeGithubAccessTokens(alice.login);
+  expect(
+    await expireFakeGithubAccessTokens(alice.login),
+    "the successor tokens GitHub expired"
+  ).toBeGreaterThan(0);
   await ageGithubState({ expiresInMs: -minutes(1), githubUserId: alice.id, kind: "token" });
   const laterCounter = await previewCounter(later.repo);
+  const laterLines: Record<string, BothAnswers> = {};
   for (const version of versions) {
-    await expectBoth(
+    laterLines[`v${version}`] = await expectBothAnswers(
       page.context(),
       later,
       version,
@@ -1375,6 +1623,17 @@ test("token rotation preserves the numeric-user quota", async ({ page }) => {
       "Alice once her numeric user's buckets are known empty"
     );
   }
+  // The successor's own life ran out after Dispatch recorded the empty buckets, so the token these
+  // reads were made for is a third one, minted inside the recorded limit.
+  const postLimit = await fakeGithubOAuth();
+  expect(
+    postLimit.refreshes.map(({ outcome }) => outcome),
+    "the refreshes that minted the successor and the token after it"
+  ).toEqual(["rotated", "rotated"]);
+  const postLimitToken = await latestToken(alice.login);
+  expect(postLimitToken, "the sequence of the token minted inside the limit").toBeGreaterThan(
+    successor
+  );
   expect(
     (await laterCounter.reads()).filter((read) => read.user_id === alice.id),
     "requests made for Alice's numeric user once its buckets were known empty"
@@ -1384,12 +1643,43 @@ test("token rotation preserves the numeric-user quota", async ({ page }) => {
     aliceBucket.graphql.refused + aliceBucket.core.refused,
     "requests GitHub refused Alice since"
   ).toBe(refusedOnceLearned);
+  expect(
+    await expectRateScopesClean("the token minted inside the limit"),
+    "the rate scopes once a token was minted inside the limit"
+  ).toEqual(scopesOnceLearned);
 
   const bobBrowser = await readerBrowser(page, verifiedPeople.bob, bob);
   try {
-    await expectBoth(bobBrowser, later, 2, "lines", "Bob, whose numeric user has its own buckets");
+    const bobBefore = await fakeGithubOAuth();
+    const bobLines = await expectBothAnswers(
+      bobBrowser,
+      later,
+      2,
+      "lines",
+      "Bob, whose numeric user has its own buckets"
+    );
     const bobBucket = await bucketOf(bob);
     expect(bobBucket.graphql.refused + bobBucket.core.refused, "Bob's refused requests").toBe(0);
+    const after = await fakeGithubOAuth();
+    await test.info().attach("token-rotation-github-counters-and-lines", {
+      body: JSON.stringify({
+        costs: {
+          aliceAfter: after.buckets[String(alice.id)],
+          aliceBefore: before.buckets[String(alice.id)],
+          aliceOnceLearned: oauth.buckets[String(alice.id)],
+          appAfter: after.installation_buckets,
+          appBefore: before.installation_buckets,
+          bobAfter: after.buckets[String(bob.id)],
+          bobBefore: bobBefore.buckets[String(bob.id)],
+        },
+        lines: { bob: bobLines, exhausted: exhaustedLines, later: laterLines, warm: warmLines },
+        reads: { exhausted: await counter.reads(), later: await laterCounter.reads() },
+        refreshes: postLimit.refreshes,
+        scopes: scopesOnceLearned,
+        tokens: { first: firstToken, postLimit: postLimitToken, successor },
+      }),
+      contentType: "application/json",
+    });
   } finally {
     await bobBrowser.close();
   }
@@ -1561,54 +1851,118 @@ test("a held public read cannot restore invalidated authority", async ({ page })
   }
 });
 
-// SLOW(>=2s): withholds every notification from both processes across a privatization, then reconnects them.
+// SLOW(>=2s): ends one process's listener and holds it off across a privatization, then withholds every notification from both across another.
 test("missed notification and reconnect use durable invalidation", async ({ page }) => {
   await waitForListener();
-  const [source] = await seedSources([{ label: "missed", visibility: "PUBLIC" }]);
-  if (source === undefined) throw new Error("one source seeded");
-  await projectNaming(source.repo, "alice");
-  for (const version of versions)
-    await expectBoth(page.context(), source, version, "lines", "the warm source");
-  const blackout = await notificationBlackout();
-  try {
-    const before = await blackout.stats();
-    await patchFakeGithubRepo(source.repo, { visibility: "PRIVATE" });
-    await deliverAndApply("repository", eventFor(source));
-    // The applier's hint is withheld from both processes, which still serve: whichever process
-    // applied the delivery, neither heard of it.
+  const [source, withheld] = await seedSources([
+    { label: "missed", visibility: "PUBLIC" },
+    { label: "withheld", visibility: "PUBLIC" },
+  ]);
+  if (source === undefined || withheld === undefined) throw new Error("two sources seeded");
+  for (const seeded of [source, withheld]) {
+    await projectNaming(seeded.repo, "alice");
+    for (const version of versions)
+      await expectBoth(page.context(), seeded, version, "lines", `the warm ${seeded.repo}`);
+  }
+
+  await test.step("one process's listener disconnected across the update", async () => {
+    // A listener ended by an earlier row redials after its backoff, so both are waited for.
+    let listeners: ListenerBackend[] = [];
+    await expect
+      .poll(
+        async () => {
+          listeners = await listenerBackends();
+          return (
+            listeners.length === 2 &&
+            new Set(listeners.map(({ name }) => name)).size === 2 &&
+            listeners.every(({ listening }) => listening)
+          );
+        },
+        { message: "one standing LISTEN of each process", timeout: 15_000 }
+      )
+      .toBe(true);
+    const [connected, target] = listeners;
+    if (connected === undefined || target === undefined) throw new Error("two listeners");
+    // The gate below holds every new unnamed login, so both processes' pools take their
+    // connections now: the reads and the application during the outage reuse them.
+    await Promise.all(Array.from({ length: 4 }, () => bothLines(page.context(), source, 1)));
+    const generation = await githubAuthority({ kind: "generation", repository: source.repo });
+    const outage = await disconnectListener(target, connected);
+    try {
+      await patchFakeGithubRepo(source.repo, { visibility: "PRIVATE" });
+      await deliverAndApply("repository", eventFor(source));
+      expect(
+        BigInt(await githubAuthority({ kind: "generation", repository: source.repo })),
+        "the repository's durable generation once the update applied"
+      ).toBeGreaterThan(BigInt(generation));
+      await outage.expectOutage("once the update applied");
+      for (const version of versions) {
+        await expectBoth(
+          page.context(),
+          source,
+          version,
+          "none",
+          "both processes while one listener is disconnected"
+        );
+      }
+      await outage.expectOutage("once both processes answered");
+      await outage.reconnect();
+      for (const version of versions) {
+        await expectBoth(
+          page.context(),
+          source,
+          version,
+          "none",
+          "both processes once the listener reconnected"
+        );
+      }
+    } finally {
+      await outage.release();
+    }
+  });
+
+  await test.step("every notification withheld from both processes", async () => {
+    const blackout = await notificationBlackout();
+    try {
+      const before = await blackout.stats();
+      await patchFakeGithubRepo(withheld.repo, { visibility: "PRIVATE" });
+      await deliverAndApply("repository", eventFor(withheld));
+      // The applier's hint is withheld from both processes, which still serve: whichever process
+      // applied the delivery, neither heard of it.
+      for (const version of versions) {
+        await expectBoth(
+          page.context(),
+          withheld,
+          version,
+          "none",
+          "both processes while every notification is withheld"
+        );
+      }
+      const during = await blackout.stats();
+      expect(during.blackout, "the relay's blackout across the reads").toBe(true);
+      expect(during.dropped, "notifications the relay withheld after the delivery").toBeGreaterThan(
+        before.dropped
+      );
+      expect(during.forwarded, "notifications the relay passed during the blackout").toBe(
+        before.forwarded
+      );
+    } finally {
+      await blackout.end();
+    }
+    expect(
+      await reconnectListeners(),
+      "the LISTEN connections ended so both reconnect"
+    ).toBeGreaterThan(0);
     for (const version of versions) {
       await expectBoth(
         page.context(),
-        source,
+        withheld,
         version,
         "none",
-        "both processes while every notification is withheld"
+        "both processes once they reconnected"
       );
     }
-    const during = await blackout.stats();
-    expect(during.blackout, "the relay's blackout across the reads").toBe(true);
-    expect(during.dropped, "notifications the relay withheld after the delivery").toBeGreaterThan(
-      before.dropped
-    );
-    expect(during.forwarded, "notifications the relay passed during the blackout").toBe(
-      before.forwarded
-    );
-  } finally {
-    await blackout.end();
-  }
-  expect(
-    await reconnectListeners(),
-    "the LISTEN connections ended so both reconnect"
-  ).toBeGreaterThan(0);
-  for (const version of versions) {
-    await expectBoth(
-      page.context(),
-      source,
-      version,
-      "none",
-      "both processes once they reconnected"
-    );
-  }
+  });
 });
 
 // SLOW(>=2s): renames, transfers, deletes and uninstalls four warm sources through the listener.
