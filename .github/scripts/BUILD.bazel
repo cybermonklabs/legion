@@ -1381,6 +1381,7 @@ filegroup(
     name = "pi_netns_prototype_sources",
     srcs = [
         "bun_test_record.py",
+        "bun_test_run.py",
         "pi-netns-prototype.py",
         "pi_netns_protocol.py",
     ],
