@@ -90,7 +90,7 @@ func ownTaskIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask record.M
 // ownTaskAsk is the implementer's ask of the merge forward of a head, made in at for a check the
 // base requires that is not green, not landed: ownTaskIssue sets its head on each pull request.
 func ownTaskAsk(at phase.Phase) record.MergeForward {
-	return record.MergeForward{Base: "main", Role: claim.RoleImplementer, Phase: at, Why: record.ConflictCheckNotGreen, AskedAt: ownTaskAskedAt}
+	return record.MergeForward{Base: "main", Role: claim.RoleImplementer, Phase: at, Own: at == phase.Implementing, Why: record.ConflictCheckNotGreen, AskedAt: ownTaskAskedAt}
 }
 
 // ownTaskMessage is the merge-forward message of step to role about b's #45 at ownTaskHeadB, naming

@@ -527,7 +527,8 @@ function stateSummary(state: LegionState): string {
     const claims: Array<readonly [string, SummaryClaim]> = [];
     if (issue.architect !== undefined) claims.push(["architect", issue.architect]);
     // Each worker of the issue's map: Legion's six in the order of the default steps, then each
-    // role of the deployment (the deployment roles' contract entry) in the map's order.
+    // role of the deployment (the deployment roles' contract entry) or of the issue's plan, in the
+    // map's order.
     const deployed = Object.keys(issue.workers ?? {}).filter((role) => !isLegionRole(role));
     for (const role of [...LEGION_ROLES, ...deployed]) {
       const claim = issue.workers?.[role]?.claim;
@@ -1039,19 +1040,23 @@ export function createLegionTool(deps: {
         "restart queues one notice. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each `plan_task` block is a task. " +
-        "Its `steps` lists the roles in execution order: built-in step roles or roles the deployment defines. A role may appear " +
-        "at more than one step. " +
-        "If a task has an `implementer` step, each other step of the type implementation comes before it, and each `tester`, " +
-        "`reviewer` or `acceptance:owner` step comes after it. A task with no needs, or with a step of the type implementation, " +
-        "includes an `implementer` step; a task that " +
-        "tests or reviews other tasks may omit it. Such a task reads the pull request Legion opens from the joined work. " +
+        "Its `steps` lists the roles in execution order: built-in step roles, deployment roles or roles its `plan_role` blocks define. " +
+        "A role may appear at more than one step. A role block's id is its name, `type` its type, `model` its model and text its prompt. " +
+        "Create a role block from the Dispatch block schema version that Dispatch's manifest names as `plan_role`'s `creatable_since`. " +
+        "An earlier version that reads the block only reads a stored one. " +
+        "If a task has an `implementer` step, each other step of the type implementation comes before it. " +
+        "Each `tester`, `reviewer` or `acceptance:owner` step comes after it. These rules apply to deployment and plan roles alike. " +
+        "A task with no needs, or with a step of the type implementation, includes an `implementer` step. " +
+        "A task that tests or reviews other tasks may omit it. Such a task reads the pull request Legion opens from the joined work. " +
         "A step may name a key after its role, as in `planner:k implementer:k tester reviewer`. Keys contain lowercase " +
-        "letters, digits and hyphens, start with a letter, and have at most 32 bytes. Acceptance uses `owner`; other roles " +
-        "may use another key or no key. A key names one agent, including across roles. Do not assign an implementation " +
-        "agent to pass its own work. A retained key keeps its stored agent name; other agents take free role or numbered " +
-        "names. Each step runs on its named claim. Unkeyed steps have agents of their own. " +
+        "letters, digits and hyphens, start with a letter, and have at most 32 bytes. Acceptance uses `owner`. Other roles " +
+        "may use another key or no key. A key names one agent identity. Do not assign an implementation " +
+        "agent to pass its own work. A retained key keeps its stored agent name. An agent that needs a reserved name " +
+        "takes a numbered name such as implementer-2. Every named non-owner step uses its stored agent's claim across roles and tasks, " +
+        "with the step's own role, prompt and GitHub App. A backend change, or a Claude Code role change, starts a fresh session " +
+        "on that claim. Unkeyed steps have agents of their own. " +
         "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts after each need " +
-        "passes its own steps, from their joined work; that pass is not an attestation permitting merge. Independent tasks " +
+        "passes its own steps, from their joined work. That pass is not an attestation permitting merge. Independent tasks " +
         "run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
         "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
         "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
@@ -1061,8 +1066,9 @@ export function createLegionTool(deps: {
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
-        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, or a change to a running task " +
-        "beyond its text: stop that task first; and a plan of an issue " +
+        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, removal of a running task, " +
+        "a change to a running task beyond its text or to a role its steps name: stop that task with stop_task first. " +
+        "It also refuses a collision of an assigned claim slot with a pod volume or tmux GitHub directory, and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version Dispatch serves as a stored file's bytes rather than Markdown: give a " +
         "version of the plan written as Markdown (PLAN_VERSION_STORED_FILE), a version below the plan in force " +

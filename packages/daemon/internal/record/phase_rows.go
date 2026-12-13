@@ -1,6 +1,9 @@
 package record
 
 import (
+	"fmt"
+	"maps"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
@@ -110,6 +113,109 @@ func StepRowOf(rows []PhaseRow, role claim.Role, task string, place int) (PhaseR
 		return rows[noStep], RowOfNoStep
 	}
 	return PhaseRow{Role: role, StepTask: task, StepPlace: place}, NoRowOfTheStep
+}
+
+// reviewOwner validates the stored identity without inferring a claim from its role.
+func reviewOwner(project string, row PhaseRow) (claim.Token, error) {
+	of, valid := row.Claim.Project()
+	issue, _ := row.Claim.IssueKey()
+	if !valid || of != project || issue != row.Issue {
+		return "", fmt.Errorf("review history of %s's %s at task %s step %d: claim %q is not an explicit owner on this issue in project %s",
+			row.Issue, row.Role, row.StepTask, row.StepPlace, row.Claim, project)
+	}
+	return row.Claim, nil
+}
+
+// ReviewHistory copies explicit history. A retained scalar head has no historical owner or entry.
+func ReviewHistory(project string, row PhaseRow) (map[claim.Token]ReviewRead, error) {
+	if len(row.Reviews) != 0 || row.ReviewedHead == "" {
+		return maps.Clone(row.Reviews), nil
+	}
+	if row.Claim != "" {
+		if _, err := reviewOwner(project, row); err != nil {
+			return nil, err
+		}
+	}
+	return nil, nil
+}
+
+// RecordReview records the reporting run's owner and entry, retaining explicit history only.
+func RecordReview(project string, row *PhaseRow, head string) error {
+	agent, err := reviewOwner(project, *row)
+	if err != nil {
+		return err
+	}
+	history, err := ReviewHistory(project, *row)
+	if err != nil {
+		return err
+	}
+	if history == nil {
+		history = make(map[claim.Token]ReviewRead, 1)
+	}
+	history[agent] = ReviewRead{Head: head, Entry: row.Entry}
+	row.Reviews, row.ReviewedHead = history, head
+	return nil
+}
+
+// LatestReview is agent's newest review on row's task and role, including row in place of its
+// stored snapshot. Copying this record to a new place must keep its original entry.
+func LatestReview(project string, rows []PhaseRow, row PhaseRow, agent claim.Token) (ReviewRead, error) {
+	var newest ReviewRead
+	err := reviewsOnTask(project, rows, row, func(token claim.Token, read ReviewRead) {
+		if token == agent && (read.Entry > newest.Entry || newest.Head == "") {
+			newest = read
+		}
+	})
+	return newest, err
+}
+
+// AnotherAgentsReview is the newest head another agent reviewed on row's task and role, including
+// the same place and places reused after later reviews. A row with its own head needs none, and
+// a row of no task has no other-agent history. Entries are comparable only within this role;
+// equal entries break ties by token. The current owner's claim is supplied by its stored run.
+func AnotherAgentsReview(project string, rows []PhaseRow, row PhaseRow) (string, error) {
+	if row.ReviewedHead != "" || row.StepTask == "" {
+		return "", nil
+	}
+	agent, err := reviewOwner(project, row)
+	if err != nil {
+		return "", err
+	}
+	var newest ReviewRead
+	var owner claim.Token
+	err = reviewsOnTask(project, rows, row, func(token claim.Token, read ReviewRead) {
+		if token != agent && (newest.Head == "" || read.Entry > newest.Entry || read.Entry == newest.Entry && token > owner) {
+			newest, owner = read, token
+		}
+	})
+	return newest.Head, err
+}
+
+// reviewsOnTask visits explicit records on row's task and role, with row replacing its snapshot.
+func reviewsOnTask(project string, rows []PhaseRow, row PhaseRow, visit func(claim.Token, ReviewRead)) error {
+	for _, other := range rows {
+		if other.Issue != row.Issue || other.Role != row.Role || other.StepTask != row.StepTask || other.StepPlace == row.StepPlace {
+			continue
+		}
+		if err := reviewsAtPlace(project, other, visit); err != nil {
+			return err
+		}
+	}
+	return reviewsAtPlace(project, row, visit)
+}
+
+func reviewsAtPlace(project string, row PhaseRow, visit func(claim.Token, ReviewRead)) error {
+	if len(row.Reviews) == 0 && row.ReviewedHead != "" && row.Claim != "" {
+		if _, err := reviewOwner(project, row); err != nil {
+			return err
+		}
+	}
+	for token, read := range row.Reviews {
+		if read.Head != "" {
+			visit(token, read)
+		}
+	}
+	return nil
 }
 
 // rolePlace is role's place nearest at (nearest), in line order, among its places in a task whose

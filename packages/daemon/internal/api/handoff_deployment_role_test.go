@@ -43,6 +43,7 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 		role        claim.Role
 		claimRole   claim.Role
 		defaultLine bool
+		planRole    bool
 		req         HandoffCompleteRequest
 		status      int
 		code        string
@@ -90,11 +91,25 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 		{name: "a checker claim's reviewer cannot report a verdict", role: claim.RoleReviewer, claimRole: "checker",
 			req: HandoffCompleteRequest{Verdict: "pass", Commit: headSHA}, status: http.StatusBadRequest,
 			code: "VERDICT_ROLE_FORBIDDEN"},
+		{name: "a tester claim's plan-role pass", role: "checker", claimRole: claim.RoleTester, planRole: true,
+			req: HandoffCompleteRequest{Verdict: "pass", Commit: headSHA}, status: http.StatusOK},
+		{name: "a reviewer claim's plan-role fail", role: "checker", claimRole: claim.RoleReviewer, planRole: true,
+			req: HandoffCompleteRequest{Verdict: "fail", Commit: headSHA, ReturnTo: &one}, status: http.StatusOK},
+		{name: "a plan-role run still needs a verdict", role: "checker", claimRole: claim.RoleReviewer, planRole: true,
+			req: HandoffCompleteRequest{Commit: headSHA}, status: http.StatusBadRequest, code: "STEP_VERDICT_REQUIRED"},
+		{name: "a plan-role run still needs a commit", role: "checker", claimRole: claim.RoleTester, planRole: true,
+			req: HandoffCompleteRequest{Verdict: "pass"}, status: http.StatusBadRequest, code: "MISSING_FIELD"},
+		{name: "a plan-role claim's builtin reviewer cannot report a verdict", role: claim.RoleReviewer, claimRole: "checker", planRole: true,
+			req: HandoffCompleteRequest{Verdict: "pass", Commit: headSHA}, status: http.StatusBadRequest, code: "VERDICT_ROLE_FORBIDDEN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h, facts := newHandoffHarnessWith(t, newHandoffGitHub(t), nil, nil, func(options *Options) {
-				options.Deployment = checkerDeployment()
+				if tc.planRole {
+					options.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
+				} else {
+					options.Deployment = checkerDeployment()
+				}
 			})
 			var worker liveClaim
 			if tc.defaultLine {
@@ -104,7 +119,7 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 				worker = newLiveClaim(t, h, key, claim.RoleReviewer)
 				takeTask(t, h, worker.token, "outbox:77", "check "+key, 1, 1)
 			} else {
-				worker = seedStoredStepRun(t, h, key, tc.role, tc.claimRole)
+				worker = seedStoredStepRun(t, h, key, tc.role, tc.claimRole, tc.planRole)
 			}
 			req := tc.req
 			req.GrantID, req.Summary = worker.grant(t), "reported the step"
@@ -141,7 +156,7 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 // seedStoredStepRun stands task a of key's owner plan at step 2, a run of role under a live claim
 // of claimRole, keyed where the two differ, with that run's task delivered to the claim, and
 // answers the claim. The claim's current role stays claimRole, which is each such case's premise.
-func seedStoredStepRun(t *testing.T, h *harness, key string, role, claimRole claim.Role) liveClaim {
+func seedStoredStepRun(t *testing.T, h *harness, key string, role, claimRole claim.Role, planned bool) liveClaim {
 	t.Helper()
 	seedIssueAt(t, h, key, phase.Admitted)
 	worker := newLiveClaim(t, h, key, claimRole)
@@ -167,6 +182,13 @@ func seedStoredStepRun(t *testing.T, h *harness, key string, role, claimRole cla
 		}
 		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 			return err
+		}
+		if planned {
+			if err := records.PutPlanRoles(ctx, tx, key, 1, 1, []record.PlanRole{{
+				Issue: key, Generation: 1, Role: "checker", PlanVersion: 1, Type: plan.TypeTesting, Prompt: "Check the widget.",
+			}}); err != nil {
+				return err
+			}
 		}
 		id := storedTaskID(t, tx, records, key, 1, "a")
 		if _, err := records.AssignTaskBranch(ctx, tx, id); err != nil {

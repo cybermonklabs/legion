@@ -129,8 +129,8 @@ func TestAReroleThatWaitsForTheCredentialOpensTheRoundThatLetsItRun(t *testing.T
 		if len(starts) != 1 {
 			t.Fatalf("waiting starts = %+v, want the tester's credential wait", starts)
 		}
-		dated := waitBegan(rig.s.runtime, rig.sup, podUpdateIssue, podUpdatePod, nil, starts)
-		named := rig.s.waitingRoles(podUpdateIssue, podUpdatePod, nil, starts)
+		dated := waitBegan(rig.s.runtime, rig.sup, podUpdateIssue, podUpdatePod, nil, starts, podPlanRoles{})
+		named := rig.s.waitingRoles(podUpdateIssue, podUpdatePod, nil, starts, podPlanRoles{})
 		if !dated.Equal(starts[0].Since) || len(named) != 1 || !named[0].lack.Credential ||
 			named[0].role != claim.RoleTester || named[0].slot != claim.Agent(claim.RoleImplementer) {
 			t.Fatalf("wait date = %s and named waits = %+v, want the same tester's credential wait dated %s",

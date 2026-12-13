@@ -696,13 +696,22 @@ if [ -z "$case_name" ]; then
   if [ -n "$base_sha" ]; then
     expect base-all "$base_expectation" base "$work/base" "$work/bin/base.test" all "$base_cpu" "$base_workers"
   fi
-  expect unpaced-all unpaced unpaced "$root" "$work/bin/unpaced.test" all 0.2 1
+  pair_mismatches=${#mismatched[@]}
+  check='matched paced arm'
+  expect candidate-paced-all pass candidate "$root" "$work/bin/candidate.test" all 0.1 1
+  [ "${#mismatched[@]}" -eq "$pair_mismatches" ] ||
+    fail "candidate-paced-all did not end as K9 expects; stopping qualification"
+  check='matched unpaced arm'
+  expect unpaced-all unpaced unpaced "$root" "$work/bin/unpaced.test" all 0.1 1
+  [ "${#mismatched[@]}" -eq "$pair_mismatches" ] ||
+    fail "unpaced-all did not end as K9 expects; stopping qualification"
+  check=runs
   expect candidate-upgrade pass candidate "$root" "$work/bin/candidate.test" upgrade 0.2 1
   expect candidate-stall stall candidate "$root" "$work/bin/candidate.test" stall 0.2 1
   expect candidate-cancel cancel candidate "$root" "$work/bin/candidate.test" cancel 0.2 1
   check=verdict
   [ "${#mismatched[@]}" -eq 0 ] || fail "${mismatched[*]} did not end as K9 expects"
-  summary="candidate all and upgrade passed, actual-base mode ${base_mode:-not-distinct}, unpaced registration failed on introspection deadlines and 503 BROKER_UNAVAILABLE while nr_throttled grew by $throttled_growth and throttled_usec by $throttled_usec_growth on every sidecar, stall failed and every cancel count matched"
+  summary="candidate all at 0.2/1, matched paced all at 0.1/1 and upgrade passed, actual-base mode ${base_mode:-not-distinct}, unpaced registration at 0.1/1 failed on introspection deadlines and 503 BROKER_UNAVAILABLE while nr_throttled grew by $throttled_growth and throttled_usec by $throttled_usec_growth on every sidecar, stall failed and every cancel count matched"
 else
   binary=$work/bin/driver.test
   expectation=pass

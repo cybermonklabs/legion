@@ -34,8 +34,8 @@ const (
 	Implementing     Phase = "implementing"
 	Testing          Phase = "testing"
 	Reviewing        Phase = "reviewing"
-	// Step is a step of a role the deployment defines: none of Legion's own roles works it, and
-	// the role that does is the one the issue's plan names for the step it stands at.
+	// Step is a step of a role the deployment or the issue's plan defines: none of Legion's own
+	// roles works it, and the role that does is the one the issue's plan names for the step.
 	Step      Phase = "step"
 	Accepting Phase = "accepting"
 	Retro     Phase = "retro"
@@ -204,7 +204,8 @@ func buildMovePairSet() map[string]bool {
 // role of Legion's own step that runs as the phase (the planner, the implementer, the tester and
 // the reviewer of the default steps, which plan.RunsAs reads the other way round). Retro and merging
 // write none, and report the commit they stand on; accepting is the architect's sign-off, no
-// handoff at all; and step, whose role the deployment defines, writes none either.
+// handoff at all; and step, whose role the deployment or the issue's plan defines, writes none
+// either.
 func Handoff(p Phase) (word string, writer claim.Role, ok bool) {
 	switch p {
 	case Planning:

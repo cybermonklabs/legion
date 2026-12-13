@@ -129,4 +129,6 @@ Any nonempty `TWO_TREE_CONTROL` or `COMPLETION_ROLLBACK_CONTROL` is retained in 
 A control that reaches the receipt boundary fails `control-unexpected-pass` and writes no compatibility pass receipt, even if its environment marker was cleared after preparation.
 
 `LATE_COMPLETION_RECEIPTS` names the receipt file written into the input, by default `EVIDENCE/receipts.jsonl`.
+The launcher excludes `LATE_COMPLETION_PROMISE_RESOLUTIONS` from child-daemon environments so tmux does not pass receipt metadata in its environment-setting argv.
+The driver keeps the complete JSON array and writes every supplied resolution under the receipt's `resolutions`.
 See [required pairing receipts](two-tree-required-pairings.md).

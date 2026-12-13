@@ -83,8 +83,8 @@ type reconcileClock interface {
 }
 
 // NewReconcile builds a Reconcile, which attributes pull requests and keys their head rows with
-// attributor, the Attributor of the rename pairs the process read at boot, and whose passes read
-// their moment, and whose page reads wait between their tries, on the real clock.
+// attributor, the process's Attributor, and whose passes read their moment, and whose page reads
+// wait between their tries, on the real clock.
 func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *Attributor) *Reconcile {
 	return &Reconcile{pool: pool, github: github, events: broker, attributor: attributor, branches: &Branches{}, clock: clock.Real()}
 }

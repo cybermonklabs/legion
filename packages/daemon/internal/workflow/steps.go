@@ -554,7 +554,7 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 
 // placeClaim is the claim a start of the step at s's task's place at at runs on, of the role of
 // that step (Walk.endingRole): the claim record.StepRunClaim chooses for the plan step there
-// (stepOf), and the role's own claim where the walk holds no place at at.
+// (Walk.stepAt), and the role's own claim where the walk holds no place at at.
 func placeClaim(s TaskScope, at phase.Phase) (claim.Token, error) {
 	w := s.walk
 	worker := w.endingRole(at)
@@ -562,29 +562,30 @@ func placeClaim(s TaskScope, at phase.Phase) (claim.Token, error) {
 		return record.OwnerClaim(s.issue)
 	}
 	if place, ok := w.placeIn(at); ok {
-		step, planned := stepOf(w, place)
+		step, planned := w.stepAt(place)
 		return record.StepRunClaim(s.issue.Project, s.issue.Key, worker, step, planned)
 	}
 	return stepClaim(s.issue, s.issue.Key, worker)
 }
 
-// agentOf is the agent of place on w by record.RunningStep.RunsAsAgent (the one name
-// record.PlaceAgent gives over the plan step stepOf finds for it), under which that agent's record
-// of the design news is kept: baselineTold writes and reads the records under it.
+// The design-news record follows the stored agent across roles and steps.
 func agentOf(w Walk, place record.TaskPlace) claim.Agent {
 	if place.Kind == record.PlaceRetro && ownersRetro(w) {
 		return ""
 	}
-	step, planned := stepOf(w, place)
+	step, planned := w.stepAt(place)
 	return record.PlaceAgent(step, planned, record.PlaceRoleAt(w.Steps, place))
 }
 
-// stepOf reads the plan step whose agent will work this place before a run starts.
-func stepOf(w Walk, place record.TaskPlace) (record.PlanStep, bool) {
-	if !w.Stored {
-		return record.PlanStep{}, false
+// implementationAgent is the role of the task's implementation agent at phase at.
+// Callers address its step's worker, so the same agent is reached regardless of the role's name.
+func implementationAgent(w Walk, at phase.Phase) (claim.Role, bool) {
+	place, _ := w.placeIn(at)
+	step, ok := w.implementationPlace(place)
+	if !ok {
+		return "", false
 	}
-	return record.StepOfPlace(w.Steps, place)
+	return claim.Role(w.Steps[step.Position-1].Role), true
 }
 
 // ownersRetro identifies a task whose owner does its retro because no step implements its work.
@@ -812,9 +813,12 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 // it into to with handoff as the completion's row: endOf's result, the place of the step at to on
 // w, the walk of the issue's run, where the work goes back (placeOnWalk; to is the place the move's
 // row moves the task to, Row.ToPlace, and no place, stepSite{}, for a failed step whose task
-// stops), and the handoff record handoff names when its role is the role of from's phase. Its
-// callers name it for the step they found the issue in: nameMoveEnd, and transition for the stop
-// it hands stopUnreturned. So from runs a step, and a completion of no role names no report.
+// stops), and the handoff record handoff names when its role is the role whose step the move of
+// w's task out of from ends (Walk.endingRole): at step the role the step at the task's place names,
+// a role the deployment or the plan defines, and elsewhere the role of from's phase. Its callers
+// name it for the step they found the issue in, on the walk as it stood before the move wrote it:
+// nameMoveEnd, and transition for the stop it hands stopUnreturned and stopLostRole. So from runs
+// a step, and a completion of no role names no report.
 //
 // The step's end commit is the commit its end read. A review decision (an approval or a request
 // for changes) ends the step at the head the decision names (record.ReviewDecision.Head, as

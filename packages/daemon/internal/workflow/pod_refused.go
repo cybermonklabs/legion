@@ -205,7 +205,11 @@ func (e *Engine) queueRefusedStart(ctx context.Context, tx pgx.Tx, issue record.
 			"issue", issue.Key, "status", issue.Status, "role", role, "claim", token)
 		return restartedByNothing, nil
 	}
-	if lostRole(role, e.cfg.Deployment) {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return restartedByStart, err
+	}
+	if lostRole(role, deploymentOfPlan(stored, e.cfg.Deployment)) {
 		e.logOnCommit(ctx, "workflow: no start is queued for a refused launch whose current role the deployment no longer defines",
 			"issue", issue.Key, "role", role, "claim", token)
 		return restartedByLostRole, nil
@@ -231,10 +235,6 @@ func (e *Engine) queueRefusedStart(ctx context.Context, tx pgx.Tx, issue record.
 		e.logOnCommit(ctx, "workflow: no start is queued for a refused launch of a member of a lingering tree; re-admission starts it",
 			"issue", issue.Key, "tree", issue.Tree, "role", role, "claim", token)
 		return restartedByReadmission, nil
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return restartedByStart, err
 	}
 	rows, err := e.store.Phases(ctx, tx, issue.Key)
 	if err != nil {

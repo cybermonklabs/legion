@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // TestSharedGitHubAddressTable holds citedIssues, through githubIssuePath, citesGitHubIssue and
@@ -74,7 +73,7 @@ func TestSharedGitHubAddressTable(t *testing.T) {
 			t.Errorf("row %q has the kind %q, which is neither issue nor pull", row.Value, row.Address.Kind)
 			continue
 		}
-		if got := citedIssues(refs.Renames{}, repo, citebody.New(row.Value, nil)); !slices.Equal(got, want) {
+		if got := citedIssues(repo, citebody.New(row.Value, nil)); !slices.Equal(got, want) {
 			t.Errorf("citedIssues(%q, %q) = %q, want %q", repo, row.Value, got, want)
 		}
 	}

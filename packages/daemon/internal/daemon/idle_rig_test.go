@@ -664,10 +664,10 @@ func (r *idleWakeRig) restart() {
 }
 
 // newRuntime is the runtime factory the daemon boots with: the real Sandbox runtime
-// (sandbox.New) over the rig's Kubernetes API, with the worker stream, store and connection
-// directory the boot hands it, and the rig's own tools — a `legion` that is the role process
-// stand-in, and an agent command it never has to run.
-func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source,
+// (sandbox.New) over the rig's Kubernetes API, with the worker stream, the boot's reader of a
+// claim's App, the store and connection directory the boot hands it, and the rig's own tools — a
+// `legion` that is the role process stand-in, and an agent command it never has to run.
+func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
 	_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 ) (legionruntime.Runtime, error) {
 	r.built.mu.Lock()
@@ -679,15 +679,16 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}
 	tools := r.toolsDir()
-	opts.Conns, opts.StreamURL, opts.Store = listener, address, st
+	// The boot's one reader of a role's App, as the daemon's own factory hands it to the runtime
+	// it builds (sandboxRuntime): the issue roles of each pod and the gh files below read it.
+	opts.Conns, opts.StreamURL, opts.Store, opts.RoleApps = listener, address, st, roleApps
 	opts.Tokens = idleRigTokens{}
-	// The deployment's roles, which the daemon's plan hands the runtime (plan.deploymentApps), and
-	// every role's gh bundle built as the daemon builds it over them (appauth.GitHubBundles): the
-	// review App's or the implement App's over liveRepo's owner, the rig's one, so a role the rig's
-	// settings define (cfg.Roles) takes the bundle of its App as each of Legion's roles does.
-	opts.DeploymentApps = deploymentApps(r.cfg.Roles)
+	// Every role's gh bundle built as the daemon builds it over the boot's reader of a role's App
+	// (appauth.GitHubBundles, opts.RoleApps): the review App's or the implement App's over
+	// liveRepo's owner, the rig's one, so a role the rig's settings define (cfg.Roles) or the
+	// issue's plan defines takes the bundle of its App as each of Legion's roles does.
 	opts.GitHubBundles = appauth.GitHubBundles(idleRigBundleTokens{}, func(repo ghrepo.Repository) bool { return strings.EqualFold(repo.String(), liveRepo) },
-		ghrepo.Renames{}, nil, nil, opts.DeploymentApps, opts.Log)
+		ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)
 	// The controller's own bundle, which its launch and its refresh both ask for by owner
 	// (sandbox.Options.ControllerCredential, appauth.ControllerCredential): the review App's, over
 	// liveRepo's owner, the rig's one.

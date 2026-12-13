@@ -54,7 +54,9 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // refreshGitHubCredentials brings each live pod's slot Secrets to the current render of their
 // GitHub credentials. A valid launch record supplies the role unless the stored claim is
 // newer. Otherwise the slot uses the stored claim's role, or its own name if there is no
-// stored holder (slotAppRole). A slot whose role names no App keeps its last credential.
+// stored holder (slotAppRole). A slot whose role names no App on the issue its Secret records
+// (appauth.RoleApps.Of: a role that neither Legion, the deployment nor that issue's plan
+// defines) keeps its last credential.
 // The kubelet rewrites the gh files each container projects (GHConfigDir) once its Secret changes.
 // The walk covers Pending and Running pods of this project that are not being deleted. It skips
 // repository cache pods (refreshCacheTokens) and Secrets another Sandbox owns.
@@ -277,6 +279,12 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 // It chooses the role again on each Secret read so a conflict cannot hide a launch record.
 // It cannot update the Secret during a launch or if a launch overtakes its read: even a launch
 // using the same App can wait for a different token from the one this tick's bundle holds.
+// The role's App is read on the issue the Secret records (annotationIssue), whose plan can define
+// the role: the slot of an agent named for a role of that plan (`coder`) holds the App of its
+// type there. A role that neither Legion, the deployment nor that issue's plan defines
+// (appauth.ErrRoleNotDefined) is written nothing and logs nothing, so its lease expires without
+// another mint; a read of the plan that fails is logged, and the slot keeps its last tokens until
+// the next tick.
 func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, uid types.UID, slot claim.Agent, holders map[slotKey]slotHolder, repo ghrepo.Repository, bundles *appauth.Bundles) {
 	key := slotKey{sandbox: pod.Name, slot: slot}
 	r.launchedMu.Lock()
@@ -307,9 +315,19 @@ var (
 	errSlotLaunching  = errors.New("a launch into the slot is in flight or overtook the refresh")
 )
 
-func (r *Runtime) namesApp(role claim.Role) bool {
-	_, err := appauth.AppRoleFor(role, r.deploymentApps)
-	return err == nil
+// namesApp is whether role acts as an App for a claim of issue (appauth.RoleApps.Of over the
+// runtime's roleApps, the reader the daemon's bundle source reads too): each of Legion's roles,
+// each role the deployment defines, and each role the plan in force of issue defines, as the App
+// of its type there, and no role that none of them defines (appauth.ErrRoleNotDefined). A role
+// of a plan is its issue's alone, so two issues can define one name, and an issue whose plan does
+// not define it gives it no App. A read of the plan that fails is the error, and no answer that
+// the role names none.
+func (r *Runtime) namesApp(ctx context.Context, issue string, role claim.Role) (bool, error) {
+	_, err := r.roleApps.Of(ctx, issue, role)
+	if errors.Is(err, appauth.ErrRoleNotDefined) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 type slotFence struct {
@@ -430,7 +448,9 @@ func readLaunched(record string) (uint64, claim.Role, bool) {
 
 // writeSlotCredential updates the slot's projected gh files and, for a launch, its role record
 // in one Secret update. It keeps the launcher token and any keys the fixed projection still
-// names. A conflict retries once, deciding the role and render again on the fresh Secret.
+// names. A conflict retries once, deciding the role and render again on the fresh Secret. The
+// bundle is asked for on the issue the Secret records (annotationIssue), whose plan can define the
+// role and then decides its App (appauth.RoleApps.Of).
 //
 // A workflow role's credential is rendered for that repository, and not for the Secret's
 // recorded default, which names an owner and so could never name a repository: the repository
@@ -532,7 +552,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		if launcher == claim.RoleController {
 			bundle, err = r.controllerCredential(minting, owner)
 		} else {
-			bundle, err = bundles.Bundle(minting, role, repo)
+			bundle, err = bundles.Bundle(minting, secret.Annotations[annotationIssue], role, repo)
 		}
 		cancel()
 		if err != nil {
@@ -641,25 +661,18 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l 
 // slotAppChanges is whether a launch of l into pod, a pod it keeps, would start its claim's slot
 // as another App than the slot's gh files may hold: the App of the role the launch's process runs
 // as against that of the role the slot was built for, and that of the role the slot's last launch
-// recorded on its Secret (launchedRoleAnnotation), where it records one, each the App the
-// deployment gives that role (appauth.AppRoleFor). A recorded role that acts as no App the
-// deployment defines is another App. A launch whose own role acts as none changes nothing here:
+// recorded on its Secret (launchedRoleAnnotation), where it records one, each the App the issue
+// gives that role (appauth.RoleApps.Of). A recorded role that acts as no App is another App.
+// A launch whose own role acts as none changes nothing here:
 // the write of its slot's credential refuses it, naming that role (writeLaunchCredential). It
 // reads the slot's Secret and writes nothing; relaunch asks it only of a launcher that does not
 // wait for a start's credential.
 //
-// The role the slot was built for is read as builtSlotApp reads it for a slot no stored claim runs
-// in: the first step's role of the plan agent the slot is named for (l.agentRoles), else the slot's
-// own name, a role's. That is the role the build read for the slot's claim too, unless that claim
-// had taken another role by then; a launcher that does not wait is of an image from before any
-// claim took another role. The slot's stored claim is not read: it is this launch's own, and a
-// re-role writes its role before the launch (supervise.Machine.Rerole), so it names the role this
-// launch runs as and nothing of the App the build gave the slot. Read by its name alone, a plan
-// agent's slot such as `implementer-2` names a role the deployment does not define, and every
-// launch into it would be refused. So where this launch could not read the plan's agents
-// (launch.planUnread), a slot that is no role's — one only a plan agent has — is
-// errSlotPlanUnread; a slot named for a role is no plan agent's (agentSlots), so the plan says
-// nothing of it.
+// A kept pod's initial slot App is the plan inventory's role, else the slot's own name.
+// The stored claim is not read here: a re-role has already changed it to this launch's role.
+// A plan agent's slot such as `implementer-2` is not itself a role, so where this launch could
+// not read the inventory (launch.planUnread), such a slot is errSlotPlanUnread rather than a
+// guessed App. A slot named for a role is no plan agent's (agentSlots).
 //
 // A failed read of the plan or of the Secret is never a slot read as starting another App: that
 // answer is a runtime.PodRefusal, which a read that failed for a moment is not. An unread plan,
@@ -672,7 +685,7 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l 
 func (r *Runtime) slotAppChanges(ctx context.Context, pod *corev1.Pod, l launch) (bool, error) {
 	spec, slot := l.spec, l.slot()
 	appOf := func(role claim.Role) (appauth.AppRole, error) {
-		return appauth.AppRoleFor(role, r.deploymentApps)
+		return r.roleApps.Of(ctx, spec.Issue, role)
 	}
 	app, err := appOf(spec.Role)
 	if errors.Is(err, appauth.ErrRoleNotDefined) {
@@ -688,22 +701,28 @@ func (r *Runtime) slotAppChanges(ctx context.Context, pod *corev1.Pod, l launch)
 	if err != nil {
 		return false, err
 	}
-	held := []claim.Role{r.builtSlotApp(&l, nil, "", launcherOf(slot))}
+	built, planned := l.agentRoles[slot]
+	if !planned {
+		built = launcherOf(slot)
+	}
+	held := []claim.Role{built}
 	if _, launched, ok := readLaunched(secret.Annotations[launchedRoleAnnotation]); ok {
 		held = append(held, launched)
 	}
 	for _, role := range held {
-		if was, err := appOf(role); err != nil || was != app {
+		was, err := appOf(role)
+		if errors.Is(err, appauth.ErrRoleNotDefined) || err == nil && was != app {
 			return true, nil
+		}
+		if err != nil {
+			return false, err
 		}
 	}
 	return false, nil
 }
 
-// errSlotPlanUnread is slotAppChanges' answer for a launch into a plan agent's slot, a name no role
-// has, where the launch could not read the agents of the issue's plan (launch.planUnread): the
-// build gave that slot the App of the agent's first step (builtSlotApp), which no plan read says
-// now. It is a runtime.ErrLaunchReadFailed, and every launch reads the plan again (issueSlots).
+// errSlotPlanUnread keeps an unread plan inventory a launch read failure, not an App mismatch that
+// would refuse the pod. Every launch reads the inventory again (issueSlots).
 var errSlotPlanUnread = fmt.Errorf("the agents of the issue's plan could not be read at this launch, so the App the build gave a plan agent's slot is unknown: %w", runtime.ErrLaunchReadFailed)
 
 type slotKey struct {

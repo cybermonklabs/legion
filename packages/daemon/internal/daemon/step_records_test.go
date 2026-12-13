@@ -265,11 +265,13 @@ var stepRecordsSeven = []stepWant{
 // in reverse version order for this fresh, version-ordered fixture (rollBackAboveTheStepKey).
 // Each block is held to the complete run rows it receives. The step-commit block removes only
 // its four documented commit fields; the stored-run block folds the rows to the latest run of
-// each place. Their exact before/after assertions run at those blocks, rather than assuming a
-// shipped-release order for the fresh fixture. The phase-key and step-record rollbacks then keep
-// every queued row and folded start. The owner-plan rollback runs before the older daemon's
-// shape is rebooted and the newer image re-applies the removed migrations. The interrupted
-// implementer keeps its original record and stopped moment, and each tester run its own record.
+// each place. Their exact before/after assertions run at those blocks. The phase-key and
+// step-record rollbacks then keep every queued row and folded start. Plan roles' rollback waits
+// until the current-record reads finish, because they still need phases.reviewed_heads.
+// It runs before the owner-plan rollback, whose issue_plans table plan_roles references.
+// The older daemon's shape is then rebooted and the newer image re-applies the removed migrations.
+// The interrupted implementer keeps its original record and stopped moment, and each tester run
+// its own record.
 func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -300,6 +302,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
+	// The plan-role columns remain until the current-record reads finish below.
 	starts = r.rollBackAboveTheStepKey(starts)
 	expectedStarts := stepStartRows(t, starts)
 	outbox := r.storeRows(stepRecordsOutboxRows)
@@ -361,9 +364,12 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 		t.Fatalf("the tester's row the earlier release moved into testing is %+v, want its last round's handoff cleared and its entry raised at %s, the rest of %+v kept",
 			got, earlierStart, testerRow)
 	}
-	// The way back of the plan's migration drops the columns this release's read of a phases row
-	// names, so it runs once the reads above are done; the earlier release's writes name neither
-	// those columns nor the plan's tables, so the store is the same as had it run first.
+	// The ways back of the plan roles' and the plan's migrations drop columns this release's read of
+	// a phases row names, so they run once the reads above are done; the earlier release's writes
+	// name neither those columns nor the plan's tables, so the store is the same as had they run
+	// first. Plan roles' runs first: plan_roles has a foreign key to issue_plans, which
+	// rollBackOwnersPlans drops.
+	r.rollBackPlanRoles()
 	r.rollBackOwnersPlans()
 	var left *string
 	if err := r.st.Pool().QueryRow(context.Background(), `select to_regclass('plan_tasks')::text`).Scan(&left); err != nil || left != nil {
@@ -514,32 +520,29 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 	r.exec(block)
 }
 
-// rollBackAboveTheStepKey runs, newest first, the way back of each migration above the key of a
-// phases row by its step (phaseStepKeyMigration), as an operator runs them with the daemon stopped
-// before every other way back of the rollback (docs/kubernetes.md): the chain the migrations the
-// binary ships give (migrations.WaysBackAbove), so a migration that lands above the key by step
-// joins it with no edit here. One whose header says it carries no way back has none to run, and
-// one whose header is missing its way back fails the test by its version and its file. What each
-// way back does is in its migration's header.
-//
+// rollBackPlanRoles removes plan_roles and phases.reviewed_heads after the current-record reads
+// finish and before rollBackOwnersPlans drops issue_plans, which plan_roles references.
+// Deleting its migration row makes the roll forward recreate the table and column.
+func (r *stepRecordsRig) rollBackPlanRoles() {
+	r.t.Helper()
+	r.exec(wayBackOf(r.t, planRolesMigration))
+}
+
+// rollBackAboveTheStepKey runs the shared migration chain above the key of a phases row by its
+// step, with only plan roles deferred to rollBackPlanRoles for the current-record reads.
+// Other blocks keep the order migrations.WaysBackAbove gives them, and none is omitted.
 // Project-scoped blocks run for the rig's project; global blocks run once.
 //
-// It holds each block to the rows of step_starts, which the step records' way back keeps and the
-// roll forward reads: starts is the rows before the chain. After each block it reads the column
-// set of step_starts (stepRecordsStartColumns). A block that changed the set is a way back that
-// drops a column the release before does not know: the dropped column is gone from the text of
-// every row (stepRecordsStartRows is row_to_json, which names each column), and such a way back
-// can also take that release's keys off each row's kept write (step_starts.record), so no row can
-// read as it did, and the rows are read again after it and the blocks after it are held to those.
-// Any other block must leave every row as it found it: a block that changes one fails the test
-// through testrollback.Run, which names the block's migration, with the block and the rows before
-// and after it. It returns the rows the chain leaves.
+// Each block must preserve step_starts unless it drops a column. A dropped column changes each
+// row's row_to_json text and may remove that release's keys from step_starts.record, so the rows
+// are read again then and every later block is held to those rows. A block that changes the rows
+// without dropping a column fails with the block and the rows before and after it.
 func (r *stepRecordsRig) rollBackAboveTheStepKey(starts []string) []string {
 	r.t.Helper()
 	stepKey := r.migrationEnding(phaseStepKeyMigration)
 	commits, runs := wayBackOf(r.t, "_step_commits.up.sql"), wayBackOf(r.t, "_step_runs.up.sql")
 	columns := r.storeRows(stepRecordsStartColumns)
-	testrollback.Run(r.t, stepKey.Version, 0, []string{r.cfg.Project}, func(block string) error {
+	apply := func(block string) error {
 		before := starts
 		var withoutCommits []map[string]any
 		if block == commits {
@@ -587,6 +590,13 @@ func (r *stepRecordsRig) rollBackAboveTheStepKey(starts []string) []string {
 			return fmt.Errorf("the block changed step_starts and none of its columns:\n%s\nbefore %q\nafter  %q", block, starts, after)
 		}
 		return nil
+	}
+	roles := wayBackOf(r.t, planRolesMigration)
+	testrollback.Run(r.t, stepKey.Version, 0, []string{r.cfg.Project}, func(block string) error {
+		if block == roles {
+			return nil // roles runs after the current-record reads finish.
+		}
+		return apply(block)
 	})
 	return starts
 }
@@ -613,8 +623,9 @@ func (r *stepRecordsRig) rollBackStepKey() {
 // key of a phases row by its step runs before it (rollBackStepKey,
 // the last paragraph of its migration's header), since this one drops step_task and step_place
 // and that key with them. The migrations above the phase key already ran through
-// rollBackAboveTheStepKey; this helper runs the remaining selected plan-table conversions,
-// including outbox kinds before task copies, which rewrites its kind check and drops branch.
+// rollBackAboveTheStepKey, or, for plan roles, rollBackPlanRoles after the reads.
+// This helper runs the remaining selected plan-table conversions, including outbox kinds before
+// task copies, which rewrites its kind check and drops branch.
 func (r *stepRecordsRig) rollBackOwnersPlans() {
 	r.t.Helper()
 	for _, suffix := range []string{"_outbox_kinds.up.sql", "_task_copies.up.sql", "_plan_step_agent.up.sql", "_plan_earlier_givers.up.sql", inFlightPlanMigration} {

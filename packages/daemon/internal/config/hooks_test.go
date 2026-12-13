@@ -91,7 +91,7 @@ func TestLoadRunsTheShippedHookWithoutTheKey(t *testing.T) {
 // TestLoadRefuses is one line: every refusal of a single hook names it `hooks[0]`.
 func aHook(mappings string) string { return minimalFile + "hooks: [" + mappings + "]\n" }
 
-// Hooks take moves of any supported line, including deployment steps and step-phase self-pairs.
+// Repeated step phases permit self-pairs; deployment and plan roles both run as step.
 func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
 	for _, move := range []string{"testing-reviewing", "reviewing-implementing", "testing-testing", "step-implementing", "implementing-step", "step-step"} {
 		cfg, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: ["+move+"], roles: [tester], prompt: Words.}")), noEnv)

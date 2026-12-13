@@ -7,6 +7,7 @@ import type {
   PiApi,
   SessionContext,
 } from "@legion/pi-shared/pi-types";
+import { shorterInterval } from "@legion/pi-shared/shorter-interval";
 
 /**
  * How an Envoy card is delivered, and the wake for a card the host folds into the context with no
@@ -209,17 +210,20 @@ export const STARTUP_CARD_CAP_MS = 30_000;
  *  cards, its wakes, until some other run started. The mark does not say which path set it, so the
  *  operator's sent mark, whose failed send the Legion entry clears itself, is capped too. Piece C
  *  of INFRA-3149 removes this cap, in the same commit as the daemon's retry of a failed start
- *  delivery and its relaunch of the controller claim after those retries. */
+ *  delivery and its relaunch of the controller claim after those retries. Every deployment runs on
+ *  this cap; a test whose daemon stand-in never delivers the start may set a shorter one
+ *  (`startupTurnCap`, `CardWakeDeps.startupTurnCapMs`). */
 export const STARTUP_TURN_CAP_MS = 30_000;
 
 /** How long after an idle check the start-turn mark held the check reads the mark again, or
- *  sooner, at a sent mark's `STARTUP_TURN_CAP_MS`. This is a re-read, never a cap of its own: an
- *  unsent mark's hold ends only once the mark is gone, and a sent one's then or at its cap. It
- *  polls because no event tells this module that the Legion entry cleared the mark on a fact with
- *  no run of this session behind it (a start claim refused before the send, a failed send, a
- *  session change before the send). The facts that start a run need no poll, since that run's
- *  `agent_end` checks again. An event for the clearing would be a hook on the plugin interface,
- *  which every reader of it would have to take at a new interface version. */
+ *  sooner, at a sent mark's cap (`CardWakeDeps.startupTurnCapMs`, `STARTUP_TURN_CAP_MS` unless a
+ *  test sets another). This is a re-read, never a cap of its own: an unsent mark's hold ends only
+ *  once the mark is gone, and a sent one's then or at its cap. It polls because no event tells
+ *  this module that the Legion entry cleared the mark on a fact with no run of this session behind
+ *  it (a start claim refused before the send, a failed send, a session change before the send).
+ *  The facts that start a run need no poll, since that run's `agent_end` checks again. An event
+ *  for the clearing would be a hook on the plugin interface, which every reader of it would have
+ *  to take at a new interface version. */
 export const STARTUP_TURN_POLL_MS = 1_000;
 
 /** The `errorMessage` of the assistant message an interrupt ends a run with: the host's
@@ -300,6 +304,10 @@ export interface CardWakeDeps {
   /** Whether `session` is the session the cards go into: this instance's own, and the host's
    *  live one. */
   readonly isOwnSession: (session: string) => boolean;
+  /** How long a sent start-turn mark holds the startup wake back, from its start's send
+   *  (`startupTurnCap`); undefined, as every deployment runs, leaves `STARTUP_TURN_CAP_MS`. An
+   *  unsent mark has no cap and never reads it. */
+  readonly startupTurnCapMs?: number | undefined;
   /** The tests' record of the startup phase's hold and wake (`cardWakeRecord`); unset in
    *  production. */
   readonly record?: ((step: CardWakeStep) => void) | undefined;
@@ -326,6 +334,25 @@ export function cardWakeRecord(
   env: Record<string, string | undefined>
 ): ((step: CardWakeStep) => void) | undefined {
   return jsonLineRecord<CardWakeStep>(env, CARD_WAKE_RECORD_FILE);
+}
+
+/** Tests only: the variable that shortens a sent start-turn mark's cap below `STARTUP_TURN_CAP_MS`.
+ *  Where a test's daemon stand-in never delivers the controller's start (the skill scenarios'
+ *  controller-p0 T36), the mark holds the startup card's wake for that whole cap, so the test sets
+ *  a shorter one. Unset, as every deployment runs, the cap is `STARTUP_TURN_CAP_MS`. An unsent mark
+ *  has no cap, so this changes nothing for it. */
+const STARTUP_TURN_CAP_VARIABLE = "ENVOY_STARTUP_TURN_CAP_MS";
+
+/** The `startupTurnCapMs` `env` sets (`STARTUP_TURN_CAP_VARIABLE`): its value where that is a
+ *  whole number from 1 to `STARTUP_TURN_CAP_MS` written in digits alone, else
+ *  `STARTUP_TURN_CAP_MS` (`shorterInterval`, `@legion/pi-shared/shorter-interval`). Any value other
+ *  than none, 0 and one above the cap among them, leaves one `warn` naming the variable and the
+ *  cap: no value holds a deployment's startup wake back longer. */
+export function startupTurnCap(
+  env: Readonly<Record<string, string | undefined>>,
+  warn: (text: string) => void
+): number {
+  return shorterInterval(env, STARTUP_TURN_CAP_VARIABLE, STARTUP_TURN_CAP_MS, warn);
 }
 
 /** A card whose `message_end` was seen and that waits for the check: the run it came in, and
@@ -545,15 +572,16 @@ export class CardWake {
   /**
    * How long from `now` the start-turn mark holds the startup wake back before the check reads it
    * again: undefined when it does not hold (no mark, a mark naming another session, or one whose
-   * start was sent `STARTUP_TURN_CAP_MS` ago or more), `STARTUP_TURN_POLL_MS` for a mark whose
-   * start is unsent however long ago, which only the mark going ends, and for a sent one the poll
-   * or its time to the cap, whichever is sooner.
+   * start was sent its cap ago or more: `CardWakeDeps.startupTurnCapMs`, `STARTUP_TURN_CAP_MS` in
+   * every deployment), `STARTUP_TURN_POLL_MS` for a mark whose start is unsent however long ago,
+   * which only the mark going ends, and for a sent one the poll or its time to the cap, whichever
+   * is sooner.
    */
   #startTurnHold(now = this.#deps.now()): number | undefined {
     const mark = this.#deps.startupTurn();
     if (mark === undefined || !this.#deps.isOwnSession(mark.session)) return undefined;
     if (mark.sentAt === undefined) return STARTUP_TURN_POLL_MS;
-    const left = mark.sentAt + STARTUP_TURN_CAP_MS - now;
+    const left = mark.sentAt + (this.#deps.startupTurnCapMs ?? STARTUP_TURN_CAP_MS) - now;
     return left > 0 ? Math.min(left, STARTUP_TURN_POLL_MS) : undefined;
   }
 
