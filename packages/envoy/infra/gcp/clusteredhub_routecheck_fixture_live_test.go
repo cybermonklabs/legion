@@ -740,6 +740,53 @@ func strayAddressDialer() net.Dialer {
 	return net.Dialer{LocalAddr: &net.TCPAddr{IP: testport.LoopbackIP()}}
 }
 
+func logStraySocket(t *testing.T, conn net.Conn, port int) {
+	t.Helper()
+	t.Logf("stray probe pid=%d local=%s remote=%s", os.Getpid(), conn.LocalAddr(), conn.RemoteAddr())
+	inodes := map[string]bool{}
+	suffix := fmt.Sprintf(":%04X", port)
+	for _, table := range []string{"tcp", "tcp6"} {
+		data, err := os.ReadFile("/proc/net/" + table)
+		if err != nil {
+			t.Logf("read socket table %s: %v", table, err)
+			continue
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 10 || (!strings.HasSuffix(fields[1], suffix) && !strings.HasSuffix(fields[2], suffix)) {
+				continue
+			}
+			t.Logf("%s socket: %s", table, line)
+			inodes[fields[9]] = true
+		}
+	}
+	processes, err := os.ReadDir("/proc")
+	if err != nil {
+		t.Logf("read processes: %v", err)
+		return
+	}
+	for _, process := range processes {
+		if _, err := strconv.Atoi(process.Name()); err != nil {
+			continue
+		}
+		directory := filepath.Join("/proc", process.Name(), "fd")
+		fds, err := os.ReadDir(directory)
+		if err != nil {
+			continue
+		}
+		for _, fd := range fds {
+			target, err := os.Readlink(filepath.Join(directory, fd.Name()))
+			if err != nil || !strings.HasPrefix(target, "socket:[") {
+				continue
+			}
+			inode := strings.TrimSuffix(strings.TrimPrefix(target, "socket:["), "]")
+			if inodes[inode] {
+				t.Logf("socket %s owned by pid=%s fd=%s", inode, process.Name(), fd.Name())
+			}
+		}
+	}
+}
+
 // requireNoStrayReaches fails t, naming the server, when a client dialing 127.0.0.1 at port
 // reaches the nats-server named name that listens at host:port: a client another test left
 // dialing 127.0.0.1, at a port the kernel has since given this server, must not reach it. A dial
@@ -771,6 +818,7 @@ func requireNoStrayReaches(t *testing.T, name, host string, port int) {
 			t.Errorf("close the stray connection: %v", err)
 		}
 	}()
+	logStraySocket(t, conn, port)
 	awaitAnswers(t, conn)
 	info, err := bufio.NewReader(conn).ReadString('\n')
 	require.NoError(t, err, "the listener at %s sent no whole line, so whether it is %s is unknown", stray, name)
