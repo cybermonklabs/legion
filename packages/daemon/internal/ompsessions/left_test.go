@@ -921,8 +921,8 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 		}
 	}
 	watched := cmp.Or(inside, backend)
-	shown, err := r.heldAppend(ctx, client, path, watched, o)
-	if err != nil || shown == "" {
+	shown, seen, err := r.heldAppend(ctx, client, path, watched, o)
+	if err != nil || !seen {
 		o.fail(condApp, "pg_stat_activity never showed backend %d waiting for the row the admin held (%v)", watched, err)
 	} else if shown != clientName {
 		o.fail(condApp, "while it waited for the row, pg_stat_activity showed backend %d's application_name as %q, want %q", watched, shown, clientName)
@@ -949,12 +949,12 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 // UPDATE. It waits up to leftBound to see the backend wait and then holds the row for leftRowHold,
 // giving left timeouts time to act; an Append that returns first, before it waits for the row or
 // once a timeout ended it, ends the wait and the hold at once. It answers the application_name the
-// watcher read while the backend waited, "" where it never saw it wait, or why the admin could not
-// hold the row.
-func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string, backend uint32, o *leftOutcome) (string, error) {
+// watcher read while the backend waited and whether it saw the backend wait, whatever that name
+// (a control's client sets none), or why the admin could not hold the row.
+func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string, backend uint32, o *leftOutcome) (string, bool, error) {
 	lock, err := r.admin.Begin(ctx)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	var one int
 	if err := lock.QueryRow(ctx, "SELECT 1 FROM public.omp_session_files WHERE path = $1 FOR UPDATE", path).Scan(&one); err != nil {
@@ -962,13 +962,13 @@ func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string
 		if err := o.ran("Append", client.appendTo(ctx, path, int64(len(leftFirst)), leftAppended, leftAppendedAt)); err != nil {
 			o.fail(condOperations, "Append = %v", err)
 		}
-		return "", fmt.Errorf("hold the session's row: %w", err)
+		return "", false, fmt.Errorf("hold the session's row: %w", err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- client.appendTo(ctx, path, int64(len(leftFirst)), leftAppended, leftAppendedAt) }()
-	shown, returned := "", false
+	shown, seen, returned := "", false, false
 	deadline := time.Now().Add(leftBound)
-	for shown == "" && !returned && time.Now().Before(deadline) {
+	for !seen && !returned && time.Now().Before(deadline) {
 		select {
 		case err = <-done:
 			returned = true
@@ -979,7 +979,7 @@ func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string
 		var waiting bool
 		if err := r.watcher.QueryRow(ctx, "SELECT application_name, "+lockwaittest.Waiting+" FROM pg_catalog.pg_stat_activity WHERE pid = $1",
 			int64(backend)).Scan(&name, &waiting); err == nil && waiting {
-			shown = name
+			shown, seen = name, true
 		} else {
 			time.Sleep(5 * time.Millisecond)
 		}
@@ -989,7 +989,7 @@ func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string
 	}
 	if err := lock.Commit(ctx); err != nil {
 		_ = lock.Rollback(ctx)
-		return shown, fmt.Errorf("release the session's row: %w", err)
+		return shown, seen, fmt.Errorf("release the session's row: %w", err)
 	}
 	if !returned {
 		select {
@@ -1001,7 +1001,7 @@ func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string
 	if o.ran("Append", err) != nil {
 		o.fail(condOperations, "Append while the admin held the row for at least %s = %v", leftRowHold, err)
 	}
-	return shown, nil
+	return shown, seen, nil
 }
 
 // entryCase runs c, a case of an entry (or the empty search_path, or the unrepairable server
