@@ -575,8 +575,11 @@ func searchBM25Top(p searchBM25Params) string {
 // item's own table for the columns every arm carries, each row in its candidate's list (body or
 // title), and the issue arm's second branch is the issues the query names by key, as
 // buildSearchKeywordLegs' is, which lead the page whatever their score (q.own_keys,
-// searchOwnKeyLead), at their place in the body list. The read and page share a repeatable-read
-// snapshot, so only the named-key arm, which bypasses the read, needs its own access test.
+// searchOwnKeyLead), at their place in the body list. keyword_top is bound only from readBM25, in
+// the same REPEATABLE READ transaction as the page (runKeywordSearch, runMeaningSearch), and every
+// row it holds passed searchBM25OwnerFilter with the same viewer: so only the named-key arm, which
+// bypasses the read, needs its own access test, and the document arm needs no delete test, since
+// the owner filter left out every document its delete marked (artifact_deletions).
 func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds searchKinds) string {
 	issue := `
   select 'issue' as kind, b.list as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
@@ -604,9 +607,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     join artifacts a on a.id = ` + store.CastableUUID("b.id") + `
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key
-   where b.kind = 'document' and a.kind = 'doc'
-     -- Also tested in the read (searchBM25OwnerFilter): one probe by key keeps a deleted document off the page should keyword_top come from another snapshot.
-     and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)`
+   where b.kind = 'document' and a.kind = 'doc'`
 	comment := `
   select 'comment' as kind, b.list, c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
          null::text, null::text[],
@@ -619,7 +620,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key
    where b.kind = 'comment'
-     -- Also tested in the read (searchBM25OwnerFilter): free on the row joined here, it keeps a deleted comment off the page should keyword_top come from another snapshot.
+     -- A second check of the one in the read (searchBM25OwnerFilter), at no cost on the comment row this arm joined.
      and c.deleted_at is null`
 	ask := `
   select 'ask' as kind, b.list, k.issue_key, case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) else null::uuid end,
@@ -642,7 +643,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     join messages m on m.id = ` + store.CastableUUID("b.id") + `
     join issues i on i.key = m.issue_key
    where b.kind = 'message'
-     -- Also tested in the read (searchBM25OwnerFilter): free on the row joined here, it keeps a deleted message off the page should keyword_top come from another snapshot.
+     -- A second check of the one in the read (searchBM25OwnerFilter), at no cost on the message row this arm joined.
      and m.deleted_at is null`
 	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message})
 }
@@ -706,11 +707,13 @@ const searchIssueAboveItsDocument = 1e-9
 // holds searchBM25CountIndex, as while it builds after a deploy), the count tests the same
 // predicate on the fused hits alone, by key, rather than scan search_items for every match.
 // A keyword hit passed those filters in the read, and a named-key hit passed the same tests in its
-// arm's narrowing (searchRowFilters), access test and visibility test. A meaning hit can meet
-// `meets` and fail the filters: search_items.written_at is coalesce(edited_at, created_at) as the
-// search items worker last wrote it (store.searchItemSources), and the meaning arms test the live
-// value, so with a date window, an ask or a message edited since the worker wrote its row can fall
-// in neither part, and the total, in either form of the count, leaves it out.
+// arm's narrowing (searchRowFilters), access test and visibility test. A meaning hit of any kind but
+// an issue can meet `meets` and fail the filters: for such a kind the filters' date window tests
+// search_items.written_at, the date the search items worker last wrote (store.searchItemSources: a
+// comment's, an ask's and a message's coalesce(edited_at, created_at), a document's
+// document_search created_at), while the kind's meaning arm tests the live column, so with a date
+// window such a hit written since the worker wrote its row can fall in neither part, and the total,
+// in either form of the count, leaves it out. Only an issue's window reads the live row in both.
 // The filters also name the statement's project parameter, which no arm the read feeds names
 // (searchBM25Legs), so a statement of a kind with no named-key arm still binds every parameter it
 // is sent.
