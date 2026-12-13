@@ -10,6 +10,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -154,7 +155,7 @@ func TestASessionDatabaseIsWhereEveryRoleKeepsItsSession(t *testing.T) {
 						}
 					case ompsessions.StoreCloudSQLIAM:
 						mount := mountHolding(podLauncher, held)
-						if mount == nil || mount.Name != roleVolume("private", spec.Role) || mount.ReadOnly {
+						if mount == nil || mount.Name != roleVolume(claim.SlotVolumePrivate, spec.Role) || mount.ReadOnly {
 							t.Errorf("%s is held by %+v, want the role's writable private volume: its launcher writes the URL there", held, mount)
 						}
 					}

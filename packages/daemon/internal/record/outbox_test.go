@@ -198,6 +198,10 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		}},
 		StateAdmission{Project: "LEGION", Run: stateRun, Admission: json.RawMessage(`{}`)},
 		StateBoot{Project: "LEGION", Run: stateRun, Settings: json.RawMessage(`{}`), SchemaVersion: 20261126163320},
+		GatewayClass{Issue: "LEGION-208"},
+		GatewayClass{Issue: "LEGION-208", SandboxUID: "uid-sandbox-1"},
+		GatewayClass{Controller: true, SandboxUID: "uid-sandbox-controller"},
+		GatewayClass{Sandbox: "legion-legion-unmapped", SandboxUID: "uid-sandbox-unmapped"},
 	}
 	for _, payload := range payloads {
 		t.Run(string(payload.OutboxKind()), func(t *testing.T) {
@@ -411,8 +415,9 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
 		OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
-		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound}
-	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneDocuments, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
+		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound,
+		OutboxKindGatewayClass}
+	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
 	}
@@ -438,6 +443,14 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	// check's rows do, so it runs on the lifecycle lane.
 	if got := LaneOf(OutboxKindRetroBound); got != LaneLifecycle {
 		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindRetroBound, got, LaneLifecycle)
+	}
+	// A gateway-class mark patch runs on its own lane so it waits behind no launch, suspend or seed
+	// of the lifecycle lane.
+	if got := LaneOf(OutboxKindGatewayClass); got != LaneGatewayClass {
+		t.Errorf("LaneOf(%s) = %q, want %q", OutboxKindGatewayClass, got, LaneGatewayClass)
+	}
+	if got := LaneKinds(LaneGatewayClass); !reflect.DeepEqual(got, []OutboxKind{OutboxKindGatewayClass}) {
+		t.Errorf("LaneKinds(%s) = %v, want [%s]", LaneGatewayClass, got, OutboxKindGatewayClass)
 	}
 	if lane := LaneOf("unsupported"); lane != "" {
 		t.Errorf("LaneOf of a kind that is not one = %q, want none", lane)
@@ -543,6 +556,9 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindStateChange:    "",
 		OutboxKindStateAdmission: "",
 		OutboxKindStateBoot:      "",
+		// A gateway-class row patches a Sandbox pod template's label and fencing counter and starts
+		// no turn, so a project's pause never holds it.
+		OutboxKindGatewayClass: "",
 	}
 	for _, lane := range OutboxLanes() {
 		for _, kind := range LaneKinds(lane) {
@@ -853,6 +869,15 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a state boot of no run", payload: StateBoot{Project: "LEGION", Settings: json.RawMessage(`{}`)}, reason: "names no run"},
 		{name: "a state boot with no settings", payload: StateBoot{Project: "LEGION", Run: "run"}, reason: "carries no settings"},
 		{name: "a state boot with a negative schema version", payload: StateBoot{Project: "LEGION", Run: "run", Settings: json.RawMessage(`{}`), SchemaVersion: -1}, reason: "which no store records"},
+		{name: "a gateway-class row with no target", payload: GatewayClass{}, reason: "requires one target"},
+		{name: "a gateway-class row with only a uid and no target", payload: GatewayClass{SandboxUID: "uid-1"}, reason: "requires one target"},
+		{name: "a gateway-class row naming both an issue and the controller", payload: GatewayClass{Issue: "LEGION-208", Controller: true}, reason: "more than one target"},
+		{name: "a gateway-class row naming both an issue and a Sandbox", payload: GatewayClass{Issue: "LEGION-208", Sandbox: "legion-legion-x"}, reason: "more than one target"},
+		{name: "a gateway-class row naming both the controller and a Sandbox", payload: GatewayClass{Controller: true, Sandbox: "legion-legion-x"}, reason: "more than one target"},
+		{name: "a gateway-class row naming all three targets", payload: GatewayClass{Issue: "LEGION-208", Controller: true, Sandbox: "legion-legion-x"}, reason: "more than one target"},
+		{name: "a gateway-class row with whitespace around its issue", payload: GatewayClass{Issue: " LEGION-208 "}, reason: "whitespace"},
+		{name: "a gateway-class row with whitespace around its Sandbox", payload: GatewayClass{Sandbox: " legion-legion-x"}, reason: "whitespace"},
+		{name: "a gateway-class row with whitespace around its uid", payload: GatewayClass{Issue: "LEGION-208", SandboxUID: " uid-1 "}, reason: "whitespace"},
 		{name: "unsupported payload", payload: unsupportedOutboxPayload{}, reason: "unknown outbox payload"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1071,6 +1096,10 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 		{name: "a stored phase-ended row whose dropped merge forward names no role", row: OutboxRow{ID: 64, Kind: OutboxKindPhaseEnded, Payload: json.RawMessage(`{"role":"tester","from":"testing","to":"awaiting_children","reason":"LEGION-209 is open","mergeForward":{"head":"c0de","base":"main"}}`)}, reason: droppedMergeForwardRoleRefusal},
 		{name: "a stored start of no look that names a look id", row: OutboxRow{ID: 67, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"tester","generation":3,"task":"a wake","lookId":"LOOKID"}`)}, reason: lookIDRefusal},
 		{name: "a stored look's retirement that names no check", row: OutboxRow{ID: 68, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"retire_look","tree":"LEGION-208","role":"tester","generation":3,"checkLook":2,"reported":true}`)}, reason: retireLookRefusal},
+		{name: "a stored gateway-class row with no target", row: OutboxRow{ID: 74, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{}`)}, reason: "requires one target"},
+		{name: "a stored gateway-class row with two targets", row: OutboxRow{ID: 75, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{"issue":"LEGION-208","controller":true}`)}, reason: "more than one target"},
+		{name: "a stored gateway-class row with an unknown field", row: OutboxRow{ID: 76, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{"issue":"LEGION-208","high":true}`)}, reason: "unknown field"},
+		{name: "a stored gateway-class row with whitespace in its uid", row: OutboxRow{ID: 77, Kind: OutboxKindGatewayClass, Issue: "LEGION-208", Payload: json.RawMessage(`{"issue":"LEGION-208","sandboxUid":" uid-1"}`)}, reason: "whitespace"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := DecodeOutboxPayload(tc.row)
@@ -1153,8 +1182,9 @@ const droppedMergeForwardRefusal = "a phase-ended message that names a dropped m
 
 // droppedMergeForwardRoleRefusal is the validation's words for a phase-ended message whose
 // dropped merge forward names no role, or a role no merge forward is asked of: the role is the
-// one the message names the merge forward to, the implementer or the merger.
-const droppedMergeForwardRoleRefusal = "a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer or the merger"
+// one the message names the merge forward to, the implementer, the merger or a role the deployment
+// or the plan defines (MergeForwardReaches).
+const droppedMergeForwardRoleRefusal = "a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the deployment or the plan defines"
 
 // A phase_ended row decodes strictly (DecodeOutboxPayload) whether or not it names a merge
 // forward the move into awaiting_children dropped before it landed: a row a release before this
@@ -1872,7 +1902,10 @@ func TestARowsBackoffDoublesFromOneSecondUpToSixtyFourSeconds(t *testing.T) {
 // with no pull request or no ask. An ask of the implementer made in another phase after
 // implementing stays the implementer's into each phase the issue moves to and holds the planner,
 // the tester and the reviewer there too (workflow's holdStartedWorker), while an ask made in
-// implementing covers implementing alone and holds them nowhere.
+// implementing covers implementing alone and holds them nowhere. Implementing is the implementation
+// step of today's steps, so an ask made there is recorded as made at that step (MergeForward.Own),
+// as the workflow writes it and migration 20261205150818 marks it on an ask an earlier release
+// recorded; the fixtures record it so.
 //
 // In merging the merger is held exactly where the move into merging holds it rather than asking
 // it (workflow's mergeForwardOnEntry, holdStartedWorker; cybermonklabs/legion#4979), and while the
@@ -1888,7 +1921,7 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 	const head, landed, older = "c0de", "d00d", "beef"
 	asked := func(of string, in phase.Phase) *PullRequest {
 		return &PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head,
-			MergeForward: &MergeForward{Head: of, Base: "main", Phase: in, Why: ConflictCheckNotGreen}}
+			MergeForward: &MergeForward{Head: of, Base: "main", Phase: in, Own: in == phase.Implementing, Why: ConflictCheckNotGreen}}
 	}
 	held := map[phase.Phase]claim.Role{phase.Planning: claim.RolePlanner, phase.Testing: claim.RoleTester,
 		phase.Reviewing: claim.RoleReviewer, phase.Merging: claim.RoleMerger}
@@ -2007,9 +2040,10 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 // (api's owedBy, FillIdleClaims, internal/daemon's getsBackstop).
 func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
 	const head, landed, older = "c0de", "d00d", "beef"
+	// An ask made in implementing is made at the implementation step of today's steps (Own).
 	asked := func(of string, in phase.Phase) *PullRequest {
 		return &PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head,
-			MergeForward: &MergeForward{Head: of, Base: "main", Phase: in, Role: claim.RoleImplementer, Why: ConflictCheckNotGreen}}
+			MergeForward: &MergeForward{Head: of, Base: "main", Phase: in, Own: in == phase.Implementing, Role: claim.RoleImplementer, Why: ConflictCheckNotGreen}}
 	}
 	atChecker := Issue{Key: "LEGION-208", Phase: phase.Step, Running: checkerRunning}
 	roles := append([]claim.Role{claim.RoleController, "checker", "linter"}, claim.Roles...)
@@ -2124,7 +2158,7 @@ func TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase(t *testing.T
 	} {
 		review := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "d00d", Base: "main",
 			Phase: at, PullRequest: 42}
-		if got := review.Message("LEGION-208", "sjawhar/legion"); !strings.HasSuffix(got, want) {
+		if got := review.Message("LEGION-208", PullRequest{Repo: "sjawhar/legion"}); !strings.HasSuffix(got, want) {
 			t.Errorf("the review in %s reads %q, want it to end %q", at, got, want)
 		}
 	}

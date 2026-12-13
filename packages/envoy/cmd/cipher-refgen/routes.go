@@ -406,9 +406,13 @@ func siteGuards(stack []ast.Node) []guard {
 }
 
 // live reports whether a site can run under env: false when one of its guards' variables holds
-// exactly one boolean, and not the one the guard needs.
-func live(guards []guard, env map[string][]string) bool {
+// exactly one boolean, and not the one the guard needs. A variable of unknown, one some assignment
+// of which refgen cannot read, can hold either, so no guard of it ends a site.
+func live(guards []guard, env map[string][]string, unknown map[string]bool) bool {
 	for _, g := range guards {
+		if unknown[g.name] {
+			continue
+		}
 		if v := env[g.name]; len(v) == 1 && (v[0] == "true" || v[0] == "false") && (v[0] == "true") != g.want {
 			return false
 		}
@@ -420,8 +424,13 @@ type funcInfo struct {
 	params []string
 	sites  []site
 	// assigned is every value each local variable is assigned, so a status chosen at run time
-	// (status := http.StatusCreated; if … { status = http.StatusOK }) reads as both.
+	// (status := http.StatusCreated; if … { status = http.StatusOK }) reads as both. A bool
+	// declared with no value (var stale bool) is assigned false there, the value it holds until
+	// an assignment, so one assigned only true elsewhere still reads as either.
 	assigned map[string][]ast.Expr
+	// opaque is each local variable a multi-value assignment sets (outcome, ended = p.decide(…)),
+	// whose values refgen does not read.
+	opaque map[string]bool
 	// declared is each local variable declared with a type of another package, by name, as
 	// pkg.Type, a pointer to one included (var none *identity.NoAccountError).
 	declared map[string]string
@@ -430,7 +439,7 @@ type funcInfo struct {
 // collect lists the sites in body, a function whose parameters are params, refusing a call of the
 // package's own whose name more than one declaration shares (funcTable.decl).
 func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList) (funcInfo, error) {
-	info := funcInfo{assigned: map[string][]ast.Expr{}, declared: map[string]string{}}
+	info := funcInfo{assigned: map[string][]ast.Expr{}, opaque: map[string]bool{}, declared: map[string]string{}}
 	if params != nil {
 		for _, field := range params.List {
 			for _, n := range field.Names {
@@ -442,22 +451,28 @@ func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList) (f
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.ValueSpec:
-			if t, ok := x.Type.(*ast.Ident); ok {
-				for _, name := range x.Names {
-					locals[name.Name] = t.Name
-				}
-			}
 			if t := qualifiedType(x.Type); t != "" {
 				for _, name := range x.Names {
 					info.declared[name.Name] = t
 				}
 			}
-		case *ast.AssignStmt:
-			if len(x.Lhs) == len(x.Rhs) {
-				for i, lhs := range x.Lhs {
-					if id, ok := lhs.(*ast.Ident); ok {
-						info.assigned[id.Name] = append(info.assigned[id.Name], x.Rhs[i])
+			if t, ok := x.Type.(*ast.Ident); ok {
+				for _, name := range x.Names {
+					locals[name.Name] = t.Name
+					if t.Name == "bool" && len(x.Values) == 0 {
+						info.assigned[name.Name] = append(info.assigned[name.Name], ast.NewIdent("false"))
 					}
+				}
+			}
+		case *ast.AssignStmt:
+			for i, lhs := range x.Lhs {
+				id, ok := lhs.(*ast.Ident)
+				switch {
+				case !ok:
+				case len(x.Lhs) == len(x.Rhs):
+					info.assigned[id.Name] = append(info.assigned[id.Name], x.Rhs[i])
+				default:
+					info.opaque[id.Name] = true
 				}
 			}
 		}
@@ -682,17 +697,29 @@ func (g *graph) resolve(info funcInfo, params map[string][]string, visiting map[
 	for name, values := range params {
 		env[name] = values
 	}
+	// unknown is each local variable refgen cannot read every value of: one a multi-value
+	// assignment sets, or one assigned an expression eval cannot read (decided = decided || made).
+	unknown := map[string]bool{}
+	for name := range info.opaque {
+		if _, isParam := params[name]; !isParam {
+			unknown[name] = true
+		}
+	}
 	for name, exprs := range info.assigned {
 		if _, isParam := params[name]; isParam {
 			continue
 		}
 		for _, e := range exprs {
-			env[name] = union(env[name], g.eval(e, params, nil))
+			values := g.eval(e, params, nil)
+			if len(values) == 0 {
+				unknown[name] = true
+			}
+			env[name] = union(env[name], values)
 		}
 	}
 	var out []outcome
 	for _, s := range info.sites {
-		if !live(s.guards, env) {
+		if !live(s.guards, env, unknown) {
 			continue // a branch the caller's boolean argument never takes
 		}
 		switch s.kind {
