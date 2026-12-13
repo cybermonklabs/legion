@@ -273,8 +273,13 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 					t.Errorf("%s: missing field %s", input.Name, field)
 					continue
 				}
-				// The retired writer's bytes stay as evidence; the reading guards the encoding.
+				// The retired writer's bytes stay as evidence: they are main's own writing, which some
+				// rows' trees only hold in part (an absent level or rowspan the reader defaults, a column
+				// width Markdown has no syntax for). Any other writing must read back as the tree.
 				if prefix, markdown := strings.CutSuffix(field, "markdown"); markdown {
+					if attributeRecordedBytes(input.Fields[field], actual) {
+						continue
+					}
 					if err := attributeMarkdownReadback(actual, writtenTrees[prefix], input.Source, prefix); err != nil {
 						t.Errorf("%s: field %s: %v", input.Name, field, err)
 					}
@@ -319,6 +324,13 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func attributeRecordedBytes(want, actual string) bool {
+	if digest, hashed := strings.CutPrefix(want, "sha256:"); hashed {
+		return attributeEncodingSHA256([]byte(actual)) == digest
+	}
+	return actual == want
 }
 
 func attributeMarkdownReadback(markdown string, tree *Node, source, prefix string) error {
