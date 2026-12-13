@@ -124,6 +124,47 @@ func TestReadBackAfterARestoreThatKeepsBlockHistoryStoresTheRows(t *testing.T) {
 	}
 }
 
+// A gap row written after the backup is rolled back while Keeper keeps the insert that wrote it;
+// the writer finds the same range gone again and must store the gap again.
+func TestGapRolledBackKeepingBlockHistoryIsWrittenAgain(t *testing.T) {
+	url := testnats.URL(t)
+	nc := testnats.Connect(t, url)
+	defer nc.Close()
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	notificationStream(t, js, "gap-rolled-back")
+	tables := newFakeTables()
+	replica, server := serveReplica(t, tables)
+	publishAll(t, js, "notifications.legion.p.state", "early-1", "early-2")
+	stop := startWriter(t, url, server)
+	waitUntil(t, "the early messages stored", 15*time.Second, func() bool { return len(tables.raws()) == 2 && settled(js) })
+	stop()
+	startWriter(t, url, server)
+	waitUntil(t, "coverage through early-2", 15*time.Second, func() bool { return tables.checkpoint().Covered == 2 })
+	backup := tables.copy()
+	replica.set(false, true)
+	publishAll(t, js, "notifications.legion.p.state", "late-3", "late-4", "late-5", "late-6", "late-7")
+	waitUntil(t, "the late messages seen", 15*time.Second, func() bool { return tables.checkpoint().LastSeen == 7 })
+	if err := js.PurgeStream(streamName, &nats.StreamPurgeRequest{Sequence: 6}); err != nil {
+		t.Fatal(err)
+	}
+	want := []fakeGap{{Stream: "ENVOY_NOTIFICATIONS@gap-rolled-back", First: 3, Last: 5, Reason: reasonExpired}}
+	waitUntil(t, "the gap for the purged messages", 15*time.Second, func() bool { return slices.Equal(tables.gapList(), want) })
+	replica.set(false, false)
+	waitUntil(t, "the retained messages stored", 30*time.Second, func() bool { return len(tables.raws()) == 4 && settled(js) })
+	tables.restoreKeepingBlockHistory(backup)
+	publishAll(t, js, "notifications.github.org.repo.pr.1", "after-rollback")
+	waitUntil(t, "the rollback read back", 30*time.Second, func() bool {
+		raws := tables.raws()
+		return raws["late-6"] == 1 && raws["late-7"] == 1 && raws["after-rollback"] == 1 && tables.checkpoint().Covered >= 7
+	})
+	if got := tables.gapList(); !slices.Equal(got, want) {
+		t.Fatalf("gaps = %v, want %v: the rollback took the gap row back and the range is still gone", got, want)
+	}
+}
+
 // A durable with no checkpoint acknowledged messages the store holds no record of.
 func TestDurableWithoutCheckpointIsReadBack(t *testing.T) {
 	url := testnats.URL(t)

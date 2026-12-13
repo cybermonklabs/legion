@@ -416,9 +416,9 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := hex.DecodeString(row[3])
-	key := messageKey(row[1], streamCopy.Time, raw)
-	if published := strconv.FormatInt(streamCopy.Time.UnixNano(), 10); row[2] != published || row[0] != hex.EncodeToString(key[:]) {
-		t.Fatalf("stored published_at %s and message_key %s; the stream holds %s, whose key the writer derives as %x", row[2], row[0], published, key)
+	key := contractKey(t, fakeBusRow{Subject: row[1], PublishedAt: streamCopy.Time.UTC().Format(publishedLayout), Raw: string(raw)})
+	if published := strconv.FormatInt(streamCopy.Time.UnixNano(), 10); row[2] != published || row[0] != key {
+		t.Fatalf("stored published_at %s and message_key %s; the stream holds %s, whose key the contract derives as %s", row[2], row[0], published, key)
 	}
 	if got := gapCount("1"); got != "0" {
 		t.Fatalf("unexpected gap without expiry: %s", got)
@@ -474,7 +474,7 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	refused := clickhouse{urls: []string{replicas[0]}, user: "eventstore_writer", password: "writer", client: client}
 	now := time.Now().UTC().Format(millisLayout)
 	control := []byte(fmt.Sprintf("{\"stream\":\"control\",\"stream_seq\":1,\"subject\":\"control\",\"published_at\":%q,\"written_at\":%q,\"raw\":\"control\"}\n", now, now))
-	if err := refused.insert(context.Background(), "bus", nil, control); err == nil || !strings.Contains(err.Error(), "ACCESS_DENIED") {
+	if err := refused.insert(context.Background(), "bus", control); err == nil || !strings.Contains(err.Error(), "ACCESS_DENIED") {
 		t.Fatalf("ClickHouse insert refusal control: %v", err)
 	}
 	beforeExpiry := lastSeq()
@@ -731,8 +731,30 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 		t.Fatalf("a message is stored under two keys: %s", mustQuery(replicas[0], "SELECT count(), uniqExact(message_key), uniqExact(subject, raw) FROM events.bus FINAL FORMAT TabSeparated"))
 	}
 	t.Logf("exactly once: rows, keys, messages = %s", mustQuery(replicas[0], "SELECT count(), uniqExact(message_key), uniqExact(subject, raw) FROM events.bus FINAL FORMAT TabSeparated"))
-	t.Logf("acceptance duration: %s", time.Since(start))
+
+	// The writer deduplicates no insert: each table's key collapses a repeated row. The case writes a
+	// checkpoint of its own, which the running writer would take for its own, so it stops first.
+	caseStart = time.Now()
 	kill(child)
+	repeat := writer{stream: checkpointKey("repeat"), clickhouse: clickhouse{urls: []string{replicas[0]}, user: "eventstore_writer", password: "writer", client: client}}
+	repeated := busRow{seq: 1, subject: "notifications.legion.test.repeat", at: time.Now(), raw: []byte("repeat")}
+	for range 2 {
+		if err := repeat.insertRows(context.Background(), []busRow{repeated}); err != nil {
+			t.Fatal(err)
+		}
+		if err := repeat.writeGap(context.Background(), 1, 2, reasonExpired); err != nil {
+			t.Fatal(err)
+		}
+		if err := repeat.storeCheckpoint(context.Background(), 1, 2, repeated.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	collapsed := "SELECT (SELECT count() FROM events.bus %[1]s WHERE raw = 'repeat'), (SELECT count() FROM events.gaps %[1]s WHERE stream = 'ENVOY_NOTIFICATIONS@repeat'), (SELECT count() FROM events.writer_checkpoint %[1]s WHERE stream = 'ENVOY_NOTIFICATIONS@repeat') FORMAT TabSeparated"
+	if got := mustQuery(replicas[0], fmt.Sprintf(collapsed, "FINAL")); got != "1\t1\t1" {
+		t.Fatalf("bus, gaps and checkpoint rows read with FINAL after each was written twice: %q, want one each", got)
+	}
+	t.Logf("repeats: bus, gaps and checkpoint each written twice read as one row each; rows read without FINAL, which a merge may already have collapsed, %s; duration %s", mustQuery(replicas[0], fmt.Sprintf(collapsed, "")), time.Since(caseStart))
+	t.Logf("acceptance duration: %s", time.Since(start))
 }
 
 // quotedPayloads lists the payloads publish gives messages from through from+count-1.

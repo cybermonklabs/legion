@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"log/slog"
@@ -41,12 +39,12 @@ type clickhouse struct {
 	client         *http.Client
 }
 
-// insert sends body to events.table with the insert's settings beside the query.
-func (c *clickhouse) insert(ctx context.Context, table string, settings url.Values, body []byte) error {
-	params := url.Values{"query": {"INSERT INTO events." + table + " FORMAT JSONEachRow"}, "wait_end_of_query": {"1"}}
-	for name, values := range settings {
-		params[name] = values
-	}
+// insert sends body to events.table with deduplication off. Every table's ReplacingMergeTree key
+// collapses a repeated row: bus by message_key, gaps by range and reason, the checkpoint by stream.
+// A deduplication token adds nothing to that, and after a rollback Keeper can still hold the token
+// of the insert the writer must make again, which it would then drop.
+func (c *clickhouse) insert(ctx context.Context, table string, body []byte) error {
+	params := url.Values{"query": {"INSERT INTO events." + table + " FORMAT JSONEachRow"}, "wait_end_of_query": {"1"}, "insert_deduplicate": {"0"}}
 	if _, err := c.post(ctx, params, body); err != nil {
 		return fmt.Errorf("clickhouse insert %s: %w", table, err)
 	}
@@ -124,22 +122,6 @@ type busRow struct {
 	raw     []byte
 }
 
-// messageKey is the SHA-256 that events.bus derives as message_key: the subject, the stream
-// timestamp in Unix nanoseconds and the raw bytes, joined by newlines, which no subject holds.
-func messageKey(subject string, at time.Time, raw []byte) [sha256.Size]byte {
-	var head [256]byte
-	prefix := append(head[:0], subject...)
-	prefix = append(prefix, '\n')
-	prefix = strconv.AppendInt(prefix, at.UnixNano(), 10)
-	prefix = append(prefix, '\n')
-	h := sha256.New()
-	h.Write(prefix)
-	h.Write(raw)
-	var key [sha256.Size]byte
-	h.Sum(key[:0])
-	return key
-}
-
 func appendJSONString(dst []byte, data []byte) []byte {
 	const hex = "0123456789abcdef"
 	dst = append(dst, '"')
@@ -156,19 +138,10 @@ func appendJSONString(dst []byte, data []byte) []byte {
 	return append(dst, '"')
 }
 
-// insertRows inserts rows as one insert. A delivered batch carries a deduplication token derived
-// from its message keys, so only an exact retry of the same messages is dropped. A read-back is
-// never deduplicated: after a restore Keeper can still hold the token of the batch that first
-// stored those rows, and would drop them again; a second copy collapses by message_key instead.
-func (w *writer) insertRows(ctx context.Context, rows []busRow, readBack bool) error {
-	token := sha256.New()
+func (w *writer) insertRows(ctx context.Context, rows []busRow) error {
 	written := time.Now().UTC().Format(millisLayout)
 	body := w.body[:0]
 	for _, row := range rows {
-		if !readBack {
-			key := messageKey(row.subject, row.at, row.raw)
-			token.Write(key[:])
-		}
 		body = append(body, `{"stream":"`+streamName+`","stream_seq":`...)
 		body = strconv.AppendUint(body, row.seq, 10)
 		body = append(body, `,"subject":`...)
@@ -182,11 +155,7 @@ func (w *writer) insertRows(ctx context.Context, rows []busRow, readBack bool) e
 		body = append(body, '}', '\n')
 	}
 	w.body = body
-	settings := url.Values{"insert_deduplication_token": {"bus:" + hex.EncodeToString(token.Sum(nil))}}
-	if readBack {
-		settings = url.Values{"insert_deduplicate": {"0"}}
-	}
-	return w.clickhouse.insert(ctx, "bus", settings, body)
+	return w.clickhouse.insert(ctx, "bus", body)
 }
 
 func (w *writer) insertAndAck(ctx context.Context, messages []*nats.Msg) error {
@@ -236,7 +205,7 @@ func (w *writer) insertAndAck(ctx context.Context, messages []*nats.Msg) error {
 			return err
 		}
 	}
-	if err := w.insertRows(ctx, rows, false); err != nil {
+	if err := w.insertRows(ctx, rows); err != nil {
 		return err
 	}
 	for _, msg := range messages {

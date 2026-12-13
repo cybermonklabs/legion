@@ -142,6 +142,25 @@ func (f *fakeTables) restoreRows(backup *fakeTables, tokens map[string]bool) {
 	f.bus, f.inserted, f.tokens, f.gaps, f.checkpoints = saved.bus, saved.inserted, tokens, saved.gaps, saved.checkpoints
 }
 
+// duplicate reports whether Keeper's block history drops this insert, and records it otherwise.
+// With deduplication on, ClickHouse knows an insert by its token, or by its bytes when it has none.
+// The caller holds f.mu.
+func (f *fakeTables) duplicate(req *http.Request, query string, body []byte) bool {
+	if req.URL.Query().Get("insert_deduplicate") == "0" {
+		return false
+	}
+	block := req.URL.Query().Get("insert_deduplication_token")
+	if block == "" {
+		sum := sha256.Sum256(append([]byte(query+"\n"), body...))
+		block = "content:" + hex.EncodeToString(sum[:])
+	}
+	if f.tokens[block] {
+		return true
+	}
+	f.tokens[block] = true
+	return false
+}
+
 // insertedRows counts every bus row inserted, before a FINAL read collapses them.
 func (f *fakeTables) insertedRows() int {
 	f.mu.Lock()
@@ -262,12 +281,8 @@ func (r *fakeReplica) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if req.URL.Query().Get("insert_deduplicate") != "0" {
-			token := req.URL.Query().Get("insert_deduplication_token")
-			if token != "" && f.tokens[token] {
-				return
-			}
-			f.tokens[token] = true
+		if f.duplicate(req, query, body) {
+			return
 		}
 		scanner := bufio.NewScanner(bytes.NewReader(body))
 		scanner.Buffer(nil, 1<<20)
@@ -288,6 +303,9 @@ func (r *fakeReplica) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.duplicate(req, query, body) {
+			return
+		}
 		f.gaps[gap] = true
 	case query == "INSERT INTO events.writer_checkpoint FORMAT JSONEachRow":
 		var row fakeCheckpoint
@@ -300,6 +318,9 @@ func (r *fakeReplica) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.duplicate(req, query, body) {
+			return
+		}
 		f.checkpoints = append(f.checkpoints, row)
 	default:
 		r.t.Errorf("unexpected request: query %q, body %q", query, body)

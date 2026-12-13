@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -238,7 +237,7 @@ func (w *writer) readBack(ctx context.Context, through uint64) error {
 			}
 			rows = append(rows, busRow{seq: msg.Sequence, subject: msg.Subject, at: msg.Time, raw: msg.Data})
 			if len(rows) == fetchBatch {
-				if err := w.insertRows(ctx, rows, true); err != nil {
+				if err := w.insertRows(ctx, rows); err != nil {
 					return err
 				}
 				rows = rows[:0]
@@ -248,7 +247,7 @@ func (w *writer) readBack(ctx context.Context, through uint64) error {
 	}
 	w.rows = rows
 	if len(rows) > 0 {
-		if err := w.insertRows(ctx, rows, true); err != nil {
+		if err := w.insertRows(ctx, rows); err != nil {
 			return err
 		}
 	}
@@ -292,7 +291,7 @@ func (w *writer) storeCheckpoint(ctx context.Context, covered, lastSeen uint64, 
 	if err != nil {
 		return err
 	}
-	if err := w.clickhouse.insert(ctx, "writer_checkpoint", nil, append(body, '\n')); err != nil {
+	if err := w.clickhouse.insert(ctx, "writer_checkpoint", append(body, '\n')); err != nil {
 		return err
 	}
 	w.covered, w.lastSeen, w.lastSeenAt, w.checkpointAt = covered, lastSeen, lastSeenAt, now
@@ -310,7 +309,7 @@ func (w *writer) writeGap(ctx context.Context, first, last uint64, reason string
 	if err != nil {
 		return err
 	}
-	return w.clickhouse.insert(ctx, "gaps", url.Values{"insert_deduplication_token": {fmt.Sprintf("gap:%s:%d-%d:%s", w.stream, first, last, reason)}}, append(body, '\n'))
+	return w.clickhouse.insert(ctx, "gaps", append(body, '\n'))
 }
 
 func (w *writer) checkCoverage(ctx context.Context) error {
