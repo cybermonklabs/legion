@@ -496,16 +496,11 @@ On `add-asset` exit 3, it downloads the existing asset and requires its flat `ta
 A matching record succeeds and keeps the first asset's bytes and proof URL, even when a whole-run rerun supplies a different successful proof job URL.
 Another pin, invalid JSON or proof metadata, a failed download or any other upload error fails without replacement.
 
-For the post-merge publication control, use `main` with a legion change still unreleased.
-Do not let another release run publish that change before the control runs.
-Record the releases and assets before the run, then dispatch `release.yaml` on `main` with `force-dispatch-floor-failure=true`.
-Require `legion_build` to succeed with `skip` not `true`, the positive behavioral proof to pass, and `legion_floor` to fail at the forced-failure step.
-Require `publish` to run and `legion_pair` to be skipped, with no new `legion-v` tag, release or `dispatch-floor.json`; unrelated package releases remain eligible.
-Compare releases and assets after the run with the recorded set.
-A skipped `legion_floor`, including one skipped because the automatic release already published the change, is not a control.
-Use the next unreleased main change instead.
-Then an ordinary release run at that commit must pass `legion_floor`, run `legion_pair`, and publish the legion release and its floor asset.
-A run on a pull request's head is no control: publication is already refused off main.
+`.github/scripts/workflow-expressions.test.sh` holds this gate in pull-request CI, where no publisher can run.
+It reads `publish`'s committed conditions as data and evaluates them for a floor result of success, failure, cancelled and skipped, with every other prerequisite eligible.
+Only success admits `legion_pair`, the steps after it, `publish`'s `version` and `tag` outputs, and `worker_image_release`.
+A copy of the workflow without the floor term must fail the same refusal check.
+The first release that holds a change shows its `dispatch-floor.json`; no release is run to make the floor fail.
 
 The pin file forbids raising the floor until the production pin mover enforces `dispatch-floor.json`.
 Changing that file is a patch input of the legion release, not a second version selector.

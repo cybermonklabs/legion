@@ -64,11 +64,6 @@ on:
       - ".github/workflows/worker-image.yaml"
       - ".github/dispatch-floor.yaml"
   workflow_dispatch:
-    inputs:
-      force-dispatch-floor-failure:
-        description: Fail the Dispatch floor on main to prove only the legion-v release is withheld.
-        type: boolean
-        default: false
 
 # why: .github/ci-notes/release.md#why-the-workflow-level-permissions-block-is-empty-and-the-stages-a-release-waits-for
 permissions: {}
@@ -302,7 +297,6 @@ jobs:
     with:
       job: dispatch-floor
       negative-control: false
-      force-failure: ${{ inputs.force-dispatch-floor-failure || false }}
 
   # why: .github/ci-notes/release.md#what-pi_envoy_build-hands-to-publish
   pi_envoy_build:

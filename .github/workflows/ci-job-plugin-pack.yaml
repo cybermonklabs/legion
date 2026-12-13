@@ -83,10 +83,6 @@ on:
         description: Also require the pre-fix daemon to fail the floor's root-start assertion.
         type: boolean
         default: true
-      force-failure:
-        description: Fail the floor proof for the release publication control.
-        type: boolean
-        default: false
     outputs:
       job:
         description: The successful floor proof's exact job URL from GitHub's current job and run.
@@ -456,11 +452,6 @@ jobs:
           bazel test --config=ci --test_env=LEGION_TEST_PG_DSN --test_env=DELIVERY_RANK_BASE_DISPATCH_BUILD \
             --test_env=DISPATCH_FLOOR_EVIDENCE_DIR --build_event_json_file="$DISPATCH_FLOOR_EVIDENCE_DIR/bep.json" \
             //scripts:dispatch_floor_control_test
-      - name: Force the release publication control's floor failure
-        if: inputs.force-failure
-        run: |
-          echo '::error::Dispatch floor failure requested by the release publication control; legion-v must not publish.'
-          exit 1
       - name: Record the successful proof job
         id: metadata
         env:
