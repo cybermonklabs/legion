@@ -11,16 +11,16 @@ import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { answerThreadReads } from "../../__tests__/send-answers";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
+import { answerThreadReads } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { myRepliesOwnerQuery } from "../../api/queries";
 import type { Artifact, Comment, IssueDetails, MyReplyThreadRow } from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
-import { DWELL_MS } from "../shell/useDwell";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { DWELL_MS } from "../shell/useDwell";
 import { installInboxApiMocks } from "./inbox-fixture";
 import { mockMissingCommentReads } from "./inbox-page-fixture";
 import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
@@ -350,15 +350,19 @@ test("a successful document places the already drawn thread without replacing it
   getComment.mockResolvedValue(THREAD_READ);
   const { runtime, view } = renderPane(issueThread(), drawAnchoredBlock);
   try {
-    const turn = await screen.findByText("Agreed; keep the lease.");
+    // The completed text takes a fresh block once, for Chromium to time its paint: the block the
+    // reader sees is that one, and placement must keep it and its thread.
+    await waitFor(() =>
+      expect(screen.getByText("Agreed; keep the lease.")).toHaveAttribute("elementtiming")
+    );
+    const turn = screen.getByText("Agreed; keep the lease.");
     const thread = turn.closest("[data-inbox-thread]");
-    expect(thread?.closest("[data-inbox-pane-early]")).not.toBeNull();
+    if (thread === null) throw new Error("the completed text stands in no thread");
+    expect(thread.closest("[data-inbox-pane-early]")).not.toBeNull();
     await act(async () => held.resolve(spec("artifact-1")));
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
-    await waitFor(() =>
-      expect(thread?.closest("[data-dispatch-thread-slot]")).not.toBeNull()
-    );
+    await waitFor(() => expect(thread.closest("[data-dispatch-thread-slot]")).not.toBeNull());
     expect(screen.getByText("Agreed; keep the lease.")).toBe(turn);
     expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
     expect(view.container.querySelector("[data-inbox-placed]")).toHaveAttribute(
@@ -560,9 +564,9 @@ test("a settled row reads its document once", async () => {
     // While the read is out, the pane shows the thread alone, with the text it is anchored to,
     // and no skeleton.
     expect(screen.queryByRole("status", { name: "Opening CORE-1's document" })).toBeNull();
-    expect(view.container.querySelector("[data-inbox-pane-early] [data-inbox-thread-quote]")).toHaveTextContent(
-      "three attempts"
-    );
+    expect(
+      view.container.querySelector("[data-inbox-pane-early] [data-inbox-thread-quote]")
+    ).toHaveTextContent("three attempts");
     await act(async () => {
       held.resolve(spec("artifact-1"));
       await held.promise;

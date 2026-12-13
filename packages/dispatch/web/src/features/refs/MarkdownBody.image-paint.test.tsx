@@ -22,6 +22,11 @@ test("an image-only Inbox body renews the real text block when its image fails",
     status: "in_progress",
     title: "Core one",
   });
+  // The summary leaves the picture's document out, so its link asks the names read whether a
+  // delete marked it; nothing answers to the address, so it is gone.
+  const names = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
+    targets: refs.map((ref) => ({ gone: true, kind: "artifact", name: "", ref })),
+  }));
   const view = renderWithQueries(
     <InboxOpenPaintScope threadId="thread-1">
       <MarkdownBody markdown="![shot.png](dispatch://CORE-1/artifact/shot-png@v1)" />
@@ -46,6 +51,7 @@ test("an image-only Inbox body renews the real text block when its image fails",
   } finally {
     view.unmount();
     summary.mockRestore();
+    names.mockRestore();
     page.happyDOM.setURL(originalURL);
   }
 });

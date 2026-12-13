@@ -86,7 +86,15 @@ test("a component's card is described by its prose, and one whose prose is blank
 test("an artifact's metadata is pending until its existing summary read settles", async () => {
   const answer = Promise.withResolvers<IssueReferenceSummary>();
   const read = spyOn(api, "getIssueSummary").mockReturnValue(answer.promise);
-  restore = () => read.mockRestore();
+  // The summary leaves the document out, so the link asks the names read whether a delete marked
+  // it; nothing answers to the address, so it is gone.
+  const names = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
+    targets: refs.map((ref) => ({ gone: true, kind: "artifact", name: "", ref })),
+  }));
+  restore = () => {
+    read.mockRestore();
+    names.mockRestore();
+  };
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const hook = renderTarget(queryClient, { key: "CORE-1", kind: "artifact", slug: "shot-png" });
   try {
