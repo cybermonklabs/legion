@@ -108,7 +108,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		lastRestatement: {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
-		"20261206140000_refs_store_forms_owed": {},
+		"20261203001004_artifact_versions_refs_one_source_trigger": {},
+		"20261206140000_refs_store_forms_owed":                     {},
 		"20261206140100_refs_forms_store_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
 		},

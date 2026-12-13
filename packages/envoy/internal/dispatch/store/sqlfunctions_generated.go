@@ -93,7 +93,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"refs_one_source_owe_added_block_refs":                 {},
 	"refs_one_source_owe_added_comment_block_refs":         {},
 	"refs_one_source_owe_added_message_block_refs":         {},
-	"refs_one_source_owe_version":                          {},
 	"refs_result_forms_relay":                              {},
 	"refs_store_forms_relay":                               {},
 	"role_holders_mirror":                                  {},

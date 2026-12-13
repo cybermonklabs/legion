@@ -6,7 +6,7 @@
 -- them and the ask's own rows hold its answer alone; and a document reads no reference inside
 -- the `answer=` or `selected=` value of an ask block's opening line, which is a copy of the
 -- ask's answer. A build that predates the rule reads all three, so every time it indexes a text
--- it writes those edges back. The triggers of the four migrations after this one owe every
+-- it writes those edges back. The source hooks of the four migrations after this one owe every
 -- write any build makes, the five after those owe every source an edge insert touches, and the
 -- walk whose cursor the migration after them creates (20261203001010,
 -- store.WalkRefsOneSourceSeed) owes the text already stored, a committed batch at a time in the
@@ -31,9 +31,9 @@
 -- No `scope` kind: this rule changes no `#id`, so a question block's settlement moves no edge of
 -- it, and every row names one source.
 --
--- Its own migration: it creates a table, an index and two functions no trigger calls yet, so it
--- takes no existing table's lock, and the four trigger migrations after it each hold one table's
--- own (20261117025900-20261117025904's precedent).
+-- Its own migration: it creates a table, an index and a function no trigger calls yet, so it
+-- takes no existing table's lock. The next three migrations install the source triggers;
+-- 20261203001004 extends the installed document-version function without a new table lock.
 create table refs_one_source_owed (
   kind text not null check (kind in ('comment', 'ask', 'message', 'artifact')),
   id uuid not null,
@@ -53,15 +53,6 @@ create index refs_one_source_owed_enqueued on refs_one_source_owed (enqueued_at,
 create or replace function refs_one_source_owe() returns trigger language plpgsql as $$
 begin
   insert into refs_one_source_owed (kind, id, enqueued_at) values (tg_argv[0], new.id, now())
-  on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at;
-  return null;
-end;
-$$;
-
--- A document version owes its document: the version's own text is the text read again.
-create or replace function refs_one_source_owe_version() returns trigger language plpgsql as $$
-begin
-  insert into refs_one_source_owed (kind, id, enqueued_at) values ('artifact', new.artifact_id, now())
   on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at;
   return null;
 end;

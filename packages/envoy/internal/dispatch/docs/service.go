@@ -271,6 +271,9 @@ type Service struct {
 	// blockIndexHorizon builds under horizonOnce on the first tick that asks for it.
 	horizonOnce  sync.Once
 	eventHorizon *events.Horizon
+	// oneSourceSeedGate is the one-source seed's cut-over barrier, kept across the reference
+	// drains' passes; once it opens it stays open for the life of the process (oneSourceSeedMayRun).
+	oneSourceSeedGate oneSourceSeedGate
 	// objectPassFinished is when this process's last object pass that a cursor row records
 	// finished with nothing left, in Unix nanoseconds by the service's clock (now), and zero before
 	// one has: a block-index tick owes the pass on the process's first tick with a proven horizon
