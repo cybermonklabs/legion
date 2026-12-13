@@ -175,10 +175,11 @@ func seedRuleProjectDocProducers(t *testing.T, world *driveWorld) {
 
 func seedRuleProjectDocCopy(t *testing.T, world *driveWorld, project, issue string) {
 	t.Helper()
+	blockID := "producer-copy-" + strings.ToLower(issue)
 	source := ruleProjectDocUpload(t, world, issue, "producer-copy-source.md",
-		"Context.\n\n:::ask{#producer-copy urgency=\"med\" multiple=\"false\"}\nWhich document should hold the copy?\n:::\n")
-	awaitIndexedAskBlock(t, world.rig.handler, source.ID, "producer-copy", "Which document should hold the copy?")
-	ask := requireBlockAsk(t, world.rig.handler, issue, source.ID, "producer-copy")
+		"Context.\n\n:::ask{#"+blockID+" urgency=\"med\" multiple=\"false\"}\nWhich document should hold the copy?\n:::\n")
+	awaitIndexedAskBlock(t, world.rig.handler, source.ID, blockID, "Which document should hold the copy?")
+	ask := requireBlockAsk(t, world.rig.handler, issue, source.ID, blockID)
 	copy := ruleProjectDocUpload(t, world, issue, "producer-copy.md", documentMarkdown(t, world.rig.handler, source.ID))
 	awaitSettled(t, world.raw, copy.ID)
 	var tuple string
