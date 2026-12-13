@@ -44,6 +44,7 @@ import {
   type CatchupWireTypeName,
 } from "./envoy-catchup-shapes";
 import { contextId } from "./envoy-native-context";
+import type { EnvoyContextCommitAnswer } from "./envoy-native-context-records";
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import {
   daemonReadSubject,
@@ -188,6 +189,64 @@ test("every refusal code and reason is carried by an answer vector, and only tho
   }
   expect([...carried].sort()).toEqual([...CATCHUP_REFUSAL_CODES].sort());
   expect([...reasons].sort()).toEqual([...CATCHUP_REFUSAL_REASONS].sort());
+});
+
+interface CommitAnswerRow {
+  name: string;
+  value: string;
+  record: EnvoyContextCommitAnswer;
+}
+
+// A change's answer carries the native context commit answer by its own codec: each commit answer
+// of the committed context-record vectors, fixtures/envoy-native/context-records.json, is a follow,
+// an unfollow and a retirement's result and a registration's commit byte for byte, and decodes back
+// to its record; a commit answer that codec refuses is refused inside each answer.
+test("each change's answer carries the native commit answer's own bytes", () => {
+  const fixtures = JSON.parse(
+    readFileSync(
+      path.join(import.meta.dir, "../fixtures/envoy-native/context-records.json"),
+      "utf8"
+    )
+  ) as { commit_answers: CommitAnswerRow[]; commit_answer_refused: VectorRow[] };
+  expect(fixtures.commit_answers.length).toBeGreaterThan(0);
+  expect(fixtures.commit_answer_refused.length).toBeGreaterThan(0);
+  const requestId = "0123456789abcdef0123456789abcdef";
+  const changeAnswers = [
+    "CatchupFollowAnswer",
+    "CatchupUnfollowAnswer",
+    "CatchupRetireAnswer",
+  ] as const;
+  for (const { name, value, record } of fixtures.commit_answers) {
+    for (const type of changeAnswers) {
+      const text = `{"request_id":"${requestId}","result":${value}}`;
+      expect({
+        name,
+        type,
+        text: encodeCatchup(type, { request_id: requestId, result: record }),
+      }).toEqual({ name, type, text });
+      expect({ name, type, decoded: decodeCatchup(type, text) }).toEqual({
+        name,
+        type,
+        decoded: { request_id: requestId, result: record },
+      });
+    }
+    const result = { commit: record, mailbox_stream_id: "n7Kd2pQwZr9xLmTa", accounted_seq: 0 };
+    const text = `{"request_id":"${requestId}","result":{"commit":${value},"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","accounted_seq":0}}`;
+    expect({
+      name,
+      text: encodeCatchup("CatchupRegisterAnswer", { request_id: requestId, result }),
+    }).toEqual({ name, text });
+  }
+  for (const { name, value } of fixtures.commit_answer_refused) {
+    for (const type of changeAnswers) {
+      expect(
+        () => decodeCatchup(type, `{"request_id":"${requestId}","result":${value}}`),
+        `${type} ${name}`
+      ).toThrow();
+    }
+    const text = `{"request_id":"${requestId}","result":{"commit":${value},"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","accounted_seq":0}}`;
+    expect(() => decodeCatchup("CatchupRegisterAnswer", text), name).toThrow();
+  }
 });
 
 // The two context values that are bytes rather than JSON, a topic text and a context's authority

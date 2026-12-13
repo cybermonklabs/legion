@@ -174,7 +174,7 @@ test("the shared context-record vectors hold every section", () => {
     manifest_refused: records.manifest_refused.length >= 15,
     part_answers: records.part_answers.length >= 2,
     part_answer_refused: records.part_answer_refused.length >= 5,
-    refusals: records.refusals.length >= 7,
+    refusals: records.refusals.length >= 9,
     refusal_refused: records.refusal_refused.length >= 7,
   }).toEqual({
     keys: true,

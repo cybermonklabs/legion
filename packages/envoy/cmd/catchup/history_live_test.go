@@ -47,7 +47,7 @@ func TestTheProgramsHistoryBindingAnswersEveryNativeRegistrationUnavailable(t *t
 			if err != nil {
 				t.Fatalf("the register subject: %v", err)
 			}
-			request := listenerwire.CatchupRegisterRequest{RequestID: id.New(), Scope: "person", Projects: projects, Topics: []string{"notifications.team.alpha"}}
+			request := listenerwire.CatchupRegisterRequest{RequestID: id.New(), Change: id.New(), Scope: "person", Projects: projects, Topics: []string{"notifications.team.alpha"}}
 			body, err := listenerwire.EncodeCatchup(request)
 			if err != nil {
 				t.Fatalf("encode the registration: %v", err)

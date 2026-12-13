@@ -42,15 +42,29 @@ func legacyFreeClient(t *testing.T, options ...ConnectOption) *Client {
 	return client
 }
 
-// The surviving operations - the read of the deployed stream's subjects, the stored send with its
-// reads of the stream after a send no stream took, and a publish window's sends - go through the
-// client's jetstream handle and none through its legacy context, which the retiring operations and
-// JS() keep. Each row puts a context that fails every call in place of the client's legacy one
-// (withoutLegacyContext) once it has set the stream up, and then makes its operation, which does
-// what it did with the legacy context in place: a row that sent or read through that context would
-// meet nats.ErrConnectionClosed.
+// The surviving operations use the client's jetstream handle, not its legacy context, which the
+// retiring operations and JS() keep. Each row replaces the legacy context with one whose calls
+// fail once the stream is set up. An operation that still reads or sends through that context
+// meets nats.ErrConnectionClosed.
 func TestTheSurvivingOperationsUseNoLegacyContext(t *testing.T) {
 	t.Parallel()
+
+	t.Run("notification stream existence", func(t *testing.T) {
+		t.Parallel()
+		client := legacyFreeClient(t)
+		withoutLegacyContext(t, client)
+		ctx := rowWait(t)
+		if exists, err := client.StreamExists(ctx); !exists || err != nil {
+			t.Fatalf("read the stream without the legacy context = (%t, %v), want (true, nil)", exists, err)
+		}
+		_, js := client.jetStreamHandle()
+		if err := js.DeleteStream(ctx, Stream); err != nil {
+			t.Fatalf("delete the stream through the native handle: %v", err)
+		}
+		if exists, err := client.StreamExists(ctx); exists || err != nil {
+			t.Fatalf("read the deleted stream without the legacy context = (%t, %v), want (false, nil)", exists, err)
+		}
+	})
 	item := contracts.Envelope{EventID: "event-legacy-free", Source: "dispatch", Topic: "notifications.agent.ses_legacy_free", DedupeKey: "dispatch.event.legacy_free"}
 
 	t.Run("the read of the deployed stream's subjects", func(t *testing.T) {

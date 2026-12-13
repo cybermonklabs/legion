@@ -131,8 +131,11 @@ func (s *Service) retentionDue(at, accountedAt time.Time) bool {
 // another identity than the one captured, and a merged read whose request names another, start from
 // the stream's first copy, report a stream_replaced gap, and take no retention decision under the
 // old identity. Otherwise a retention gap is due by the watermark (retentionDue) before the first
-// item the read returns above accounted_seq, with first_seq that item's sequence or, when it returns
-// none, L + 1; a merged read takes no watermark from a position that names another identity. A read
+// copy the read returns above accounted_seq, and that copy's frame carries it (sendItem), its
+// first_seq the copy's own sequence; only a read that returns no such copy carries the gap in its
+// answer, with first_seq L + 1. The decision reads nothing a frame left behind, so after a frame
+// lost from a read the library asks again and the next read carries the gap again on its own first
+// such copy. A merged read takes no watermark from a position that names another identity. A read
 // whose identity changes while it runs, seen once it has read to its tail or when its reads fail,
 // starts again from a new capture. ctx carries the read bound D: a read that reaches it ends, and
 // its result says so, as it does for a merged read whose page ended on its byte budget.
@@ -202,15 +205,11 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedReq
 		switch {
 		case replaced:
 			result.Gap = &native.CatchupGap{Kind: native.GapKindStreamReplaced, FirstSeq: cmp.Or(sent.first, taken.tail+1)}
-		case f.retentionAbove != nil && sent.retentionFirst != 0:
-			// The gap belongs on the frame of this first item above accounted_seq. Native's frame
-			// builder carries no gap yet, so until it does the answer carries it, with first_seq
-			// that item's sequence.
-			result.Gap = &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: sent.retentionFirst}
-		case f.retentionAbove != nil && !result.BoundEnded:
-			// The read reached its tail and returned no item above accounted_seq. A read that ended
-			// at its bound, or on its page's byte budget, first reports nothing here: the read the
-			// library asks for next reports the gap before its own first item above accounted_seq.
+		case f.retentionAbove != nil && sent.retentionFirst == 0 && !result.BoundEnded:
+			// The read reached its tail and returned no copy above accounted_seq, whose frame would
+			// carry the gap, so its answer does. A read that ended at its bound, or on its page's
+			// byte budget, first reports nothing here: the read the library asks for next carries
+			// the gap on its own first copy above accounted_seq, or in its answer.
 			result.Gap = &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: taken.tail + 1}
 		}
 		return result, nil
@@ -242,7 +241,7 @@ type framing struct {
 	// tail L, past which nothing is read.
 	start, tail uint64
 	// retentionAbove is accounted_seq when the read reports a retention gap, nil when it reports
-	// none: the gap goes before the first item the read returns above it.
+	// none: the gap goes before the first copy the read returns above it, on that copy's frame.
 	retentionAbove *uint64
 	// view is a merged read's view, which decides which items the read sends; nil for an
 	// own-mailbox read, which sends every item.
@@ -257,7 +256,8 @@ type framed struct {
 	// first and last are the mailbox sequences of the read's first and last frames; first is 0 and
 	// last the start cursor when it sent none.
 	first, last uint64
-	// retentionFirst is the first frame above framing.retentionAbove, 0 for none.
+	// retentionFirst is the sequence of the frame that carried the read's retention gap, the first
+	// copy sent above framing.retentionAbove; 0 for none.
 	retentionFirst uint64
 	// bytes is what the frames sent take on the wire (frameBytes).
 	bytes int64
@@ -357,14 +357,18 @@ func (s *Service) closeReader(ctx context.Context, reader *bus.Reader) {
 // decoder (native.DecodeFrame), whose copy names its origin, source and Envoy-Session-Contexts
 // stamp, and sends it only when its view admits it (admits); once a frame is sent, it sends none
 // whose frame would carry the page's frames past its byte budget, and ends its page there, with
-// out.pageEnded. A stored item the builder refuses cannot be sent: an item of the context's own
+// out.pageEnded. The first copy a read that reports a retention gap returns above accounted_seq
+// (framing.retentionAbove) carries the gap on its frame (native.ServiceFrame.RetentionGap), so the
+// library reports the gap before it hands that copy to its host; a marker or a gap item above it
+// carries none, and the gap waits for the next copy the read returns, as it does past an item the
+// view excludes. A stored item the builder refuses cannot be sent: an item of the context's own
 // mailbox is logged and counted, and the next frame chains from the last one sent; another
 // mailbox's is in no view, and its own context's reads count it. Each frame is handed to the
 // storage client's connection (bus.Client.Send) with no flush of its own: the run flushes once
 // before its answer.
 func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.SubjectMessage) error {
 	seq := msg.Sequence
-	headers, err := native.BuildServiceFrame(native.ServiceFrame{
+	built := native.ServiceFrame{
 		Kind: native.FrameKindCatchup,
 		Stored: native.StoredCopy{
 			Subject:  msg.Subject,
@@ -375,7 +379,8 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 		ReadStreamID: f.identity,
 		RequestID:    f.request.Request.RequestID,
 		LastSequence: out.last,
-	})
+	}
+	headers, err := native.BuildServiceFrame(built)
 	if err != nil {
 		if f.view != nil && msg.Subject != f.view.mailbox {
 			return nil
@@ -384,20 +389,32 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 		s.logger.Error("catch-up could not send a stored item its frame builder refuses", "subject", msg.Subject, "seq", seq, "error", err)
 		return nil
 	}
+	gapDue := f.retentionAbove != nil && out.retentionFirst == 0 && seq > *f.retentionAbove
+	var frame native.Frame
+	if f.view != nil || gapDue {
+		if frame, err = native.DecodeFrame(headers.Map()); err != nil {
+			return fmt.Errorf("read back the frame of %d: %w", seq, err)
+		}
+	}
+	if f.view != nil {
+		admitted, err := s.admits(ctx, f.view, frame)
+		if err != nil || !admitted {
+			return err
+		}
+	}
+	gap := gapDue && frame.Item.Type == native.ItemTypeCopy
+	if gap {
+		built.RetentionGap = true
+		if headers, err = native.BuildServiceFrame(built); err != nil {
+			return fmt.Errorf("build the frame of %d with the read's retention gap: %w", seq, err)
+		}
+	}
 	fields := headers.Map()
 	if f.replay != "" {
 		fields[listenerwire.CatchupReplayHeader] = []string{f.replay}
 	}
 	size := int64(0)
 	if f.view != nil {
-		frame, err := native.DecodeFrame(fields)
-		if err != nil {
-			return fmt.Errorf("read back the frame of %d: %w", seq, err)
-		}
-		in, err := s.admits(ctx, f.view, frame)
-		if err != nil || !in {
-			return err
-		}
 		size = frameBytes(headers, msg.Data)
 		if out.first != 0 && out.bytes+size > f.pageBytes {
 			out.pageEnded = true
@@ -410,10 +427,7 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 	if out.first == 0 {
 		out.first = seq
 	}
-	// The first item the read returns above accounted_seq is the one a retention gap goes before.
-	// The gap belongs in this item's frame, which native.ServiceFrame cannot carry yet; read puts it
-	// in the answer instead, with first_seq this item's sequence.
-	if f.retentionAbove != nil && out.retentionFirst == 0 && seq > *f.retentionAbove {
+	if gap {
 		out.retentionFirst = seq
 	}
 	out.last = seq
