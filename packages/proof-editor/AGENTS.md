@@ -21,16 +21,21 @@ Dispatch's document editor.
 
 - `bun run lint`, run in `packages/proof-editor`, checks the package with Biome (`bunx biome check .`, the package script).
 
-- `bun run parity-fuzz`, run in `packages/proof-editor`, compares this package's markdown engine with the unpatched packages, which are its oracle.
-  The ten patched dependencies must give the same HTML, micromark events (kind, type and positions) and mdast tree as the unpatched packages, and leave the same tree once remark-inline-links has run.
+- `bun run parity-fuzz`, run in `packages/proof-editor`, compares this package's markdown engine with the unpatched packages, which are its oracle, in two domains.
+  In the dependency domain, the patched dependencies must give each document's complete expected reading: the HTML, micromark events (kind, type and positions) and mdast tree that the unpatched packages give, also once remark-inline-links has run.
+  Where an unquoted attribute value holds a `/` after its first character, that reading is the unpatched packages' reading of the document with each such `/` spelled as an ordinary value character, as `micromark-core-commonmark`'s CommonMark 0.31.2 correction reads it, with upstream's HTML block selection kept.
+  In the effective-engine domain, the grammar the runtime registers, `htmlFlowStrict` among it, must give each generated later-slash construction its complete expected reading: the same spelling read by the unpatched packages with the runtime's extensions.
+  Hand-written HTML holds each sentinel of both domains, such as a first-line `<img src=img/a.png>` before a text line, `> a` before `<b>`, and `*a <b c=d/e f='*'> g*`, and a changed word of the fixed paragraph before each construction must fail in both.
   The document service's own read, the engine's strict read with a write's element budget that `pmdoc.Parse` and `pmdoc.ParseForWrite` make, must refuse each document whose reading the block-nesting bound changes.
   `--documents <n>` is how many documents each of the mixed and inline families generates (default 52,000).
   `--deep <n>` is how many documents the deep family generates (default 8,000).
   `--lazy <n>` is how many documents the lazy family generates (default 12,000).
+  `--slash <n>` is how many later-slash constructions it generates (default 12,000).
   `--seed <n>` is the first seed (default 1).
   `--oracle <dir>` is where the unpatched packages live (default `proof-editor-parity-oracle` under `$TMPDIR`).
+  `--before-merge <dir>` is a checkout of N, the commit a pull request merges onto, with its packages installed: N's runtime must then give each construction's uncorrected reading, and the head's runtime N's reading of the corrected spelling; a run after the merge needs no N.
   `--phase patches|all` picks how far the run goes (default `all`).
-  `--phase patches` stops after the patch comparison and leaves the bound uninstalled, for a run against a mutated dependency tree.
+  `--phase patches` stops after the patch comparison, leaves the bound uninstalled and reads no effective engine, for a run against a mutated dependency tree.
   It needs a network to install the unpatched packages under the oracle directory, unless a tree at the same versions is already there.
   It needs `curl` and a network to download the CommonMark examples into `$TMPDIR`, unless an earlier run left them there.
 
