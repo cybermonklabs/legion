@@ -134,7 +134,7 @@ const addedFirstLines = readdirSync(addedPatches)
   .map((name) => readFileSync(join(addedPatches, name), "utf8").split("\n")[0]);
 
 // A source tree whose debian/patches holds seriesText and one small patch for each name of the
-// pinned series, and a stand-in for GNU patch first on PATH that records, one line a call, its
+// 0.4 series above, and a stand-in for GNU patch first on PATH that records, one line a call, its
 // arguments and the first line of the patch it read.
 function patchRun(seriesText: string, added: string, env: Record<string, string> = {}) {
   const dir = scratch();
