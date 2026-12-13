@@ -9,10 +9,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -22,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -126,17 +129,58 @@ func errorLines(capture *logtest.Recorder, words ...string) []string {
 func (ts *testServer) endedCounted(t *testing.T, callerClass, cancelledLabels string) int {
 	t.Helper()
 	testwait.Until(t, "the ended call of "+callerClass+" to be counted", func() (struct{}, bool) {
-		w := httptest.NewRecorder()
-		ts.registry.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-		for line := range strings.Lines(w.Body.String()) {
-			if strings.HasPrefix(line, "broker_answers_total{") && strings.Contains(line, `caller_class="`+callerClass+`"`) &&
-				(strings.Contains(line, `outcome="cancelled"`) || strings.Contains(line, `outcome="failed"`)) {
-				return struct{}{}, true
-			}
-		}
-		return struct{}{}, false
+		return struct{}{}, ts.endedAnswerCounted(t, callerClass)
 	})
 	return ts.answersCounted(t, cancelledLabels)
+}
+
+func (ts *testServer) endedAnswerCounted(t *testing.T, callerClass string) bool {
+	t.Helper()
+	w := httptest.NewRecorder()
+	ts.registry.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	for line := range strings.Lines(w.Body.String()) {
+		if strings.HasPrefix(line, "broker_answers_total{") && strings.Contains(line, `caller_class="`+callerClass+`"`) &&
+			(strings.Contains(line, `outcome="cancelled"`) || strings.Contains(line, `outcome="failed"`)) {
+			// Counter.Inc publishes a new series at zero before adding its first answer.
+			_, value, _ := strings.Cut(line, "} ")
+			n, err := strconv.Atoi(strings.TrimSpace(value))
+			if err != nil {
+				t.Fatalf("invalid answer count %q: %v", value, err)
+			}
+			if n > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestAnEndedAnswerNeedsAPositiveCount(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, outcome, code, callerClass string
+		want                             bool
+	}{
+		{"cancelled release", "cancelled", "HTTP_503", "session", true},
+		{"failed store read", "failed", "HTTP_500", "session", true},
+		{"another caller", "cancelled", "HTTP_503", "account", false},
+		{"served release", "served", "HTTP_200", "session", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ts := &testServer{registry: metrics.New()}
+			answers := answer.NewAnswers(ts.registry)
+			answers.Declare([2]string{"outcome", "cancelled"}, [2]string{"code", "HTTP_503"}, [2]string{"caller_class", "session"})
+			labels := [][2]string{{"outcome", row.outcome}, {"code", row.code}, {"caller_class", row.callerClass}}
+			answers.Declare(labels...)
+			if ts.endedAnswerCounted(t, "session") {
+				t.Fatal("a zero-valued series was read as a counted answer")
+			}
+			answers.Inc(labels...)
+			if got := ts.endedAnswerCounted(t, "session"); got != row.want {
+				t.Fatalf("a positive %s answer of %s counted as ended = %t, want %t", row.outcome, row.callerClass, got, row.want)
+			}
+		})
+	}
 }
 
 // heldLoginValue is a google-login secret's stored value, which no row here mints from.

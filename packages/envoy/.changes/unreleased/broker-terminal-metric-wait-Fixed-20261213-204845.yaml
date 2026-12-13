@@ -1,0 +1,5 @@
+kind: Fixed
+body: Broker cancellation tests wait for a positive terminal-answer count instead of racing a newly published zero-valued metric series.
+time: 2026-12-13T20:48:45Z
+custom:
+    Issue: broker-terminal-metric-wait
