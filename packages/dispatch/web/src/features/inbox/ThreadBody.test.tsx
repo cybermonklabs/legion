@@ -1014,6 +1014,86 @@ test("an Agent thread heads each turn with the author and the time, and names no
   ]);
 });
 
+/** `count` replies, each written after the comment row's read mark (`commentRow`), so the fold
+ *  keeps every one of them in view, as a long unread thread's is. */
+function longReplies<Post>(
+  count: number,
+  make: (id: string, body: string, at: string) => Post
+): Post[] {
+  return Array.from({ length: count }, (_, index) =>
+    make(
+      `reply-${index}`,
+      `Reply ${index}.`,
+      `2026-10-12T01:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}Z`
+    )
+  );
+}
+
+function longCommentThread(count: number): CommentRead {
+  return {
+    comment: comment("comment-1", "The retry budget is too small."),
+    replies: longReplies(count, (id, body, created_at) =>
+      comment(id, body, { created_at, reply_to: "comment-1" })
+    ),
+  } as CommentRead;
+}
+
+const drawnTurns = (body: HTMLElement) => body.querySelectorAll("[data-inbox-thread-turn]").length;
+const laterPlace = (body: HTMLElement) => body.querySelector("[data-inbox-open-later]");
+
+test("a comment thread of hundreds of replies draws its first 40, then the rest below them in the frames after", async () => {
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getComment", longCommentThread(200));
+  renderCard(commentRow());
+
+  const body = await screen.findByTestId("inbox-thread-comment");
+  await waitFor(() => expect(drawnTurns(body)).toBeGreaterThan(0));
+  expect(drawnTurns(body)).toBe(41);
+  expect(laterPlace(body)).not.toBeNull();
+  const firstReply = body.querySelector('[data-inbox-thread-turn="reply-0"]');
+  await waitFor(() => expect(drawnTurns(body)).toBe(201));
+  expect(laterPlace(body)).toBeNull();
+  expect(body.querySelector('[data-inbox-thread-turn="reply-0"]')).toBe(firstReply);
+});
+
+test("a new answer of a long comment thread's read draws every reply at once", async () => {
+  // No staged frame runs, so only the new answer can draw the rest.
+  restores.push(spyOn(window, "requestAnimationFrame").mockImplementation(() => 0));
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getComment", longCommentThread(200));
+  const client = renderCard(commentRow());
+
+  const body = await screen.findByTestId("inbox-thread-comment");
+  await waitFor(() => expect(drawnTurns(body)).toBe(41));
+  act(() => {
+    client.setQueryData(["comment", "comment-1"], longCommentThread(201));
+  });
+  expect(drawnTurns(body)).toBe(202);
+  expect(laterPlace(body)).toBeNull();
+});
+
+test("an Agent conversation of hundreds of replies draws its first 40, then the rest in the frames after", async () => {
+  listed([session]);
+  const replies = longReplies(200, (id, body, created_at) =>
+    message(id, body, {
+      author: { id: "planner", kind: "session" },
+      created_at,
+      in_reply_to: "message-1",
+    })
+  );
+  spy("listAgentMessages", [
+    { message: message("message-1", "Have a look at the build"), replies } satisfies MessageRead,
+  ]);
+  renderCard(plannerAgentRow({ unread_reply_ids: replies.map(({ id }) => id) }));
+
+  const body = await screen.findByTestId("inbox-thread-agent");
+  await waitFor(() => expect(drawnTurns(body)).toBeGreaterThan(0));
+  expect(drawnTurns(body)).toBe(41);
+  expect(laterPlace(body)).not.toBeNull();
+  await waitFor(() => expect(drawnTurns(body)).toBe(201));
+  expect(laterPlace(body)).toBeNull();
+});
+
 /** The answered ask on CORE-1 an Inbox thread is on, with bob's reply in its thread. */
 function askWithReply() {
   const ask = answeredAsk({ issue_key: "CORE-1" });

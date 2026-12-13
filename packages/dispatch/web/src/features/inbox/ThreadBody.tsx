@@ -1,5 +1,6 @@
 /**
- * A thread of the Inbox, drawn whole.
+ * A thread of the Inbox, drawn whole: a long one in the frames after its first
+ * (`threads/staged-replies.tsx`).
  *
  * One element for the four shapes a Reply or an Agent row comes in — a comment thread, an issue
  * message conversation, an ask's thread, and a one-off message to an agent session — read when it
@@ -76,6 +77,7 @@ import { type DwellRef, useDwell } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
 import { quoteInto } from "../threads/quote-reply";
 import { QuotableText } from "../threads/SelectedWordsBar";
+import { LaterReplies, useStagedReplies } from "../threads/staged-replies";
 import { threadLayout, unreadWrites } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
@@ -183,6 +185,7 @@ function ThreadTurnView({
  */
 function ThreadTurns({
   composer,
+  dataAt,
   markNewest,
   openAtFirstUnread,
   replies,
@@ -192,6 +195,9 @@ function ThreadTurns({
   unread,
 }: {
   composer: ReactNode;
+  /** When the answer the turns come from was read, so a later answer is drawn whole at once
+   *  (`useStagedReplies`). */
+  dataAt: number;
   /** The read mark's watch, placed on the thread's newest message: once that message has been
    *  on screen long enough (`useDwell`), the thread is read. */
   markNewest: DwellRef;
@@ -242,8 +248,17 @@ function ThreadTurns({
     unread.has(turn.id)
   )?.id;
   // The thread's newest message, whatever order it is drawn in: the one the read mark watches.
-  // Every message is drawn and an unread one is never folded away, so it is always on the page.
+  // Every message is drawn and an unread one is never folded away, so it is on the page once the
+  // staging has drawn it.
   const newestId = (replies.at(-1) ?? root)?.id;
+  const later = useRef<HTMLDivElement>(null);
+  const { drawn, finish } = useStagedReplies(
+    shown,
+    openAt === undefined ? undefined : firstUnreadId,
+    threadId,
+    dataAt,
+    later
+  );
   const turnView = (turn: ThreadTurn): ReactNode => (
     <div key={turn.id} ref={turn.id === firstUnreadId ? firstUnread : undefined}>
       <div ref={turn.id === newestId ? markNewest : undefined}>
@@ -261,7 +276,10 @@ function ThreadTurns({
   const fold = (
     <EarlierReplies
       count={folded.length}
-      onToggle={() => setShowEarlier(!showEarlier)}
+      onToggle={() => {
+        finish();
+        setShowEarlier(!showEarlier);
+      }}
       open={showEarlier}
       replies={(id) => (
         <div className="space-y-2" id={id}>
@@ -274,7 +292,12 @@ function ThreadTurns({
     <div className="mt-2 space-y-2" data-inbox-thread={threadId}>
       {root === undefined ? null : turnView(root)}
       {composerFirst ? composer : fold}
-      {shown.length === 0 ? null : <div className="space-y-2">{shown.map(turnView)}</div>}
+      {shown.length === 0 ? null : (
+        <>
+          <div className="space-y-2">{drawn.map(turnView)}</div>
+          <LaterReplies count={shown.length - drawn.length} place={later} />
+        </>
+      )}
       {composerFirst ? fold : composer}
     </div>
   );
@@ -343,6 +366,7 @@ function useAgentThreadRead(
  *  Each caller supplies its own composer because message replies can also target an agent. */
 function QuotableReplyThread({
   composer,
+  dataAt,
   markNewest,
   openAtFirstUnread,
   replies,
@@ -351,6 +375,7 @@ function QuotableReplyThread({
   thread,
 }: {
   composer: ReactNode;
+  dataAt: number;
   markNewest: DwellRef;
   openAtFirstUnread: boolean;
   replies: readonly ThreadTurn[];
@@ -368,6 +393,7 @@ function QuotableReplyThread({
     >
       <ThreadTurns
         composer={composer}
+        dataAt={dataAt}
         markNewest={markNewest}
         openAtFirstUnread={openAtFirstUnread}
         replies={replies}
@@ -460,6 +486,7 @@ function CommentThreadBody({
           />
         )
       }
+      dataAt={comments.dataUpdatedAt}
       markNewest={markNewest}
       openAtFirstUnread={openAtFirstUnread}
       replies={replies}
@@ -570,6 +597,7 @@ function MessageThreadBody({
           />
         )
       }
+      dataAt={messages.dataUpdatedAt}
       markNewest={markNewest}
       openAtFirstUnread={openAtFirstUnread}
       replies={replies}
@@ -718,6 +746,7 @@ function AgentThreadBody({
         ? undefined
         : last?.data
     : messages.data;
+  const drawnAt = evicted ? (answered ? focused.dataUpdatedAt : since) : messages.dataUpdatedAt;
   // Read before the loading branches, because the mark below is a hook: the thread's own
   // conversation in the answer that draws it, which is undefined until that read lands.
   const read: MessageRead | undefined =
@@ -810,6 +839,7 @@ function AgentThreadBody({
               </div>
             )
           }
+          dataAt={drawnAt}
           markNewest={markNewest}
           openAtFirstUnread={openAtFirstUnread}
           replies={turns.slice(1)}
