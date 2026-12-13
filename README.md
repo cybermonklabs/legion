@@ -216,3 +216,18 @@ Each changed row at a commit, against the corrected value recorded at the confin
 - `497e31d8`, the parent of #8655, whose harness recaptures only in-memory rows, by a full capture (`PMDOC_CAPTURE_ENCODINGS` with no rows): all 7 corpus rows are equal.
 
 So the only change of a corrected row past the corrected value is the Markdown that Go writes for 2 trees, and #8655 makes it: the corrected trees (`full_json`, `token`, `token_block_spans`) are unchanged. For those 4 rows, c-evidence (5) needs LINUX-3425's requirement named.
+
+## The product's corrected capture rows
+
+The product branch `legion/LINUX-3830` records the corrected rows in `testdata/attribute-encodings.json` with `main`'s own recapture and one class field (commit `b47d8ee7`), as decided in [the plan decision on the two points](dispatch://LINUX-3830/comment/fcb603a0-7dc1-4f95-90e8-9d2f08591c69).
+`product-recapture/run-recapture.sh <repo> <out-dir>` reproduces both steps, each in a git-archive copy of its commit with the product's harness (`harness.b47d8ee7.attribute_encodings_test.go`) copied in:
+
+- Step A records the 14 rows at the confined reference `380300521e7f` with `PMDOC_CAPTURE_CLASS=corrected-reference`, starting from `main` `9e78cb99`'s committed capture: `step-a.38030052.json`.
+  Each of the 14 rows equals, input digest and fields, the row the evidence's own route recorded (`harness/run/attribute-encodings.corrected-recapture.json`); every other row is `main`'s.
+- Step B recaptures 4 of them at `ed41df93275b`, the product's first commit, whose diff from its `main` parent is the correction alone: the corpus and `fixtures.json` rows of `generated-indented-code-g22-g1471-round6` and `lists-opening-in-a-container-after-code`, as an ordinary recapture whose reason names LINUX-3425's requirement on the Markdown writers and links that decision: `step-b.ed41df93.json`, the bytes the product commits.
+
+`product-recapture/compare.txt` holds, for each of the 14 rows of the committed capture, its class, its recorded commit, and the fields that differ from step A: none for the 10 class rows, and `markdown` alone for the 4 rows of step B.
+Those 4 rows keep their step-A values in `step-a.38030052.json`. The requirement that makes their `markdown` differ is LINUX-3425's on the Markdown writers, the change is #8655, and the evidence is the bisect above: equal at `497e31d8`, `markdown` different at `8d26bf9c`.
+Two runs of the script gave the same bytes.
+
+At the product head, `TestEveryAttributeEncodingIsTheBases` passes on that capture, and fails on three controls: a class row whose class is removed, the class's recapture command removed, and a class row whose `captured_at` is removed.

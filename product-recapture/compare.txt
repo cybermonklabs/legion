@@ -1,0 +1,15 @@
+source	name	step A equals the evidence route (input, fields)	committed row: class, captured_at, fields that differ from step A
+corpus	testdata/corpus/empty-items-in-a-quote-after-indented-code.md	True	corrected-reference 380300521e7f -
+corpus	testdata/corpus/generated-indented-code-g21-g7991-round6.md	True	corrected-reference 380300521e7f -
+corpus	testdata/corpus/generated-indented-code-g22-g1471-round6.md	True	 ed41df93275b markdown
+corpus	testdata/corpus/lists-after-code-after-a-list.md	True	corrected-reference 380300521e7f -
+corpus	testdata/corpus/lists-after-code-after-a-quote.md	True	corrected-reference 380300521e7f -
+corpus	testdata/corpus/lists-opening-in-a-container-after-code.md	True	 ed41df93275b markdown
+corpus	testdata/corpus/tab-indented-list-markers.md	True	corrected-reference 380300521e7f -
+fixtures.json	empty-items-in-a-quote-after-indented-code	True	corrected-reference 380300521e7f -
+fixtures.json	generated-indented-code-g21-g7991-round6	True	corrected-reference 380300521e7f -
+fixtures.json	generated-indented-code-g22-g1471-round6	True	 ed41df93275b markdown
+fixtures.json	lists-after-code-after-a-list	True	corrected-reference 380300521e7f -
+fixtures.json	lists-after-code-after-a-quote	True	corrected-reference 380300521e7f -
+fixtures.json	lists-opening-in-a-container-after-code	True	 ed41df93275b markdown
+fixtures.json	tab-indented-list-markers	True	corrected-reference 380300521e7f -
