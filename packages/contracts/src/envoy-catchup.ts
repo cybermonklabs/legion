@@ -29,6 +29,7 @@ import { SUBJECT_MAX_BYTES } from "./subject";
 export const CATCHUP_VERBS = [
   "tail",
   "catchup",
+  "inherited",
   "register",
   "follow",
   "unfollow",
@@ -44,29 +45,24 @@ export type CatchupVerb = (typeof CATCHUP_VERBS)[number];
  * Why the service refuses a request, each cause once:
  * - `unavailable`: the service cannot answer now (a full queue, a context that already has a
  *   request queued, a duplicate or unconfirmed store, a request queued longer than its bound, a
- *   history read that failed or could not be verified, a reservation the sender's empty budget
+ *   history read that failed or could not be verified, a read of the session's chain of
+ *   predecessors that failed or that no reader serves, a reservation the sender's empty budget
  *   refuses); it carries `retry_after_ms`, and `reason` where CATCHUP_REFUSAL_REASONS names its
  *   cause.
- * - `transfer_pending`: a registration of a moved session whose transfer key does not admit it yet,
- *   or of a session whose verified current profile is `legacy`; it carries `retry_after_ms`.
+ * - `transfer_pending`: a sender reservation whose verified current profile is `legacy`; it carries
+ *   `retry_after_ms`.
  * - `retired`: the context's record in force is a retirement; it carries `retirement_seq`.
  * - `unknown`: the context's subject holds no record.
- * - `too_many_topics`: an operation that would leave the context more than CATCHUP_TOPICS_MAX
- *   topics.
- * - `too_many_contexts`: a registration past the session's context cap.
- * - `scope_mismatch`: a registration whose scope, read_only and projects do not hash to the
- *   request subject's context.
- * - `private_subject`: a topic that is another session's private subject, or a wildcard that
- *   reaches one; it may name the topic in `subject`.
- * - `restricted_lane`: a topic or a stored read of the CI lane, of `notifications.envoy.>` or of
- *   the daemon's agent-input family; it may name the topic in `subject`.
+ * - `restricted_lane`: a stored read of the CI lane, of `notifications.envoy.>` or of the daemon's
+ *   agent-input family; it may name the subject in `subject`.
  * - `subject_not_visible`: a stored read of a subject the caller's scope does not see, a
  *   repository with no authority in force among them, refused without saying whether a message
  *   exists.
  * - `other_project`: a daemon read of a role mailbox of another project.
- * - `copy_not_found`: a dead letter whose mailbox sequence holds no data copy of the session.
+ * - `copy_not_found`: a dead letter whose mailbox sequence holds no data copy of the session, nor a
+ *   copy of a predecessor in its chain that an inherited read of the context sent it.
  * - `bad_request`: a body that does not decode as the endpoint's request type, an unlisted read
- *   kind among them.
+ *   kind among them, and an inherited read that goes on from a session not in the chain.
  *
  * No request names another context than its subject's, so a cross-context registration or
  * retirement cannot be written and has no code.
@@ -76,10 +72,6 @@ export const CATCHUP_REFUSAL_CODES = [
   "transfer_pending",
   "retired",
   "unknown",
-  "too_many_topics",
-  "too_many_contexts",
-  "scope_mismatch",
-  "private_subject",
   "restricted_lane",
   "subject_not_visible",
   "other_project",
@@ -107,7 +99,6 @@ export type CatchupRefusalReason = (typeof CATCHUP_REFUSAL_REASONS)[number];
 
 /** The refusals that may name the refused topic in `subject`. */
 export const CATCHUP_TOPIC_REFUSALS = [
-  "private_subject",
   "restricted_lane",
 ] as const satisfies readonly CatchupRefusalCode[];
 
@@ -347,12 +338,12 @@ export const CATCHUP_BUDGET_KEY_DIGEST_TAG = "envoy-budget-key-v1" as const;
 export const CATCHUP_REQUEST_MAX_BYTES = 2061764;
 
 /**
- * The largest encoded queued request, the record of ENVOY_CATCHUP_REQUESTS, measured by the same
- * test: a merged-view catch-up request of a session id at ENVOY_NATIVE_SESSION_ID_MAX_BYTES, whose
- * alphabet JSON writes as it is, a reply subject of SUBJECT_MAX_BYTES, every byte of it one JSON
- * writes as two, and a receipt time with nine fractional digits.
+ * The largest encoded queued request, measured with the real encoders: an inherited read with no
+ * progress report (its endpoint stores the report before queueing), a `from` and session id at
+ * ENVOY_NATIVE_SESSION_ID_MAX_BYTES, a reply subject of SUBJECT_MAX_BYTES with every byte written
+ * as two JSON bytes, and a receipt time with nine fractional digits. The catch-up form is smaller.
  */
-export const CATCHUP_QUEUED_REQUEST_MAX_BYTES = 10320;
+export const CATCHUP_QUEUED_REQUEST_MAX_BYTES = 12139;
 
 /** The response threshold of the session export: the program's setting R, never a fixed number. */
 export const CATCHUP_RESPONSE_THRESHOLD_SETTING = "ENVOY_CATCHUP_RESPONSE_THRESHOLD" as const;

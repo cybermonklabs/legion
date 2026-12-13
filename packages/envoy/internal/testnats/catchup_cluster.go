@@ -253,7 +253,9 @@ func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig
 				// notifications.agent.<project>.<sender sid>.
 				contracts.AgentSubject("*", "*"),
 				"$JS.API.>",
-				"$KV.>",
+				"$KV." + native.PositionsBucket + "." + native.PredecessorProgressKeyToken + ".*",
+				"$KV." + topology.SenderBudgetBucket + ".*",
+				"$KV." + native.ContextRecordsBucket + ".>",
 			},
 			[]string{jetStreamInboxes, "notifications.>"}),
 		fmt.Sprintf("{ nkey: %q }", c.Operator.Public),

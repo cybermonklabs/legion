@@ -64,31 +64,31 @@
     },
     {
       "name": "two JSON values",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}} {}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}} {}"
     },
     {
       "name": "no request id",
-      "value": "{\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+      "value": "{\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
     },
     {
       "name": "a request id of 31 characters",
-      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
     },
     {
       "name": "a request id in upper case",
-      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
     },
     {
       "name": "a request id that is a number",
-      "value": "{\"request_id\":1,\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+      "value": "{\"request_id\":1,\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
     },
     {
       "name": "a request id of null",
-      "value": "{\"request_id\":null,\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+      "value": "{\"request_id\":null,\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
     },
     {
       "name": "a request id with an escaped lone surrogate",
-      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
     },
     {
       "name": "neither result nor refusal",
@@ -96,7 +96,7 @@
     },
     {
       "name": "both result and refusal",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\"},\"refusal\":{\"code\":\"unknown\"}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false},\"refusal\":{\"code\":\"unknown\"}}"
     },
     {
       "name": "a refusal of an unlisted code",
@@ -140,35 +140,35 @@
     },
     {
       "name": "a result with no tail",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
     },
     {
       "name": "a tail of -1",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":-1,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":-1,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
     },
     {
       "name": "a tail of 1e3",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1e3,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1e3,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
     },
     {
       "name": "a tail past the largest JSON sequence",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":9007199254740992,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":9007199254740992,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
     },
     {
       "name": "a stream identity holding a space",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd 2pQ\",\"tail_seq\":1,\"tail_at\":\"2026-12-12T09:30:00.5Z\"}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd 2pQ\",\"tail_seq\":1,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":false}}"
     },
     {
       "name": "a time with an offset",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1,\"tail_at\":\"2026-12-12T09:30:00.5+00:00\"}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1,\"tail_at\":\"2026-12-12T09:30:00.5+00:00\",\"predecessor_mail\":false}}"
     },
     {
       "name": "a time with a trailing zero in its fraction",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1,\"tail_at\":\"2026-12-12T09:30:00.50Z\"}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1,\"tail_at\":\"2026-12-12T09:30:00.50Z\",\"predecessor_mail\":false}}"
     },
     {
       "name": "Go's zero time",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1,\"tail_at\":\"0001-01-01T00:00:00Z\"}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1,\"tail_at\":\"0001-01-01T00:00:00Z\",\"predecessor_mail\":false}}"
     },
     {
       "name": "a result with no predecessor_mail",
@@ -177,6 +177,10 @@
     {
       "name": "predecessor_mail of null",
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"fedcba9876543210fedcba9876543210\",\"tail_seq\":55,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":null}}"
+    },
+    {
+      "name": "predecessor_mail written as text",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"fedcba9876543210fedcba9876543210\",\"tail_seq\":55,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"predecessor_mail\":\"true\"}}"
     },
     {
       "name": "restored_through above the tail",

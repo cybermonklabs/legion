@@ -11,8 +11,10 @@ import {
   CATCHUP_SENDER_BURST_MAX,
   type CatchupVerb,
 } from "./envoy-catchup";
+import { PREDECESSOR_MAIL_FIELD, PROGRESS_REPORT_FIELD } from "./envoy-native-catchup";
 import {
   JSON_SEQUENCE_MAX,
+  RESTORED_THROUGH_FIELD,
   STORED_READ_MAX_WAIT_MS,
   STORED_READ_PAGE_MAX_ITEMS,
 } from "./envoy-native-frames";
@@ -24,14 +26,14 @@ import {
  * `packages/envoy/listenerwire/catchup_generated.go`, which `listenerwire/catchup.go` decodes and
  * encodes by. A body or record is one JSON object whose fields are written in table order.
  *
- * Six kinds of shape keep the compatibility rules of the native decoders and recovery reader:
+ * Seven kinds of shape keep the compatibility rules of the native decoders and recovery reader:
  * - `body`, a request, an answer and the objects in them: a decoder ignores a field it does not
  *   know, as `decodeRoleReceiptAnswer` and `decodeCatchupGap` do, so a field a later service adds
  *   is optional and a client already deployed still reads the answer;
  * - `record`, a value stored in a stream or bucket: it carries `protocol`
- *   (CATCHUP_RECORD_PROTOCOL), and a decoder refuses a field it does not know and any other
- *   protocol, as the presence, position and transfer decoders do, so a record that gains a field
- *   takes a new protocol version;
+ *   (CATCHUP_RECORD_PROTOCOL, or the shape's own `protocol`), and a decoder refuses a field it does
+ *   not know and any other protocol, as the presence, position and transfer decoders do, so a
+ *   record that gains a field takes a new protocol version;
  * - `context_value`, a value of a context's records (a head, a creation record, a sync record and
  *   an owner's retirement request): the record rule, with the version `v`
  *   (CATCHUP_CONTEXT_VALUE_VERSION) first in place of `protocol`;
@@ -43,6 +45,10 @@ import {
  *   too (a head's activation member, CatchupHeadTransfer, in a registration's answer).
  * - `recovery_record`, the existing unversioned stream-metadata record: a decoder ignores unknown
  *   fields, except that epoch and sync_completed belong only to the context bucket's shape.
+ * - `native`, a piece of the session protocol that the native contracts declare
+ *   (`envoy-native-catchup.ts`), carried whole: that piece's own codec reads and writes it, with
+ *   its own compatibility rule, so the shape declares no field of its own and repeats none of the
+ *   piece's.
  */
 
 /** The JSON type and rule of one field. */
@@ -124,9 +130,8 @@ export interface CatchupShape {
     | "record_part"
     | "recovery_record"
     | "native";
-  /** For a `native` shape alone: the piece of INFRA-8631's catch-up codec
-   *  (`envoy-native-catchup.ts`) that the shape is, whole, which that codec alone reads and
-   *  writes, so the shape declares no field of its own. */
+  /** For a `native` shape alone: the piece of the native catch-up codec
+   *  (`envoy-native-catchup.ts`) that the shape is, whole. */
   readonly native?: CatchupNativePiece;
   /** For a `record` alone: the protocol it carries, CATCHUP_RECORD_PROTOCOL where it names none.
    *  A record that gained a field carries the next. */
@@ -139,8 +144,13 @@ export interface CatchupShape {
   readonly fields: readonly CatchupField[];
 }
 
-/** The pieces of INFRA-8631's catch-up codec a `native` shape can be. */
-export type CatchupNativePiece = "progress_report" | "inherited_request" | "inherited_answer";
+/** The pieces of the native catch-up codec a `native` shape can be: a progress report, the tail
+ *  check's predecessor answer, and an inherited read's request and answer. */
+export type CatchupNativePiece =
+  | "progress_report"
+  | "predecessor_mail"
+  | "inherited_request"
+  | "inherited_answer";
 
 /** The closed lists a field may name, by the name the codecs and the generator read. */
 export type CatchupClosedListName =
@@ -381,7 +391,7 @@ export const CATCHUP_SHAPES = {
         go: "Subject",
         type: { of: "topic" },
         optional: true,
-        doc: "For private_subject and restricted_lane, and only for them: the topic refused.",
+        doc: "For restricted_lane only: the subject refused.",
       },
     ],
   },
@@ -391,11 +401,11 @@ export const CATCHUP_SHAPES = {
     fields: [
       requestId,
       {
-        name: "progress",
+        name: PROGRESS_REPORT_FIELD,
         go: "Progress",
         type: { of: "object", shape: "CatchupProgressReport" },
         optional: true,
-        doc: "A heartbeat's progress report: the last sequence of each predecessor whose copies the library handled since its last report, which the service stores before it answers.",
+        doc: "A heartbeat's progress report, which the service stores before it answers.",
       },
     ],
   },
@@ -405,17 +415,17 @@ export const CATCHUP_SHAPES = {
     fields: [
       ...tailFields,
       {
-        name: "predecessor_mail",
+        name: PREDECESSOR_MAIL_FIELD,
         go: "PredecessorMail",
-        type: { of: "bool" },
+        type: { of: "object", shape: "CatchupPredecessorMail" },
         doc: "Whether a predecessor in the session's chain holds a copy that can reach the context, after which the library sends an inherited read.",
       },
       {
-        name: "restored_through",
+        name: RESTORED_THROUGH_FIELD,
         go: "RestoredThrough",
         type: seq(),
         optional: true,
-        doc: "For an identity that a restore of ENVOY_MAILBOXES made, and only then: that restore's restored_through from its recovery record, never above tail_seq.",
+        doc: "For an identity that a restore of ENVOY_MAILBOXES made, and only then: that restore's restored_through from its recovery record, held to the native rule against tail_seq (decodeRestoredThrough).",
       },
     ],
   },
@@ -423,19 +433,25 @@ export const CATCHUP_SHAPES = {
   CatchupProgressReport: {
     kind: "native",
     native: "progress_report",
-    doc: "A progress report, INFRA-8631's ProgressReport: for each predecessor, its session id and the last sequence of its copies the library handled.",
+    doc: "A progress report (ProgressReport of the native catch-up codec): for each predecessor, its session id and the last sequence of its copies the library handled since its last report.",
+    fields: [],
+  },
+  CatchupPredecessorMail: {
+    kind: "native",
+    native: "predecessor_mail",
+    doc: "The tail check's predecessor answer (PredecessorMail of the native catch-up codec): true where a predecessor holds a copy that can reach the context.",
     fields: [],
   },
   CatchupInheritedRequest: {
     kind: "native",
     native: "inherited_request",
-    doc: "An inherited read, envoy.catchup.v1.inherited.session.<sid>.<ctx>: INFRA-8631's InheritedReadRequest, its request id, its progress report and the predecessor it goes on from. Its frames go to the context's live subject and its answer comes after its last frame.",
+    doc: "An inherited read, envoy.catchup.v1.inherited.session.<sid>.<ctx> (InheritedReadRequest of the native catch-up codec): its request id, its progress report and the predecessor it goes on from. Its frames go to the context's live subject and its answer comes after its last frame.",
     fields: [],
   },
   CatchupInheritedResult: {
     kind: "native",
     native: "inherited_answer",
-    doc: "What an inherited read answers after its last frame: INFRA-8631's InheritedReadAnswer, the predecessors it covered, each with the last sequence it sent, and the predecessor to go on from.",
+    doc: "What an inherited read answers after its last frame (InheritedReadAnswer of the native catch-up codec): the predecessors it covered, each with the last sequence it sent, and the predecessor to go on from.",
     fields: [],
   },
   CatchupInheritedAnswer: answer("inherited", { of: "object", shape: "CatchupInheritedResult" }),
@@ -512,7 +528,7 @@ export const CATCHUP_SHAPES = {
   },
   CatchupRegisterResult: {
     kind: "body",
-    doc: "What a registration answers: its commit answer, whose watermark is the pair captured before its record and kept with it, the mailbox stream identity that pair was captured under, the first watermark, and for an activation the transfer it binds. A retry of the same change answers the same.",
+    doc: "What a registration answers, bare, with no catch-up envelope, single or by its manifest: its commit answer, whose watermark is the pair captured before its record and kept with it, the mailbox stream identity that pair was captured under, the first watermark, and for an activation the transfer it binds. A retry of the same change answers the same. A refusal is INFRA-8631's ContextRefusal.",
     fields: [
       {
         name: "commit",
@@ -548,7 +564,6 @@ export const CATCHUP_SHAPES = {
       },
     ],
   },
-  CatchupRegisterAnswer: answer("register", { of: "object", shape: "CatchupRegisterResult" }),
   CatchupRecordResult: {
     kind: "body",
     doc: "What a request that stores one record answers once the record is stored: its sequence.",
@@ -566,19 +581,16 @@ export const CATCHUP_SHAPES = {
     doc: "A follow, envoy.catchup.v1.follow.session.<sid>.<ctx>: its change id and the topics the context adds.",
     fields: [requestId, changeId, topics("The topics to add, at least one", 1)],
   },
-  CatchupFollowAnswer: answer("follow", commitAnswer),
   CatchupUnfollowRequest: {
     kind: "body",
     doc: "An unfollow, envoy.catchup.v1.unfollow.session.<sid>.<ctx>: its change id and the topics the context drops.",
     fields: [requestId, changeId, topics("The topics to drop, at least one", 1)],
   },
-  CatchupUnfollowAnswer: answer("unfollow", commitAnswer),
   CatchupRetireRequest: {
     kind: "body",
     doc: "A retirement of the request subject's context, envoy.catchup.v1.retire.session.<sid>.<ctx>: its change id.",
     fields: [requestId, changeId],
   },
-  CatchupRetireAnswer: answer("retire", commitAnswer),
   CatchupDeadLetterRequest: {
     kind: "body",
     doc: "A permanent refusal, envoy.catchup.v1.deadletter.session.<sid>.<ctx>: the refused copy by its mailbox sequence, which the service reads itself, and why.",
@@ -1274,7 +1286,7 @@ export const CATCHUP_SHAPES = {
         name: "mailbox_subject",
         go: "MailboxSubject",
         type: { of: "subject" },
-        doc: "The copy's mailbox subject: a session mailbox of the recipient's session.",
+        doc: "The copy's mailbox subject: a session mailbox of the recipient's session, or of a predecessor in its chain whose copy an inherited read sent it.",
       },
       { name: "mailbox_seq", go: "MailboxSeq", type: seq(1), doc: "The copy's mailbox sequence." },
       {
@@ -1345,7 +1357,7 @@ export const CATCHUP_SHAPES = {
         name: "mailbox_subject",
         go: "MailboxSubject",
         type: { of: "subject" },
-        doc: "The refused copy's mailbox subject: a session mailbox of the recipient's session.",
+        doc: "The refused copy's mailbox subject: a session mailbox of the recipient's session, or of a predecessor in its chain.",
       },
       { name: "mailbox_seq", go: "MailboxSeq", type: seq(1), doc: "The copy's mailbox sequence." },
       {
@@ -1468,19 +1480,28 @@ export const CATCHUP_SHAPES = {
 
 export type CatchupShapeName = keyof typeof CATCHUP_SHAPES;
 
-/** The request and answer type of each session verb. */
+/**
+ * The request type of each session verb, then its answer type where catch-up declares one. A
+ * context change's answer is bare: a registration's is CatchupRegisterResult, and a follow's, an
+ * unfollow's and a retirement's is INFRA-8631's ContextCommitAnswer, with its own codec, as each
+ * refusal of theirs is INFRA-8631's ContextRefusal.
+ */
 export const CATCHUP_VERB_TYPES = {
   tail: ["CatchupTailRequest", "CatchupTailAnswer"],
   catchup: ["CatchupCatchupRequest", "CatchupCatchupAnswer"],
-  register: ["CatchupRegisterRequest", "CatchupRegisterAnswer"],
-  follow: ["CatchupFollowRequest", "CatchupFollowAnswer"],
-  unfollow: ["CatchupUnfollowRequest", "CatchupUnfollowAnswer"],
-  retire: ["CatchupRetireRequest", "CatchupRetireAnswer"],
+  inherited: ["CatchupInheritedRequest", "CatchupInheritedAnswer"],
+  register: ["CatchupRegisterRequest", "CatchupRegisterResult"],
+  follow: ["CatchupFollowRequest"],
+  unfollow: ["CatchupUnfollowRequest"],
+  retire: ["CatchupRetireRequest"],
   deadletter: ["CatchupDeadLetterRequest", "CatchupDeadLetterAnswer"],
   reserve: ["CatchupReserveRequest", "CatchupReserveAnswer"],
   settle: ["CatchupSettleRequest", "CatchupSettleAnswer"],
   read: ["CatchupStoredReadRequest", "CatchupStoredReadAnswer"],
-} as const satisfies Record<CatchupVerb, readonly [CatchupShapeName, CatchupShapeName]>;
+} as const satisfies Record<
+  CatchupVerb,
+  readonly [CatchupShapeName] | readonly [CatchupShapeName, CatchupShapeName]
+>;
 
 /**
  * Every catch-up wire type: each type sent or stored on its own, each with its committed vector
