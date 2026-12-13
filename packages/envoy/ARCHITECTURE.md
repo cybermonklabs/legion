@@ -34,6 +34,10 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - `internal/contracts`: envelopes and NATS subject names, whose topics and payloads for subscribers are in `docs/site/src/content/docs/dispatch/envoy.md` at the repository root;
   `listenerwire` holds the bodies of the listener's `/v1` API, which every Go client of the listener uses.
 
+- `cievidence`: the public CI evidence contract for a pull-request head's check runs, commit statuses, revisions, and read requests and answers.
+  It is a leaf that imports only the standard library.
+  `cievidence/kvask` separately writes read requests through a JetStream KV handle, so readers of the contract need not build code that writes the store.
+
 - `internal/cistore`: each pull-request head's CI record, whose settlement publishes the pull request's `checks` event.
   Dispatch's `internal/dispatch/cireconcile` records commit statuses from GitHub; the listener drops GitHub's `status` event, which names no pull request.
   A commit status is a separate entry from a check run with the same name, so a check run cannot retire that status (`internal/cistore/cistore.go`).
@@ -111,6 +115,8 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 - `.dispatch/architecture/envoy.md`: Envoy, with the packages no child note claims.
 
 - `.dispatch/architecture/envoy-listener.md`: the Envoy listener.
+
+- `.dispatch/architecture/envoy-ci-evidence.md`: the CI evidence contract, `cievidence`.
 
 - `.dispatch/architecture/mcp-bridge.md`: the generic MCP ingestion bridge.
 
