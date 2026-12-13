@@ -106,8 +106,7 @@ func answerSpans(source string, root *pmdoc.SyntaxNode) []answerSpan {
 			if node.Data == nil || node.Data.Resource == nil {
 				return true
 			}
-			// Multi-line labels remain literal, so text carried across answer lines cites
-			// nothing ("a newline inside the link text" in TestFilterEmitsNoLinkInATextFrame).
+			// Text carried across answer lines stays literal rather than becoming a citation.
 			if strings.Contains(source[node.From:node.To], "\n") {
 				return false
 			}
@@ -118,8 +117,7 @@ func answerSpans(source string, root *pmdoc.SyntaxNode) []answerSpan {
 				}
 				return !code
 			})
-			// A label that holds code remains literal rather than naming an item by its
-			// Markdown spelling ("a code span inside the link text" in that same test).
+			// Code in a label stays literal so an item is not named by its Markdown spelling.
 			if code {
 				return false
 			}
