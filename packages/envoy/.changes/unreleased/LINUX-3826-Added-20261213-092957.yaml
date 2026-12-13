@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+    `GET /api/v2/artifacts/{id}/blocks/{block_id}/readiness` reads the selected block's live
+    ProseMirror node, with server-owned attributes such as `invalid`, its text-served ask,
+    the document's content version and the page's document-socket admission. It opens no room
+    or socket and grants no later write: a socket opened after the read is admitted afresh.
+    Admission distinguishes writable and read-only pages from a refused document, such as a
+    retired one, whose node remains readable. The query carries the page's `schema_version`
+    and `schema_creatable`, read by the same schema admission rule the socket uses.
+time: 2026-12-13T09:29:57Z
+custom:
+    Issue: LINUX-3826

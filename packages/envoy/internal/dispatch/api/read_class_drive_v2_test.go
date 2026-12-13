@@ -1,8 +1,11 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // Each v2 read has a driven request, even where the main-side v1 drive's SQL assertion
@@ -90,6 +93,9 @@ func init() {
 	}
 	read("/agents/{session_id}/artifacts", "/agents/$session/artifacts", `\bfrom\s+artifacts\s+where\b`)
 	read("/artifacts/{id}/versions", "/artifacts/$notes/versions", `\bfrom\s+artifact_versions\s+v\s+where\b`)
+	read("/artifacts/{id}/blocks/{block_id}/readiness",
+		fmt.Sprintf("/artifacts/$spec/blocks/$block/readiness?schema_version=%d&schema_creatable=%d", pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()),
+		`\bfrom\s+server_processes\s+where\s+heartbeat_at\b`)
 	read("/asks", "/asks?project=$project&include=thread&limit=10", `\bfrom\s+asks\s+a\b`)
 	asks := readRowDrives["GET /api/v2/asks"]
 	asks.volatile = []volatileMember{{"as_of", readTime}}

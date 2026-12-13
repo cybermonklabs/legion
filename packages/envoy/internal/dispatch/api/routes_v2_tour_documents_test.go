@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func init() { addTourSteps("documents", documentsTourSteps) }
@@ -148,6 +149,21 @@ func documentsTourSteps() []tourStep {
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
 				return tourRequest{Path: map[string]string{"id": issue.Document, "block_id": tour.firstBlock(t, issue.Document)}, As: alice}
+			},
+			Missing: append([]tourMissing{{Param: "block_id", Value: "no-such-block", Code: apicode.BlockNotFound}}, documentMissing...),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/artifacts/{id}/blocks/{block_id}/readiness", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				return tourRequest{
+					Path: map[string]string{"id": issue.Document, "block_id": tour.firstBlock(t, issue.Document)},
+					Query: url.Values{
+						"schema_version":   {strconv.Itoa(pmdoc.SchemaVersion())},
+						"schema_creatable": {strconv.Itoa(pmdoc.SchemaCreatable())},
+					},
+					As: alice,
+				}
 			},
 			Missing: append([]tourMissing{{Param: "block_id", Value: "no-such-block", Code: apicode.BlockNotFound}}, documentMissing...),
 		},

@@ -397,10 +397,14 @@ func (s *Service) refuseRetired(w http.ResponseWriter, r *http.Request, room str
 		return true
 	}
 	if retired {
-		http.Error(w, "DOCUMENT_RETIRED: the document was retired; it takes no new text, and its versions stay readable", http.StatusConflict)
+		http.Error(w, documentRetiredCode+": the document was retired; it takes no new text, and its versions stay readable", http.StatusConflict)
 	}
 	return retired
 }
+
+// documentRetiredCode is the code of the socket's refusal of a retired document (refuseRetired),
+// which BlockReadiness answers as that refusal.
+const documentRetiredCode = "DOCUMENT_RETIRED"
 
 // ProcessHeader names, on every answer to a document socket's request and on its upgrade above
 // all, the host name of the process serving it - the pod's name in production - so a check that
@@ -580,8 +584,8 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 		s.unlockState(room, state)
 		return websocket.ConnectionConfig{}, false
 	}
+	open := state.issueOpenLocked(connection.issue)
 	state.recordIssueLocked(connection.issue)
-	open := connection.issue.open && !state.closed
 	connection.room = room
 	connection.id = s.nextConnection.Add(1)
 	connection.added = true
@@ -591,7 +595,7 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	admission := connection.admission
 	admission.key = schemaAdmissionKey{room: room, token: query.Get("schema_version")}
 	admission.page = schemaPageOf(query)
-	admission.writable = open && fleet.admits(admission.page, admission.documentSince)
+	admission.writable = admitsWriting(open, fleet, admission.page, admission.documentSince)
 	s.schemaAdmissions.admit(admission)
 	// A reader joining a room already resident here asks the other processes for their readers'
 	// awareness, so their cursors reach it at once; a room this join has yet to load asks once its
@@ -601,6 +605,21 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 		s.awarenessRelay.query(room)
 	}
 	return websocket.ConnectionConfig{ReadOnly: !admission.writable}, true
+}
+
+// admitsWriting is the one rule of whether a page may write a document: its issue open
+// (issueOpenLocked) and the live fleet admitting the page beside the document's own since
+// (schemaFleet.admits). authorize decides each socket by it, and BlockReadiness answers it before
+// any socket opens.
+func admitsWriting(issueOpen bool, fleet schemaFleet, page schemaPage, documentSince int) bool {
+	return issueOpen && fleet.admits(page, documentSince)
+}
+
+// issueOpenLocked is whether the issue of a socket admitted on read is open: read's answer, unless
+// state records a close later than read began, which recordIssueLocked keeps over read. It records
+// nothing. Its caller holds state.mu.
+func (state *roomState) issueOpenLocked(read issueRead) bool {
+	return read.open && !(read.at.Before(state.closedRead) && state.closed)
 }
 
 // authorizeSchemaVersion is ygo's OnTokenAuthContext: the answer to the Hocuspocus token a
