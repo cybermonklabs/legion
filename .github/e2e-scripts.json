@@ -12,6 +12,8 @@
     "`evidence_variable` the environment variable the script reads for its evidence directory",
     "(empty where it takes none and keeps its work directory instead), and `timeout_minutes`",
     "the job limit for that proof.",
+    "`go_modules` says whether the job downloads the Go modules its script builds, in e2e.yaml's",
+    "step `Download the Go modules this job builds`; a script that makes no go call sets it false.",
     "A hosted row may carry `dispatch_only: true`: a label run and the nightly pass over it, and only a",
     "`workflow_dispatch` at a branch runs it, on that branch's head, since it runs the image of",
     "its checkout's own commit, which a merge commit never has and main's head may not have yet.",
@@ -35,6 +37,7 @@
     {
       "script": "consumer-lag-judge-fixtures.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": false,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -47,6 +50,7 @@
     {
       "script": "trees-in-flight-judge-fixtures.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": false,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -59,6 +63,7 @@
     {
       "script": "look-names-its-check.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": false,
@@ -71,6 +76,7 @@
     {
       "script": "production-check-look-id.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -83,6 +89,7 @@
     {
       "script": "behind-entry-fence.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -95,6 +102,7 @@
     {
       "script": "child-adoption.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -107,6 +115,7 @@
     {
       "script": "conflict-accepting.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -119,6 +128,7 @@
     {
       "script": "conflict-merger.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -131,6 +141,7 @@
     {
       "script": "conflict-no-takeover.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -143,6 +154,7 @@
     {
       "script": "conflict-retro.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -155,6 +167,7 @@
     {
       "script": "dispatch-claimant-delivery.sh",
       "go_version_file": "packages/envoy/go.mod",
+      "go_modules": true,
       "apt": ["postgresql-client"],
       "bun": true,
       "omp": false,
@@ -167,6 +180,7 @@
     {
       "script": "dispatch-broker.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": ["postgresql-client"],
       "bun": true,
       "omp": false,
@@ -179,6 +193,7 @@
     {
       "script": "broker-boot-recovery.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": ["postgresql-client", "jq"],
       "bun": false,
       "omp": false,
@@ -192,6 +207,7 @@
     {
       "script": "issue-create-receiver.sh",
       "go_version_file": "packages/envoy/go.mod",
+      "go_modules": true,
       "apt": ["libpq5", "patch"],
       "bun": true,
       "omp": false,
@@ -204,6 +220,7 @@
     {
       "script": "issue-create-clients.sh",
       "go_version_file": "packages/envoy/go.mod",
+      "go_modules": true,
       "apt": ["libpq5", "patch"],
       "bun": true,
       "omp": false,
@@ -216,6 +233,7 @@
     {
       "script": "dispatch-openapi-document.sh",
       "go_version_file": "packages/envoy/go.mod",
+      "go_modules": true,
       "needs": "Go, git, tar, curl, jq, python3, libpq and a loopback PostgreSQL server with pgvector (LEGION_TEST_PG_DSN)",
       "apt": ["libpq5", "jq"],
       "bun": false,
@@ -230,6 +248,7 @@
     {
       "script": "handoff-records.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": false,
@@ -242,6 +261,7 @@
     {
       "script": "issue-branch-after-merge.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": false,
@@ -254,6 +274,7 @@
     {
       "script": "left-session-claims.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": false,
@@ -266,6 +287,7 @@
     {
       "script": "owner-steps.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": false,
@@ -278,6 +300,7 @@
     {
       "script": "owner-steps-client.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": false,
@@ -290,6 +313,7 @@
     {
       "script": "roles.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "evidence_variable": "ROLES_EVIDENCE_DIR",
@@ -302,6 +326,7 @@
     {
       "script": "merge-wait-readable.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -314,6 +339,7 @@
     {
       "script": "nats-callout-sessions.sh",
       "go_version_file": "packages/envoy/go.mod",
+      "go_modules": true,
       "apt": ["postgresql-client"],
       "bun": true,
       "omp": false,
@@ -326,6 +352,7 @@
     {
       "script": "parent-waits.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -338,6 +365,7 @@
     {
       "script": "phase-entry-converge.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -350,6 +378,7 @@
     {
       "script": "retro-after-close.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -362,6 +391,7 @@
     {
       "script": "review-range.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": false,
@@ -374,6 +404,7 @@
     {
       "script": "review-head-relaunch.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": false,
@@ -386,6 +417,7 @@
     {
       "script": "role-prompt-rule.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": true,
@@ -398,6 +430,7 @@
     {
       "script": "late-completion.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": true,
@@ -410,6 +443,7 @@
     {
       "script": "claim-compaction.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": true,
@@ -422,6 +456,7 @@
     {
       "script": "provider-error-retry.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": true,
@@ -434,6 +469,7 @@
     {
       "script": "live-rig-smoke.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": true,
@@ -446,6 +482,7 @@
     {
       "script": "message-refused-rig.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": true,
@@ -458,6 +495,7 @@
     {
       "script": "plan-ratings.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": false,
@@ -470,6 +508,7 @@
     {
       "script": "plan-guidance.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -482,6 +521,7 @@
     {
       "script": "register-gate-basis-across-projects.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": false,
@@ -494,6 +534,7 @@
     {
       "script": "register-gate-basis.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": false,
@@ -506,6 +547,7 @@
     {
       "script": "experiment.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": false,
@@ -518,6 +560,7 @@
     {
       "script": "delivery-rank.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": ["tmux"],
       "bun": false,
       "omp": false,
@@ -530,6 +573,7 @@
     {
       "script": "forward-count-control.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": false,
@@ -542,6 +586,7 @@
     {
       "script": "stage1-skeleton.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": ["tmux"],
       "bun": false,
       "omp": false,
@@ -554,6 +599,7 @@
     {
       "script": "pane-environment-tmux.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": ["postgresql-client", "tmux"],
       "bun": false,
       "omp": false,
@@ -566,6 +612,7 @@
     {
       "script": "step-records.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": false,
@@ -578,6 +625,7 @@
     {
       "script": "sub-architect.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -590,6 +638,7 @@
     {
       "script": "verification-results.sh",
       "go_version_file": "packages/envoy/go.mod",
+      "go_modules": true,
       "apt": ["postgresql-client"],
       "bun": true,
       "omp": false,
@@ -602,6 +651,7 @@
     {
       "script": "typed-block-parity.sh",
       "go_version_file": "packages/envoy/go.mod",
+      "go_modules": true,
       "apt": ["postgresql-client"],
       "bun": true,
       "omp": false,
@@ -614,6 +664,7 @@
     {
       "script": "tar-pin.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -626,6 +677,7 @@
     {
       "script": "shared-clone-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -640,6 +692,7 @@
     {
       "script": "shared-review-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": ["tmux"],
       "bun": false,
       "omp": true,
@@ -654,6 +707,7 @@
     {
       "script": "cache-remake-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -668,6 +722,7 @@
     {
       "script": "issue-pod-start-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -682,6 +737,7 @@
     {
       "script": "issue-pod-start-small-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -696,6 +752,7 @@
     {
       "script": "role-profile-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": true,
       "omp": false,
@@ -710,6 +767,7 @@
     {
       "script": "automatic-upgrade-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
+      "go_modules": true,
       "apt": [],
       "bun": false,
       "omp": false,

@@ -84,6 +84,7 @@ def as_given(value):
 MATRIX = (
     Key("script", "a string", a_string, as_given),
     Key("go_version_file", "a string", a_string, as_given),
+    Key("go_modules", "a boolean", a_boolean, as_given),
     Key("apt", "a list of strings", a_list_of_strings, " ".join),
     Key("bun", "a boolean", a_boolean, as_given),
     Key("omp", "a boolean", a_boolean, as_given),

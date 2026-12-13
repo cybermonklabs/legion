@@ -71,10 +71,12 @@ Its off-pod elapsed reading is not a measurement of a hosted job's setup steps.
 consumer-lag-judge-fixtures.sh, trees-in-flight-judge-fixtures.sh and pane-environment-tmux.sh
 also came after the sample: their `run_timeout_minutes` are 4, 4 and 19, one minute below their
 `timeout_minutes` of 5, 5 and 20, by the same rule.
-consumer-lag-judge-fixtures.sh and trees-in-flight-judge-fixtures.sh are also the tightest legs
-of the Go module download step, so that step is held at their 5-minute job limit.
+consumer-lag-judge-fixtures.sh and trees-in-flight-judge-fixtures.sh make no go call, so their
+rows set `go_modules` false and skip the Go module download step, which stays held at
+tar-pin.sh's 10-minute job limit, the tightest row that runs it.
 
 pane-environment-tmux.sh sources scripts/e2e/lib/pane-rig.sh, which installs nats-server with a
-retried `go install` when the host has none: `5 x (180 + 5) + 150 = 1075 s`, inside the proof
-step's 19-minute limit beside the proof's own work.
+retried `go install` when the host has none: `5 x (180 + 5) + 150 = 1075 s` at most.
+The proof step's 19-minute limit (1140 s) also holds pane-rig.sh's build of legion and the
+proof's own work, so an install that needs all five attempts can use up the step.
 The installed binary starts once; the server's run is never retried.

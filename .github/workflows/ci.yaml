@@ -1024,7 +1024,8 @@ jobs:
 
       - name: Judge every job of this run
         id: verdict
-        # The run's jobs and any skipped required jobs: 325 + (180 + 325) = 830 s -> 14 min.
+        # One runner_shutdown_kills call (.github/scripts/runner-shutdown.sh): its check-runs read,
+        # 325 s, and its annotations loop, 180 + 325 = 505 s: 830 s -> 14 min.
         # Fits: other work 9 s (run 47242151038) leaves 188 min.
         timeout-minutes: 14
         env:

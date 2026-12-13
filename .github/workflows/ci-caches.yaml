@@ -10,7 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: all (every job), dispatch-builds (Dispatch builds only), or bazel (Bazel fill only).
+        description: >-
+          all runs every job (Dispatch builds on main only). dispatch-builds runs the two Dispatch
+          builds. bazel fills the Bazel repository cache without saving other families on the branch.
         type: choice
         options: [all, dispatch-builds, bazel]
         default: all

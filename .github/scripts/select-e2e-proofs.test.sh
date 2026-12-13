@@ -48,6 +48,7 @@ fixture() {
     {
       "script": "alpha-proof.sh",
       "go_version_file": "packages/example/go.mod",
+      "go_modules": true,
       "apt": [
         "tmux",
         "postgresql-client"
@@ -63,6 +64,7 @@ fixture() {
     {
       "script": "beta-proof.sh",
       "go_version_file": "packages/example/go.mod",
+      "go_modules": false,
       "apt": [],
       "bun": false,
       "omp": false,
@@ -173,7 +175,7 @@ print(value if isinstance(value, str) else json.dumps(value))' "$proofs" "$1" "$
 # Where the script refuses the list file, and the keys a hosted row carries, in the order the
 # script's MATRIX lists them and a refusal of a missing key names them all.
 list_error='::error file=.github/e2e-scripts.json::'
-matrix_keys='script, go_version_file, apt, bun, omp, jj, evidence_variable, timeout_minutes, run_timeout_minutes'
+matrix_keys='script, go_version_file, go_modules, apt, bun, omp, jj, evidence_variable, timeout_minutes, run_timeout_minutes'
 
 echo "case: a workflow_dispatch of a hosted script emits one matrix entry with every key"
 root=$(fixture dispatch-green)
@@ -182,10 +184,11 @@ check "exits 0" "$(is "$status" 0)"
 check "says what it selected" "$(contains "$out" '^1 proof(s): alpha-proof.sh$')"
 check "one entry" "$(is "$(proof_count)" 1)"
 check "the entry carries every key the matrix reads" \
-  "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,run_timeout_minutes,script,timeout_minutes")"
+  "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_modules,go_version_file,jj,omp,proof,run_timeout_minutes,script,timeout_minutes")"
 check "script is the row's" "$(is "$(proof_field 0 script)" alpha-proof.sh)"
 check "proof is that name without its .sh" "$(is "$(proof_field 0 proof)" alpha-proof)"
 check "go_version_file is the row's" "$(is "$(proof_field 0 go_version_file)" packages/example/go.mod)"
+check "go_modules is a boolean" "$(is "$(proof_field 0 go_modules)" true)"
 check "apt is the row's list, joined by spaces" "$(is "$(proof_field 0 apt)" "tmux postgresql-client")"
 check "bun is a boolean" "$(is "$(proof_field 0 bun)" true)"
 check "omp is a boolean" "$(is "$(proof_field 0 omp)" true)"
@@ -208,6 +211,7 @@ check "a row with no package carries an empty apt" "$(is "$(proof_field 1 apt)" 
 check "and the row's own limit" "$(is "$(proof_field 1 timeout_minutes)" 20)"
 check "and its proof step's own limit" "$(is "$(proof_field 1 run_timeout_minutes)" 8)"
 check "a row with no Oh My Pi carries omp false" "$(is "$(proof_field 1 omp)" false)"
+check "a row whose script makes no go call carries go_modules false" "$(is "$(proof_field 1 go_modules)" false)"
 run_select "$root" pull_request
 check "the e2e label selects the same rows" "$(is "$(proof_scripts)" "alpha-proof.sh beta-proof.sh")"
 
@@ -221,7 +225,7 @@ run_select "$root" pull_request
 check "the e2e label passes over it too" "$(is "$(proof_scripts)" "alpha-proof.sh")"
 run_select "$root" workflow_dispatch beta-proof
 check "its dispatch selects it" "$(is "$(proof_scripts)" "beta-proof.sh")"
-check "and the entry carries no dispatch_only" "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,run_timeout_minutes,script,timeout_minutes")"
+check "and the entry carries no dispatch_only" "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_modules,go_version_file,jj,omp,proof,run_timeout_minutes,script,timeout_minutes")"
 write_row_key "$root" hosted 1 dispatch_only false
 run_select "$root" schedule
 check "a false dispatch_only is a row like any other" "$(is "$(proof_scripts)" "alpha-proof.sh beta-proof.sh")"
@@ -239,7 +243,7 @@ run_select "$root" workflow_dispatch beta-proof
 check "exits 0" "$(is "$status" 0)"
 check "its dispatch writes head_worker_image=true" "$(is "$head_worker_image" true)"
 check "and the entry carries no head_worker_image, a key the matrix does not read" \
-  "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,run_timeout_minutes,script,timeout_minutes")"
+  "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_modules,go_version_file,jj,omp,proof,run_timeout_minutes,script,timeout_minutes")"
 run_select "$root" workflow_dispatch alpha-proof
 check "a dispatch of a hosted row without the key writes head_worker_image=false" "$(is "$head_worker_image" false)"
 run_select "$root" schedule
@@ -559,7 +563,7 @@ for name in $every_hosted_script; do
   check "a workflow_dispatch of $name passes" "$(is "$status" 0)"
   check "  and emits that row alone" "$(is "$(proof_scripts)" "$name")"
   check "  with every key the matrix reads" \
-    "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,run_timeout_minutes,script,timeout_minutes")"
+    "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_modules,go_version_file,jj,omp,proof,run_timeout_minutes,script,timeout_minutes")"
   case "$name" in
     claim-compaction.sh | late-completion.sh | live-rig-smoke.sh | message-refused-rig.sh | provider-error-retry.sh | role-prompt-rule.sh | shared-review-kind.sh) omp=true ;;
     *) omp=false ;;
