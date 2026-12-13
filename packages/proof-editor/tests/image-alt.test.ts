@@ -85,3 +85,36 @@ test("an alt whose tag the text after the image completes keeps its escape", () 
   const alone = engine.parseSyntax('![<span a="](u)\n');
   expect(JSON.stringify(alone)).toContain('"alt":"<span a=\\""');
 });
+
+test("an alt whose tag closes later leaves an independently plain image after it plain", () => {
+  const doc = paragraph(
+    image('<span a="', "v", null),
+    engine.schema.text('"> and '),
+    image("x<y>&z_1.png", "u", null)
+  );
+  const written = engine.serializeMarkdown(doc);
+  expect(written).toBe('![\\<span a="](v)"> and ![x<y>&z_1.png](u)\n');
+  expect(engine.parseMarkdown(written).toJSON()).toEqual(doc.toJSON());
+});
+
+test("adjacent images and a tag closed across a mark retain the independent plain image", () => {
+  const plain = () => image("x<y>&z_1.png", "u", null);
+  const tag = () => image('<span a="', "v", null);
+  const strong = engine.schema.mark("strong");
+  for (const content of [
+    [plain(), tag(), engine.schema.text('"> after')],
+    [
+      plain(),
+      tag(),
+      engine.schema.text('">', [strong]),
+      engine.schema.text(" after"),
+    ],
+    [tag(), engine.schema.text('">', [strong]), plain()],
+  ]) {
+    const doc = paragraph(...content);
+    const written = engine.serializeMarkdown(doc);
+    expect(written).toContain("![x<y>&z_1.png](u)");
+    expect(written).toContain('![\\<span a="](v)');
+    expect(engine.parseMarkdown(written).toJSON()).toEqual(doc.toJSON());
+  }
+});

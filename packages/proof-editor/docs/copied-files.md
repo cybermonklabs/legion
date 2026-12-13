@@ -392,8 +392,9 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 96. An image's alt text, through legion's own `./image-alt`.
     `src/lib-headless.ts` imports `imageAltWriter` from `./image-alt`, builds it for the engine's own syntax reader, spreads its `handlers` in `serializeProcessor`'s remark-stringify `handlers` right after `autolinkHandlers` (87), as its `image` handler, and uses its `remarkImageAlts` right after `remarkWholeCharacterReferences` (84), each with a comment naming the module; the live editor writes through that writer (85).
     Upstream's image handler writes each image; the label of an alt takes only the escapes of `]`, a carriage return, a table cell's `|` and `~`, the spelling the server builds before the one engine wrote, where the whole writing, read back, holds what the writing with upstream's escapes holds, node for node.
-    Elsewhere the image is written as upstream writes it: where the plain writing reads otherwise, each image whose reading and holders read the same in both keeps its plain alt, once that writing reads the same too.
-    A write reads its writing at most three times and compiles it at most four, whatever the number of images.
+    Elsewhere the image is written as upstream writes it: where the plain writing reads otherwise, each image whose reading and holders read the same in both keeps its plain alt, once that writing reads the same too; where a changed label splits or joins its siblings, siblings matching from either end of that run still keep theirs.
+    Each call of the compiler the pass wraps reads at most three whole writings and compiles at most five, whatever the number of images; `remarkPlainAddresses` (95) can call it three times in one write.
+    Where the escaped writing passes the write's ceiling, the pass writes the plain proposal under that ceiling and the escaped reference under `referenceTrial` (`./writing-ceiling`), and refuses only where the writing it keeps passes the ceiling.
 
 ## The two micromark copies
 

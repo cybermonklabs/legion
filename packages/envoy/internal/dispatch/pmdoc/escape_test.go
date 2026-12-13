@@ -514,23 +514,31 @@ func TestRenderKeepsImageAltText(t *testing.T) {
 }
 
 // An alt holding the start of an HTML tag reads back alone, but the text after the image can
-// complete the tag across the image's `](u)`: the alt keeps its escape there.
+// complete the tag across the image's `](u)`: the alt keeps its escape there, and an image after
+// the completed tag, which reads back plain on its own, keeps its plain alt.
 func TestRenderKeepsImageAltTextWithLaterHTMLClose(t *testing.T) {
 	t.Parallel()
-	doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
-		{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("u"), Alt: Some(`<span a="`), Title: Null[string]()}}},
-		{Type: "text", Text: `"> after`},
-	}}}}
-	const want = "![\\<span a=\"](u)\"> after\n"
-	if got := mustRender(t, doc); got != want {
-		t.Fatalf("Render() = %q, want %q", got, want)
+	image := func(src, alt string) *Node {
+		return &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some(src), Alt: Some(alt), Title: Null[string]()}}}
 	}
-	back, err := Parse(want)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := mustRender(t, back); got != want {
-		t.Fatalf("Render(Parse(%q)) = %q", want, got)
+	for _, row := range []struct {
+		children []*Node
+		want     string
+	}{
+		{[]*Node{image("u", `<span a="`), {Type: "text", Text: `"> after`}}, "![\\<span a=\"](u)\"> after\n"},
+		{[]*Node{image("v", `<span a="`), {Type: "text", Text: `"> and `}, image("u", "x<y>&z_1.png")}, "![\\<span a=\"](v)\"> and ![x<y>&z_1.png](u)\n"},
+	} {
+		doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: row.children}}}
+		if got := mustRender(t, doc); got != row.want {
+			t.Fatalf("Render() = %q, want %q", got, row.want)
+		}
+		back, err := Parse(row.want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := mustRender(t, back); got != row.want {
+			t.Fatalf("Render(Parse(%q)) = %q", row.want, got)
+		}
 	}
 }
 
