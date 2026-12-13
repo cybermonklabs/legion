@@ -346,6 +346,58 @@ func TestAnAdoptWorkingCopyResultCarriesItsEditsCommitsAndAnOlderFrameReadsAsNon
 	}
 }
 
+// The adoption's answer names its edits commits to the role's prompt and to the claim's record, so
+// an answer that names something other than a commit id is refused by name, on a success and on a
+// refusal alike: an empty id, an id of 39 or of 41 digits, one in upper case, one holding a
+// character that is no hexadecimal digit and one holding a newline are each ErrMalformedFrame,
+// wherever in the list they stand. No list, an empty list and lists of 20 and of 21 ids pass: the
+// answer carries no count of the commits it would leave out, so no number of commits is refused.
+// An answer to no request and a refusal with no reason are refused too.
+func TestAnAdoptWorkingCopyResultHoldsOnlyCommitIDs(t *testing.T) {
+	t.Parallel()
+	const commit = "c45ff7e33d4899a2b99db849241fe128115021b0"
+	for answer, naming := range map[string]func(commits []string) AdoptWorkingCopyResult{
+		"a success": func(commits []string) AdoptWorkingCopyResult {
+			return AdoptWorkingCopyResult{ID: "r4", OK: true, EditsCommits: commits}
+		},
+		"a refusal": func(commits []string) AdoptWorkingCopyResult {
+			return AdoptWorkingCopyResult{ID: "r4", Error: "Command failed (exit 1): jj metaedit", EditsCommits: commits}
+		},
+	} {
+		for list, commits := range map[string][]string{
+			"no list":       nil,
+			"an empty list": {},
+			"20 ids":        commitIDs(20),
+			"21 ids":        commitIDs(21),
+		} {
+			if err := naming(commits).Validate(); err != nil {
+				t.Errorf("%s naming %s: Validate = %v, want nil", answer, list, err)
+			}
+		}
+		for offence, named := range map[string]string{
+			"an empty id":                    "",
+			"39 digits":                      commit[:39],
+			"41 digits":                      commit + "0",
+			"upper case":                     strings.ToUpper(commit),
+			"a character no hexadecimal one": commit[:39] + "g",
+			"an embedded newline":            commit[:20] + "\n" + commit[21:],
+		} {
+			commits := append(commitIDs(2), named)
+			if err := naming(commits).Validate(); !errors.Is(err, ErrMalformedFrame) {
+				t.Errorf("%s naming a commit of %s: Validate = %v, want ErrMalformedFrame", answer, offence, err)
+			}
+		}
+	}
+	for name, frame := range map[string]AdoptWorkingCopyResult{
+		"an answer with no id":     {OK: true, EditsCommits: []string{commit}},
+		"a refusal with no reason": {ID: "r4", EditsCommits: []string{commit}},
+	} {
+		if err := frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Errorf("%s: Validate = %v, want ErrMalformedFrame", name, err)
+		}
+	}
+}
+
 // The prompt_result lines the pinned Oh My Pi actually writes, with the members, and except where
 // a case says otherwise their order, as its own schema declares them (`PromptResultEvent { type,
 // id?, agentInvoked, status, error?: PromptError, sessionSettled }`, `PromptError { message,

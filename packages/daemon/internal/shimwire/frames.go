@@ -1442,6 +1442,27 @@ func (f AdoptWorkingCopy) Validate() error {
 	return nil
 }
 
+// Validate refuses an adoption's answer the daemon could not act on: one answering no request, a
+// refusal with no reason, and one naming an edits commit that is not a commit id (commitIDShape).
+// The edits commits come from the jj of the pod, which the pod's agent controls, and the daemon
+// writes them into the claim's record and into the prompt it sends the role, so it reads no other
+// shape from them. A refusal's commits are read as a success's are, and are checked the same way.
+// No number of commits is refused: the answer carries no count of the commits it would leave out.
+func (f AdoptWorkingCopyResult) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: adopt-working-copy-result carries no id", ErrMalformedFrame)
+	case !f.OK && f.Error == "":
+		return fmt.Errorf("%w: adopt-working-copy-result refuses without a reason", ErrMalformedFrame)
+	}
+	for i, commit := range f.EditsCommits {
+		if !commitIDShape.MatchString(commit) {
+			return fmt.Errorf("%w: adopt-working-copy-result editsCommits %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(commit))
+		}
+	}
+	return nil
+}
+
 // Validate refuses a handoff request Oh My Pi could not answer for this daemon: one with no
 // request id to correlate its response by, and one with no instructions, whose document would
 // not keep the reviewer's entry (Handoff).

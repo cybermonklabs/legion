@@ -433,7 +433,11 @@ func (c *Conn) Shutdown(ctx context.Context) error {
 // awaited for that plus the RPC timeout, the round trip (worker-rpc.ts:492-505). The shim's
 // answer names each commit in which bringing a stale working copy up to date left the edits that
 // no jj command had recorded, on a refusal as on a success, and the adoption answers them beside
-// the error; an answer with no such field, a shim of an earlier release's, names none.
+// the error; an answer with no such field, a shim of an earlier release's, names none. An answer
+// the daemon could not act on (shimwire.AdoptWorkingCopyResult.Validate), such as one naming a
+// commit that is not a commit id, is the shim's refusal with the check's reason and no commits:
+// the shim did answer, so the connection stays open and the caller reads it as any other refusal
+// of the adoption.
 func (c *Conn) AdoptWorkingCopy(ctx context.Context, identity runtime.GitIdentity, branch string, timeout time.Duration) (runtime.Adoption, error) {
 	id := rand.Text()
 	frame := shimwire.AdoptWorkingCopy{ID: id, JJUser: identity.Name, JJEmail: identity.Email, TimeoutMs: int(timeout.Milliseconds()), Branch: branch}
@@ -446,6 +450,9 @@ func (c *Conn) AdoptWorkingCopy(ctx context.Context, identity runtime.GitIdentit
 	}
 	switch answer := answer.(type) {
 	case shimwire.AdoptWorkingCopyResult:
+		if err := answer.Validate(); err != nil {
+			return runtime.Adoption{}, c.refusal(shimwire.TypeAdoptWorkingCopy, err.Error(), "")
+		}
 		adoption := runtime.Adoption{EditsCommits: answer.EditsCommits}
 		if answer.OK {
 			return adoption, nil
