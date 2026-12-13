@@ -12,7 +12,7 @@ runs the host go outside the sandbox (setup-bazel's `export-go-env`), so that go
 restored caches. Its envoy builds are:
 
 - the Dispatch server of each of controller-start-omp.test.ts's four open-records cases
-  (packages/envoy-client/test/dispatch-stack.ts, `go build ./cmd/dispatch`);
+  (packages/envoy-client/test/dispatch-stack.ts builds it with `go build ./cmd/dispatch`);
 - in controller-p0-run.test.ts's rig batches (rows T36 and T37), rig.sh's listener build
   (listener_up), its `go run ./internal/dispatch/store/cmd/connections` (connections_needed), the
   Dispatch server of packages/dispatch/e2e/run-server.sh, and the loopback host of
