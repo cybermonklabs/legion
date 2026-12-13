@@ -1,6 +1,7 @@
 kind: Added
 body: |-
-  A task can name repeated steps of a role with distinct agents. In `implementer reviewer
+  A task can name repeated steps of a role, a role the deployment defines included, with
+  distinct agents. In `implementer reviewer
   implementer`, step 3 runs as `implementer-2`, launched once in a session of its own,
   and that agent does the task's retro. Distinct keys work the same way. `register_plan`
   and `default_steps` take these plans; the other base plan refusals stay. The e2e driver

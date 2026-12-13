@@ -5,7 +5,10 @@ body: |-
   its stored agent's claim; the re-role and credential wait give it that step's role, prompt and
   GitHub App. Unkeyed steps keep their own agents, and the owner's acceptance stays on its
   architect's claim. A return resumes the key's session. Existing runs keep their recorded
-  workers and entries, including across an upgrade. The idle reminder and stranded-claim readers
+  workers and entries, including across an upgrade. The record of what a step's agent took of
+  the approved design is kept under that agent's own name (`record.PlaceAgent`), the claim its
+  steps run on; `record.PlaceAgents`, which put a step of another role on that role's own claim,
+  is gone. The idle reminder and stranded-claim readers
   use the step's stored run, not the claim's current role. A lost or forgotten session notice
   identifies the keyed agent and says that each later step uses the fresh session, including
   when the loss happens on its first step. Plan validation already admits keys across roles;

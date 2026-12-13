@@ -4,6 +4,8 @@ body: |-
   implementer:a`. The two steps run as one agent in one claim and session, and a later
   step's task names each earlier report. Moves back between two steps of the same phase
   count under their self-pair, such as `implementing-implementing`, which hooks can name.
+  A hook's `moves` may name each of the 49 moves back that some task's line makes, and the
+  loader refuses the other 13 pairs.
   A hook that watches a move back prompts each role it names at that role's next run after
   the return: its first step at or after the place the move goes to, else its latest step
   before it.
