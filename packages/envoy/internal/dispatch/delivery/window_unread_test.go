@@ -7,9 +7,12 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -94,6 +97,20 @@ func windowUnreadWays() []windowUnreadWay {
 		}
 	}
 	dequeued := func(fake *windowTestGitHub, _ *windowTestCI) { fake.queue, fake.queueRefused = nil, false }
+	ciRead := func(hasRow bool, readErr error) func(*testing.T, *WindowReconcile, *windowTestGitHub, *windowTestCI) {
+		return func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, ci *windowTestCI) {
+			if hasRow {
+				fake.mu.Unlock()
+				err := r.Pass(t.Context())
+				fake.mu.Lock()
+				if err != nil {
+					t.Fatalf("the pass that reads #7's CI record: %v", err)
+				}
+			}
+			ci.set(cistore.State{}, false, readErr)
+		}
+	}
+	ciAnswered := func(_ *windowTestGitHub, ci *windowTestCI) { ci.set(cistore.State{}, true, nil) }
 	return []windowUnreadWay{
 		{name: "a page of its reviews past the bound", number: 20,
 			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, ci *windowTestCI) {
@@ -172,17 +189,33 @@ func windowUnreadWays() []windowUnreadWay {
 			},
 			facts:  map[string]string{mergewindow.UnreadQueue: "GitHub answered an entry of the merge queue with no pull request"},
 			answer: dequeued},
-		{name: "a read of its head's CI record that fails", number: 7,
-			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, ci *windowTestCI) {
-				fake.mu.Unlock()
-				defer fake.mu.Lock()
-				if err := r.Pass(t.Context()); err != nil {
-					t.Fatalf("the pass that reads #7's CI record: %v", err)
-				}
-				ci.set(cistore.State{}, false, errors.New("the CI record could not be read"))
+		{name: "a refused repair while the head row and facts disagree", number: 44,
+			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
+				seedRankedWindowPair(t, t.Context(), r.pool, 44, 45, "main")
+				fake.pulls = []map[string]any{windowTestPullAt(44, "main", "head-44b"), windowTestPull(45, "main")}
+				fake.restForbidden = true
 			},
-			facts:  map[string]string{mergewindow.UnreadChecks: "the read of its head's CI record failed: the CI record could not be read"},
-			answer: func(_ *windowTestGitHub, ci *windowTestCI) { ci.set(cistore.State{}, true, nil) }},
+			facts: map[string]string{mergewindow.UnreadState: "the read of its head row failed: fetch acme/widgets PR #44: the GitHub App cannot read the repository: acme/widgets: status 403: {\"message\":\"Resource not accessible by integration\"}\n"},
+			answer: func(fake *windowTestGitHub, _ *windowTestCI) {
+				fake.restForbidden = false
+				fake.rest[44] = windowRESTPullAt(44, "LINK-1: the work", "main", "head-44b")
+			}},
+		{name: "no CI record of the head without a checks row", number: 7,
+			prepare: ciRead(false, nil),
+			facts:   map[string]string{mergewindow.UnreadChecks: "no CI record of the head"},
+			answer:  ciAnswered},
+		{name: "no CI record of the head with a checks row", number: 7,
+			prepare: ciRead(true, nil),
+			facts:   map[string]string{mergewindow.UnreadChecks: "no CI record of the head"},
+			answer:  ciAnswered},
+		{name: "a CI record read that fails without a checks row", number: 7,
+			prepare: ciRead(false, errors.New("the CI record could not be read")),
+			facts:   map[string]string{mergewindow.UnreadChecks: "the read of its head's CI record failed: the CI record could not be read"},
+			answer:  ciAnswered},
+		{name: "a CI record read that fails with a checks row", number: 7,
+			prepare: ciRead(true, errors.New("the CI record could not be read")),
+			facts:   map[string]string{mergewindow.UnreadChecks: "the read of its head's CI record failed: the CI record could not be read"},
+			answer:  ciAnswered},
 		{name: "a refresh that stopped before it read an approval", number: 30,
 			prepare: func(t *testing.T, r *WindowReconcile, _ *windowTestGitHub, _ *windowTestCI) {
 				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 30, "main")
@@ -273,14 +306,17 @@ func windowOpenFactsOf(t *testing.T, r *WindowReconcile, n int) *WindowFacts {
 var windowGitHubFacts = []string{mergewindow.UnreadState, mergewindow.UnreadReviews, mergewindow.UnreadStack,
 	mergewindow.UnreadQueue, mergewindow.UnreadApprovalCheck}
 
-// Each way a read of the reconcile leaves a fact of a pull request unread records the answer that
-// left it so with the name of the fact, where the loader gives it to the window beside the fact,
-// and writes one WARN line for the pull request with the repository, the number and, under unread,
-// each fact with the whole answer. The facts row keeps an answer without the request id GitHub asks
-// to be quoted, so one failure at each pass stores one text. The next complete pass, whose reads
-// GitHub answers, takes each fact and its answer away. Negative controls: a mark written with no
-// answer, as main writes each, fails its row at the stored answer; an answer stored against another
-// fact fails it at that fact; a mark with no WARN line fails it at the log.
+func windowReadinessOf(t *testing.T, r *WindowReconcile, number int) mergewindow.Readiness {
+	t.Helper()
+	pr := windowPullRequest(windowFactsOf(t, r, number))
+	for i := range pr.Approvals {
+		if pr.Approvals[i].Commit == pr.Head {
+			pr.Approvals[i].Proof.Ready = true
+		}
+	}
+	return mergewindow.Ready(pr, nil, mergewindow.ApprovalCheck{})
+}
+
 func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 	t.Parallel()
 	for _, way := range windowUnreadWays() {
@@ -299,6 +335,22 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 				}
 				if !slices.Contains(facts.Unread, fact) || facts.UnreadCauses[fact] != stored {
 					t.Errorf("#%d's %s after the read: unread %v, answer %q; want it unread for %q", way.number, fact, facts.Unread, facts.UnreadCauses[fact], stored)
+				}
+			}
+			if way.number == 44 {
+				pull := windowFactsOf(t, r, 44)
+				if pull.Head.HeadSHA != "head-44" || pull.Facts.HeadSHA != "head-44b" {
+					t.Fatalf("the refused repair did not leave the two heads apart: head=%s, facts=%s", pull.Head.HeadSHA, pull.Facts.HeadSHA)
+				}
+			}
+			if cause, ok := way.facts[mergewindow.UnreadState]; ok {
+				if ready := windowReadinessOf(t, r, way.number); ready.Cause != cause {
+					t.Errorf("state readiness lost its failure: %+v, want %q", ready, cause)
+				}
+			}
+			if cause, ok := way.facts[mergewindow.UnreadChecks]; ok {
+				if ready := windowReadinessOf(t, r, way.number); ready.Unread != "the checks of #7 at head-7" || ready.Cause != cause {
+					t.Errorf("checks readiness = %+v, want the unread checks and %q", ready, cause)
 				}
 			}
 			for fact := range facts.UnreadCauses {
@@ -321,6 +373,50 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 					t.Errorf("the log's answer for #%d's %s = %v, want %q", way.number, fact, unread[fact], answer)
 				}
 			}
+			if way.name == "a refresh that stopped before it read an approval" {
+				const want = "the refresh stopped before it read them: a later refresh stopped."
+				for _, requestID := range []string{"REFRESH-A", "REFRESH-B"} {
+					ctx, cancel := context.WithCancelCause(t.Context())
+					cancel(fmt.Errorf("a later refresh stopped. Please include `%s` when reporting this issue.", requestID))
+					_ = r.Refresh(ctx)
+					if got := windowOpenFactsOf(t, r, way.number).UnreadCauses[mergewindow.UnreadReviews]; got != want {
+						t.Errorf("the later refresh kept %q, want %q", got, want)
+					}
+				}
+				later := logtest.JSONLines(t, logs.Lines("dispatch: merge window reconcile: a pull request's facts are left unread"))
+				if len(later) != 3 {
+					t.Errorf("three canceled refreshes logged %d unread rows, want three", len(later))
+				}
+			}
+			if _, ok := way.facts[mergewindow.UnreadChecks]; ok {
+				const want = "the read of its head's CI record failed: a later CI read failed."
+				for _, requestID := range []string{"CI-REQUEST-A", "CI-REQUEST-B"} {
+					ci.set(cistore.State{}, false, fmt.Errorf("a later CI read failed. Please include `%s` when reporting this issue.", requestID))
+					if err := r.Pass(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					if ready := windowReadinessOf(t, r, way.number); ready.Cause != want {
+						t.Errorf("CI readiness after request %s = %+v, want %q", requestID, ready, want)
+					}
+					var stored string
+					if err := r.pool.QueryRow(t.Context(), `select unread_causes->>'checks@head-7' from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&stored); err != nil {
+						t.Fatal(err)
+					}
+					if stored != want {
+						t.Errorf("stored CI reason after request %s = %q, want %q", requestID, stored, want)
+					}
+				}
+				laterLines := logtest.JSONLines(t, logs.Lines("dispatch: merge window reconcile: a pull request's facts are left unread"))
+				if len(laterLines) != 3 {
+					t.Fatalf("the three CI reads logged %d unread rows, want three: %s", len(laterLines), logs.String())
+				}
+				for i, requestID := range []string{"CI-REQUEST-A", "CI-REQUEST-B"} {
+					unread, _ := laterLines[i+1]["unread"].(map[string]any)
+					if answer, _ := unread[mergewindow.UnreadChecks].(string); !strings.Contains(answer, requestID) {
+						t.Errorf("CI read %d's log lost its whole answer: %v", i+2, unread)
+					}
+				}
+			}
 
 			fake.mu.Lock()
 			way.answer(fake, ci)
@@ -336,6 +432,137 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a CI failure belongs only to the head read", func(t *testing.T) {
+		t.Parallel()
+		ci := &windowTestCI{present: false, err: errors.New("an older head's CI read failed")}
+		r, fake := newWindowTestReconcile(t, ci)
+		if err := r.Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if ready := windowReadinessOf(t, r, 7); ready.Cause != "the read of its head's CI record failed: an older head's CI read failed" {
+			t.Fatalf("readiness at the failed head = %+v", ready)
+		}
+		if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{
+			Repo: "acme/widgets", Number: 7, HeadSHA: "head-7b", HeadRef: "branch-7", BaseRef: "main", State: "open",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if facts := windowOpenFactsOf(t, r, 7); facts.UnreadCauses[mergewindow.UnreadChecks] != "" {
+			t.Errorf("a new head inherited the older head's CI failure: %+v", facts)
+		}
+		fake.mu.Lock()
+		fake.pulls = []map[string]any{windowTestPullAt(7, "main", "head-7b")}
+		fake.mu.Unlock()
+		ci.set(cistore.State{}, true, nil)
+		if err := r.Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if ready := windowReadinessOf(t, r, 7); !ready.Ready || ready.Cause != "" {
+			t.Errorf("readiness after the successful new-head read = %+v", ready)
+		}
+		var stored map[string]string
+		if err := r.pool.QueryRow(t.Context(), `select unread_causes from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if len(stored) != 0 {
+			t.Errorf("the successful read kept an older head's failure: %v", stored)
+		}
+	})
+	t.Run("a later read replaces the failure reason", func(t *testing.T) {
+		t.Parallel()
+		ways := windowUnreadWays()
+		way := ways[slices.IndexFunc(ways, func(w windowUnreadWay) bool { return w.name == "a page of its reviews GitHub refuses" })]
+		r, fake, _, _ := way.start(t)
+		way.leave(t, r)
+		if ready := windowReadinessOf(t, r, 20); ready.Cause != "the read of page 2 of its reviews failed: window GraphQL FORBIDDEN: Resource not accessible by integration" {
+			t.Fatalf("readiness after the first failure = %+v", ready)
+		}
+		fake.mu.Lock()
+		fake.reviewsRefused, fake.reviewsGone = false, true
+		fake.mu.Unlock()
+		if err := r.Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		const want = "GitHub answered no pull request for page 2 of its reviews"
+		if ready := windowReadinessOf(t, r, 20); ready.Unread != "the reviews of #20" || ready.Cause != want {
+			t.Errorf("readiness after the different failure = %+v, want the newest reason %q", ready, want)
+		}
+		var stored string
+		if err := r.pool.QueryRow(t.Context(), `select unread_causes->>'reviews' from pull_request_window_facts where repo = 'acme/widgets' and number = 20`).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if stored != want {
+			t.Errorf("stored reason after the different failure = %q, want %q", stored, want)
+		}
+	})
+	t.Run("another request ID leaves the stored reason unchanged", func(t *testing.T) {
+		t.Parallel()
+		ways := windowUnreadWays()
+		way := ways[slices.IndexFunc(ways, func(w windowUnreadWay) bool { return w.name == "a read of the merge queue GitHub refuses" })]
+		r, fake, _, logs := way.start(t)
+		way.leave(t, r)
+		const want = "the read of the merge queue failed: window GraphQL INTERNAL: Something went wrong while executing your query."
+		for _, requestID := range []string{windowTestRequestID, "ANOTHER-REQUEST-ID"} {
+			if requestID != windowTestRequestID {
+				fake.mu.Lock()
+				fake.requestID = requestID
+				fake.mu.Unlock()
+				way.leave(t, r)
+			}
+			var stored string
+			if err := r.pool.QueryRow(t.Context(), `select unread_causes->>'queue' from pull_request_window_facts where repo = 'acme/widgets' and number = 25`).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if stored != want {
+				t.Errorf("stored reason for request %s = %q, want %q", requestID, stored, want)
+			}
+			if ready := windowReadinessOf(t, r, 25); ready.Unread != "the queue of #25" || ready.Cause != want {
+				t.Errorf("readiness for request %s = %+v, want the unchanged normalized reason", requestID, ready)
+			}
+		}
+		lines := logtest.JSONLines(t, logs.Lines("dispatch: merge window reconcile: a pull request's facts are left unread"))
+		if len(lines) != 2 {
+			t.Fatalf("the two failed passes logged %d unread rows, want two: %s", len(lines), logs.String())
+		}
+		for i, requestID := range []string{windowTestRequestID, "ANOTHER-REQUEST-ID"} {
+			unread, _ := lines[i]["unread"].(map[string]any)
+			if answer, _ := unread[mergewindow.UnreadQueue].(string); !strings.Contains(answer, requestID) {
+				t.Errorf("pass %d's log lost its whole answer: %v", i+1, unread)
+			}
+		}
+	})
+	t.Run("an answering event ends the state failure's lifetime", func(t *testing.T) {
+		t.Parallel()
+		ways := windowUnreadWays()
+		way := ways[slices.IndexFunc(ways, func(w windowUnreadWay) bool { return w.name == "a direct read GitHub answers no pull request for" })]
+		r, _, _, _ := way.start(t)
+		way.leave(t, r)
+		if ready := windowReadinessOf(t, r, 21); !strings.Contains(ready.Cause, "Could not resolve to a PullRequest") {
+			t.Fatalf("state readiness after the failed read = %+v", ready)
+		}
+		recordWindowPayload(t, t.Context(), r.pool, map[string]any{
+			"kind": "pr", "action": "ready_for_review", "number": "21", "head_sha": "head-21", "base_ref": "main",
+		})
+		facts := windowOpenFactsOf(t, r, 21)
+		if slices.Contains(facts.Unread, mergewindow.UnreadState) || facts.UnreadCauses[mergewindow.UnreadState] != "" {
+			t.Fatalf("the event did not answer the state: %+v", facts)
+		}
+		var cause *string
+		if err := r.pool.QueryRow(t.Context(), `select unread_causes->>'state' from pull_request_window_facts where repo = 'acme/widgets' and number = 21`).Scan(&cause); err != nil {
+			t.Fatal(err)
+		}
+		if cause != nil {
+			t.Errorf("the answering event kept the stored state failure: %q", *cause)
+		}
+		if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{
+			Repo: "acme/widgets", Number: 21, HeadSHA: "head-21b", HeadRef: "branch-21", BaseRef: "main", State: "open",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if ready := windowReadinessOf(t, r, 21); ready.Unread != "the state of #21 at head-21" || ready.Cause != "" {
+			t.Errorf("readiness after the later head move = %+v, want unread state with no earlier failure", ready)
+		}
+	})
 }
 
 // A complete pass whose reads GitHub answers reads again each fact of an open pull request that an
@@ -350,6 +577,16 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 // fails its neighbour's row.
 func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 	t.Parallel()
+	priorReadAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	seedPriorReadAt := func(t *testing.T, r *WindowReconcile) {
+		t.Helper()
+		if _, err := r.pool.Exec(t.Context(), `
+			insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+			values ('acme/widgets', 'main', 'base', '{CodeQL,ci-ok}', $1)
+			on conflict (repo) do update set read_at = excluded.read_at`, priorReadAt); err != nil {
+			t.Fatalf("seed the prior complete-read timestamp: %v", err)
+		}
+	}
 	type row struct {
 		windowUnreadWay
 		failing int // a pull request whose read fails in the pass that answers the others
@@ -405,6 +642,7 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 			fake.mu.Lock()
 			row.answer(fake, ci)
 			fake.mu.Unlock()
+			seedPriorReadAt(t, r)
 			err := r.Pass(t.Context())
 			if (err != nil) != (row.failing != 0) {
 				t.Fatalf("the pass whose reads GitHub answers = %v; want an error only for #%d's read", err, row.failing)
@@ -412,6 +650,16 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 			read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
 			if err != nil {
 				t.Fatal(err)
+			}
+			if read.Repository == nil {
+				t.Fatal("the repository lost its prior complete-read record")
+			}
+			if row.failing != 0 {
+				if !read.Repository.ReadAt.Equal(priorReadAt) {
+					t.Errorf("the pass with #%d's failed read advanced read_at to %s, want %s", row.failing, read.Repository.ReadAt, priorReadAt)
+				}
+			} else if !read.Repository.ReadAt.After(priorReadAt) {
+				t.Errorf("the clean answering pass left read_at at %s, want it after %s", read.Repository.ReadAt, priorReadAt)
 			}
 			for _, p := range read.PullRequests {
 				if p.Head.Number == row.failing || p.Facts == nil {
@@ -425,4 +673,41 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a rate-limited listed neighbour starts no retained read", func(t *testing.T) {
+		t.Parallel()
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		ctx := t.Context()
+		seedRankedWindowPair(t, ctx, r.pool, 44, 45, "main")
+		seedWindowSubject(t, ctx, r.pool, 21, "LINK-2", "main", "head-21")
+		fake.mu.Lock()
+		fake.pulls = []map[string]any{windowTestPullAt(44, "main", "head-44b"), windowTestPull(45, "main")}
+		fake.direct[21] = windowTestPull(21, "main")
+		fake.restRateLimited = true
+		fake.mu.Unlock()
+		seedPriorReadAt(t, r)
+		if err := r.Pass(ctx); err == nil {
+			t.Fatal("the rate-limited repository read succeeded")
+		} else if _, limited := githubapp.AsRateLimit(err); !limited {
+			t.Fatalf("the repository read failed without GitHub's rate limit: %v", err)
+		}
+		read, err := ReadWindow(ctx, r.pool, "acme/widgets")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read.Repository == nil {
+			t.Fatal("the rate-limited pass lost the prior complete-read record")
+		}
+		if !read.Repository.ReadAt.Equal(priorReadAt) {
+			t.Errorf("the rate-limited pass advanced read_at to %s, want %s", read.Repository.ReadAt, priorReadAt)
+		}
+		fake.mu.Lock()
+		directReads := fake.directReads
+		fake.mu.Unlock()
+		if directReads != 0 {
+			t.Errorf("the rate-limited repository started %d retained direct reads, want none", directReads)
+		}
+		if facts := windowFactsOf(t, r, 21).Facts; len(facts.Unread) != 0 || len(facts.UnreadCauses) != 0 {
+			t.Errorf("the rate-limited neighbour changed #21's facts: %+v", facts)
+		}
+	})
 }

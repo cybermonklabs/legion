@@ -73,6 +73,9 @@ type pullRequestPayload struct {
 	MergeCommitSHA *string       `json:"merge_commit_sha"`
 	Additions      int           `json:"additions"`
 	Deletions      int           `json:"deletions"`
+	// ChangedFiles is how many files the change touches, which a listing of its files that GitHub
+	// cut short holds fewer of (FetchPullRequestEnd).
+	ChangedFiles int `json:"changed_files"`
 	// Locked reports whether GitHub locked the pull request conversation.
 	Locked bool `json:"locked"`
 	Head   struct {
@@ -177,9 +180,12 @@ func fetchPullRequestPayload(ctx context.Context, waits pageClock, client *githu
 		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w", owner, repo, number, err)
 	}
 	if status == http.StatusNotFound || status == http.StatusGone {
-		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w (status %d)", owner, repo, number, ErrPullRequestNotFound, status)
+		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w: %w", owner, repo, number, ErrPullRequestNotFound, &githubapp.StatusError{Status: status, Body: string(body)})
 	}
 	if err := githubapp.CheckRepositoryResponse(status, header, body, owner+"/"+repo, pullPath); err != nil {
+		if errors.Is(err, githubapp.ErrRepositoryUnreadable) {
+			err = fmt.Errorf("%w: %w", err, &githubapp.StatusError{Status: status, Body: string(body)})
+		}
 		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w", owner, repo, number, err)
 	}
 	var payload pullRequestPayload

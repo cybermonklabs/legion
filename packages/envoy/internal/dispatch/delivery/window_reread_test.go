@@ -14,19 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A pull request whose reviews a complete pass could not read is read again by the next complete
-// pass, with no event on it or on the pull request it holds, and the evaluator judges the
-// dependent again from the wake that pass's writes send, its clock short of
-// mergewindow.PassInterval after its last pass. #8 (ACME-1, P1) and #7 (ACME-2, P2) are approved
-// and change s.txt each, so the evaluator's first pass holds #7 by #8. A pass in which GitHub
-// answers no pull request for the second page of #8's reviews leaves them unread, and the
-// evaluator's next pass, which that pass's wake starts 2 seconds after its last one began, posts
-// #7 Not judged on #8's reviews, the title naming the fact and the summary GitHub's answer. The
-// pass after it reads #8 whole, and the wake of its writes has #7 held by #8 again.
-//
-// Negative controls: a pass that sends no notification from its writes leaves the evaluator
-// waiting for its period, and the wait for its gap gives up; a pass that skips the read of #8, or
-// keeps #8's mark after the read that answers it, leaves #7 Not judged at the end.
+// Setup finishes before LISTEN so no earlier publication or reconcile wake can stand in for
+// the successful read's notification.
 func TestWindowReconcileReadsAnUnreadPullRequestAgain(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -42,6 +31,17 @@ func TestWindowReconcileReadsAnUnreadPullRequestAgain(t *testing.T) {
 	h.Settle(8, eight)
 	h.Settle(7, seven)
 	h.Reconcile()
+	h.Pass()
+	h.GitHub.Edit(8, func(p *mergewindowtest.Pull) { p.MoreReviewPages = true })
+	h.Reconcile()
+	h.Pass()
+	unread, ok := h.GitHub.LatestCheckRun(seven)
+	if !ok || unread.Title != "Not judged: the reviews of #8" {
+		t.Fatalf("#7 before the successful read = %+v, want Not judged on #8's reviews", unread)
+	}
+	if answer := "the reviews of #8 (GitHub answered no pull request for page 2 of its reviews)"; !strings.Contains(unread.Summary, answer) {
+		t.Fatalf("#7's unread summary = %q, want %q", unread.Summary, answer)
+	}
 
 	evaluatorClock := clocktest.New(time.Now())
 	h.Evaluator.Clock = evaluatorClock
@@ -67,36 +67,17 @@ func TestWindowReconcileReadsAnUnreadPullRequestAgain(t *testing.T) {
 	testwait.Receive(t, "the hub's wake once its LISTEN succeeded", wake)
 	go func() { defer close(runDone); mergewindow.Run(ctx, h.Evaluator, lease, wake) }()
 
-	// posted waits for the evaluator's newest run at #7's head to be titled title.
-	posted := func(what, title string) mergewindowtest.PostedCheckRun {
-		t.Helper()
-		return testwait.Until(t, what, func() (mergewindowtest.PostedCheckRun, bool) {
-			run, ok := h.GitHub.LatestCheckRun(seven)
-			return run, ok && run.Title == title
-		})
-	}
-	// woken moves the evaluator's clock to the end of the gap it keeps after the pass that began
-	// at last, once a wake has armed it, and answers that moment.
-	woken := func(what string, last time.Time) time.Time {
-		t.Helper()
-		gap := last.Add(2 * time.Second)
-		evaluatorClock.AwaitArmedAt(t, what, gap)
-		evaluatorClock.Set(gap)
-		return gap
-	}
-
-	posted("the evaluator's first pass holds #7 by #8", "Held by #8")
-
-	h.GitHub.Edit(8, func(p *mergewindowtest.Pull) { p.MoreReviewPages = true })
-	h.Reconcile()
-	second := woken("the evaluator's gap after the wake of the pass that left #8's reviews unread", start)
-	run := posted("the evaluator's pass after #8's reviews went unread", "Not judged: the reviews of #8")
-	if answer := "the reviews of #8 (GitHub answered no pull request for page 2 of its reviews)"; !strings.Contains(run.Summary, answer) {
-		t.Fatalf("#7's run after #8's reviews went unread = %+v, want its summary to name %q", run, answer)
-	}
+	evaluatorClock.AwaitArmedWhere(t, "the unchanged unread snapshot waiting only for its periodic pass", func(armed []time.Time) bool {
+		return len(armed) == 1 && armed[0].Equal(start.Add(mergewindow.PassInterval))
+	})
 
 	h.GitHub.Edit(8, func(p *mergewindowtest.Pull) { p.MoreReviewPages = false })
 	h.Reconcile()
-	woken("the evaluator's gap after the wake of the pass that read #8 whole", second)
-	posted("the evaluator's pass after #8 was read whole", "Held by #8")
+	gap := start.Add(2 * time.Second)
+	evaluatorClock.AwaitArmedAt(t, "the successful read's notification arming the evaluator's gap", gap)
+	evaluatorClock.Set(gap)
+	testwait.Until(t, "the evaluator's pass after #8 was read whole", func() (mergewindowtest.PostedCheckRun, bool) {
+		run, ok := h.GitHub.LatestCheckRun(seven)
+		return run, ok && run.Conclusion == "failure" && run.Title == "Held by #8"
+	})
 }

@@ -148,6 +148,12 @@ type HeadVerdict struct {
 // While places are short, the list is in the order the cap gives them places (admit); else it is
 // in the order of the heads.
 type Evaluation struct {
+	// Judgement is issued inside the evaluator's lease only when the bot wants
+	// metadata. It is zero for pure evaluations, mode-off repos and allocation
+	// failures; that does not invalidate the window's Heads or Admissions.
+	Judgement int64
+	// PassAt is read from the database with Judgement in the same statement.
+	PassAt     time.Time
 	Heads      []HeadVerdict
 	Admissions []Admission
 }
@@ -353,7 +359,7 @@ func (w *window) walk(i int, byHeadRef map[string]int) ([]int, map[int]bool) {
 // alone; and its state is not read (unread), so a lower-ranked pull request whose change conflicts
 // with it gets no new success. That holds unless GitHub answers it CONFLICTING at its head and
 // base: outside the queue, Ready refuses it on that conflict before it reads its reviews
-// (approvalReadiness), so it holds nothing, and a lower-ranked pull request whose change conflicts
+// (ApprovalReadiness), so it holds nothing, and a lower-ranked pull request whose change conflicts
 // with it can get a success.
 func (w *window) subject(i int) bool {
 	p := w.prs[i]
@@ -403,7 +409,7 @@ func (w *window) holder(i int) bool {
 // whatever else is unread.
 func (w *window) unread(i int) bool {
 	p := w.prs[i]
-	maybe := p.Queued || w.approvalEvidence(p) || queuePlaceUnread(p)
+	maybe := p.Queued || w.approvalEvidence(p) || QueuePlaceUnread(p)
 	return maybe && (w.readiness[i].Unread != "" || w.readiness[i].Ready && !w.trunkKnown[i])
 }
 
@@ -419,7 +425,7 @@ func (w *window) queueHolder(i int) bool {
 // read.
 func (w *window) queueUnread(i int) bool {
 	p := w.prs[i]
-	return w.mayLandOnDefault(i) && (queuePlaceUnread(p) || w.queued(i) && !w.trunkKnown[i])
+	return w.mayLandOnDefault(i) && (QueuePlaceUnread(p) || w.queued(i) && !w.trunkKnown[i])
 }
 
 // queueEntry is whether pull request q is a confirmed or unread entry of the merge queue: it is
@@ -634,21 +640,19 @@ type judgement struct {
 	lowerLayer    int
 }
 
-// facts collects unread facts in the order found, each once, with the answer of the read that
-// left each one unread (causes, by the fact), where one is recorded.
+// Preserve discovery order so shared-head aggregation does not reorder displayed facts.
 type facts struct {
 	names  []string
 	causes map[string]string
 }
 
-// factOf is facts that hold fact alone, with its cause.
 func factOf(fact, cause string) facts {
 	var f facts
 	f.add(fact, cause)
 	return f
 }
 
-// add adds fact once, keeping the first cause given for it.
+// Shared-head aggregation must not replace a fact's first recorded cause.
 func (f *facts) add(fact, cause string) {
 	if fact == "" {
 		return
@@ -664,47 +668,46 @@ func (f *facts) add(fact, cause string) {
 	}
 }
 
-// merge adds each fact of g, with its cause.
 func (f *facts) merge(g facts) {
 	for _, fact := range g.names {
 		f.add(fact, g.causes[fact])
 	}
 }
 
-// unreadFact is what of pull request q, whose state is unread (stateUnread), was not read, and
-// the answer of the read that left it unread where one is recorded: the fact its readiness names
-// where q may hold by its rank (unread), else its stack where its trunk was not read, else its
-// queue place.
+// A dependent names the same readiness fact and cause as the pull request it waits on.
 func (w *window) unreadFact(q int) (string, string) {
 	p := w.prs[q]
 	switch {
 	case w.unread(q) && w.readiness[q].Unread != "":
 		return w.readiness[q].Unread, w.readiness[q].Cause
-	case w.unread(q) || !queuePlaceUnread(p):
+	case w.unread(q) || !QueuePlaceUnread(p):
 		return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
 	}
 	return fmt.Sprintf("the queue of #%d", p.Number), p.UnreadCauses[UnreadQueue]
 }
 
 // judge is subject i's verdict before subjects at a shared head are combined. A subject of a
-// repository unread past GitHubReadBound (Snapshot.GiveWay) gives way before any rule that holds
-// it is read, so no hold applies then; one unread within the bound, a repository not read yet, is
-// Not judged; a queued one stays queued either way.
+// repository unread past GitHubReadBound (Snapshot.GiveWay) gives way regardless of any hold,
+// with the repository's unread-since text first so the title remains stable. A repository not
+// read yet is Not judged within the bound; a queued subject stays queued either way.
 func (w *window) judge(i int, a Answers) judgement {
 	p := w.prs[i]
 	if w.queued(i) {
 		return judgement{kind: Queued}
 	}
-	switch {
-	case w.s.GiveWay:
-		return judgement{kind: GivesWay, unread: factOf(w.s.Unread, ""), subjectUnread: true}
-	case w.s.Unread != "":
+	if w.s.Unread != "" && !w.s.GiveWay {
 		return judgement{kind: NotJudged, unread: factOf(w.s.Unread, ""), subjectUnread: true}
 	}
-	if !w.trunkKnown[i] || w.chain[i] == nil {
-		return judgement{kind: NotJudged, unread: factOf(fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]), subjectUnread: true}
-	}
 	var unread facts
+	unreadKind := NotJudged
+	if w.s.GiveWay {
+		unreadKind = GivesWay
+		unread.add(w.s.Unread, "")
+	}
+	if !w.trunkKnown[i] || w.chain[i] == nil {
+		unread.add(fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack])
+		return judgement{kind: unreadKind, unread: unread, subjectUnread: true}
+	}
 	if !p.Rank.Known {
 		reason := p.Rank.Unread
 		if reason == "" {
@@ -742,7 +745,9 @@ func (w *window) judge(i int, a Answers) judgement {
 			// holder's state not read, is what is missing.
 			ranks := w.runRanks(i, q.x)
 			if !q.queueHead && (w.queueHolder(q.q) || w.holder(q.q) && w.outranks(q.q, ranks)) {
-				holders = append(holders, Holder{Number: other.Number, Layer: x.Number, Files: slices.Clone(answer.Files)})
+				if !w.s.GiveWay {
+					holders = append(holders, Holder{Number: other.Number, Layer: x.Number, Files: slices.Clone(answer.Files)})
+				}
 				continue
 			}
 			if q.byRank {
@@ -755,6 +760,8 @@ func (w *window) judge(i int, a Answers) judgement {
 		}
 	}
 	switch {
+	case w.s.GiveWay:
+		return judgement{kind: GivesWay, unread: unread, subjectUnread: true}
 	case len(holders) > 0:
 		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread}
 	case len(unread.names) > 0:

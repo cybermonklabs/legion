@@ -7,11 +7,11 @@
 -- column keeps the answer that left a fact so, which each status that waits on the fact names
 -- (mergewindow.Readiness.Cause), beside the fact:
 --   unread_causes  a jsonb object: for each fact of unread that a read left unread with an answer,
---                  the fact's name and that answer, and under checks@<head> the error of the last
---                  read of that head's CI record that failed. Each statement that edits unread edits
---                  it too (delivery.unreadSet): a mark puts in the answer it was given for each fact
---                  it adds, and an edit that clears a fact takes that fact's answer out. A read of
---                  the CI record that answers, or finds no record, takes its head's error out.
+--                  the fact's name and that answer, and under checks@<head> the reason the last
+--                  read of that head's CI record failed or found no record. Each statement that
+--                  edits unread edits it too (delivery.unreadSet): a mark puts in the answer it
+--                  was given for each fact it adds, and an edit that clears a fact takes that
+--                  fact's answer out. A successful CI record read takes its head's reason out.
 -- A null is no answer recorded.
 --
 -- The column is nullable with no default and no check, so the ALTER writes only the catalog.

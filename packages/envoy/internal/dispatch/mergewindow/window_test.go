@@ -1111,7 +1111,7 @@ func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 	t.Parallel()
 	const (
 		reviews = "GitHub answered no pull request for page 2 of its reviews"
-		checks  = "the listener holds no CI record of its head"
+		checks  = "no CI record of the head"
 		stack   = "GitHub answered FORBIDDEN: Resource not accessible by integration"
 		queue   = "the read of the merge queue failed: window GraphQL INTERNAL: Something went wrong while executing your query."
 	)
@@ -1167,6 +1167,41 @@ func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 			}
 		})
 	}
+	t.Run("give-way keeps each unread fact and its cause after the unread-since text", func(t *testing.T) {
+		t.Parallel()
+		s := window(
+			pull(1, issueRank(2, "ACME", "M"), func(p *mergewindow.PullRequest) {
+				p.Unread = []string{mergewindow.UnreadChecks}
+				p.UnreadCauses = map[string]string{mergewindow.UnreadChecks: checks}
+			}),
+			pull(2, issueRank(1, "ACME", "A"), func(p *mergewindow.PullRequest) {
+				p.Unread = []string{mergewindow.UnreadReviews}
+				p.UnreadCauses = map[string]string{mergewindow.UnreadReviews: long}
+			}),
+			pull(3, issueRank(3, "ACME", "A"), func(p *mergewindow.PullRequest) {
+				p.Approvals = nil
+				p.Unread = []string{mergewindow.UnreadQueue}
+				p.UnreadCauses = map[string]string{mergewindow.UnreadQueue: queue}
+			}),
+			pull(4, issueRank(0, "ACME", "A"), func(p *mergewindow.PullRequest) {
+				p.BaseRef = "feature"
+				p.Unread = []string{mergewindow.UnreadStack}
+				p.UnreadCauses = map[string]string{mergewindow.UnreadStack: stack}
+			}),
+		)
+		s.Unread, s.GiveWay = "GitHub not read since 2026-11-29T11:44:00Z", true
+		verdicts := mergewindow.Evaluate(s, nil).Heads
+		requireKind(t, verdicts, 1, mergewindow.GivesWay, "Could not judge, holds nothing: GitHub not read since 2026-11-29T11:44:00Z")
+		head, _ := verdictOf(t, verdicts, 1)
+		want := "Not read: GitHub not read since 2026-11-29T11:44:00Z; " +
+			"the checks of #1 at h1 (" + checks + "); " +
+			"the reviews of #2 (" + strings.Repeat("a", 199) + "b…); " +
+			"the queue of #3 (" + queue + "); " +
+			"the stack of #4 (" + stack + ")."
+		if !strings.Contains(head.Summary, want) {
+			t.Fatalf("the give-way summary = %q, want %q", head.Summary, want)
+		}
+	})
 }
 
 func TestMergeGroupNeedsNoRead(t *testing.T) {
