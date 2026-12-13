@@ -88,6 +88,9 @@ type identifierInventoryEntry struct {
 		Status int `json:"status"`
 	} `json:"ordinary"`
 	Boundary string `json:"boundary"`
+	// Unreachable is whether no credential of the entry's branch reaches its field's read on the
+	// mounted route; NoControl names the evidence.
+	Unreachable bool `json:"unreachable"`
 }
 
 // named is how a failure names the entry: its route, field and branch.
@@ -112,9 +115,13 @@ func readIdentifierInventory(t *testing.T) identifierInventoryDocument {
 }
 
 const (
-	// keyedRefusalBrokerToken is a broker-issued token acting for alice under brokerTestSession,
-	// whose own session a request's act may name with a CR after it.
+	// keyedRefusalBrokerToken is a broker-issued token of a confirmed box sign-in, acting for
+	// alice under brokerTestSession with person and approve, whose own session a request's act may
+	// name with a CR after it.
 	keyedRefusalBrokerToken = "lone-cr-keyed-broker-token"
+	// keyedRefusalApproveOnlyToken is the broker-issued token that holds approve alone, bound to
+	// the same key: the broker token a route that creates or approves a credential admits.
+	keyedRefusalApproveOnlyToken = "lone-cr-keyed-approve-only-token"
 	// keyedRefusalDaemonToken is the broker-issued token of brokerTestProject's Legion daemon, the
 	// one credential that publishes that project's controller.
 	keyedRefusalDaemonToken = "lone-cr-keyed-daemon-token"
@@ -147,6 +154,7 @@ func newKeyedRefusalRig(t *testing.T) *keyedRefusalRig {
 		approveToken: personalTokenOwnedBy(t, tour.database, "alice", model.ScopePerson, model.ScopeApprove),
 	}
 	tour.brokerTokens.Says(keyedRefusalBrokerToken, signInApproveAnswer(rig.broker.jkt))
+	tour.brokerTokens.Says(keyedRefusalApproveOnlyToken, approveOnlyAnswer(rig.broker.jkt))
 	tour.brokerTokens.Says(keyedRefusalDaemonToken, liveDaemonToken(rig.daemon.jkt))
 	for _, route := range tour.served.routes() {
 		rig.mounted[route.Method+" "+route.Pattern] = route
@@ -431,14 +439,20 @@ func (rig *keyedRefusalRig) digestOf(t *testing.T, route apiRoute, request tourR
 	return requestDigestOf(t, sending, route.Pattern)
 }
 
-// freshKeys sends each keyed refusal of the inventory under a key of its own (freshKey).
+// freshKeys sends each keyed refusal of the inventory under a key of its own (freshKey). An entry
+// no credential of its branch can reach sends no request, and the run names it.
 func (rig *keyedRefusalRig) freshKeys(t *testing.T, inventory identifierInventoryDocument) {
 	byID := map[string]identifierInventoryEntry{}
 	for _, entry := range inventory.Entries {
 		byID[entry.ID] = entry
 	}
+	var unreachable []string
 	for _, entry := range inventory.Entries {
 		if entry.Class != "refuses" || !entry.Keyed {
+			continue
+		}
+		if entry.Unreachable {
+			unreachable = append(unreachable, entry.ID)
 			continue
 		}
 		t.Run(entry.ID, func(t *testing.T) {
@@ -449,6 +463,7 @@ func (rig *keyedRefusalRig) freshKeys(t *testing.T, inventory identifierInventor
 			rig.freshKey(t, entry, expectedRefusal(t, entry, byID), base)
 		})
 	}
+	t.Logf("%d keyed refusals no credential of their branch reaches send no request: %s", len(unreachable), strings.Join(unreachable, ", "))
 }
 
 // expectedRefusal is the entry whose refusal a request of entry's lone-CR form is answered: the

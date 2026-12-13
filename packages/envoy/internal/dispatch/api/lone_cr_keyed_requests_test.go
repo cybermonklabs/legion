@@ -234,6 +234,7 @@ var keyedRefusalOwnBases = map[string]keyedRefusalBase{
 	"PATCH /api/v2/me/marks/{kind}/{id}":                           marksBase,
 	"PATCH /api/v1/asks/{id}":                                      rewordBase,
 	"PATCH /api/v2/asks/{id}":                                      rewordBase,
+	"PUT /api/v2/asks/{id}/state":                                  askStateBase,
 }
 
 // keyedRefusalOwner makes the object request writes the session's own: the author of the post or
@@ -263,13 +264,6 @@ var keyedRefusalOwners = map[string]keyedRefusalOwner{
 		`update message_deliveries set session_id = $2 where message_id = $1::uuid`, "id"),
 	"POST /api/v2/messages/{id}/replies": storedAs(
 		`update message_deliveries set session_id = $2 where message_id = $1::uuid`, "id"),
-	// A delivery is accepted as the turn of the session the direct message went to.
-	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept": storedAs(`
-		with delivered as (update message_deliveries set session_id = $2 where message_id = $1::uuid)
-		update messages set target = 'session:' || $2 where id = $1::uuid`, "id"),
-	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state": storedAs(`
-		with delivered as (update message_deliveries set session_id = $2 where message_id = $1::uuid)
-		update messages set target = 'session:' || $2 where id = $1::uuid`, "id"),
 	"POST /api/v1/results/{id}/retract": storedAs(`update check_results set session = $2 where id = $1::uuid`, "id"),
 	"PUT /api/v2/results/{id}/state":    storedAs(`update check_results set session = $2 where id = $1::uuid`, "id"),
 	"DELETE /api/v2/issues/{key}/claim": storedAs(
@@ -412,7 +406,9 @@ func lensNodeBase(body map[string]any) keyedRefusalBase {
 }
 
 // settleBase is a settle of a trade-off lens of a new issue's spec that alice proposed, the one
-// state a node is settled from.
+// state a node is settled from. A caller with no person scope settles only a proposal of the
+// author its credential proves, which the shared agent token proves for nobody, so row 1 sends
+// alice's personal token that holds no scope, which proves her.
 func settleBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntry) tourRequest {
 	t.Helper()
 	request := lensNodeBase(map[string]any{})(t, rig, entry)
@@ -420,6 +416,9 @@ func settleBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEnt
 		"/api/v1/issues/"+request.Path["key"]+nodePath(request.Path["id"], "state"), map[string]any{"state": "proposed"}, "alice")
 	if proposed.Code != http.StatusOK {
 		t.Fatalf("propose the lens %s: %d %s", request.Path["id"], proposed.Code, proposed.Body.String())
+	}
+	if entry.Row == 1 {
+		request.As = tourBearer(rig.scopelessToken)
 	}
 	return request
 }
@@ -504,6 +503,23 @@ func rewordBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEnt
 		body := bodyMapOf(t, request.Body)
 		body["actor"] = sessionActorOf("")
 		request.Body = body
+	}
+	return request
+}
+
+// askStateBase is the route tour's state write of an ask. On an unchanged branch the ask already
+// stands in that state by alice's own same write, so the request is the equal write that changes
+// nothing (putAskStateV2's no-op answer).
+func askStateBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntry) tourRequest {
+	t.Helper()
+	request := keyedRefusalOrdinary(t, rig, entry)
+	if !strings.Contains(entry.Branch, "/unchanged/") {
+		return request
+	}
+	first := cloneTourRequest(t, request)
+	first.As = tourPerson("alice")
+	if written := rig.send(t, rig.route(t, entry.Method, entry.Pattern), first, ""); written.Code != http.StatusOK {
+		t.Fatalf("put ask %s in the state first: %d %s", request.Path["id"], written.Code, written.Body.String())
 	}
 	return request
 }
@@ -648,18 +664,33 @@ func heldValueOf(field string, request tourRequest) string {
 }
 
 // callerOf is the credential entry's branch sends its field under: the broker's token acting for
-// its own session, alice's personal token holding person and approve, the shared agent token a
-// body names its session under on row 1, and the route's own otherwise.
+// its own session, whether the body names that session or another (its approve-only token on a
+// route a box sign-in with approve may not call, since it creates or approves a credential),
+// alice's personal token holding person and approve, on row 1 the bearer token the route's
+// request chose or else the shared agent token a body names its session under, and the route's
+// own otherwise.
 func (rig *keyedRefusalRig) callerOf(entry identifierInventoryEntry, own tourCaller) tourCaller {
 	switch {
-	case strings.HasSuffix(entry.Branch, "broker-own-session"):
+	case strings.HasSuffix(entry.Branch, "broker-own-session"), strings.HasSuffix(entry.Branch, "broker-other-session"):
+		if rig.createsCredential(entry) {
+			return tourCaller{Token: keyedRefusalApproveOnlyToken, Broker: rig.broker}
+		}
 		return tourCaller{Token: keyedRefusalBrokerToken, Broker: rig.broker}
 	case strings.HasSuffix(entry.Branch, "person-token"):
 		return tourBearer(rig.approveToken)
-	case entry.Row == 1:
+	case entry.Row == 1 && own.Token == "":
 		return tourBearer("agent-token")
 	}
 	return own
+}
+
+// createsCredential is whether entry's route, or the state its branch writes, creates or approves
+// a credential (apiRoute.CreatesCredential, CreatesCredentialStates).
+func (rig *keyedRefusalRig) createsCredential(entry identifierInventoryEntry) bool {
+	route := rig.mounted[entry.Method+" "+entry.Pattern]
+	arm, _, _ := strings.Cut(entry.Branch, "/")
+	state, isState := strings.CutPrefix(arm, "state:")
+	return route.CreatesCredential || (isState && slices.Contains(route.CreatesCredentialStates, state))
 }
 
 // sessionActorOf is a body's actor naming the session id.
