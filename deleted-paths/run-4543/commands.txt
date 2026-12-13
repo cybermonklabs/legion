@@ -1,0 +1,6 @@
+1df7a8a2 install	sh -c cd '/work/tmp/wt-1df7a8a2' && bun install --frozen-lockfile > '/work/out/1df7a8a2/install.log' 2>&1
+1df7a8a2 display-read-census test	sh -c cd '/work/tmp/wt-1df7a8a2' && bun test scripts/dispatch/__tests__/display-read-census.test.ts > '/work/out/1df7a8a2/display-read-census.test.log' 2>&1
+38030052 install	sh -c cd '/work/tmp/wt-38030052' && bun install --frozen-lockfile > '/work/out/38030052/install.log' 2>&1
+38030052 display-read-census test	sh -c cd '/work/tmp/wt-38030052' && bun test scripts/dispatch/__tests__/display-read-census.test.ts > '/work/out/38030052/display-read-census.test.log' 2>&1
+1df7a8a2 parity-fuzz	sh -c cd '/work/tmp/wt-1df7a8a2/packages/proof-editor' && GOWORK=off TMPDIR='/work/tmp/pf-1df7a8a2' bun run parity-fuzz --oracle '/work/tmp/oracle-1df7a8a2' > '/work/out/1df7a8a2/parity-fuzz.log' 2>&1
+38030052 parity-fuzz	sh -c cd '/work/tmp/wt-38030052/packages/proof-editor' && GOWORK=off TMPDIR='/work/tmp/pf-38030052' bun run parity-fuzz --oracle '/work/tmp/oracle-38030052' > '/work/out/38030052/parity-fuzz.log' 2>&1

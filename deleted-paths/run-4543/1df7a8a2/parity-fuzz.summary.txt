@@ -1,0 +1,15 @@
+  chain          3262 documents, 0 differences
+  corpus         209 documents, 4 differences
+  corpus-errors  42 documents, 0 differences
+  deep           8000 documents, 0 differences
+  fixture        209 documents, 4 differences
+  heavy          34 documents, 0 differences
+  indent         392 documents, 0 differences
+  lazy           12000 documents, 0 differences
+  mixed          52000 documents, 0 differences
+  spec           652 documents, 0 differences
+PASS
+  pmdoc.Parse refuses 2903 of 2903
+  pmdoc.ParseForWrite refuses 2903 of 2903
+FAIL in 2013s
+error: script "parity-fuzz" exited with code 1

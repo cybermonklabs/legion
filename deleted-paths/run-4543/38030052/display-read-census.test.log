@@ -1,0 +1,41 @@
+bun test v1.4.4 (38afee6c8)
+
+scripts/dispatch/__tests__/display-read-census.test.ts:
+(pass) the display read census classes a text > the two agree: a-heading-and-a-paragraph [0.51ms]
+(pass) the display read census classes a text > the two agree: a-table-whose-body-row-is-short [0.34ms]
+(pass) the display read census classes a text > the two agree: an-answered-ask-read-as-a-version [0.23ms]
+(pass) the display read census classes a text > the browser lost text: a-table-row-wider-than-its-header [0.31ms]
+(pass) the display read census classes a text > the browser lost text: a-used-link-reference-definition [0.12ms]
+(pass) the display read census classes a text > the browser cannot read it: a-block-of-html
+(pass) the display read census classes a text > Go loses text: an-ask-attribute-holding-an-escaped-quote [0.05ms]
+(pass) the display read census classes a text > the text differs both ways: a-text-holding-a-nul [0.14ms]
+(pass) the display read census classes a text > format differs: one-text-drawn-as-two-blocks [0.04ms]
+(pass) the display read census classes a text > Go cannot read it: no-tree-from-the-display-read
+(pass) the display read census classes a text > every class the census can report has a case [0.14ms]
+(pass) the display read census classes a text > the readers themselves made every case but the two the fixture says are written [0.08ms]
+(pass) the display read census classes a text > a document version is held to the editing engine, every other text to the read-only one [0.06ms]
+(pass) the comparison the classes rest on > block ids, null attributes and mark order do not make two trees differ [3.54ms]
+(pass) the comparison the classes rest on > an attribute that is not the block id does make them differ [0.12ms]
+(pass) the comparison the classes rest on > a short table body row is padded to the header's width [0.45ms]
+(pass) the comparison the classes rest on > the visible text is every text node's text, run together [0.10ms]
+(pass) the comparison the classes rest on > a subsequence is the whole with characters deleted, equality included [0.06ms]
+(pass) the comparison the classes rest on > versions are read newest first, one document at a time round the documents [0.44ms]
+(pass) the report > every class is printed, a class with nothing in it as zero [0.10ms]
+(pass) the report > each class splits by group [0.08ms]
+(pass) the report > the groups count the same texts as the classes [0.05ms]
+(pass) the report > a class that must be empty is reported text by text [0.05ms]
+(pass) the report > the requests, the reading time and the refused units come from the units read [0.04ms]
+(pass) --check-no-stored-text > a paragraph shorter than the guard's length is not indexed [0.51ms]
+(pass) --check-no-stored-text > a file holding a stored paragraph is refused, and the stored text named [0.41ms]
+(pass) --check-no-stored-text > a file holding none is accepted [0.07ms]
+(pass) --check-no-stored-text > re-wrapping a stored paragraph does not hide it [0.20ms]
+(pass) reading production > display-read-census's read hands its credential the request's deadline [1.51ms]
+(pass) reading production > a read answered 408 is read again, as an outage [1002.46ms]
+(pass) reading production > a read answered 429 is read again, as an outage [1004.01ms]
+(pass) reading production > a read answered 503 is read again, as an outage [1004.75ms]
+(pass) reading production > a read answered 404 is this run's own answer, thrown at once [0.91ms]
+
+ 33 pass
+ 0 fail
+ 57 expect() calls
+Ran 33 tests across 1 file. [3.25s]

@@ -1,0 +1,22 @@
+2026-12-13T20:15:03Z environment
+go version go1.27.3 linux/amd64
+1.4.4
+git version 2.47.3
+10
+2026-12-13T20:15:03Z fetch the commits
+1df7a8a205d2fee021c983d5a5c1ba62ce06adec tree 036aa2afff0c9589fa0c28f66dd9397cbb9b1590
+380300521e7f24762564cf188773949d70c06fd7 tree 1aa370aa453f1363793d5816a26997a9cc382a11
+2026-12-13T20:15:21Z == 1df7a8a2: worktree and install
+2026-12-13T20:15:34Z 1df7a8a2 install exit 0
+2026-12-13T20:15:34Z == 1df7a8a2: display-read-census's unit test with its fixture
+2026-12-13T20:15:38Z 1df7a8a2 display-read-census test exit 0
+2026-12-13T20:15:38Z == 38030052: worktree and install
+2026-12-13T20:15:46Z 38030052 install exit 0
+2026-12-13T20:15:46Z == 38030052: display-read-census's unit test with its fixture
+2026-12-13T20:15:50Z 38030052 display-read-census test exit 0
+2026-12-13T20:15:50Z == 1df7a8a2: parity-fuzz with its default families and its Go pass
+2026-12-13T20:15:50Z == 38030052: parity-fuzz with its default families and its Go pass
+2026-12-13T20:49:23Z 1df7a8a2 parity-fuzz exit 1
+2026-12-13T20:49:23Z 38030052 parity-fuzz exit 1
+2026-12-13T20:49:23Z == hash the outputs
+2026-12-13T20:49:23Z done

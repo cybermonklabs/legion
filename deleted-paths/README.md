@@ -8,7 +8,7 @@ that census that exists at the capture baseline `1df7a8a205d2fee021c983d5a5c1ba6
 the confined reference `380300521e7f24762564cf188773949d70c06fd7`, and main's third recapture,
 whose recorded command names `8b873693820471e5e506a4eb7a51696e9a65bcde`.
 
-`run.sh` is the driver; `compare-recapture.py` compares a recapture's rows with main's committed
+`run.sh` is the driver of `run-6ce0/` and `run-parity-census.sh` that of `run-4543/`; `compare-recapture.py` compares a recapture's rows with main's committed
 rows; `summarize.py` maps the census to a run's results and prints any failure, skip or missing
 output as it is. `inputs/<commit>.sha256` lists the SHA-256 of every file under `packages/envoy` (but its Pulumi
 `infra/`, which no path reads), `packages/proof-editor`, `packages/contracts`,
@@ -33,6 +33,16 @@ commit `go-tests.log`, `go-tests.outcomes.txt`, `corpora.counts`, `differential.
 `differential.gates.txt`, `differential/compare.log` and `differential/report.jsonl.gz`. The
 corpora and the differential's intermediate files are in the archive, each listed with its
 SHA-256 in `SHA256SUMS.outputs`.
+
+`run-4543/`: one builds-linux Job, `l3830-parity-census`, run
+`20261213T201322Z-9e78cb990a2e-4543`, launched at `main` `9e78cb99` running
+`deleted-paths/run-parity-census.sh` from this branch at
+`75c3db3dd9f9dbbb1fb39f18a3fe7075f09a8c23`. Archive sha256
+`4c620fb769c5e07960c2409ba47a77953803b4d84afcd16d23e9db1f31d622dd`; its `SHA256SUMS` sha256
+`3410488f7d7618f056dd168d5971a75e62487bef0510672f5cf4f68730b43ee0`; pod log sha256
+`c372a8b51188d1372f201793f6b67f39217cbb7683cd1a10835c15b7e8e208de`. The whole archive is in
+`run-4543/`; the archive and the pod log also stay in the deployment's storage, linked from
+LINUX-3830's Dispatch comment that names this commit.
 
 ## Results
 
@@ -97,7 +107,33 @@ code at `8b873693` with the harness of `8d26bf9c`.
 
 **Paths in the census absent at both commits** (`gen/differential.test.sh`,
 `gen/compare-writers.ts`, `gen/editor-states.ts`, the node-exchange tests, `render_blocks_test.go`
-and the main-only removed tests) have no result at either commit. The census also names
-`parity-fuzz.ts`'s Go refusal pass, a script at `main`: its run at `main` with the correction is in
-`parity/full-c4249cd5/parity.log` (2,903 documents past the bound, all refused by `pmdoc.Parse` and
-`pmdoc.ParseForWrite`).
+and the main-only removed tests) have no result at either commit.
+
+**Two more paths, present at both commits, are in `run-4543/`** (driver `run-parity-census.sh`,
+one builds-linux run; `commands.txt` names each command, `exits.tsv` its exit, `inputs.*.tsv`
+the git blob of each input at each commit, and `SHA256SUMS` each output). Both paths are
+byte-identical at the two commits.
+
+- `packages/proof-editor/scripts/parity-fuzz.ts` with its Go refusal pass (`refusedByGo`, which
+  builds pmdoc's test binary and runs `TestDifferentialDump`), with its default families. #8766
+  deletes the Go pass. It is present at `1df7a8a2`, `38030052` and `main`.
+
+  | | `1df7a8a2` | `38030052` |
+  | --- | --- | --- |
+  | exit | 1 | 1 |
+  | documents the bound changed, refused by `pmdoc.Parse` / `pmdoc.ParseForWrite` | 2,903 / 2,903 of 2,903 | 2,903 / 2,903 of 2,903 |
+  | differences: corpus, fixture | 4, 4 | 46, 46 |
+  | differences: lazy, mixed | 0, 0 | 126, 1,588 |
+  | differences: chain, corpus-errors, deep, heavy, indent, spec | 0 | 0 |
+
+  At `1df7a8a2` the 4 differences are the corpus files and fixtures
+  `bare-person-address-holding-a-dot` and `bare-person-address-holding-a-hyphen`, in their GFM and
+  GFM + typed-block trees: the same two documents fail at `main` (`../parity/README.md`). At
+  `38030052` the workspace's micromark patch holds the correction and that commit's oracle does
+  not, so every document whose reading the correction changes differs too; that commit has no
+  oracle that carries the correction. The run at `main` with the correction in its oracle is in
+  `parity/full-c4249cd5/parity.log`.
+- `scripts/dispatch/display-read-census.ts`, which compares Go's display read with the engine's,
+  through its unit test `scripts/dispatch/__tests__/display-read-census.test.ts` and its fixture
+  `scripts/dispatch/__fixtures__/display-read-census.json`, with no production run: 33 pass,
+  0 fail at each commit. #8766 deletes the script, its test and its fixture.
