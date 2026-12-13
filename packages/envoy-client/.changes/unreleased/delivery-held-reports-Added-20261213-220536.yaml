@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  DispatchClient adds setMessageDeliveryHeld and setSessionHeld for a host's held reports.
+  Their answers preserve held reasons, timestamps and counts, including clearing a hold.
+time: 2026-12-13T22:05:36Z
+custom:
+  Issue: delivery-held-reports

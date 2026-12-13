@@ -891,6 +891,7 @@ func messageDeliveryReceipt(
 			SessionID: attempt.SessionID, Target: messageTarget(message.Target), Title: title,
 			State: attempt.State, Duplicate: attempt.Duplicate, Error: receiptError(attempt.Error),
 			WriteReceipt: attempt.WriteReceipt, WrittenAt: attempt.WrittenAt, WriteReceiptExpiredAt: attempt.WriteReceiptExpiredAt,
+			HeldReason: attempt.HeldReason, HeldAt: attempt.HeldAt,
 		})
 }
 
@@ -1910,7 +1911,7 @@ func (s *server) insertSessionReply(
 
 // messageDeliveryColumns is the message_deliveries select list scanMessageDelivery reads, in
 // scan order.
-const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, write_receipt, written_at, write_receipt_expired_at, withdrawn_at`
+const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, write_receipt, written_at, write_receipt_expired_at, withdrawn_at, held_reason, held_at`
 
 // scanMessageDelivery decodes one messageDeliveryColumns row; extra receives any columns
 // selected after them.
@@ -1921,7 +1922,7 @@ func scanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, erro
 		&delivery.MessageID, &delivery.Attempt, &delivery.Delivery, &delivery.SessionID, &delivery.EnvelopeID,
 		&delivery.Duplicate, &delivery.State, &delivery.Error, &delivery.ReplyID, &delivery.CreatedAt,
 		&requestedBy, &delivery.AcceptedAt, &delivery.AcceptedAs, &delivery.WriteReceipt, &delivery.WrittenAt,
-		&delivery.WriteReceiptExpiredAt, &delivery.WithdrawnAt,
+		&delivery.WriteReceiptExpiredAt, &delivery.WithdrawnAt, &delivery.HeldReason, &delivery.HeldAt,
 	}
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return model.MessageDelivery{}, err

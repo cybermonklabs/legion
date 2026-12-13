@@ -22,7 +22,15 @@ export type AgentState = "running" | "unresponsive" | "not-running" | "unknown";
  */
 export type AgentRow = Pick<
   AgentStateRow,
-  "capabilities" | "dir" | "host" | "machine_id" | "roles" | "session_id" | "title"
+  | "capabilities"
+  | "dir"
+  | "host"
+  | "machine_id"
+  | "roles"
+  | "session_id"
+  | "title"
+  | "held_count"
+  | "held_reason"
 > & {
   readonly last_seen: number | null;
   readonly state: string;

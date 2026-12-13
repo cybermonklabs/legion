@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Sessions can report held delivery attempts and their backlog, with a reason, through
+  held-reports routes. Only the recipient session may write either report. Dispatch stores the
+  reports for conversation reloads without changing delivery outcomes or receipt evidence.
+time: 2026-12-13T22:05:36Z
+custom:
+  Issue: delivery-held-reports

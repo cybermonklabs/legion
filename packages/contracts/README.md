@@ -71,6 +71,17 @@ Legacy deliveries omit these fields and are not newly expired.
 Message-delivery events carry the same optional receipt fields.
 Receipt evidence is independent of outcome: a later reply, host failure or withdrawal changes `reply_id`, `state`, `error` or `withdrawn_at` without resetting that evidence to pending.
 
+Held reports are independent of receipt evidence and delivery outcomes.
+`POST /api/v1/messages/{id}/deliveries/{attempt}/held-reports` takes `{actor, held, reason?}` and returns the attempt with the stored message body.
+`POST /api/v1/sessions/{session_id}/held-reports` takes `{actor, count, reason?}` and returns `session_id`, `held_count` and `held_reason`.
+The same routes are served under `/api/v2`.
+Only the attempt's recipient session or the session named in the path may write its report; another session gets `403 HELD_FORBIDDEN` without a change.
+A hold needs `record_unsaved` or `behind_undecided`; `held: false` or `count: 0` clears it.
+Attempts and receipt events carry optional `held_reason` and `held_at`; both agent-list reads carry optional `held_count` and `held_reason`.
+The live view replays these fields on reload, hides ended holds, and replaces a gone session's held attempt with the late-resume warning.
+Older clients report nothing and keep their existing behavior.
+Deploy Dispatch before the reporting plugin, then the bridge; a plugin treats an older server's refusal as a failed report, not a failed delivery.
+
 ## GitHub Topic Hierarchy
 
 The GitHub receiver publishes per-resource topics. Consumers subscribe at the

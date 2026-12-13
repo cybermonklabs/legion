@@ -18,6 +18,9 @@ import {
  * broadcast that groups many sends into one, and the payloads of every `message.*` event.
  */
 
+export const DeliveryHeldReasonSchema = z.enum(["record_unsaved", "behind_undecided"]);
+export type DeliveryHeldReason = z.output<typeof DeliveryHeldReasonSchema>;
+
 export const messageDeliveryFields = {
   message_id: z.string(),
   attempt: z.number().int().positive(),
@@ -72,6 +75,8 @@ export const messageDeliveryFields = {
   /** When a stop removed this message from the attempt's session queue. An absent field or `null`
    *  means the attempt was not withdrawn. */
   withdrawn_at: z.string().nullable().optional(),
+  held_reason: DeliveryHeldReasonSchema.nullable().optional(),
+  held_at: z.string().nullable().optional(),
 };
 
 export const MessageDeliverySchema = z.strictObject(messageDeliveryFields).readonly();
@@ -185,6 +190,8 @@ export const messageDeliveryEventPayloadFields = {
   write_receipt: messageDeliveryFields.write_receipt,
   written_at: messageDeliveryFields.written_at,
   write_receipt_expired_at: messageDeliveryFields.write_receipt_expired_at,
+  held_reason: messageDeliveryFields.held_reason,
+  held_at: messageDeliveryFields.held_at,
 };
 
 export const WrittenMessageDeliveryEventPayloadSchema = z
@@ -209,6 +216,8 @@ export const MessageDeliveryEventPayloadSchema = z.object({
   write_receipt: messageDeliveryFields.write_receipt,
   written_at: messageDeliveryFields.written_at,
   write_receipt_expired_at: messageDeliveryFields.write_receipt_expired_at,
+  held_reason: messageDeliveryFields.held_reason,
+  held_at: messageDeliveryFields.held_at,
 });
 
 /** `message.accepted`: the session an attempt went to took the message as its user's own turn.

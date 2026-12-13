@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Delivery attempts and receipts carry optional held reasons and timestamps. Agent reads carry
+  the session's held count and reason. Readers retain the new fields while older clients that
+  never report a hold keep their existing delivery behavior.
+time: 2026-12-13T22:05:36Z
+custom:
+  Issue: delivery-held-reports

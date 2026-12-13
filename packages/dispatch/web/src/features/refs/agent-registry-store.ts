@@ -276,6 +276,8 @@ function sameStateRow(left: AgentStateRow | undefined, right: AgentStateRow | un
     left.host === right.host &&
     left.state === right.state &&
     left.last_seen === right.last_seen &&
+    left.held_count === right.held_count &&
+    left.held_reason === right.held_reason &&
     sameValues(left.roles ?? [], right.roles ?? []) &&
     sameValues(left.capabilities ?? [], right.capabilities ?? [])
   );

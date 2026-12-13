@@ -345,14 +345,17 @@ function UserMessage(): ReactNode {
           </p>
         )}
         <CorrectedParts deleted={deleted} />
-        {deleted !== null || deliveryNotice === undefined ? null : (
-          <p
-            className={`mt-2 text-xs ${textSecondaryOnCanvas}`}
-            data-testid="agent-delivery-notice"
-          >
-            {deliveryNotice}
-          </p>
-        )}
+        {deleted !== null || deliveryNotice === undefined
+          ? null
+          : deliveryNotice.split("\n").map((line) => (
+              <p
+                className={`mt-2 text-xs ${textSecondaryOnCanvas}`}
+                data-testid="agent-delivery-notice"
+                key={line}
+              >
+                {line}
+              </p>
+            ))}
         {withdrawn}
       </div>
       {heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}

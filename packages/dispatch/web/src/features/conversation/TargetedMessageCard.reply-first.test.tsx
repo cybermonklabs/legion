@@ -107,3 +107,26 @@ test("the card keeps withdrawal above Dispatch's own expiry", () => {
     view.unmount();
   }
 });
+
+test("the delivery card shows held reasons beside the pending receipt and removes them on clear", () => {
+  const held = row({
+    withdrawn_at: undefined,
+    write_receipt: "pending",
+    held_reason: "record_unsaved",
+  });
+  const view = render(card(deliveryAttempts([held], "planner", "session:planner")));
+  try {
+    expect(
+      screen.getByText("Waiting for the session to confirm a transcript write or store a reply.")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Held: the session's record of this message cannot be saved yet")
+    ).toBeInTheDocument();
+    view.rerender(
+      card(deliveryAttempts([{ ...held, held_reason: null }], "planner", "session:planner"))
+    );
+    expect(screen.queryByText(/^Held:/)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});

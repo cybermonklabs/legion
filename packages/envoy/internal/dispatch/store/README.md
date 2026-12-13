@@ -78,6 +78,14 @@ Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `a
 It backfills existing requests and fills older builds' later writes, without overwriting an explicit member or rewriting events.
 The Database migrations section of `../../../cmd/dispatch/README.md` describes the match, refusals, locks and rollback.
 
+**Held delivery reports do not settle a delivery.**
+Migration `20261213220536_delivery_holds` adds nullable `held_reason` and `held_at` to `message_deliveries`, and a `session_holds` table keyed by session id.
+The attempt columns are catalog-only additions with a not-valid reason check; the new table has no foreign key and locks no existing table.
+Only the recipient session writes the attempt's hold, and only a session writes its own count.
+Clearing the session's hold deletes its row.
+The agent reads join held state only onto sessions the listener still lists, so a gone session does not retain a held-count line.
+The prior release reads neither the columns nor the table, and a rollback needs no schema change.
+
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
 A route that answers `as_of` runs its present statements under a context that carries the cut (`asof.WithCut`).

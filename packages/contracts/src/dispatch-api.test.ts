@@ -2080,3 +2080,10 @@ test("a search carrying anything beyond them goes to GET /api/v1/search/results"
   // itself without anyone remembering to list it here.
   expect(everyBuildReadsSearch({ q: "astrolabe", component: "search" })).toBe(false);
 });
+
+test("delivery event readers retain held reasons and their clear", () => {
+  for (const held_reason of ["record_unsaved", "behind_undecided", null]) {
+    const row = { held_reason, held_at: held_reason === null ? null : "2026-12-13T00:00:00Z" };
+    expect(MessageDeliveryEventPayloadSchema.parse(row)).toEqual(row);
+  }
+});

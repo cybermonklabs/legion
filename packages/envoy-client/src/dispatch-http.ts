@@ -39,6 +39,7 @@ import type {
   CreateProjectInput,
   CreateVersionInput,
   CredentialPendingResponse,
+  DeliveryHeldReason,
   DeliveryRankDecision,
   DeliveryRankRequest,
   DeliveryRankUnread,
@@ -3384,6 +3385,35 @@ export class DispatchClient {
       "POST",
       ["api", "v1", "messages", id, "deliveries", String(attempt), "written"],
       WRITE_ROWS.confirmMessageDeliveryWritten,
+      input
+    );
+  }
+
+  async setMessageDeliveryHeld(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor; readonly held: boolean; readonly reason?: DeliveryHeldReason }
+  ): Promise<AcceptedMessageDelivery> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "messages", id, "deliveries", String(attempt), "held-reports"],
+      WRITE_ROWS.setMessageDeliveryHeld,
+      input
+    );
+  }
+
+  async setSessionHeld(
+    sessionId: string,
+    input: { readonly actor: Actor; readonly count: number; readonly reason?: DeliveryHeldReason }
+  ): Promise<{
+    readonly session_id: string;
+    readonly held_count: number;
+    readonly held_reason: DeliveryHeldReason | null;
+  }> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "sessions", sessionId, "held-reports"],
+      WRITE_ROWS.setSessionHeld,
       input
     );
   }
