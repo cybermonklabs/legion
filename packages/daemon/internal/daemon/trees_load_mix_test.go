@@ -51,18 +51,21 @@ func TestTheLoadMixsFactsRunUnderTheirScopes(t *testing.T) {
 		string(role), token, holder, holder); err != nil {
 		t.Fatalf("record the claim: %v", err)
 	}
-	update := func(key, status, rank string, handed bool, seq int64) intake.DispatchIssue {
-		return intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.updated", Status: status, Title: key, Rank: rank,
+	// Each update carries the issue's parent as the load cell publishes it ("parent" in the event's
+	// payload): an update of a child that left it out would read as the parent's removal, whose
+	// admission pass runs in the fact's own transaction and so exclusive.
+	update := func(key, parent, status, rank string, handed bool, seq int64) intake.DispatchIssue {
+		return intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.updated", Status: status, Title: key, Parent: parent, Rank: rank,
 			ResolvedRepo: "acme/widgets", HandedOver: handed}
 	}
 	facts := []struct {
 		name string
 		fact intake.Fact
 	}{
-		{"a holder's Dispatch update", update(holder, "in_progress", "A", true, 2)},
-		{"a line root's Dispatch update", update(line, "todo", "B", true, 2)},
-		{"an unrecorded, unlabelled issue's Dispatch update", update(unrecorded, "in_progress", "Z", false, 1)},
-		{"an unlabelled child's Dispatch update", update(child, "todo", "A", false, 2)},
+		{"a holder's Dispatch update", update(holder, "", "in_progress", "A", true, 2)},
+		{"a line root's Dispatch update", update(line, "", "todo", "B", true, 2)},
+		{"an unrecorded, unlabelled issue's Dispatch update", update(unrecorded, "", "in_progress", "Z", false, 1)},
+		{"an unlabelled child's Dispatch update", update(child, holder, "todo", "A", false, 2)},
 		{"a holder's CI settlement", intake.PullRequestChecks{Repo: "acme/widgets", Number: 42, HeadSHA: head, Generation: 1,
 			Snapshot: "settled-1", Failing: []string{}}},
 		{"a role message on a holder's claim", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(role), At: time.Now().UTC()}},
