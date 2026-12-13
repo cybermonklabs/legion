@@ -302,6 +302,8 @@ func (k *Keeper) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		// A due expiry callback may not have run before the answer arrived.
+		k.dropEnded()
 		if err != nil {
 			k.refused(err, &logged)
 			var bound *cipherclient.LifetimeBoundError

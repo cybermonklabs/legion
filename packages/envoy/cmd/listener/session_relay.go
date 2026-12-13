@@ -1538,10 +1538,6 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		// (takeStart).
 		var written relayStartWrites
 		if err == nil && kept {
-			run.restartedAt.Store(run.listedAt)
-		}
-		unlock()
-		if err == nil && kept {
 			m.consumerCounts().started(sessionID, start)
 			written = m.takeStart(run, start)
 			run.restartedAt.Store(run.listedAt)
