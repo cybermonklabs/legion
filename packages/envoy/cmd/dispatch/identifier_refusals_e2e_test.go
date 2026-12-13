@@ -87,8 +87,6 @@ const (
 
 var idRefFullCommitRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// --- Inventory schema matching internal/dispatch/api/testdata/identifier-inventory.json ---
-
 type identifierInventoryControl struct {
 	Form          string   `json:"form"`
 	Forms         []string `json:"forms"`
@@ -322,8 +320,6 @@ func init() {
 	}
 }
 
-// --- Coverage tracker ---
-
 type identifierCoverageTracker struct {
 	mu          sync.Mutex
 	warningRan  map[string]map[string]bool
@@ -362,8 +358,6 @@ func (c *identifierCoverageTracker) recordFamily(name string) {
 	defer c.mu.Unlock()
 	c.familiesRan[name] = true
 }
-
-// --- Inputs & binary/process identity binding ---
 
 type identifierRoleInput struct {
 	Role           string
@@ -505,8 +499,6 @@ func verifyRunningProcessExecutable(t *testing.T, label string, pid int, binaryP
 	return wantSHA
 }
 
-// --- Counting & deterministic fault-injecting listener proxy ---
-
 type listenerProxyCall struct {
 	Method string
 	Path   string
@@ -621,8 +613,6 @@ func (lp *identifierListenerProxy) shouldCut(r *http.Request) bool {
 
 func (lp *identifierListenerProxy) URL() string { return lp.server.URL }
 
-// --- Native listener launcher (with verified Dispatch OIDC identity) ---
-
 type nativeListenerProcess struct {
 	*cmdtest.Process
 	port      int
@@ -693,8 +683,6 @@ func waitNativeListenerHealthy(t *testing.T, role string, proc *nativeListenerPr
 	}
 	t.Fatalf("native listener %s never became healthy (%v):\n%s", role, lastErr, proc.Output.String())
 }
-
-// --- External probes & whole-row DB effect snapshots ---
 
 type identifierExternalProbes struct {
 	ListenerProxy    *identifierListenerProxy
@@ -838,8 +826,6 @@ func assertEffectSnapshotEqual(t *testing.T, label string, before, after identif
 		t.Errorf("%s: refusal caused unexpected side effects:\n  %s", label, strings.Join(diffs, "\n  "))
 	}
 }
-
-// --- Shared OIDC/TLS/Broker rig & per-role running stack ---
 
 type identifierSharedRig struct {
 	pool              *x509.CertPool
@@ -1258,6 +1244,7 @@ func (s *identifierRoleStack) ensureSeedProject(t *testing.T, key string) {
 		"key":              key,
 		"name":             "Identifier Refusals Seed",
 		"default_assignee": idRefPersonEmail,
+		"actor":            map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 	})
 	ans := doHTTPRequest(t, s.DirectHTTP, http.MethodPost, s.Process.url("/api/v1/projects"), idRefCanonicalHost, h, string(body))
 	if ans.status != http.StatusCreated && ans.status != http.StatusConflict {
@@ -1367,8 +1354,6 @@ func tailLines(text string, n int) string {
 	}
 	return strings.Join(lines[len(lines)-n:], "\n")
 }
-
-// --- Harness orchestrator ---
 
 type identifierRefusalsHarness struct {
 	Inputs      identifierRefusalsInputs
@@ -1672,70 +1657,72 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 
 	// 4. inventory/every-entry-ran: fails if any inventory entry lacks a builder or did not run,
 	// if any builder has no matching inventory entry, or if any required family is unimplemented.
-	t.Run("inventory/every-entry-ran", func(t *testing.T) {
-		var missingBuilders []string
-		var keyMismatches []string
-		var unrunWarning []string
-		var unrunRefusal []string
-		var orphanBuilders []string
-		var unimplementedFamilies []string
+	t.Run("inventory", func(t *testing.T) {
+		t.Run("every-entry-ran", func(t *testing.T) {
+			var missingBuilders []string
+			var keyMismatches []string
+			var unrunWarning []string
+			var unrunRefusal []string
+			var orphanBuilders []string
+			var unimplementedFamilies []string
 
-		for _, entry := range inv.Entries {
-			reg, hasBuilder := builders[entry.ID]
-			if !hasBuilder {
-				missingBuilders = append(missingBuilders, fmt.Sprintf("%s (%s %s field=%s branch=%s)", entry.ID, entry.Method, entry.Pattern, entry.Field, entry.Branch))
-				continue
-			}
-			if reg.Key != entry.key() {
-				keyMismatches = append(keyMismatches, fmt.Sprintf("%s: builder key=%+v inventory key=%+v", entry.ID, reg.Key, entry.key()))
-			}
-			if inputs.Mode == idRefModeWarningOnly || inputs.Mode == idRefModeComplete {
-				if len(h.Coverage.warningRan[entry.ID]) == 0 {
-					unrunWarning = append(unrunWarning, entry.ID)
+			for _, entry := range inv.Entries {
+				reg, hasBuilder := builders[entry.ID]
+				if !hasBuilder {
+					missingBuilders = append(missingBuilders, fmt.Sprintf("%s (%s %s field=%s branch=%s)", entry.ID, entry.Method, entry.Pattern, entry.Field, entry.Branch))
+					continue
+				}
+				if reg.Key != entry.key() {
+					keyMismatches = append(keyMismatches, fmt.Sprintf("%s: builder key=%+v inventory key=%+v", entry.ID, reg.Key, entry.key()))
+				}
+				if inputs.Mode == idRefModeWarningOnly || inputs.Mode == idRefModeComplete {
+					if len(h.Coverage.warningRan[entry.ID]) == 0 {
+						unrunWarning = append(unrunWarning, entry.ID)
+					}
+				}
+				if inputs.Mode == idRefModeComplete || inputs.Mode == idRefModeProduction {
+					if len(h.Coverage.refusalRan[entry.ID]) == 0 {
+						unrunRefusal = append(unrunRefusal, entry.ID)
+					}
 				}
 			}
-			if inputs.Mode == idRefModeComplete || inputs.Mode == idRefModeProduction {
-				if len(h.Coverage.refusalRan[entry.ID]) == 0 {
-					unrunRefusal = append(unrunRefusal, entry.ID)
+
+			for _, id := range builderIDs {
+				if _, exists := byID[id]; !exists {
+					reg := builders[id]
+					orphanBuilders = append(orphanBuilders, fmt.Sprintf("%s (%s %s field=%s branch=%s)", id, reg.Key.Method, reg.Key.Pattern, reg.Key.Field, reg.Key.Branch))
 				}
 			}
-		}
 
-		for _, id := range builderIDs {
-			if _, exists := byID[id]; !exists {
-				reg := builders[id]
-				orphanBuilders = append(orphanBuilders, fmt.Sprintf("%s (%s %s field=%s branch=%s)", id, reg.Key.Method, reg.Key.Pattern, reg.Key.Field, reg.Key.Branch))
+			for _, name := range familyOrder {
+				fam := families[name]
+				if !slices.Contains(fam.Modes, inputs.Mode) {
+					continue
+				}
+				if !fam.Implemented {
+					unimplementedFamilies = append(unimplementedFamilies, fam.Name)
+				}
 			}
-		}
 
-		for _, name := range familyOrder {
-			fam := families[name]
-			if !slices.Contains(fam.Modes, inputs.Mode) {
-				continue
+			if len(missingBuilders) > 0 {
+				t.Errorf("%d inventory entries lack a registered builder (first 20): %s", len(missingBuilders), strings.Join(missingBuilders[:min(20, len(missingBuilders))], "; "))
 			}
-			if !fam.Implemented {
-				unimplementedFamilies = append(unimplementedFamilies, fam.Name)
+			if len(keyMismatches) > 0 {
+				t.Errorf("%d builders disagree with inventory key: %s", len(keyMismatches), strings.Join(keyMismatches, "; "))
 			}
-		}
-
-		if len(missingBuilders) > 0 {
-			t.Errorf("%d inventory entries lack a registered builder (first 20): %s", len(missingBuilders), strings.Join(missingBuilders[:min(20, len(missingBuilders))], "; "))
-		}
-		if len(keyMismatches) > 0 {
-			t.Errorf("%d builders disagree with inventory key: %s", len(keyMismatches), strings.Join(keyMismatches, "; "))
-		}
-		if len(unrunWarning) > 0 {
-			t.Errorf("%d inventory entries did not run in warning-build (first 20): %s", len(unrunWarning), strings.Join(unrunWarning[:min(20, len(unrunWarning))], ", "))
-		}
-		if len(unrunRefusal) > 0 {
-			t.Errorf("%d inventory entries did not run in refusal-build (first 20): %s", len(unrunRefusal), strings.Join(unrunRefusal[:min(20, len(unrunRefusal))], ", "))
-		}
-		if len(orphanBuilders) > 0 {
-			t.Errorf("%d registered builders have no inventory entry: %s", len(orphanBuilders), strings.Join(orphanBuilders, "; "))
-		}
-		if len(unimplementedFamilies) > 0 {
-			t.Errorf("%d required subtest families are not yet implemented: %s", len(unimplementedFamilies), strings.Join(unimplementedFamilies, ", "))
-		}
+			if len(unrunWarning) > 0 {
+				t.Errorf("%d inventory entries did not run in warning-build (first 20): %s", len(unrunWarning), strings.Join(unrunWarning[:min(20, len(unrunWarning))], ", "))
+			}
+			if len(unrunRefusal) > 0 {
+				t.Errorf("%d inventory entries did not run in refusal-build (first 20): %s", len(unrunRefusal), strings.Join(unrunRefusal[:min(20, len(unrunRefusal))], ", "))
+			}
+			if len(orphanBuilders) > 0 {
+				t.Errorf("%d registered builders have no inventory entry: %s", len(orphanBuilders), strings.Join(orphanBuilders, "; "))
+			}
+			if len(unimplementedFamilies) > 0 {
+				t.Errorf("%d required subtest families are not yet implemented: %s", len(unimplementedFamilies), strings.Join(unimplementedFamilies, ", "))
+			}
+		})
 	})
 }
 func inventoryFieldWord(field string) string {

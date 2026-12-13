@@ -930,8 +930,6 @@ func jsonEqualExact(a, b any) bool {
 	}
 }
 
-// --- Layered R4 leak scanner ---
-
 type identifierSideTokenPair struct {
 	FieldID string
 	Left    string
@@ -1265,8 +1263,6 @@ func percentEncodeEveryByte(s string) string {
 	}
 	return b.String()
 }
-
-// --- Comparator and layered scanner negative-control tests (no build tag; CI runs these) ---
 
 func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 	t.Parallel()

@@ -409,8 +409,6 @@ func parseMultipartRequest(contentType string, body []byte) (parsedMultipartRequ
 	return out, nil
 }
 
-// --- Native listener & raw Retry-After parsers ---
-
 type nativeListenerHealthz struct {
 	Status            string `json:"status"`
 	ConsumerNames     string `json:"consumer_names"`
@@ -609,8 +607,6 @@ func parseRouteRosterResponse(body []byte) (parsedRouteRoster, error) {
 	}
 	return out, nil
 }
-
-// --- Fixture-backed parser verification test (no build tag; CI runs this) ---
 
 func TestIdentifierRefusalParsersReadCapturedOutput(t *testing.T) {
 	t.Parallel()

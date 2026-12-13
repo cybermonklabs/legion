@@ -51,6 +51,7 @@ func buildIssueLabelsCreateV1(t *testing.T, env *identifierCaseEnv, entry identi
 		"project": project,
 		"title":   fmt.Sprintf("Identifier label create %s %d", form, env.Seq),
 		"labels":  []string{label},
+		"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 	})
 	if err != nil {
 		t.Fatal(err)

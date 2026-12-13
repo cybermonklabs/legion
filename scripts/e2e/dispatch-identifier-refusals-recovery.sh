@@ -210,10 +210,12 @@ metadata:
   generateName: ${prefix}
   namespace: ${namespace}
   labels:
-${job_labels_yaml}    idref.recovery/role: $(yaml_quote "$role")
+${job_labels_yaml}
+    idref.recovery/role: $(yaml_quote "$role")
     idref.recovery/run: $(yaml_quote "$run_id")
   annotations:
-${job_annots_yaml}    idref.recovery/recovery-commit: $(yaml_quote "$recovery_commit")
+${job_annots_yaml}
+    idref.recovery/recovery-commit: $(yaml_quote "$recovery_commit")
     idref.recovery/head-commit: $(yaml_quote "$head_commit")
 spec:
   backoffLimit: 1
@@ -223,10 +225,12 @@ spec:
   template:
     metadata:
       labels:
-${pod_labels_yaml}        idref.recovery/role: $(yaml_quote "$role")
+${pod_labels_yaml}
+        idref.recovery/role: $(yaml_quote "$role")
         idref.recovery/run: $(yaml_quote "$run_id")
       annotations:
-${pod_annots_yaml}        idref.recovery/recovery-commit: $(yaml_quote "$recovery_commit")
+${pod_annots_yaml}
+        idref.recovery/recovery-commit: $(yaml_quote "$recovery_commit")
         idref.recovery/head-commit: $(yaml_quote "$head_commit")
     spec:
       restartPolicy: Never
