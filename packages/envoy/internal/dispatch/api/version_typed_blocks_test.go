@@ -51,7 +51,7 @@ func TestAVersionReadWithTreesListsItsTypedBlocks(t *testing.T) {
 	primary := fmt.Sprintf("dispatch://%s/spec#b-r1", issue.Key)
 	pinned := fmt.Sprintf("dispatch://%s/artifact/plan-md#b-x@v2", issue.Key)
 	storeVersion(t, database, document.ID, 2, fmt.Sprintf(":::check{#c1 serves=\"%s %s\" surface=\"api\" run=\"go test ./x\"}\nThe read returns 200.\n:::\n\n"+
-		":::requirement\nNo id here.\n:::\n\n:::requirement\nNor here.\n:::\n\n"+
+		":::requirement{}\nNo id here.\n:::\n\n:::requirement{}\nNor here.\n:::\n\n"+
 		":::requirement{#r1}\nNamed once.\n:::\n\n:::requirement{#r1}\nNamed again.\n:::\n", primary, pinned))
 	storeVersion(t, database, document.ID, 3, "")
 	storeVersion(t, database, document.ID, 4, ":::nosuchblock\nDrawn as its characters.\n:::\n\n:::requirement{#r2}\nKept.\n:::\n")

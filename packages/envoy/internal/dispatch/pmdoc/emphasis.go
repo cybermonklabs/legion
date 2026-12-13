@@ -23,8 +23,11 @@ func inlineParsers(rules delimiterRules) []util.PrioritizedValue {
 	emphasisType := reflect.TypeOf(parser.NewEmphasisParser())
 	linkType := reflect.TypeOf(parser.NewLinkParser())
 	rawHTMLType := reflect.TypeOf(parser.NewRawHTMLParser())
+	codeSpanType := reflect.TypeOf(parser.NewCodeSpanParser())
 	for index, prioritized := range parsers {
 		switch reflect.TypeOf(prioritized.Value) {
+		case codeSpanType:
+			parsers[index].Value = indexedCodeSpanParser{prioritized.Value.(parser.InlineParser)}
 		case emphasisType:
 			parsers[index].Value = emphasisParser{rules: rules}
 		case linkType:
