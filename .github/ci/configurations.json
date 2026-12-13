@@ -1746,6 +1746,52 @@
       ]
     },
     {
+      "name": "intake-processor-amd64",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": ["--test_env=INTAKE_PROCESSOR_IMAGE"],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-merge-window-image.yaml",
+        "job": "intake-processor-amd64",
+        "matrix": [{}],
+        "deadline_minutes": 20,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "intake-images/processor-amd64",
+          "patterns": [
+            "//packages/envoy:intake_processor_image",
+            "//.github/ci/jobs:intake-images_steps"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "intake-processor-arm64",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": ["--test_env=INTAKE_PROCESSOR_IMAGE"],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-merge-window-image.yaml",
+        "job": "intake-processor-arm64",
+        "matrix": [{}],
+        "deadline_minutes": 20,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        {
+          "from": "intake-images/processor-arm64",
+          "patterns": [
+            "//packages/envoy:intake_processor_image",
+            "//.github/ci/jobs:intake-images_steps"
+          ]
+        }
+      ]
+    },
+    {
       "name": "intake-images-amd64",
       "architecture": "x86-64",
       "execution": "bazel",

@@ -4051,6 +4051,9 @@ The `intake-images` job also builds `packages/envoy/docker/intake-processor.Dock
 Its `intake_processor_image` Bazel target declares each Dockerfile input and the command's transitive `go_srcs`.
 The target also builds `//packages/envoy/cmd/intake-receiver:intake-receiver` through Bazel's existing cache.
 The router selects it through Bazel, with no second path selector.
+The catalog `.github/ci/configurations.json` declares `intake-images/processor-amd64` and `intake-images/processor-arm64`, each with `//packages/envoy:intake_processor_image`, `//.github/ci/jobs:intake-images_steps` and `--test_env=INTAKE_PROCESSOR_IMAGE`.
+Their executors are `intake-processor-amd64` on `ubuntu-24.04` and `intake-processor-arm64` on `ubuntu-24.04-arm`, each with a 20-minute deadline.
+Each executor names its source in `CONFIGURED_GROUP` and passes `job: intake-images` with its own `unit: processor-amd64` or `unit: processor-arm64` to `bazel-test`.
 The target's normal check exports and lists the normal image's files, requires `usr/local/bin/envoy-intake-processor` as its only Envoy binary and only file under `/usr/local/bin/`, checks its exact entrypoint, and verifies that `--help` prints `usage: envoy-intake-processor` without service configuration.
 The target first checks the normal image, then copies that actual receiver executable into `/usr/local/bin/envoy-intake-receiver` in a disposable processor container.
 It commits the changed container as a local image without publishing it.
