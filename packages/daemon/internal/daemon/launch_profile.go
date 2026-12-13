@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -49,8 +48,8 @@ func (w *workflowRuntime) applyLaunch(ctx context.Context, fact intake.ClaimLaun
 // including unknown. Boot runs it before it launches any claim again (supervision.start), so a
 // launch row the stop left unapplied splits its run before the relaunch's own fact applies.
 // Replaying an old launch cannot split a later run: its start generation fences splitAtProfile.
-func (w *workflowRuntime) replayLaunches(ctx context.Context, budget time.Duration) error {
-	read, cancel := store.BoundAfterAcquire(ctx, replayAcquire, budget)
+func (w *workflowRuntime) replayLaunches(ctx context.Context, bounds replayBounds) error {
+	read, cancel := bounds.context(ctx)
 	facts, err := store.ReadOnly(read, w.pool, "read unapplied actual launches", func(ctx context.Context, tx pgx.Tx) ([]intake.ClaimLaunched, error) {
 		rows, err := tx.Query(ctx, `select c.issue, l.claim, l.generation, coalesce(l.role_profile, '')
 			from claim_launches l join claims c on c.token = l.claim
@@ -74,7 +73,7 @@ func (w *workflowRuntime) replayLaunches(ctx context.Context, budget time.Durati
 		return err
 	}
 	for _, fact := range facts {
-		applying, stop := store.BoundAfterAcquire(ctx, replayAcquire, budget)
+		applying, stop := bounds.context(ctx)
 		err := w.applyLaunch(applying, fact)
 		stop()
 		if err != nil {

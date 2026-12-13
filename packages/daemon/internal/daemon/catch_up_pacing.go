@@ -229,16 +229,21 @@ func (p *catchUpPacing) estimate(id int64) time.Time {
 // pacer's second queue again, in the order of their ids, before supervision places a relaunch, so
 // a catch-up that was waiting before the restart is not put behind the restart's own backlog. A
 // daemon whose operator has turned the pacing off makes each due at once instead (join).
-func (p *catchUpPacing) restore(ctx context.Context, records record.Store, project string) error {
-	rows, err := store.ReadOnly(ctx, p.pool, "read held catch-ups", func(ctx context.Context, tx pgx.Tx) ([]record.OutboxRow, error) {
+func (p *catchUpPacing) restore(ctx context.Context, records record.Store, project string, bounds replayBounds) error {
+	read, cancel := bounds.context(ctx)
+	rows, err := store.ReadOnly(read, p.pool, "read held catch-ups", func(ctx context.Context, tx pgx.Tx) ([]record.OutboxRow, error) {
 		return records.WaitingNotices(ctx, tx, project, record.CatchUpHeldAt.Add(-time.Microsecond))
 	})
+	cancel()
 	if err != nil {
 		return err
 	}
 	for _, row := range rows {
 		if record.CatchUpIsHeld(row.NextAt) {
-			if err := p.join(ctx, row.ID, row.Issue); err != nil {
+			joining, stop := bounds.context(ctx)
+			err := p.join(joining, row.ID, row.Issue)
+			stop()
+			if err != nil {
 				return fmt.Errorf("restore held catch-up %d: %w", row.ID, err)
 			}
 		}

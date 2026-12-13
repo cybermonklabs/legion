@@ -79,7 +79,7 @@ func TestAFailedClaimsPodEndReachesTheWorkflowLiveAndAtTheBootReplay(t *testing.
 
 	replayed := &outboxFactHandler{}
 	restarted := &workflowRuntime{pool: isolatedOutboxPool(t), handlers: []intake.Handler{replayed}, log: quietLogger(), limits: sup.deps.Limits}
-	if err := restarted.replayTerminal(ctx, []supervise.Claim{failed}, bootTimeout); err != nil {
+	if err := restarted.replayTerminal(ctx, []supervise.Claim{failed}, bootReplay(bootTimeout)); err != nil {
 		t.Fatalf("replay the failed claim at boot: %v", err)
 	}
 	if ends := podEndOf(replayed.facts()); len(ends) != 1 || ends[0] != evicted {

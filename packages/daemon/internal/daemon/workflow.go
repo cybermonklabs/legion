@@ -3137,7 +3137,7 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 // before that wait would also bound the pool queue: live failures of restored claims apply beside
 // the replay on connections of their own, so the replay could spend its budget waiting for one of
 // the pool's few connections before its read began.
-func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise.Claim, budget time.Duration) error {
+func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise.Claim, bounds replayBounds) error {
 	var terminal []supervise.Claim
 	var ids []string
 	for _, c := range claims {
@@ -3147,7 +3147,7 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 		terminal = append(terminal, c)
 		ids = append(ids, terminalEventID(c, c.State))
 	}
-	read, cancel := store.BoundAfterAcquire(ctx, replayAcquire, budget)
+	read, cancel := bounds.context(ctx)
 	applied, err := intake.Applied(read, w.pool, terminalSource, ids)
 	cancel()
 	if err != nil {
@@ -3163,7 +3163,7 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 		w.log.Info("legion daemon is replaying the terminal facts no daemon applied", "count", len(unapplied), "terminalClaims", len(terminal))
 	}
 	for _, c := range unapplied {
-		fact, cancel := store.BoundAfterAcquire(ctx, replayAcquire, budget)
+		fact, cancel := bounds.context(ctx)
 		err := w.applyTerminal(fact, c, c.State)
 		cancel()
 		if err != nil {
@@ -3178,6 +3178,16 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 // transaction ends, so thirty seconds is a queue many writes deep, against writes of milliseconds;
 // a Postgres that gives no connection at all still ends the boot within it and the budget.
 const replayAcquire = 30 * time.Second
+
+// replayBounds are the bounds of each read and each fact of the boot's settle: the held catch-ups'
+// restore, replayLaunches and replayTerminal. Each gets a context of its own (context), never one
+// shared by a whole step, so a step of many facts is not ended by their count.
+type replayBounds struct{ acquire, write, turn time.Duration }
+
+// context is parent bounded for one read or one fact of the settle.
+func (b replayBounds) context(parent context.Context) (context.Context, context.CancelFunc) {
+	return store.BoundAfterAcquire(parent, b.acquire, b.write)
+}
 
 // Each retry of the boot fact waits twice the last, from bootRetryFirst to at most bootRetryMax.
 const (

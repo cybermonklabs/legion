@@ -22,12 +22,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // replayLimits are the deployment's budget limits as a runtime under test took them from its
 // supervisor (attach): every failure fact it applies carries them.
 var replayLimits = supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}
+
+// bootReplay is the bounds run's settle gives each read and fact of a boot's replay, with write in
+// place of bootTimeout: replayAcquire for a connection, and for the pool's fact turn the handler
+// limit that the shipped worker_rpc_timeout_seconds, testConfig's 5 s, derives.
+func bootReplay(write time.Duration) replayBounds {
+	turn, _ := intake.HandlerLimitFor(5 * time.Second)
+	return replayBounds{acquire: replayAcquire, write: write, turn: turn}
+}
 
 // terminalClaims is n claims of project, each its own issue's planner at generation 1, every
 // other one ready and the rest failed, as a boot reads them. A failed one carries the cause and
@@ -67,7 +76,7 @@ func TestTheBootsReplayOfAppliedTerminalFactsWaitsBehindNoLiveFact(t *testing.T)
 	handler := &outboxFactHandler{}
 	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: quietLogger()}
 	claims := terminalClaims(t, "legion", 300)
-	if err := w.replayTerminal(context.Background(), claims, bootTimeout); err != nil {
+	if err := w.replayTerminal(context.Background(), claims, bootReplay(bootTimeout)); err != nil {
 		t.Fatalf("the first replay: %v", err)
 	}
 	if got := len(handler.facts()); got != len(claims) {
@@ -85,7 +94,7 @@ func TestTheBootsReplayOfAppliedTerminalFactsWaitsBehindNoLiveFact(t *testing.T)
 		t.Fatalf("take the fact lock as a live fact does: %v", err)
 	}
 	started := time.Now()
-	err = w.replayTerminal(context.Background(), claims, 5*time.Second)
+	err = w.replayTerminal(context.Background(), claims, bootReplay(5*time.Second))
 	took := time.Since(started)
 	if err != nil {
 		t.Fatalf("the replay behind a live fact holding the lock = %v after %s, want it done without the lock", err, took)
@@ -110,7 +119,7 @@ func TestTheBootsReplayOfAppliedTerminalFactsWaitsBehindNoLiveFact(t *testing.T)
 	}
 	next := terminalClaims(t, project, len(claims)+1)
 	mixed = append(mixed, next...)
-	if err := w.replayTerminal(context.Background(), mixed, bootTimeout); err != nil {
+	if err := w.replayTerminal(context.Background(), mixed, bootReplay(bootTimeout)); err != nil {
 		t.Fatalf("the replay with one claim's fact unapplied: %v", err)
 	}
 	facts := handler.facts()
@@ -159,7 +168,7 @@ func TestTheBootsReplayWaitingInThePoolsQueueIsNotCutForTheWait(t *testing.T) {
 		})
 	}()
 	heldAt := <-holding
-	if err := w.replayTerminal(ctx, claims, budget); err != nil {
+	if err := w.replayTerminal(ctx, claims, bootReplay(budget)); err != nil {
 		t.Fatalf("a replay waiting %s behind the pool's one connection, on a %s budget = %v, want it done: the wait is not the budget's", held, budget, err)
 	}
 	if waited := time.Since(heldAt); waited < held {
@@ -170,6 +179,111 @@ func TestTheBootsReplayWaitingInThePoolsQueueIsNotCutForTheWait(t *testing.T) {
 	}
 	if err := <-ended; err != nil {
 		t.Fatalf("the transaction that held the connection: %v", err)
+	}
+}
+
+// turnHoldingHandler is a workflow handler that holds each failure fact in its transaction, and so
+// the pool's fact turn (store.Pool.FactTurn), until release closes, as a live fact holds the turn
+// while it applies. It sends on holding once it holds one, and counts each fact it applied.
+type turnHoldingHandler struct {
+	holding chan<- struct{}
+	release <-chan struct{}
+	mu      sync.Mutex
+	seen    map[intake.Fact]int
+}
+
+func (h *turnHoldingHandler) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if _, live := fact.(intake.ClaimFailed); live {
+		h.holding <- struct{}{}
+		select {
+		case <-h.release:
+		case <-ctx.Done():
+			return intake.Result{}, ctx.Err()
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.seen[fact]++
+	return intake.Result{}, nil
+}
+
+func (h *turnHoldingHandler) applied(fact intake.Fact) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.seen[fact]
+}
+
+// A replayed fact waits for its pool's fact turn behind the live facts ahead of it for as long as
+// one of them may hold that turn (replayBounds.turn), not only for as long as its own transaction
+// may take: a turn held past the transaction's bounds would end the boot's settle, and with it the
+// daemon. Here a live failure holds the turn while the launch replay's one fact waits for it, past
+// the end that acquire, write and store.CommitSettleBound would give that fact, and gives it back
+// well inside the turn's allowance; the replayed launch then applies, once.
+func TestAReplayedLaunchQueuedBehindLiveFactsForTheFactTurnIsNotCutByItsBound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	bounds := replayBounds{acquire: 500 * time.Millisecond, write: 500 * time.Millisecond, turn: time.Minute}
+	// The fact's context is made once the read before it has returned, and that read ends within
+	// cut of the replay's start, so a turn held past twice cut outlasts the end cut gives the fact
+	// however long the read took.
+	cut := bounds.acquire + bounds.write + store.CommitSettleBound
+	heldFor := 2*cut + time.Second
+
+	st := testpg.CloneStore(t, "legion_replay_turn_test")
+	implementer := mustClaimToken(t, "LEGION-1", claim.RoleImplementer)
+	stopped := supervise.Claim{Token: implementer, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleImplementer,
+		Generation: 1, Session: "ses_implementer", SessionFile: "/state/sessions/implementer.jsonl", State: supervise.StateIdle, LaunchProfile: "rebuilt",
+		Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: implementer, Incarnation: "31001:900001", Tmux: &runtime.TmuxLocator{Window: "@3", Pane: "%41"}}}
+	// The claim's locator write records its launch's row (store.PutClaim), and a stop before the
+	// launch's fact leaves the row to the boot's replay.
+	if err := st.PutClaim(ctx, stopped); err != nil {
+		t.Fatalf("store the launched claim: %v", err)
+	}
+	holding, release := make(chan struct{}, 1), make(chan struct{})
+	handler := &turnHoldingHandler{holding: holding, release: release, seen: map[intake.Fact]int{}}
+	w := &workflowRuntime{pool: st.Pool(), projectID: "legion", handlers: []intake.Handler{handler}, log: quietLogger(), failed: make(chan error, 1), limits: replayLimits}
+	tester := mustClaimToken(t, "LEGION-2", claim.RoleTester)
+	failing := supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-2", Issue: "LEGION-2", Role: claim.RoleTester, Generation: 1, State: supervise.StateFailed,
+		Failure: "pane exited", FailureCause: supervise.CauseNeverRegistered, Budgets: supervise.Budgets{LaunchFailures: 3}}
+
+	var live sync.WaitGroup
+	live.Add(1)
+	go func() {
+		defer live.Done()
+		w.terminal(failing, supervise.StateFailed)
+	}()
+	// The live fact's transaction holds a connection until it commits, which the pool's close at
+	// cleanup waits for, so a failed assertion below still lets it go first.
+	defer live.Wait()
+	var giveBack sync.Once
+	letGo := func() { giveBack.Do(func() { close(release) }) }
+	defer letGo()
+	testwait.Receive(t, "the live failure holding the pool's fact turn", holding)
+
+	started := time.Now()
+	replayed := make(chan error, 1)
+	go func() { replayed <- w.replayLaunches(ctx, bounds) }()
+	select {
+	case err := <-replayed:
+		t.Fatalf("the launch replay waiting for the turn a live fact holds ended %s after it started = %v; want it still waiting when the live fact gives the turn back, %s after its start",
+			time.Since(started).Round(time.Millisecond), err, heldFor)
+	case <-time.After(heldFor):
+	}
+	letGo()
+	if err := testwait.Receive(t, "the launch replay's answer once the turn is given back", replayed); err != nil {
+		t.Fatalf("the launch replay given the turn %s after it started, within its %s allowance for the turn = %v; want it applied", heldFor, bounds.turn, err)
+	}
+	if got := handler.applied(intake.ClaimLaunched{Issue: "LEGION-1", Claim: implementer, Generation: 1, Profile: "rebuilt"}); got != 1 {
+		t.Fatalf("the replayed launch was applied %d times, want once", got)
+	}
+	live.Wait()
+	select {
+	case err := <-w.failed:
+		t.Fatalf("the live failure failed to apply: %v", err)
+	default:
+	}
+	if got := handler.applied(intake.ClaimFailed{Issue: failing.Issue, Role: failing.Role, Reason: failing.Failure, Cause: failing.FailureCause, Budgets: failing.Budgets, Limits: replayLimits}); got != 1 {
+		t.Fatalf("the live failure was applied %d times, want once", got)
 	}
 }
 
@@ -239,7 +353,7 @@ func TestAReplayOfHundredsOfUnappliedFactsBesideLiveFailuresOutlastsItsBudget(t 
 			w.terminal(c, supervise.StateFailed)
 		}()
 	}
-	err := w.replayTerminal(context.Background(), replayed, budget)
+	err := w.replayTerminal(context.Background(), replayed, bootReplay(budget))
 	took := time.Since(started)
 	live.Wait()
 	if err != nil {

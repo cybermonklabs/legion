@@ -3585,10 +3585,10 @@ func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice
 
 	engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	restarted := &workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}
-	if err := restarted.replayTerminal(context.Background(), []supervise.Claim{persisted}, bootTimeout); err != nil {
+	if err := restarted.replayTerminal(context.Background(), []supervise.Claim{persisted}, bootReplay(bootTimeout)); err != nil {
 		t.Fatalf("replay persisted failure: %v", err)
 	}
-	if err := restarted.replayTerminal(context.Background(), []supervise.Claim{persisted}, bootTimeout); err != nil {
+	if err := restarted.replayTerminal(context.Background(), []supervise.Claim{persisted}, bootReplay(bootTimeout)); err != nil {
 		t.Fatalf("repeat replay persisted failure: %v", err)
 	}
 
@@ -3672,10 +3672,10 @@ func TestTerminalReplayAppliesPersistedReadyFactOnce(t *testing.T) {
 		State: supervise.StateReady,
 	}
 
-	if err := restarted.replayTerminal(context.Background(), []supervise.Claim{persisted}, bootTimeout); err != nil {
+	if err := restarted.replayTerminal(context.Background(), []supervise.Claim{persisted}, bootReplay(bootTimeout)); err != nil {
 		t.Fatalf("replay persisted ready claim: %v", err)
 	}
-	if err := restarted.replayTerminal(context.Background(), []supervise.Claim{persisted}, bootTimeout); err != nil {
+	if err := restarted.replayTerminal(context.Background(), []supervise.Claim{persisted}, bootReplay(bootTimeout)); err != nil {
 		t.Fatalf("repeat replay persisted ready claim: %v", err)
 	}
 	if got := handler.facts(); len(got) != 1 || got[0] != (intake.ClaimReady{Issue: persisted.Issue, Role: persisted.Role, Launch: persisted.Generation}) {
@@ -3695,7 +3695,7 @@ func TestTheControllersTerminalStatesNeverReachTheWorkflow(t *testing.T) {
 	controller := supervise.Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 2}
 	for _, state := range []supervise.ClaimState{supervise.StateReady, supervise.StateFailed} {
 		controller.State = state
-		if err := w.replayTerminal(context.Background(), []supervise.Claim{controller}, bootTimeout); err != nil {
+		if err := w.replayTerminal(context.Background(), []supervise.Claim{controller}, bootReplay(bootTimeout)); err != nil {
 			t.Fatalf("replay the controller's %s: %v", state, err)
 		}
 		w.terminal(controller, state)

@@ -1131,16 +1131,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if workflow != nil {
 		settle = func() error {
 			settling := store.WithTransactionTracking(ctx)
-			restoring, cancelRestoring := store.BoundAfterAcquire(settling, replayAcquire, programbound.Of(&bootTimeout))
-			err := workflow.catchUps.restore(restoring, workflow.records, cfg.Project)
-			cancelRestoring()
-			if err != nil {
+			turn, _ := intake.HandlerLimitFor(cfg.WorkerRPCTimeout)
+			bounds := replayBounds{acquire: replayAcquire, write: programbound.Of(&bootTimeout), turn: turn}
+			if err := workflow.catchUps.restore(settling, workflow.records, cfg.Project, bounds); err != nil {
 				return err
 			}
-			if err := workflow.replayLaunches(settling, programbound.Of(&bootTimeout)); err != nil {
+			if err := workflow.replayLaunches(settling, bounds); err != nil {
 				return err
 			}
-			return workflow.replayTerminal(settling, s.claims, programbound.Of(&bootTimeout))
+			return workflow.replayTerminal(settling, s.claims, bounds)
 		}
 	}
 	go func() {

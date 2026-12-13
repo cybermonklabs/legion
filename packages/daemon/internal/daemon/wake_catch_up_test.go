@@ -875,7 +875,7 @@ func TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace(t *testing.T) 
 		runningArchitect(t, pool, records, sup, key)
 		ids = append(ids, pacedCatchUp(t, pool, records, key, 1, wakeOrigin, record.CatchUpHeldAt))
 	}
-	if err := pacing.restore(t.Context(), records, "LEGION"); err != nil {
+	if err := pacing.restore(t.Context(), records, "LEGION", bootReplay(bootTimeout)); err != nil {
 		t.Fatal(err)
 	}
 	waiting, err := store.ReadOnly(t.Context(), pool, "read the catch-ups the pacing holds", func(ctx context.Context, tx pgx.Tx) ([]api.WakeWaiting, error) {
