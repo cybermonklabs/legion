@@ -70,17 +70,35 @@ type hostKey struct{ session, digest string }
 // digest, each the moment the host handled the message on its clock, and the session's
 // initialization marker, set with its first entry. A session whose marker stands and whose entries
 // are gone (lose) has lost an initialized record, which the host cannot read as a record that never
-// held anything.
+// held anything. The role gaps the host recorded are kept apart from the handled messages, by
+// receiving session and gap digest, so a gap never reads as a handled message nor one as a gap.
 type durableRecord struct {
 	mu      sync.Mutex
 	entries map[string]map[string]time.Time
 	marked  map[string]bool
 	// lost is what lose took, which recover puts back: the host's own copy of its record.
 	lost map[string]map[string]time.Time
+	gaps map[string]map[string]bool
 }
 
 func newDurableRecord() *durableRecord {
-	return &durableRecord{entries: map[string]map[string]time.Time{}, marked: map[string]bool{}, lost: map[string]map[string]time.Time{}}
+	return &durableRecord{entries: map[string]map[string]time.Time{}, marked: map[string]bool{}, lost: map[string]map[string]time.Time{}, gaps: map[string]map[string]bool{}}
+}
+
+// A gap, like a message, is shown and flushed before its durable record lets a later call answer
+// already-applied. It occupies a separate namespace even if a publication digest has the same text.
+func (d *durableRecord) recordGap(session, digest string, show func()) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.gaps[session] == nil {
+		d.gaps[session] = map[string]bool{}
+	}
+	held := d.gaps[session][digest]
+	if !held {
+		show()
+		d.gaps[session][digest] = true
+	}
+	return held
 }
 
 // readable reports whether the record can say what it holds for session: false while the
@@ -132,14 +150,17 @@ func (d *durableRecord) recover(session string) {
 }
 
 // durableHost is the host side of a test, which outlives every run of the host process: the host's
-// own controlled clock, its record, whether its authority is down, what its agent was shown, and
-// each call the runs had (the rig's host calls, which the rig's waits read).
+// own controlled clock, its record, whether its authority is down, what its agent was shown, each
+// call the runs had (the rig's host calls, which the rig's waits read), and each copy and gap call
+// with the outcome the run answered.
 type durableHost struct {
-	clock  *clocktest.Fake
-	record *durableRecord
-	down   atomic.Bool
-	shown  *recorded[shownMessage]
-	calls  *recorded[hostCall]
+	clock     *clocktest.Fake
+	record    *durableRecord
+	down      atomic.Bool
+	shown     *recorded[shownMessage]
+	shownGaps *recorded[nativeclient.Gap]
+	calls     *recorded[hostCall]
+	answers   *recorded[hostAnswer]
 }
 
 // shownMessage is a message the host showed its agent: its publication digest, its original
@@ -149,10 +170,16 @@ type shownMessage struct {
 	replay                 bool
 }
 
+// hostAnswer is a copy or gap call of a run, and the outcome the run answered it with.
+type hostAnswer struct {
+	call    hostCall
+	outcome nativeclient.HostOutcome
+}
+
 // durableHost is a host for the rig's sessions whose clock stands at the wall clock's moment now
 // until the test moves it.
 func (r *liveRig) durableHost() *durableHost {
-	return &durableHost{clock: clocktest.New(time.Now()), record: newDurableRecord(), shown: &recorded[shownMessage]{}, calls: r.host.calls}
+	return &durableHost{clock: clocktest.New(time.Now()), record: newDurableRecord(), shown: &recorded[shownMessage]{}, shownGaps: &recorded[nativeclient.Gap]{}, calls: r.host.calls, answers: &recorded[hostAnswer]{}}
 }
 
 // run is one run of the host process over the host's record: the Host of one session's start,
@@ -190,7 +217,8 @@ func (h *durableHost) shownOnce(t *testing.T, ps ...publication) {
 // or its initialized record is lost; already_applied when its record holds the receiving session
 // and the copy's digest; and otherwise it shows the agent the message and flushes it, then records
 // it, then answers applied. An operator's replay it shows the agent as a replay, and records
-// nothing of it.
+// nothing of it. ReportGap records a role mailbox's gap under its gap digest, apart from handled
+// messages, and answers already_applied for one its record holds; any other gap it answers applied.
 type standIn struct {
 	host   *durableHost
 	record *durableRecord
@@ -198,6 +226,12 @@ type standIn struct {
 }
 
 func (s *standIn) Handle(ctx context.Context, c nativeclient.Copy) (nativeclient.HostOutcome, error) {
+	outcome, err := s.handle(ctx, c)
+	s.host.answers.add(hostAnswer{call: hostCall{copy: &c}, outcome: outcome})
+	return outcome, err
+}
+
+func (s *standIn) handle(ctx context.Context, c nativeclient.Copy) (nativeclient.HostOutcome, error) {
 	h := s.host
 	h.calls.add(hostCall{copy: &c})
 	message := shownMessage{digest: c.PublicationDigest, subject: c.Origin.Subject, event: c.Envelope.EventID, replay: c.Replay != ""}
@@ -228,7 +262,12 @@ func (s *standIn) Handle(ctx context.Context, c nativeclient.Copy) (nativeclient
 
 func (s *standIn) ReportGap(_ context.Context, g nativeclient.Gap) (nativeclient.HostOutcome, error) {
 	s.host.calls.add(hostCall{gap: &g})
-	return nativeclient.HostApplied, nil
+	outcome := nativeclient.HostApplied
+	if g.RoleGap != nil && s.record.recordGap(liveSession, g.RoleGap.Digest, func() { s.host.shownGaps.add(g) }) {
+		outcome = nativeclient.HostAlreadyApplied
+	}
+	s.host.answers.add(hostAnswer{call: hostCall{gap: &g}, outcome: outcome})
+	return outcome, nil
 }
 
 func (s *standIn) AgentStream(_ context.Context, c nativeclient.AgentStreamControl) ([]byte, error) {

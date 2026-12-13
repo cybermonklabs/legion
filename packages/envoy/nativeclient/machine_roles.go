@@ -480,7 +480,7 @@ func (m *Machine) nextRole(c *contextState, mb *roleMailbox, now time.Time) bool
 		m.count(c, CountDuplicate, "")
 		return true
 	}
-	if waits(e, reach) {
+	if mb.waits(e, reach) {
 		return m.roleWait(c, mb, now)
 	}
 	mb.remove(i)
@@ -488,16 +488,18 @@ func (m *Machine) nextRole(c *contextState, mb *roleMailbox, now time.Time) bool
 	return true
 }
 
-// waits says entry e waits for the item its predecessor names, the mailbox's stored order being
-// passed to reach. A read answer's gap is placed in stored order and a retention descriptor goes
-// before the copies above its from, so neither waits; a scalar gap whose covered message is passed
-// is reported however its position was passed.
-func waits(e *entry, reach uint64) bool {
+// waits says entry e waits, the mailbox's stored order being passed to reach: a data copy for the
+// item its predecessor names, and one at or below the claim's expiry floor for the ordered read's
+// gap evidence, since the role service answers that data as an expired gap. A read answer's gap is
+// placed in stored order and a retention descriptor goes before the copies above its from, so
+// neither waits; a scalar gap whose covered message is passed is reported however its position was
+// passed.
+func (mb *roleMailbox) waits(e *entry, reach uint64) bool {
 	switch {
 	case !e.framed():
 		return false
 	case e.gap == nil:
-		return *e.frame.RolePredecessor > reach
+		return *e.frame.RolePredecessor > reach || e.frame.Sequence <= mb.floor
 	case e.gap.RoleGap.Form == native.GapFormRange:
 		return false
 	default:
@@ -539,7 +541,7 @@ func (m *Machine) endOfRoleRead(c *contextState, mb *roleMailbox, now time.Time)
 		return true
 	}
 	if i := mb.first(entryLive); i >= 0 {
-		if e, reach := mb.buf[i], mb.reach(); !(e.isCopy() && e.frame.Sequence <= reach) && waits(e, reach) {
+		if e, reach := mb.buf[i], mb.reach(); !(e.isCopy() && e.frame.Sequence <= reach) && mb.waits(e, reach) {
 			m.holdRoleRead(c, mb, now)
 			return true
 		}

@@ -600,6 +600,231 @@ func TestRoleRequestsGoToTheRoleServiceAndTheirAnswersToTheMachine(t *testing.T)
 	}
 }
 
+// HoldRole takes only a granted claim's canonical answer whose holder is this session at its
+// presence's client instance: an answer missing a field of its holder or of a project, or naming
+// another session or client instance, is refused and holds nothing. A canonical answer holds the
+// role's mailbox with the handled position and the expiry floor it names, kept apart; one whose
+// integers are spelled as decimals or exponents is read by value, as the shared decoder reads it,
+// and a later answer at the same pair that names no project gives that mailbox up. Catches: a
+// session that reads a claim through a codec of its own, takes another holder's lease, reads a
+// missing bound as 0, makes one bound of the two, or keeps a mailbox the claim no longer names.
+func TestHoldRoleTakesOnlyTheCanonicalClaimOfThisHolder(t *testing.T) {
+	t.Parallel()
+	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	claim := func(holder, projects string) []byte {
+		return []byte(`{"protocol":1,"holder":` + holder + `,"holder_generation":1,"holder_epoch":7,"projects":` + projects + `}`)
+	}
+	mine := fmt.Sprintf(`{"session":%q,"client_instance_id":"instance-1"}`, session)
+	infra := `{"INFRA":{"handled_position":10,"expiry_floor":20}}`
+	view := func() (nativeclient.RoleView, bool) {
+		t.Helper()
+		v, held, err := nativeclient.SessionRoleView(testwait.Context(t), r.s, r.ctx, "INFRA", "triage")
+		if err != nil {
+			t.Fatalf("the session's role view: %v", err)
+		}
+		return v, held
+	}
+	for name, answer := range map[string][]byte{
+		"a holder without client_instance_id": claim(fmt.Sprintf(`{"session":%q}`, session), infra),
+		"a project without handled_position":  claim(mine, `{"INFRA":{"expiry_floor":20}}`),
+		"a project without expiry_floor":      claim(mine, `{"INFRA":{"handled_position":10}}`),
+		"another session":                     claim(`{"session":"s2","client_instance_id":"instance-1"}`, infra),
+		"another client instance":             claim(fmt.Sprintf(`{"session":%q,"client_instance_id":"instance-2"}`, session), infra),
+	} {
+		if err := r.s.HoldRole(testwait.Context(t), r.ctx, "triage", answer); err == nil {
+			t.Errorf("HoldRole took %s", name)
+		}
+	}
+	if v, held := view(); held {
+		t.Fatalf("after the refused claims the role's mailbox is held: %+v", v)
+	}
+	if err := r.s.HoldRole(testwait.Context(t), r.ctx, "triage", claim(mine, infra)); err != nil {
+		t.Fatalf("HoldRole of the canonical claim: %v", err)
+	}
+	if v, held := view(); !held || v.HolderGeneration != 1 || v.HolderEpoch != 7 || v.Committed != 10 || v.Passed != 10 || v.ExpiryFloor != 20 {
+		t.Fatalf("role view %+v (held %t), want the pair (1, 7) with handled position 10 and expiry floor 20 apart", v, held)
+	}
+	spelled := `{"protocol":1.0,"holder":` + mine + `,"holder_generation":1e0,"holder_epoch":7.0,"projects":{"INFRA":{"handled_position":1.1e1,"expiry_floor":21.0}}}`
+	if err := r.s.HoldRole(testwait.Context(t), r.ctx, "triage", []byte(spelled)); err != nil {
+		t.Fatalf("HoldRole of a claim whose integers are spelled as decimals and exponents: %v", err)
+	}
+	if v, held := view(); !held || v.HolderGeneration != 1 || v.HolderEpoch != 7 || v.Committed != 11 || v.Passed != 11 || v.ExpiryFloor != 21 {
+		t.Fatalf("role view %+v (held %t), want the same pair raised to handled position 11 and expiry floor 21", v, held)
+	}
+	if err := r.s.HoldRole(testwait.Context(t), r.ctx, "triage", claim(mine, `{}`)); err != nil {
+		t.Fatalf("HoldRole of a claim that names no project: %v", err)
+	}
+	if v, held := view(); held {
+		t.Fatalf("role view %+v after a claim that names no project, want the mailbox given up", v)
+	}
+}
+
+// sessionRoleRead is an ordered role read the session published, as it decodes.
+type sessionRoleRead struct {
+	p   published
+	req native.RoleCatchupRequest
+}
+
+// roleReadOf waits for the nth (from 1) ordered role read the session publishes.
+func (r *sessionRig) roleReadOf(nth int) sessionRoleRead {
+	r.t.Helper()
+	subject, err := native.RoleCatchupSubject(session, r.ctx)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	p := r.publishedOn(subject, nth)
+	req, err := native.DecodeRoleCatchupRequest(p.msg.Data)
+	if err != nil {
+		r.t.Fatalf("role read %d does not decode: %v", nth, err)
+	}
+	return sessionRoleRead{p: p, req: req}
+}
+
+// answerRoleRead puts a, as the canonical codec writes the answer to req, on read on's reply
+// subject.
+func (r *sessionRig) answerRoleRead(on published, a native.RoleCatchupAnswer, req native.RoleCatchupRequest) {
+	r.t.Helper()
+	answerOn(r, on, a, func(a native.RoleCatchupAnswer) ([]byte, error) { return native.EncodeRoleCatchupAnswer(a, req) })
+}
+
+// roleReading says the session's role mailbox of project and role triage reads in order.
+func (r *sessionRig) roleReading(project string) bool {
+	r.t.Helper()
+	v, held, err := nativeclient.SessionRoleView(testwait.Context(r.t), r.s, r.ctx, project, "triage")
+	if err != nil || !held {
+		r.t.Fatalf("the session's view of role mailbox %s: held %t, %v", project, held, err)
+	}
+	return v.Reading
+}
+
+// heldTriage is role triage held by the rig's session at (1, 7), each project at its position.
+func heldTriage(positions map[string]uint64) nativeclient.HeldRole {
+	projects := map[string]listenerwire.RoleClaimProject{}
+	for project, position := range positions {
+		projects[project] = listenerwire.RoleClaimProject{HandledPosition: position, ExpiryFloor: position}
+	}
+	return nativeclient.HeldRole{Role: "triage", Claim: listenerwire.RoleClaimAnswer{Protocol: 1,
+		Holder: listenerwire.RoleClaimHolder{Session: session, ClientInstanceID: "instance-1"}, HolderGeneration: 1, HolderEpoch: 7, Projects: projects}}
+}
+
+// Each held role mailbox reads under a request slot of its own beside the context's own read, and
+// an answer reaches the machine only on its read's own token, naming that read's request, in the
+// role read's form and at or above its requested position: the other mailbox's answer on that
+// token, an own-mailbox answer, and a last_seq below the position are refused and leave every read
+// pending. Each right answer completes its own mailbox's read alone. A read sent again in a
+// mailbox's slot ends its earlier token, whose late answer then names no request. Catches: a
+// session that keys a role read's slot by kind, so one mailbox's read ends another's or the
+// context's own; takes an answer of another request or form; or lets an ended token's answer reach
+// the machine.
+func TestARoleReadAnswerReachesOnlyItsOwnPendingMailbox(t *testing.T) {
+	t.Parallel()
+	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), func(cfg *nativeclient.SessionConfig) {
+		cfg.Roles = []nativeclient.HeldRole{heldTriage(map[string]uint64{"DOCS": 4, "INFRA": 10, "OPS": 6})}
+	})
+	r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 2)
+	own := r.requestOf(listenerwire.CatchupVerbCatchup, 1)
+	reads := map[string]sessionRoleRead{}
+	for n := 1; n <= 3; n++ {
+		read := r.roleReadOf(n)
+		reads[read.req.Project] = read
+	}
+	docs, infra, ops := reads["DOCS"], reads["INFRA"], reads["OPS"]
+	if docs.req.Position != 4 || infra.req.Position != 10 || ops.req.Position != 6 || docs.p.msg.Reply == infra.p.msg.Reply || ops.p.msg.Reply == infra.p.msg.Reply {
+		t.Fatalf("role reads %+v, %+v, %+v; want DOCS from 4, INFRA from 10 and OPS from 6 on separate reply subjects", docs.req, infra.req, ops.req)
+	}
+
+	r.answerRoleRead(infra.p, native.RoleCatchupAnswer{Request: docs.req.Request, MailboxStreamID: streamA, LastSeq: 4}, docs.req)
+	r.countOf(nativeclient.CountReplyRefused, 1)
+	answerOn(r, infra.p, listenerwire.CatchupCatchupAnswer{RequestID: infra.req.Request, Result: &listenerwire.CatchupFramesResult{
+		MailboxStreamID: streamA, TailSeq: 10, TailAt: r.clock.Now(), LastFrameSeq: 10,
+	}}, listenerwire.EncodeCatchup[listenerwire.CatchupCatchupAnswer])
+	r.countOf(nativeclient.CountReplyRefused, 2)
+	below := infra.req
+	below.Position = 0
+	r.answerRoleRead(infra.p, native.RoleCatchupAnswer{Request: infra.req.Request, MailboxStreamID: streamA, LastSeq: 9}, below)
+	if c := r.countOf(nativeclient.CountReplyRefused, 3); !strings.Contains(c.Detail, "below the requested position") {
+		t.Fatalf("the third refused answer is %+v, want the last_seq below INFRA's requested position", c)
+	}
+	if v, err := r.s.View(testwait.Context(t)); err != nil || !v.Reading || !r.roleReading("INFRA") || !r.roleReading("DOCS") || !r.roleReading("OPS") {
+		t.Fatalf("after the refused answers the context reads %t (%v), INFRA %t, DOCS %t and OPS %t; want every read pending", v.Reading, err, r.roleReading("INFRA"), r.roleReading("DOCS"), r.roleReading("OPS"))
+	}
+
+	r.answerRoleRead(infra.p, native.RoleCatchupAnswer{Request: infra.req.Request, MailboxStreamID: streamA, LastSeq: 10}, infra.req)
+	testwait.Until(t, "INFRA's read to end", func() (bool, bool) { return r.roleReading("INFRA"), !r.roleReading("INFRA") })
+	if v, err := r.s.View(testwait.Context(t)); err != nil || !v.Reading || !r.roleReading("DOCS") {
+		t.Fatalf("after INFRA's answer the context reads %t (%v) and DOCS %t; want both still pending", v.Reading, err, r.roleReading("DOCS"))
+	}
+	r.answerRoleRead(docs.p, native.RoleCatchupAnswer{Request: docs.req.Request, MailboxStreamID: streamA, LastSeq: 4}, docs.req)
+	testwait.Until(t, "DOCS's first read to end", func() (bool, bool) {
+		reading := r.roleReading("DOCS")
+		return reading, !reading
+	})
+	r.read(own, 2)
+	r.readDone()
+	if !r.roleReading("OPS") {
+		t.Fatal("another mailbox's answer ended OPS's role read")
+	}
+
+	r.clock.Advance(sessionPeriods.CatchupAnswer)
+	again := r.roleReadOf(4)
+	if again.req.Project != "OPS" || again.req.Position != 6 || again.req.Request == ops.req.Request {
+		t.Fatalf("role read %+v after OPS's read went unanswered, want OPS again from 6 under a new request id", again.req)
+	}
+	r.answerRoleRead(ops.p, native.RoleCatchupAnswer{Request: ops.req.Request, MailboxStreamID: streamA, LastSeq: 6}, ops.req)
+	r.countOf(nativeclient.CountReplyUnmatched, 1)
+	if !r.roleReading("OPS") {
+		t.Fatal("the ended token's answer ended OPS's read")
+	}
+	r.answerRoleRead(again.p, native.RoleCatchupAnswer{Request: again.req.Request, MailboxStreamID: streamA, LastSeq: 6}, again.req)
+	testwait.Until(t, "OPS's read to end", func() (bool, bool) {
+		reading := r.roleReading("OPS")
+		return reading, !reading
+	})
+	if n := r.countsOf(nativeclient.CountStaleAnswer); n != 0 {
+		t.Fatalf("the machine took %d answers that named no read of it", n)
+	}
+}
+
+// A role read that no responder took is a local failure of that mailbox's read: the mailbox asks
+// again after Periods.Retry under a new request id, and the context's own read stays pending and
+// is not sent again. Catches: a session that takes the role read's failure for a failure of the
+// context's own read, or leaves the mailbox unread.
+func TestARoleReadNoResponderTookIsAskedAgainForItsMailboxAlone(t *testing.T) {
+	t.Parallel()
+	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), func(cfg *nativeclient.SessionConfig) {
+		cfg.Roles = []nativeclient.HeldRole{heldTriage(map[string]uint64{"INFRA": 10})}
+	})
+	r.answerTail(r.requestOf(listenerwire.CatchupVerbTail, 1), 2)
+	own := r.requestOf(listenerwire.CatchupVerbCatchup, 1)
+	first := r.roleReadOf(1)
+	select {
+	case first.p.link.in <- &nats.Msg{Subject: first.p.msg.Reply, Header: nats.Header{"Status": []string{"503"}}}:
+	default:
+		t.Fatal("the fake connection's buffer is full")
+	}
+	if c := r.countOf(nativeclient.CountNoResponders, 1); c.Detail != native.RoleCatchupVerb {
+		t.Fatalf("count %+v, want the role read no responder took", c)
+	}
+	retry := r.clock.Now().Add(sessionPeriods.Retry)
+	r.clock.AwaitArmedAt(t, "the role read's retry", retry)
+	r.clock.Set(retry)
+	second := r.roleReadOf(2)
+	if second.req.Project != "INFRA" || second.req.Position != 10 || second.req.Request == first.req.Request {
+		t.Fatalf("role read %+v after no responder took %+v, want INFRA again from 10 under a new request id", second.req, first.req)
+	}
+	for _, p := range r.published.all() {
+		if p.msg.Subject == own.msg.Subject && p.msg.Reply != own.msg.Reply {
+			t.Fatalf("the context's own read went again on %s after the role read's failure", p.msg.Reply)
+		}
+	}
+	if v, err := r.s.View(testwait.Context(t)); err != nil || !v.Reading {
+		t.Fatalf("the context reads %t (%v) after the role read's failure, want its own read still pending", v.Reading, err)
+	}
+	if n := r.countsOf(nativeclient.CountStaleAnswer); n != 0 {
+		t.Fatalf("the role read's failure reached no read of the machine (%d stale)", n)
+	}
+}
+
 // A scope change connects the new context on a connection of its own, and the session's end
 // retires every context it holds at once, each on its own connection as soon as it is up: a
 // context whose connection is lost at the end retires on the connection its reconnect dials, which

@@ -151,3 +151,16 @@ func SessionActivationPoint(s *Session, cid string) (uint64, bool) {
 		return 0, false
 	}
 }
+
+// SessionRoleView is the session's machine's RoleView, read on the session's owner loop.
+func SessionRoleView(ctx context.Context, s *Session, cid, project, role string) (RoleView, bool, error) {
+	type view struct {
+		v  RoleView
+		ok bool
+	}
+	got, err := onLoop(s, ctx, func() view {
+		v, ok := s.m.RoleView(cid, project, role)
+		return view{v, ok}
+	})
+	return got.v, got.ok, err
+}
