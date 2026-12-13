@@ -2454,8 +2454,16 @@ Each line is one JSON object of the daemon's log (Cloud Logging keeps it as `jso
 Every line writes an absent value as a missing key: a value the call did not have, or that the record holds as none, has no key at all.
 An empty list is `[]`, a false value is `false`, and no time is written as a zero time.
 Nested values are JSON objects whose keys are those of the daemon's own records.
-The free texts inside nested values, `rules.unread`, the reviewer's `decision.body` and `decision.refused`, and the start line's `unread.reason`, have a URL's credentials replaced, as every top-level text of the daemon's log has (`redact.URLCredentials`).
-A time is RFC 3339 with up to nine fractional digits, and carries the offset of its zone: a time the daemon's clock or its store gave is in the zone of the daemon's host (`Z` where that zone is UTC), and a time GitHub or Dispatch gave keeps the offset it came with.
+Every text inside a nested value, check and context names among them, has a URL's credentials replaced in the logged copy, as every top-level text of the daemon's log has (`redact.URLCredentials`); the records and inputs the rule reads are unchanged.
+A time is RFC 3339 with up to nine fractional digits and carries the offset of the clock or record it came from, so a reader compares times as instants, never as text: one moment can appear in two zones and at two precisions.
+Each line's own `time` is the daemon host's clock, in the host's zone (`Z` where that zone is UTC).
+These are in UTC: `entryRaisedAt` and `mergeForward.askedAt`, from the workflow's clock; `read.readAt` and `conflictRead.at`, the daemon's clock when GitHub's answer arrived; and a commit status's `created_at`, GitHub's time, which the daemon converts to UTC when it takes it.
+`stateReadAt` uses the merge-state read's time when the read supplies one, in UTC for the daemon's GitHub readers; at a phase entry it is read back from the store in the host's zone, to the microsecond.
+The rank lines' `takenAt` and `at`, and `since` where a wait begins, use the admission's clock in the host's zone.
+`decision.requested_at` comes from the daemon host's clock when the request begins, and `deadline` uses that request time's offset.
+A kept `since`, including the start line's `unread.since`, retains the offset stored when that wait began.
+At a restart, `decision.requested_at` and `deadline` retain the earlier requesting daemon's offset, which need not be the current host's offset or the offset of the unread wait.
+A decision's `read_at` keeps the offset Dispatch sent.
 
 **`workflow: the conflict rule was evaluated`** is written once after each evaluation of the rule that decides whether a confirmed conflict is merged forward now (`classify.ConflictNeedsMerge`), once the transaction that made it commits.
 
