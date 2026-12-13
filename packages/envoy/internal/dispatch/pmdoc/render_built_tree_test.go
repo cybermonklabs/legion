@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 )
@@ -340,4 +341,119 @@ func TestRenderBuiltTreeWritesCodeSpansEndingInManyBackticks(t *testing.T) {
 		t.Fatalf("RenderBuiltTree = %d bytes, %v; want Render's %d bytes", len(written), err, len(want))
 	}
 	t.Logf("the tree writes %d bytes", len(written))
+}
+
+// strongNextLines is the JSON of the runs of plain letters, then pairs pairs of `a` and a U+0085
+// under strong where strong is set, else unmarked. A strong run cannot open right before U+0085, so
+// the writer's first writing writes no strong mark; held as the tree holds them, the marks read
+// back, so the writer keeps its second writing, which writes `**` around every U+0085.
+func strongNextLines(plain, pairs int, strong bool) []any {
+	var runs []any
+	if plain > 0 {
+		runs = append(runs, map[string]any{"type": "text", "text": strings.Repeat("p", plain)})
+	}
+	for range pairs {
+		marked := map[string]any{"type": "text", "text": "\u0085"}
+		if strong {
+			marked["marks"] = []any{map[string]any{"type": "strong", "attrs": map[string]any{"marker": "*"}}}
+		}
+		runs = append(runs, map[string]any{"type": "text", "text": "a"}, marked)
+	}
+	return runs
+}
+
+// paragraphRunsDoc is a document of one paragraph of runs, the JSON of its text nodes.
+func paragraphRunsDoc(t *testing.T, runs []any) *Node {
+	t.Helper()
+	encoded, err := json.Marshal(map[string]any{"type": "doc", "content": []any{map[string]any{"type": "paragraph", "content": runs}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := FromJSON(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+// utf16Units is how many UTF-16 units s holds, the units the serializer's ceiling counts.
+func utf16Units(s string) int {
+	units := 0
+	for _, r := range s {
+		units += utf16.RuneLen(r)
+	}
+	return units
+}
+
+// The writer keeps a second writing more than 9/4 the length of its first: 100 strong marks
+// around U+0085, each `**` on both sides, against the first writing's bare characters. No bound
+// relative to the first writing stops it; it is within MaxDocumentBytes, and RenderBuiltTree
+// answers the bytes Render, the unbounded writer, answers.
+func TestRenderBuiltTreeKeepsASecondWritingMoreThanNineQuartersTheFirst(t *testing.T) {
+	t.Parallel()
+	doc := paragraphRunsDoc(t, strongNextLines(0, 100, true))
+	want, err := Render(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := Render(paragraphRunsDoc(t, strongNextLines(0, 100, false)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if 4*len(want) <= 9*len(first) {
+		t.Fatalf("the kept writing is %d bytes and the first %d, want more than 9/4 of it", len(want), len(first))
+	}
+	written, err := RenderBuiltTree(doc)
+	if err != nil || written != want {
+		t.Fatalf("RenderBuiltTree = %q, %v; want Render's %q", written, err, want)
+	}
+	t.Logf("Render and RenderBuiltTree write %d bytes, %d UTF-16 units, the first writing %d bytes: %q", len(written), utf16Units(written), len(first), written)
+}
+
+// A table padded to a header of strong marks around U+0085, whose second writing, the one the
+// writer keeps unbounded, passes MaxDocumentBytes while its first fits: the second cannot be kept,
+// and RenderBuiltTree answers the first writing's exact bytes, the tree without those marks. With
+// 2,500 rows behind 300 letters and 50 marks the second writing is within builtTreeCeiling and
+// passes the cap; with 5,000 rows behind 100 marks it passes builtTreeCeiling too. That header at
+// 6,000 rows makes even the first writing pass MaxDocumentBytes: each row is padded to the
+// header's 200 units, about 205 bytes, so no writing of it fits and it is a refusal, not this case.
+func TestRenderBuiltTreeKeepsTheFirstWritingWhereTheSecondPassesTheCap(t *testing.T) {
+	t.Parallel()
+	for _, shape := range []struct {
+		plain, pairs, rows int
+		pastCeiling        bool
+	}{{300, 50, 2_500, false}, {0, 100, 5_000, true}} {
+		marked := headerTable(t, strongNextLines(shape.plain, shape.pairs, true), shape.rows)
+		second, err := Render(marked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, err := Render(headerTable(t, strongNextLines(shape.plain, shape.pairs, false), shape.rows))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(first) > MaxDocumentBytes || len(second) <= MaxDocumentBytes {
+			t.Fatalf("%+v: the first writing is %d bytes and the second %d, want the first within %d and the second past it", shape, len(first), len(second), MaxDocumentBytes)
+		}
+		if units := utf16Units(second); (units > builtTreeCeiling) != shape.pastCeiling {
+			t.Fatalf("%+v: the second writing is %d UTF-16 units, want past builtTreeCeiling (%d) %v", shape, units, builtTreeCeiling, shape.pastCeiling)
+		}
+		written, err := RenderBuiltTree(marked)
+		if err != nil || written != first {
+			t.Fatalf("%+v: RenderBuiltTree = %d bytes, %v; want the first writing's %d bytes", shape, len(written), err, len(first))
+		}
+		input, err := marked.JSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%+v: input JSON %d bytes; first writing %d bytes, %d units; second %d bytes, %d units", shape, len(input), len(first), utf16Units(first), len(second), utf16Units(second))
+	}
+	larger, err := Render(headerTable(t, strongNextLines(0, 100, false), 6_000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(larger) <= MaxDocumentBytes {
+		t.Fatalf("at 6,000 rows the first writing is %d bytes, want past %d", len(larger), MaxDocumentBytes)
+	}
+	t.Logf("at 6,000 rows the first writing is %d bytes", len(larger))
 }

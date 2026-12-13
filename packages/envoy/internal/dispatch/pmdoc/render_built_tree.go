@@ -24,7 +24,7 @@ func RenderBuiltTree(doc *Node) (string, error) {
 			return "", fmt.Errorf("%w: the tree nests %d blocks inside one another; %s", ErrSchema, nesting, blockBound)
 		}
 	}
-	r, err := renderViaEngine(doc, maxSpanCells, engineWriting{ceiling: builtTreeCeiling})
+	r, err := renderViaEngine(doc, maxSpanCells, engineWriting{ceiling: builtTreeCeiling, cap: MaxDocumentBytes})
 	if err != nil {
 		return "", err
 	}
@@ -47,20 +47,20 @@ func RenderBuiltTree(doc *Node) (string, error) {
 // the writing holds at most 9/4 units for each byte of the markdown.
 //
 // Beside U+0085 the serializer writes a document again in other spellings of the textblocks there
-// and keeps one of them (packages/proof-editor/src/without-empty-texts.ts). Each writing is held to
-// the ceiling, and one that passes it is past what a document may hold, so it is a writing that
-// does not fit: the serializer goes on with the writings it may still keep, and refuses only where
-// every one of those passed the ceiling. A tree is refused, then, only where the writing it keeps
-// is longer than MaxDocumentBytes, or where every writing it could keep passes the ceiling.
+// (packages/proof-editor/src/without-empty-texts.ts). This absolute ceiling applies to every writing;
+// it is never a multiple of another writing's size. Any writing that fits MaxDocumentBytes must
+// reach the read-back that chooses between it and the first writing. A second writing past the cap
+// cannot be kept, so the first writing is kept instead, including the permitted loss of a mark
+// beside U+000B or U+0085. The length check refuses that writing only when it too exceeds the cap.
 const builtTreeCeiling = MaxDocumentBytes * 9 / 4
 
 // ErrRenderTooLarge is a built tree (RenderBuiltTree) whose markdown passes MaxDocumentBytes: the
 // tree is well formed, and writes more markdown than one document may hold. It is not ErrSchema.
 var ErrRenderTooLarge = errors.New("rendered markdown too large")
 
-// engineWriteWithin is engineWrite held to ceiling UTF-16 units (mdengine.Engine.WriteWithin): a
-// writing that passes it stops there, and is refused as ErrRenderTooLarge with the engine's refusal.
-func engineWriteWithin(doc *Node, ceiling int) (mdengine.WriteResult, error) {
+// engineWriteWithin is engineWrite held to limits (mdengine.Engine.WriteWithin): a writing that
+// passes the construction ceiling stops there and is refused as ErrRenderTooLarge.
+func engineWriteWithin(doc *Node, limits mdengine.WriteLimits) (mdengine.WriteResult, error) {
 	e, err := engine()
 	if err != nil {
 		return mdengine.WriteResult{}, err
@@ -69,7 +69,7 @@ func engineWriteWithin(doc *Node, ceiling int) (mdengine.WriteResult, error) {
 	if err != nil {
 		return mdengine.WriteResult{}, err
 	}
-	result, err := e.WriteWithin(context.Background(), raw, ceiling)
+	result, err := e.WriteWithin(context.Background(), raw, limits)
 	var refusal *mdengine.Refusal
 	if errors.As(err, &refusal) && refusal.Kind == mdengine.RefusalPastCeiling {
 		return mdengine.WriteResult{}, fmt.Errorf("%w: %w", ErrRenderTooLarge, refusal)

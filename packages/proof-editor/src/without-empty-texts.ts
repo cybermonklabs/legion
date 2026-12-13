@@ -37,7 +37,7 @@ import type { MarkdownNode } from "@milkdown/kit/transformer";
 import type { Processor } from "unified";
 import { mergeWordMarks } from "./inline-attention.js";
 import { DELIMITER_MARKS, withoutUndelimitableMarks } from "./undelimitable-marks.js";
-import { PastTheCeiling } from "./writing-ceiling.js";
+import { fitsTheCap, PastTheCeiling, standaloneTrial } from "./writing-ceiling.js";
 
 /** Whether `node` is a paragraph that holds nothing. */
 function isEmptyParagraph(node: MarkdownNode): boolean {
@@ -213,12 +213,14 @@ function withReplaced(
  * in the document. The first that reads back as the textblock is written; where none does, the
  * textblock is written as before. A document without U+0085 is written once and read never.
  *
- * A write held to a ceiling (`PastTheCeiling`, ./writing-ceiling.ts) stops each writing that
- * passes it, and a writing past the ceiling is past what a document may hold, so it is one that
- * does not fit: the choice goes on with the writings it may still keep, and the write is refused
- * only where every one of those passed the ceiling. Where the first writing did not fit, no read of
- * it says which textblocks it wrote as they are held, so each textblock holding U+0085 is read from
- * its writing alone, as each spelling tried is.
+ * A write held to a ceiling (`PastTheCeiling`, ./writing-ceiling.ts) stops each whole writing that
+ * passes it. A separate byte cap excludes an oversized second writing before its read-back:
+ * choosing it would refuse a document whose first writing fits. Neither bound is relative to the
+ * first writing's length. A textblock written alone to read a spelling is held to a bound of its
+ * own, derived from the document (`writingCeiling`), so no spelling stops for the document's
+ * ceiling and lets a later one in; one past that bound refuses the write. Where the first writing
+ * did not fit, no read of it says which textblocks it wrote as they are held, so each textblock
+ * holding U+0085 is read from its writing alone, as each spelling tried is.
  */
 export function remarkWithoutEmptyTexts(
   this: Processor,
@@ -237,7 +239,7 @@ export function remarkWithoutEmptyTexts(
   // unified types the tree as a node of any kind; it is the one Milkdown's serializer built.
   this.compiler = (tree, file) => {
     let past: PastTheCeiling | undefined;
-    /** `node` written, or undefined where the writing passed the write's ceiling. */
+    /** `node`, a whole writing, written, or undefined where it passed the write's ceiling. */
     const fitting = (node: unknown) => {
       try {
         return compile(node as never, file);
@@ -247,9 +249,11 @@ export function remarkWithoutEmptyTexts(
         return undefined;
       }
     };
-    /** How `block` reads written alone as a paragraph, where it writes one textblock that fits. */
+    /** How `block` reads written alone as a paragraph, where it writes one textblock. */
     const aloneReading = (block: MarkdownNode): string | undefined => {
-      const alone = fitting({ type: "root", children: [{ ...block, type: "paragraph" }] });
+      const alone = standaloneTrial(() =>
+        compile({ type: "root", children: [{ ...block, type: "paragraph" }] } as never, file)
+      );
       const [reading, ...rest] =
         typeof alone === "string" ? textblocksOf(read(alone)).map(readingOf) : [];
       return rest.length === 0 ? reading : undefined;
@@ -305,8 +309,9 @@ export function remarkWithoutEmptyTexts(
     // The last writing is the one answered, so what a writing records is that writing's.
     if (replaced.size > 0) {
       const again = fitting(withReplaced(written, replaced));
-      const after = typeof again === "string" ? readsAs(again) : undefined;
+      const after = typeof again === "string" && fitsTheCap(again) ? readsAs(again) : undefined;
       if (
+        typeof again === "string" &&
         after !== undefined &&
         tried.every((index) => after[index] === wants[index]) &&
         before.every((reading, index) => reading !== wants[index] || after[index] === wants[index])

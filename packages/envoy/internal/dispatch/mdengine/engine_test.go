@@ -300,7 +300,7 @@ func TestAWriteWithinItsCeilingStopsWithinASmallHeap(t *testing.T) {
 		"quoted code":  quotedCodeDocument(t, 100, 500_000),
 		"padded table": headerTableDocument(t, 4_000, 25_000),
 	} {
-		_, err := engine.WriteWithin(context.Background(), doc, ceiling)
+		_, err := engine.WriteWithin(context.Background(), doc, WriteLimits{Ceiling: ceiling})
 		var refusal *Refusal
 		if !errors.As(err, &refusal) || refusal.Kind != RefusalPastCeiling {
 			t.Fatalf("%s: the write within %d units answered %v, want a refusal of the kind %q", name, ceiling, err, RefusalPastCeiling)

@@ -33,6 +33,9 @@ func (*Engine) Read(context.Context, string, ReadPolicy, bool) (ReadResult, erro
 // Reads is 0: a build without cgo sends no read.
 func (*Engine) Reads() uint64 { return 0 }
 
+// Calls is 0: a build without cgo sends no call.
+func (*Engine) Calls() uint64 { return 0 }
+
 func (*Engine) ReadGeneration() (int, error) { return 0, ErrUnavailable }
 
 // Write answers ErrUnavailable.
@@ -41,7 +44,7 @@ func (*Engine) Write(context.Context, json.RawMessage) (WriteResult, error) {
 }
 
 // WriteWithin answers ErrUnavailable.
-func (*Engine) WriteWithin(context.Context, json.RawMessage, int) (WriteResult, error) {
+func (*Engine) WriteWithin(context.Context, json.RawMessage, WriteLimits) (WriteResult, error) {
 	return WriteResult{}, ErrUnavailable
 }
 
