@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  Make the session client's left-setting test hold the session's row from the
+  moment it sees Append wait for it, rather than for a fixed time from Append's
+  start, so a slow start no longer fails the application-name observation. One
+  ordinary case and both row-wait timeout controls now slow Append's row request
+  past the hold, so every run checks that timing.
+time: 2026-12-13T08:40:00Z
+custom:
+    Issue: left-setting-row-wait
