@@ -74,8 +74,7 @@ func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Act
 // an object of a project the caller does not read answers exactly as one that does not exist. A
 // viewer that sees every project reads it, and so does one whose projects (access.Resolve's Sees)
 // name it, as the read of a search record's hit decides it (search_records_read.go). Both versions
-// of an issue's subscribers ask it of the issue (projectOfIssue), and both versions of a comment
-// thread's followers ask it of the comment (projectOfComment).
+// of a comment thread's followers ask it of the comment (projectOfComment).
 func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, missing error) bool {
 	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
