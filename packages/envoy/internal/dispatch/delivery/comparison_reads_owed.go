@@ -54,7 +54,7 @@ const (
 // that read found the stored answer: AnswerMissing, the zero value, where no row answered it, or
 // where the merged row of a pull request lacks its merge time or its merge commit, and AnswerStale
 // where a row answered past its span and the read answered it as it stands. Repo is the
-// repository's canonical name (refs.Renames.Canonical), which the row keeps in lower case, as
+// repository name, which the row keeps in lower case, as
 // branch_commits keeps its own. Of Repo, Ref, SHA and Number, the fields outside Kind's key are not
 // stored: a commit's pull requests are keyed by Repo and SHA, a default branch by Repo, a commit's
 // place on a branch by Repo, Ref and SHA, a commit's hold of a merge by Repo, Ref and SHA, and a

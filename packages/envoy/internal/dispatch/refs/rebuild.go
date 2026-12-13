@@ -223,10 +223,10 @@ const goneSourceOwed = `
 // live Decisions queue are for the rows an older build relayed before its source went, and the
 // bootstrap queue's for the sources removed since the seed read them. In the same transaction it
 // deletes the excerpt freshness (reference_excerpt_freshness) and the owed row
-// (reference_excerpt_owed) of every document that is gone, which a removal by a build whose
-// ForgetDocument knows no such table leaves behind with its edges; each table holds one row per
-// document a writer of a build that knows it wrote, so the delete reads each whole and each
-// document through artifacts' primary key. It reports how many edges it deleted.
+// (reference_excerpt_owed) of every document that is gone, which the removal of a build that knows
+// no such table leaves behind with its edges; each table holds one row per document a writer of a
+// build that knows it wrote, so the delete reads each whole and each document through artifacts'
+// primary key. It reports how many edges it deleted.
 func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -570,7 +570,7 @@ var DrainedQueues = []OwedQueue{RefsFormsOwed, RefsOneSourceOwed}
 // settleQueues is the delete of what each queue named holds for one source, each a CTE of the
 // statement the caller appends to it, so the settle rides on a statement the write already
 // sends rather than costing one of its own (queueSettleSourceOwed,
-// ItemIndexing.queueRecordIndexed, ForgetDocument). predicate is how that statement binds the
+// ItemIndexing.queueRecordIndexed). predicate is how that statement binds the
 // source's kind and id, the key every one of these queues holds a source under (`kind = $1 and
 // id = $2::uuid`). Each CTE is named for the table it settles, so a reader of the statement, in
 // a log or in pg_stat_statements, sees which queues it took. No queue is no CTE and the empty

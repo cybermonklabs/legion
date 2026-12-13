@@ -2,33 +2,59 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
-	"slices"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// removeDocument sends DELETE /api/v1/artifacts/{id} as alice, the person who made the document.
+// removeDocument sends DELETE /api/v1/artifacts/{id} as alice, a person whose own credential names
+// no actor.
 func removeDocument(t *testing.T, handler http.Handler, artifactID string) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+artifactID, nil, "alice")
 }
 
-// removedDocument removes a document that must go, and fails the test when it does not.
+// removedDocument deletes a document that must be deleted, and fails the test when the delete does
+// not answer 204 and no body.
 func removedDocument(t *testing.T, handler http.Handler, artifactID string) {
 	t.Helper()
 	response := removeDocument(t, handler, artifactID)
 	if response.Code != http.StatusNoContent || response.Body.Len() != 0 {
-		t.Fatalf("remove document %s: status=%d body=%s, want 204 and no body", artifactID, response.Code, response.Body.String())
+		t.Fatalf("delete document %s: status=%d body=%s, want 204 and no body", artifactID, response.Code, response.Body.String())
 	}
 }
 
+// restoredDocument restores a document as alice through POST /api/v1/artifacts/{id}/restores, and
+// answers the document the restore answers, failing the test where it is not 200 or not live.
+func restoredDocument(t *testing.T, handler http.Handler, artifactID string) model.Artifact {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/restores", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("restore document %s: status=%d body=%s, want 200", artifactID, response.Code, response.Body.String())
+	}
+	restored := decodeBody[model.Artifact](t, response)
+	if restored.ID != artifactID || restored.DeletedAt != nil || restored.DeletedBy != nil {
+		t.Fatalf("restore document %s answered %s, want the document live", artifactID, response.Body.String())
+	}
+	return restored
+}
+
 // emptyDocument makes one of the issue's documents by typing a title: the JSON create with no
-// content, which is the only way a document this route removes comes about.
+// content.
 func emptyDocument(t *testing.T, handler http.Handler, issueKey, name string) model.Artifact {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts",
@@ -43,196 +69,754 @@ func emptyDocument(t *testing.T, handler http.Handler, issueKey, name string) mo
 	return made.Artifact
 }
 
-// artifactColumn is one column of the catalogue that can name an artifact: the table holding it
-// and its own name. The census below reads them rather than naming a table by hand, so a table a
-// later change adds fails this test rather than leaking rows.
-type artifactColumn struct {
-	table, column string
+// emptyProjectDocument makes one of the project's own documents from its name alone, never
+// written in.
+func emptyProjectDocument(t *testing.T, handler http.Handler, project, name string) model.Artifact {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/"+project+"/artifacts",
+		map[string]any{"name": name}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("make the project document %q with no content: status=%d body=%s", name, response.Code, response.Body.String())
+	}
+	return decodeBody[uploadedArtifact](t, response).Artifact
 }
 
-func (c artifactColumn) String() string { return c.table + "." + c.column }
-
-// catalogueColumns runs one catalogue reading: list is the statement naming each table and
-// column, count the statement counting what list must have reached. A reading that reached only
-// part of them fails here rather than passing as emptiness later.
-func catalogueColumns(t *testing.T, database *store.Store, what, list, count string) []artifactColumn {
+// issueIn files one more issue of project, past the near-copy gate, and answers its key.
+func issueIn(t *testing.T, handler http.Handler, project, title string) string {
 	t.Helper()
-	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, list)
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": project, "title": title, "spec": "The spec of " + title + ".\n", "force": true,
+	}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create the issue %q: status=%d body=%s", title, response.Code, response.Body.String())
+	}
+	return decodeBody[model.Issue](t, response).Key
+}
+
+// deletedMark is the deleted mark the document's row of artifact_deletions holds: its time and its
+// actor, both nil for a live document, one with no row there among them.
+func deletedMark(t *testing.T, database *store.Store, artifactID string) (*time.Time, *model.Actor) {
+	t.Helper()
+	var at *time.Time
+	var by []byte
+	if err := database.Pool.QueryRow(context.Background(),
+		`select d.deleted_at, d.deleted_by from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.id = $1`, artifactID).Scan(&at, &by); err != nil {
+		t.Fatalf("read the mark of %s: %v", artifactID, err)
+	}
+	deletedAt, deletedBy, err := model.DeletedPostMark(at, by)
 	if err != nil {
-		t.Fatalf("list %s: %v", what, err)
+		t.Fatalf("decode the mark of %s: %v", artifactID, err)
+	}
+	return deletedAt, deletedBy
+}
+
+// requireDeletedBy fails unless the document's row is marked deleted by the actor of kind and id.
+func requireDeletedBy(t *testing.T, database *store.Store, artifactID, kind, id string) {
+	t.Helper()
+	at, by := deletedMark(t, database, artifactID)
+	if at == nil || by == nil || by.Kind != kind || by.ID != id {
+		t.Fatalf("the mark of %s is at %v by %+v, want it deleted by %s %s", artifactID, at, by, kind, id)
+	}
+}
+
+// requireLive fails unless the document's row carries no deleted mark.
+func requireLive(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	if at, by := deletedMark(t, database, artifactID); at != nil || by != nil {
+		t.Fatalf("the mark of %s is at %v by %+v, want the document live", artifactID, at, by)
+	}
+}
+
+// documentMarkEvent is one artifact.removed or artifact.restored of a document as the log holds it: its
+// owner, its actor and its payload.
+type documentMarkEvent struct {
+	IssueKey   *string
+	ArtifactID *string
+	Actor      model.Actor
+	Payload    json.RawMessage
+}
+
+// documentMarkEvents is every eventType event whose payload names the document artifactID, in the order
+// the log holds them.
+func documentMarkEvents(t *testing.T, database *store.Store, eventType, artifactID string) []documentMarkEvent {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select issue_key, artifact_id::text, actor, payload from events
+		where type = $1 and payload->'artifact'->>'id' = $2 order by id
+	`, eventType, artifactID)
+	if err != nil {
+		t.Fatalf("read the %s events of %s: %v", eventType, artifactID, err)
 	}
 	defer rows.Close()
-	read := []artifactColumn{}
+	var events []documentMarkEvent
 	for rows.Next() {
-		var column artifactColumn
-		if err := rows.Scan(&column.table, &column.column); err != nil {
-			t.Fatalf("scan one of %s: %v", what, err)
+		var event documentMarkEvent
+		var actor []byte
+		if err := rows.Scan(&event.IssueKey, &event.ArtifactID, &actor, &event.Payload); err != nil {
+			t.Fatalf("read a %s event of %s: %v", eventType, artifactID, err)
 		}
-		read = append(read, column)
+		if err := json.Unmarshal(actor, &event.Actor); err != nil {
+			t.Fatalf("decode the actor of a %s event of %s: %v", eventType, artifactID, err)
+		}
+		events = append(events, event)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("list %s: %v", what, err)
+		t.Fatalf("read the %s events of %s: %v", eventType, artifactID, err)
 	}
-	var held int
-	if err := database.Pool.QueryRow(ctx, count).Scan(&held); err != nil {
-		t.Fatalf("count %s: %v", what, err)
-	}
-	if len(read) != held {
-		t.Fatalf("the census read %d of %s and the catalogue holds %d; the reading must reach every one of them",
-			len(read), what, held)
-	}
-	return read
+	return events
 }
 
-// everyArtifactKey is every foreign key of the catalogue that points at artifacts(id), by the
-// table and the column holding it. A key over more than one column is left out of the listing and
-// counted all the same, so a composite key a later change adds fails the count rather than being
-// read as its first column.
-func everyArtifactKey(t *testing.T, database *store.Store) []artifactColumn {
+// requireMarkWriteRefused fails unless response is status with code, its message holding each of words.
+func requireMarkWriteRefused(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string, words ...string) {
 	t.Helper()
-	return catalogueColumns(t, database, "the foreign keys to artifacts(id)", `
-		select k.conrelid::regclass::text,
-		       (select a.attname from pg_attribute a where a.attrelid = k.conrelid and a.attnum = k.conkey[1])
-		from pg_constraint k
-		where k.contype = 'f' and k.confrelid = 'artifacts'::regclass and array_length(k.conkey, 1) = 1
-		order by 1, 2
-	`, `
-		select count(*)::int from pg_constraint
-		where contype = 'f' and confrelid = 'artifacts'::regclass
-	`)
+	refusal := decodeBody[refusedWrite](t, response)
+	if response.Code != status || refusal.Code != code {
+		t.Fatalf("%s: status=%d body=%s, want %d %s", what, response.Code, response.Body.String(), status, code)
+	}
+	for _, word := range words {
+		if !strings.Contains(refusal.Error, word) {
+			t.Fatalf("%s: the refusal %q does not say %q", what, refusal.Error, word)
+		}
+	}
 }
 
-// everyArtifactIDColumn is every uuid column of the catalogue whose name ends in artifact_id.
-// Several of those carry no foreign key on purpose, so that a migration that adds the column
-// takes no lock on the large table a key would point at, and they are the reason this reading
-// stands beside the keys.
-func everyArtifactIDColumn(t *testing.T, database *store.Store) []artifactColumn {
+// deleteCredential is one writer of a document's project, as it sends a delete or a restore:
+// send serves method at path, and kind and id are the actor the mark and the event record.
+type deleteCredential struct {
+	name     string
+	send     func(t *testing.T, method, path string) *httptest.ResponseRecorder
+	kind, id string
+}
+
+// TestTheDeleteTakesEveryWriterOfTheProject: any credential that may write a document's project
+// deletes the document, with no scope of its own: the deployment's shared agent token naming its
+// session in the body, a token the broker issued that proves its session, and a person's own
+// credential. Each deletes a document of an open issue, a document of a closed issue, a project's
+// document written in and a project's document never written in, at /api/v1 and at /api/v2, and
+// each delete answers 204 and marks the row deleted by that writer. A read-only token is refused
+// 403 READ_ONLY_TOKEN by both deletes and both restores, and a token of another project 403
+// PROJECT_SCOPE for a document of a private project it does not name; each refused document stays
+// live.
+func TestTheDeleteTakesEveryWriterOfTheProject(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	open := createInteractionIssue(t, rig.handler, brokerTestProject, "Documents every writer deletes", "The spec.\n").Key
+	closed := issueIn(t, rig.handler, brokerTestProject, "A closed issue's documents")
+	caller := newBrokerCaller(t)
+	const sessionToken = "a-token-that-proves-its-session"
+	rig.broker.Says(sessionToken, liveNamedToken(caller.jkt))
+
+	credentials := []deleteCredential{
+		{
+			name: "the shared agent token naming its session", kind: "session", id: sessionActor()["id"].(string),
+			send: func(t *testing.T, method, path string) *httptest.ResponseRecorder {
+				return sessionRequest(t, rig.handler, method, path, map[string]any{"actor": sessionActor()})
+			},
+		},
+		{
+			name: "a broker token proving its session", kind: "session", id: brokerTestSession,
+			send: func(t *testing.T, method, path string) *httptest.ResponseRecorder {
+				return rig.serve(caller.presenting(t, method, path, sessionToken, nil))
+			},
+		},
+		{
+			name: "a person's own credential", kind: "user", id: "alice",
+			send: func(t *testing.T, method, path string) *httptest.ResponseRecorder {
+				return dispatchRequest(t, rig.handler, method, path, nil, "alice")
+			},
+		},
+	}
+	type deletable struct {
+		what     string
+		document model.Artifact
+		version  string
+	}
+	var documents [][]deletable
+	for index := range credentials {
+		name := fmt.Sprintf("%d", index)
+		documents = append(documents, []deletable{
+			{"a document of an open issue", uploadDocument(t, rig.handler, "/api/v1/issues/"+open, "open-"+name+".md", "# Open\n\nWritten in.\n").Artifact, "v1"},
+			{"a document of a closed issue", uploadDocument(t, rig.handler, "/api/v1/issues/"+closed, "closed-"+name+".md", "# Closed\n\nWritten in.\n").Artifact, "v2"},
+			{"a project's document written in", createProjectDocument(t, rig.handler, brokerTestProject, "written-"+name+".md", "# Written\n\nWritten in.\n"), "v1"},
+			{"a project's document never written in", emptyProjectDocument(t, rig.handler, brokerTestProject, "Untouched "+name), "v2"},
+		})
+	}
+	closeIssue(t, rig.handler, closed)
+
+	for index, credential := range credentials {
+		t.Run(credential.name, func(t *testing.T) {
+			for _, document := range documents[index] {
+				response := credential.send(t, http.MethodDelete, "/api/"+document.version+"/artifacts/"+document.document.ID)
+				if response.Code != http.StatusNoContent || response.Body.Len() != 0 {
+					t.Fatalf("delete %s at /api/%s: status=%d body=%s, want 204 and no body",
+						document.what, document.version, response.Code, response.Body.String())
+				}
+				requireDeletedBy(t, rig.database, document.document.ID, credential.kind, credential.id)
+			}
+		})
+	}
+
+	t.Run("a read-only token", func(t *testing.T) {
+		reader := newBrokerCaller(t)
+		const readOnly = "a-read-only-token"
+		rig.broker.Says(readOnly, readOnlyToken(reader.jkt))
+		document := uploadDocument(t, rig.handler, "/api/v1/issues/"+open, "read-only.md", "# Kept\n\nWritten in.\n").Artifact
+		for _, request := range []struct{ method, path string }{
+			{http.MethodDelete, "/api/v1/artifacts/" + document.ID},
+			{http.MethodDelete, "/api/v2/artifacts/" + document.ID},
+			{http.MethodPost, "/api/v1/artifacts/" + document.ID + "/restores"},
+			{http.MethodPost, "/api/v2/artifacts/" + document.ID + "/restores"},
+		} {
+			requireMarkWriteRefused(t, request.method+" "+request.path+" with a read-only token",
+				rig.serve(reader.presenting(t, request.method, request.path, readOnly, nil)),
+				http.StatusForbidden, apicode.ReadOnlyToken.V1Name())
+			requireLive(t, rig.database, document.ID)
+		}
+	})
+
+	t.Run("a token of another project", func(t *testing.T) {
+		private := createInteractionIssue(t, rig.handler, "PRV", "A private project's issue", "The spec.\n").Key
+		document := uploadDocument(t, rig.handler, "/api/v1/issues/"+private, "private.md", "# Private\n\nWritten in.\n").Artifact
+		seedExec(t, rig.database, "the other project made private", `
+			update projects set owner = 'alice', visibility = 'private' where key = 'PRV'
+		`)
+		for _, request := range []struct{ method, path string }{
+			{http.MethodDelete, "/api/v1/artifacts/" + document.ID},
+			{http.MethodDelete, "/api/v2/artifacts/" + document.ID},
+			{http.MethodPost, "/api/v1/artifacts/" + document.ID + "/restores"},
+			{http.MethodPost, "/api/v2/artifacts/" + document.ID + "/restores"},
+		} {
+			requireMarkWriteRefused(t, request.method+" "+request.path+" with a token of "+brokerTestProject,
+				rig.serve(caller.presenting(t, request.method, request.path, sessionToken, nil)),
+				http.StatusForbidden, apicode.ProjectScope.V1Name())
+			requireLive(t, rig.database, document.ID)
+		}
+	})
+}
+
+// TestTheDeleteAndTheRestoreRecordTheirActor: the delete and the restore record the session the
+// credential proves, the session the body's actor names under the shared agent token, the person
+// whose own credential names no actor, and that same person where their credential names an actor
+// all the same, as correctionActor answers a comment's delete. Each records its actor in the row's
+// mark, on the one artifact.removed the delete appends and on the one artifact.restored the
+// restore appends, and both events go to the issue's history.
+func TestTheDeleteAndTheRestoreRecordTheirActor(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	issue := createInteractionIssue(t, rig.handler, brokerTestProject, "Who deletes a document", "The spec.\n").Key
+	caller := newBrokerCaller(t)
+	const sessionToken = "a-token-that-proves-its-session"
+	rig.broker.Says(sessionToken, liveNamedToken(caller.jkt))
+	other := map[string]any{"kind": "session", "id": "ses-other"}
+
+	for _, credential := range []deleteCredential{
+		{
+			name: "a broker token proving its session, with no body", kind: "session", id: brokerTestSession,
+			send: func(t *testing.T, method, path string) *httptest.ResponseRecorder {
+				return rig.serve(caller.presenting(t, method, path, sessionToken, nil))
+			},
+		},
+		{
+			name: "the shared agent token naming ses-other", kind: "session", id: "ses-other",
+			send: func(t *testing.T, method, path string) *httptest.ResponseRecorder {
+				return sessionRequest(t, rig.handler, method, path, map[string]any{"actor": other})
+			},
+		},
+		{
+			name: "a person's own credential, with no body", kind: "user", id: "alice",
+			send: func(t *testing.T, method, path string) *httptest.ResponseRecorder {
+				return dispatchRequest(t, rig.handler, method, path, nil, "alice")
+			},
+		},
+		{
+			name: "a person's own credential naming an actor", kind: "user", id: "alice",
+			send: func(t *testing.T, method, path string) *httptest.ResponseRecorder {
+				return dispatchRequest(t, rig.handler, method, path, map[string]any{"actor": other}, "alice")
+			},
+		},
+	} {
+		t.Run(credential.name, func(t *testing.T) {
+			document := uploadDocument(t, rig.handler, "/api/v1/issues/"+issue, strings.ReplaceAll(credential.name, " ", "-")+".md",
+				"# Notes\n\nWritten in.\n").Artifact
+			if deleted := credential.send(t, http.MethodDelete, "/api/v1/artifacts/"+document.ID); deleted.Code != http.StatusNoContent {
+				t.Fatalf("delete: status=%d body=%s, want 204", deleted.Code, deleted.Body.String())
+			}
+			requireDeletedBy(t, rig.database, document.ID, credential.kind, credential.id)
+			restored := credential.send(t, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/restores")
+			if answer := decodeBody[model.Artifact](t, restored); restored.Code != http.StatusOK || answer.ID != document.ID || answer.DeletedAt != nil {
+				t.Fatalf("restore: status=%d body=%s, want 200 with the document live", restored.Code, restored.Body.String())
+			}
+			requireLive(t, rig.database, document.ID)
+			for _, eventType := range []string{"artifact.removed", "artifact.restored"} {
+				events := documentMarkEvents(t, rig.database, eventType, document.ID)
+				if len(events) != 1 || events[0].Actor.Kind != credential.kind || events[0].Actor.ID != credential.id ||
+					events[0].IssueKey == nil || *events[0].IssueKey != issue || events[0].ArtifactID != nil {
+					t.Fatalf("the %s events of %s are %+v, want one on %s's history by %s %s", eventType, document.ID, events, issue,
+						credential.kind, credential.id)
+				}
+			}
+		})
+	}
+}
+
+// documentRowCounts counts, for the document artifactID whose reference key is refKey, what each
+// table holds of it: its versions, its stored updates, the comments and asks anchored in it or
+// written into it, its reviews, the check results naming it, its read marks, and the links to it
+// from another document's blocks and from its own blocks. A delete keeps every one of them.
+func documentRowCounts(t *testing.T, database *store.Store, artifactID, refKey string) map[string]int {
 	t.Helper()
-	const where = `
-		from information_schema.columns c
-		join information_schema.tables t
-		  on t.table_schema = c.table_schema and t.table_name = c.table_name and t.table_type = 'BASE TABLE'
-		where c.table_schema = 'public' and c.column_name like '%artifact\_id' and c.data_type = 'uuid'
-	`
-	return catalogueColumns(t, database, "the uuid columns named artifact_id",
-		`select c.table_name, c.column_name `+where+` order by 1, 2`,
-		`select count(*)::int `+where)
+	counts := map[string]int{}
+	for _, read := range []struct {
+		what, query, arg string
+	}{
+		{"versions", `select count(*)::int from artifact_versions where artifact_id::text = $1`, artifactID},
+		{"stored updates", `select count(*)::int from doc_updates where artifact_id::text = $1`, artifactID},
+		{"comments", `select count(*)::int from comments where artifact_id::text = $1 or anchor->>'artifact_id' = $1`, artifactID},
+		{"asks", `select count(*)::int from asks where artifact_id::text = $1 or block_artifact_id::text = $1`, artifactID},
+		{"reviews", `select count(*)::int from artifact_reviews where artifact_id::text = $1`, artifactID},
+		{"check results", `select count(*)::int from check_results where check_artifact_id::text = $1`, artifactID},
+		{"read marks", `select count(*)::int from user_document_reads where artifact_id::text = $1`, artifactID},
+		{"links to it", `select count(*)::int from block_refs where to_kind = 'artifact' and to_id = $1`, refKey},
+		{"links from it", `select count(*)::int from block_refs where artifact_id::text = $1`, artifactID},
+	} {
+		var count int
+		if err := database.Pool.QueryRow(context.Background(), read.query, read.arg).Scan(&count); err != nil {
+			t.Fatalf("count the %s of %s: %v", read.what, artifactID, err)
+		}
+		counts[read.what] = count
+	}
+	return counts
 }
 
-// censusExempt are the uuid columns named artifact_id whose value is no record of the document it
-// names, so the census reads past them. document_search_backfill.artifact_id is the search fill's
-// keyset cursor (migration 20261101182501): a position in the fill, the highest document id the
-// pass has covered, and not a record of that document. A removal leaves it where it is, because
-// the boot's fill reads that one row every time and the keyset goes on from an id whether or not
-// a document still has it (dispatch://INFRA-4018).
-//
-// The three revision tables of the question map hold the document's key as it stood:
-// question_document_revisions and question_version_revisions each carry the document, and
-// question_owner_revisions carries the document that owns the asks and comments of no issue. They
-// carry no foreign key and no row is deleted but by a fold, so a key's revision never falls and a
-// key taken again keeps rising from where it stood. The removal itself moves the document and its
-// versions' stamps, so each leaves a row for it by design, which no reader reads as a record of
-// the document.
-var censusExempt = []artifactColumn{
-	{table: "document_search_backfill", column: "artifact_id"},
-	{table: "question_document_revisions", column: "artifact_id"},
-	{table: "question_owner_revisions", column: "artifact_id"},
-	{table: "question_version_revisions", column: "artifact_id"},
+// TestTheDeleteKeepsTheRowsAndMarksThem: a delete keeps every row of the document - its two
+// versions, its stored updates, a comment and an ask on it, a review, a check result, a read mark,
+// a link to it from another document and a link from it - and marks its own row with the time and
+// the person who deleted it. It appends one artifact.removed, to the issue's history for an issue's
+// document and to the document's own events for a project's document, whose row also stays; the
+// payload is the document as it stood, with no mark.
+func TestTheDeleteKeepsTheRowsAndMarksThem(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	issue := createInteractionIssue(t, handler, "KEEP", "A document whose rows stay", "The spec.\n").Key
+	owner := "/api/v1/issues/" + issue
+	uploadDocument(t, handler, owner, "design.md", "# Design\n\nThe first version. See dispatch://"+issue+".\n")
+	document := uploadDocument(t, handler, owner, "design.md", "# Design\n\nThe second version. See dispatch://"+issue+".\n").Artifact
+	seedExec(t, database, "a comment anchored in the document", `
+		insert into comments (issue_key, author, body, anchor)
+		values ($1, '{"kind":"user","id":"alice"}', 'A remark on the design.', jsonb_build_object('artifact_id', $2::text))
+	`, issue, document.ID)
+	// Resolved, so the delete, which withdraws an open ask (withdrawDocumentAsks) and reads the
+	// event that opened it, leaves this row, which no ask.opened opened, as it stands.
+	seedExec(t, database, "a resolved ask written back as a question block", `
+		insert into asks (issue_key, author, question, block_artifact_id, block_id, state, resolution)
+		values ($1, '{"kind":"user","id":"alice"}', 'Which way?', $2::uuid, 'q1', 'resolved',
+			'{"kind":"resolved","reason":"Settled.","actor":{"kind":"user","id":"alice"},"at":"2026-11-30T00:00:00Z"}')
+	`, issue, document.ID)
+	seedExec(t, database, "a review of the document", `
+		insert into artifact_reviews (artifact_id, version, state, actor)
+		values ($1::uuid, 2, 'approved', '{"kind":"user","id":"alice"}')
+	`, document.ID)
+	seedExec(t, database, "a check result naming the document", `
+		insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id,
+		                           check_version, check_sha256, role, commit_sha, verdict, actor)
+		values ($1, $1, $2::uuid, 'c-delete', 2, repeat('0', 64), 'implementer', repeat('a', 40), 'pass',
+		        '{"kind":"user","id":"alice"}')
+	`, issue, document.ID)
+	if marked := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/documents/"+document.ID+"/read",
+		map[string]any{"version": 2}, "alice"); marked.Code != http.StatusOK && marked.Code != http.StatusNoContent {
+		t.Fatalf("mark the document read: status=%d body=%s", marked.Code, marked.Body.String())
+	}
+	uploadDocument(t, handler, owner, "links.md", "# Links\n\nThe design is at dispatch://"+issue+"/artifact/"+document.Slug+".\n")
+	before := documentRowCounts(t, database, document.ID, document.RefKey)
+	for _, what := range []string{"versions", "comments", "asks", "reviews", "check results", "read marks", "links to it", "links from it"} {
+		if before[what] == 0 {
+			t.Fatalf("the document holds no %s before its delete, so the census below proves nothing of them: %v", what, before)
+		}
+	}
+
+	removedDocument(t, handler, document.ID)
+
+	if after := documentRowCounts(t, database, document.ID, document.RefKey); !maps.Equal(before, after) {
+		t.Fatalf("the delete changed what the tables hold of the document: before %v, after %v", before, after)
+	}
+	at, by := deletedMark(t, database, document.ID)
+	if at == nil || by == nil || by.Kind != "user" || by.ID != "alice" || time.Since(*at) > time.Hour {
+		t.Fatalf("the document's row is marked at %v by %+v, want it marked now by alice", at, by)
+	}
+	removals := documentMarkEvents(t, database, "artifact.removed", document.ID)
+	if len(removals) != 1 || removals[0].IssueKey == nil || *removals[0].IssueKey != issue || removals[0].ArtifactID != nil {
+		t.Fatalf("the artifact.removed events of the document are %+v, want one on the issue's history", removals)
+	}
+	var payload struct {
+		Artifact map[string]json.RawMessage `json:"artifact"`
+	}
+	if err := json.Unmarshal(removals[0].Payload, &payload); err != nil {
+		t.Fatalf("decode the artifact.removed payload %s: %v", removals[0].Payload, err)
+	}
+	if string(payload.Artifact["id"]) != `"`+document.ID+`"` || string(payload.Artifact["slug"]) != `"`+document.Slug+`"` ||
+		payload.Artifact["deleted_at"] != nil || payload.Artifact["deleted_by"] != nil {
+		t.Fatalf("the artifact.removed payload is %s, want the document as it stood, with no mark", removals[0].Payload)
+	}
+
+	project := createProjectDocument(t, handler, "KEEP", "runbook.md", "# Runbook\n\nWritten in.\n")
+	removedDocument(t, handler, project.ID)
+	requireDeletedBy(t, database, project.ID, "user", "alice")
+	owned := documentMarkEvents(t, database, "artifact.removed", project.ID)
+	if len(owned) != 1 || owned[0].IssueKey != nil || owned[0].ArtifactID == nil || *owned[0].ArtifactID != project.ID {
+		t.Fatalf("the artifact.removed events of the project's document are %+v, want one of the document's own", owned)
+	}
 }
 
-// assertNoRowNamesTheDocument is the census: no row of the catalogue names the removed document.
-// It reads the catalogue twice - every foreign key to artifacts(id), and every uuid column whose
-// name ends in artifact_id but those censusExempt names - and then refs, where a row written from
-// the document holds its uuid in from_id under no key at all. An exempt column the catalogue no
-// longer holds fails the census, so the exemption cannot outlive the column it is for.
-func assertNoRowNamesTheDocument(t *testing.T, database *store.Store, artifactID string) {
-	t.Helper()
-	ctx := context.Background()
-	keys := everyArtifactKey(t, database)
-	columns := everyArtifactIDColumn(t, database)
-	if len(keys) == 0 || len(columns) < len(keys) {
-		t.Fatalf("the census read %d foreign keys and %d uuid artifact_id columns; every key's column is one of those columns",
-			len(keys), len(columns))
-	}
-	for _, exempt := range censusExempt {
-		if !slices.Contains(columns, exempt) {
-			t.Fatalf("the census exempts %s, which is not one of the uuid artifact_id columns it read: %v", exempt, columns)
+// TestTheDeleteRefusesThePrimaryAndARoleDocument: the issue's primary document and a document that
+// plays a role, the issue's plan.md, are refused 409 ARTIFACT_NOT_DELETABLE by both deletes, each
+// refusal saying why, and each stays live with no artifact.removed appended.
+func TestTheDeleteRefusesThePrimaryAndARoleDocument(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "KEPT", "Documents the issue keeps", "The spec.\n")
+	plan := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nBuild it.\n").Artifact
+	for _, refused := range []struct {
+		what, id, why string
+	}{
+		{"the issue's spec", issue.PrimaryArtifactID, "it is the issue's primary document"},
+		{"the issue's plan.md", plan.ID, "it plays the " + model.ArtifactRolePlan + " role"},
+	} {
+		for _, version := range []string{"v1", "v2"} {
+			requireMarkWriteRefused(t, "delete "+refused.what+" at /api/"+version,
+				dispatchRequest(t, handler, http.MethodDelete, "/api/"+version+"/artifacts/"+refused.id, nil, "alice"),
+				http.StatusConflict, apicode.ArtifactNotDeletable.V1Name(), refused.why)
 		}
-	}
-	for _, column := range slices.Concat(keys, columns) {
-		if slices.Contains(censusExempt, column) {
-			continue
+		requireLive(t, database, refused.id)
+		if removals := documentMarkEvents(t, database, "artifact.removed", refused.id); len(removals) != 0 {
+			t.Fatalf("%s holds the artifact.removed events %+v after the refusals, want none", refused.what, removals)
 		}
-		var held bool
-		if err := database.Pool.QueryRow(ctx,
-			`select exists(select 1 from `+column.table+` where `+column.column+` = $1)`, artifactID).Scan(&held); err != nil {
-			t.Fatalf("read %s for the removed document: %v", column, err)
-		}
-		if held {
-			t.Fatalf("%s still holds a row for the removed document %s", column, artifactID)
-		}
-	}
-	var cited bool
-	if err := database.Pool.QueryRow(ctx,
-		`select exists(select 1 from refs where from_id = $1)`, artifactID).Scan(&cited); err != nil {
-		t.Fatalf("read refs for the removed document: %v", err)
-	}
-	if cited {
-		t.Fatalf("refs still holds a row for the removed document %s", artifactID)
 	}
 }
 
-// Removing the document the search fill's cursor names leaves the fill's progress row as it was,
-// and the boot's fill still runs after it (dispatch://INFRA-4018). document_search_backfill holds
-// one row (migration 20261101182501), whose artifact_id is the keyset cursor: the highest document
-// id the pass has covered, and no row of that document's. A removal that deleted it where the
-// cursor equals the removed id left the table empty, and store.FillDocumentSearch, which the boot
-// runs before the server serves (cmd/dispatch/startup_database.go), then failed its read of the row, so no
-// process could start again.
-//
-// The cursor is set rather than reached by a pass, since which document a pass ends on is the
-// order of random ids: a finished pass names its last document, and a running one the last
-// document of the batch it committed. Both states are cases here, each on a database of its own.
-// Each reads the row, runs the census while the cursor still holds the removed id, and then runs
-// the fill; the row and the fill report with Errorf, so a failure of the first still reports the
-// last. The census is the removal's own (assertNoRowNamesTheDocument), and it holds every other
-// row to naming the document no more: only the cursor, which censusExempt says is a position in
-// the fill, may keep the removed id.
-func TestRemovingTheDocumentTheSearchFillCursorNamesKeepsTheFillsProgressRow(t *testing.T) {
+// TestTheDeleteRefusesADecisionsDocumentTheStepStillOwes: an issue's decisions.md that the
+// decisions step has not yet moved into the spec, in each shape decisions_documents() selects -
+// one that plays the role decisions, and one with no role under the slug decisions-md, as a build
+// older than the role stored it - is refused 409 ARTIFACT_NOT_DELETABLE by both deletes, the
+// refusal saying the step has not yet moved it into the spec, and stays live with no
+// artifact.removed appended. The routes of this release refuse a new decisions.md, so each is
+// seeded below them. Once the step has converted and retired it (docs.RetireDocument), the delete
+// takes it: 204, and its row is marked deleted.
+func TestTheDeleteRefusesADecisionsDocumentTheStepStillOwes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	for _, pass := range []struct {
-		state string
-		done  bool
-	}{{"finished", true}, {"running", false}} {
-		t.Run("a "+pass.state+" pass", func(t *testing.T) {
-			// Each pass builds a server and a database of its own, so the two run beside each other.
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	documents := deps.Docs.(*docs.Service)
+	createReferenceAPIProject(t, handler, "OWED")
+	for _, shape := range []struct {
+		what string
+		role bool
+	}{
+		{"a decisions.md that plays the decisions role", true},
+		{"a decisions.md with no role under the slug decisions-md", false},
+	} {
+		issue := issueIn(t, handler, "OWED", "Decided in "+shape.what)
+		decisions := seedDecisionsDocument(t, database, documents, issue, "# Decisions\n\n## Transport\n\nHTTP it is.\n")
+		if !shape.role {
+			if _, err := database.Pool.Exec(ctx, `update artifacts set role = null where id = $1`, decisions); err != nil {
+				t.Fatalf("clear the stored role of %s: %v", shape.what, err)
+			}
+		}
+		for _, version := range []string{"v1", "v2"} {
+			requireMarkWriteRefused(t, "delete "+shape.what+" at /api/"+version,
+				dispatchRequest(t, handler, http.MethodDelete, "/api/"+version+"/artifacts/"+decisions, nil, "alice"),
+				http.StatusConflict, apicode.ArtifactNotDeletable.V1Name(), "the decisions step has not yet moved it into the spec")
+		}
+		requireLive(t, database, decisions)
+		if removals := documentMarkEvents(t, database, "artifact.removed", decisions); len(removals) != 0 {
+			t.Fatalf("%s holds the artifact.removed events %+v after the refusals, want none", shape.what, removals)
+		}
+
+		retireTestDocument(t, database, decisions)
+		removedDocument(t, handler, decisions)
+		requireDeletedBy(t, database, decisions, "user", "alice")
+	}
+}
+
+// TestTheDeleteRefusesAFile: an image, a file and a file of an agent's conversation are no
+// document, so both deletes and both restores refuse each 400 ARTIFACT_KIND_MISMATCH, and each
+// stays as it was.
+func TestTheDeleteRefusesAFile(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
+	issue := createInteractionIssue(t, handler, "FILE", "Files the delete refuses", "The spec.\n").Key
+	image := uploadImage(t, handler, issue, "diagram.png", "pixels").Artifact
+	uploaded := multipartRequest(t, handler, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "data.txt"},
+		"data.txt", "text/plain", []byte("Some data.\n"), "alice")
+	if uploaded.Code != http.StatusCreated {
+		t.Fatalf("upload a file: status=%d body=%s", uploaded.Code, uploaded.Body.String())
+	}
+	file := decodeBody[uploadedArtifact](t, uploaded).Artifact
+	sent := multipartRequest(t, handler, "/api/v1/agents/session-delete-files/artifacts", map[string]string{"name": "report.txt"},
+		"report.txt", "text/plain", []byte("A report.\n"), "alice")
+	if sent.Code != http.StatusCreated {
+		t.Fatalf("upload a file to an agent's conversation: status=%d body=%s", sent.Code, sent.Body.String())
+	}
+	conversation := decodeBody[uploadedArtifact](t, sent).Artifact
+	for _, refused := range []struct {
+		what string
+		id   string
+	}{
+		{"an image", image.ID}, {"a file", file.ID}, {"a file of an agent's conversation", conversation.ID},
+	} {
+		for _, request := range []struct{ method, path string }{
+			{http.MethodDelete, "/api/v1/artifacts/" + refused.id},
+			{http.MethodDelete, "/api/v2/artifacts/" + refused.id},
+			{http.MethodPost, "/api/v1/artifacts/" + refused.id + "/restores"},
+			{http.MethodPost, "/api/v2/artifacts/" + refused.id + "/restores"},
+		} {
+			requireMarkWriteRefused(t, request.method+" "+request.path+" of "+refused.what,
+				dispatchRequest(t, handler, request.method, request.path, nil, "alice"),
+				http.StatusBadRequest, apicode.ArtifactKindMismatch.V1Name(), "only a document of an issue or a project")
+		}
+		requireLive(t, database, refused.id)
+	}
+}
+
+// TestASecondDeleteAppendsNoEvent: a delete of a deleted document answers 204 at both versions,
+// leaves the first delete's mark as it was and appends no second artifact.removed.
+func TestASecondDeleteAppendsNoEvent(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "TWICE", "A document deleted twice", "The spec.\n").Key
+	document := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", "# Design\n\nWritten in.\n").Artifact
+	removedDocument(t, handler, document.ID)
+	firstAt, firstBy := deletedMark(t, database, document.ID)
+	for _, version := range []string{"v1", "v2"} {
+		again := sessionRequest(t, handler, http.MethodDelete, "/api/"+version+"/artifacts/"+document.ID,
+			map[string]any{"actor": sessionActor()})
+		if again.Code != http.StatusNoContent || again.Body.Len() != 0 {
+			t.Fatalf("a second delete at /api/%s: status=%d body=%s, want 204 and no body", version, again.Code, again.Body.String())
+		}
+	}
+	at, by := deletedMark(t, database, document.ID)
+	if at == nil || !at.Equal(*firstAt) || by == nil || by.Kind != firstBy.Kind || by.ID != firstBy.ID {
+		t.Fatalf("after the second deletes the mark is at %v by %+v, want the first delete's, at %v by %+v", at, by, firstAt, firstBy)
+	}
+	if removals := documentMarkEvents(t, database, "artifact.removed", document.ID); len(removals) != 1 {
+		t.Fatalf("the document holds %d artifact.removed events, want the first delete's one: %+v", len(removals), removals)
+	}
+}
+
+// TestARestoreOfALiveDocumentChangesNothing: a restore of a live document answers 200 with the
+// document at both versions, writes nothing and appends no artifact.restored. A restore of a
+// deleted one clears the mark and appends one artifact.restored, whose payload is the document's
+// row as the restore leaves it, with no versions, no approval and no mark, as artifact.removed
+// carries it, while the answer carries the versions; a second restore of the restored document
+// appends no second one.
+func TestARestoreOfALiveDocumentChangesNothing(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "BACK", "A document restored", "The spec.\n").Key
+	uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", "# Design\n\nThe first version.\n")
+	document := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", "# Design\n\nThe second version.\n").Artifact
+	for _, version := range []string{"v1", "v2"} {
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/artifacts/"+document.ID+"/restores", nil, "alice")
+		answer := decodeBody[model.Artifact](t, response)
+		if response.Code != http.StatusOK || answer.ID != document.ID || answer.DeletedAt != nil || len(answer.Versions) != 2 {
+			t.Fatalf("restore the live document at /api/%s: status=%d body=%s, want 200 with the document and its two versions",
+				version, response.Code, response.Body.String())
+		}
+	}
+	requireLive(t, database, document.ID)
+	if restorations := documentMarkEvents(t, database, "artifact.restored", document.ID); len(restorations) != 0 {
+		t.Fatalf("a restore of a live document appended %+v, want nothing", restorations)
+	}
+
+	removedDocument(t, handler, document.ID)
+	restored := restoredDocument(t, handler, document.ID)
+	if len(restored.Versions) != 2 {
+		t.Fatalf("the restore answered %d versions, want the document's two", len(restored.Versions))
+	}
+	restoredDocument(t, handler, document.ID)
+	requireLive(t, database, document.ID)
+	restorations := documentMarkEvents(t, database, "artifact.restored", document.ID)
+	if len(restorations) != 1 {
+		t.Fatalf("the document holds %d artifact.restored events, want the one restore of the deleted document's: %+v", len(restorations), restorations)
+	}
+	var payload struct {
+		Artifact map[string]json.RawMessage `json:"artifact"`
+	}
+	if err := json.Unmarshal(restorations[0].Payload, &payload); err != nil {
+		t.Fatalf("decode the artifact.restored payload %s: %v", restorations[0].Payload, err)
+	}
+	_, hasApproval := payload.Artifact["approval"]
+	if string(payload.Artifact["id"]) != `"`+document.ID+`"` || string(payload.Artifact["versions"]) != "null" || hasApproval ||
+		payload.Artifact["deleted_at"] != nil || payload.Artifact["deleted_by"] != nil {
+		t.Fatalf("the artifact.restored payload is %s, want the document's row with no versions, no approval and no mark", restorations[0].Payload)
+	}
+}
+
+// TestTheTextReadsAnswerTheDocumentsCountOfDeletes: each text route answers delete_count beside
+// the markdown, 0 for a document never deleted - the member is there, not omitted - and one more
+// for each delete, which the restore leaves as it is. The dashboard carries it on the document
+// socket it opens next, and the socket closes a page whose count is below the document's.
+func TestTheTextReadsAnswerTheDocumentsCountOfDeletes(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "COUNT", "A document deleted twice", "The spec.\n").Key
+	document := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", "# Design\n\nWritten in.\n").Artifact
+	routes := []string{
+		"/api/v1/artifacts/" + document.ID + "/text",
+		"/api/v1/issues/" + issue + "/artifacts/" + document.Slug + "/text",
+	}
+	requireCount := func(want string) {
+		t.Helper()
+		for _, route := range routes {
+			response := dispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("read %s: status=%d body=%s", route, response.Code, response.Body.String())
+			}
+			answer := decodeBody[map[string]json.RawMessage](t, response)
+			if got := string(answer["delete_count"]); got != want {
+				t.Fatalf("%s answered delete_count %q, want %s: %s", route, got, want, response.Body.String())
+			}
+		}
+	}
+
+	requireCount("0")
+	for deletes := 1; deletes <= 2; deletes++ {
+		removedDocument(t, handler, document.ID)
+		restoredDocument(t, handler, document.ID)
+		requireCount(strconv.Itoa(deletes))
+	}
+}
+
+// TestADeletedDocumentsRefusalNamesWhoAndWhenAndTheRestore: the refusal every route gives a
+// deleted document (artifactDeletedError) is answered 410 ARTIFACT_DELETED with the mark beside
+// the code and the message - when, and who - and the message names the document, who deleted it,
+// when, and dispatch artifact-restore. It carries Cache-Control: no-store, since a browser keeps a
+// 410 with none as fresh for ever and would read a restored document as deleted. A live document
+// is refused nothing.
+func TestADeletedDocumentsRefusalNamesWhoAndWhenAndTheRestore(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 11, 30, 14, 23, 32, 0, time.UTC)
+	document := model.Artifact{ID: "0193b4c2-7d1e-7a00-8000-000000000001", Slug: "design-md", Name: "design.md", Kind: "doc"}
+	if refusal := artifactDeletedError(document); refusal != nil {
+		t.Fatalf("the refusal of a live document = %v, want none", refusal)
+	}
+	document.DeletedAt, document.DeletedBy = &at, &model.Actor{Kind: "session", ID: "ses-other"}
+	response := httptest.NewRecorder()
+	(&server{}).writeHandlerError(response, httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+document.ID, nil),
+		artifactDeletedError(document))
+	body := decodeBody[struct {
+		Code      string      `json:"code"`
+		DeletedAt time.Time   `json:"deleted_at"`
+		DeletedBy model.Actor `json:"deleted_by"`
+		Error     string      `json:"error"`
+	}](t, response)
+	if response.Code != http.StatusGone || body.Code != apicode.ArtifactDeleted.V1Name() || !body.DeletedAt.Equal(at) ||
+		body.DeletedBy.Kind != "session" || body.DeletedBy.ID != "ses-other" {
+		t.Fatalf("the refusal answered %d %s, want 410 ARTIFACT_DELETED with the mark", response.Code, response.Body.String())
+	}
+	if got := response.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("the refusal's Cache-Control = %q, want no-store", got)
+	}
+	for _, word := range []string{"design-md", "design.md", "session ses-other", "2026-11-30T14:23:32Z", "dispatch artifact-restore"} {
+		if !strings.Contains(body.Error, word) {
+			t.Fatalf("the refusal's message %q does not say %q", body.Error, word)
+		}
+	}
+}
+
+// TestAProjectDocumentAskOrCommentCreateRefusesADeleteThatCommitsBeforeTheLock: the four project
+// document creates (POST /api/v1 and /api/v2 /artifacts/{id}/asks and /comments) read the
+// document's deleted mark from the pool before taking its owner lock, and an unanchored create has
+// no anchor read under that lock. Holding the document's owner lock while the create runs lets its
+// pool read see the live document and queue behind the lock, where the delete marks the document
+// and commits; once the lock frees, the create's locked owner check must read the mark and refuse
+// 410 ARTIFACT_DELETED without inserting an ask, a comment or an event.
+func TestAProjectDocumentAskOrCommentCreateRefusesADeleteThatCommitsBeforeTheLock(t *testing.T) {
+	t.Parallel()
+	for _, create := range []struct {
+		name  string
+		path  string
+		body  map[string]any
+		table string
+	}{
+		{
+			name:  "v1 ask",
+			path:  "/api/v1/artifacts/%s/asks",
+			body:  map[string]any{"question": "Which store?", "options": []map[string]any{{"label": "Postgres"}, {"label": "Files"}}},
+			table: "asks",
+		},
+		{
+			name:  "v2 ask",
+			path:  "/api/v2/artifacts/%s/asks",
+			body:  map[string]any{"question": "Which store?", "options": []map[string]any{{"label": "Postgres"}, {"label": "Files"}}},
+			table: "asks",
+		},
+		{
+			name:  "v1 comment",
+			path:  "/api/v1/artifacts/%s/comments",
+			body:  map[string]any{"body": "A comment that races a delete."},
+			table: "comments",
+		},
+		{
+			name:  "v2 comment",
+			path:  "/api/v2/artifacts/%s/comments",
+			body:  map[string]any{"body": "A comment that races a delete."},
+			table: "comments",
+		},
+	} {
+		t.Run(create.name, func(t *testing.T) {
 			t.Parallel()
-			handler, database := newTestHandlerWithStore(t)
-			issue := createInteractionIssue(t, handler, "TEST", "A document the search fill reached last", "# Spec\n\nA passage.\n")
-			document := emptyDocument(t, handler, issue.Key, "Cursor notes")
-			set, err := database.Pool.Exec(ctx,
-				`update document_search_backfill set artifact_id = $1, done = $2`, document.ID, pass.done)
-			if err != nil || set.RowsAffected() != 1 {
-				t.Fatalf("set the fill's cursor to %s: %d rows, %v; want its one row", document.ID, set.RowsAffected(), err)
+			handler, database, deps := newTestServer(t, testServerOptions{})
+			createInteractionIssue(t, handler, "DELR", "Delete race project", "The spec.\n")
+			doc := createProjectDocument(t, handler, "DELR", "notes.md", "# Notes\n\nLive text.\n")
+			ctx := context.Background()
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if err := store.LockOwner(ctx, tx, store.ArtifactOwner(doc.ID)); err != nil {
+				t.Fatalf("hold the document's owner lock: %v", err)
 			}
 
-			removedDocument(t, handler, document.ID)
+			callHandler, callPID := oneConnectionHandler(t, deps)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				answered <- dispatchRequest(t, callHandler, http.MethodPost, fmt.Sprintf(create.path, doc.ID), create.body, "alice")
+			}()
+			if response, early := storetest.WaitForQueuedBehind(t, tx, callPID, answered); early {
+				t.Fatalf("%s answered %d before it queued behind the document's owner lock: %s", create.name, response.Code, response.Body.String())
+			}
+
+			// Mark the document deleted under the held owner lock, as DELETE /artifacts/{id} does,
+			// and commit so the waiting create sees the committed mark the moment it acquires the lock.
+			if _, err := tx.Exec(ctx, `
+				insert into artifact_deletions (artifact_id, deleted_at, deleted_by) values ($1, now(), '{"kind": "user", "id": "alice"}')
+				on conflict (artifact_id) do update set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by`,
+				doc.ID); err != nil {
+				t.Fatalf("mark %s deleted under the lock: %v", doc.ID, err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit the delete mark: %v", err)
+			}
+
+			response := testwait.Receive(t, "the "+create.name+" create once the document's owner lock was free", answered)
+			requireDeletedAnswer(t, create.name+" racing a committed delete", response)
 
 			var rows int
-			var cursor string
-			var done bool
 			if err := database.Pool.QueryRow(ctx,
-				`select count(*) over (), artifact_id::text, done from document_search_backfill`).Scan(&rows, &cursor, &done); err != nil {
-				t.Errorf("read the fill's progress row after the removal of %s: %v", document.ID, err)
-			} else if rows != 1 || cursor != document.ID || done != pass.done {
-				t.Errorf("the fill's progress is %d rows, cursor %s, done %v after the removal, want its one row as it was: cursor %s, done %v",
-					rows, cursor, done, document.ID, pass.done)
+				`select count(*)::int from `+create.table+` where artifact_id = $1`, doc.ID).Scan(&rows); err != nil {
+				t.Fatalf("count %s rows of %s: %v", create.table, doc.ID, err)
 			}
-			assertNoRowNamesTheDocument(t, database, document.ID)
-			if _, err := database.FillDocumentSearch(ctx, versions.HeadForm); err != nil {
-				t.Errorf("the boot's fill after the removal of the document its cursor names: %v", err)
+			if rows != 0 {
+				t.Errorf("%s inserted %d row(s) in %s on a deleted document, want 0", create.name, rows, create.table)
+			}
+			var events int
+			if err := database.Pool.QueryRow(ctx,
+				`select count(*)::int from events where artifact_id = $1 and type in ('ask.opened', 'comment.created')`, doc.ID).Scan(&events); err != nil {
+				t.Fatalf("count events of %s: %v", doc.ID, err)
+			}
+			if events != 0 {
+				t.Errorf("%s appended %d event(s) on a deleted document, want 0", create.name, events)
 			}
 		})
 	}

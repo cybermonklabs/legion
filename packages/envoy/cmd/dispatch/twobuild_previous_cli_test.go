@@ -93,7 +93,7 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 
 	// The agent's one-word change of prose, the spec's first accepted write on one build.
 	home := t.TempDir()
-	currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-edit", "--issue", issue,
+	builds.currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-edit", "--issue", issue,
 		"--ops-json", `[{"op":"replace","find":"behind a flag","with":"behind a switch"}]`)
 	waitForNoSettlementOwed(t, ctx, builds, spec)
 	proseVersion, _ := latestVersionOf(t, current, spec)
@@ -239,7 +239,7 @@ func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatch
 
 	// The agent's one-word change of prose, the spec's first accepted write on one build.
 	home := t.TempDir()
-	currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-edit", "--issue", issue,
+	builds.currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-edit", "--issue", issue,
 		"--ops-json", `[{"op":"replace","find":"behind a flag","with":"behind a switch"}]`)
 	waitForNoSettlementOwed(t, ctx, builds, spec)
 	number, markdown := latestVersionOf(t, current, spec)

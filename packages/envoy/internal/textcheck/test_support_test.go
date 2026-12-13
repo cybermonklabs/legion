@@ -135,6 +135,16 @@ var envoySupportList = []supportListEntry{
 		entry:  "internal/dispatch/legionfacts/independent/cmd",
 		reason: "Runs the independent check of stored Legion facts against production's database after a deploy.",
 	},
+	{
+		kind:   entryNamedMain,
+		entry:  "internal/testnats/cmd/fixturebuckets",
+		reason: "Provisions the copied KV buckets on a test or local-stack NATS server.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "internal/testnats/cmd/refillrig",
+		reason: "Seeds and recreates KV buckets on a fixture NATS server for the refill e2e rig.",
+	},
 }
 
 // envoyRequiredTestSupport lists the packages that rule 6 requires to be classified as test

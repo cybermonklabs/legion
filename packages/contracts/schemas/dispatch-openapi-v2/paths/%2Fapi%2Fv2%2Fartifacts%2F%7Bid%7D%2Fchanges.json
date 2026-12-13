@@ -83,6 +83,7 @@
     "x-auth": "any",
     "x-refusal-codes": {
       "APPROVE_ONLY_TOKEN": 403,
+      "ARTIFACT_DELETED": 410,
       "ARTIFACT_NOT_FOUND": 404,
       "AS_OF_TOKEN_NOT_SERVED": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,

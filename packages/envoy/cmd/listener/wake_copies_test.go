@@ -1,6 +1,6 @@
 package main
 
-// The two copies of a wake report of a known project: the wake producers (wakeProducerSites) store
+// The two copies of a wake report of a known project: the wake producers (wakeProducers) store
 // each report on the shared wake subject, notifications.legion.wake, which every daemon of today
 // reads, and on the wake subject of the report's project, notifications.legion.<token>.wake, one
 // envelope but for its topic. Each row reads what the stream stores on each subject (readStored),
@@ -193,16 +193,14 @@ type wakeRaised struct {
 	keyPrefix       bool
 }
 
-// wakeProducer is one call site of a wake producer (wakeProducerSites) that raises a wake of a
-// known project, and a row that drives it through the listener's own code on a rig, raising one
-// wake of project.
+// wakeProducer is a row that drives a producer through the listener's own code on a rig, raising
+// one wake of a known project.
 type wakeProducer struct {
 	site  string
 	raise func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised
 }
 
-// wakeProducers is one row for each call site of wakeProducerSites but listener_ready's, which
-// names no project.
+// wakeProducers drives the project-bearing wake producers; listener_ready names no project.
 func wakeProducers() []wakeProducer {
 	return []wakeProducer{
 		{

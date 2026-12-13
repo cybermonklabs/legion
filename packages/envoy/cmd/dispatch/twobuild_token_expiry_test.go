@@ -39,7 +39,7 @@ const agentTokenExpiryVersion = 20261202060032
 //     previous build that carries the migration answers 401 TOKEN_EXPIRED too.
 func TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration(t *testing.T) {
 	build := openPreviousBuild(t)
-	builds := &twoBuilds{dispatchPair: newPairOn(t, previousOnlyDatabase(t, build)), build: build, binary: dispatchdTestBinary(t)}
+	builds := twoBuildsOn(t, build, previousOnlyDatabase(t, build))
 	ctx := context.Background()
 	previous := builds.startPrevious(t, nil)
 	var previousKnowsExpiry bool

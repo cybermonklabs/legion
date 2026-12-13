@@ -28,8 +28,13 @@ var _ = declareRoute(routeDecl{
 		"are none, compared_nothing explains why. Each basis is named, pull_request or branch and can include " +
 		"repo, commit, branch, merge_commit, pull_request and learned_at. Only a linked basis carries repo. A " +
 		"branch's merge_commit is the merge a result must hold on that branch.\n\n" +
+		"An ordinary or CI-derived check carrying ci_repo applies only to that repository's actual heads " +
+		"and branches, including the merge required on each branch. Invalid nonempty scope or missing " +
+		"applicable heads never falls back to the issue's repository. A result of another repository never " +
+		"counts, even at the same SHA. Blank scope preserves every unscoped required-head obligation. " +
+		"Ordinary checks derive no CI result.\n\n" +
 		"A result can stand only at a head in the repository that holds the result. Dispatch selects required " +
-		"heads across repositories, except for a check CI proves that carries ci_repo (below). If any pull " +
+		"heads across repositories, except for a check that carries ci_repo (below). If any pull " +
 		"request is open, every open head is required and merged heads " +
 		"are only comparison bases. Otherwise, only the last merged pull request's final head is required.\n\n" +
 		"Dispatch uses merge time and then pull request number to select the last merge. It owes each " +
@@ -105,7 +110,8 @@ var _ = declareRoute(routeDecl{
 		"unknown with reason not_placed. Dispatch skips results known to be at another commit. If none " +
 		"remains, it gives no with reason no_result.\n\n" +
 		"A production or graph check with when set to after_merge or default_branch reads its program's " +
-		"current deploy. Only results for that build recorded at or after its deploy time count. A named " +
+		"current deploy in its declared repository, or the issue's repository when unscoped. Only results " +
+		"for that build recorded at or after its deploy time count. A named " +
 		"program selects that program alone. An unnamed check selects the only deployed program if there is " +
 		"one. Several deployed programs without a selection give unknown with reason program_not_named. No " +
 		"current deploy gives unknown with reason no_deploy. A deploy that does not hold the required merge " +
@@ -150,10 +156,9 @@ var _ = declareRoute(routeDecl{
 		countWord(wholeDurationUnits(ciReadDeadline, time.Second)) + "-second " +
 		"deadline. For each exact check run name, the highest run ID decides. Dispatch reads no check runs if " +
 		"the issue has no check that CI proves.\n\n" +
-		"A check that carries ci_repo is read at the heads of the issue's pull requests in that repository " +
-		"alone. Dispatch compares the names without case, trims one trailing .git as GitHub does, and reads " +
-		"an old name of a renamed repository as its new name, under which every row is stored. Each choice " +
-		"above is made among those pull requests alone: the open heads there or, with none open there, the " +
+		"A before_merge check that carries ci_repo is read at the heads of the issue's pull requests in that repository " +
+		"alone. Dispatch compares the names without case and trims one trailing .git as GitHub does. Each " +
+		"choice above is made among those pull requests alone: the open heads there or, with none open there, the " +
 		"final head of the one that merged last there. If Dispatch cannot order those merges, the check " +
 		"reads read_failed. Those heads alone are the check's bases and required heads, and Dispatch reads " +
 		"no check run of another repository for it. A check that carries no ci_repo reads the heads of every " +

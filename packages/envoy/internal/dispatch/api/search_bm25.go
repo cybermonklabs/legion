@@ -130,7 +130,8 @@ func searchBM25Filters(projects searchProjectScope, kinds searchKinds, p searchB
 }
 
 // searchBM25OwnerFilter tests the live item and its owner, including the session of a
-// projectless ask or comment. Missing and deleted items cannot consume a rank or count.
+// projectless ask or comment. Missing and deleted items cannot consume a rank or count; a
+// document is deleted when its delete marked it (artifact_deletions), which keeps its rows.
 // Each correlated probe ends in OFFSET 0 to hold it to the item-key lookup instead
 // of letting the planner turn it into a whole-table hashed scan.
 func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
@@ -146,7 +147,9 @@ func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
 	    join projects p on p.key = a.project_key
 	    join document_search d on d.artifact_id = a.id
 	    join artifact_versions v on v.artifact_id = a.id and v.number = d.number
-	    where a.id = ` + store.CastableUUID("s.id") + ` and a.kind = 'doc' and ` + project("a.project_key") + ` offset 0)
+	    where a.id = ` + store.CastableUUID("s.id") + ` and a.kind = 'doc'
+	      and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+	      and ` + project("a.project_key") + ` offset 0)
 	  when 'comment' then exists (select from comments c
 	    left join issues i on i.key = c.issue_key
 	    left join artifacts a on a.id = c.artifact_id
@@ -634,7 +637,9 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
     join artifacts a on a.id = ` + store.CastableUUID("b.id") + `
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key
-   where b.kind = 'document' and a.kind = 'doc' and ` + projects.ofReadable("a.project_key")
+   where b.kind = 'document' and a.kind = 'doc'
+     and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+     and ` + projects.ofReadable("a.project_key")
 	comment := `
   select 'comment' as kind, b.list, c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
          null::text, null::text[],
@@ -868,10 +873,10 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
 // numnode of the query's websearch_to_tsquery: 0 where the query holds no lexeme, which a search
 // of the present answers with no hit (runSearch).
 //
-// websearch_to_tsquery ANDs the words beside an operator, so a query that writes one requires its
-// other words too: `alpha "beta gamma"` asks for alpha and the phrase, and `alpha beta -gamma` for
-// both words without gamma. A parser whose default is OR would leave them optional; Postgres has
-// none, and this is Postgres's documented reading, not a rule of this package's.
+// websearch_to_tsquery joins the words and phrases written side by side with AND and those on
+// either side of an OR with OR, so `alpha "beta gamma"` asks for alpha and the phrase, `alpha beta
+// -gamma` for both words without gamma, and `alpha or beta gamma` for alpha, or beta and gamma
+// together. This is Postgres's documented reading, not a rule of this package's.
 type searchEngine struct {
 	ranked, conditions  string
 	phrase, or, exclude bool

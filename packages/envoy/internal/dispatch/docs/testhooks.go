@@ -255,7 +255,10 @@ func (s *Service) CopyBlockTextsToTheEndForTest(ctx context.Context, ticks int) 
 // (roomState.settling) or is armed for (isSettleTimerArmed, which holds for a fired timer until
 // its settlement has returned), and a caller that waits at a pace of its own asks again, as
 // package api's awaitQuietDatabase does. An armed timer counts only while it is due before ctx's
-// deadline (settlesBeforeForTest): one armed an hour out is no work a test with a deadline meets.
+// deadline (settlesBeforeForTest): one due past that deadline is no work a test meets. Under a
+// -timeout over an hour, one armed an hour out can be due before that deadline, so a test whose
+// settlement must stay out of the wait arms it a day out (package api's pastTheRun), past every
+// -timeout this repository gives.
 // It answers ctx's error if ctx ends first.
 func (s *Service) IdleForTest(ctx context.Context) error {
 	for {
@@ -585,7 +588,7 @@ func (s *Service) OnCommitNoteForTest(hook func(room string, note []byte)) {
 // resident.
 func (s *Service) CommitNotesForTest(artifactID string) []byte {
 	var notes [][]byte
-	if live, rendering := s.residentRoom(artifactID); rendering != nil {
+	if live, rendering, err := s.residentRendering(context.Background(), artifactID); err == nil && rendering != nil {
 		live.View(func(*crdt.ApplyView) { notes = slices.Clone(rendering.notes.raw) })
 	}
 	return append(append([]byte{'['}, bytes.Join(notes, []byte{','})...), ']')
@@ -594,7 +597,10 @@ func (s *Service) CommitNotesForTest(artifactID string) []byte {
 // CommitPositionForTest is the commit position of artifactID's resident room (roomRendering.seq),
 // read inside one read of the room's document, or an error where no room is resident.
 func (s *Service) CommitPositionForTest(artifactID string) (uint64, error) {
-	live, rendering := s.residentRoom(artifactID)
+	live, rendering, err := s.residentRendering(context.Background(), artifactID)
+	if err != nil {
+		return 0, err
+	}
 	if live == nil {
 		return 0, fmt.Errorf("%s: no room is resident", artifactID)
 	}
@@ -644,8 +650,8 @@ func (s *Service) NoteReusedForTest() int64 {
 // ResidentEntryHoldsTreeForTest reports whether artifactID's resident room's cached read entry
 // keeps a document tree, and whether that entry records holdsAsk.
 func (s *Service) ResidentEntryHoldsTreeForTest(artifactID string) (holdsTree, holdsAsk bool) {
-	_, rendering := s.residentRoom(artifactID)
-	if rendering == nil {
+	_, rendering, err := s.residentRendering(context.Background(), artifactID)
+	if err != nil || rendering == nil {
 		return false, false
 	}
 	rendering.resident.mu.Lock()
@@ -660,7 +666,10 @@ func (s *Service) ResidentEntryHoldsTreeForTest(artifactID string) (holdsTree, h
 // RoomLogHoldsBaseForTest runs artifactID's resident room's own drain of its update log under
 // deliver and answers whether that drain handed over a base.
 func (s *Service) RoomLogHoldsBaseForTest(artifactID string) (bool, error) {
-	live, rendering := s.residentRoom(artifactID)
+	live, rendering, err := s.residentRendering(context.Background(), artifactID)
+	if err != nil {
+		return false, err
+	}
 	if live == nil {
 		return false, fmt.Errorf("%s: no room is resident", artifactID)
 	}

@@ -191,13 +191,13 @@ func convergeBacklinkCounts(t *testing.T, p *dispatchProcess, sources convergeSo
 func (b *twoBuilds) rebuildRefsOnCurrent(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
-	cmd := exec.CommandContext(testwait.Context(t), b.binary, "rebuild-refs")
+	cmd := exec.CommandContext(testwait.Context(t), b.executable.path, "rebuild-refs")
 	cmd.Dir = home
 	cmd.Env = []string{
 		"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home,
 		"DATABASE_URL=" + b.databaseURL(t), "DISPATCH_SERVER_URL=" + referenceServerURL,
 	}
-	output, err := cmd.CombinedOutput()
+	output, err := runTwoBuildCommand(t, b.executable, cmd)
 	if err != nil {
 		t.Fatalf("this build's rebuild-refs: %v\n%s", err, output)
 	}

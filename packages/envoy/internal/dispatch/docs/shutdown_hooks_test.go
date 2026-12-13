@@ -77,7 +77,7 @@ func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testi
 		first.let()
 		second.let()
 	})
-	editor := connectPeer(t, httpServer.URL, artifactID, "alice")
+	editor := connectWriter(t, httpServer.URL, artifactID, "alice")
 	if err := editor.WaitForText(peerMarkdown, "before\n", 10*time.Second); err != nil {
 		t.Fatal(err)
 	}

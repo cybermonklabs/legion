@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// baseHookRoutes is every test hook route, by method and pattern: each of the 21 hooks at its
+// baseHookRoutes is every test hook route, by method and pattern: each of the 22 hooks at its
 // /api/v1 path and at its /api/v2/_test path, which dispatchd-test serves and the production build
 // does not.
 var baseHookRoutes = []string{
@@ -37,6 +37,7 @@ var baseHookRoutes = []string{
 	"POST /api/v1/artifacts/{id}/_test/newer-content",
 	"POST /api/v1/artifacts/{id}/_test/emptied-task",
 	"POST /api/v1/artifacts/{id}/_test/outside-schema",
+	"POST /api/v1/issues/{key}/_test/ask-repair",
 	"POST /api/v2/_test/agents/{session_id}/stream/publish",
 	"GET /api/v2/_test/artifacts/rooms",
 	"GET /api/v2/_test/artifacts/{id}/ask-attributes",
@@ -58,6 +59,7 @@ var baseHookRoutes = []string{
 	"POST /api/v2/_test/artifacts/{id}/newer-content",
 	"POST /api/v2/_test/artifacts/{id}/emptied-task",
 	"POST /api/v2/_test/artifacts/{id}/outside-schema",
+	"POST /api/v2/_test/issues/{key}/ask-repair",
 }
 
 // testHookNamesAt is each hook of baseHookRoutes that version mounts, by its name there: at its

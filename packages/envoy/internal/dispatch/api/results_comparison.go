@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // results_comparison.go says what each check compares its results with and where each result's
@@ -42,8 +43,8 @@ func (s *server) resultsNow() time.Time {
 // A `before_merge` check is compared with every pull request head Dispatch holds for the
 // check's own issue (delivery.Attributor.HeadsAttributedTo), open or merged: the pull requests
 // attributed to it, and those its external links name in a repository it does not resolve to,
-// which the attribution can never give it. A check CI proves that names its repository in
-// `ci_repo` is compared with the heads of that repository alone (headBases, R3). The issue a
+// which the attribution can never give it. A check that names its repository in
+// `ci_repo` is compared with the heads of that repository alone (headBases). The issue a
 // result was recorded on counts for nothing here, so a child's pull request never answers for a
 // check of its parent. A child carrying part of a parent's requirement proves it with a check of
 // its own whose `serves` names that requirement.
@@ -201,7 +202,7 @@ func noBases(reason string) comparison {
 
 // repositoryAnswer is what one resolve of a check's issue said: the repository it resolves to,
 // nil where it resolves to none, and whether the resolve answered at all
-// (server.checkIssueRepository). The resolve that did not answer is kept apart from the issue
+// (checkIssueRepository). The resolve that did not answer is kept apart from the issue
 // that resolves to no repository because the two part every answer below: nothing to compare
 // with is a fact about the work and leaves no pass standing, while a read Dispatch could not
 // make is model.ReasonReadFailed and leaves the gate's question open.
@@ -311,15 +312,8 @@ func checkWordsMoved(check *displaymodel.CheckBlock, result *displaymodel.CheckR
 // comparedWith is the bases of one check, read once per issue, `when` and repository scope. The
 // stored heads do not change as a consequence of this request, so no read needs to repeat them.
 //
-// The scope is the repository a check CI proves names in `ci_repo`, under its canonical name and
-// lower-cased (ciRepoScope), and "" for every other check: such a check compares with that
-// repository's heads alone (headBases), so two checks naming one repository share one list, and
-// neither shares the list of a check that names none. The read sets check.CI for exactly the
-// checks CI proves (deriveCIResults) before it answers any check (answer), so the scope is the
-// scope of the check it answers. oweUnplacedPulls reads the bases before that, unscoped for every
-// `before_merge` check; a check CI proves holds no recorded result for oweUnplacedPulls to place,
-// so that read places nothing of it, and the memo it leaves under the unscoped key is the one an
-// ordinary check reads.
+// The scope is the repository a check names in `ci_repo`, lower-cased (ciRepoScope), or ""
+// where it names none. Ordinary and CI-derived checks share this applicability rule and memo.
 //
 // A reader that named a commit is answered that commit and nothing else, for every check of
 // the issue and whatever its `when`, and no read of GitHub is made for it.
@@ -327,7 +321,7 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check displaymodel.
 	if c.at != noCommitNamed {
 		return comparison{bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: c.at}}}
 	}
-	scope := c.server.ciRepoScope(check)
+	scope := ciRepoScope(check)
 	key := [3]string{check.IssueKey, check.When, scope}
 	compared, held := c.bases[key]
 	if !held {
@@ -347,6 +341,27 @@ func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.C
 	repo, answered := c.repositoryOf(ctx, check.IssueKey)
 	if !answered || repo == nil {
 		return noBases(c.nothingReason(ctx, check.IssueKey))
+	}
+	if scope := ciRepoScope(check); scope != "" {
+		if _, _, err := refs.SplitGitHubRepo(scope); err != nil {
+			return noBases(model.ReasonNoPullRequestOrBranch)
+		}
+		if !strings.EqualFold(scope, *repo) {
+			return c.linkedBranchBases(ctx, check, scope)
+		}
+		set := c.mergesIn(ctx, check.IssueKey, *repo, false)
+		if !set.read {
+			return noBases(model.ReasonReadFailed)
+		}
+		merged := len(set.pulls) > 0
+		if !merged && check.When == checkWhenAfterMerge {
+			return noBases(model.ReasonNotMerged)
+		}
+		compared := c.branchesIn(ctx, check, *repo, false, merged)
+		if len(compared.bases) == 0 {
+			return noBases(c.nothingReason(ctx, check.IssueKey))
+		}
+		return compared
 	}
 	own := c.mergesIn(ctx, check.IssueKey, *repo, false)
 	linked := c.linkedMerged(ctx, check.IssueKey)
@@ -465,6 +480,21 @@ func (c *comparisonReader) oweUnplacedPulls(ctx context.Context, checks []displa
 func (c *comparisonReader) commitStands(
 	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
 ) model.ResultCommitStands {
+	if scope := ciRepoScope(check); scope != "" {
+		repo := c.commitRepositoryName(ctx, check.IssueKey, result.CommitRepo)
+		if repo == "" {
+			own, answered := c.repositoryOf(ctx, check.IssueKey)
+			if !answered {
+				return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}
+			}
+			if own != nil {
+				repo = *own
+			}
+		}
+		if !strings.EqualFold(scope, repo) {
+			return model.ResultCommitStands{Answer: model.CommitOtherCommit}
+		}
+	}
 	if basis := compared.derivedAt(result); basis != nil {
 		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
 	}
@@ -702,7 +732,7 @@ func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*
 	if memoized, held := c.repos[issueKey]; held {
 		return memoized.repo, memoized.answered
 	}
-	repo, answered := c.server.checkIssueRepository(ctx, c.server.deps.Store.Pool, issueKey)
+	repo, answered := checkIssueRepository(ctx, c.server.deps.Store.Pool, issueKey)
 	c.repos[issueKey] = repositoryAnswer{repo: repo, answered: answered}
 	return repo, answered
 }

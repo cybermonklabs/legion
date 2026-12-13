@@ -26,7 +26,7 @@ import (
 // stop the route does not know are refused, and queue nothing.
 //
 // The control is the daemon before this route: the catch-all answers the report 404, and the
-// stopped ladder reached nobody, since the controller's inbound filter drops an agent's message.
+// stopped ladder reached nobody, since the daemon published nothing for it.
 func TestAStoppedRootArchitectLadderIsAnAlertAndNeverReachesTheController(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

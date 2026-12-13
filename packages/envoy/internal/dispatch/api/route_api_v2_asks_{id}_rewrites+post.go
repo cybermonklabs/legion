@@ -23,8 +23,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"project records the request as rewrite_requested after its transaction ends, even on error, unless it ends " +
 			"in its own transaction conflict. A request whose attempts all conflict answers 503 WRITE_CONFLICT, " +
 			"starts no rewrite and records no row. A " +
-			"question that is not open is 409 ASK_NOT_OPEN, an approval request 409 ASK_KIND_FIXED, an id no ask has 404 " +
-			"NOT_FOUND; it needs the person scope, and with no model group for Rewrite and Define " +
+			"question that is not open is 409 ASK_NOT_OPEN, an approval request 409 ASK_KIND_FIXED, and an id no ask has " +
+			"404 NOT_FOUND. An ask held in, anchored to or owned by a deleted document is 410 ARTIFACT_DELETED, naming " +
+			"who deleted it and when, before any model call. It needs the person scope, and with no model group for Rewrite and Define " +
 			"(DISPATCH_REWRITE_DEFINE_MODEL_*) it is 503 REWRITE_NO_MODEL. A Dispatch-Test-Model header is 400 " +
 			"TEST_MODEL_REFUSED: a deployment serves no test model.",
 		Handler:  s.rewriteAsk,
@@ -35,7 +36,7 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs: &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, rewriteModelRefusal,
-			rewriteNotOpenRefusal, rewriteApprovalRefusal,
+			rewriteNotOpenRefusal, rewriteApprovalRefusal, documentDeletedRefusal,
 		},
 	}
 })
