@@ -1769,7 +1769,8 @@ services_postgres=$work/services/postgres-url
 # envoy_port. It keeps a role publish that names no source session for the role's next holder
 # (ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1): a controller's launch keeps its tick as the daemon
 # publishes a controller notice, naming none, before the controller holds its role, and a
-# controller drops a notice that names one as another agent's (rig_launch_test.go, rigLaunchSession).
+# controller reads a notice back as the daemon's only when it names none (rig_launch_test.go,
+# rigLaunchSession).
 start_listener() {
   ENVOY_API_TOKEN="$(<"$S/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1 \
     ENVOY_MACHINE_ID="$tag" NATS_URLS="$nats_url" ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1 \
@@ -4532,11 +4533,12 @@ batch_case_cell() {
 # pack leaves out every other entry (a symlink, a FIFO, a socket), and names them. It leaves out,
 # by name, the places the run's credentials can be, without reading what is in them: every
 # directory named secrets (the daemon stand-in's boot token, the owner's Envoy token and gh
-# configuration), every directory named home (the label's HOME, copied, and the owner's
-# state/home), pane.env and the launch's texts/launch-request.json and texts/launch-answer.json,
-# which can carry the batch's NATS URL with its credential. The scorer reads none of them. The
-# pack keeps daemon-request.json, which the scorer reads: it names neither the batch's NATS nor
-# its Postgres, which the label's entry gets in its environment alone (daemon_request).
+# configuration), every directory named home (the label's HOME, copied, which every pane of the
+# run runs under, since the daemon moves no pane's home or XDG directory), pane.env and the
+# launch's texts/launch-request.json and texts/launch-answer.json, which can carry the batch's NATS
+# URL with its credential. The scorer reads none of them. The pack keeps daemon-request.json,
+# which the scorer reads: it names neither the batch's NATS nor its Postgres, which the label's
+# entry gets in its environment alone (daemon_request).
 
 # store_scored_run NAME stores the run NAME when RT_STORE is set. It resolves $maps/runs/NAME once
 # to the run's directory under $work/runs (map_run). The pack keeps that directory and its service

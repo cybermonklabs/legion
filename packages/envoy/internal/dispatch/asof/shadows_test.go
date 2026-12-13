@@ -20,7 +20,7 @@ import (
 // shadowedTables are the tables the plan's decision 2 gives a shadow, events among them, and
 // graph_tuples, whose shadow holds no row at any cut (emptyAtEveryCut).
 var shadowedTables = []string{
-	"events", "issues", "asks", "comments", "messages", "artifacts", "artifact_retirements",
+	"events", "issues", "asks", "comments", "messages", "artifacts", "artifact_retirements", "artifact_deletions",
 	"artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
 	"issue_links", "issue_external_links", "issue_components", "priority_tuples", "projects",
 	"project_rank_orders", "ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
@@ -258,6 +258,19 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 		t.Fatalf("insert a retired document: %v", err)
 	}
 	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, $2, $2)`, retiredDoc, made)
+	// A document deleted as the delete writes it: its row of artifact_deletions marked and counted,
+	// and artifact.removed with the time and the actor of the mark.
+	var deletedDoc string
+	if err := w.database.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+		values ('ASOF-1', 'ASOF', 'deleted-md', 'deleted.md', 'doc', $1, $2) returning id::text`, w.encode(alice), made).Scan(&deletedDoc); err != nil {
+		t.Fatalf("insert a deleted document: %v", err)
+	}
+	w.event(issueOwned("ASOF-1"), "artifact.created", alice, map[string]any{"artifact": map[string]any{"id": deletedDoc}}, made)
+	deletedAt := made.Add(3 * time.Minute)
+	w.exec(`insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1, $2, $3, 1)`,
+		deletedDoc, deletedAt, w.encode(alice))
+	w.event(issueOwned("ASOF-1"), "artifact.removed", alice, map[string]any{"artifact": map[string]any{"id": deletedDoc}}, deletedAt)
 	w.exec(`insert into artifact_reviews (artifact_id, version, state, actor, created_at) values ($1, 1, 'approved', $2, $3)`,
 		spec, w.encode(alice), made)
 	var result string

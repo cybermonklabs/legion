@@ -118,7 +118,7 @@ func (s *server) createArtifactQuotedCommentV2(w http.ResponseWriter, r *http.Re
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	owner, ok := s.documentOwnerForHandler(w, r)
+	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
 	if !ok {
 		return
 	}
