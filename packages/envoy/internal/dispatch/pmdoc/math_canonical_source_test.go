@@ -1084,6 +1084,7 @@ type mathCanonicalSourceFile struct {
 	LineEndings                       []mathFormulaReading             `json:"line_endings"`
 	NulFormulas                       []mathWrittenTree                `json:"nul_formulas"`
 	TrailingBackslashes               []mathWrittenTree                `json:"trailing_backslashes"`
+	FinalBreaks                       []mathWrittenTree                `json:"final_breaks"`
 	FusedDelimiterRuns                []mathWrittenTree                `json:"fused_delimiter_runs"`
 	AttentionWithoutLosslessReference []mathWrittenTree                `json:"attention_without_lossless_reference"`
 	AttentionMarkers                  []mathWrittenTree                `json:"attention_markers"`
@@ -1129,6 +1130,7 @@ func TestMathCanonicalSourceRowsAreTheBrowsersToo(t *testing.T) {
 	}
 	file.NulFormulas = sharedWrittenTrees(mathNulFormulaRows())
 	file.TrailingBackslashes = sharedWrittenTrees(mathTrailingBackslashRows())
+	file.FinalBreaks = sharedWrittenTrees(mathFinalBreakRows())
 	file.FusedDelimiterRuns = sharedWrittenTrees(mathFusedDelimiterRunRows())
 	file.AttentionWithoutLosslessReference = sharedWrittenTrees(mathAttentionWithoutLosslessReferenceRows())
 	file.AttentionMarkers = sharedWrittenTrees(mathAttentionMarkerRows())
@@ -1510,6 +1512,60 @@ func requireWrittenTreeReadsBack(t *testing.T, row mathWrittenTreeRow) {
 			return
 		}
 		current = back
+	}
+}
+
+// mathFinalBreakRows end a textblock holding a text-group formula in a final run of breaks that
+// holds a soft break. Both writers write that run as nothing: the browser's text-group writing
+// must not first turn its soft break into a space, which no final-break removal takes off.
+func mathFinalBreakRows() []mathWrittenTreeRow {
+	var rows []mathWrittenTreeRow
+	for _, block := range []struct {
+		name, kind, prefix string
+		attrs              Attrs
+	}{
+		{name: "paragraph", kind: "paragraph"},
+		{name: "heading", kind: "heading", prefix: "# ", attrs: Attrs{Core: HeadingAttrs{ID: Some(""), Level: Some(float64(1))}}},
+	} {
+		for _, breaks := range []struct {
+			name string
+			soft []bool
+		}{
+			{"soft", []bool{true}},
+			{"hard then soft", []bool{false, true}},
+			{"soft then hard", []bool{true, false}},
+		} {
+			content := []*Node{
+				{Type: "math_inline", Children: mathText(`\text{a}`)},
+				{Type: "text", Text: " b"},
+			}
+			reads := &Node{Type: "doc", Children: []*Node{{Type: block.kind, Attrs: block.attrs, Children: content}}}
+			children := slices.Clone(content)
+			for _, soft := range breaks.soft {
+				children = append(children, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(soft)}}})
+			}
+			tree := &Node{Type: "doc", Children: []*Node{{Type: block.kind, Attrs: block.attrs, Children: children}}}
+			rows = append(rows, mathWrittenTreeRow{
+				name: block.name + " ending in " + breaks.name + " breaks after a text-group formula",
+				tree: tree, reads: reads, written: block.prefix + "$\\text{a}$ b\n",
+			})
+		}
+	}
+	return rows
+}
+
+func TestMathTextGroupFinalBreakRunsAreWrittenAsNothing(t *testing.T) {
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			if build.creating {
+				defer CreateStagedForTest()()
+			}
+			for _, row := range mathFinalBreakRows() {
+				t.Run(row.name, func(t *testing.T) {
+					requireWrittenTreeReadsBack(t, row)
+				})
+			}
+		})
 	}
 }
 

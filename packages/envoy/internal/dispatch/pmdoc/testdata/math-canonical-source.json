@@ -10186,6 +10186,392 @@
       "written": "a\\\\$y$\n"
     }
   ],
+  "final_breaks": [
+    {
+      "name": "paragraph ending in soft breaks after a text-group formula",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a}"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " b"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": true
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$\\text{a}$ b\n",
+      "reads": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a}"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " b"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "paragraph ending in hard then soft breaks after a text-group formula",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a}"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " b"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": true
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$\\text{a}$ b\n",
+      "reads": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a}"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " b"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "paragraph ending in soft then hard breaks after a text-group formula",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a}"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " b"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": true
+                }
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$\\text{a}$ b\n",
+      "reads": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a}"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " b"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "heading ending in soft breaks after a text-group formula",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "heading",
+            "attrs": {
+              "id": "",
+              "level": 1
+            },
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a}"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " b"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": true
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "written": "# $\\text{a}$ b\n",
+      "reads": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "heading",
+            "attrs": {
+              "id": "",
+              "level": 1
+            },
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a}"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " b"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "heading ending in hard then soft breaks after a text-group formula",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "heading",
+            "attrs": {
+              "id": "",
+              "level": 1
+            },
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a}"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " b"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": true
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "written": "# $\\text{a}$ b\n",
+      "reads": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "heading",
+            "attrs": {
+              "id": "",
+              "level": 1
+            },
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a}"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " b"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "heading ending in soft then hard breaks after a text-group formula",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "heading",
+            "attrs": {
+              "id": "",
+              "level": 1
+            },
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a}"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " b"
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": true
+                }
+              },
+              {
+                "type": "hardbreak",
+                "attrs": {
+                  "isInline": false
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "written": "# $\\text{a}$ b\n",
+      "reads": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "heading",
+            "attrs": {
+              "id": "",
+              "level": 1
+            },
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "\\text{a}"
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": " b"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
   "fused_delimiter_runs": [
     {
       "name": "strong formula then emphasized text",

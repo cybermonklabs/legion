@@ -713,7 +713,7 @@ func (s *splicer) render(old int) bool {
 	block := s.rendered[0]
 	s.rendered = s.rendered[1:]
 	node := block.node
-	written := asWritten(node)
+	written, ends := asWrittenWithRunEnds(node)
 	class := markerClass(written)
 	other := s.markers.next(class)
 	if old >= 0 {
@@ -728,7 +728,7 @@ func (s *splicer) render(old int) bool {
 	r := s.r
 	r.otherListMarker = other
 	spans := r.spanBudget
-	r.breakLineHTML = htmlOnBreakLines(node, written)
+	r.breakLineHTML, r.runEnds = htmlOnBreakLines(node, written), ends
 	r.block(written, "")
 	if r.err != nil || r.wroteBlankEmptyCode || r.spanBudget <= 0 || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 {
 		return false

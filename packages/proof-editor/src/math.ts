@@ -1394,16 +1394,23 @@ export function withoutEmptyInlineMath(doc: ProseMirrorNode): ProseMirrorNode {
 }
 
 /**
- * Writes each soft break of a textblock holding a formula whose canonical source holds `\text{`
- * as the space it draws as, matching pmdoc's written tree without changing the live document.
+ * Writes each nonfinal soft break of a textblock holding a formula whose canonical source holds
+ * `\text{` as the space it draws as, matching pmdoc's written tree without changing the live
+ * document. A final run of breaks is omitted before any soft break becomes a space: otherwise
+ * that space would survive the writer's final-break removal as text.
  * Both boundary scans start from those same spaces; either writer can spell one as a soft line
  * ending where the later unescapable brace needs a line slot (writeMathBoundaries).
  */
 export function withTextGroupSoftBreaksAsSpaces(doc: ProseMirrorNode): ProseMirrorNode {
-  if (doc.isLeaf || (doc.isTextblock && !holdsTextGroupFormula(doc))) return doc;
+  if (doc.isLeaf) return doc;
+  if (!doc.isTextblock) return mapChildren(doc, withTextGroupSoftBreaksAsSpaces);
+  if (!holdsTextGroupFormula(doc)) return doc;
+  let end = doc.childCount;
+  while (end > 0 && doc.child(end - 1).type.name === "hardbreak") end--;
+  let index = 0;
   return mapChildren(doc, (child) =>
-    !doc.isTextblock
-      ? withTextGroupSoftBreaksAsSpaces(child)
+    index++ >= end
+      ? null
       : child.type.name === "hardbreak" && child.attrs.isInline === true
         ? doc.type.schema.text(" ")
         : child

@@ -548,6 +548,15 @@ test("kept formula sources survive each write and the next read", async () => {
   }
 });
 
+for (const row of mathCanonicalData.final_breaks) {
+  test(`final text-group breaks: ${row.name}`, async () => {
+    const reader = await creatingEngine();
+    for (const engine of [reader, await createHeadlessProof({ blockSchema: serverBlockSchema })]) {
+      expectWrittenTreeReadsBack(engine, row, reader);
+    }
+  });
+}
+
 // The shared boundary rows compare complete trees, including surrounding marks and later nodes.
 // Two writes retain every protective prose escape and every contextual source spelling. Go's
 // spelling, where Go writes the tree, reads here as Go reads it.
