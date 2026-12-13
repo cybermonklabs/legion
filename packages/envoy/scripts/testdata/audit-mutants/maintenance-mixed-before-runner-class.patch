@@ -1,0 +1,20 @@
+# check: c-maintenance-prerequisite
+# must fail: runner-lock-order
+--- a/packages/envoy/internal/cipher/store/migrate.go
++++ b/packages/envoy/internal/cipher/store/migrate.go
+@@ -222,6 +222,15 @@
+ 	if err = pgmigrate.ResetSession(ctx, runner.Conn()); err != nil {
+ 		return nil, nil, fmt.Errorf("reset the migration runner connection: %w", err)
+ 	}
++	mixedRelease, mixedErr := advisory.Hold(ctx, runner.Conn(), advisory.MixedMigration())
++	if mixedErr != nil {
++		return runner, nil, mixedErr
++	}
++	defer func() {
++		if err == nil {
++			err = mixedRelease(ctx)
++		}
++	}()
+ 	pause := s.tryHoldPause()
+ 	for {
+ 		var acquired bool

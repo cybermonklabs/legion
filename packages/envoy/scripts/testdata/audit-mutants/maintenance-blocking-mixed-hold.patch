@@ -1,0 +1,29 @@
+# check: c-maintenance-prerequisite
+# must fail: closed-set-idle-retry
+--- a/packages/envoy/internal/cipher/store/migrate.go
++++ b/packages/envoy/internal/cipher/store/migrate.go
+@@ -315,20 +315,11 @@
+ // holdMixedMigration polls as migrationRunnerConnection does. The earlier release's boot builds
+ // while it holds this key, so a blocked waiter's snapshot here could stall that build.
+ func (s *Store) holdMixedMigration(ctx context.Context, conn *pgx.Conn) (release func(context.Context) error, err error) {
+-	pause := s.tryHoldPause()
+-	for {
+-		var acquired bool
+-		release, acquired, err = advisory.TryHold(ctx, conn, advisory.MixedMigration())
+-		if err != nil {
+-			return nil, fmt.Errorf("lock the mixed migration key: %w", err)
+-		}
+-		if acquired {
+-			return release, nil
+-		}
+-		if err := pause.wait(ctx, "broker: an earlier broker's mixed migration runner holds its key; waiting"); err != nil {
+-			return nil, err
+-		}
++	release, err = advisory.Hold(ctx, conn, advisory.MixedMigration())
++	if err != nil {
++		return nil, fmt.Errorf("lock the mixed migration key: %w", err)
+ 	}
++	return release, nil
+ }
+ 
+ // tryHoldPause paces one owner's refused TryHold attempts on the Locking's clock, from 50 ms

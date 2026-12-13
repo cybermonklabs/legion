@@ -35,10 +35,35 @@ real grant-log work-pool saturation and connection hooks, work redial after a
 password-authenticated role's token changes (the first token refused with 28P01 on the work
 pool's route, each of two held new work backends minting and signing in with the changed one),
 two explicit runners with idle context-aware retries, and uncertain-unlock backend disposal.
-Its closed-set scenarios hold `8330002` while the real serving boot retries it idle, then see that
-boot build `0061`/`0062` only under that key (`closed-set-boot-lock`), build nothing for a file
-another runner recorded while it waited (`closed-set-recheck`), and keep the predecessor's boot
-from building `0061` beside head's explicit `migrate` (`closed-set-builder-exclusion`).
+The closed-set boot holds a database writer on each of `0061` and `0062`, as the explicit-runner
+hold does, and observes each build after its `pg_stat_progress_create_index` row appears.
+Its `pg_locks`/`pg_stat_activity` monitor samples every 20 ms through the first sample after
+health 200; a gap above 100 ms or no active build sample makes `closed-set-boot-lock` UNKNOWN.
+During each build or cleanup the backend must hold granted `8330002` and no granted `8330001`.
+`closed-set-boot-release` checks every boot backend after the last version record's 100 ms grace,
+and the first post-health sample without that grace, then captures every statement of another
+boot on the fully recorded database and requires no try of `8330002`.
+The separate `closed-set-recheck` run starts a head boot after explicit migrate's held `0061`
+build has a progress row.
+The boot's statement record must show a refused try during the hold, no `0061` build, cleanup or
+version statement while the key is held, and none after explicit migrate records `0061`.
+Explicit migrate's record must precede its unlock.
+`closed-set-builder-exclusion` runs both start orders against the predecessor.
+Each first builder's `0061` build is held database-side; the second starts after its progress row.
+Both builders' complete statement records, not samples or final index state, decide exclusion.
+In the boot-first order, `closed-set-idle-retry` requires a refused explicit try, no sampled
+ungranted `8330002`, no open statement or transaction between tries, no cleanup of the
+in-progress INVALID index and no `0061` build after the boot's record.
+It records that `0061` indexes `oauth_access_tokens` and that the old build permits the explicit
+transactional prefix to reach its mixed-key acquisition; either missing fact makes it UNKNOWN.
+The statement records reuse `ciphertest/pgrelay`, including prepared and short statements and
+the PostgreSQL result of each try, without recording Bind parameter values.
+`runner-lock-order` samples both Runner B starts of the two-runner scenario and requires no
+granted or waiting `8330002` while B retries the migration-runner class.
+Runner A's held build is the timestamped fixture, not a closed-set file.
+Separate controls remove each builder's mixed-key hold, bypass recheck, retain the boot's key,
+block on the mixed key, retain it during the long unrelated build, or take it before the runner
+class; only the corresponding sampled or statement-recorded cause catches each control.
 During the long timestamped build, the predecessor's boot serves within its 300-second bound while
 explicit `migrate` holds `8330002` only around the closed-set files
 (`old-boot-progress-unrelated-build`).
@@ -62,6 +87,7 @@ UNKNOWN, even beside such a failure, so that run never catches a control.
 The disposal target is a compiled test executable of the actual command source.
 It holds the command's existing result writer before deferred `Store.Close`, so outer cleanup
 cannot hide a backend incorrectly returned to a pool.
+The disposal property also drops the answer to `8330002`'s unlock after `0061` and requires the reported error, the closed backend, and no `0062` statement or `DISCARD ALL` after it.
 Runner A of the two-command proof is the same kind of target, compiled from the probe source.
 Its writer holds it after it reports every migration applied, which it does only after
 PostgreSQL acknowledged its unlock, so the proof reads A's builder backend still alive without
