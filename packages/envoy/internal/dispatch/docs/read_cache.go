@@ -101,7 +101,7 @@ type documentRead struct {
 	markdown   string
 	token      string
 	blocks     []model.ArtifactBlock
-	paths      map[string]pmdoc.BlockPath
+	paths      *pmdoc.BlockPathIndex
 	tree       *pmdoc.Node
 	holdsAsk   bool
 	weight     int64
@@ -176,33 +176,23 @@ func (r *documentReads) removeLocked(element *list.Element) {
 	r.bytes -= read.weight
 }
 
-// Overheads documentRead.weight counts beside the bytes its strings and slices hold: the entry's
-// own struct with its list element and its slot in the cache's map; and a path's slot in the paths
-// map, its key and value and the slot's control byte, at the load a map's table holds just after it
-// grows (7/16 of its slots), so no map is counted as holding fewer slots than it allocated.
-const (
-	readEntryOverhead = int64(unsafe.Sizeof(documentRead{})) + 128
-	readPathOverhead  = (int64(unsafe.Sizeof("")+unsafe.Sizeof(pmdoc.BlockPath{})) + 1) * 16 / 7
-)
+// readEntryOverhead counts the documentRead struct with its cache list element and map slot.
+const readEntryOverhead = int64(unsafe.Sizeof(documentRead{})) + 128
 
-// measure is the bytes the rendering's strings and slices hold, and its fixed overheads. A block id
-// is counted where each part of the rendering holds it - a block, a path's key, a table's list of
-// the blocks it holds - but not again on the path entries that name it. Storage that paths share
-// is counted once however many share it (tablePositionsWeight), and so is a table block's rows
-// (blockTableWeight). A kept tree is counted whole (treeWeight).
+// measure is the bytes the rendering's strings and slices hold, and its fixed overheads. Block IDs
+// and node types are counted once in paths.HeapBytes (shared with blocks and DescendantIDs); shared
+// table positions (tablePositionsWeight) and table rows (blockTableWeight) are counted once too.
+// A kept tree is counted whole (treeWeight).
 func (read *documentRead) measure() int64 {
 	weight := readEntryOverhead + int64(len(read.artifactID)+len(read.stamp.Row)+len(read.markdown)+len(read.token))
 	weight += int64(cap(read.blocks)) * int64(unsafe.Sizeof(model.ArtifactBlock{}))
 	tables := make(map[*model.BlockTable]struct{})
 	for _, block := range read.blocks {
-		weight += int64(len(block.ID)+len(block.Type)+len(block.Token)) + int64(cap(block.DescendantIDs))*int64(unsafe.Sizeof(""))
+		weight += int64(len(block.Token)) + int64(cap(block.DescendantIDs))*int64(unsafe.Sizeof(""))
 		weight += int64(cap(block.Attributes)) * int64(unsafe.Sizeof(model.BlockAttributeValue{}))
 		for index := range block.Attributes {
 			attribute := &block.Attributes[index]
 			weight += int64(len(attribute.Name) + len(attribute.Value) + len(attribute.Kind))
-		}
-		for _, id := range block.DescendantIDs {
-			weight += int64(len(id))
 		}
 		if block.Table != nil {
 			if _, seen := tables[block.Table]; !seen {
@@ -212,11 +202,8 @@ func (read *documentRead) measure() int64 {
 		}
 	}
 	positions := make(map[*pmdoc.TablePosition]struct{})
-	for id, path := range read.paths {
-		weight += readPathOverhead + int64(len(id)+len(path.Type)) + int64(cap(path.Path))*int64(unsafe.Sizeof(pmdoc.BlockPathEntry{}))
-		if path.Table != nil {
-			positions[path.Table] = struct{}{}
-		}
+	if read.paths != nil {
+		weight += read.paths.HeapBytes(positions)
 	}
 	return weight + tablePositionsWeight(positions) + treeWeight(read.tree)
 }
@@ -319,7 +306,7 @@ func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidD
 // themselves when holdsAsk is true (buildDocumentRead). A refusal preserves each read's own error
 // from the tree.
 func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (*documentRead, error) {
-	paths, rows, err := tree.BlockPathsAndTableRows()
+	paths, rows, err := tree.BlockPathIndexAndTableRows()
 	if err != nil {
 		return nil, err
 	}

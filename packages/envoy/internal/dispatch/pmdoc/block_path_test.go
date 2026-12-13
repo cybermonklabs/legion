@@ -550,3 +550,63 @@ func prefixColumnHeader(table *Node, row, column int) string {
 	}
 	return oneLineText(covering)
 }
+
+func TestBlockPathIndexMatchesBlockPathsAndTableRows(t *testing.T) {
+	t.Parallel()
+	for name, doc := range placementDocuments(t) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			wantPaths, wantRows, err := BlockPathsAndTableRows(doc)
+			if err != nil {
+				t.Fatalf("BlockPathsAndTableRows: %v", err)
+			}
+			index, gotRows, err := BlockPathIndexAndTableRows(doc)
+			if err != nil {
+				t.Fatalf("BlockPathIndexAndTableRows: %v", err)
+			}
+			if !reflect.DeepEqual(gotRows, wantRows) {
+				t.Fatalf("%s: table rows differ", name)
+			}
+			for id, want := range wantPaths {
+				got, ok := index.Lookup(id)
+				if !ok || !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s: Lookup(%q) = %+v (%t), want %+v", name, id, got, ok, want)
+				}
+				// Each lookup owns its slice, so mutating it cannot corrupt later lookups.
+				if len(got.Path) > 0 {
+					got.Path[0].ID = "mutated"
+					again, _ := index.Lookup(id)
+					if !reflect.DeepEqual(again, want) {
+						t.Fatalf("%s: mutating Lookup(%q) changed index", name, id)
+					}
+				}
+			}
+			if _, ok := index.Lookup("no-such-block"); ok {
+				t.Fatalf("%s: Lookup found absent id", name)
+			}
+		})
+	}
+	// An unstamped ancestor still appears on its descendant's path, and duplicate IDs keep the first.
+	doc := &Node{Type: "doc", Children: []*Node{
+		{Type: "blockquote", Children: []*Node{
+			{Type: "paragraph", Attrs: Attrs{BlockID: Some("dup")}},
+		}},
+		{Type: "paragraph", Attrs: Attrs{BlockID: Some("dup")}},
+	}}
+	wantPaths, _, err := BlockPathsAndTableRows(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, _, err := BlockPathIndexAndTableRows(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := index.Lookup("dup")
+	if !ok || !reflect.DeepEqual(got, wantPaths["dup"]) {
+		t.Fatalf("unstamped ancestor / duplicate id: got %+v (%t), want %+v", got, ok, wantPaths["dup"])
+	}
+	var zero ValidDocument
+	if _, _, err := zero.BlockPathIndexAndTableRows(); err == nil {
+		t.Fatal("zero ValidDocument answered no error")
+	}
+}

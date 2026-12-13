@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unsafe"
 )
 
 type BlockPath struct {
@@ -340,4 +341,184 @@ func (w *blockPathWalker) table(table *Node, id string, hasID bool) {
 // spaces).
 func oneLineText(node *Node) string {
 	return strings.Join(strings.Fields(TextContent(node)), " ")
+}
+
+// BlockPathIndex keeps every block's path in one parent-linked slice so a cached document read
+// retains one entry per block instead of cloning the full ancestor slice at every block.
+type BlockPathIndex struct {
+	nodes []blockPathNode
+	byID  map[string]int32
+}
+
+type blockPathNode struct {
+	parent int32
+	index  int32
+	typ    string
+	id     string
+	table  *TablePosition
+}
+
+func BlockPathIndexAndTableRows(doc *Node) (*BlockPathIndex, map[string][]TableRow, error) {
+	valid, err := ValidateDocument(doc, "BlockPathIndexAndTableRows")
+	if err != nil {
+		return nil, nil, err
+	}
+	return valid.BlockPathIndexAndTableRows()
+}
+
+func (d ValidDocument) BlockPathIndexAndTableRows() (*BlockPathIndex, map[string][]TableRow, error) {
+	if d.doc == nil {
+		return BlockPathIndexAndTableRows(nil)
+	}
+	nodeCount, idCount := countBlockNodes(d.doc)
+	walker := blockPathIndexWalker{
+		index: &BlockPathIndex{
+			nodes: make([]blockPathNode, 0, nodeCount),
+			byID:  make(map[string]int32, idCount),
+		},
+		rows:  map[string][]TableRow{},
+		spans: &tableSpans{budget: maxSpanCells},
+	}
+	walker.children(d.doc, -1, nil)
+	return walker.index, walker.rows, nil
+}
+
+func (idx *BlockPathIndex) Lookup(id string) (BlockPath, bool) {
+	if idx == nil {
+		return BlockPath{}, false
+	}
+	slot, ok := idx.byID[id]
+	if !ok {
+		return BlockPath{}, false
+	}
+	depth := 0
+	for cur := slot; cur >= 0; cur = idx.nodes[cur].parent {
+		depth++
+	}
+	entries := make([]BlockPathEntry, depth)
+	for cur, pos := slot, depth-1; cur >= 0; cur, pos = idx.nodes[cur].parent, pos-1 {
+		node := idx.nodes[cur]
+		entries[pos] = BlockPathEntry{Type: node.typ, ID: node.id, Index: int(node.index)}
+	}
+	leaf := idx.nodes[slot]
+	return BlockPath{ID: leaf.id, Type: leaf.typ, Path: entries, Table: leaf.table}, true
+}
+
+// HeapBytes is the retained heap weight of idx's slice, lookup map and node strings, adding every
+// distinct TablePosition into positions so the caller weighs shared table storage once.
+func (idx *BlockPathIndex) HeapBytes(positions map[*TablePosition]struct{}) int64 {
+	if idx == nil {
+		return 0
+	}
+	weight := int64(unsafe.Sizeof(BlockPathIndex{})) + int64(cap(idx.nodes))*int64(unsafe.Sizeof(blockPathNode{}))
+	if len(idx.byID) > 0 {
+		slots := int64(8)
+		for slots*7/8 < int64(len(idx.byID)) {
+			slots *= 2
+		}
+		slotSize := int64(unsafe.Sizeof(struct {
+			k string
+			v int32
+		}{})) + 1
+		weight += 48 + slots*slotSize
+	}
+	for index := range idx.nodes {
+		node := &idx.nodes[index]
+		weight += int64(len(node.id) + len(node.typ))
+		if node.table != nil && positions != nil {
+			positions[node.table] = struct{}{}
+		}
+	}
+	return weight
+}
+
+func countBlockNodes(parent *Node) (nodes, ids int) {
+	for _, child := range parent.Children {
+		if isInlineNodeType(child.Type) {
+			continue
+		}
+		nodes++
+		if _, hasID := child.Attrs.BlockID.Get(); hasID {
+			ids++
+		}
+		childNodes, childIDs := countBlockNodes(child)
+		nodes += childNodes
+		ids += childIDs
+	}
+	return nodes, ids
+}
+
+type blockPathIndexWalker struct {
+	index *BlockPathIndex
+	rows  map[string][]TableRow
+	spans *tableSpans
+}
+
+func (w *blockPathIndexWalker) appendNode(parent int32, index int, node *Node, id string, hasID bool, table *TablePosition) int32 {
+	slot := int32(len(w.index.nodes))
+	w.index.nodes = append(w.index.nodes, blockPathNode{
+		parent: parent,
+		index:  int32(index),
+		typ:    node.Type,
+		id:     id,
+		table:  table,
+	})
+	if hasID {
+		if _, taken := w.index.byID[id]; !taken {
+			w.index.byID[id] = slot
+		}
+	}
+	return slot
+}
+
+func (w *blockPathIndexWalker) children(parent *Node, parentSlot int32, table *TablePosition) {
+	for index, child := range parent.Children {
+		if isInlineNodeType(child.Type) {
+			continue
+		}
+		id, hasID := child.Attrs.BlockID.Get()
+		if child.Type == "table" {
+			w.table(child, parentSlot, index, id, hasID)
+		} else {
+			slot := w.appendNode(parentSlot, index, child, id, hasID, table)
+			w.children(child, slot, table)
+		}
+	}
+}
+
+func (w *blockPathIndexWalker) table(table *Node, parentSlot int32, index int, id string, hasID bool) {
+	tableSlot := w.appendNode(parentSlot, index, table, id, hasID, &TablePosition{ID: id})
+	layout := layoutTable(w.spans, table)
+	headers := make([]string, len(table.Children[0].Children))
+	for cellIndex, cell := range table.Children[0].Children {
+		headers[cellIndex] = oneLineText(cell)
+	}
+	widest := len(table.Children)
+	for _, row := range table.Children {
+		widest = max(widest, len(row.Children))
+	}
+	ordinals := make([]int, widest)
+	for ordinal := range ordinals {
+		ordinals[ordinal] = ordinal
+	}
+	cells, heads := make([][]string, len(table.Children)), make([][]int, len(table.Children))
+	var noHeader string
+	for rowIndex, row := range table.Children {
+		rowID, rowHasID := row.Attrs.BlockID.Get()
+		cells[rowIndex], heads[rowIndex] = cellOpenings(row), layout.cellHeaders(table, rowIndex)
+		rowSlot := w.appendNode(tableSlot, rowIndex, row, rowID, rowHasID, &TablePosition{ID: id, Row: &ordinals[rowIndex], Cells: cells[rowIndex]})
+		for column, cell := range row.Children {
+			header := &noHeader
+			if h := heads[rowIndex][column]; h >= 0 {
+				header = &headers[h]
+			}
+			position := &TablePosition{ID: id, Row: &ordinals[rowIndex], Column: &ordinals[column], Header: header, Cells: cells[rowIndex]}
+			cellID, cellHasID := cell.Attrs.BlockID.Get()
+			cellSlot := w.appendNode(rowSlot, column, cell, cellID, cellHasID, position)
+			w.children(cell, cellSlot, position)
+		}
+	}
+	if _, earlier := w.rows[id]; id != "" && !earlier {
+		w.rows[id] = listRows(table, cells, heads)
+	}
 }
