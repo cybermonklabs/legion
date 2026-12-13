@@ -765,7 +765,10 @@ harness_test(
         "//packages/contracts:files_schemas_dispatch_openapiany_all",
     ],
     deadline = 600,
-    tags = ["x86_64"],
+    tags = [
+        "quality",
+        "x86_64",
+    ],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

@@ -36,6 +36,7 @@ bun_script_test(
         "//packages/contracts:srcs",
         "//packages/test-fixtures:srcs",
     ],
+    tags = ["quality"],
 )
 
 # Job test-arm64: the copies' check (`bun run check:copies`): each file of src/ copied from another
@@ -45,6 +46,7 @@ bun_script_test(
     name = "check_copies",
     data = glob(["**"]) + ["//:biome_config"],
     script = "check:copies",
+    tags = ["quality"],
 )
 
 # The sources a package that imports @legion/proof-editor reads: the modules its exports map

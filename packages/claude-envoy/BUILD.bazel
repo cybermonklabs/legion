@@ -67,6 +67,7 @@ bun_script_test(
     ],
     data = _PACKAGE,
     env_inherit = ["LEGION_TEST_CODEX"],
+    tags = ["quality"],
 )
 
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
@@ -76,6 +77,7 @@ bun_script_test(
         "//packages/contracts:api_documents",
     ],
     env_inherit = ["LEGION_TEST_CODEX"],
+    tags = ["quality"],
 )
 
 # Job test-arm64: the release's build and check of the plugin
@@ -88,6 +90,7 @@ bun_script_test(
     data = _BUILD_DATA,
     env_inherit = ["LEGION_TEST_CODEX"],
     script = "verify-build",
+    tags = ["quality"],
 )
 
 # The package's `test` script is two `bun run`s, and each is a lane of this file, so Bazel's JUnit
@@ -187,7 +190,10 @@ bun_test(
     data = _BUILD_DATA + ["//packages/test-fixtures:srcs"],
     script = None,
     store_in_copy = True,
-    tags = ["no-sandbox"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
 )
 
 # Job test-arm64: the release's two packs, the Claude Code plugin and the Codex plugin
@@ -208,6 +214,7 @@ bun_script_test(
         "//scripts:daemon-contract.sh",
     ],
     env_inherit = ["LEGION_TEST_CODEX"],
+    tags = ["quality"],
 )
 
 # Job test-arm64: `bun run test:stall` (whose --timeout is the suite's one guard) on

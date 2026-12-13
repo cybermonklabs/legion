@@ -53,6 +53,8 @@ class Stopped(Exception):
 
 def stop(_number, _frame):
     global interrupted
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(signum, signal.SIG_IGN)
     interrupted = True
     retain()
     raise Stopped()
@@ -320,7 +322,8 @@ def main():
     impacted = select_dir / 'impacted.txt'
     if base:
         if run(['bash', workspace / '.github/scripts/ci-targets/impacted.sh', base, impacted],
-               environment={**env, 'TMPDIR': str(scratch / 'worktrees')}):
+               environment={**env, 'TMPDIR': str(scratch / 'worktrees'),
+                            'RUNNER_TEMP': str(scratch / 'worktrees')}):
             raise ValueError('H\'s impacted-set producer failed')
     else:
         impacted.write_text('//...\n')
@@ -350,6 +353,8 @@ def main():
     number = 0
     for job, legs in manifest['legs'].items():
         for leg, entry in legs.items():
+            for unavailable in entry.get('unavailable', []):
+                missing(f"{job} leg {leg}: {unavailable['label']}: {unavailable['reason']}")
             if not entry['labels']:
                 empty_directory = runner_temp / 'empty-parts' / f'{job}-{leg}'
                 current = {**env, 'CI_LOCAL_LEG_DIR': str(empty_directory)}

@@ -11,7 +11,10 @@ bun_script_test(
         "//packages/proof-editor:srcs",
     ],
     deadline = 600,
-    tags = ["x86_64"],
+    tags = [
+        "quality",
+        "x86_64",
+    ],
 )
 
 # Job test-x86_64: `bunx tsc --noEmit -p internal/dispatch/pmdoc/gen` from packages/envoy, which
@@ -38,7 +41,10 @@ bun_script_test(
     ],
     deadline = 600,
     directory = "packages/envoy",
-    tags = ["x86_64"],
+    tags = [
+        "quality",
+        "x86_64",
+    ],
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package.

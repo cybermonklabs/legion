@@ -102,6 +102,7 @@ step_test(
     tags = [
         "exclusive",
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -113,7 +114,10 @@ go_vet_darwin(
     name = "go_vet_darwin",
     data = ["//packages/envoy:tree"],
     deadline = 1800,
-    tags = ["exclusive"],
+    tags = [
+        "exclusive",
+        "quality",
+    ],
 )
 
 # The smoke job's stamped provider schema, read through the real Pulumi CLI after the host Go

@@ -114,9 +114,10 @@
 #             GOCACHE at the one fixed path the go-daemon restore fills; then every
 #             line of $RUNNER_TEMP/runtime.bazelrc.d/*.bazelrc, which a step before this one may
 #             write. Each further line must be a `test:ci --<option>=<value>` line; none may name
-#             LEGION_RUN_FUZZ_ITERS or LEGION_KEPT_PROPERTY_RUNS, which reach their targets from the
-#             test steps' environment alone, and no --test_env name may be set twice. Then it makes
-#             the file read-only and records its SHA-256 in leg/runtime.bazelrc.sha256.
+#             LEGION_RUN_FUZZ_ITERS or LEGION_KEPT_PROPERTY_RUNS, because ordinary and daily own
+#             their route defaults and preserve explicit environment values. No --test_env name
+#             may be set twice. Then it makes the file read-only and records its SHA-256 in
+#             leg/runtime.bazelrc.sha256.
 #   ordinary  The ordinary run: `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over
 #             the part, its BEP in leg/ordinary/bep.json, with file:// paths for leg-evidence.sh and
 #             unzipped test outputs, and --nocache_test_results where CI_LEG_FRESH is true (a fresh
@@ -420,9 +421,6 @@ cmd_validate() {
 
 cmd_prepare() {
   if [ "$context" = local ]; then
-    local unavailable
-    unavailable=$(jq -r --arg job "$job" --arg leg "$leg" '.legs[$job][$leg].unavailable[]? | "\(.label): \(.reason)"' "$manifest")
-    [ -z "$unavailable" ] || fail "selected checks not run: $unavailable"
     [ "$machine_watch" = false ] || fail "selected checks need CI's user-namespace setup"
     [ "$(jq -r --arg job "$job" --arg leg "$leg" '.legs[$job][$leg].playwright' "$manifest")" = false ] ||
       fail "selected checks need CI's Playwright setup"
@@ -736,7 +734,7 @@ cmd_service() {
         fail "$file: \"$line\" is no test:ci --<option>=<value> line"
       case "$line" in
         *LEGION_RUN_FUZZ_ITERS* | *LEGION_KEPT_PROPERTY_RUNS*)
-          fail "$file: \"$line\" names a variable that reaches its targets from the test step's environment alone"
+          fail "$file: \"$line\" names a variable whose defaults and explicit values are owned by ordinary and daily"
           ;;
       esac
       lines+=("$line")

@@ -45,6 +45,7 @@ bun_script_test(
         ["**"],
         exclude = ["dist/**"],
     ) + ["//packages/test-fixtures:srcs"],
+    tags = ["quality"],
 )
 
 # Job test-arm64: `bun run build` into the copy's dist/. A test that reads dist/ builds it in its
@@ -56,6 +57,7 @@ bun_script_test(
         exclude = ["dist/**"],
     ),
     deadline = 900,
+    tags = ["quality"],
 )
 
 # Job test-x86_64: the Go contracts' check (`bun run check:go`): gen-go.ts renders every Go output,
@@ -68,7 +70,10 @@ bun_script_test(
     ) + _GO_READS,
     deadline = 600,
     script = "check:go",
-    tags = ["x86_64"],
+    tags = [
+        "quality",
+        "x86_64",
+    ],
 )
 
 # The entries and the scripts every typecheck that runs gen-api.ts reads: it assembles the

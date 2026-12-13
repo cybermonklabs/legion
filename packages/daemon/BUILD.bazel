@@ -157,6 +157,7 @@ step_test(
     directory = "packages/daemon",
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -168,6 +169,7 @@ go_vet_darwin(
     name = "go_vet_darwin",
     data = ["//packages/envoy:tree"],
     deadline = 1800,
+    tags = ["quality"],
 )
 
 # Job test-arm64: "Check the Go daemon's formatting", for this module: gofmt -l packages/daemon,

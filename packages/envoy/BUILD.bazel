@@ -1078,6 +1078,7 @@ step_test(
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1100,6 +1101,7 @@ step_test(
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1129,6 +1131,7 @@ step_test(
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1155,6 +1158,7 @@ step_test(
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1181,6 +1185,7 @@ step_test(
     directory = "packages/envoy",
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -1191,7 +1196,10 @@ step_test(
 go_vet_darwin(
     name = "go_vet_darwin",
     deadline = 1800,
-    tags = ["x86_64"],
+    tags = [
+        "quality",
+        "x86_64",
+    ],
 )
 
 # Job test-x86_64: "Check Go formatting", as the step runs it: `gofmt -l packages/envoy` from the

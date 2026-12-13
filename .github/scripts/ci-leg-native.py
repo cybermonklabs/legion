@@ -53,7 +53,7 @@ for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
 try:
     directory.mkdir(parents=True, exist_ok=True)
     bep = directory / 'bep.json'
-    marker = directory / 'native-failures'
+    marker = directory.parent / 'native-failures'
     verdict = directory / 'verdict.json'
     marker.unlink(missing_ok=True)
     bep.write_bytes(b'')
@@ -105,7 +105,7 @@ finally:
             follow_status = follower.returncode
         failed = failed or follow_status == 3
     try:
-        marker = directory / 'native-failures'
+        marker = directory.parent / 'native-failures'
         failed = failed or marker.is_file() and marker.stat().st_size > 0
         verdict = directory / 'verdict.json'
         if verdict.is_file() and verdict.stat().st_size:

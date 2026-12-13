@@ -148,6 +148,7 @@ bun_test(
     ],
     directory = "",
     script = None,
+    tags = ["quality"],
 )
 
 # Job test-arm64: the typecheck of the guides' layout checker and its tests (`bunx tsc --noEmit -p
@@ -171,6 +172,7 @@ bun_script_test(
         allow_empty = True,
     ),
     directory = "",
+    tags = ["quality"],
 )
 
 # The files of scripts/e2e beside its lib package, which the suites and the typecheck of

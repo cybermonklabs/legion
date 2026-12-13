@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -30,12 +31,23 @@ BOOTSTRAP = '''setup_bazel_install() {
 }
 '''
 DIFF = '''#!/usr/bin/env python3
-import os,sys
+import json,os,signal,sys
 from pathlib import Path
 with open(os.environ['PROBE_AFFECTED'],'a') as output: output.write(' '.join(sys.argv[1:])+'\\n')
-if Path('MODE').read_text().strip() == 'failed-affected': sys.exit(8)
+mode=Path('MODE').read_text().strip()
+if mode == 'failed-affected': sys.exit(8)
+if mode == 'interrupted-affected' and sys.argv[1] == 'generate-hashes':
+    with open(os.environ['PROBE_AFFECTED_READY'],'w') as output:
+        json.dump(dict(producer=os.getpid(),impacted=os.getppid(),
+                       worktree=sys.argv[sys.argv.index('--workspacePath')+1],
+                       temporary=os.environ['TMPDIR'],runner_temp=os.environ['RUNNER_TEMP']),output)
+    signal.pause()
+    sys.exit('the held comparison producer resumed without cancellation')
 if sys.argv[1] == 'generate-hashes': Path(sys.argv[-1]).write_text('{}')
-else: Path(sys.argv[sys.argv.index('--output')+1]).write_text('//checks:quality\\n' + ('' if Path('MODE').read_text().strip()=='push' else '//later:quality\\n'))
+else:
+    labels=['//checks:quality'] + ([] if mode=='push' else ['//later:quality'])
+    if mode.startswith('same-leg-docker'): labels+=['//filler:one','//filler:two']
+    Path(sys.argv[sys.argv.index('--output')+1]).write_text(''.join(label+'\\n' for label in labels))
 '''
 RUNTIME = '''#!/usr/bin/env python3
 import json,os,sys
@@ -78,12 +90,13 @@ if command=='query':
     query=Path(flag('--query_file')).read_text()
     if '--output=xml' not in flags: sys.exit(0)
     labels=['//checks:quality'] if mode=='push' else ['//checks:quality','//later:quality']
+    if mode.startswith('same-leg-docker'): labels+=['//filler:one','//filler:two']
     if 'tests(set(' in query:
         labels=[label for label in labels if '"'+label+'"' in query]
     print('<query>')
     for label in labels:
         tags=[] if mode=='untagged' else ['quality']
-        if label=='//later:quality' and mode in ('docker','docker-fail'): tags+=['requires-docker']
+        if label=='//later:quality' and (mode in ('docker','docker-fail') or mode.startswith('same-leg-docker')): tags+=['requires-docker']
         inherited=['GOROOT'] if label=='//later:quality' and mode=='no-host-go' else []
         print('<rule class="sh_test" name='+quoteattr(label)+'>')
         for name,values in [('tags',tags),('env_inherit',inherited)]:
@@ -116,8 +129,8 @@ assert command=='test'
 assert '--config=ci' in flags
 assert os.environ.get('LEGION_RUNNER_TOOLS') is None
 assert os.environ.get('GITHUB_EVENT_NAME') == ('pull_request' if os.environ.get('PROBE_CI') else None)
-assert all(label in ('//checks:quality','//later:quality') for label in requested)
-if mode in ('docker','docker-fail'): assert '//later:quality' not in requested
+assert all(label in ('//checks:quality','//later:quality','//filler:one','//filler:two') for label in requested)
+if mode in ('docker','docker-fail') or mode.startswith('same-leg-docker'): assert '//later:quality' not in requested
 bep=Path(flag('--build_event_json_file')); first='//checks:quality' in requested
 if os.environ.get('PREPUSH_STANDIN_LOG'):
     import tempfile
@@ -151,17 +164,18 @@ if mode.startswith('runtime-cache'):
         directory=cache/name; directory.mkdir(exist_ok=True); (directory/'synthetic-result').write_text('PASSED')
 if not first and mode=='fail-then-incomplete': sys.exit(1)
 if mode=='missing-terminal': sys.exit(0)
+def wait_for_failure():
+    import ctypes
+    libc=ctypes.CDLL(None,use_errno=True)
+    fd=libc.inotify_init1(os.O_NONBLOCK|os.O_CLOEXEC)
+    assert fd>=0 and libc.inotify_add_watch(fd,os.fsencode(bep.parent.parent),0x2|0x8|0x80|0x100)>=0
+    deadline=time.monotonic()+10; marker=bep.parent.parent/'native-failures'
+    while not marker.exists() or not marker.stat().st_size:
+        left=deadline-time.monotonic(); assert left>0 and select.select([fd],[],[],left)[0]
+        os.read(fd,65536)
+    os.close(fd)
 def interrupt(wait_failure):
-    if wait_failure:
-        import ctypes
-        libc=ctypes.CDLL(None,use_errno=True)
-        fd=libc.inotify_init1(os.O_NONBLOCK|os.O_CLOEXEC)
-        assert fd>=0 and libc.inotify_add_watch(fd,os.fsencode(bep.parent),0x2|0x8|0x80|0x100)>=0
-        deadline=time.monotonic()+10; marker=bep.parent/'native-failures'
-        while not marker.exists() or not marker.stat().st_size:
-            left=deadline-time.monotonic(); assert left>0 and select.select([fd],[],[],left)[0]
-            os.read(fd,65536)
-        os.close(fd)
+    if wait_failure: wait_for_failure()
     signal.pthread_sigmask(signal.SIG_BLOCK,{signal.SIGTERM})
     runner=os.getppid()
     parent=int(Path('/proc/'+str(runner)+'/stat').read_text().rsplit(')',1)[1].split()[1])
@@ -170,7 +184,7 @@ def interrupt(wait_failure):
     Path(os.environ['PROBE_INTERRUPT']).write_text('producer stopped')
     sys.exit(0)
 if not first and mode in ('interrupted-evidence','fail-then-interrupted'): interrupt(False)
-failing=(root/'FAIL').exists() or mode=='failed-check' or first and mode in ('fail-then-incomplete','docker-fail','fail-then-interrupted','unrecordable-fail','runtime-guard-prior-fail') or not first and mode=='interrupted-fail'
+failing=(root/'FAIL').exists() or mode=='failed-check' or first and mode in ('fail-then-incomplete','docker-fail','same-leg-docker-fail','fail-then-interrupted','unrecordable-fail','runtime-guard-prior-fail','hard-stop-native-fail') or not first and mode=='interrupted-fail'
 with bep.open('a') as output:
     def event(value): output.write(json.dumps(value)+'\n'); output.flush()
     event(dict(id={'started':{}},started=dict(uuid=str(uuid.uuid4()),command='test')))
@@ -181,6 +195,25 @@ with bep.open('a') as output:
         event(dict(id={'targetCompleted':target},children=[{'testResult':result},{'testSummary':target}],completed={'success':True}))
         event(dict(id={'testResult':result},testResult=dict(status=status,executionInfo={'exitCode':1 if failing else 0})))
         if not first and mode=='interrupted-fail': interrupt(True)
+        if first and mode=='hard-stop-native-fail':
+            wait_for_failure()
+            def parent(pid): return int(Path('/proc/'+str(pid)+'/stat').read_text().rsplit(')',1)[1].split()[1])
+            def argv(pid): return Path('/proc/'+str(pid)+'/cmdline').read_bytes().split(b'\0')[:-1]
+            runner=os.getppid(); consumer=parent(runner)
+            assert argv(runner)[1].endswith(b'/ci-leg-native.py')
+            assert argv(consumer)[1].endswith(b'/bazel/prepush.py')
+            if not os.environ.get('PROBE_HARD_STOP'):
+                os.kill(consumer,signal.SIGKILL)
+                sys.exit(3)
+            timeout=parent(consumer); launcher=parent(timeout)
+            assert argv(launcher)[1] == os.fsencode(Path(os.environ['PREPUSH_SCRATCH_PARENT'])/'prepush.sh')
+            children=Path('/proc/'+str(runner)+'/task/'+str(runner)+'/children').read_text().split()
+            follower,=[int(pid) for pid in children if b'--follow' in argv(int(pid))]
+            assert os.fsencode(bep.parent.parent/'native-failures') in argv(follower)
+            Path(os.environ['PROBE_HARD_STOP']).write_text(json.dumps(dict(
+                runner=runner,consumer=consumer,launcher=launcher,follower=follower,group=str(bep.parent.parent))))
+            signal.pause()
+            sys.exit('the held native producer resumed without cancellation')
         event(dict(id={'testSummary':target},testSummary=dict(overallStatus=status,totalRunCount=1,runCount=1,attemptCount=1,shardCount=1)))
     event(dict(id={'buildFinished':{}},finished={'exitCode':{'code':3 if failing else 0}},lastMessage=True))
 if first and mode=='runtime-guard-prior-fail':
@@ -236,7 +269,7 @@ class ConsumerBoundary(unittest.TestCase):
         if not cls.reader.is_file():
             raise RuntimeError('PREPUSH_TEST_BAZEL_CACHE must name the built native verdict reader')
 
-    def repo(self, mode):
+    def repo(self, mode, *, incomparable=False):
         root = self.root / (self.id().split('.')[-1] + '-' + mode)
         root.mkdir()
         fixture(root, mode)
@@ -252,6 +285,8 @@ class ConsumerBoundary(unittest.TestCase):
             PROBE_LOG=str(root / 'bazel.jsonl'), PROBE_AFFECTED=str(root / 'affected.log'),
             PROBE_CONTEXT=str(root / 'runtime-context.json'), PROBE_NATIVE=str(self.reader.resolve()),
             PROBE_INTERRUPT=str(root / 'interrupted'), PROBE_RESULTS=str(root / 'results.jsonl'))
+        if incomparable:
+            write(root, '.bazelversion', 'another-fixture-pin\n')
         self.git('init', '-q')
         self.git('add', '.')
         self.git('commit', '-qm', 'base')
@@ -263,7 +298,9 @@ class ConsumerBoundary(unittest.TestCase):
         self.git('tag', 'tip')
         self.git('checkout', '-q', '--detach', 'base')
         write(root, 'source.txt', 'committed-head')
-        self.git('add', 'source.txt')
+        if incomparable:
+            write(root, '.bazelversion', 'fixture-pin\n')
+        self.git('add', 'source.txt', '.bazelversion')
         self.git('commit', '-qm', 'head')
         self.head = self.git('rev-parse', 'HEAD')
         return root
@@ -370,6 +407,25 @@ class ConsumerBoundary(unittest.TestCase):
                     self.assertEqual([row['requested'] for row in self.tests], [['//checks:quality']])
                     self.assertIn('needs Docker', self.out)
 
+    def test_same_leg_docker_exclusion_keeps_runnable_checks(self):
+        for mode, expected in (('same-leg-docker', 3), ('same-leg-docker-fail', 1)):
+            with self.subTest(mode=mode):
+                root = self.repo(mode)
+                self.assertEqual(self.run_consumer(), expected, self.out)
+                selection = root / 'evidence/select'
+                manifest = json.loads((selection / 'selection.json').read_text())
+                unavailable = [(job, leg, entry) for job, legs in manifest['legs'].items()
+                               for leg, entry in legs.items() if entry.get('unavailable')]
+                self.assertEqual(len(unavailable), 1)
+                job, leg, entry = unavailable[0]
+                self.assertEqual(entry['labels'], ['//checks:quality'])
+                self.assertEqual(entry['unavailable'], [{'label': '//later:quality', 'reason': 'needs Docker'}])
+                self.assertEqual((selection / 'parts' / f'{job}-{leg}.txt').read_text(), '//checks:quality\n')
+                self.assertEqual([row['requested'] for row in self.tests],
+                                 [['//checks:quality'], ['//filler:one'], ['//filler:two']])
+                self.assertIn('//later:quality: needs Docker', self.out)
+                self.assertNotIn('Traceback', self.out)
+
     def test_interrupted_native_failure_and_evidence(self):
         for mode, expected in (('interrupted-evidence', 3), ('interrupted-fail', 1), ('fail-then-interrupted', 1)):
             with self.subTest(mode=mode):
@@ -381,31 +437,155 @@ class ConsumerBoundary(unittest.TestCase):
                 if expected == 1:
                     self.assertIn('prepush: FAIL', self.out)
 
+    def test_hard_stopped_consumer_keeps_the_live_native_failure(self):
+        root = self.repo('hard-stop-native-fail')
+        self.assertEqual(self.run_consumer(), 1, self.out)
+        self.assertEqual([row['requested'] for row in self.tests], [['//checks:quality']])
+        self.assertFalse((root / 'failures').exists())
+        records = list((root / 'scratch').glob('prepush.*/groups/*/native-failures'))
+        self.assertEqual(len(records), 1)
+        self.assertIn('//checks:quality', records[0].read_text())
+        self.assertFalse(list((root / 'scratch').glob('prepush.*/aggregation-complete')))
+
+    def test_interrupted_comparison_removes_only_owned_worktrees(self):
+        root = self.repo('interrupted-affected')
+        unrelated = root / 'unrelated-worktree'
+        self.git('worktree', 'add', '--quiet', '--detach', str(unrelated), 'base')
+        write(unrelated, 'sentinel', 'unrelated worktree')
+        unrelated_git = (unrelated / '.git').read_bytes()
+        ready = root / 'comparison-ready'
+        os.mkfifo(ready)
+        environment = {**self.env, 'PROBE_AFFECTED_READY': str(ready)}
+        observed = os.open(ready, os.O_RDONLY | os.O_NONBLOCK)
+        process = subprocess.Popen(['bash', str(REPO / 'bazel/prepush.sh'), self.head, 'tip'],
+                                   cwd=root, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        held = {}
+        try:
+            self.assertTrue(select.select([observed], [], [], 20)[0], 'the real comparison did not register its base worktree')
+            held = json.loads(os.read(observed, 65536))
+            worktree = Path(held['worktree'])
+            self.assertTrue(worktree.is_dir())
+            self.assertIn(str(worktree), self.git('worktree', 'list', '--porcelain'))
+            for name in ('impacted', 'producer'):
+                self.assertGreater(held[name], 1)
+                environ = Path('/proc', str(held[name]), 'environ').read_bytes().split(b'\0')
+                self.assertIn(os.fsencode('PROBE_AFFECTED_READY=' + str(ready)), environ)
+            # SIGKILL prevents impacted.sh's EXIT trap from hiding a leaked registration.
+            os.kill(held['impacted'], signal.SIGKILL)
+            os.kill(held['producer'], signal.SIGTERM)
+            stdout, stderr = process.communicate(timeout=40)
+            self.assertEqual(process.returncode, 3, stderr)
+            self.assertEqual(stdout, b'')
+            self.assertEqual(held['temporary'], held['runner_temp'])
+            self.assertEqual(worktree.parent.parent, Path(held['temporary']))
+            self.assertIn(root / 'scratch', Path(held['temporary']).parents)
+            self.assertFalse(worktree.exists())
+            worktrees = {line.removeprefix('worktree ') for line in
+                         self.git('worktree', 'list', '--porcelain').splitlines() if line.startswith('worktree ')}
+            self.assertEqual(worktrees, {str(root.resolve()), str(unrelated.resolve())})
+            self.assertEqual((unrelated / '.git').read_bytes(), unrelated_git)
+            self.assertEqual((unrelated / 'sentinel').read_text(), 'unrelated worktree')
+            self.assertFalse((root / 'failures').exists())
+        finally:
+            os.close(observed)
+            for name in ('impacted', 'producer'):
+                pid = held.get(name)
+                if pid:
+                    try:
+                        environ = Path('/proc', str(pid), 'environ').read_bytes().split(b'\0')
+                        if os.fsencode('PROBE_AFFECTED_READY=' + str(ready)) in environ:
+                            os.kill(pid, signal.SIGKILL)
+                    except (FileNotFoundError, ProcessLookupError):
+                        pass
+            if process.poll() is None:
+                process.terminate()
+                process.communicate(timeout=10)
+
+    def test_repeated_signal_during_consumer_unwind_preserves_the_verdict(self):
+        for mode, expected in (('interrupted-evidence', 3), ('fail-then-interrupted', 1)):
+            with self.subTest(mode=mode):
+                root = self.repo(mode)
+                ready, release = root / 'unwind-ready', root / 'unwind-release'
+                os.mkfifo(ready)
+                os.mkfifo(release)
+                write(root, 'unwind/sitecustomize.py',
+                      'import os,sys\n'
+                      'def unwind(frame,event,arg):\n'
+                      ' if event=="call" and frame.f_code.co_filename.endswith("/bazel/prepush.py") and '
+                      'frame.f_code.co_name=="missing":\n'
+                      '  sys.settrace(None)\n'
+                      '  with open(os.environ["PROBE_UNWIND_READY"],"wb",buffering=0) as ready: ready.write(str(os.getpid()).encode())\n'
+                      '  with open(os.environ["PROBE_UNWIND_RELEASE"],"rb",buffering=0) as release: release.read(1)\n'
+                      ' return unwind\n'
+                      'sys.settrace(unwind)\n')
+                environment = {**self.env, 'PYTHONPATH': str(root / 'unwind'),
+                               'PROBE_UNWIND_READY': str(ready), 'PROBE_UNWIND_RELEASE': str(release)}
+                observed = os.open(ready, os.O_RDONLY | os.O_NONBLOCK)
+                process = subprocess.Popen(['bash', str(REPO / 'bazel/prepush.sh'), self.head, 'tip'],
+                                           cwd=root, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                try:
+                    self.assertTrue(select.select([observed], [], [], 20)[0], 'the first signal never reached consumer unwind')
+                    pid = int(os.read(observed, 64))
+                    self.assertGreater(pid, 1)
+                    environ = Path('/proc', str(pid), 'environ').read_bytes().split(b'\0')
+                    self.assertIn(os.fsencode('PROBE_UNWIND_READY=' + str(ready)), environ)
+                    os.kill(pid, signal.SIGINT)
+                    with os.fdopen(os.open(release, os.O_RDWR | os.O_CLOEXEC), 'wb', buffering=0) as gate:
+                        gate.write(b'1')
+                        stdout, stderr = process.communicate(timeout=40)
+                    self.assertEqual(process.returncode, expected, stderr)
+                    self.assertEqual(stdout, b'')
+                    self.assertNotIn(b'Traceback', stderr)
+                    self.assertEqual((root / 'interrupted').read_text(), 'producer stopped')
+                    self.assertEqual((root / 'failures').exists(), expected == 1)
+                    if expected == 1:
+                        self.assertTrue((root / 'failures').stat().st_size)
+                finally:
+                    os.close(observed)
+                    if process.poll() is None:
+                        process.terminate()
+                        process.communicate(timeout=10)
+
+    def assert_cache_results(self, first, resets):
+        root = self.current
+        self.assertEqual(self.git('merge-base', self.head, 'tip'), self.base)
+        self.assertEqual((root / 'evidence/select/base.txt').read_text(), self.base + '\n')
+        self.assertEqual((root / 'evidence/select/impacted.txt').read_text(), '//...\n')
+        self.assertFalse((root / 'affected.log').exists())
+        self.assertEqual([row['requested'] for row in self.tests], [['//checks:quality'], ['//later:quality']])
+        self.assertTrue(all(row['env']['LEGION_BASE_SHA'] == self.base and
+                            row['env']['CI_COMPARISON_KIND'] is None for row in self.tests))
+        clean = [row for row in self.rows if row['command'] == 'clean']
+        self.assertEqual(len(clean), resets)
+        self.assertTrue(all(row['cwd'] == self.tests[0]['cwd'] and
+                            '--expunge' in row['argv'] for row in clean))
+        rows = [json.loads(line) for line in (root / 'results.jsonl').read_text().splitlines()]
+        self.assertEqual(rows, [first, {'disk-cache': 'PASSED', 'output-base': 'PASSED'}])
+
     def test_cache_binding_reuse_change_missing_and_failed_probe(self):
-        root = self.repo('runtime-cache')
+        root = self.repo('runtime-cache', incomparable=True)
         context = root / 'runtime-context.json'
         self.assertEqual(self.run_consumer(), 0, self.out)
+        self.assert_cache_results({'disk-cache': None, 'output-base': None}, 1)
         self.assertEqual(self.run_consumer(), 0, self.out)
-        rows = [json.loads(line) for line in (root / 'results.jsonl').read_text().splitlines()]
-        self.assertEqual(rows[0], {'disk-cache': 'PASSED', 'output-base': None})
+        self.assert_cache_results({'disk-cache': 'PASSED', 'output-base': 'PASSED'}, 0)
         values = json.loads(context.read_text())
         values['LEGION_RUNNER_TOOLS'] = 'changed-runner'
         context.write_text(json.dumps(values))
         self.assertEqual(self.run_consumer(), 0, self.out)
-        rows = [json.loads(line) for line in (root / 'results.jsonl').read_text().splitlines()]
-        self.assertEqual(rows[0], {'disk-cache': None, 'output-base': None})
+        self.assert_cache_results({'disk-cache': None, 'output-base': None}, 1)
         (root / 'cache/runner-inputs').unlink()
         self.assertEqual(self.run_consumer(), 0, self.out)
-        rows = [json.loads(line) for line in (root / 'results.jsonl').read_text().splitlines()]
-        self.assertEqual(rows[0], {'disk-cache': None, 'output-base': None})
+        self.assert_cache_results({'disk-cache': None, 'output-base': None}, 1)
         context.write_text('null')
         self.assertEqual(self.run_consumer(), 3, self.out)
         self.assertFalse(self.tests)
         self.assertFalse((root / 'cache/runner-inputs').exists())
 
     def test_checked_reset_and_outside_symlink_preservation(self):
-        root = self.repo('runtime-cache-reset')
+        root = self.repo('runtime-cache-reset', incomparable=True)
         self.assertEqual(self.run_consumer(), 0, self.out)
+        self.assert_cache_results({'disk-cache': None, 'output-base': None}, 1)
         outside = root / 'outside'
         outside.mkdir()
         (outside / 'sentinel').write_text('outside')
@@ -418,8 +598,11 @@ class ConsumerBoundary(unittest.TestCase):
         (root / 'cache/runner-inputs').unlink()
         self.assertEqual(self.run_consumer(PROBE_EXPUNGE_FAIL=str(root / 'cache/output-base')), 3, self.out)
         self.assertFalse(self.tests)
+        self.assertFalse((root / 'affected.log').exists())
+        self.assertEqual({row['head'] for row in self.rows if row['command'] == 'clean'}, {self.head})
         self.assertFalse((root / 'cache/runner-inputs').exists())
         self.assertEqual(self.run_consumer(), 0, self.out)
+        self.assert_cache_results({'disk-cache': None, 'output-base': None}, 1)
         self.assertEqual((outside / 'sentinel').read_text(), 'outside')
         self.assertEqual({path: path.stat().st_mode for path in state}, state)
 
@@ -471,14 +654,15 @@ class ConsumerBoundary(unittest.TestCase):
         self.assertIn('recovery scratch retained:', self.out)
 
     def test_failed_guard_keeps_an_earlier_native_failure(self):
-        self.repo('runtime-guard-prior-fail')
+        self.repo('runtime-guard-prior-fail', incomparable=True)
         self.assertEqual(self.run_consumer(), 1, self.out)
         self.assertEqual([row['requested'] for row in self.tests], [['//checks:quality']])
         self.assertFalse((self.current / 'cache/runner-inputs').exists())
 
     def test_disk_reset_failure_starts_no_native_work(self):
-        root = self.repo('runtime-cache-disk-reset')
+        root = self.repo('runtime-cache-disk-reset', incomparable=True)
         self.assertEqual(self.run_consumer(), 0, self.out)
+        self.assert_cache_results({'disk-cache': None, 'output-base': None}, 1)
         (root / 'cache/runner-inputs').unlink()
         write(root, 'reset-fault/sitecustomize.py',
               'import os,shutil\noriginal=shutil.rmtree\n'
@@ -491,6 +675,8 @@ class ConsumerBoundary(unittest.TestCase):
             PROBE_RESET_FAIL=str(root / 'cache/disk-cache')), 3, self.out)
         self.assertFalse(self.tests)
         self.assertFalse((root / 'cache/runner-inputs').exists())
+        self.assertFalse((root / 'affected.log').exists())
+        self.assertEqual({row['head'] for row in self.rows if row['command'] == 'clean'}, {self.head})
 
     def test_graph_entry_is_not_run_before_the_source_timing_gate(self):
         root = self.repo('graph-held')

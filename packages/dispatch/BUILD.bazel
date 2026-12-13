@@ -164,6 +164,7 @@ bun_script_test(
         "//packages/contracts:api_documents",
         "//packages/contracts:reads_dispatch_web",
     ],
+    tags = ["quality"],
 )
 
 # Job test-arm64: the census of the programs CI typechecks (`bun run check:programs`,
@@ -181,6 +182,7 @@ bun_script_test(
     ]) + ["//packages/proof-editor:all_files"],
     git_index = True,
     script = "check:programs",
+    tags = ["quality"],
 )
 
 # Job test-arm64: "Check the names census of the Dispatch web package" (`bun run census:structure
@@ -280,6 +282,7 @@ bun_script_test(
         "scripts/build-checks.sh",
     ],
     data = _BUILD_DATA,
+    tags = ["quality"],
 )
 
 # What the web app's build (:build) reads from the sources, without the Bun toolchain and the

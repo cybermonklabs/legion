@@ -239,7 +239,7 @@ class Routes(unittest.TestCase):
                "    if: github.event_name == 'merge_group' && github.run_attempt == '1'")], "schedule"),
             ("a test job that reads a job's output",
              [("|| inputs.job == 'test-arm64' }}", "|| inputs.job == 'test-arm64' || needs.targets.outputs.timeouts != '' }}")],
-             "pull request"),
+             "named test-x86_64 on a branch"),
         ):
             with self.subTest(label=label):
                 case = next(case for case in CASES if case.name == case_name)

@@ -89,6 +89,7 @@ bun_script_test(
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
+    tags = ["quality"],
 )
 
 # Job test-arm64: the build (`bun run build`).
@@ -98,6 +99,7 @@ bun_script_test(
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
     ],
+    tags = ["quality"],
 )
 
 # The session-stall suites, one target each. They run against real stacks the test files start:

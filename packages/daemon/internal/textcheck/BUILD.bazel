@@ -65,6 +65,7 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":textcheck"],
+    tags = ["quality"],  # keep
     deps = [
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/textcheck/claimwalk",
@@ -103,6 +104,7 @@ go_test_part(
     deadline = 900,
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )
@@ -131,6 +133,7 @@ go_test_part(
     deadline = 900,
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )

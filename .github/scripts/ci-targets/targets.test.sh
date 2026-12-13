@@ -637,6 +637,103 @@ class Legs(unittest.TestCase):
         self.assertIn("//a:arm_test carries the deadline tags", refused.stderr)
 
 
+class DockerPartition(unittest.TestCase):
+    def graph(self, table=None):
+        return Graph(graph={
+            "//.github/scripts:disk_watch_test": {
+                "kind": "sh_test", "tags": ["quality", "requires-docker", "daily-compare"],
+                "data": ["@bun_checkout//:install", E2E_DATA]},
+            "//a:runnable_test": {"kind": "sh_test", "tags": ["quality", "daily-compare"],
+                                  "data": ["@bun_checkout//:install"]},
+            "//b:runnable_test": {"kind": "sh_test", "tags": ["quality"], "data": [E2E_DATA]},
+            "//c:runnable_test": {"kind": "sh_test", "tags": ["quality"]},
+            E2E_DATA: {"kind": "filegroup"},
+        }, table=table)
+
+    def select_local(self, graph, labels):
+        environment = {name: value for name, value in graph.env().items() if not name.startswith("GITHUB_")}
+        environment.update(CI_LOCAL_RUN_ID="local-fixture", CI_LOCAL_HEAD_SHA=SHA)
+        impacted = graph.tmp / "local-impacted"
+        impacted.write_text("".join(label + "\n" for label in labels))
+        return subprocess.run([sys.executable, str(TARGETS), "select", "--route", "local",
+                               "--execution", str(graph.execution), "--impacted", str(impacted),
+                               "--base", graph.base, "--out", str(graph.out)],
+                              cwd=graph.root, env=environment, capture_output=True, text=True)
+
+    def test_local_docker_split_preserves_original_part_and_runnable_setup(self):
+        docker = "//.github/scripts:disk_watch_test"
+        unavailable = [{"label": docker, "reason": "needs Docker"}]
+        plain = {"labels": ["//c:runnable_test"], "bun_checkout": False, "playwright": False,
+                 "machine_watch": False, "daily": [], "unavailable": unavailable}
+        bun = {"labels": ["//a:runnable_test"], "bun_checkout": True, "playwright": False,
+               "machine_watch": False, "daily": ["//a:runnable_test"], "unavailable": []}
+        browser = {"labels": ["//b:runnable_test"], "bun_checkout": False, "playwright": True,
+                   "machine_watch": False, "daily": [], "unavailable": []}
+        table = {"targets": {docker: {"pack_s": 10}, "//a:runnable_test": {"pack_s": 90},
+                             "//b:runnable_test": {"pack_s": 80}, "//c:runnable_test": {"pack_s": 70}}}
+        for times, wanted in ((None, {"1": plain, "2": bun, "3": browser}),
+                              (table, {"1": bun, "2": browser, "3": plain})):
+            with self.subTest(packing="dealt" if times is None else "measured"):
+                graph = self.graph(table=times)
+                done = self.select_local(graph, ["//..."])
+                self.assertEqual(done.returncode, 0, done.stderr)
+                selection = graph.selection()
+                self.assertEqual(selection["legs"]["test-arm64"], wanted)
+                for job, entries in selection["legs"].items():
+                    for number, entry in entries.items():
+                        self.assertEqual((graph.out / f"parts/{job}-{number}.txt").read_text().splitlines(),
+                                         entry["labels"])
+                self.assertEqual([item for entries in selection["legs"].values() for entry in entries.values()
+                                  for item in entry["unavailable"]], unavailable)
+
+    def test_local_unavailable_only_selection_keeps_one_docker_entry_and_no_setup(self):
+        docker = "//.github/scripts:disk_watch_test"
+        graph = self.graph()
+        done = self.select_local(graph, [docker, docker])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        selection = graph.selection()
+        self.assertEqual(selection["legs"]["test-arm64"]["1"],
+                         {"labels": [], "bun_checkout": False, "playwright": False,
+                          "machine_watch": False, "daily": [],
+                          "unavailable": [{"label": docker, "reason": "needs Docker"}]})
+        for job, entries in selection["legs"].items():
+            for number, entry in entries.items():
+                self.assertEqual(entry["labels"], [])
+                self.assertEqual((graph.out / f"parts/{job}-{number}.txt").read_text(), "")
+                if (job, number) != ("test-arm64", "1"):
+                    self.assertEqual(entry["unavailable"], [])
+
+    def test_ci_routes_keep_docker_runnable_and_its_setup_metadata(self):
+        docker = "//.github/scripts:disk_watch_test"
+        for route, options in (
+                ("pull_request", {"impacted": [docker]}),
+                ("group", {"event": "merge_group"}),
+                ("full", {"event": "schedule", "ref": "refs/heads/main"}),
+                ("named", {"job": "test-arm64", "event": "workflow_dispatch"}),
+                ("release", {"event": "workflow_dispatch"})):
+            with self.subTest(route=route):
+                tags = ["quality", "requires-docker", "daily-compare"]
+                job = "test-arm64"
+                if route == "release":
+                    tags += ["x86_64", "release-comparison"]
+                    job = "test-x86_64"
+                graph = Graph(graph={
+                    docker: {"kind": "sh_test", "tags": tags, "data": ["@bun_checkout//:install", E2E_DATA]},
+                    E2E_DATA: {"kind": "filegroup"},
+                })
+                done = graph.select(route, **options)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(graph.selection()["legs"][job]["1"],
+                                 {"labels": [docker], "bun_checkout": True, "playwright": True,
+                                  "machine_watch": True, "daily": [docker]})
+                for current, entries in graph.selection()["legs"].items():
+                    for number, entry in entries.items():
+                        self.assertNotIn("unavailable", entry)
+                        wanted = [docker] if (current, number) == (job, "1") else []
+                        self.assertEqual(entry["labels"], wanted)
+                        self.assertEqual((graph.out / f"parts/{current}-{number}.txt").read_text().splitlines(), wanted)
+
+
 class Slow(unittest.TestCase):
     NO_ROW = "is tagged slow, and .github/ci/test-times.json records no slow row for it"
     MEASURED = {"pack_s": 1, "placement": "pull_request", "pr_runs": ["46000000007"], "pr_samples": 1}

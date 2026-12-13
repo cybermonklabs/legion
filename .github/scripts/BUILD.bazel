@@ -1140,7 +1140,10 @@ harness_test(
         "//packages/pi-envoy:changelog",
         "//packages/pi-legion:changelog",
     ],
-    tags = ["no-sandbox"],
+    tags = [
+        "no-sandbox",
+        "quality",
+    ],
 )
 
 # Job test-arm64: every row of .github/ci-images.yaml is in the package
@@ -1181,6 +1184,7 @@ harness_test(
         "//:dispatch_spec",
         "//.github/actions:tree",
     ],
+    tags = ["quality"],
 )
 
 # Job test-arm64: actionlint over every workflow file, a docker run of the actionlint copy
@@ -1204,6 +1208,8 @@ step_test(
     env = {"ACTIONLINT_IMAGE": "ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"},
     tags = [
         "no-sandbox",
+        "quality",
+        "requires-docker",
         "requires-network",
     ],
 )
@@ -1224,6 +1230,7 @@ harness_test(
     ],
     tags = [
         "no-sandbox",
+        "quality",
         "requires-network",
     ],
 )

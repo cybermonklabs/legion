@@ -1,6 +1,7 @@
 package leakguard_test
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"maps"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
@@ -416,6 +418,105 @@ func TestPushStepRunsTheHeadsConsumer(t *testing.T) {
 			eachClient(t, func(t *testing.T, client prepushClient) { tc.run(t, newConsumerRig(t, kit), client) })
 		})
 	}
+}
+
+func TestPushStepRecoversTheHeadsNativeFailureAfterAHardStop(t *testing.T) {
+	kit := harnessKit(t)
+	prepushConsumerTools(t)
+	eachClient(t, func(t *testing.T, client prepushClient) {
+		c := newConsumerRig(t, kit)
+		repo := c.repo(t, "repo", c.qURL, true)
+		commit := c.commit(t, repo, c.tree(map[string]string{"MODE": "hard-stop-native-fail"}), "native failure before a hard stop", c.base)
+		c.branch(t, repo, "hard-stop", commit)
+		before := c.refs(t, c.q)
+		ready := filepath.Join(c.root, "hard-stop.json")
+		standIn := standInBin(t, filepath.Join(c.root, "stand-in"), map[string]func(string) string{"timeout": prepushTimeoutStandIn(kit.bound)})
+		record := ""
+		res := c.pushConsumer(t, repo, prepushPush{
+			args: client.push("hard-stop"), path: []string{standIn},
+			env: []string{"PROBE_HARD_STOP=" + ready, prepushHarnessTimeoutAfter + "=scratch/" + commit + "/recorded"},
+			during: func(t *testing.T, run *prepushRunning) {
+				var held struct {
+					Runner, Consumer, Launcher, Follower int
+					Group                               string
+				}
+				if !run.waitFor(func() bool {
+					body, err := os.ReadFile(ready)
+					return err == nil && json.Unmarshal(body, &held) == nil
+				}) {
+					t.Error("the real native follower never recorded the held producer's failure")
+					return
+				}
+				scratch := filepath.Dir(filepath.Dir(held.Group))
+				parent := filepath.Dir(scratch)
+				if !strings.HasPrefix(scratch, filepath.Join(run.dir, "tmp")+string(os.PathSeparator)) ||
+					filepath.Base(parent) != commit || held.Group != filepath.Join(scratch, "groups", "1") {
+					t.Errorf("the held native group is outside this push's commit scratch: %q", held.Group)
+					return
+				}
+				defer func() {
+					if err := os.WriteFile(filepath.Join(parent, "recorded"), []byte("held\n"), 0o600); err != nil {
+						t.Error(err)
+					}
+				}()
+				for _, pid := range []int{held.Runner, held.Consumer, held.Launcher, held.Follower} {
+					environ, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "environ"))
+					if pid <= 1 || err != nil || !slices.Contains(strings.Split(string(environ), "\x00"), prepushPushMark+"="+run.dir) {
+						t.Errorf("hard-stop pid %d is not a live process of this push: %v", pid, err)
+						return
+					}
+				}
+				record = filepath.Join(held.Group, "native-failures")
+				if body, err := os.ReadFile(record); err != nil || !strings.Contains(string(body), "//checks:quality") {
+					t.Errorf("the real follower left no selected native failure: %q (%v)", body, err)
+					return
+				}
+				// Stop both recovery owners before either can turn the live record into an exit verdict.
+				if err := syscall.Kill(held.Launcher, syscall.SIGSTOP); err != nil {
+					t.Error(err)
+					return
+				}
+				if !run.waitFor(func() bool {
+					stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(held.Launcher), "stat"))
+					fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
+					return err == nil && len(fields) > 0 && (fields[0] == "T" || fields[0] == "t")
+				}) {
+					t.Error("the consumer launcher did not stop before the hard kill")
+					return
+				}
+				for _, stop := range []struct {
+					pid    int
+					signal syscall.Signal
+				}{{held.Consumer, syscall.SIGKILL}, {held.Follower, syscall.SIGKILL}, {held.Runner, syscall.SIGTERM}} {
+					if err := syscall.Kill(stop.pid, stop.signal); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+				if !run.waitFor(func() bool {
+					stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(held.Runner), "stat"))
+					fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
+					return errors.Is(err, os.ErrNotExist) || err == nil && len(fields) > 0 && (fields[0] == "Z" || fields[0] == "X")
+				}) {
+					t.Error("the native owner did not finish its producer cleanup")
+					return
+				}
+				if info, err := os.Stat(filepath.Join(held.Group, "ordinary", "verdict.json")); err != nil || info.Size() != 0 {
+					t.Errorf("a completed native verdict could mask failure recovery: %v", err)
+				}
+				for _, path := range []string{filepath.Join(parent, "native-failures"), filepath.Join(scratch, "aggregation-complete")} {
+					if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("aggregation could mask the hard-stop recovery path at %s: %v", path, err)
+					}
+				}
+			},
+		})
+		c.refusedFor(t, res, c.q, before, commit)
+		saysLine(t, res, "prepush: the check ended with status 3 before its verdicts, not checked")
+		verdicts(t, res, "prepush "+commit+": FAIL, its native failure record "+record+" is not empty")
+		c.checkConsumerRuns(t, repo, res, consumerRun{commit, "//checks:quality"})
+		endedWithin(t, res)
+	})
 }
 
 func consumerTwoRefs(t *testing.T, c *consumerRig, client prepushClient, failFirst bool) {

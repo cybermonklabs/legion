@@ -58,7 +58,7 @@ cleanup() {
   done
   if [ "$preserve_scratch" = true ] || [ -e "$scratch/retain" ] ||
     { [ "$consumer_started" = true ] && [ ! -e "$scratch/aggregation-complete" ]; }; then
-    echo "prepush: recovery scratch retained: $scratch (groups/*/ordinary/native-failures)"
+    echo "prepush: recovery scratch retained: $scratch (groups/*/native-failures)"
   elif ! timeout -k 1 60 "$PREPUSH_RM_COMMAND" -rf -- "$scratch"; then
     echo "prepush: INCOMPLETE: scratch left $scratch"
     cleanup_failed=true
@@ -67,7 +67,7 @@ cleanup() {
 }
 known_failure() {
   local marker
-  for marker in "$scratch"/groups/*/ordinary/native-failures; do
+  for marker in "$scratch"/groups/*/native-failures; do
     [ ! -f "$marker" ] || [ ! -s "$marker" ] || return 0
   done
   for marker in "$scratch"/groups/*/ordinary/unrecorded-failure; do

@@ -193,7 +193,10 @@ harness_test(
         "//scripts:tree",
     ],
     deadline = 600,
-    tags = ["x86_64"],
+    tags = [
+        "quality",
+        "x86_64",
+    ],
 )
 
 # Job test-x86_64: "Check this repository's spec files with the composite action" and "Read the

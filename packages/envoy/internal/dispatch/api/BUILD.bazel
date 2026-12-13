@@ -2137,6 +2137,11 @@ go_test_part(
     ],
     data = ["//:tree"],
     deadline = 900,
+    tags = [
+        "no-sandbox",
+        "quality",
+        "requires-network",
+    ],
 )
 
 # The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list
@@ -2276,6 +2281,11 @@ go_test_part(
         "//packages/envoy:tree",
     ],
     deadline = 900,
+    tags = [
+        "no-sandbox",
+        "quality",
+        "requires-network",
+    ],
 )
 
 # The file gen-go.ts --check compares with its render (the test copy of HISTORICAL_TREE_SHAPES, the

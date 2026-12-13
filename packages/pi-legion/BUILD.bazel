@@ -184,6 +184,7 @@ bun_script_test(
         # replay-writes.test.ts imports this schema during the typecheck.
         "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     ],
+    tags = ["quality"],
 )
 
 # Job test-arm64: the skills' guard (`bun test src/skills-guard.test.ts`, under Bun's own per-test
@@ -194,6 +195,7 @@ bun_test(
     bun_args = ["src/skills-guard.test.ts"],
     data = _PACK_DATA + _GUARD_DATA,
     script = None,
+    tags = ["quality"],
 )
 
 # The test-arm64 leg retains //packages/pi-legion:pack's tarball in its undeclared outputs.
@@ -205,6 +207,7 @@ bun_script_test(
         "scripts/pack-check.sh",
     ],
     data = _PACK_DATA,
+    tags = ["quality"],
 )
 
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the

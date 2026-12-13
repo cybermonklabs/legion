@@ -397,6 +397,12 @@ def select(args):
         limit, setup = limit_minutes(table, job, pair)
         legs[job] = {}
         for number, part in enumerate(pack(chosen[job], count, table), start=1):
+            if local:
+                unavailable = [
+                    {"label": label, "reason": "needs Docker"}
+                    for label in part if "requires-docker" in tests[label]["tags"]
+                ]
+                part = [label for label in part if "requires-docker" not in tests[label]["tags"]]
             (out / "parts" / f"{job}-{number}.txt").write_text("".join(f"{label}\n" for label in part))
             reached = set().union(*(reach[label] for label in part)) if part else set()
             legs[job][str(number)] = {
@@ -407,10 +413,7 @@ def select(args):
                 "daily": [label for label in part if "daily-compare" in tests[label]["tags"]],
             }
             if local:
-                legs[job][str(number)]["unavailable"] = [
-                    {"label": label, "reason": "needs Docker"}
-                    for label in part if "requires-docker" in tests[label]["tags"]
-                ]
+                legs[job][str(number)]["unavailable"] = unavailable
             deadlines = [deadline_of(label, tests[label]["tags"]) or 0 for label in part]
             minutes = max([limit] + [math.ceil(seconds / 60) + setup for seconds in deadlines if seconds])
             if minutes > MAX_MINUTES:

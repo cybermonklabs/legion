@@ -184,7 +184,10 @@ case "$command" in
         done
         printf 'test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:%064d\ntest:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:%064d\n' 1 2 > "$rc"
         ;;
-      //bazel/tools:publish_bun_checkout) echo "stand-in bazel: published @bun_checkout" ;;
+      //bazel/tools:publish_bun_checkout)
+        echo "stand-in bazel: published @bun_checkout"
+        exit "${STUB_BUN_CHECKOUT_EXIT:-0}"
+        ;;
       //tools/bazelci/cmd/bazel-cache)
         case "$1" in
           verdict)
@@ -279,6 +282,15 @@ printf '%s %s\n' "$(basename "$PWD")" "$*" >> "$STUB_GO_LOG"
 if [ "$1" = build ]; then
   exit "${STUB_GO_BUILD_EXIT:-0}"
 fi
+if [ "$1" = env ]; then
+  [ "${STUB_GO_ENV_EXIT:-0}" -eq 0 ] || exit "$STUB_GO_ENV_EXIT"
+  case "$2" in
+    GOCACHE) printf '%s/go-cache\n' "$RUNNER_TEMP" ;;
+    GOMODCACHE) printf '%s/go-mod-cache\n' "$RUNNER_TEMP" ;;
+    GOROOT) printf '%s/go-root\n' "$RUNNER_TEMP" ;;
+    *) exit 2 ;;
+  esac
+fi
 STUB
 chmod +x "$work/bin/bazel" "$work/bin/docker" "$work/bin/git" "$work/bin/go"
 # The stand-ins for the two scripts beside ci-leg.sh that prepare runs: gh-read.test.sh
@@ -304,7 +316,8 @@ new_case() {
   mkdir -p "$temp/ci-targets/parts"
   unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
     STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_PRELOAD STUB_GIT_FETCH_EXIT CI_LEG_FRESH \
-    STUB_GO_BUILD_EXIT STUB_RUNTIME_BUILD_EXIT CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS
+    STUB_GO_BUILD_EXIT STUB_GO_ENV_EXIT STUB_BUN_CHECKOUT_EXIT STUB_RUNTIME_BUILD_EXIT CI_LEG_SERVICES_JSON \
+    LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS
   event=pull_request
   ref=refs/pull/7/merge
   first_parent=$base_sha
@@ -635,8 +648,8 @@ refused_line() {
   check "records no SHA-256" "$(is "$(test -e "$temp/leg/runtime.bazelrc.sha256" && echo yes || echo no)" no)"
 }
 refused_line "not a test:ci line" "build --repo_env=X=1" "runtime.bazelrc.d/extra.bazelrc: \"build --repo_env=X=1\" is no test:ci --<option>=<value> line"
-refused_line "the fuzz count" "test:ci --test_env=LEGION_RUN_FUZZ_ITERS=2000" "names a variable that reaches its targets from the test step's environment alone"
-refused_line "the property count" "test:ci --test_env=LEGION_KEPT_PROPERTY_RUNS=8" "names a variable that reaches its targets from the test step's environment alone"
+refused_line "the fuzz count" "test:ci --test_env=LEGION_RUN_FUZZ_ITERS=2000" "LEGION_RUN_FUZZ_ITERS"
+refused_line "the property count" "test:ci --test_env=LEGION_KEPT_PROPERTY_RUNS=8" "LEGION_KEPT_PROPERTY_RUNS"
 refused_line "a name set twice" "test:ci --test_env=GOCACHE=/elsewhere" "runtime.bazelrc would set GOCACHE more than once"
 
 # -------------------------------------------------------------------------- the ordinary run
@@ -1142,9 +1155,13 @@ local_leg() {
     GITHUB_ACTIONS="${local_actions:-false}" \
     RUNNER_TEMP="$temp" CI_LEG_CONTEXT=local CI_LOCAL_RUN_ID=local-4711 CI_LOCAL_HEAD_SHA="$head_sha" \
     CI_LOCAL_OUTPUT_BASE="$temp/output-base" PATH="$work/bin:$PATH" \
-    STUB_HEAD="$head_sha" STUB_GIT_LOG="$temp/git.log" \
+    STUB_HEAD="$head_sha" STUB_GIT_LOG="$temp/git.log" STUB_LOG="$temp/bazel.log" \
+    STUB_GO_LOG="$temp/go.log" STUB_DOCKER_LOG="$temp/docker.log" \
     bash "$root/.github/scripts/ci-leg.sh" "$@" 2> "$work/err") || status=$?
   err=$(< "$work/err")
+  calls=$(cat "$temp/bazel.log" 2> /dev/null || true)
+  go_calls=$(cat "$temp/go.log" 2> /dev/null || true)
+  docker_calls=$(cat "$temp/docker.log" 2> /dev/null || true)
 }
 local_leg validate test-arm64 1
 check "local validation accepts its own context" "$(is "$status" 0)"
@@ -1162,6 +1179,89 @@ printf '//:other_test\n' > "$temp/ci-targets/parts/test-arm64-1.txt"
 local_leg ordinary test-arm64 1
 check "a changed part is incomplete before native execution" "$(is "$status" 3)" \
   "$(contains "$err" "differs from its part file")"
+
+select_local_docker_part() {
+  select_leg test-arm64 1 "$1" '[]' \
+    ".context = \"local\" | .route = \"local\" | .run_id = \"local-4711\" | .run_attempt = \"1\" |
+     .base_sha = \"$base_sha\" |
+     .legs[\"test-arm64\"][\"1\"].unavailable = [{label: \"//:docker_test\", reason: \"needs Docker\"}] |
+     ${2:-.}"
+}
+
+new_case "local prepare continues for runnable checks sharing a part with unavailable Docker"
+select_local_docker_part '["//:pass_test"]' '.legs["test-arm64"]["1"].bun_checkout = true'
+local_leg validate test-arm64 1
+check "validates the runnable part" "$(is "$status" 0)"
+check "validation preserves the runnable label" "$(has "$out" "  //:pass_test")"
+local_leg prepare test-arm64 1
+check "preparation continues despite unavailable Docker" "$(is "$status" 0)"
+check "preparation records this manifest" "$(is "$(cat "$temp/leg/prepared")" "$(manifest_sha)")"
+check "preparation records the runnable Go environment" \
+  "$(is "$(cat "$temp/leg/go-env")" "GOCACHE=$temp/go-cache
+GOMODCACHE=$temp/go-mod-cache
+GOROOT=$temp/go-root")"
+check "the part still holds only the runnable check" \
+  "$(is "$(cat "$temp/ci-targets/parts/test-arm64-1.txt")" "//:pass_test")"
+check "the Docker selection remains available to the consumer" \
+  "$(is "$(jq -c '.legs["test-arm64"]["1"].unavailable' "$temp/ci-targets/selection.json")" \
+    '[{"label":"//:docker_test","reason":"needs Docker"}]')"
+check "preparation runs no Docker" "$(is "$docker_calls" "")"
+check "preparation runs no test" "$(is "$(count "$calls" 'test --config=ci')" 0)"
+local_leg service test-arm64 1
+check "the runnable part reaches service setup" "$(is "$status" 0)"
+check "service freezes the local runtime file" "$(is "$(stat -c %a "$temp/leg/runtime.bazelrc")" 444)"
+sum=$(sha256sum < "$temp/leg/runtime.bazelrc")
+check "service records the runtime file's digest" \
+  "$(is "$(cat "$temp/leg/runtime.bazelrc.sha256")" "${sum%% *}")"
+
+new_case "a local unavailable-only part retains Docker metadata and runs no setup or tests"
+select_local_docker_part '[]'
+local_leg validate test-arm64 1
+check "validates the empty runnable projection" "$(is "$status" 0)"
+check "records this manifest's empty runnable part" \
+  "$(is "$(cat "$temp/leg/empty-part")" "$(manifest_sha)")"
+for step in prepare service ordinary daily; do
+  local_leg "$step" test-arm64 1
+  check "$step runs nothing for the empty runnable projection" "$(is "$status" 0)"
+done
+check "no Bazel command ran" "$(is "$calls" "")"
+check "no host Go setup ran" "$(is "$go_calls" "")"
+check "no Docker command ran" "$(is "$docker_calls" "")"
+check "no prepared marker was written" "$(is "$(test -e "$temp/leg/prepared" && echo yes || echo no)" no)"
+check "no runtime file was written" "$(is "$(test -e "$temp/leg/runtime.bazelrc" && echo yes || echo no)" no)"
+check "the unavailable-only selection remains available to the consumer" \
+  "$(is "$(jq -c '.legs["test-arm64"]["1"].unavailable' "$temp/ci-targets/selection.json")" \
+    '[{"label":"//:docker_test","reason":"needs Docker"}]')"
+
+new_case "local mixed parts still refuse user-namespace and Playwright setup"
+for setting in machine_watch playwright; do
+  select_local_docker_part '["//:pass_test"]' ".legs[\"test-arm64\"][\"1\"].$setting = true"
+  local_leg prepare test-arm64 1
+  check "$setting setup remains incomplete" "$(is "$status" 3)"
+  check "$setting setup records no preparation" \
+    "$(is "$(test -e "$temp/leg/prepared" && echo yes || echo no)" no)"
+done
+check "setup refusals run no Bazel" "$(is "$calls" "")"
+check "setup refusals run no host Go" "$(is "$go_calls" "")"
+
+new_case "local mixed parts still refuse failed Bun publication"
+select_local_docker_part '["//:pass_test"]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_BUN_CHECKOUT_EXIT=9
+local_leg prepare test-arm64 1
+check "a failed runnable Bun setup remains incomplete" "$(is "$status" 3)"
+check "names the failed Bun publication" "$(contains "$err" "publishing the declared Bun checkout failed")"
+check "records no preparation after failed Bun publication" \
+  "$(is "$(test -e "$temp/leg/prepared" && echo yes || echo no)" no)"
+check "a failed Bun publication runs no host Go setup" "$(is "$go_calls" "")"
+
+new_case "local mixed parts still refuse unavailable host Go"
+select_local_docker_part '["//:pass_test"]'
+export STUB_GO_ENV_EXIT=9
+local_leg prepare test-arm64 1
+check "an unavailable host Go remains incomplete" "$(is "$status" 3)"
+check "names the unavailable host Go setup" "$(contains "$err" "the selected checks' Go setup is unavailable")"
+check "records no preparation after unavailable host Go" \
+  "$(is "$(test -e "$temp/leg/prepared" && echo yes || echo no)" no)"
 
 new_case "the runtime writer supplies PR policy and preserves explicit step values"
 select_leg test-arm64 1 '["//:pass_test","//:reports_test"]'
