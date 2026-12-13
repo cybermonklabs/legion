@@ -519,7 +519,7 @@ function sourceReading(text: string): Reading {
   const candidates: { readonly at: number; readonly probe: Probe }[] = [];
   // Each line is judged with the chains of the lines above it in place: a line of markers inside
   // an earlier chain's empty item is that item's content, not words to read as a chain again.
-  let read = tree;
+  let read: readonly Block[] = tree;
   let number = 0;
   for (const line of lines.values()) {
     number++;
