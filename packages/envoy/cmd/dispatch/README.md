@@ -208,7 +208,7 @@ A verifier that has not opted in refuses it whole.
 
 It may call every semantic session read, including the markdown and file round trips and related-search POSTs, under the route's ordinary scopes and visibility.
 The write restriction does not narrow those reads to the delegated project.
-State-writing GETs remain closed, because each writes a row a read may not: the going-request stream (`GET /api/v1/going/requests/{id}/stream`, `GET /api/v2/going-requests/{id}/stream`) and the delivery timeline, measures and pipeline reads.
+State-writing GETs remain closed, because each writes a row a read may not: the going-request stream (`GET /api/v1/going/requests/{id}/stream`, `GET /api/v2/going-requests/{id}/stream`) and `GET /api/v1/delivery/{timeline,measures,pipeline}` with their `/api/v2` twins.
 The live socket and document-editing sockets remain closed too.
 It may make only these text answer writes:
 
