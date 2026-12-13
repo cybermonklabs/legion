@@ -21,6 +21,7 @@ The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the 
 
 `.github/workflows/release-envoy-listener.yaml` builds the Envoy image from `docker/Dockerfile`, the merge window's image from `docker/merge-window.Dockerfile`, and the archives of each `legion-envoy-v` release.
 Development, test and operator tools also live in these modules, but are not deployment programs.
+The operator tools `cmd/natsprobe` and `cmd/natstail` ship in no image or release.
 
 ## Secrets
 
@@ -60,8 +61,8 @@ go vet ./...
 ```
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
-run that includes it passes `-timeout 20m` (`docs/testing.md` at the repository root, "Go's
-package deadline").
+run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
+repository root).
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
@@ -78,12 +79,11 @@ The `ci-job-*.yaml` files in `.github/workflows/` at the repository root show ho
 Without `bun` they skip, except where `CI` is set, where they fail.
 
 `modelreplay` tests need the pinned Quint and its Rust evaluator from `.github/ci-tools.yaml`; the package is outside `internal/` so that another module's model replays, the daemon's among them, can import it.
-The installer requires Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
-From the repository root, run `bash .github/actions/install-model-tools/install.sh <tools dir>`.
+From the repository root, run `bash .github/actions/install-model-tools/install.sh <tools dir>`, on a host its header comment describes.
 Add the directory of the printed `QUINT` to `PATH` and export the printed `QUINT_HOME`.
 The tests fail if Quint or its evaluator is missing.
 
-`internal/dispatch/api`'s `TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` runs a `pg_dump` and a `pg_restore` of the server's major version or later, from `PATH` or from `/usr/lib/postgresql/<major>/bin` (`postgresql-client-18` on a Debian host), and fails without them.
+`internal/dispatch/api`'s `TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` runs a `pg_dump` and a `pg_restore` that can read the server's version, and fails without them; `requireR3RestoreTools` says where it looks for them.
 
 Set `LEGION_TEST_MODEL_TRACE_CACHE` to an absolute directory owned by one test run to share Quint traces across replay packages and fault trees.
 `modelreplay/cache.go` documents the cache inputs (`TraceCacheEnv`), lock wait (`lockTraceCache`) and publication rules (`cached`).
@@ -175,10 +175,7 @@ The deployment constraints and address-limit caveat below remain outside those c
 
 ## The listener's conditional role claim
 
-`roleSetHandler` (`cmd/listener/api.go`) implements the conditional role claim.
-The listener does not authenticate the caller-named predecessor against the worker's registration.
-The worker keeps that predecessor fixed across retries.
-The condition prevents an accidental takeover of a third session; a caller can already make an unconditional `POST /v1/roles/set`.
+`roleSetHandler` (`cmd/listener/api.go`) implements the conditional role claim; a comment in its body says why the listener does not authenticate the caller-named predecessor.
 `POST /v1/roles/set` refuses `if_holder_session_id`, so the separate route lets a client identify an older listener that cannot enforce the condition.
 
 ## Local end-to-end

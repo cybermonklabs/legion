@@ -27,7 +27,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   `cmd/cipherd/README.md`, `cmd/cipher/README.md` and `docs/site/src/content/docs/broker/` at the repository root describe them.
   `cmd/cipher` builds `agent-secrets`, which requests a broker grant and execs one command with the secrets in that command's environment, never in the calling shell's environment.
   For a secret behind the broker's airlock, the command gets a placeholder instead of the real credential.
-  The default placeholder prefix is `agent-secrets-placeholder-` (`internal/cipher/placeholder`).
+  The default placeholder prefix is `cipheraddr.PlaceholderPrefix`, which `internal/cipher/placeholder` uses.
   `cmd/cipher/airlock.go` sets the command's `HTTPS_PROXY` and proxy trust.
   `internal/cipher/proxy` inserts the real credential only into requests its rules allow.
 
