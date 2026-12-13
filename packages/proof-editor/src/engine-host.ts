@@ -1205,9 +1205,23 @@ class WriteTrace {
         value = handle(node, parent, state, info);
       }
       if (node.type === "containerDirective") this.#attributes[tag] = openerAttributes(node);
+      let start = line;
+      let head = firstLine(value);
+      if (node.type === "blockquote") {
+        // The listing starts a quote at its first line holding more than its marker, where stored
+        // index rows start it: the marker-only lines the writer puts ahead of the quote's first
+        // block keep that block apart from the paragraph above the quote. A quote of marker-only
+        // lines alone starts at its first.
+        const blank = /^(?:>[ \t]*(?:\r\n|\r|\n))+/.exec(value)?.[0] ?? "";
+        const rest = firstLine(value.slice(blank.length));
+        if (blank !== "" && !/^>[ \t]*$/.test(rest)) {
+          start += lineBreaks(blank);
+          head = rest;
+        }
+      }
       this.#placed[tag] = {
-        line,
-        head: firstLine(value),
+        line: start,
+        head,
         lastLine: line + lineBreaks(value),
         tail: 0,
       };
