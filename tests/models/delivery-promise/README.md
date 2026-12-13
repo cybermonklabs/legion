@@ -25,6 +25,10 @@ This model specifies the delivery promise of Envoy's native delivery: fan-out's 
   The rebuild applies again the context records it passes, and it stores once more a copy that the mailbox stream holds, a repeat that the receiver's digest record answers as already applied.
   Once the rebuild passes the restore boundary, fan-out writes a `rebuild_complete` marker in each registered mailbox.
 
+- A restart of the owner's process with the streams kept: ENVOY_MAILBOXES, ENVOY_NOTIFICATIONS and `envoy_fanout` stay as they are, and the process keeps the owner key, with no takeover.
+  The restarted process knows no position beyond its checkpoint, so its position and its context and follow state return to the checkpoint's, it handles again each source it had passed after the checkpoint, and the copy-id check drops each copy the mailbox stream holds.
+  A restore after the restart rebuilds up to the checkpoint, the source the restarted owner had reached, and normal copying after `rebuild_complete` handles the sources after it, so no copy between the checkpoint and the position reached before the restart is lost.
+
 - Activation after a restore of ENVOY_MAILBOXES: under the new identity, a context's activation point is its registration marker in force when that marker is stored above `restored_through`, as for a registration that fan-out applies after the rebuild, and otherwise the first `rebuild_complete` marker above `restored_through`.
   A kept marker, at or below `restored_through`, activates no context, so a context reads its merged view, and the copies the other mailboxes of its session kept, until the rebuild completes.
 
@@ -46,8 +50,13 @@ A run takes each environment event at most as many times as the profile's `budge
 | `takeover` | O on A | a follow of B by O, B messages, one takeover by term 2, one optional authority pass |
 | `move` | O on A; N registers on A and B | two A or B messages, N's registration, O's retirement |
 | `restore` | O on A, after it handled two direct messages | one direct message, N's registration, one restore of both streams or of `envoy_fanout` |
+| `restartRestore` | O on A, after it handled two direct messages | one direct message, N's registration, one restart of the owner's process, then one restore of both streams |
+| `restartFanoutRestore` | O on A, after it handled two direct messages | one direct message, N's registration, one restart of the owner's process, then one restore of `envoy_fanout` |
 | `authority` | R on the repository topic G | two G messages, one clock tick, one optional pass |
 | `absence` | O on A | two A messages, one absence, one tick, one expiry, one absence retirement |
+
+The two restart profiles restart the owner's process only where it had passed a source after its checkpoint, between a copy step and its commit, because a restart anywhere else changes nothing.
+Each takes its restore only after the restart.
 
 The scenario tests (`run ...Test`) each walk one path of a profile, most of them a path that a planted fault breaks.
 
@@ -67,12 +76,12 @@ Each property is a non-temporal invariant with no `stage`, so `simulate` samples
 | `deliveredSeen` and the four `...GapSeen` | witness | A settled state with a delivered message, or with a gap of each kind. |
 | `quietFollowAfterTakeoverSeen` | witness | The new owner copied a message that only the quiet follow admits, and s1 holds it. |
 | `mergedViewSeen` | witness | N delivered, through its merged view, a copy only O's mailbox holds and O never handled. |
-| `tracesDecode` | hold, Go | [`TestEachOutcomeTraceDecodes`](../../../packages/envoy/modelreplay/deliverypromise/trace_test.go) generates one ITF trace of each outcome and decodes it through `modelreplay`'s reader. |
+| `tracesDecode` | hold, Go | [`TestEachOutcomeTraceDecodes`](../../../packages/envoy/modelreplay/deliverypromise/trace_test.go) generates one ITF trace of each outcome and one of the `restartRestore` profile, and decodes each through `modelreplay`'s reader. |
 
 ## Assumptions
 
 Fairness: the fan-out processes' copy, commit and acquisition steps, the rebuild after a restore, a pass while a repository source waits for one, and each client's reads, live frames, heartbeat, reconnection, recovery from a stalled handler and the library's completion of a change of scope are weakly fair.
-Publishing, frame loss, stalls, absence, takeover, restore, expiry, the clock, the absence retirement and passes no source waits for are not.
+Publishing, frame loss, stalls, absence, takeover, restart, restore, expiry, the clock, the absence retirement and passes no source waits for are not.
 A run is quiescent where no fair action is enabled, and `deliveredOrGap` and `othersUndelayed` check the promise there, so each is an invariant that stands for the promise under that fairness.
 `settled` and `quiescentFor` read the guards the fair actions use, so a fault that changes a guard changes quiescence with it.
 
@@ -93,8 +102,10 @@ The set in force maps the repository to project P, which R's scope sees.
 
 The model has one partition, one repository, two sessions and three contexts, and no role mailboxes.
 A restore of ENVOY_NOTIFICATIONS loses only message records, never a registration, follow or retirement record.
-A restore of `envoy_fanout` returns the checkpoint and the context and follow state, not the KV revisions: the restore profile takes no takeover, so the owner key of each older checkpoint is the one in force, and the restore stops every writer that holds a revision.
+A restore of `envoy_fanout` returns the checkpoint and the context and follow state, not the KV revisions: no profile with a restore takes a takeover, and a restart keeps the owner key, so the owner key of each older checkpoint is the one in force, and the restore stops every writer that holds a revision.
 The rebuild after a restore stores no registration marker again, so a context whose registration fan-out applied before a restore of ENVOY_MAILBOXES activates at `rebuild_complete` also where its marker was lost, and the model has no lost marker that the rebuild stores again above `restored_through`.
+Normal copying drops a write that the mailbox stream already holds also after a restore, though the stream's duplicate window does not hold across one.
+So where a restarted owner applies again a registration whose marker a restore of ENVOY_MAILBOXES kept, the model stores no marker again above `restored_through`: the context gets no `rebuild_complete` and reads its merged view, its own mailbox included, from then on.
 No source expires before fan-out copies it.
 Moves only widen scope, and no context unfollows.
 It leaves out the 24-hour context rewrite, fence refresh, liveness, AckWait and outstanding pulls, the catch-up service's admission queue and context cap, dead letters, the `outcome` and `repeats` fields and the crash of a host handler between its effect and its receipt.
@@ -119,22 +130,25 @@ Each patch under [`faults/`](faults/) applies with `-p1` and gives a counterexam
 | `rebuild-from-newer-checkpoint` | `deliveredOrGap` | The rebuild after a restore starts from fan-out's checkpoint, newer than the restored mailbox stream, so a lost copy whose source survived is never written again. |
 | `fanout-rebuild-from-newer-position` | `deliveredOrGap` | After a restore of `envoy_fanout`, the owner's process goes on from its newer pre-restore position with the restored, older context state, so a registration applied after the restored checkpoint is lost. |
 | `activation-at-kept-marker` | `deliveredOrGap` | After a restore of ENVOY_MAILBOXES, a context activates at its registration marker that the restore kept, at or below `restored_through`, and leaves its merged view before its `rebuild_complete`, so it misses a copy of a lost record that only another mailbox of its session kept. |
+| `restart-keeps-pre-restart-position` | `deliveredOrGap` | After a restart, the owner's process keeps the position it had reached before the restart with the checkpoint's context state, so it skips the sources between its checkpoint and that position, and a registration it had applied there is lost. |
 
-Simulation at the `ci` seed reaches each fault's counterexample within the first 1,300 runs, except that of `activation-at-kept-marker`, which comes after about 4,200 runs, and that of `inherited-source-seq-skip`, which comes after about 17,500 runs, past the 10,000 runs `ci` samples, so at `ci` depth TLC decides that fault.
+Simulation at the `ci` seed reaches each fault's counterexample within the first 750 runs, except that of `inherited-source-seq-skip`, which comes after about 5,000 runs, within the 10,000 runs `ci` samples.
+`restart-keeps-pre-restart-position` gives its counterexample after about 730 runs.
 
 ## Traces
 
 [`TestEachOutcomeTraceDecodes`](../../../packages/envoy/modelreplay/deliverypromise/trace_test.go) runs each trace module of the model with `modelreplay.Quint`, seed `0x51a7`, 300 samples and 60 steps, and reads the ITF trace it writes through `modelreplay.ReadITF`.
 A trace module starts from one profile and stops the system once a settled session holds a message with its outcome, then repeats that state, so the longest trace, which Quint writes, reached the outcome.
+`restartTrace` starts from `restartRestore`, whose D1 and D2 are delivered from the start, so it stops only at a settled state after the restore, and the test checks that its trace takes the restart, the restore and a step of the rebuild, in that order, before it stops.
 The test checks that each state decodes, that the trace stops at a settled state holding the outcome and only repeats it afterwards, and that each `fate` entry names a session and a message of the decoded stream.
 Install the pinned Quint tools as [Tools](../README.md#tools) says, then run `go -C packages/envoy test -count=1 -run '^TestEachOutcomeTraceDecodes$' ./modelreplay/deliverypromise` from the repository root.
 
 ## Bounds
 
 The window holds one frame, two owner terms exist, the clock ticks at most once, and each profile's budgets cap its environment events.
-Every sampled run stops within 30 steps, at quiescence once the budgets run out.
-These counts of distinct states that sampled runs of each profile visited are a lower bound on what TLC explores, about 35,000 states in all.
-Each `restore` row samples that profile with one form of restore, and counts the states before the restore too.
+Every sampled run stops within 32 steps, at quiescence once the budgets run out.
+These counts of distinct states that sampled runs of each profile visited are a lower bound on what TLC explores, about 48,600 states in all.
+Each `restore` row samples that profile with one form of restore, and counts the states before the restore too; each restart row counts the states before the restart too.
 The `window`, `move`, `absence` and `envoy_fanout` counts had stopped growing; the others still grew slowly at the last batch of runs.
 
 | Profile | Sampled runs | Distinct states |
@@ -144,8 +158,10 @@ The `window`, `move`, `absence` and `envoy_fanout` counts had stopped growing; t
 | `move` | 8,000 | 3,238 |
 | `restore`, both streams | 6,000 | 14,387 |
 | `restore`, `envoy_fanout` | 6,000 | 3,761 |
+| `restartRestore` | 6,000 | 9,693 |
+| `restartFanoutRestore` | 6,000 | 3,690 |
 | `authority` | 2,000 | 5,936 |
 | `absence` | 6,000 | 2,228 |
 
-The `ci` depth samples 10,000 runs of 40 steps at seed `0x51a7` and runs TLC with two workers and a 2G heap; at that seed every planted fault but `inherited-source-seq-skip` gives its counterexample within the first 4,300 samples, and TLC, not the sample, decides each property and that fault.
+The `ci` depth samples 10,000 runs of 40 steps at seed `0x51a7` and runs TLC with two workers and a 2G heap; at that seed every planted fault gives its counterexample within the first 5,100 samples, and TLC, not the sample, decides each property.
 `deep` samples 200,000 runs at a new seed each time.

@@ -16,7 +16,7 @@ module promise {
   pure val WINDOW = 1
   // Each run starts from one profile: its contexts, its starting state and the environment
   // events it may take (README.md, "Profiles").
-  pure val PROFILES = Set("window", "takeover", "move", "restore", "authority", "absence")
+  pure val PROFILES = Set("window", "takeover", "move", "restore", "restartRestore", "restartFanoutRestore", "authority", "absence")
   pure val NEVER = 1000
   // The restored_through of a mailbox stream identity that no restore created: catch-up's tail
   // answer names none for it.
@@ -115,6 +115,11 @@ module promise {
 
   // ------------------------------------------------------------------ profiles
 
+  // The profiles that start after O handled two direct messages under stream 1 and take one
+  // restore: restore of either form, or, after a restart of the owner's process, the form the
+  // restart profile names.
+  pure def restoreProfile(p: str): bool = p == "restore" or p == "restartRestore" or p == "restartFanoutRestore"
+
   pure def initialTopics(p: str, c: str): Set[str] =
     if (p == "window") (if (c == "N") Set() else Set("A"))
     else if (p == "authority") (if (c == "R") Set("G") else Set())
@@ -126,7 +131,7 @@ module promise {
     if (p == "window") Set(msg("A"))
     else if (p == "takeover") Set(follow("O", "B"), msg("B"))
     else if (p == "move") Set(msg("A"), msg("B"))
-    else if (p == "restore") Set(msg("D"))
+    else if (restoreProfile(p)) Set(msg("D"))
     else if (p == "authority") Set(msg("G"))
     else Set(msg("A"))
 
@@ -136,29 +141,29 @@ module promise {
     else if (p == "takeover") Map("publish" -> 2, "takeover" -> 1, "pass" -> 1)
     else if (p == "move") Map("publish" -> 2, "register" -> 1, "retire" -> 1)
     else if (p == "restore") Map("publish" -> 1, "register" -> 1, "restore" -> 1)
+    else if (restoreProfile(p)) Map("publish" -> 1, "register" -> 1, "restart" -> 1, "restore" -> 1)
     else if (p == "authority") Map("publish" -> 2, "tick" -> 1, "pass" -> 1)
     else Map("publish" -> 2, "off" -> 1, "tick" -> 1, "expire" -> 1, "retire" -> 1)
 
   action initProfile(p: str): bool = all {
     PROFILES.contains(p),
     env' = { profile: p, now: 0, budget: budgetsOf(p) },
-    // The restore profile starts after O handled two direct messages under stream 1.
-    stream' = if (p == "restore") [msg("D"), msg("D")] else [],
+    stream' = if (restoreProfile(p)) [msg("D"), msg("D")] else [],
     mailbox' = {
       sid: 1,
       restoredThrough: NO_RESTORE,
-      items: if (p == "restore") [newItem("O", "copy", 1, Set(), 1, 0), newItem("O", "copy", 2, Set(), 1, 0)] else [],
+      items: if (restoreProfile(p)) [newItem("O", "copy", 1, Set(), 1, 0), newItem("O", "copy", 2, Set(), 1, 0)] else [],
     },
-    fanout' = if (p == "restore") {
+    fanout' = if (restoreProfile(p)) {
       ...START_FANOUT,
       cp: { seq: 2, applied: Set(), term: 1, rev: 3 }, kvRev: 3, acked: 2, copied: Set(1, 2),
       procs: START_PROCS.set(1, { ...START_PROCS.get(1), cur: 3 }),
     } else START_FANOUT,
     clients' = CONTEXTS.mapBy(c =>
-      if (p == "restore" and c == "O") { ...UP, mseq: 2, rseq: 2, srcSeq: 2 }
+      if (restoreProfile(p) and c == "O") { ...UP, mseq: 2, rseq: 2, srcSeq: 2 }
       else if (initialTopics(p, c) != Set()) UP
       else IDLE),
-    fate' = if (p == "restore") Map(("s1", 1) -> "delivered", ("s1", 2) -> "delivered") else Map(),
+    fate' = if (restoreProfile(p)) Map(("s1", 1) -> "delivered", ("s1", 2) -> "delivered") else Map(),
   }
 
   // ------------------------------------------------------------------ reads
@@ -637,6 +642,21 @@ module promise {
     env' = spend("takeover"), stream' = stream, mailbox' = mailbox, clients' = clients, fate' = fate,
   }
 
+  // The owner's process restarts while ENVOY_MAILBOXES, ENVOY_NOTIFICATIONS and envoy_fanout stay
+  // as they are, and keeps the owner key. It knows no position beyond its checkpoint, so it goes
+  // on from there with the checkpoint's context and follow state: it handles again each source it
+  // had passed after the checkpoint, the copy-id check dropping each copy the mailbox stream holds,
+  // and a later restore rebuilds only up to the checkpoint, leaving those sources to normal copying
+  // after rebuild_complete. It restarts only where it had passed a source after the checkpoint:
+  // anywhere else its position and state are the checkpoint's, and a restart changes nothing.
+  action restartOwner: bool =
+    val t = fanout.owner.term
+    all {
+      allowed("restart"), proc(t).role == "active", boundary(proc(t)) > fanout.cp.seq + 1,
+      fanout' = setProc(t, { ...proc(t), cur: fanout.cp.seq + 1, step: "copy", applied: fanout.cp.applied }),
+      env' = spend("restart"), stream' = stream, mailbox' = mailbox, clients' = clients, fate' = fate,
+    }
+
   // Step 1 of a change of scope: the library registers N, wider than O.
   action registerN: bool = all {
     allowed("register"),
@@ -691,6 +711,12 @@ module promise {
 
   def lastContextRecord: int = everything.fold(0, (m, i) => if (isContextRecord(src(i))) max2(m, i) else m)
 
+  // Whether the profile allows a restore of the form, "streams" or "fanout", now: within its
+  // budget, and in a restart profile only after the restart and only in the form it names.
+  def restoreAllowed(form: str): bool =
+    allowed("restore") and not(allowed("restart")) and
+    (if (profile == "restartRestore") form == "streams" else if (profile == "restartFanoutRestore") form == "fanout" else true)
+
   // ENVOY_MAILBOXES is restored from a snapshot of its first k messages under a new
   // mailbox_stream_id, whose next messages reuse the lost sequences, and whose recovery record
   // names k as restored_through; ENVOY_NOTIFICATIONS is restored from a snapshot of its first j
@@ -718,7 +744,7 @@ module promise {
     val written = markers.foldl((kept, cleared), (acc, w) =>
       (acc._1.append(w), acc._2.set(w.ctx, frame(acc._2.get(w.ctx), acc._1.length() + 1))))
     all {
-      allowed("restore"), k >= 0, k <= items.length(), j >= lastContextRecord, j <= stream.length(),
+      restoreAllowed("streams"), k >= 0, k <= items.length(), j >= lastContextRecord, j <= stream.length(),
       stream' = stream.foldl([], (acc, e) => acc.append(if (acc.length() < j) e else { ...e, lost: true })),
       mailbox' = { sid: mailbox.sid + 1, restoredThrough: k, items: written._1 },
       clients' = written._2,
@@ -727,18 +753,18 @@ module promise {
     }
 
   // envoy_fanout is restored from an older snapshot that holds the checkpoint at s and the
-  // context and follow state applied by then. Its owner key is the one in force, since the
-  // restore profile takes no takeover. The restore stops the old writers, and the owner's process
-  // starts again from the restored state: it rebuilds from the source after s, at or before the
-  // oldest source whose copies the mailbox stream may lack, up to the source it had reached,
-  // never from that newer position.
+  // context and follow state applied by then. Its owner key is the one in force, since no profile
+  // with a restore takes a takeover and a restart keeps the owner key. The restore stops the old
+  // writers, and the owner's process starts again from the restored state: it rebuilds from the
+  // source after s, at or before the oldest source whose copies the mailbox stream may lack, up to
+  // the source it had reached, never from that newer position.
   action restoreFanout(s: int): bool =
     val t = if (proc(1).role == "active") 1 else 2
     val p = proc(t)
     val applied = fanout.cp.applied.filter(i => i <= s)
     val from = s + 1
     all {
-      allowed("restore"), p.role == "active", s >= 0, s < fanout.cp.seq,
+      restoreAllowed("fanout"), p.role == "active", s >= 0, s < fanout.cp.seq,
       fanout' = {
         ...setProc(t, { ...p, cur: from, step: "copy", applied: applied }),
         cp: { ...fanout.cp, seq: s, applied: applied },
@@ -763,7 +789,7 @@ module promise {
     any { loseFrame(c), stall(c), goOff(c) },
     nondet named = 0.to(stream.length()).oneOf()
     absenceRetire(fanout.owner.term, "O", named),
-    any { takeover, registerN, retireO, tick },
+    any { takeover, restartOwner, registerN, retireO, tick },
     nondet k = 0.to(items.length()).oneOf()
     any { nondet j = 0.to(stream.length()).oneOf() restore(k, j), expire(k) },
     nondet s = 0.to(stream.length()).oneOf()
@@ -787,8 +813,8 @@ module promise {
   // ------------------------------------------------------------------ fairness and the promise
 
   // Fairness: every action below is weakly fair, so a run stops only where none is enabled.
-  // Environment events (publishing, frame loss, stalls, absence, takeover, restore, expiry,
-  // the clock, optional passes) are not; a stalled handler and an absent session come back.
+  // Environment events (publishing, frame loss, stalls, absence, takeover, restart, restore,
+  // expiry, the clock, optional passes) are not; a stalled handler and an absent session come back.
   def fanoutBusy: bool =
     Set(1, 2).exists(t => copyEnabled(t) or commitEnabled(t) or acquireEnabled(t) or rebuildEnabled(t)) or passRequired
 
@@ -983,6 +1009,33 @@ module deliveryPromise {
     .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "delivered" and sourceOrder and
       items.indices().exists(b => isRepeat(b)))
 
+  // The owner copied D3 past its checkpoint, then restarted: its position returns to the
+  // checkpoint. A restore lost O's copy of D3 and kept its record, so the rebuild stores O's copy
+  // of D2 once more, a repeat, and stops at the checkpoint, not at the position the owner had
+  // reached before the restart; normal copying after rebuild_complete copies D3 again.
+  run restartRestoreTest = initProfile("restartRestore")
+    .then(publish(msg("D"))).then(copyStep(1)).then(restartOwner).then(restore(2, 3))
+    .expect(fanout.rebuildAt == 2 and fanout.rebuildTo == 3)
+    .then(rebuildStep(1)).then(rebuildStep(1)).then(copyStep(1)).then(commitStep(1))
+    .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
+    .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "delivered" and sourceOrder)
+
+  // The owner stored N's registration marker and restarted before its checkpoint took the
+  // registration: its position and context state return to the checkpoint. The restore of
+  // envoy_fanout then rebuilds from the restored checkpoint, storing O's copy of D2 once more, up
+  // to the restarted owner's checkpoint, not to the position it had reached before the restart;
+  // normal copying after rebuild_complete applies N's registration again, dropping the marker the
+  // mailbox stream holds, and N gets its own copy of D4.
+  run restartFanoutRestoreTest = initProfile("restartFanoutRestore")
+    .then(registerN).then(copyStep(1)).then(restartOwner).then(restoreFanout(1))
+    .expect(fanout.rebuildAt == 2 and fanout.rebuildTo == 3)
+    .then(rebuildStep(1)).then(rebuildStep(1)).then(copyStep(1)).then(commitStep(1))
+    .then(publish(msg("D"))).then(copyStep(1)).then(commitStep(1))
+    .then(startN).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "delivered" and sourceOrder and
+      items.indices().exists(b => isRepeat(b)))
+
   // The new owner recovers a quiet follow from the checkpoint and copies the next B message;
   // the former owner's next state batch is refused.
   run quietFollowTest = initProfile("takeover")
@@ -1042,4 +1095,12 @@ module repositoryWithheldTrace {
   import promise.*
   action init = initProfile("authority")
   action step = traceStep(settledWith("repository_withheld"))
+}
+
+// restartRestore starts with D1 and D2 delivered, so its trace stops only once the restore of both
+// streams, which comes after the restart, is behind a settled state.
+module restartTrace {
+  import promise.*
+  action init = initProfile("restartRestore")
+  action step = traceStep(settledWith("delivered") and mailbox.sid > 1)
 }

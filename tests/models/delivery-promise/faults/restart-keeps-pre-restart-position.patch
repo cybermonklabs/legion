@@ -1,0 +1,12 @@
+# restart-keeps-pre-restart-position: a restarted owner keeps the position it reached before the restart with its checkpoint's context state, so it skips the sources between its checkpoint and that position, and a registration it had applied there is lost, which violates deliveredOrGap.
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -653,7 +653,7 @@
+     val t = fanout.owner.term
+     all {
+       allowed("restart"), proc(t).role == "active", boundary(proc(t)) > fanout.cp.seq + 1,
+-      fanout' = setProc(t, { ...proc(t), cur: fanout.cp.seq + 1, step: "copy", applied: fanout.cp.applied }),
++      fanout' = setProc(t, { ...proc(t), cur: boundary(proc(t)), step: "copy", applied: fanout.cp.applied }),
+       env' = spend("restart"), stream' = stream, mailbox' = mailbox, clients' = clients, fate' = fate,
+     }
+ 
