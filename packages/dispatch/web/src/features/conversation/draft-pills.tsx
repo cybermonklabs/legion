@@ -16,6 +16,7 @@ import {
   referencePillBorder,
   surfaceRecessedBg,
 } from "../../theme/classes";
+import { DraftNaming } from "../refs/agent-registry";
 import { draftReading, useLoadedEngine } from "../refs/parsed-references";
 import { inLinkWords } from "../refs/party-references";
 import { RefLink } from "../refs/RefLink";
@@ -248,7 +249,9 @@ function DraftReferencePill({ pill }: { pill: ReferencePill }): ReactNode {
 
 /** The draft's pills (`useDraftPills`), or nothing where it names nothing a pill opens. Holds
  *  what is on screen through any press the composer starts (`holdOn`, `usePillsHeldThroughPress`),
- *  so a press re-renders only this section and a box that draws no pills does nothing on a press. */
+ *  so a press re-renders only this section and a box that draws no pills does nothing on a press.
+ *  The sessions and roles they draw are a draft's (`DraftNaming`): each stays in the page's set
+ *  only while its pill is drawn, including while a press holds it on screen. */
 export function DraftPills({
   holdOn,
   pills,
@@ -265,10 +268,12 @@ export function DraftPills({
   });
   if (drawn.length === 0) return null;
   return (
-    <section aria-label="References" className="flex flex-wrap gap-2">
-      {drawn.map((pill) => (
-        <DraftReferencePill key={pill.reference} pill={pill} />
-      ))}
-    </section>
+    <DraftNaming.Provider value={JSON.stringify(drawn.map((pill) => pill.reference))}>
+      <section aria-label="References" className="flex flex-wrap gap-2">
+        {drawn.map((pill) => (
+          <DraftReferencePill key={pill.reference} pill={pill} />
+        ))}
+      </section>
+    </DraftNaming.Provider>
   );
 }

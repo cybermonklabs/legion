@@ -114,7 +114,7 @@ func TestABranchPushThatSaysAPullRequestClosedLeavesItsOpenRowUnread(t *testing.
 			if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = now() - interval '1 hour'`); err != nil {
 				t.Fatalf("stamp every row read again: %v", err)
 			}
-			left, err := unrenamed().LeaveClosedHeadsUnread(ctx, pool, c.repository, c.branch, c.after, c.subject)
+			left, err := NewAttributor().LeaveClosedHeadsUnread(ctx, pool, c.repository, c.branch, c.after, c.subject)
 			if err != nil {
 				t.Fatalf("the push's check: %v", err)
 			}
@@ -134,7 +134,7 @@ func TestAPushEnvelopeLeavesAnOpenRowUnreadUntilItsClosedEventStampsIt(t *testin
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	pushHeads(t, ctx, pool)
-	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), nil, nil, unrenamed())
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), nil, nil, NewAttributor())
 	if err := intake.handlePushEnvelope(ctx, map[string]string{
 		"repo": "acme/widgets", "ref": "refs/heads/main", "after": "2222222222222222222222222222222222222222",
 		"head_subject": "fix: the work (#81)",
