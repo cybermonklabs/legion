@@ -763,3 +763,13 @@ func assertRenderedMarkdown(t *testing.T, doc *Node, want string) {
 		t.Fatalf("rendered markdown = %q, want %q", got, want)
 	}
 }
+
+// assertReadsAs fails unless markdown reads as want does: the same tree under the same typed block
+// ids, whatever spelling the writer gives it.
+func assertReadsAs(t *testing.T, markdown, want string) {
+	t.Helper()
+	read, wanted := parseFixture(t, markdown), parseFixture(t, want)
+	if !read.Equal(wanted) || !equalStrings(typedBlockIDs(read), typedBlockIDs(wanted)) {
+		t.Fatalf("%q does not read as %q: another tree or other typed block ids", markdown, want)
+	}
+}

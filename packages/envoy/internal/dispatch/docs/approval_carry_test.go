@@ -396,7 +396,7 @@ func TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval(t *testing.
 		return strings.Join(lines, "\n") + "\n"
 	}
 	called := func(markdown string) string {
-		return `::::callout{#holder kind="note" title}` + "\n" + markdown + "::::\n"
+		return `::::callout{#holder kind="note" title=""}` + "\n" + markdown + "::::\n"
 	}
 	parse := func(markdown string) *pmdoc.Node {
 		t.Helper()

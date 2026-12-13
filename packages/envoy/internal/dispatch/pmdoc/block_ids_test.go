@@ -206,6 +206,19 @@ func blockIDs(tree *Node) []string {
 	return ids
 }
 
+// typedBlockIDs are the ids of tree's typed blocks, in document order: the ids its markdown names,
+// where a read mints every other block's afresh.
+func typedBlockIDs(tree *Node) []string {
+	var ids []string
+	walk(tree, func(node *Node, _ []int, _, _ int) bool {
+		if IsTypedBlock(node.Type) {
+			ids = append(ids, node.ID())
+		}
+		return true
+	})
+	return ids
+}
+
 func equalStrings(got, want []string) bool {
 	if len(got) != len(want) {
 		return false
@@ -345,7 +358,7 @@ func TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes(t *testing.
 		live                               *Node
 	}{
 		{name: "a block id named on two blocks", markdown: note + "\n" + note, refusal: `block id "note" would name two blocks`,
-			rendering: ":::callout{#note kind=\"note\" title}\nA note.\n:::\n\n:::callout{#b-000002 kind=\"note\" title}\nA note.\n:::\n",
+			rendering: ":::callout{#note kind=\"note\" title=\"\"}\nA note.\n:::\n\n:::callout{#b-000002 kind=\"note\" title=\"\"}\nA note.\n:::\n",
 			live:      repeated},
 		{name: "an element this build cannot create yet", markdown: future, refusal: "cannot write it yet", rendering: future, live: held},
 	} {
@@ -357,10 +370,12 @@ func TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes(t *testing.
 				t.Fatalf("ParseWritten over a live document holding the same = %v, want it taken", err)
 			}
 			installCounterBlockIDs(t)
-			if _, read, err := ParseWrittenAsReplacement(test.markdown); err != nil || read.Markdown != test.rendering {
-				t.Fatalf("ParseWrittenAsReplacement = %q, %v; want %q", read.Markdown, err, test.rendering)
+			_, read, err := ParseWrittenAsReplacement(test.markdown)
+			if err != nil {
+				t.Fatalf("ParseWrittenAsReplacement = %v, want it taken", err)
 			}
-			_, _, err := ParseWrittenAsReplacement(test.markdown + "\n" + misread)
+			assertReadsAs(t, read.Markdown, test.rendering)
+			_, _, err = ParseWrittenAsReplacement(test.markdown + "\n" + misread)
 			if !errors.Is(err, ErrMisreadRendering) || strings.Contains(err.Error(), test.refusal) {
 				t.Fatalf("ParseWrittenAsReplacement beside a rendering that reads back as another document = %v, want ErrMisreadRendering", err)
 			}

@@ -252,10 +252,9 @@ func TestABlockPointerAttributeRoundTripsThroughMarkdownAndYjs(t *testing.T) {
 	for _, tc := range []struct {
 		markdown string
 		want     []string
-		rendered string
 	}{
-		{":::claim{#c1 serves=\"" + first + " " + second + "\"}\nIt holds.\n:::\n", []string{first, second}, ""},
-		{":::claim{#c1 serves=\"\"}\nIt holds.\n:::\n", []string{}, ":::claim{#c1 serves}\nIt holds.\n:::\n"},
+		{":::claim{#c1 serves=\"" + first + " " + second + "\"}\nIt holds.\n:::\n", []string{first, second}},
+		{":::claim{#c1 serves=\"\"}\nIt holds.\n:::\n", []string{}},
 	} {
 		tree, err := Parse(tc.markdown)
 		if err != nil {
@@ -264,12 +263,8 @@ func TestABlockPointerAttributeRoundTripsThroughMarkdownAndYjs(t *testing.T) {
 		if got := tree.Children[0].Attrs.Block["serves"]; !reflect.DeepEqual(got, tc.want) {
 			t.Fatalf("parsed serves = %#v, want %#v", got, tc.want)
 		}
-		want := tc.markdown
-		if tc.rendered != "" {
-			want = tc.rendered
-		}
-		if rendered, err := Render(tree); err != nil || rendered != want {
-			t.Fatalf("render = %q, %v; want %q", rendered, err, want)
+		if rendered, err := Render(tree); err != nil || rendered != tc.markdown {
+			t.Fatalf("render = %q, %v; want %q", rendered, err, tc.markdown)
 		}
 		doc := crdt.New()
 		fragment := doc.GetXmlFragment("prosemirror")
@@ -289,8 +284,8 @@ func TestABlockPointerAttributeRoundTripsThroughMarkdownAndYjs(t *testing.T) {
 		if err := read.Validate(); err != nil {
 			t.Fatalf("the claim read from Yjs is outside the schema: %v", err)
 		}
-		if rendered, err := Render(read); err != nil || rendered != want {
-			t.Fatalf("Yjs claim round-trip = %q, %v; want %q", rendered, err, want)
+		if rendered, err := Render(read); err != nil || rendered != tc.markdown {
+			t.Fatalf("Yjs claim round-trip = %q, %v; want %q", rendered, err, tc.markdown)
 		}
 	}
 	const malformed = "dispatch://CORE-1/artifact/spec#b-r1"
