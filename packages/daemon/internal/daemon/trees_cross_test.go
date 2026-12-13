@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -412,6 +413,16 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 	// cap. And a grant binds the granted tree at its current generation: a fact of that tree that
 	// moves it to a new generation holds its key while the grant waits for the exclusive barrier,
 	// and the grant then binds the new generation.
+	//
+	// The grants race: the two trees' Dispatch facts record them waiting, and two admission passes
+	// (controller ticks), on two pools so they meet at the database's barrier, each find a slot to
+	// grant. The first is held after its take, holding the barrier exclusive and having read
+	// nothing; the second asks for the barrier and waits, which pg_locks shows. Then the first
+	// grants the slot and commits, and the second, reading the cap once it holds the barrier,
+	// finds it full. The Dispatch project serves no delivery-rank route, so a pass promotes the
+	// line in its stored order with no rank read (record.RankReasonNoRoute). The negative control
+	// lets the grant count the slots from a read made before it holds the exclusive barrier: the
+	// second pass then counts the slot free that the first took, and the slots pass the cap.
 	t.Run("grant-last-slot", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		w := copyRuntime(t, pool, &copyBoard{}, 1)
@@ -429,9 +440,37 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 				t.Fatalf("a fact of a waiting tree: %v", err)
 			}
 		}
-		drainFixtureRank(t, w.pool, w.admission, w.dispatch, w.handlers...)
-		if slotted := tickSlotted(t, pool); len(slotted) != 1 {
-			t.Fatalf("slots = %v with a cap of 1 and two trees waiting, want one grant: two grants took the last slot, or none was made", slotted)
+		if slotted := tickSlotted(t, pool); len(slotted) != 0 {
+			t.Fatalf("slots = %v before any pass ran, want none", slotted)
+		}
+		// Dispatch serves the project no delivery-rank route, so a pass moves the line in its stored
+		// order with no rank read (record.RankReasonNoRoute), whatever the facts above stored.
+		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			return record.NewStore().PutRankState(ctx, tx, "CAPTURE",
+				record.RankState{Unread: &record.RankUnread{Reason: record.RankReasonNoRoute, Since: time.Now()}})
+		}); err != nil {
+			t.Fatalf("seed the rank state of a Dispatch with no delivery-rank route: %v", err)
+		}
+		held := newTreesTakeHold(marked("first pass"))
+		useTakeHolds(t, nil, held)
+		first := applyingAsync(markHold(t.Context(), "first pass"), w.pool, "controller", "tick-first", intake.ControllerTick{}, w.handlers...)
+		held.await(t, "the first pass")
+		second := applyingAsync(t.Context(), secondPool(t, pool, w.pool.Project()), "controller", "tick-second", intake.ControllerTick{}, w.handlers...)
+		testwait.Eventually(t, "the second pass to wait on the barrier, or to end", func() bool {
+			return barrierWaitingHere(t, pool, w.pool.Project(), "ExclusiveLock") || len(second) > 0
+		})
+		waited := len(second) == 0
+		held.let()
+		for name, done := range map[string]<-chan error{"the first pass": first, "the second pass": second} {
+			if err := receive(t, name, done); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{queued}) {
+			t.Fatalf("slots = %v with a cap of 1 and two passes racing, want %s alone: two grants took the last slot, or none was made", slotted, queued)
+		}
+		if !waited {
+			t.Fatal("the second pass ended while the first held the barrier")
 		}
 	})
 	t.Run("grant-last-slot/the stale generation", func(t *testing.T) {
@@ -508,6 +547,26 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 			t.Fatalf("fallbacks %v, want each fact's one, for the fence; takes %v and %v", got, takes.of("fact of "+queued), takes.of("fact of "+other))
 		}
 	})
+
+	// resting: a registration of a step of tree B whose basis is the approval of X in tree A, and
+	// the sign-off of X, each held in turn after its handlers while the other waits; exactly one is
+	// refused, as one serial order refuses it (restingRun). The three runs: A and B in one project;
+	// B in another project with an exclusive sign-off of A's; B in another project with a
+	// registration that falls back and runs exclusive of B's project, keeping A's.
+	for _, variant := range restingVariants {
+		for _, registrationFirst := range []bool{true, false} {
+			order := "the sign-off first"
+			if registrationFirst {
+				order = "the registration first"
+			}
+			t.Run("resting/"+variant.name+"/"+order, func(t *testing.T) { restingRun(t, variant, registrationFirst) })
+		}
+	}
+
+	// unnamed-write: an exclusive operation of INFRA writes a pull request of BET's tree that it
+	// does not name while a shared fact of BET holds that tree; it runs again holding BET's barrier,
+	// and no write is lost (unnamedWriteRun).
+	t.Run("unnamed-write", unnamedWriteRun)
 
 	// writers: each writer R3 names races a fact of every tree the store records at once: facts
 	// that hold every tree's key under the shared barrier, and the writer's transaction waits

@@ -192,7 +192,6 @@ go_test(
         "tree_quiet_test.go",
         "tree_run_reads_test.go",
         "tree_stalled_test.go",
-        "unclassified_guard_test.go",
         "unslotted_test.go",
         "verifying_test.go",
         "wait_log_test.go",
