@@ -2,9 +2,7 @@
 
 Derivations of `.github/workflows/ci-job-envoy-go.yaml`.
 The `# why:` lines that point here name the sections below that hold the derivations of those steps.
-The workflow's other `# why:` lines name `.github/ci-notes/ci.md`.
 A value's own arithmetic stays beside the value.
-The legs themselves, and the rows that run alone, are .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs.
 
 ## What the unit step counts and skips
 
@@ -19,7 +17,7 @@ A leg holding no table package reports `database_skips=NONE`, while a failed tes
 The other units of this workflow keep their Bazel execution.
 
 The model replays in the unit legs never skip: leg 2's revocation tests of `internal/ciphertoken` and leg 5's `modelreplay` tests fail when the pinned Quint is missing.
-“Install pinned Quint for model replay” installs it in those two legs alone ([ci.md](ci.md#why-envoy-go-legs-2-and-5-install-quint)).
+“Install pinned Quint for model replay” installs it in those two legs alone and omits Java because replay uses the Rust evaluator, not TLC.
 
 The native command's anchored `--skip` leaves the following rows out of the unit legs:
 
