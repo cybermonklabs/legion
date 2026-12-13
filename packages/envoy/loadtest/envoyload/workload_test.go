@@ -3056,6 +3056,7 @@ type sampledReply struct {
 	names   []string
 	total   int
 	refusal *jetstream.APIError
+	raw     []byte
 }
 
 // sampledConsumerServer serves a real nats.go connection over an in-memory pipe, so every timer
@@ -3174,6 +3175,9 @@ func (s *sampledConsumerServer) serve(conn net.Conn) {
 			if err != nil {
 				return
 			}
+			if answer.raw != nil {
+				data = answer.raw
+			}
 			go func() {
 				timer := time.NewTimer(answer.delay)
 				defer timer.Stop()
@@ -3225,7 +3229,7 @@ func consumerSampler(t *testing.T, server *sampledConsumerServer) (*loadWorkload
 }
 
 type sampledConsumerRecord struct {
-	ConsumerReadRecord
+	consumerSampleRecord
 	Values []*jetstream.ConsumerInfo `json:"values"`
 }
 
@@ -3288,12 +3292,13 @@ func requireReloadLockFree(t *testing.T, w *loadWorkload) {
 func TestAConsumerSampleWhoseFirstReadIsLostRecordsTheReadThatAnsweredAlone(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
+		accepted := []byte(` {"total":3,"offset":2,"limit":256,"consumers":[{"name":"load-c"}],"missing":[],"offline":{},"accepted_send":true} `)
 		server := &sampledConsumerServer{script: map[string][]sampledReply{
 			"STREAM.INFO":            {{}},
 			"CONSUMER.LIST offset 0": {{names: []string{"load-a", "load-b"}, total: 3}},
 			"CONSUMER.LIST offset 2": {
 				{delay: time.Second, names: []string{"abandoned"}, total: 3},
-				{names: []string{"load-c"}, total: 3},
+				{raw: accepted},
 			},
 		}}
 		w, store := consumerSampler(t, server)
@@ -3326,23 +3331,27 @@ func TestAConsumerSampleWhoseFirstReadIsLostRecordsTheReadThatAnsweredAlone(t *t
 		if len(record.Requests) != 3 || record.Requests[2].Name != "CONSUMER.LIST offset 2" || record.Requests[2].Sends != 2 || record.Requests[2].AnsweredAt == nil {
 			t.Fatalf("requests = %+v, want STREAM.INFO, the first page, and the later page answered in two sends", record.Requests)
 		}
+		if len(record.Pages) != 2 {
+			t.Fatalf("accepted page evidence = %+v, want the two accepted replies alone", record.Pages)
+		}
+		requireConsumerPage(t, store, record.Pages[1], accepted)
 		if w.consumerReads.Reads != 1 || w.consumerReads.Missed != 0 {
 			t.Fatalf("consumer_reads = %+v, want one read, none missed", w.consumerReads)
 		}
 	})
 }
 
-// A page's JetStream API error ends the sample at once, without another send, and preserves only
-// earlier complete pages. Consumers accompanying the error are not a completed page.
+// A refusal is an answer, not a lost request; retrying it would erase the refused reply.
 func TestAConsumerSampleTheServerRefusesIsAMissWithItsEvidenceAndIsNotReadAgain(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		refusal := &jetstream.APIError{Code: 503, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}
+		refused := []byte(`{"total":2,"offset":1,"limit":256,"consumers":[{"name":"incomplete"}],"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)
 		server := &sampledConsumerServer{script: map[string][]sampledReply{
 			"STREAM.INFO":            {{}},
 			"CONSUMER.LIST offset 0": {{names: []string{"load-a"}, total: 2}},
 			"CONSUMER.LIST offset 1": {
-				{names: []string{"incomplete"}, total: 2, refusal: refusal},
+				{raw: refused},
 				{names: []string{"load-b"}, total: 2},
 			},
 		}}
@@ -3365,6 +3374,10 @@ func TestAConsumerSampleTheServerRefusesIsAMissWithItsEvidenceAndIsNotReadAgain(
 		if len(record.Requests) != 3 || record.Requests[2].Sends != 1 || record.Requests[2].AnsweredAt == nil {
 			t.Fatalf("requests = %+v, want the refused page answered on its first send", record.Requests)
 		}
+		if len(record.Pages) != 2 {
+			t.Fatalf("accepted reply evidence = %+v, want the earlier page and the refused reply", record.Pages)
+		}
+		requireConsumerPage(t, store, record.Pages[1], refused)
 		if w.consumerReads.Reads != 1 || w.consumerReads.Missed != 1 {
 			t.Fatalf("consumer_reads = %+v, want one read, missed", w.consumerReads)
 		}

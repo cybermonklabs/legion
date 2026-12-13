@@ -328,6 +328,7 @@ GROUPS = [
         "TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer",
         "TestDurableConsumerRestart",
         "TestEachActReadsTheRecordInBothDirections",
+        "TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHas",
         "TestEdgeAdmitsOnlyTokensOfItsProjects",
         "TestEdgeAloneGivesAProofBackOnA503",
         "TestEdgeForwardedAddressIsReadByTheEdgeAlone",

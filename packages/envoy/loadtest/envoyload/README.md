@@ -711,6 +711,18 @@ The view (`DriverView`) gives:
 
 An observer's finalizer gets the recorded workload cut and a copy of the load sections (`FinalizationInput.WorkloadCutAt` and `Load`), and may set the record's `comparison` (`FinalizerResult.Comparison`, "Other parts of the record").
 
+The focused control and operation-client checks start actual listener binaries through this driver, not a shell listener or a client opened by the test process:
+
+```sh
+go test -count=1 -parallel=1 -timeout=5m \
+  -run '^(TestOnlyAnObservedRunGivesTheListenersObservationBuildItsControlAddress|TestEachListenerGenerationOfAnObservedTrafficRunHasAnOperationClient)$' \
+  ./loadtest/envoyload
+```
+
+Run them from `packages/envoy`; the fixture builds the child with its observation tag, while the outer test needs none.
+The checks read the child's logged loopback control address and open its operation client through `POST /test/jsapi`.
+They compare its real request inbox, authorized NATS user, native advisory and program-map identity, and keep normal-build, core-only and refused-check cases.
+
 ## Side B's makers, checks and comparator
 
 `COUNTERS.md` in this directory holds side B's makers (with their catalogue between the same two markers), its checks (with their table between the same two markers as below), the comparator's rules, the probe and its alerts, and the field contract of the `comparison` object of `results.json`, with its schema `testdata/comparison-v1.schema.json`.
@@ -924,7 +936,7 @@ Each object is written once: it is created on the condition that no object of it
 | `audit-subjects.json` | at the audit run's end | the tally by whole API subject |
 | `output/<instance id>/<stream>-<n>` | while each child runs | its stdout or stderr, part by part ("Process output") |
 | `metrics/<instance id>-<n>.prom` | at each scrape the record cites | a program's raw `/metrics` answer |
-| `artifacts/<path>` | after an external test's child exits | each expected artifact |
+| `artifacts/<path>` | after an external test's child exits, or during a load run's shutdown evidence | each expected artifact; for load, each existing NATS server log as `artifacts/<name>.log` |
 | `results.json` or `failed.json` | once, last | the end record, `testdata/results-v1.schema.json` |
 
 ### Attempt states
@@ -968,6 +980,10 @@ A timeout, a missing Wait result, EOF or flush, or a capture error makes the rec
 After the bound, the supervisor ends each child it owns by its exact process id.
 An already-timed-out finalization can publish its failure once under a separate deadline capped by the remaining 300-second reserve and the attempt's deadline.
 A failed or stalled end publication returns its error; the driver does not retry an ambiguous write or extend the successful finalization budget.
+Load shutdown evidence stores each existing NATS server log byte-for-byte as `artifacts/<name>.log`, with its size, SHA-256 and object generation in `execution.artifacts`.
+This collection runs under the same finalization bound after child output is final, including when workload preparation or a sample failed; it does not depend on observer-finalizer admission.
+It snapshots the file while the NATS server still runs, so it does not claim to include later server output.
+An unreadable or unstored existing log is a finalization failure, with its path in `execution.missing_artifacts`.
 
 ### Process output
 
@@ -1102,10 +1118,35 @@ An unanswered request is abandoned with its context ended and sent again on its 
 The limit follows the server's answers across requests and samples, rather than starting over at each sample.
 The read counts once in `reads`; a server error or a sample not complete within the bound is one `missed` read, keeps the error and the consumers of earlier complete pages, and fails the step.
 No answer of the server is read again, and no earlier sample stands in for it.
-Each `consumers` line keeps `at`, `values` and any `error`, and adds `started_at`, the whole sample's `duration_ms`, and `requests`.
+Paging advances by the distinct names in a page's consumer infos, `missing` and `offline`, not the response's `limit` or the length of `consumers`.
+NATS 2.15.1 can omit missing consumer infos and can also include an all-peers-offline placeholder whose configuration has a name but whose top-level name is empty.
+The placeholder and its `missing` name occupy one position, not two.
+A standalone server can return 256 healthy infos plus offline names in the same page because its limit counts healthy infos, not all positions.
+A page containing only missing names still advances; an empty page before `total` fails without requesting it again.
+Missing/offline entries make the whole sample incomplete and increment `missed`, even when every page answered within the bound.
+They remain evidence, not healthy values or a reason to fetch accepted pages again.
+Each `consumers` line keeps `at` (the timed read's end), `values` and any `error`, and adds `started_at`, the whole sample's `duration_ms`, `requests` and `pages`.
 Each request holds its `name` (`STREAM.INFO` or `CONSUMER.LIST offset <n>`), `started_at` (the first send), `sends` and `answered_at` (null if none answered).
+Each accepted `CONSUMER.LIST` reply, including a refused or malformed reply, is stored unchanged through `storeRead` under `reads/` after the timed read ends and releases the authorization-reload lock.
+No file or object-storage call occurs inside the timed sample, and storage uses the caller's context, not the sample's ended context.
+Each `pages` entry names its request and retains `total`, `offset`, `limit`, `consumer_infos` (the raw info-entry count), `missing`, `offline` and `raw`, an object reference with its exact size, SHA-256 and generation.
+The referenced JSON retains every field and every consumer info, including placeholders and fields the harness does not parse.
+Earlier accepted replies remain stored when a later page times out; no absent reply is invented.
+If storage fails, that page has `raw: null` and `error`, and the step fails without retrying the write or changing the timed read's result.
 Samples remain sequential on the ten-second cadence; a slow sample delays the next start, and `max_gap_s` still measures actual start-to-start gaps.
 At a step's end the sampler's read in flight is waited for, never cut, so that wait ends within the same bound.
+
+The focused paging cases run from `packages/envoy`:
+
+```sh
+go test -count=1 -parallel=1 -timeout=3m \
+  -run '^(TestConsumerPaging.*|TestIncompleteLoadRunPreservesNATSServerLogs)$' ./loadtest/envoyload
+```
+
+`TestConsumerPagingAtScaleOne2169` retains the scale-1 population of 2169 and the ten-second whole-sample bound.
+Its cases separate a healthy complete traversal, a traversal with 248 healthy infos and eight missing names on the first page (which must fail as incomplete), and an unanswered later page (which must time out and retain the first page's exact reply).
+The timeout case accepts the first page after four sends at 8.522 seconds, leaving 1.478 seconds for the unanswered page at offset 256.
+These cases test traversal and evidence retention; they do not establish that a live cluster's timeout disappears.
 
 ### Event parts
 
@@ -1127,7 +1168,7 @@ The load workload writes these kinds (`emit` and `recordReplay` in `workload.go`
 | `route_probe` | once, after the first generation of each listener and of Dispatch starts, before the probe starts | every route probe, as `routes[]` holds them |
 | `dispatch_seed` | once in a run with Dispatch, after the harness makes its `LOAD` project and seed issue | `project` and `artifact_id` |
 | `process_sample` | before the first step, at each sample of a step's sampler, before each `SIGKILL` and `SIGTERM` the harness sends a replica and each `SIGKILL` the probe's control sends, and after the last step | each process's `R3Process`, as `processes[]` holds them, with its peak and end values so far |
-| `consumers` | at each sample of a step's sampler, and once more at each step's end | the read's `ConsumerReadRecord`: `at`, `values` (the consumers of complete, answered pages), `error` for a missed read, `started_at`, whole-sample `duration_ms` and per-request `requests` evidence |
+| `consumers` | at each sample of a step's sampler, and once more at each step's end | `at`, healthy `values`, `error` for a missed read, `started_at`, whole-sample `duration_ms`, per-request `requests` and each accepted reply's metadata and raw-object reference in `pages` (`$defs.consumer_sample`) |
 | `request_answer` | at step end, in bounded batches, including failed and out-of-window requests and native publishes | `request_id`, `started_at`, `answered_at`, `request_kind` (`send_direct`, `send_role`, `publish` or `webhook`), `status`, `answer_ms`, `phase`, `step`, `window` (`outside_phase`, `preparation`, `ramp`, `steady` or `settle`), nullable target identifiers `session_id`, `topic`, `route` and `delivery_id`, and `transport` (`http`, `nats_jetstream` or `nats_core`; absent from rows captured before it, which are `http`). An HTTP row's `status` is an HTTP status as a string, or `transport_error`. A native publish is `publish` with its `subject`, null targets and `status` `pub_ack` (JetStream, with `stream_seq`), `flushed` (core) or `publish_error`; no bodies, payloads or authorization headers |
 | `current_again`, `next_delivery` | at step end, one row for every session the reconnect or kill acted on, including unobserved sessions | `session_id`, `listener_instance` (the harness's assignment), `event_started_at`, `phase`, `step`, `origin_at`, `observed_at`, `observed_through_at`, `ms`, `stream_seq` and `stored_at`; the last two are null for reconnects or a missing delivery |
 | `webhook_delivery` | after a corpus replay, one line for each delivery it sent | `index`, `route`, `event`, `delivery_id`, `status` (`null` for a delivery with no HTTP answer), `answer_ms`, `outcome` (`accepted`, `refused` or `transport_error`), `foreign_secret`, `request_id`, `phase`, `step`, `window`, `started_at`, `answered_at` and `request_kind` (`webhook`) |
@@ -1176,7 +1217,8 @@ The audit run is the stepped run of `h-v-memory` again, with the same profile ve
 - **The steps** (`audit.steps`): each server's two `/varz` reads by `now` and `jetstream.stats.api.total`; the advisories of accounts with JetStream that its connection received, that name that server and whose `timestamp` lies between its two reads; the tally by API operation (the subject with each name cut to `*`, by the committed table of `api_subjects.go`), by client name, by server and by account; the advisories with no client (`no_client`); the advisories of accounts without JetStream, apart (`no_jetstream_accounts`); any `$JS.API.CONSUMER.MSG.NEXT.` pull (`next_pulls`), which fails the tally; and any client name no program of the map uses (`unknown_clients`), which fails it too.
   A step passes when it holds at least 2,000 such advisories and their total is within 5% of the sum of the changes of `api.total`.
   The advisories of a connection the program map files as an observer's, the observer connection's ("The observer driver handle"), stand apart by client name in `observers`: `by_client` and every total count them, as the servers count them, and no measured program made them.
-  The advisories of a listener generation's operation user (`DriverView.OperationClient`), whose connection carries the name its own client gives it, are filed by their client's user under that generation's connection name, `envoy-listener <instance_id>`, so they count as the generation's.
+  A program generation's ordinary and operation users are filed under that generation's connection name, whatever name an auxiliary client chooses; for a listener this is `envoy-listener <instance_id>`.
+  The probe shares its holder session's user, so it remains attributed by connection name.
 - **The drain** (`audit.drain`): after every program stops, `api.inflight` absent or 0 and `api.total` equal at two reads 10 seconds apart; then the system account's `$SYS.REQ.SERVER.<id>.VARZ` answer, which is the server's last read; then a marker on `$JS.EVENT.ADVISORY.API` through that server's audit connection, whose arrival alone closes that server's tally.
 - **The whole run** (`audit.whole_run`): the two totals agree within 1%.
 - **Whole subjects** (`audit.subjects`): the tally by whole subject, in `audit-subjects.json` beside `results.json`.
