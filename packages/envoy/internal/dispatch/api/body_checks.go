@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // bodyCheckInput is the body whose message/comment rules a caller checks before recording a
@@ -19,7 +20,9 @@ func (s *server) postBodyCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := v2Body[bodyCheckInput](r)
-	if err := blockBoundError(itemblocks.Check("body", input.Body)); err != nil {
+	// The posting routes check the body with line feeds alone (pmdoc.LineFeeds), so a body whose
+	// carriage returns alone put a block past its bound is one they take.
+	if err := blockBoundError(itemblocks.Check("body", pmdoc.LineFeeds(input.Body))); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

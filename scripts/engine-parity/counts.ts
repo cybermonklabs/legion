@@ -144,6 +144,7 @@ export class Counts {
         treeChanged: 0,
         refusalChanged: 0,
         splitChanged: 0,
+        fieldsChanged: 0,
         inPlaceMismatch: 0,
         trailingWhitespaceCodeLines: 0,
       };
@@ -330,11 +331,11 @@ export class Counts {
     lines.push(
       "",
       `${BLOCK_CUT_CLASS}: final caller trees and head cuts against their in-place content`,
-      "input class\ttexts\tblocks\tbytes only\ttree changed\trefusal changed\tsplit changed\thead in-place mismatch"
+      "input class\ttexts\tblocks\tbytes only\ttree changed\trefusal changed\tsplit changed\thead in-place mismatch\ttyped fields changed"
     );
     for (const [group, row] of byKey(this.blockCuts)) {
       lines.push(
-        `${group}\t${row.texts}\t${row.blocks}\t${row.bytesOnly}\t${row.treeChanged}\t${row.refusalChanged}\t${row.splitChanged}\t${row.inPlaceMismatch}`
+        `${group}\t${row.texts}\t${row.blocks}\t${row.bytesOnly}\t${row.treeChanged}\t${row.refusalChanged}\t${row.splitChanged}\t${row.inPlaceMismatch}\t${row.fieldsChanged}`
       );
     }
     lines.push("", TRAILING_CODE_LINES_CLASS, "input class\ttexts\tcuts");

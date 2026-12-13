@@ -136,7 +136,10 @@ const packages = [
   },
   {
     name: "micromark-extension-gfm-footnote",
-    sources: [{ file: "lib/syntax.js", marker: "_gfmFootnoteCallStop" }],
+    sources: [
+      { file: "lib/syntax.js", marker: "_gfmFootnoteCallStop" },
+      { file: "lib/syntax.js", marker: "definedFootnotes" },
+    ],
   },
   {
     name: "micromark-extension-gfm-strikethrough",
@@ -316,10 +319,18 @@ const strictElementCount = {
     ],
   },
   elementGuard: {
-    null: [() => { elementsCounted += 1; }],
+    null: [
+      () => {
+        elementsCounted += 1;
+      },
+    ],
   },
   elementGuardMatch: {
-    null: [() => { elementsCounted += 1; }],
+    null: [
+      () => {
+        elementsCounted += 1;
+      },
+    ],
   },
 };
 

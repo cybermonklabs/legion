@@ -20,7 +20,7 @@ func TestFragmentReadsHTMLInItsInlineContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	document, err := ReadSyntax("<b> ")
+	document, err := ReadSyntax("<details>\ntext\n</details>")
 	if err != nil {
 		t.Fatal(err)
 	}

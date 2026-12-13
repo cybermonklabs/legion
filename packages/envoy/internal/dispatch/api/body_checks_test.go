@@ -25,6 +25,7 @@ func TestTheBodyCheckAnswersAsTheCommentAndMessageRoutes(t *testing.T) {
 		{"an ask block", "Lead text.\n\n" + theDecisionBlock + "\n"},
 		{"an ask block under the outbox's marker", "Lead text.\n\n" + theDecisionBlock + "\n\n<!-- legion-outbox:9223372036854775807 -->"},
 		{"an open code fence one unit past the block bound", "see log\n\n```\n" + strings.Repeat("y", contracts.DispatchBlockUnits)},
+		{"a paragraph of CRLF lines past the block bound only with its carriage returns", strings.Repeat(strings.Repeat("a", 99)+"\r\n", contracts.DispatchBlockUnits/100-1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := countCommentRows(t, handler, issue.Key)
@@ -46,5 +47,18 @@ func TestTheBodyCheckAnswersAsTheCommentAndMessageRoutes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The check answers 200 {} for an empty body and for a request that names no body, as the
+// route's description promises the daemon.
+func TestTheBodyCheckAcceptsAnEmptyOrMissingBody(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	for _, input := range []map[string]any{{}, {"body": ""}} {
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v2/body-checks", input, "alice")
+		if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != "{}" {
+			t.Errorf("body check of %v = %d %s, want 200 {}", input, response.Code, response.Body.String())
+		}
 	}
 }

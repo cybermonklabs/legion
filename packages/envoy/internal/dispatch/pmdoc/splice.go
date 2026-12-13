@@ -365,9 +365,6 @@ func (d ValidDocument) InsertTableRows(target Range, markdown string, after bool
 	return out, true, nil
 }
 
-// normalizeTableRows pads each parsed row to width with cells taking the header's attributes. No
-// row holds more: goldmark cuts every body row at its synthetic header's width, and the parse
-// refuses one holding text past it (markWideRows).
 func normalizeTableRows(rows []*Node, header *Node, width int) []*Node {
 	out := make([]*Node, 0, len(rows))
 	for _, row := range rows {

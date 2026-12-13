@@ -252,22 +252,107 @@ test("each list item is an item of its list, numbered from its place in the list
   ]);
 });
 
-test("quoting tight and loose source lists keeps main's loose list and tight items, with every other field", () => {
-  const shape = (node: ProseMirrorNode): unknown => {
-    const { blockId: _blockId, ...attrs } = node.attrs;
-    return {
-      type: node.type.name,
-      attrs,
-      text: node.text ?? null,
-      marks: node.marks.map((mark) => mark.toJSON()),
-      content: Array.from({ length: node.childCount }, (_, at) => shape(node.child(at))),
+/** A drawn source to quote, the quote whose reading the caller keeps (`main`), and in document
+ *  order each list's and item's `spread` in that reading. */
+interface QuoteSpacingCase {
+  readonly name: string;
+  readonly source: string;
+  readonly main: string;
+  readonly spreads: (readonly [string, boolean])[];
+}
+
+const QUOTE_SPACING_CASES: readonly QuoteSpacingCase[] = [
+  {
+    name: "tight two-item list",
+    source: "- **skip** and `one`\n- *stale* and `two`",
+    main: "> - **skip** and `one`\n>\n> - *stale* and `two`",
+    spreads: [
+      ["bullet_list", true],
+      ["list_item", false],
+      ["list_item", false],
+    ],
+  },
+  {
+    name: "loose two-item list",
+    source: "- **skip** and `one`\n\n- *stale* and `two`",
+    main: "> - **skip** and `one`\n>\n> - *stale* and `two`",
+    spreads: [
+      ["bullet_list", true],
+      ["list_item", false],
+      ["list_item", false],
+    ],
+  },
+  {
+    name: "one-item list",
+    source: "- **skip** and `one`",
+    main: "> - **skip** and `one`",
+    spreads: [
+      ["bullet_list", false],
+      ["list_item", false],
+    ],
+  },
+  {
+    name: "paragraph followed by a nested list in one item",
+    source: "- **outer**\n  - `inner`",
+    main: "> - **outer**\n>\n>   - `inner`",
+    spreads: [
+      ["bullet_list", false],
+      ["list_item", true],
+      ["bullet_list", false],
+      ["list_item", false],
+    ],
+  },
+  {
+    name: "two paragraphs in one item",
+    source: "- **first**\n\n  *second*",
+    main: "> - **first**\n>\n>   *second*",
+    spreads: [
+      ["bullet_list", false],
+      ["list_item", true],
+    ],
+  },
+  {
+    name: "nested tight list",
+    source: "- **outer**\n  - `inner one`\n  - *inner two*\n- last",
+    main: "> - **outer**\n>\n>   - `inner one`\n>\n>   - *inner two*\n>\n> - last",
+    spreads: [
+      ["bullet_list", false],
+      ["list_item", true],
+      ["bullet_list", true],
+      ["list_item", false],
+      ["list_item", false],
+      ["list_item", false],
+    ],
+  },
+  {
+    name: "heading, list and paragraph",
+    source: "## Before\n\n- **skip** and `one`\n- *stale* and `two`\n\nAfter.",
+    main: "> ## Before\n>\n> - **skip** and `one`\n>\n> - *stale* and `two`\n>\n> After.",
+    spreads: [
+      ["bullet_list", true],
+      ["list_item", false],
+      ["list_item", false],
+    ],
+  },
+];
+
+for (const row of QUOTE_SPACING_CASES) {
+  test(`quoting a ${row.name} keeps main's list and item spacing, text, marks and blocks`, () => {
+    const shape = (node: ProseMirrorNode): unknown => {
+      const { blockId: _blockId, ...attrs } = node.attrs;
+      return {
+        type: node.type.name,
+        attrs,
+        text: node.text ?? null,
+        marks: node.marks.map((mark) => mark.toJSON()),
+        content: Array.from({ length: node.childCount }, (_, at) => shape(node.child(at))),
+      };
     };
-  };
-  for (const gap of ["\n", "\n\n"]) {
-    const source = engine().read(
-      `## Before\n\n- **skip** and \`one\`${gap}- *stale* and \`two\`\n\nAfter.`
-    );
-    if (source === undefined) throw new Error("the engine refused the source list");
+    const source = engine().read(row.source);
+    const expected = engine().read(row.main);
+    if (source === undefined || expected === undefined) {
+      throw new Error("the engine refused a recorded quote case");
+    }
     const root = document.createElement("div");
     root.className = "dispatch-markdown";
     root.append(engine().serializer.serializeFragment(source.content));
@@ -275,25 +360,23 @@ test("quoting tight and loose source lists keeps main's loose list and tight ite
     const range = document.createRange();
     range.selectNodeContents(root);
     const selected = selectionTree(range, root);
-    const written = quoteMarkdown(engine(), selected);
-    const actual = engine().read(written);
-    if (actual === undefined) throw new Error("the engine refused its quote");
-    const content = source.toJSON().content.map((block: Record<string, unknown>) =>
-      block.type === "bullet_list"
-        ? { ...block, attrs: { ...(block.attrs as object), spread: true } }
-        : block
-    );
-    const expected = engine().schema.nodeFromJSON({
+    const selectedQuote = engine().schema.nodeFromJSON({
       type: "doc",
-      content: [{ type: "blockquote", content }],
+      content: [{ type: "blockquote", content: selected }],
     });
+    const actual = engine().read(quoteMarkdown(engine(), selected));
+    if (actual === undefined) throw new Error("the engine refused its quote");
+    const spreads: (readonly [string, boolean])[] = [];
+    actual.descendants((node) => {
+      if (typeof node.attrs.spread === "boolean") {
+        spreads.push([node.type.name, node.attrs.spread]);
+      }
+    });
+    expect(spreads).toEqual(row.spreads);
     expect(shape(actual)).toEqual(shape(expected));
-    const list = actual.firstChild?.child(1);
-    expect(list?.attrs.spread).toBe(true);
-    expect(list?.child(0).attrs.spread).toBe(false);
-    expect(list?.child(1).attrs.spread).toBe(false);
-  }
-});
+    expect(shape(selectedQuote)).toEqual(shape(expected));
+  });
+}
 
 test("a nested list and an item's later paragraph stay in their item", () => {
   expect(

@@ -6,17 +6,13 @@ var parseWork atomic.Uint64
 var renderWork atomic.Uint64
 var updateWork atomic.Uint64
 
-// scanWork holds the process total for tab, tilde delimiter, and HTML comment scans.
+// scanWork holds the process total of HTML-comment search bytes reported by the engine.
 var scanWork atomic.Uint64
 
-// ParseWork returns the process total of bytes on lines read while looking for an inline HTML
-// closer: the declaration's walk to > and Goldmark's walks to -->, ?> and ]]>. It does not count
-// open tags matched by a regexp. Coverage counts calls to the searches, not the bytes they read.
+// ParseWork returns the retained parse-work counter. The engine's parser does not increment it.
 func ParseWork() uint64 { return parseWork.Load() }
 
-// RenderWork returns the bytes read by the process's forward scans for a closing bracket or angle
-// bracket in rendered text. It counts through the closer, or to the end if there is none. Coverage
-// counts the calls to strings.IndexByte, not the bytes it reads.
+// RenderWork returns the retained render-work counter. The engine's serializer does not increment it.
 func RenderWork() uint64 { return renderWork.Load() }
 
 // UpdateWork returns the items the process's writes reach in the fragment through pmdoc's own
@@ -28,10 +24,7 @@ func RenderWork() uint64 { return renderWork.Load() }
 // the items counted here from ygo's work.
 func UpdateWork() uint64 { return updateWork.Load() }
 
-// ScanWork returns the bytes that scans read apart from ParseWork and RenderWork.
-// The tab scan in readSource counts through the first tab or to the end of the source.
-// tildeParser counts the run of tildes read by Goldmark's delimiter scan, even if the run is too long
-// to become a delimiter. The HTML-comment value transform reports the UTF-8 bytes its searches for
-// an opener or closer reach through each match, or to the end if there is none. Coverage does not
-// count the bytes of these scans.
+// ScanWork returns the UTF-8 bytes reached by the engine's searches for an HTML-comment opener or
+// closer: through each match, or to the end if there is none. withoutHTMLComments accumulates
+// those reported bytes; Go statement coverage does not count them.
 func ScanWork() uint64 { return scanWork.Load() }
