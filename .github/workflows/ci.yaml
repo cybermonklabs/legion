@@ -80,7 +80,7 @@ on:
 # merge-bot intent dispatches each have their own concurrency group.
 # why: .github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
 concurrency:
-  group: ci-${{ github.event_name == 'push' && github.ref || github.event_name == 'workflow_dispatch' && inputs.merge-bot-intent && format('merge-bot-check-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }} # why: .github/ci-notes/ci.md#the-merge-bots-staging-run
+  group: ci-${{ github.event_name == 'push' && format('staging-{0}', github.ref) || github.event_name == 'workflow_dispatch' && inputs.merge-bot-intent && format('merge-bot-check-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }} # why: .github/ci-notes/ci.md#the-merge-bots-staging-run
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
 
 permissions:

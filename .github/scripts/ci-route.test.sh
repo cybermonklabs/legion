@@ -366,8 +366,11 @@ class Shape(unittest.TestCase):
         tree = next(case for case in CASES if case.name == "merge-bot tree check").context(document)
         other_tree = copy.deepcopy(tree)
         other_tree["github"]["run_id"] = "124"
+        bare_dispatch = copy.deepcopy(first)
+        bare_dispatch["github"]["event_name"] = "workflow_dispatch"
         group = concurrency["group"]
         self.assertNotEqual(interpolate(group, Evaluator(first)), interpolate(group, Evaluator(second)))
+        self.assertNotEqual(interpolate(group, Evaluator(first)), interpolate(group, Evaluator(bare_dispatch)))
         self.assertNotEqual(interpolate(group, Evaluator(tree)), interpolate(group, Evaluator(other_tree)))
         for context in (first, second):
             self.assertFalse(interpolate(concurrency["cancel-in-progress"], Evaluator(context)))
