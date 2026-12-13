@@ -236,6 +236,18 @@
     "expect": 1
   },
   {
+    "label": "control-same-line-quote-empty-item",
+    "entry": "e2e/container-boundaries.e2e.ts::newline refuses an unreadable empty item after indented code: Q-code-same-line$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
+    "label": "control-same-line-quote-paragraph",
+    "entry": "e2e/container-boundaries.e2e.ts::newline preserves a same-line quoted empty item after a paragraph: P-para-quote$",
+    "dist": "dist-new-item-marker",
+    "expect": 1
+  },
+  {
     "label": "control-overbroad-indented-code",
     "entry": "e2e/container-boundaries.e2e.ts::newline preserves a readable empty item after code: E-code-after-list$",
     "dist": "dist-overbroad-indented-code",

@@ -107,6 +107,8 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
    The pre-v90 client must fail the three refusal rows `B-blank-split-code`, `E-end-code-moves` and `P-lift-para` (`control-pre-v90-*`), which it fails by moving, and Enter at the start of task words (`control-pre-v90-task-start`), which it fails by copying the tab into the new empty task.
    The v87-rule client must fail `X-para-control` (`control-v87-rule-para`), which it fails by refusing the move whose later paragraph becomes the new item's first.
    The pre-indented-code client must fail `K-code-bullet` by splitting where the empty marker reads as a word; the overbroad-indented-code client must fail `E-code-after-list` by refusing where the empty item reads as an ordered item.
+   The new-item-marker client must also fail `Q-code-same-line`, where the quote opens on the same line as the marker after indented code; the tested client's earlier-line quote control must still move.
+   That client must also fail `P-para-quote`, where the split needs the existing blank-line rule after a paragraph; the earlier-line paragraph/quote control must still move.
 
 Each row (`row-<label>`) is one spec file, with the grep after `::` in its entry, run by `bunx playwright test --workers=1 --retries=0 --reporter=line,json` on a database of its own.
 `row_verdict` of `scripts/e2e/lib/dispatch-browser-rows-job.py` in the tools checkout checks the exit and line report.

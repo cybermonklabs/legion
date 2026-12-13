@@ -223,6 +223,9 @@ for (const [id, before, at] of [
   ["K-bullet-top-blank", "    code\n\n- b", 12],
   ["K-code-bullet-blank", "- a\n\n      code\n\n  - b", 21],
   ["K-code-deeper", "- x\n  - a\n\n        code\n    - b", 30],
+  ["Q-code-same-line", "    code\n- > - b", 15],
+  ["Q-code-same-line-nested", "    code\n- > > - b", 17],
+  ["Q-code-top-same-line", "    code\n> - b", 13],
 ] as const) {
   // SLOW(>=2s): Keeps the real textarea unchanged where its empty item would read as words.
   test(`newline refuses an unreadable empty item after indented code: ${id}`, async ({ page }) => {
@@ -243,6 +246,7 @@ for (const [id, before, at, after, placed, items, codePath] of [
   ["E-list-end", "    code\n1) a", 13, "    code\n1) a\n2) ", 17, [["a", null, 1], ["", null, 1]], [0]],
   ["E-list-start", "    code\n1) a\n2) b", 17, "    code\n1) a\n2) \n3) b", 21, [["a", null, 1], ["", null, 1], ["b", null, 1]], [0]],
   ["E-quote-earlier", "    code\n>\n> - b", 15, "    code\n>\n> - \n> - b", 20, [["", null, 1], ["b", null, 1]], [0]],
+  ["Q-code-earlier-line", "    code\n- >\n  > - b", 19, "    code\n- >\n  > - \n  > - b", 26, [["", null, 1], ["", "", 2], ["b", "", 2]], [0]],
   ["E-heading-quote", "    code\n> # x\n> - b", 19, "    code\n> # x\n> - \n> - b", 24, [["", null, 1], ["b", null, 1]], [0]],
   ["E-code-after-empty-list", "1.\n\n    code\n2. b", 16, "1.\n\n    code\n2. \n3. b", 20, [["", null, 1], ["", null, 1], ["b", null, 1]], [1]],
   ["E-code-after-heading-quote", "> # x\n    code\n- b", 17, "> # x\n    code\n- \n- b", 20, [["", null, 1], ["b", null, 1]], [1]],
@@ -269,6 +273,46 @@ for (const [id, before, at, after, placed, items, codePath] of [
     await expect(field).toHaveValue(before);
   });
 }
+
+for (const [id, before, at, items] of [
+  ["P-para-quote", "para\n- > - b", 11, [["", 1], ["", 2], ["b", 2]]],
+  ["P-para-quote-nested", "para\n- > > - b", 13, [["", 1], ["", 2], ["b", 2]]],
+  ["P-para-top-quote", "para\n> - b", 9, [["", 1], ["b", 1]]],
+  ["P-para-in-item", "- x\n\n  para\n  - > - b", 20, [["x", 1], ["", 2], ["", 3], ["b", 3]]],
+] as const) {
+  // SLOW(>=2s): Checks the real textarea's reader-compatible split after a paragraph and its undo.
+  test(`newline preserves a same-line quoted empty item after a paragraph: ${id}`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, at);
+    await field.press("Enter");
+    const actual = await field.inputValue();
+    const placed = actual.lastIndexOf("b");
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([placed, placed]);
+    expect(gfmItems(actual).map(([words, , depth]) => [words, depth])).toEqual(items);
+    expect(actual).toContain("para");
+    expect(actual.slice(placed)).toBe("b");
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+  });
+}
+
+test("newline preserves a same-line quoted empty item after a paragraph: P-para-earlier-line", async ({ page }) => {
+  // SLOW(>=2s): Keeps the exact earlier-line quote move after a paragraph and its native undo.
+  const world = await seedWritingBoxes();
+  const { field } = await openBox(page, world, "comment");
+  const before = "para\n- >\n  > - b";
+  await field.fill(before);
+  await caret(field, 15);
+  await field.press("Enter");
+  await expect(field).toHaveValue("para\n- >\n  > - \n  > - b");
+  await expect(field).toBeFocused();
+  expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([22, 22]);
+  await field.press("ControlOrMeta+z");
+  await expect(field).toHaveValue(before);
+});
 
 test("Tab refuses an unreadable empty item after indented code: K-tab-code", async ({ page }) => {
   // SLOW(>=2s): Checks R2's unchanged value, focus and caret in the real textarea.
