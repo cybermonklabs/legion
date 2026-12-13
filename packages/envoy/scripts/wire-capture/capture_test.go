@@ -33,6 +33,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
@@ -322,6 +323,16 @@ func newStore(t *testing.T, name string, fixture inputs, withCatchup bool) *stor
 	server, url := testnats.StartConfig(t, config, []string{"-js"}, true)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream on %s: %v", name, err)
+	}
+	ctx := testnats.Context(t)
+	for _, bucket := range bus.CopiedBuckets() {
+		if _, err := bus.CreateCopiedBucket(ctx, conn, js, bucket, 1); err != nil {
+			t.Fatalf("provision %s with the bucket %s: %v", name, bucket, err)
+		}
+	}
 	s := &store{
 		name:         name,
 		url:          url,

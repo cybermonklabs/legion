@@ -3228,6 +3228,14 @@ linters:
         linters: [forbidigo]
         text: ^use of `[^`]*\.(AddReconnectHook|Conn|Connection|JS|PublishKeptCopyExpiry|PublishStoredAckKeptFor|PublishStoredAs)`
       # dispatch://INFRA-7058
+      - path: ^cmd/listener/missing_buckets\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/nats-io/(nats\.go)'
+      # dispatch://INFRA-7058
+      - path: ^cmd/listener/missing_buckets\.go$
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(JetStreamContext|StreamInfo)`
+      # dispatch://INFRA-7058
       - path: ^cmd/listener/project_scope\.go$
         linters: [depguard]
         text: ^import 'github\.com/nats-io/(nats\.go)'
@@ -3339,6 +3347,10 @@ linters:
       - path: ^consumernames/record\.go$
         linters: [depguard]
         text: ^import 'github\.com/nats-io/(nats\.go/jetstream)'
+      # dispatch://INFRA-7058, dispatch://INFRA-7179, dispatch://INFRA-7349, dispatch://INFRA-8421
+      - path: ^internal/bus/bucket_grant\.go$
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(JetStreamContext)`
       # dispatch://INFRA-7052, dispatch://INFRA-7173
       - path: ^internal/bus/bustest/bustest\.go$
         linters: [forbidigo]
@@ -3347,6 +3359,10 @@ linters:
       - path: ^internal/bus/bustest/client\.go$
         linters: [forbidigo]
         text: ^use of `[^`]*\.(AccountInfo|JetStream)`
+      # dispatch://INFRA-7058
+      - path: ^internal/bus/bustest/fixture\.go$
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(AddStream|JetStream|JetStreamContext|StreamInfo)`
       # dispatch://INFRA-7058
       - path: ^internal/bus/bustest/narrow\.go$
         linters: [forbidigo]
@@ -3371,6 +3387,10 @@ linters:
       - path: ^internal/bus/kv\.go$
         linters: [forbidigo]
         text: ^use of `[^`]*\.(Bucket|Create|Delete|Get|GetRevision|JetStreamContext|KeyValue|Purge|Put|PutString|Status|Update)`
+      # dispatch://INFRA-7058, dispatch://INFRA-7179, dispatch://INFRA-7349, dispatch://INFRA-8421
+      - path: ^internal/bus/kv_copied\.go$
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(JetStreamContext)`
       # dispatch://INFRA-7058, dispatch://INFRA-7179, dispatch://INFRA-7349, dispatch://INFRA-8421
       - path: ^internal/bus/kv_create\.go$
         linters: [forbidigo]
@@ -3689,6 +3709,10 @@ linters:
         linters: [forbidigo]
         text: ^use of `[^`]*\.(JetStream|OpenKeyValue)`
       # dispatch://INFRA-7058
+      - path: ^internal/kvwatch/kvwatchtest/held_stream_read\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/nats-io/(nats\.go/jetstream)'
+      # dispatch://INFRA-7058
       - path: ^internal/kvwatch/repair\.go$
         linters: [depguard]
         text: ^import 'github\.com/nats-io/(nats\.go)'
@@ -3753,10 +3777,6 @@ linters:
         linters: [depguard]
         text: ^import 'github\.com/nats-io/(nats\.go)'
       # dispatch://INFRA-7058
-      - path: ^internal/session/known\.go$
-        linters: [forbidigo]
-        text: ^use of `[^`]*\.(EnsureKeyValue|JetStream|KeyValue|OpenKeyValue)`
-      # dispatch://INFRA-7058
       - path: ^internal/session/known_jetstream\.go$
         linters: [depguard]
         text: ^import 'github\.com/nats-io/(nats\.go)'
@@ -3764,6 +3784,14 @@ linters:
       - path: ^internal/session/known_jetstream\.go$
         linters: [forbidigo]
         text: ^use of `[^`]*\.(JetStreamContext|JetStreamOn)`
+      # dispatch://INFRA-7058
+      - path: ^internal/session/known_open\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/nats-io/(nats\.go)'
+      # dispatch://INFRA-7058
+      - path: ^internal/session/known_open\.go$
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(EnsureKeyValue|JetStream|KeyValue|OpenKeyValue)`
       # dispatch://INFRA-7058
       - path: ^internal/session/reaper\.go$
         linters: [depguard]

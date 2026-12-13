@@ -2840,6 +2840,8 @@ Each build has its own worktree under `$TMPDIR` and its real commit stamp.
 Each program uses its own recording proxy; no capture seam is added to a program.
 
 The tagged `TestWireCapture` runs `wire-capture/inputs.json` on fresh stores for each build.
+Before any program starts, the harness provisions each fresh store with the buckets a listener copies, using `bus.CreateCopiedBucket` as `envoy-infra buckets create` does.
+A copied store keeps its copied buckets.
 Causal roots come from fixed fixture tokens, session-consumer connections during registration, and the natstail process.
 Request/reply and per-request subscription chains join those roots.
 Selection uses one capture and the fixture, never differences between two captures.
