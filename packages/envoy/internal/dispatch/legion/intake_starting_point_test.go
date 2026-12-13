@@ -358,15 +358,15 @@ func requireBReadAMinuteAfterA(t *testing.T, rig *intakeRig, a, b *fakeDaemon, f
 
 // TestTwoWritesOfTheSettingTenSecondsApartStartTheirReadsAMinuteApart: R3 starts the whole reads
 // of one project at least 60 seconds apart, whatever their reasons (read-rule-cases v11, rules 1
-// and 3). A minute after INFRA's take-over read, a write of
-// INFRA's setting naming its daemon A again is read at once. Ten seconds later on the intake's
-// clock, a write names a second daemon B. Its starting read is not due, so the write's wake queues
-// the starting point once more for the end of the minute (startLater). B is not read before the
-// intake's clock is a minute past the start of A's second read; it is read then, with no message,
-// and its read starts at least a minute after A's. At d69f92b6, a starting read was always due, so
-// B was read at its write's wake, ten seconds after A. No timer recurs: the intake defers the one
-// call of the second write's wake (intakeClock.deferrals), and that call, which reads B, defers
-// none.
+// and 3). A minute after INFRA's take-over read, a write of INFRA's setting naming its daemon A
+// again keeps the cursor and owes the read of the address, which its wake makes at once. Ten
+// seconds later on the intake's clock, a write names a second daemon B. Its starting read is not
+// due, so the write's wake queues the starting point once more for the end of the minute
+// (startLater). B is not read before the intake's clock is a minute past the start of A's second
+// read; it is read then, with no message, and its read starts at least a minute after A's. At
+// d69f92b6, a starting read was always due, so B was read at its write's wake, ten seconds after
+// A. No timer recurs: the intake defers the one call of the second write's wake
+// (intakeClock.deferrals), and that call, which reads B, defers none.
 //
 // What a write's wake decided is read once the intake has handled the wake (wakeUp, awaitWakes)
 // and a barrier on INFRA's runner has run after the starting point the wake queued there (drained).
@@ -390,6 +390,7 @@ func TestTwoWritesOfTheSettingTenSecondsApartStartTheirReadsAMinuteApart(t *test
 
 	write(a)
 	rig.awaitWholeReads(2)
+	requireWholeRead(t, wholeReadsOf(t, rig.database, "INFRA")[1], ReadReasonAddress, true)
 	first := lastReadStartedAt(t, rig, "INFRA")
 	b := newFakeDaemon(t, daemonStateIn("INFRA", 20, inPhase("implementing"), bStore, bRun))
 	rig.clock.advance(10 * time.Second)
@@ -499,25 +500,22 @@ func TestATakeOverThatFindsTheStartingReadNotDueDefersOneCallThatMakesIt(t *test
 
 // TestADeferredCallThatFindsTheStartingReadNotDueDefersNoOtherCall: no timer recurs (R3). The
 // call that a write's wake or a take-over defers to the end of the minute (Intake.startLater)
-// defers no call of its own, even where it finds the starting read not due and held by no message.
-// INFRA's take-over read of its daemon A is good. Ten seconds later on the intake's clock, a write
-// names a daemon B: its wake finds the starting read not due and defers one call. At the end of
-// the minute, a moment before that call runs, a second write of B's URL is read at its wake, and a
-// third write of B's URL resets the cursor (read-rule-cases row 6.2), whose wake comes only after
-// the deferred call has run. The deferred call finds the starting read not due, since the second
-// write's read began a moment before, and held by no message: it reads nothing and defers none, so
-// the intake has deferred one call. The third write's wake then finds the starting read so too,
-// and defers its own call.
+// defers no call of its own, even where it finds the read it is for not due and held by no
+// message. INFRA's take-over read of its daemon A is good. Ten seconds later on the intake's clock,
+// a write names a daemon B: its wake finds the starting read not due and defers one call. At the
+// end of the minute, a moment before that call runs, a second write of B's URL is read at its
+// wake, and a third write of B's URL keeps the cursor and owes the read of the address
+// (resetCursor), whose wake comes only after the deferred call has run. The deferred call finds
+// the address read not due, since the second write's read began a moment before, and held by no
+// message: it reads nothing and defers none, so the intake has deferred one call. The third
+// write's wake then finds the address read so too, and defers its own call.
 //
 // The intake's clock runs ahead of the rig's clock, which runs the deferred call
-// (intakeClock.AfterFunc), while the second write's wake makes its read and the third write resets
-// the cursor, so both come before the deferred call runs. The test catches a deferred call that
-// runs the starting point as a wake does (startLater passing true to startingPoint): that call then
-// defers a second call. A whole read, good or failed, leaves the cursor following the read's URL
-// (cursor.afterRead), so without the third write the deferred call would find a read owed for
-// another reason than ReadReasonStart, or none, and defer nothing either way (readAnswer.later).
-// Each count is read after a barrier on INFRA's runner (drained), which runs after the starting
-// point the deferred call or the wake queued there.
+// (intakeClock.AfterFunc), while the second write's wake makes its read and the third write owes
+// the address read, so both come before the deferred call runs. The test catches a deferred call
+// that runs the starting point as a wake does (startLater passing true to startingPoint): that call
+// then defers a second call. Each count is read after a barrier on INFRA's runner (drained), which
+// runs after the starting point the deferred call or the wake queued there.
 func TestADeferredCallThatFindsTheStartingReadNotDueDefersNoOtherCall(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -555,8 +553,9 @@ func TestADeferredCallThatFindsTheStartingReadNotDueDefersNoOtherCall(t *testing
 	})
 	requireWholeRead(t, wholeReadsOf(t, rig.database, "INFRA")[1], ReadReasonStart, true)
 	write()
-	if c := cursorOf(t, rig.database, "INFRA"); c.stateURL != "" || c.lastSeq != nil || c.readOwed || c.readHolder != nil {
-		t.Fatalf("INFRA's cursor after the third write is %s, want it reset: following no daemon, nothing owed and no holder", c)
+	if c := cursorOf(t, rig.database, "INFRA"); c.stateURL != b.URL || c.stateID == nil || *c.stateID != bStore || c.lastSeq == nil || *c.lastSeq != 20 ||
+		!slices.Equal(c.readReasons, []string{ReadReasonAddress}) || c.readHolder != nil {
+		t.Fatalf("INFRA's cursor after the third write is %s, want it kept following B in B's store at 20, owing the address read, with no holder", c)
 	}
 	if deferred, made := rig.clock.deferrals(); deferred != 1 || made != 0 {
 		t.Fatalf("the intake deferred %d calls and made %d of them by the third write, want the first write's one call, not made yet", deferred, made)
@@ -572,7 +571,7 @@ func TestADeferredCallThatFindsTheStartingReadNotDueDefersNoOtherCall(t *testing
 	// deferred is counted by then.
 	rig.drained("INFRA")
 	if deferred := rig.clock.deferredCalls(); deferred != 1 {
-		t.Errorf("the intake deferred %d calls, want the first write's 1: the deferred call found the starting read not due and deferred another", deferred)
+		t.Errorf("the intake deferred %d calls, want the first write's 1: the deferred call found the address read not due and deferred another", deferred)
 	}
 	if served := b.served(); served != 1 {
 		t.Errorf("B served %d reads, want the second write's alone: the deferred call read B", served)
