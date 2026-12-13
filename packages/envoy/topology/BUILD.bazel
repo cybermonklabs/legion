@@ -10,6 +10,7 @@ go_library(
         "rows_infra-7052.go",
         "rows_infra-7053.go",
         "rows_infra-7056.go",
+        "rows_infra-8376.go",
         "rows_infra-8632.go",
         "source.go",
         "topology.go",

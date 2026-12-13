@@ -312,10 +312,10 @@ The StatefulSet carries `config.kubernetes.io/depends-on` naming the chart's Con
 | `serviceName` | required | The in-cluster client Service's name, a DNS-1035 label (a letter first, at most 63 characters). Clients in `clientNamespaces` reach the hub at `nats://<serviceName>.<namespace>.svc.cluster.local:4222`. |
 | `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default, the versions the `gcp` `natslive` tests run the chart's configuration on; the `core` `natslive` tests run the rendered authorization on `nats:2.15.3-alpine` (`testnats.HubImage`) as well. Pin each image's digest. |
 | `natsReplicas` | unset | Only with a session listener (`listener` or `tailnet.listener`): the legacy `ENVOY_NATS_REPLICAS` setting, from 1 to 3. The listener logs it as retired and ignores it. The provisioning step takes each store's copies from the topology table, not this input: three on a clustered hub and one on a standalone server. |
-| `streamMaxBytes` | unset | At least 1 when set. It still sizes `maxFileStoreGb`, `diskSizeGb` and `natsMemory` (see [Sizing](#sizing)) and renders the session listener's legacy `ENVOY_STREAM_MAX_BYTES`. The listener logs that setting as retired and ignores it. The topology table, applied by the provisioning step, sets the notification stream's byte limit. |
+| `streamMaxBytes` | unset | At least 1 when set. It sizes `natsMemory` (see [Sizing](#sizing)), not `maxFileStoreGb` or `diskSizeGb`, which follow the topology table, and renders the session listener's legacy `ENVOY_STREAM_MAX_BYTES`. The listener logs that setting as retired and ignores it. The topology table, applied by the provisioning step, sets the notification stream's byte limit. |
 | `streamsOperatorMade` | `false` | For a hub behind the NATS auth service, which, once its broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, answers no client but the held operator with a stream create or update. `true` renders the session listener's legacy `ENVOY_STREAMS_OPERATOR_MADE=1`; the listener reads existing stores in every mode and makes none. After the cut, held `envoy-infra streams update` makes and raises stores, and `streams lower` lowers byte and count limits ([`envoy-infra streams`](#envoy-infra-streams)). Beside `authCallout`, this input also removes stream create, update, delete and restore from every static user but the auth service's ([NATS authorization](#nats-authorization)). Refused with neither a session listener nor `authCallout`, where nothing takes it. `false` or unset renders no listener setting and leaves the static users' configured rules unchanged. The deployment sets it together with `authCallout`. |
-| `maxFileStoreGb` | see [Sizing](#sizing) | JetStream's `max_file_store`, in whole GiB, below `diskSizeGb`. |
-| `diskSizeGb` | see [Sizing](#sizing) | Each hub pod's claim, in whole GiB, above `maxFileStoreGb`. It is the StatefulSet's claim template: [The protected StatefulSet](#the-protected-statefulset) says how to grow it. |
+| `maxFileStoreGb` | see [Sizing](#sizing) | JetStream's `max_file_store`, in whole GiB, at least the file store the topology table's byte limits need on each hub server. |
+| `diskSizeGb` | see [Sizing](#sizing) | Each hub pod's claim, in whole GiB, of which `maxFileStoreGb` takes at most 70%. It is the StatefulSet's claim template: [The protected StatefulSet](#the-protected-statefulset) says how to grow it. |
 | `storageClassName` | the cluster's default class | The claims' StorageClass, a DNS subdomain. |
 | `natsCpu`, `natsMemory` | `1` and `2Gi`; with `streamMaxBytes`, `natsMemory` is larger (see [Sizing](#sizing)) | nats-server's container size, Kubernetes quantities, each rendered as both its request and its limit. |
 | `priorityClassName` | none | The name, a DNS subdomain, of an existing PriorityClass that every pod of the component names, hub pods, tailnet hosts and the listener pod alike. The component reads the class and never creates it. |
@@ -364,9 +364,9 @@ input:
 - a `natsReplicas` outside 1 to 3, and a `natsReplicas` without a session listener (`listener` or
   `tailnet.listener`), which alone takes it;
 - a `streamMaxBytes` below 1;
-- a `maxFileStoreGb` below 1, at or above `diskSizeGb`, or, with `streamMaxBytes`, below the store
-  that limit needs (see [Sizing](#sizing)), naming both inputs; a `diskSizeGb` at or below the
-  `maxFileStoreGb` it gives by default;
+- a `maxFileStoreGb` below 1, or below the file store the topology table's byte limits need (see
+  [Sizing](#sizing)), naming both numbers; a `maxFileStoreGb` above 70% of `diskSizeGb`, naming
+  both inputs; and a `diskSizeGb` of which the default `maxFileStoreGb` takes more than 70%;
 - a `natsCpu` or `natsMemory` that is empty or not a quantity, and a size at which Autopilot would
   not run the hub pod as rendered, and, with `streamMaxBytes`, a `natsMemory` below the memory that
   limit needs, naming both inputs (see [Sizing](#sizing));
@@ -745,23 +745,24 @@ own that rolls them:
 4. Take the deleted StatefulSet out of the stack's state. Its URN is the line of
    `pulumi stack --show-urns` whose type is `kubernetes:apps/v1:StatefulSet` and whose name ends in
    `<namespace>/<n>`; then `pulumi state unprotect '<urn>'` and `pulumi state delete '<urn>'`.
-5. Set `diskSizeGb` to the new size. Without `streamMaxBytes` and `maxFileStoreGb`, the file
-   store's limit follows `diskSizeGb` (⌊0.9 × `diskSizeGb`⌋), and the pods carry it in their
-   annotation `envoy-infra.sjawhar.dev/max-file-store`: a new limit gives the new StatefulSet another
-   pod template, whose controller then replaces the three running pods one at a time rather than
-   adopt them. So, in the same update, set `maxFileStoreGb` to the limit the hub runs with now, the
+5. Set `diskSizeGb` to the new size, at least ⌈`maxFileStoreGb` / 0.7⌉. Without `maxFileStoreGb`,
+   the file store's limit is the one the topology table of the program's plugin release needs (see
+   [Sizing](#sizing)), not one that follows `diskSizeGb`, and the pods carry it in their annotation
+   `envoy-infra.sjawhar.dev/max-file-store`: a new limit gives the new StatefulSet another pod
+   template, whose controller then replaces the three running pods one at a time rather than adopt
+   them. So, in the same update, set `maxFileStoreGb` to the limit the hub runs with now, the
    number in the pods' annotation
-   (`kubectl -n <namespace> get pod <n>-0 -o jsonpath='{.metadata.annotations.envoy-infra\.sjawhar\.dev/max-file-store}'`).
-   With `streamMaxBytes` set the limit does not follow `diskSizeGb` and nothing needs pinning. Run
-   `pulumi preview`: it plans to create the StatefulSet `<n>` and nothing else. Change nothing else
-   in the same update. `pulumi up` creates the StatefulSet, protected again, and Kubernetes'
-   StatefulSet controller adopts the three running pods, which its selector matches and whose pod
-   template it now has, with their claims, whose names its claim template gives.
-6. To use the grown disks, raise the limit in an update of its own: set `maxFileStoreGb` to the new
-   limit, or remove it to take the default for the new `diskSizeGb`. The preview updates the chart's
-   ConfigMap (`max_file_store` in `nats.conf`) and the StatefulSet's pod annotation, and `pulumi up`
-   rolls the pods one at a time, each starting on the new `nats.conf`. Every client of a restarted
-   server reconnects, and a stream kept at one copy is unavailable while its server restarts.
+   (`kubectl -n <namespace> get pod <n>-0 -o jsonpath='{.metadata.annotations.envoy-infra\.sjawhar\.dev/max-file-store}'`),
+   unless the program's release gives that limit already. Run `pulumi preview`: it plans to create
+   the StatefulSet `<n>` and nothing else. Change nothing else in the same update. `pulumi up`
+   creates the StatefulSet, protected again, and Kubernetes' StatefulSet controller adopts the
+   three running pods, which its selector matches and whose pod template it now has, with their
+   claims, whose names its claim template gives.
+6. Raise the limit within the grown disks in an update of its own: set `maxFileStoreGb` to the new
+   limit, or remove it to take the topology table's. The preview updates the chart's ConfigMap
+   (`max_file_store` in `nats.conf`) and the StatefulSet's pod annotation, and `pulumi up` rolls the
+   pods one at a time, each starting on the new `nats.conf`. Every client of a restarted server
+   reconnects, and a stream kept at one copy is unavailable while its server restarts.
 
 A `storageClassName` change cannot be made this way, since a claim keeps its class: it takes new
 claims, and so a new hub that the streams are moved to.
@@ -875,27 +876,36 @@ token of every caller, the tailnet's clients included.
 
 ### Sizing
 
-Without `streamMaxBytes`, each claim is 10 GiB (`diskSizeGb`), JetStream's file store
-`⌊0.9 × diskSizeGb⌋` GiB and at least 1 (`maxFileStoreGb`, so 9 by default), and nats-server's
-memory `2Gi`.
+JetStream's file store holds every store of the topology table at its byte limit. S is the sum of
+the byte limits of every row of `topology.Declared()` and 10% above it for the streams' Raft logs
+(`internal/topology.FileStore`, the `fileStore` that `envoy-infra topology list --json` prints),
+each limit counted once: every hub server holds a copy of each store, so each needs the whole sum.
 
-With `streamMaxBytes` L, the sizes follow the measurements of the listener's notification stream
-in sjawhar/legion#2362 ("Sizing of ENVOY_STREAM_MAX_BYTES"): a stored message's mean size,
-1,682,300 / 809 bytes (16,823 bytes per second over 8.09 messages per second); 172.9 bytes of heap
-per retained message id in the stream's duplicate map; 1 GiB for the KV buckets; and 10% of the
-limit for the Raft log. nats-server's idle memory is 38,486,016 bytes, its resident memory once a
-three-server JetStream cluster of nats-server 2.15.1 formed.
+- `maxFileStoreGb` holds S, in GiB: ⌈S⌉ by default, and a value below S is refused, naming both,
+  since JetStream refuses to create a stream past `max_file_store`.
+- `diskSizeGb` is ⌈`maxFileStoreGb` / 0.7⌉ by default, so that 30% of each claim stays free beside
+  the file store, and a `maxFileStoreGb` above 70% of `diskSizeGb` is refused, naming both.
 
-- `maxFileStoreGb` holds S = 1.1 × L + 1 GiB, in GiB: ⌈S⌉ by default, and a value below S is
-  refused, since JetStream refuses to create a stream past `max_file_store`.
-- `diskSizeGb` is ⌈`maxFileStoreGb` / 0.9⌉ by default, and at least `maxFileStoreGb` + 1, so the
-  filesystem's own overhead never fills the claim before JetStream's limit holds.
+At table version 5 the rows' byte limits sum to 576,994,672,640 bytes, so S is 634,694,139,904
+bytes, 591.1 GiB: `maxFileStoreGb` 592 and `diskSizeGb` ⌈592 / 0.7⌉ = 846. A plugin release whose
+table changes S changes both defaults: a new store rolls the hub's pods, and a new claim size makes
+the preview fail on the protected StatefulSet, which grows by the steps of
+[The protected StatefulSet](#the-protected-statefulset). Set both inputs where the hub must keep
+its sizes across a release.
+
+`streamMaxBytes` sizes neither the file store nor the claim. nats-server's memory is `2Gi`
+without it. With `streamMaxBytes` L, the memory follows the measurements of the listener's
+notification stream in sjawhar/legion#2362 ("Sizing of ENVOY_STREAM_MAX_BYTES"): a stored
+message's mean size, 1,682,300 / 809 bytes (16,823 bytes per second over 8.09 messages per
+second), and 172.9 bytes of heap per retained message id in the stream's duplicate map.
+nats-server's idle memory is 38,486,016 bytes, its resident memory once a three-server JetStream
+cluster of nats-server 2.15.1 formed.
+
 - `natsMemory` holds F = (L / the mean message size × 172.9 bytes + the idle memory) / 0.8: ⌈F⌉
   in whole Gi by default, never below `2Gi`, and a value below F is refused.
 
-For `streamMaxBytes: 44023414784` (41 GiB), S = 1.1 × 41 + 1 = 46.1 GiB, so `maxFileStoreGb` 47
-and `diskSizeGb` ⌈47 / 0.9⌉ = 53; the stream holds about 21.17 million messages at that limit,
-whose ids take about 3.41 GiB, and with the idle memory over 0.8 F is about 4.31 GiB, so
+For `streamMaxBytes: 44023414784` (41 GiB), the stream holds about 21.17 million messages at that
+limit, whose ids take about 3.41 GiB, and with the idle memory over 0.8 F is about 4.31 GiB, so
 `natsMemory` is `5Gi`.
 
 nats-server runs with `GOMEMLIMIT` at ⌊80%⌋ of `natsMemory`, in whole MiB, as the chart's README
@@ -5095,7 +5105,7 @@ changes no hub's users and no decision of the auth service. `gcp:ClusteredNatsHu
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
 The table declares every store of the hub, including `ENVOY_NOTIFICATIONS` with the catch-up service's `catchup-retirements`, `ENVOY_CI_EVENTS`,
-`ENVOY_CI_REVISIONS` with `dispatch-ci-revisions`, the listener's buckets and intake's stores.
+`ENVOY_CI_REVISIONS` with `dispatch-ci-revisions`, the listener's buckets, intake's stores and the CI evidence bucket, `envoy_ci_evidence`.
 `catchup-retirements` is a pull durable of the retirement requests (`notifications.envoy.retire.*`), explicitly acknowledged, on three copies, with nats-server's 30-second ack wait and every other setting at the server's default.
 The revisions stream uses interest retention, file storage, three replicas and discard new.
 It has no age limit: its byte limit is a capacity budget, not an expiry.
@@ -6649,7 +6659,7 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   `STREAM.UPDATE.KV_legion_tasks`; every stream's and consumer's delete; the snapshot and
   restore of `ENVOY_NOTIFICATIONS`, `KV_legion_agents`, `KV_envoy_dpop_proofs` and
   `KV_envoy_webhook_redelivery`; and the restore with its chunks of every other row
-  `topology.Declared()` marks for backup, `ENVOY_CI_EVENTS` among them.
+  `topology.Declared()` marks for backup, `ENVOY_CI_EVENTS` and `KV_envoy_ci_evidence` among them.
   The held operator also snapshots every backed-up store for post-restore verification, by its
   exact backing-stream name (`$JS.API.STREAM.SNAPSHOT.<stream>`), and acknowledges snapshot chunks
   with `$JS.SNAPSHOT.ACK.<stream>.>`.

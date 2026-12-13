@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/startgate"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
@@ -115,14 +116,16 @@ type liveHubKeys struct {
 
 // liveHubArgs are clusteredArgs with keys' users: an operator with explicit permissions, a host
 // holding core.HostPermissions and the session user, a storage class, a priority class, sizes
-// other than the defaults, and a client Service named apart from the release, so each reaches the
+// other than the defaults, a store above the topology table's and a volume above the one that
+// holds it at 70%, and a client Service named apart from the release, so each reaches the
 // rendering by its own value.
 func liveHubArgs(keys liveHubKeys) *gcp.ClusteredNatsHubArgs {
 	args := clusteredArgs()
+	store := tableStore(topology.Declared()) + 8
 	args.ServiceName = "envoy-nats-client"
 	args.StorageClassName = pulumi.StringRef("premium-rwo")
-	args.DiskSizeGb = pulumi.IntRef(12)
-	args.MaxFileStoreGb = pulumi.IntRef(8)
+	args.DiskSizeGb = pulumi.IntRef(volumeFor(store) + 4)
+	args.MaxFileStoreGb = pulumi.IntRef(store)
 	args.PriorityClassName = pulumi.StringRef("envoy-critical")
 	args.Users = []gcp.NATSUserArgs{
 		{Name: "live-operator", NKey: keys.operatorKey, Permissions: &gcp.PermissionsArgs{

@@ -71,8 +71,8 @@ func WithMaxBytesCap(limit int64) ProvisionOption {
 const FixtureMaxBytesCap int64 = 8 << 20
 
 // MemoryFilesystemMaxBytesCap caps each row for StartOnMemoryFilesystem on a 64 MiB /dev/shm.
-// nats-server allows 75% of free space: 48 MiB when empty. The 23 rows in topology.Declared
-// reserve at most 23 × 1 MiB = 23 MiB at one copy, leaving 25 MiB unreserved.
+// nats-server allows 75% of free space: 48 MiB when empty. The 24 rows in topology.Declared
+// reserve at most 24 × 1 MiB = 24 MiB at one copy, leaving 24 MiB unreserved.
 const MemoryFilesystemMaxBytesCap int64 = 1 << 20
 
 // WithoutSessionConsumersBucket leaves the session consumers' selection bucket

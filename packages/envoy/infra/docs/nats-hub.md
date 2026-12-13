@@ -1325,12 +1325,12 @@ until the server restarts. The local cluster test shows it: with a lower `max_fi
 beside a new user, the reload was refused and the user was refused too, and the restarted server
 admitted it. The hub therefore also writes the limit into the hub pods' annotation
 `envoy-infra.sjawhar.dev/max-file-store`, so any change of `maxFileStoreGb`, given or derived from
-`streamMaxBytes` and `diskSizeGb`, rolls the pods onto the new `nats.conf`; a raise, which
+the topology table's byte limits, rolls the pods onto the new `nats.conf`; a raise, which
 nats-server could reload, rolls them as well. Each pod the roll restarts starts on the new
 `nats.conf`, by the same depends-on order as the session user's roll: a pod restarted on the old
 file would keep the old limit, and the reload that later lowers it would be refused, with every
-reload after it. A disk growth whose limit follows `diskSizeGb` therefore rolls the pods too,
-unless `maxFileStoreGb` holds the limit the hub runs with (the README's disk-growth steps).
+reload after it. A plugin release whose table changes the derived limit therefore rolls the pods
+too, unless `maxFileStoreGb` holds the limit the hub runs with (the README's disk-growth steps).
 
 The callout is the third exception. nats-server 2.15.1 refuses a whole reload that adds, removes or
 changes `auth_callout`, logging `config reload not supported for AuthCallout`
