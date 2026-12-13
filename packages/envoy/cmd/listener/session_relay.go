@@ -358,16 +358,21 @@ type sessionRelays struct {
 	// taken before that list. gain is the evidence of the bind whose gain the loop applies
 	// (bindings), which each relay that gain starts keeps (relayRecord.gain); nil otherwise.
 	// gaining is set while the loop applies a gain, which makes each relay it starts one the gain
-	// made, and registering holds the sessions a registration was under way for since the pass took
-	// its notices (relayRegistrations.take), whose relays a pass starts are ones a registration made
-	// (startCauseOf). listRefusedLogged is set once a list refused for want of the grant is logged.
-	// Only the loop reads or writes the fields.
+	// made, and registering holds the sessions a registration was under way for since the pass
+	// took its notices (relayRegistrations.take), whose relays a pass starts are ones a
+	// registration made (startCauseOf). listRefusedLogged is set once a list refused for want of
+	// the grant is logged. Only the loop reads or writes the fields.
 	listed            map[string]*jetstream.ConsumerInfo
 	listedAt          uint64
 	gain              *bindEvidence
 	gaining           bool
 	registering       map[string]struct{}
 	listRefusedLogged bool
+	// sweep receives each binding gain and loss and the list made at a gain. Fixed-mode cleanup
+	// reuses the list to avoid a second one; fresh-mode cleanup needs sets not held here.
+	// It must be set before the first binding gain and stay read-only afterwards; nil on an edge
+	// listener, which runs no sweep pass.
+	sweep *sessionConsumerSweep
 	// bindings is the listener's holder of its binds' evidence, which every successful bind
 	// publishes into before it calls setOwned(true); nil, which judges no binding move, for a relay
 	// a test gives the binding by setOwned alone. startSessionRelays sets this pointer before
@@ -384,11 +389,6 @@ type sessionRelays struct {
 	// (relayRegistrations), which the registrations begin and settle through the delivery
 	// (sessionDelivery.registrations), and the loop takes after each take of its notices.
 	registrations *relayRegistrations
-	// sweep receives each binding gain and loss and the list made at a gain. Fixed-mode cleanup
-	// reuses the list to avoid a second one; fresh-mode cleanup needs sets not held here.
-	// It must be set before the first binding gain and stay read-only afterwards; nil on an edge
-	// listener, which runs no sweep pass.
-	sweep *sessionConsumerSweep
 
 	// restarts holds a token for each relay restarting its consumer, relayRestartLimit at most.
 	restarts chan struct{}
@@ -931,16 +931,16 @@ func (m *sessionRelays) holdsBinding() bool { return m != nil && m.owned.Load() 
 
 // setOwned records whether this task holds its machine's durable binding. Gaining it starts the
 // relay of every session the cache holds for this machine, each restarted at its ack floor; losing
-// it stops every relay.
+// it stops every relay. The consumer sweep hears of each gain and loss (sweep), so that its next
+// pass after a gain waits for the list the loop makes for it.
 //
 // The change and its notice to the loop are made together under eventsMu, so the loop never reads
-// one without the other. A change from owned to not owned also sets the loss latch
-// (ownershipLost), which a later true leaves set and a repeated false sets no second time: the loop
-// drains it with stopAll before it reads ownership again or starts a gain's relays, so a loss and
-// a gain that reach the loop together still end every relay of the binding that was lost.
-// Neither transition changes the marks' epoch: each actual holder read does (bindEpoch).
-// The consumer sweep hears of each gain and loss (sweep) under eventsMu, before the loop can read
-// the change, so that its next pass after a gain waits for the list the loop makes for it.
+// one without the other, and the sweep hears of the change under that lock too, so it hears of a
+// gain before the loop can make that gain's list. A change from owned to not owned also sets the
+// loss latch (ownershipLost), which a later true leaves set and a repeated false sets no second
+// time: the loop drains it with stopAll before it reads ownership again or starts a gain's relays,
+// so a loss and a gain that reach the loop together still end every relay of the binding that was
+// lost. Neither transition changes the marks' epoch: each actual holder read does (bindEpoch).
 func (m *sessionRelays) setOwned(owned bool) {
 	if m == nil {
 		return
@@ -950,13 +950,16 @@ func (m *sessionRelays) setOwned(owned bool) {
 		m.eventsMu.Unlock()
 		return
 	}
-	m.ownershipChanged = true
 	if owned {
-		m.ownedBind = m.bindings.evidence()
 		m.sweep.bindingGained()
 	} else {
-		m.ownershipLost = true
 		m.sweep.bindingLost()
+	}
+	m.ownershipChanged = true
+	if !owned {
+		m.ownershipLost = true
+	} else {
+		m.ownedBind = m.bindings.evidence()
 	}
 	m.eventsMu.Unlock()
 	m.logger.Info("session relays follow the durable binding", slog.Bool("relaying", owned))
@@ -1766,8 +1769,10 @@ func (m *sessionRelays) restartFailed(ctx context.Context, sessionID string, err
 
 // The reasons envoy_session_consumer_restarts_total counts a recreation of a session's consumer
 // by, beside metrics.Other for a recreation of none of them: a restart that created a consumer at
-// the start a failed restart left pending, or one that created again a consumer whose next
-// sequence was past the stream's end.
+// the start a failed restart left pending, one that created again a consumer whose next sequence
+// was past the stream's end, or one that created again a consumer with nothing awaiting an
+// acknowledgement for which the server still held a waiting pull request
+// (bus.SessionConsumers.RestartAtFloorDroppingRequests).
 const (
 	// consumerRestartRedeliver: a relay's restart deleted and created the consumer because messages
 	// it delivered awaited an acknowledgement (bus.SessionConsumerStart.Redeliver), as a paused

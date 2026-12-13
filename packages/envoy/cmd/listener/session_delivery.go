@@ -195,7 +195,7 @@ type sessionDelivery struct {
 	// main or a test sets it.
 	consumerCounts *sessionConsumerCounts
 	// outcomes counts what each delivery of this listener's relays came to, and the messages a
-	// consumer delete took (deleteConsumer); nil, which counts nothing, unless main or a test sets
+	// consumer delete took (tryDelete); nil, which counts nothing, unless main or a test sets
 	// it before the relays start (startSessionRelays has its gauges follow them).
 	outcomes *deliveryOutcomes
 	// gaps is the gap marks of the relay (sessionRelays.gaps), which each registration's answer

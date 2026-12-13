@@ -529,6 +529,7 @@ An idempotent successful delete of an already-absent session is not another sess
 
 At the step's end, its entry in `phases` stores the whole `registration_transcripts` and `recipient_transcripts` once.
 These are the registration answers and frames of every session in that step's record period, including sessions no event touches.
+Each registration transcript also holds what its request named: `RequestRecorded`, `SentAt`, `Plugin`, `PluginVersion`, `ClientInstanceID` and `ResumePresent`; a transcript with no `RequestRecorded` comes from a record written before they were kept.
 The period begins before the step's preparation and ends at its end snapshot, after the settle when the step completes; it includes no records from the previous step.
 Registration and session-lifecycle comparisons read the whole-run ledger below, so registrations between a phase's snapshot and the next period's reset remain included.
 Delivery comparisons read the phase transcripts, never an event's session-scoped copy.

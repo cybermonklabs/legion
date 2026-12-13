@@ -696,6 +696,25 @@ func (s *startReadingStreams) Stream(ctx context.Context, name string) (jetstrea
 	return s.JetStream.Stream(ctx, name)
 }
 
+// heldStreamReads holds the first stream request until release closes, then answers it as a
+// connection a shutdown closed answers it: reading closes once that request is held.
+type heldStreamReads struct {
+	jetstream.JetStream
+	once             sync.Once
+	reading, release chan struct{}
+}
+
+func (s *heldStreamReads) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	held := false
+	s.once.Do(func() { held = true })
+	if !held {
+		return s.JetStream.Stream(ctx, name)
+	}
+	close(s.reading)
+	<-s.release
+	return nil, natsgo.ErrConnectionClosed
+}
+
 // A first start that fails after a Rewatch has armed a live watcher records nothing: the error is
 // the first start's, not the current watcher's, and recording it would mark a live cache dead.
 func TestAFirstStartFailingAfterARewatchLeavesTheLiveWatcherHealthy(t *testing.T) {
@@ -733,9 +752,8 @@ func TestAFirstStartFailingAfterARewatchLeavesTheLiveWatcherHealthy(t *testing.T
 // operator reads. A first start that fails after a reconnect hook's Rewatch armed a replacement
 // ends a watch nothing reads: the replacement feeds the cache, so the end is logged at INFO and no
 // ERROR is written. The listener declares a hub that stopped answering lost within seconds, so
-// every such cut runs its caches through that replacement path. A first start still starting when
-// a shutdown's Stop retired the watcher fails once the shutdown's drain closes its connection: the
-// shutdown asked for that end, so it writes no ERROR and records nothing.
+// every such cut runs its caches through that replacement path. A first start still in flight
+// when Stop runs, which the shutdown's drain then fails, is the watcher's end and logs nothing.
 func TestAFailedFirstStartLogsItsErrorOnlyWhileItIsTheLiveWatch(t *testing.T) {
 	t.Parallel()
 	const failed = "test cache watch failed"
@@ -797,28 +815,26 @@ func TestAFailedFirstStartLogsItsErrorOnlyWhileItIsTheLiveWatch(t *testing.T) {
 		}
 	})
 
-	t.Run("a stop retired it", func(t *testing.T) {
+	t.Run("stopped before it failed", func(t *testing.T) {
 		t.Parallel()
 		uri := testnats.URL(t)
-		_, kv := bucket(t, uri)
-		streams := &heldStreams{JetStream: kv.Streams()}
-		release := streams.hold(t)
-		streams.refuse(natsgo.ErrConnectionClosed)
+		_, kv := clientBucket(t, uri)
 		logger, records := jsonLogger(t)
-		w := kvwatch.New("test cache", streams.handle(kv), newSeen(), kvwatch.WithLogger(logger))
+		streams := &heldStreamReads{JetStream: kv.Streams(), reading: make(chan struct{}), release: make(chan struct{})}
+		w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), streams), newSeen(), kvwatch.WithLogger(logger))
 
 		w.Start()
-		eventually(t, "the first watch to read its stream", func() bool { return streams.reads() == 1 })
+		testwait.Receive(t, "Start to send its stream read", streams.reading)
 		w.Stop()
-		release()
+		close(streams.release)
 		if err := w.WaitReady(testwait.Context(t)); err != nil {
-			t.Fatalf("WaitReady after a first watch a stop retired failed: %v", err)
+			t.Fatalf("WaitReady: %v", err)
 		}
-		if logged := atError(records()); len(logged) != 0 {
-			t.Fatalf("a first watch a stop retired logged %v, want no ERROR", logged)
+		if logged := records(); len(atError(logged)) != 0 || len(matching(logged, "INFO", replaced)) != 0 {
+			t.Fatalf("a first watch the shutdown cut after Stop logged %v, want nothing", logged)
 		}
 		if err := w.Err(); err != nil {
-			t.Fatalf("a first watch a stop retired recorded %v, want nothing", err)
+			t.Fatalf("a first watch the shutdown cut after Stop recorded %v, want nothing", err)
 		}
 	})
 }

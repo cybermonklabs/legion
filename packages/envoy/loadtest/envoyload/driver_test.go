@@ -3283,9 +3283,17 @@ func TestProgramsStoppedKeepsObservationAliveAndCleansEveryHook(t *testing.T) {
 				}
 			}
 			if row.refused {
+				// The audit drain and the shutdown evidence both stop the observers; the hooks' errors
+				// belong to the one call that ran them.
 				for _, detail := range []string{"first cleanup failed", "second cleanup failed", "outside an observer's Prepare"} {
-					if !slices.ContainsFunc(end.Failures, func(f FailureRecord) bool { return strings.Contains(f.Detail, detail) }) {
-						t.Errorf("shutdown failure %q is absent from %s", detail, workloadRaw(end.Failures))
+					reported := 0
+					for _, f := range end.Failures {
+						if f.Kind == "workload" && strings.Contains(f.Detail, detail) {
+							reported++
+						}
+					}
+					if reported != 1 {
+						t.Errorf("shutdown failure %q is in %d workload failures, want 1: %s", detail, reported, workloadRaw(end.Failures))
 					}
 				}
 			}

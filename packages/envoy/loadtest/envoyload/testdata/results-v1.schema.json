@@ -1003,7 +1003,13 @@
         "GapAnswer": { "type": "boolean" },
         "ConsumerStart": { "$ref": "#/$defs/count" },
         "Status": { "type": "integer" },
-        "Err": { "type": "string" }
+        "Err": { "type": "string" },
+        "RequestRecorded": { "type": "boolean" },
+        "SentAt": { "$ref": "#/$defs/time" },
+        "Plugin": { "type": "string" },
+        "PluginVersion": { "type": "string" },
+        "ClientInstanceID": { "type": "string" },
+        "ResumePresent": { "type": "boolean" }
       }
     },
     "frame_transcript": {

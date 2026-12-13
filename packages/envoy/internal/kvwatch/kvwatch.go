@@ -338,9 +338,9 @@ func (w *Watcher) logger() *slog.Logger {
 // does none of that: the failure is logged at INFO, since the replacement already feeds the cache,
 // and that watcher releases readiness once it has delivered every existing key. An operator is
 // paged for a cache nothing feeds, not for a failed watch a repair has already taken over, and the
-// end of a replaced watcher is silent on the other path too (consume). After Stop only readiness
-// is released: the drain may close the connection while this watch is still starting, but Stop
-// already retired the watcher, so that failure belongs to no live cache.
+// end of a replaced watcher is silent on the other path too (consume). A first watch that fails
+// after Stop is the shutdown's end of the watcher, which Stop says logs nothing: it records and
+// logs nothing, and only releases readiness.
 //
 // The read it orders is under way from here, not from the moment its watch takes the locks: a
 // caller's Open returns as soon as this returns, and until the watch has installed its read or
@@ -359,7 +359,8 @@ func (w *Watcher) Start() {
 			return
 		}
 		w.mu.Lock()
-		current, stopped := w.watcher != nil, w.stopped
+		current := w.watcher != nil
+		stopped := w.stopped
 		if !current && !stopped {
 			w.err = err
 			// The read this ordered never began, and nothing but a Rewatch will start one: the
@@ -371,12 +372,12 @@ func (w *Watcher) Start() {
 			w.wakeComplete()
 		}
 		w.mu.Unlock()
-		if current {
+		switch {
+		case current:
 			w.logger().Info(w.name+" first watch failed after a rewatch replaced it; the replacement feeds the cache",
 				slog.String("error", err.Error()))
 			return
-		}
-		if !stopped {
+		case !stopped:
 			w.logger().Error(w.name+" watch failed", slog.String("error", err.Error()))
 		}
 		w.signalReady()

@@ -491,7 +491,7 @@ type SessionRegistry struct {
 	// changed is every change the work under r.mu made, lapsed every session whose entry it
 	// dropped at its deadline or for lack of evidence in a completed read (lapsedLocked,
 	// sweptLocked), and deleted every session whose entry a delivered delete or purge marker
-	// removed while no delete of this registry's own was in flight for it (sessionCache.apply).
+	// removed while no delete of this registry's own was in flight for it (sessionCache.Apply).
 	// unlockAndNotify reports them once the lock is released. Guarded by r.mu.
 	changed []Change
 	lapsed  []string
@@ -521,10 +521,10 @@ type Change struct {
 // OnChange registers changed to be called with each change to a session's cached entry: a write
 // (Put, Refresh, or the watcher delivering another listener's write), a delete or purge, an
 // eviction of a malformed value, a row of a recreated bucket's first read (each id it held: the new
-// bucket's record replaces the row the copy kept, which is the change's previous entry, and the
-// read's sweep removes the rest), and a lapse. A lapse has no watch event (JetStream MaxAge expiry is
-// not delivered, see cachedSession), so the registry finds it from the entry's deadline
-// (expireDue, PruneLapsed) or from a completed read that finds no record or delete marker
+// bucket's record replaces the row the copy kept, which is the change's previous entry), a completed
+// read removing a row it found no evidence of, and a lapse. A lapse has no watch event (JetStream
+// MaxAge expiry is not delivered, see cachedSession), so the registry finds it from the entry's
+// deadline (expireDue, PruneLapsed) or from a completed read that finds no record or delete marker
 // (sessionCache.CompleteRead).
 //
 // The change's previous entry is the one this cache held, which trails the bucket: a value the
@@ -538,19 +538,7 @@ type Change struct {
 // it (Get) rather than trusting the order of its calls, and changed must not block. stop
 // unregisters it.
 func (r *SessionRegistry) OnChange(changed func(Change)) (stop func()) {
-	r.changeMu.Lock()
-	defer r.changeMu.Unlock()
-	if r.onChange == nil {
-		r.onChange = map[uint64]func(Change){}
-	}
-	r.nextChange++
-	id := r.nextChange
-	r.onChange[id] = changed
-	return func() {
-		r.changeMu.Lock()
-		delete(r.onChange, id)
-		r.changeMu.Unlock()
-	}
+	return addHook(r, &r.onChange, changed)
 }
 
 // OnLapse registers lapsed to be called with a session's id after the cache drops the session's
@@ -570,7 +558,7 @@ func (r *SessionRegistry) OnChange(changed func(Change)) (stop func()) {
 // not block. For the work of one hold of the lock it runs before OnDelete's and OnChange's
 // functions do, so a lapse reported to OnChange has reached OnLapse already. stop unregisters it.
 func (r *SessionRegistry) OnLapse(lapsed func(sessionID string)) (stop func()) {
-	return r.register(&r.onLapse, lapsed)
+	return addHook(r, &r.onLapse, lapsed)
 }
 
 // OnDelete registers deleted to be called with a session's id after a delete or purge marker the
@@ -588,16 +576,16 @@ func (r *SessionRegistry) OnLapse(lapsed func(sessionID string)) (stop func()) {
 // functions and before OnChange's, so a delete reported to OnChange has reached OnDelete already.
 // stop unregisters it.
 func (r *SessionRegistry) OnDelete(deleted func(sessionID string)) (stop func()) {
-	return r.register(&r.onDelete, deleted)
+	return addHook(r, &r.onDelete, deleted)
 }
 
-// register adds f to hooks, OnLapse's or OnDelete's, under a registration number of its own, and
-// returns the function that removes it.
-func (r *SessionRegistry) register(hooks *map[uint64]func(string), f func(sessionID string)) (stop func()) {
+// addHook adds f to hooks, r's OnChange's, OnLapse's or OnDelete's, under a registration number
+// of its own, and returns the function that removes it.
+func addHook[F any](r *SessionRegistry, hooks *map[uint64]F, f F) (stop func()) {
 	r.changeMu.Lock()
 	defer r.changeMu.Unlock()
 	if *hooks == nil {
-		*hooks = map[uint64]func(string){}
+		*hooks = map[uint64]F{}
 	}
 	r.nextChange++
 	id := r.nextChange
@@ -635,10 +623,11 @@ func (r *SessionRegistry) PruneLapsed() {
 	}
 }
 
-// notify calls the functions hooks holds, OnLapse's or OnDelete's, for each of sessionIDs. Callers
-// must not hold r.mu.
-func (r *SessionRegistry) notify(hooks *map[uint64]func(string), sessionIDs []string) {
-	if len(sessionIDs) == 0 {
+// callHooks calls the functions hooks holds, r's OnChange's, OnLapse's or OnDelete's, for each of
+// events: OnChange's are called with each change, the others with each session's id. Callers must
+// not hold r.mu.
+func callHooks[T any](r *SessionRegistry, hooks *map[uint64]func(T), events []T) {
+	if len(events) == 0 {
 		return
 	}
 	r.changeMu.Lock()
@@ -646,36 +635,14 @@ func (r *SessionRegistry) notify(hooks *map[uint64]func(string), sessionIDs []st
 		r.changeMu.Unlock()
 		return
 	}
-	callbacks := make([]func(string), 0, len(*hooks))
+	callbacks := make([]func(T), 0, len(*hooks))
 	for _, f := range *hooks {
 		callbacks = append(callbacks, f)
 	}
 	r.changeMu.Unlock()
-	for _, sessionID := range sessionIDs {
+	for _, event := range events {
 		for _, f := range callbacks {
-			f(sessionID)
-		}
-	}
-}
-
-// notifyChanged calls OnChange's functions for each of changes. Callers must not hold r.mu.
-func (r *SessionRegistry) notifyChanged(changes []Change) {
-	if len(changes) == 0 {
-		return
-	}
-	r.changeMu.Lock()
-	if len(r.onChange) == 0 {
-		r.changeMu.Unlock()
-		return
-	}
-	callbacks := make([]func(Change), 0, len(r.onChange))
-	for _, changed := range r.onChange {
-		callbacks = append(callbacks, changed)
-	}
-	r.changeMu.Unlock()
-	for _, change := range changes {
-		for _, changed := range callbacks {
-			changed(change)
+			f(event)
 		}
 	}
 }
@@ -686,8 +653,9 @@ func (r *SessionRegistry) changedLocked(change Change) {
 	r.changed = append(r.changed, change)
 }
 
-// lapsedLocked keeps the previous entry for OnChange as well as the id for OnLapse, so both
-// observers hear the same removal without reading an entry that has already left the cache.
+// lapsedLocked records change as made by the work under way and its session as dropped at its
+// lapse (expireDue, PruneLapsed), for unlockAndNotify to report to OnLapse's functions too.
+// Callers hold r.mu for writing.
 func (r *SessionRegistry) lapsedLocked(change Change) {
 	r.lapsed = append(r.lapsed, change.SessionID)
 	r.changedLocked(change)
@@ -697,7 +665,7 @@ func (r *SessionRegistry) lapsedLocked(change Change) {
 // work under that lock dropped at its deadline or for lack of evidence in a completed read
 // (lapsedLocked, sweptLocked), then OnDelete's for every session whose entry a delivered delete or
 // purge marker removed while no delete of this registry's own was in flight for it
-// (sessionCache.Apply), then OnChange's for every session that work changed: each row the copy
+// (sessionCache.Apply), then OnChange's for every change that work made: each row the copy
 // stored or removed for the bucket's sake and each the cache removed itself at its lapse. Every
 // write site defers it in place of r.mu.Unlock, so no path changes the copy without reporting it.
 // Callers hold r.mu for writing.
@@ -705,9 +673,9 @@ func (r *SessionRegistry) unlockAndNotify() {
 	changed, lapsed, deleted := r.changed, r.lapsed, r.deleted
 	r.changed, r.lapsed, r.deleted = nil, nil, nil
 	r.mu.Unlock()
-	r.notify(&r.onLapse, lapsed)
-	r.notify(&r.onDelete, deleted)
-	r.notifyChanged(changed)
+	callHooks(r, &r.onLapse, lapsed)
+	callHooks(r, &r.onDelete, deleted)
+	callHooks(r, &r.onChange, changed)
 }
 
 // OpenSessionRegistry opens the session bucket on conn, creating or raising it to the registry's
@@ -854,9 +822,10 @@ func (c sessionCache) BeginRead(read kvwatch.Read) {
 }
 
 // Apply takes one record the read delivered (kvwatch.Copy.Delivered), and logs a value it could not
-// decode, which evicted the session. A record BeforeMoveHeard takes is applied when that hook
-// applies it, and not here. A delete or purge marker that removes a cached entry is reported to
-// OnDelete unless a delete of this registry's own is in flight (beginOwnDeleteLocked).
+// decode, which evicted the session. A delete or purge marker that removed the entry the copy held
+// is reported to OnDelete, unless a delete of this registry's own is in flight for the session
+// (beginOwnDeleteLocked), whose marker it can be. A record BeforeMoveHeard takes is applied when
+// that hook applies it, and not here.
 func (c sessionCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	if hold := BeforeMoveHeard; hold != nil && hold(entry.Key, func() { c.apply(entry) }) {
 		return
