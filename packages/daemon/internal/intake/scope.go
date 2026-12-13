@@ -87,7 +87,9 @@ func typeScope(fact Fact) treelock.Scope {
 		return pullRequestScope(f.Repo, f.Number)
 	case Push:
 		if issue, ok := claim.BranchIssue(f.Branch); ok {
-			return treelock.ForIssueIfRecorded(issue)
+			// A push to another project's issue branch writes nothing (workflow's ownPullRequests),
+			// so it takes no tree of that project.
+			return treelock.ForOwnIssueIfRecorded(issue)
 		}
 		return treelock.ForPullRequestHead(f.Repo, f.Branch, f.BaseRepository())
 	case ListenerWake:

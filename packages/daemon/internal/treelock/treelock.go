@@ -58,6 +58,9 @@ type Scope struct {
 	// key of an issue that is not recorded, which a resting step's writers and readers of an
 	// unrecorded ancestor all hold (ProjectReadOfAncestors, the design_gates fence).
 	IssueKeys []string
+	// OwnProjectOnly drops, before the take, each optional issue of a project other than the
+	// transaction's own: a write that touches only its own project's rows (ForOwnIssueIfRecorded).
+	OwnProjectOnly bool
 	// Sessions are agent sessions whose claims' trees the take holds: a session no claim of the
 	// project holds gives no tree, as an unknown claim gives none (ForClaims).
 	Sessions []string
@@ -107,6 +110,13 @@ func ForSessions(sessions ...string) Scope { return Scope{Kind: KindTrees, Sessi
 // an unknown claim gives none.
 func ForIssueIfRecorded(issue string) Scope {
 	return Scope{Kind: KindTrees, OptionalIssues: []string{issue}}
+}
+
+// ForOwnIssueIfRecorded is ForIssueIfRecorded of an issue of the transaction's own project, and no
+// tree for an issue of another project: a push to another project's issue branch writes nothing
+// (workflow's ownPullRequests leaves that project's pull requests out).
+func ForOwnIssueIfRecorded(issue string) Scope {
+	return Scope{Kind: KindTrees, OptionalIssues: []string{issue}, OwnProjectOnly: true}
 }
 
 // ForPullRequestHead is the scope of a push to branch, the head branch of a pull request an
@@ -297,6 +307,12 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 			return err
 		}
 	}
+	if scope.OwnProjectOnly {
+		scope.OptionalIssues = slices.DeleteFunc(slices.Clone(scope.OptionalIssues), func(issue string) bool {
+			project, _, _ := strings.Cut(issue, "-")
+			return !strings.EqualFold(project, h.project)
+		})
+	}
 	if current := h.taken; current != nil {
 		if current.kind == KindExclusive {
 			return runAfterTake(ctx, scope, current.roots)
@@ -388,6 +404,11 @@ func HoldExclusiveForTests(ctx context.Context, tx pgx.Tx, project string) error
 	}
 	if _, err := tx.Exec(ctx, takeExclusive, project, []string{}); err != nil {
 		return fmt.Errorf("hold project %s's barrier exclusive for a test: %w", project, err)
+	}
+	// A test's holder writes the fixtures of any project (a CAPTURE tree through a LEGION pool),
+	// so it clears the exclusive fence legion_take_exclusive set, which would refuse those rows.
+	if _, err := tx.Exec(ctx, "select set_config('legion.fence', '', true)"); err != nil {
+		return fmt.Errorf("clear the exclusive fence of a test's holder: %w", err)
 	}
 	return nil
 }
