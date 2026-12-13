@@ -13,11 +13,11 @@ Its GitHub reads run outside the merge-window evaluator's passes. Each repositor
   starts no CI run and enqueues or merges no pull request.
 - **Stage** also builds and pushes staging refs, observes their workflow runs and records results.
   It writes no queue entry or `merge-bot` check and starts no CI through workflow dispatch.
-- **Land** also posts the `merge-bot` check. It starts CI when the final merge-group tree needs its
-  own test rather than reusing an established staging result.
+- **Land** also posts the `merge-bot` check and enters a passed group's tested heads into GitHub's
+  merge queue. It starts CI when the final merge-group tree needs its own test rather than reusing
+  an established staging result.
 
-Production remains off or print until the owner's cutover approval. The implemented mode surfaces
-are [Bot](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/bot.go)
+The implemented mode surfaces are [Bot](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/bot.go)
 and [newMergeBot](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/merge_bot.go).
 
 ## Configuration
@@ -313,9 +313,9 @@ test.
 Land mode's [treeStep](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/tree_check.go)
 keeps durable check and CI intents. `bindTreeCheck` binds cumulative ordered queue members to the
 merge-group ref. [PassedStagingFor](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/tree_checks.go)
-matches their exact ordered numbers and heads to a staging that ended `passed` or `lands`, within
-the current queue-stay evidence and queue-read cutoff. An exact match earns `tested_tree` only
-when the merge group's root tree equals the recorded staging tree.
+matches their exact ordered numbers and heads to a staging whose recorded verdict is `passed` or
+`lands`, within the current queue-stay evidence and queue-read cutoff. An exact match earns
+`tested_tree` only when the merge group's root tree equals the recorded staging tree.
 
 An applicable earlier prefix of a tested group receives a failing `merge-bot` check immediately
 and starts no CI. A different or unproven final tree receives an in-progress check and its own
@@ -330,13 +330,28 @@ waits **5 minutes** before another send, with at most **3 sends**. Check posts a
 claims and read-before-post recovery rather than relying on process memory.
 
 [NewMergeGroups](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/tree_checks.go)
-creates head intents only for `passed` or `lands` stagings that ended in land mode. A stage-mode
+creates head intents only for `passed` or `lands` stagings in land mode. A stage-mode
 ending does not mint head checks. Before advancing or reconciling a head intent,
 `treeSubjectActive` requires its pull request to remain open, unmerged and at the same head.
+Discarding the staging revokes its checks; a sender rechecks authority before and after posting.
 
 The full pass shares a budget of **8 GitHub reads** across unfinished work and reconciliation.
 [`budgetedTreeReads`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/tree_read_budget.go)
 spends that same budget before each read; persisted phases survive another pass.
+
+## Entering and removing queue members
+
+The bot keeps a passed staging in flight while the group enters and lands. Under the merge-window
+lease, it rereads the tested heads, readiness and linked issue gates before the first entry and
+again before each later entry. It records an enqueue intent before sending and records GitHub's
+answer afterward. A changed head, a refusal, or an unexpected queue position stops the staging;
+the bot records the reason and removes its confirmed entries through journalled dequeues.
+
+After a lost answer, a full pull-request timeline distinguishes an accepted write from one that
+was not sent. An unreadable or ambiguous timeline stops the landing. The bot does not resend an
+entry shown as accepted. A recorded automatic removal retains GitHub's reason and event time.
+`GET /api/v2/merge-bot/journal?repo=owner/name&day=YYYY-MM-DD` reads the stored intents and
+confirmations for a UTC day; unconfirmed intents have a null confirmation time.
 
 ## Stored records and reports
 

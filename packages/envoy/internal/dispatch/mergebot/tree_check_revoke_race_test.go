@@ -101,3 +101,47 @@ func TestMergeBotGroupCheckRevokedRowRejectsSuccess(t *testing.T) {
 		t.Fatalf("revoked check accepted success: %t %v", changed, err)
 	}
 }
+
+func TestLandingFailureRevokesBeforeRollback(t *testing.T) {
+	h := newTreeHarness(t)
+	staging := h.authority(treeMembers())
+	h.exec(`update merge_bot_stagings set tested_at=ended_at,ended_at=null where repo=$1 and id=$2`, treeRepo, staging)
+	action, err := h.st.IntendQueueAction(t.Context(), treeRepo, staging, 8338, memberHead, "enqueue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.ConfirmQueueAction(t.Context(), action, `{"position":1}`); err != nil {
+		t.Fatal(err)
+	}
+	id := uuid.Must(uuid.NewV7())
+	check := mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: mergebot.TreeKindHead, Number: 8338, HeadSHA: memberHead, Staging: staging, State: mergebot.TreePostIntended, Verdict: mergebot.TreeHeadTested}
+	if ok, err := h.st.StartTreeCheck(t.Context(), check); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	paused := &pausedHeadPost{LandWrites: h.w, started: make(chan struct{}), release: make(chan struct{})}
+	h.bot.Writes, h.bot.TreeChecks = paused, stoppedReconciliation{h.st}
+	done := make(chan struct{})
+	go func() { defer close(done); h.step() }()
+	awaitTreeBarrier(t, paused.started, paused.release, "head check before rollback")
+	if err := h.st.FailLanding(t.Context(), treeRepo, staging, "unexpected position"); err != nil {
+		close(paused.release)
+		t.Fatal(err)
+	}
+	close(paused.release)
+	awaitTreeDone(t, done, "head check after rollback began")
+	for _, run := range h.gh.checkRuns {
+		if run.HeadSHA == memberHead && run.Conclusion == "success" {
+			t.Fatalf("rollback left live success: %+v", run)
+		}
+	}
+	var inFlight, revoked bool
+	if err := h.pool.QueryRow(t.Context(), `select ended_at is null,discarded_at is not null from merge_bot_stagings where repo=$1 and id=$2`, treeRepo, staging).Scan(&inFlight, &revoked); err != nil || !inFlight || !revoked {
+		t.Fatalf("rollback did not retain a revoked in-flight staging: inFlight=%t revoked=%t err=%v", inFlight, revoked, err)
+	}
+	if _, err := h.st.IntendQueueAction(t.Context(), treeRepo, staging, 8338, memberHead, "enqueue"); err == nil {
+		t.Fatal("failed landing accepted a new enqueue")
+	}
+	if _, err := h.st.IntendQueueAction(t.Context(), treeRepo, staging, 8338, memberHead, "dequeue"); err != nil {
+		t.Fatalf("rollback could not journal its dequeue: %v", err)
+	}
+}
