@@ -1643,7 +1643,8 @@ type artifactVersionText struct {
 	// sent `Dispatch-Trees: 1`.
 	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
 	// TypedBlocks is the installed schema's typed blocks in MarkdownTree, in document order,
-	// with block[] references decoded. It is present, even when empty, with MarkdownTree only.
+	// with block[] references decoded. It is present, even when empty, with MarkdownTree only,
+	// and left out where the strict read refuses part of Markdown (versionTreeBlocks).
 	TypedBlocks *[]model.VersionTypedBlock `json:"typed_blocks,omitempty"`
 	model.Version
 	Blocks *[]model.ArtifactBlock `json:"blocks,omitempty"`
@@ -1803,13 +1804,15 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		// a version's tree first reaches the table: it reads the table, and stores what the table
 		// did not hold on a goroutine of its own, beside the rest of the request. A version is
 		// read again far more often than it is written, which is what makes the first read's
-		// store worth its one statement.
+		// store worth its one statement. The verdict of whether the strict read takes the text
+		// whole decides whether the tree's typed blocks are a reading of all of it.
 		reader := s.readVersionDisplayTrees(r.Context(), wantsDisplayTrees(r))
 		answer := artifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
-		reader.text(&answer.MarkdownTree, markdown)
+		var exact *bool
+		reader.textExact(&answer.MarkdownTree, &exact, markdown)
 		reader.resolve()
 		if wantsDisplayTrees(r) {
-			answer.TypedBlocks = versionTreeBlocks(r.Context(), markdown, answer.MarkdownTree)
+			answer.TypedBlocks = versionTreeBlocks(r.Context(), markdown, answer.MarkdownTree, exact != nil && *exact)
 		}
 		WriteJSON(w, http.StatusOK, answer)
 		return
