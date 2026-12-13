@@ -289,6 +289,13 @@ test("a gone session replaces a held attempt and count with the late-resume outc
     ).toBeInTheDocument();
     expect(screen.queryByText(/Held:|messages held:/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    spies.push(spyOn(api, "listAgentStates").mockRejectedValue(new Error("registry unavailable")));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["agent-states"] });
+    });
+    await screen.findByTestId("agent-list-unreachable");
+    expect(screen.getByText(/It may still arrive if the session resumes/)).toBeInTheDocument();
+    expect(screen.queryByText(/^Held:|messages held:/)).not.toBeInTheDocument();
   } finally {
     cleanup();
   }

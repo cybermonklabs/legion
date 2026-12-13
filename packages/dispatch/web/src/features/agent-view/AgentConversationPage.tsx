@@ -669,7 +669,7 @@ export function AgentConversationPage({
           sendAgain={{ pending: sendingAgain, press: onSend }}
           sendDisabled={switchPending}
           sessionId={sessionId}
-          sessionGone={current && agent === undefined}
+          sessionGone={listFact === "gone" || (current && agent === undefined)}
           stop={{
             control:
               status === "live" && turn?.running === true && turn.stoppable
