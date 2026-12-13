@@ -212,6 +212,28 @@ export function throughReopenedList(box: ListBox): (page: Page) => Promise<Typed
   };
 }
 
+/** One play of the row of `box`: `@` and the query until the list shows their rows, then ↓, which
+ *  the list takes to move its highlight, and `i`, undone once. */
+export function throughListArrow(box: ListBox): (page: Page) => Promise<TypedRun> {
+  const opened = `@${QUERY}`;
+  return async (page) => {
+    const field = await listBox(page, box);
+    const list = refPicker(page);
+    const run = await typeThroughList(field, [
+      {
+        keys: opened,
+        until: async () => {
+          await expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS["@"]);
+          await page.keyboard.press("ArrowDown");
+        },
+      },
+      { keys: "i" },
+    ]);
+    expect(run.steps).toEqual([at(opened), at(`${opened}i`)]);
+    return run;
+  };
+}
+
 /** One play of the `/` list row: `/com` until the list shows both commands, End, then `p`, which
  *  narrows it, `Q`, which closes it, and `e`, undone once. */
 export async function throughSlashList(page: Page): Promise<TypedRun> {

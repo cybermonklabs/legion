@@ -100,6 +100,7 @@ import {
   expectPlainRun,
   listBox,
   throughEmptiedList,
+  throughListArrow,
   throughReopenedList,
   throughSlashList,
   typeThroughList,
@@ -592,6 +593,19 @@ for (const box of ["comment", "agent live composer"] as const) {
   }) => {
     const run = await withinRunPause(browser, page, [[2, 3]], throughReopenedList(box));
     expect(run.readings).toEqual([at(`${opened} q #${QUERY}`), at(opened)]);
+  });
+
+  // An open list takes ↓ to move its highlight and prevents its default, so the caret stays and the
+  // typed run goes on across the key, in a play whose keys each came within a run's pause of the
+  // one before (`withinRunPause`). Native textarea editing and undo.
+  // SLOW(>=2s): opens the box's page, types until its list shows its rows, presses ↓, types once
+  // more and undoes once, in up to three plays.
+  test(`${box}: a typed run across an arrow key the open list takes is one undo step @webkit @firefox`, async ({
+    browser,
+    page,
+  }) => {
+    const run = await withinRunPause(browser, page, [[0, 1]], throughListArrow(box));
+    expect(run.readings).toEqual([at(`${opened}i`), at("")]);
   });
 }
 

@@ -90,7 +90,8 @@ import {
   takeHostEdits,
 } from "./textarea-edit";
 
-/** The keys that move the caret: each ends the typed run before it, unless an input method's. */
+/** The keys that move the caret: each ends the typed run before it, unless an input method's or
+ *  one a listener takes (`caretKey`). */
 const CARET_KEYS: Record<string, true> = {
   ArrowDown: true,
   ArrowLeft: true,
@@ -273,6 +274,10 @@ class BoxHistory {
   private before: TextRange | undefined;
   /** Where the box's last change left its selection. */
   private changed: TextRange;
+  /** A caret key pressed since the box's last key, input, drop or focus. Whether it moved the
+   *  caret is known only once its dispatch is over: a listener that takes the key, such as an open
+   *  picker's arrow, prevents its default, and the caret stays (`endCaretKey`). */
+  private caretKey: KeyboardEvent | undefined;
   /** An input method is composing in the box, from its `compositionstart` to its
    *  `compositionend`. */
   private composing = false;
@@ -326,6 +331,14 @@ class BoxHistory {
     ) {
       sharedModels.delete(this.draft);
     }
+  }
+
+  /** Ends the typed run at the caret key pressed before the event being heard, unless a listener
+   *  took that key. */
+  private endCaretKey(): void {
+    const key = this.caretKey;
+    this.caretKey = undefined;
+    if (key !== undefined && !key.defaultPrevented) this.model.history.close();
   }
 
   /** A host's whole-draft write supersedes earlier noted edits; edits noted after it start from
@@ -492,6 +505,7 @@ class BoxHistory {
 
   private readonly keyDown = (event: Event) => {
     const key = event as KeyboardEvent;
+    this.endCaretKey();
     this.pressed = key;
     this.endDrop();
     this.look();
@@ -502,7 +516,7 @@ class BoxHistory {
       this.answer(action);
       return;
     }
-    if (CARET_KEYS[key.key] === true && !inputMethodKey(key)) this.model.history.close();
+    if (CARET_KEYS[key.key] === true && !inputMethodKey(key)) this.caretKey = key;
   };
 
   /** A key's input comes right after its `keydown`, ahead of every key event after it, so no input
@@ -514,6 +528,7 @@ class BoxHistory {
 
   private readonly beforeInput = (event: Event) => {
     if (this.writing) return;
+    this.endCaretKey();
     const type = event instanceof InputEvent ? event.inputType : "";
     const drop = DROP_INPUTS[type] === true ? this.drop : undefined;
     if (drop === undefined) this.endDrop();
@@ -543,6 +558,7 @@ class BoxHistory {
 
   private readonly input = (event: Event) => {
     if (this.writing) return;
+    this.endCaretKey();
     const key = this.pressed;
     this.pressed = undefined;
     const type = event instanceof InputEvent ? event.inputType : "";
@@ -603,6 +619,7 @@ class BoxHistory {
    *  the browser moves the selection to the drop point or changes the text. A drop the page
    *  cancels changes nothing, and its record makes no step. */
   private readonly dropped = () => {
+    this.endCaretKey();
     this.endDrop();
     this.look();
     this.drop = { found: selectionOf(this.node), group: ++groups, recorded: false };
@@ -654,6 +671,7 @@ class BoxHistory {
    *  other element's focus between (`blurred`, `focusElsewhere`), or one an engine gives a box a
    *  commit re-inserted with no blur before it. */
   private readonly focus = (event: Event) => {
+    this.endCaretKey();
     this.look(this.drop);
     if (!this.focused || (event instanceof FocusEvent && event.relatedTarget !== null)) {
       this.focusMoved();

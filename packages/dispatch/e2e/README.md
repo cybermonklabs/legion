@@ -1208,6 +1208,7 @@ Column widths and scroll containment in each host: `markdown-table-width`'s each
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Native textarea editing and undo: the tagged rows of `textarea-undo`, in which each box's own undo history (`web/src/features/conversation/textarea-history.ts`) answers this engine's keys and editing events, and the rows assert text and, where checked, caret or selection after edits and undo.
 They cover a typed run and what ends one, a pick, a list Tab over a selection, a quote, an attachment's reference, two boxes of one draft, a write of the whole draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
+An arrow key that an open list takes moves no caret, so the typed run goes on across it.
 The undo of a pick, a list Tab, a quote into an already drawn box or an attachment's reference puts back the text and the selection the box held just before it.
 The redo of a pick with text after it, and of a list Tab, puts back the selection the step left, in its direction.
 A delivery-mode pick between words leaves the caret at the end of the box; undo puts back the token and the caret after it, and redo the end of the box, also when the native edit command is unavailable.
@@ -1489,6 +1490,7 @@ Column widths and scroll containment in each host: `markdown-table-width`'s each
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Native textarea editing and undo: the tagged rows of `textarea-undo`, in which each box's own undo history (`web/src/features/conversation/textarea-history.ts`) answers this engine's keys and editing events, and the rows assert text and, where checked, caret or selection after edits and undo.
 They cover a typed run and what ends one, a pick, a list Tab over a selection, a quote, an attachment's reference, two boxes of one draft, a write of the whole draft, and a page that changes between two keys: a list, a refusal line, a reference, a read mark, a turn, or a read that folds, hides or moves a node.
+An arrow key that an open list takes moves no caret, so the typed run goes on across it.
 The undo of a pick, a list Tab, a quote into an already drawn box or an attachment's reference puts back the text and the selection the box held just before it.
 The redo of a pick with text after it, and of a list Tab, puts back the selection the step left, in its direction.
 A delivery-mode pick between words leaves the caret at the end of the box; undo puts back the token and the caret after it, and redo the end of the box, also when the native edit command is unavailable.
