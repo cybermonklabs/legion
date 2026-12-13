@@ -7,15 +7,13 @@ name: CI job envoy-infra-go
 # Each caller keeps `needs: changes` and the `if:` that decides whether its job runs.
 # The proof job runs only for envoy-infra-build with complete component-input coverage planned.
 # The share jobs use one file because ci.yaml already calls as many reusable workflows as
-# .github/scripts/check-workflow-files.sh allows it
-# (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+# .github/scripts/check-workflow-files.sh allows it.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # envoy-infra-build checks the module's format, vets it as linux and as darwin compile it,
 # runs its unit tests under the race detector and proves its quoted GCP test fixtures with one
@@ -97,7 +95,7 @@ jobs:
       # versions, so a run whose module files main has already filled restores an entry built from
       # the same versions. The live step below is a Bazel run, whose test binaries Bazel's caches
       # hold; the host go its tests run reads this entry.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -123,7 +121,6 @@ jobs:
       # Only what the natslive tag adds: envoy-infra-build runs core, seed and gcp's untagged tests
       # under -race, so the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
       - name: Live tests of envoy-infra against nats-server (natslive)
-        # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
@@ -170,7 +167,7 @@ jobs:
       # go-envoy-infra, the entry envoy-infra-go restores, under the same key: ci-caches.yaml's
       # envoy-infra job fills it with both vets, the host go builds of the two vet targets below.
       # The race tests are a Bazel run, whose objects Bazel's caches hold.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -222,7 +219,6 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       # Read the selector's plan to identify selected legs and coverage of both component-input targets.
       # An unreadable or invalid plan returns refused and fails this producer job.
-      # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
       - id: component-plan
         name: Read whether this run selected the complete component-input tests
         if: ${{ !cancelled() }}
