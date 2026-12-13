@@ -200,7 +200,7 @@ func (r *basisSeedRig) execute(payload record.OutboxPayload) {
 // basisSeedPending is the pending-basis seed a registration of the root's pending step queues.
 func basisSeedPending(generation uint64) record.PendingBasisSeed {
 	return record.PendingBasisSeed{Step: record.DesignStepSpec, ArtifactID: basisSeedRootDoc, BasisArtifactID: basisSeedDoc, BasisVersion: 4,
-		Ask: "ask-100", Generation: generation, RegisteredAt: basisSeedBasis(4).RegisteredAt}
+		Ask: "ask-100", Generation: generation, RegisteredAt: basisSeedBasis(4).RegisteredAt, Ancestor: basisSeedAncestor}
 }
 
 // The pending-basis seed reads Dispatch's state of the ancestor's document and of its issue, and
@@ -666,7 +666,7 @@ func TestAnEventReadsDispatchOnlyThroughTheSeedOfEachStepItCues(t *testing.T) {
 			Session: "session-architect", RegisteredAt: basisSeedApprovedAt.Add(time.Hour)}
 	}
 	waiting := record.PendingBasisSeed{Step: record.DesignStepSpec, ArtifactID: basisSeedRootDoc, BasisArtifactID: cueDoc, BasisVersion: 4, Ask: cueAsk,
-		Generation: 1, RegisteredAt: basis(4).RegisteredAt}
+		Generation: 1, RegisteredAt: basis(4).RegisteredAt, Ancestor: cueAncestor}
 	for _, tc := range []struct {
 		name string
 		fact intake.Fact
@@ -1000,7 +1000,8 @@ func TestABasisOnAnotherProjectIsReadAtTheTick(t *testing.T) {
 			payload: fmt.Sprintf("%+v", &record.GateSeed{ArtifactID: "artifact-209", Step: record.DesignStepSpec, Version: 4, Generation: 1})},
 		{issue: pending, kind: string(record.OutboxKindPendingBasisSeed),
 			payload: fmt.Sprintf("%+v", &record.PendingBasisSeed{Step: record.DesignStepSpec, ArtifactID: "artifact-210", BasisArtifactID: "artifact-1564", BasisVersion: 5,
-				Ask: "ask-1564", Generation: 2, RegisteredAt: basisOfAnotherProject(askingOther, "artifact-1564", 5).RegisteredAt})},
+				Ask: "ask-1564", Generation: 2, RegisteredAt: basisOfAnotherProject(askingOther, "artifact-1564", 5).RegisteredAt,
+				Ancestor: basisOfAnotherProject(askingOther, "artifact-1564", 5).Issue})},
 	}
 	if !reflect.DeepEqual(seeds, want) {
 		t.Fatalf("the seeds the tick queued = %+v, want one gate seed for the step open on %s and one pending-basis seed for the step waiting on %s, and none on LEGION-100: %+v",
