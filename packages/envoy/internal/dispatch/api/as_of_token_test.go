@@ -142,7 +142,7 @@ func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 				continue
 			}
 			if !slices.ContainsFunc(reads[successor], func(listed asOfRead) bool { return listed.target == linked }) {
-				reads[successor] = append(reads[successor], asOfRead{target: linked, removed: read.removed, missing: read.missing})
+				reads[successor] = append(reads[successor], asOfRead{target: linked, missing: read.missing})
 			}
 		}
 	}
