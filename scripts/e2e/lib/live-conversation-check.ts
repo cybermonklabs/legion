@@ -1041,6 +1041,56 @@ export function dispatchLogRefusals(log: string): string[] {
   );
 }
 
+/** A row of the thread as a watch of it read the row at one change: its id and its words. */
+export type WatchedRow = { id: string; text: string };
+
+/** A change at which a watch of the thread found one marker's words in more than one row. */
+export type DoubledMarker = { change: number; at: number; marker: string; ids: string[] };
+
+/**
+ * A watch of the thread's rows for `markers`: the changes it saw, the most rows each marker's
+ * words stood in at any one change (`seen`), and each change at which they stood in more than one.
+ */
+export type RowWatch = {
+  markers: readonly string[];
+  changes: number;
+  seen: Record<string, number>;
+  doubled: DoubledMarker[];
+};
+
+/** Records in `watch` its `change`th change, `at` ms into it, at which the thread drew `rows`. */
+export function noteWatchedRows(
+  watch: RowWatch,
+  change: number,
+  at: number,
+  rows: readonly WatchedRow[]
+): void {
+  watch.changes += 1;
+  for (const marker of watch.markers) {
+    const ids = rows.filter((row) => row.text.includes(marker)).map((row) => row.id);
+    watch.seen[marker] = Math.max(watch.seen[marker] ?? 0, ids.length);
+    if (ids.length > 1) watch.doubled.push({ change, at, marker, ids });
+  }
+}
+
+/**
+ * What is wrong with `watch`: one that saw no change observed nothing, one that never read a row
+ * of a marker of `drawn` says nothing of that marker, and each doubled marker is a row drawn beside
+ * another of its words.
+ */
+export function rowWatchProblems(watch: RowWatch, drawn: readonly string[]): string[] {
+  return [
+    ...(watch.changes === 0 ? ["the thread watch saw no change of the thread's rows"] : []),
+    ...drawn.flatMap((marker) =>
+      (watch.seen[marker] ?? 0) === 0 ? [`the thread watch never read a row of ${marker}`] : []
+    ),
+    ...watch.doubled.map(
+      ({ change, at, marker, ids }) =>
+        `${marker} drawn in rows ${ids.join(", ")} at once, at change ${change} (${Math.round(at)} ms into the watch)`
+    ),
+  ];
+}
+
 /** Every string in a wire value, decoded, so a guard reads words rather than JSON escapes. */
 function stringLeaves(value: unknown): string {
   if (typeof value === "string") return value;

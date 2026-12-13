@@ -6,6 +6,7 @@ import {
   isAgentStreamTurnFrame,
 } from "@legion/contracts";
 import type { BrowserType, Page, Route } from "@playwright/test";
+import { noteWatchedRows, type RowWatch } from "./live-conversation-check";
 import {
   type Budget,
   blocks,
@@ -16,6 +17,9 @@ import {
   WaitTimeout,
   waitFor,
 } from "./live-conversation-runtime";
+
+/** The page's binding a row watch reports each change of the thread through (`watchRows`). */
+const rowWatchBinding = "__liveConversationRowWatch";
 
 const require = createRequire(new URL("../../../packages/dispatch/package.json", import.meta.url));
 const { chromium }: { chromium: BrowserType } = require("@playwright/test");
@@ -216,6 +220,8 @@ export class ConversationPage {
   olderDispatch = false;
   private document = 0;
   private readonly foldedBodies = new Map<string, string>();
+  private rowWatch: RowWatch | undefined;
+  private rowWatchBound = false;
 
   constructor(
     page: Page,
@@ -937,6 +943,54 @@ export class ConversationPage {
         checkedAbove: insertions.slice(from).some((row) => row.aboveSend && row.window !== null),
       };
     }, from);
+  }
+
+  /**
+   * Watch the thread's rows from now until this document ends: at each change of them (a row
+   * added, removed or renamed, or its words changed), the page reads every drawn row's id and
+   * words in the same task and hands them over, and the watch records which rows held each of
+   * `markers` then (`noteWatchedRows`). `endRowWatch` answers what the watch saw.
+   */
+  async watchRows(markers: readonly string[]): Promise<void> {
+    if (!this.rowWatchBound) {
+      await this.page.exposeBinding(rowWatchBinding, (_source, reported: unknown) => {
+        const watch = this.rowWatch;
+        const { change, at, rows } = fields(reported);
+        if (watch === undefined || typeof change !== "number" || typeof at !== "number") return;
+        const read = blocks(rows).map((row) => ({ id: text(row.id), text: text(row.text) }));
+        noteWatchedRows(watch, change, at, read);
+      });
+      this.rowWatchBound = true;
+    }
+    this.rowWatch = { markers, changes: 0, seen: {}, doubled: [] };
+    await this.page.getByTestId("agent-thread").evaluate((thread, binding) => {
+      const report = Reflect.get(window, binding) as
+        | ((change: unknown) => Promise<void>)
+        | undefined;
+      const start = performance.now();
+      let change = 0;
+      new MutationObserver(() => {
+        change += 1;
+        const rows = Array.from(thread.querySelectorAll("[data-message-id]")).flatMap((row) =>
+          row.getClientRects().length === 0
+            ? []
+            : [{ id: row.getAttribute("data-message-id") ?? "", text: row.textContent ?? "" }]
+        );
+        void report?.({ change, at: performance.now() - start, rows });
+      }).observe(thread, {
+        attributeFilter: ["data-message-id"],
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
+    }, rowWatchBinding);
+  }
+
+  /** The watch `watchRows` started, which it ends here, or undefined where none ran. */
+  endRowWatch(): RowWatch | undefined {
+    const watch = this.rowWatch;
+    this.rowWatch = undefined;
+    return watch;
   }
 
   /**

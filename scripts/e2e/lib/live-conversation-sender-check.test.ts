@@ -11,9 +11,12 @@ import {
   literalTagsExposed,
   MainReference,
   misplacedAmongRows,
+  noteWatchedRows,
   problems,
+  type RowWatch,
   referenceProblems,
   replayedRowIds,
+  rowWatchProblems,
   type SendTake,
   stillUndrawn,
   takePlaceInversions,
@@ -1258,4 +1261,40 @@ test("Dispatch's log refuses errors, agent warnings and 4xx or 5xx answers", () 
   ]) {
     expect(dispatchLogRefusals([...quiet, refusal].join("\n"))).toEqual([refusal]);
   }
+});
+
+test("The copied-row watch refuses a copy drawn beside its original, and a watch that read nothing", () => {
+  const markers = ["CONVERSATION-CTX-VISIBLE", "CONVERSATION-CTX-NOTE"];
+  const watch = (): RowWatch => ({ markers, changes: 0, seen: {}, doubled: [] });
+  const prompt = { id: "u1797136344918", text: "CONVERSATION-COPIED-PROMPT-2" };
+  const original = {
+    id: "e:omp:3f3a87f9",
+    text: "Oh My Pi plug-in or hook context:CONVERSATION-CTX-VISIBLE",
+  };
+  const copy = { id: "e:omp:41f58295", text: original.text };
+  const note = { id: "e:omp:58f833e7", text: "Oh My Pi context notes:CONVERSATION-CTX-NOTE" };
+
+  const beside = watch();
+  noteWatchedRows(beside, 1, 12.2, [prompt, original, note]);
+  noteWatchedRows(beside, 2, 140.4, [prompt, original, copy, note]);
+  noteWatchedRows(beside, 3, 151, [prompt, copy, note]);
+  expect(rowWatchProblems(beside, markers)).toEqual([
+    "CONVERSATION-CTX-VISIBLE drawn in rows e:omp:3f3a87f9, e:omp:41f58295 at once, at change 2 (140 ms into the watch)",
+  ]);
+
+  const inPlace = watch();
+  noteWatchedRows(inPlace, 1, 12.2, [prompt, original, note]);
+  noteWatchedRows(inPlace, 2, 151, [prompt, copy, note]);
+  expect(rowWatchProblems(inPlace, markers)).toEqual([]);
+  expect(inPlace.seen).toEqual({ "CONVERSATION-CTX-VISIBLE": 1, "CONVERSATION-CTX-NOTE": 1 });
+
+  const blind = watch();
+  noteWatchedRows(blind, 1, 12.2, [prompt, { ...copy, text: "" }, { ...note, text: "" }]);
+  expect(rowWatchProblems(blind, markers)).toEqual([
+    "the thread watch never read a row of CONVERSATION-CTX-VISIBLE",
+    "the thread watch never read a row of CONVERSATION-CTX-NOTE",
+  ]);
+  expect(rowWatchProblems(watch(), [])).toEqual([
+    "the thread watch saw no change of the thread's rows",
+  ]);
 });

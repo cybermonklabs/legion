@@ -4,7 +4,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import type { Subprocess } from "bun";
 import type { ConversationPage } from "./live-conversation-browser";
-import { type Check, checkPhase, failureStatus, type Report } from "./live-conversation-check";
+import {
+  type Check,
+  checkPhase,
+  failureStatus,
+  type Report,
+  rowWatchProblems,
+} from "./live-conversation-check";
 import {
   blocks,
   type Fields,
@@ -437,9 +443,11 @@ export async function copiedRowsScenario(
     }
     // The branch the copies start replaces the conversation the view holds: the frames of the
     // originals it drew belong to the conversation it leaves, so the live observation reads only
-    // the frames sent from here on, live or in the replay the view then asks for, and the thread
-    // itself for any original still drawn.
+    // the frames sent from here on, and the thread itself for any original still drawn. Between
+    // the prompt and the live observation's settling the watch reads the thread at each change,
+    // so a copy drawn beside its original before the view settles still shows.
     view.clearCapture();
+    await view.watchRows(copies.map(({ marker }) => marker));
     await promptWhenIdle(session, prompts[2], signal);
 
     const rows = await journal.read();
@@ -491,12 +499,23 @@ export async function copiedRowsScenario(
         baseline,
         cases,
         journal,
-        liveReplay: true,
+        // `main`'s plugin sends the new branch only in the replay the page asks for once the
+        // conversation is replaced; the head's live observation reads its live frames alone.
+        liveReplay: baseline,
         mode: "frame",
         phase: livePhase,
         scope: (all) => all,
         view,
       }))
+    );
+    const watch = view.endRowWatch();
+    evidence.watch = watch;
+    // Only the head's plugin sends these rows, so only its watch must have read each of them.
+    failures.push(
+      ...rowWatchProblems(
+        watch ?? { markers: [], changes: 0, seen: {}, doubled: [] },
+        baseline ? [] : copies.map(({ marker }) => marker)
+      )
     );
 
     // One card more than the replay keeps messages, so the session's ring holds none of the rows.

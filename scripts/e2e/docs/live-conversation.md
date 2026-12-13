@@ -385,9 +385,14 @@ It fails unless each case's row has a copy on that branch and its original is of
 Each row must be drawn once, under its sender with its words, in the new branch's order: the first prompt and reply, the second prompt, the copies, and the third prompt and its reply.
 Each copy is checked under its own entry id, and a second row or frame of a copy's words is its original drawn beside it.
 The live observation reads only the frames sent once the third prompt goes in, since the thread then leaves the conversation whose frames drew the originals, and reads the thread itself for any original still drawn.
-Those frames are the live ones and the replay the page asks for when the session replaces its conversation (`checkPhase`'s `liveReplay`), since `main`'s plugin sends the new branch only in that replay.
+On the head those frames are the live ones alone.
+The baseline's live observation, and no other phase, also reads the replay the page asks for when the session replaces its conversation (`checkPhase`'s `liveReplay`), since `main`'s plugin sends the new branch only in that replay.
 The driver then reloads and checks the same.
 It then writes 201 visible Envoy cards with no turn, opens the view again, and checks the same rows as [Event rows older than the replay](#event-rows-older-than-the-replay) checks its targets: absent from the opening replay, then each drawn once from the pages "Load earlier turns" reads, above every row the replay drew and in order, and again after a reload.
+From the third prompt until the live observation settles, a watch of the thread reads every drawn row's id and words at each change of the rows (a `MutationObserver` that hands each change to the driver, `ConversationPage.watchRows`).
+The case fails if at any change one copied row's words stand in more than one row, naming the change, its time into the watch and the rows' ids, if the watch saw no change, or, on the head, if it never read a row of each copied row's words.
+The case's report keeps what the watch saw (`watch`): its changes, the most rows each copied row's words stood in, and each change that found two.
+`The copied-row watch refuses a copy drawn beside its original, and a watch that read nothing` in [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts) feeds the watch's record (`noteWatchedRows`) a thread that holds an original and its copy at one change and requires the refusal, then one that holds the copy alone in its place, a watch that read no row of the words, and one that saw no change.
 The baseline builds the plugins from [main `47db6179`](https://github.com/cybermonklabs/legion/commit/47db61791228a58a99b917bcb3a630bedf5d3ede), which deploys the pin that makes these copies, and runs on that revision's web app and Dispatch.
 Its plugin sends no event, so each context row's copy is an omission (`omission witnessed`), while the prompts and the replies must each be drawn once and in order, live, after a reload and in the earlier turns; the control exits 1.
 A baseline of `--copied-rows` with another focused step names `--plugins-from`, since their baselines differ.
