@@ -32,6 +32,7 @@ import {
   type ReplacementConsequence,
   type TagAlone,
 } from "./html-paragraph.ts";
+import { HTML_SLASH_CLASS, SLASH_POSITIONS, type SlashPosition } from "./html-slash.ts";
 import { type HeadAnswer, MAIN_REFUSAL_CLASSES, type MainAnswer } from "./main-refusals.ts";
 import { BOUNDARY_MARKS, type BoundaryRange } from "./nel-boundary.ts";
 import { RENDERING_LIMIT_CLASS } from "./rendering-limit.ts";
@@ -74,6 +75,8 @@ export interface RecordResult {
   feffUnderscore?: FeffUnderscore;
   /** A list item whose first line is a closing HTML tag followed by another block. */
   closingTagItem?: ClosingTagItem;
+  /** Positions placed by the head's native HTML parser, never a text scan's matches. */
+  htmlSlash?: SlashPosition[];
   /** Each class main refuses by its own words: [class, field, main's answer, the head's]. */
   mainRefusals?: [string, string, MainAnswer, HeadAnswer][];
   /** A text within the store's 1 MiB bound: whether each revision's rendering is over it. */
@@ -155,6 +158,8 @@ export class Counts {
   dispatchUnknown: Record<string, number> = {};
   feff: Record<string, Record<FeffUnderscore | "texts", number>> = {};
   closingTagItem: Record<string, Record<ClosingTagItem | "texts", number>> = {};
+  htmlSlash: Record<string, number> = {};
+  htmlSlashOutcomes: Record<string, number> = {};
   mainRefusalTexts: Record<string, number> = {};
   mainRefusalFields: Record<string, number> = {};
   rendering: Record<
@@ -201,6 +206,17 @@ export class Counts {
       if (kind !== "uncompared" && label !== undefined) {
         const labelKey = `${key}\t${kind}\t${label}`;
         this.labels[labelKey] = (this.labels[labelKey] ?? 0) + 1;
+      }
+    }
+    if (result.text) {
+      for (const position of SLASH_POSITIONS) this.htmlSlash[`${group}\t${position}`] ??= 0;
+    }
+    for (const position of result.htmlSlash ?? []) {
+      const key = `${group}\t${position}`;
+      this.htmlSlash[key] = (this.htmlSlash[key] ?? 0) + 1;
+      for (const [field, kind] of result.outcomes) {
+        const outcome = `${key}\t${field}\t${kind}`;
+        this.htmlSlashOutcomes[outcome] = (this.htmlSlashOutcomes[outcome] ?? 0) + 1;
       }
     }
     if (result.blockCuts) {
@@ -491,6 +507,17 @@ export class Counts {
           `${group}\t${row.texts}\t${row.inClass}\t${row.afterHtml}\t${row.hits}\t${row.framing}\t${row.other}\t${row.outsideHits}\t${row.outsideDiffer}`
         );
       }
+    }
+    lines.push("", `${HTML_SLASH_CLASS}: texts by position`, "input class\tposition\ttexts");
+    for (const [key, texts] of byKey(this.htmlSlash)) lines.push(`${key}\t${texts}`);
+    if (Object.keys(this.htmlSlashOutcomes).length > 0) {
+      const sides = stage === 2 ? "base and head pmdoc" : "base pmdoc and head engine";
+      lines.push(
+        "",
+        `${HTML_SLASH_CLASS}: field outcomes, ${sides}`,
+        "input class\tposition\tfield\tkind\ttexts"
+      );
+      for (const [key, texts] of byKey(this.htmlSlashOutcomes)) lines.push(`${key}\t${texts}`);
     }
     if (!this.browser) return lines;
     const presenceRow = (group: string, counts: Presence) =>

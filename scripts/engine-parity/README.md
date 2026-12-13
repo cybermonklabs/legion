@@ -66,7 +66,7 @@ The report prints the pending count beside the three kinds, a column of its own 
 
 ### Input coverage
 
-The reference revision is `398b70c60159342a5175dc81bf6a27d3dfde8aac`.
+The reference revision N is the `main` commit merged into the head (`49c6a355c8d3758573cd917e23fd7599fdb0198b` at H46 `18c96ae3`).
 Every input is answered by that revision, not by a replacement expectation.
 
 | Input class | Read by | From |
@@ -88,6 +88,7 @@ Every input is answered by that revision, not by a replacement expectation.
 | The eight paired span rows of `pmdoc/testdata/display-html-provenance.json`, and a closed and an opening-alone span of each `data-proof` kind and of `data-dispatch="ask"` | set `inventories` | `required-inputs.ts` |
 | Check blocks with quoted or bare empty `program`, with and without `subject`, and absent/nonempty controls | set `inventories` | `required-inputs.ts` |
 | Browser-writer → Go-reader refusals | set `inventories` | `fixtures/projection-read-errors.jsonl` |
+| Unquoted-slash HTML values: every reader row, and every tree of both rollout sets with its seed Markdown as a separate text, as the shared file holds them at the head | set `inventories` | `fixtures/html-unquoted-slash-reader-rows.json`; `packages/proof-editor/tests/fixtures/html-unquoted-slash-trees.json` (`slash-inputs.ts`) |
 | Document-edit operations | set `operations`; `run.sh` | `OPERATIONS` in `collect-inputs.ts`; `run.sh` also applies `fixtures/html-replacement.jsonl` for the `<br>` class |
 
 An input a test builds only at run time is in the run only where a row above reads it.
@@ -313,6 +314,12 @@ A failed statement prints its SQLSTATE alone.
   For the texts in it, each caller field's outcome is counted, among them the display reads and the search snippet of each such line (`fact:feff_snippet_hits`, `api/feff_snippet_test.go`, `SearchSnippet` in latest display with the first word after the U+FEFF as the hit).
 - `closing-tag-list-item` (`closing-tag-item.ts`): the texts with a list item whose first line is a complete closing HTML tag followed by another block, such as `* </pre>\n  * Bravo\n`, split by how the two trees read it: `main` keeps the following block and the engine reads the tag and the later lines as one HTML block (CommonMark's type-7 HTML block, which runs to a blank line or the item's end), both keep the block, both absorb, or another reading.
   For the texts in it, each caller field's outcome is counted: every read's tree or refusal, the source facts, the writer's offsets and `display_exact`.
+- `html-unquoted-slash` (`html-slash.ts`): the texts whose native HTML source ranges at the head hold an opening tag with a later slash in an unquoted attribute value, such as `<img src=img/a.png>` or `<kbd a=//b>`.
+  Quoted values, first-character-only slashes, fenced code, code spans and escaped literal tags are not counted.
+  It prints text counts by position (mid-line, first line, block-path line) and each field's outcome per position; at stage 2 these are the server callers' answers at the base and the head.
+  Type-6 tags behind only `[]()` guards, and type-6 tags at a line's start, are also counted apart. A write that drops a guard can put the tag where its read-back opens block HTML; `read:written` records `ParseWritten` (and thus `ParseForWrite`) for upload and agent-write callers.
+  The source places are the parser's own (`html_ranges`, `api/html_ranges_test.go`, and the engine's syntax tree at stage 1), not a Markdown scanner's, and never appear in the counts-only output.
+  The native ranges are a classifier fact, not a caller answer, so their absence at a base with no engine is not a difference.
 - `code-block-after-html-block` (`snippet-fence.ts`): the texts where a code block the head's code reader reads (`text.CodeRanges`, which reads the editor parser's tree at H) holds a byte other than whitespace that no code block of `main`'s scanner covers, such as code after a fence that opens below a closed HTML comment block (where `main`'s scanner pairs the fences otherwise and covers only the fence lines); it compares the two revisions' `code_ranges` facts, so a stage-2 run (the production read's) counts it.
   For the search cut inside such a block it also compares `SearchSnippet` (latest display) at both revisions: the fact `snippet_fence_hits` (`api/snippet_fence_test.go`) picks, from the bytes alone, up to three headlines (the first non-blank line after each fence-marker line that follows a line opening with `<`, its first word as the hit), so both revisions answer the same hits.
   It prints per class the texts both revisions answered the facts for, those in the class, those of them after a line opening with `<`, their hits, the hits whose answers differ by code-block framing alone (with the fence lines dropped, one answer holds the other) and those that differ otherwise, and the hits and differing hits of texts outside the class.
@@ -361,6 +368,21 @@ all classes, distinct across classes	…
 
 `--explain` prints each class's first page's plan (`EXPLAIN`, which runs nothing) for review in place of the table; with the login in an INFRA pod, it shows production's own plans.
 
+## The unquoted-slash callers
+
+`bash scripts/engine-parity/slash-callers.sh --base <N> --head <H> --out <dir>` compares each caller's answer at N with the same caller's answer at H, not the engine with pmdoc.
+Run it in CI or builds-linux: it builds both revisions and runs their own packages and page modules, and reads no stored text.
+The inputs are every reader row of `fixtures/html-unquoted-slash-reader-rows.json` and every tree of the shared set file `packages/proof-editor/tests/fixtures/html-unquoted-slash-trees.json` (`htmlNodeTrees` and `literalTextTrees`), with its seed Markdown, read by `slash-inputs.ts` as the file stands at the head: nothing copies it or fixes its count, and `slash-rows.ts` fails where one of its inputs has no row.
+Each tree stays a tree; its Markdown is another input, never a replacement for it.
+
+The server answers are run.sh's stage-2 dumps: pmdoc at N beside pmdoc at H, each read, source fact, write and read-back.
+The browser answers come from each revision's own page modules under its DOM test preloads: the loaded engine's direct parse (soft breaks as spaces and as lines), `storedReading` for a text with no server tree, and `setMarkdown` in a read-only and in an editable editor (`VersionView`, `PriorityDescription`).
+`rows.jsonl` holds each input with both final answers of every caller and the head's position classes; `slash-rows.ts` compares canonical trees without block ids and prints each differing field with its rows.
+`server-report.txt`, the dumps and the browser logs stay beside it.
+For the `[]()`-guarded type-6 rows, `read:written` is `ParseWritten(markdown, nil)` at each revision: the parse and read-back that `ParseForWrite` makes.
+
+Run N against the unpatched head, N against the patched head, and the unpatched head against the patched head, each at a recorded commit, to separate the correction from the rest of the change.
+
 ## Files
 
 - `collect-inputs.ts`, `literals.ts`, `probe-trees.ts`: the input sets.
@@ -374,3 +396,4 @@ all classes, distinct across classes	…
 - `ops/docs_dump_test.go`: the document-edit operation dump, built in a copy of a revision's `internal/dispatch/docs`.
 - `html-paragraph.ts`: the tag-alone paragraph class; `table-row-line.ts`: the table-row line class; `main-refusals.ts`: the main-refusal classes and the mixed-build count; `mixed-inputs.ts`: the mixed build's inputs; `data-proof.ts`: the `data-proof` and `data-dispatch` tag classes; `closing-tag-item.ts`: the closing-tag list item class; `snippet-fence.ts`: the snippet-fence class; `rendering-limit.ts`: the 1 MiB rendering class.
 - `fixtures/projection-read-errors.jsonl`: the inherited browser-writer → Go-reader refusal rows; `projection-refusals.ts`: their per-row writer, read-back and reader answers.
+- `html-slash.ts`, `html-slash.test.ts`: the unquoted-slash class and its counts; `api/html_ranges_test.go`: its native source ranges; `slash-inputs.ts`: its constructed inputs (the shared set file and `fixtures/html-unquoted-slash-reader-rows.json`); `slash-callers.sh`, `slash-rows.ts`, `callers/web/browser-callers.ts`: each revision's final caller answers on those inputs.

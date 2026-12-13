@@ -47,6 +47,7 @@ import { createParityEngine, type JSONNode, readBlockSchema } from "./engine.ts"
 import { feffUnderscore } from "./feff-underscore.ts";
 import { htmlAfterBreak, htmlBlockLine } from "./html-after-break.ts";
 import { holdsStandaloneBR, type ReplacementConsequence, tagAlone } from "./html-paragraph.ts";
+import { htmlSlashPositions } from "./html-slash.ts";
 import { jsonlWriter, records } from "./jsonl.ts";
 import { type FieldAnswer, mainRefusals, mixedBuild } from "./main-refusals.ts";
 import { nelBoundaryRanges } from "./nel-boundary.ts";
@@ -145,6 +146,8 @@ interface DumpRecord {
   write?: Write;
   decode?: Refusal;
 }
+/** Facts a class finds its texts by (html-slash.ts), not a caller's answer: never compared. */
+const CLASS_FACTS = new Set(["html_ranges"]);
 interface Input {
   id: string;
   source: string;
@@ -848,10 +851,11 @@ function compareRecord(
       compareReads(input, reference.reads?.[name], candidate.reads?.[name], writeCheck),
     ]);
   }
-  const factNames = new Set([
-    ...Object.keys(reference.facts ?? {}),
-    ...Object.keys(candidate.facts ?? {}),
-  ]);
+  const factNames = new Set(
+    [...Object.keys(reference.facts ?? {}), ...Object.keys(candidate.facts ?? {})].filter(
+      (name) => !CLASS_FACTS.has(name)
+    )
+  );
   for (const name of [...factNames].sort()) {
     const field = `fact:${name}`;
     if (stage === 1 && name.startsWith("display_json_")) {
@@ -1124,6 +1128,7 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
           answers[countsOnly ? closedField(`read:${policy}`) : `read:${policy}`] = read;
         }
         for (const [name, fact] of Object.entries(record.facts ?? {})) {
+          if (CLASS_FACTS.has(name)) continue;
           answers[countsOnly ? closedField(`fact:${name}`) : `fact:${name}`] = fact;
         }
         return answers;
@@ -1146,6 +1151,8 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
         candidate.facts?.snippet_fence_hits?.value
       );
       if (fence) result.snippetFence = fence;
+      const slash = htmlSlashPositions(input.md, candidate.facts?.html_ranges?.value);
+      if (slash?.length) result.htmlSlash = slash;
     }
     const outcomes = compareRecord(input, reference, candidate);
     if (input.md !== undefined && specReference) {

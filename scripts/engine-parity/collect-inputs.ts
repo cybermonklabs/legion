@@ -8,6 +8,7 @@ import { jsonlWriter, records } from "./jsonl.ts";
 import { goStringLiterals, jsonInputs, tsStringLiterals } from "./literals.ts";
 import { firstSetTrees, linkTrees, twoMarkTrees } from "./probe-trees.ts";
 import { REQUIRED_TEXTS, requiredTrees } from "./required-inputs.ts";
+import { slashInputs } from "./slash-inputs.ts";
 import { testSources } from "./test-sources.ts";
 import { URL_END_CANDIDATES, URL_END_TREES, URL_END_WRITTEN } from "./url-end-inputs.ts";
 
@@ -275,6 +276,7 @@ function collectInventories(put: (input: Input) => void) {
   for (const { name, md } of URL_END_CANDIDATES) {
     put({ id: `probe:url-ends-candidate:${name}`, source: "probe:url-ends-candidate", md });
   }
+  for (const input of slashInputs(root)) put(input);
 }
 
 function run(args: string[]) {

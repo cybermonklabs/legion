@@ -29,6 +29,8 @@ export interface ReadPolicy {
   frontMatter?: boolean;
   /** Latest and Version trim block HTML's terminal line feeds; Body keeps its own HTML policy. */
   displayHTML?: boolean;
+  /** Only the host can return parser-native source places before schema conversion. */
+  syntaxOnly?: boolean;
 }
 
 const display: ReadPolicy = {
@@ -191,6 +193,7 @@ export async function createParityEngine(
     schema: strict.schema,
     read(markdown, policy) {
       if (policy.frontMatter === false) return { unsupported: "front matter off" };
+      if (policy.syntaxOnly) return { unsupported: "the headless entry gives no syntax tree" };
       minted = 0;
       try {
         const doc = editors[policy.typedBlocks].parseMarkdown(

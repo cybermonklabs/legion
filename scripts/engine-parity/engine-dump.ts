@@ -22,6 +22,7 @@ import {
   type ReadPolicy,
   type SoftBreaks,
 } from "./engine.ts";
+import { htmlRanges } from "./html-slash.ts";
 import { jsonlWriter, records } from "./jsonl.ts";
 import { serve } from "./serve.ts";
 
@@ -212,6 +213,16 @@ function textRecord(input: Input, markdown: string): Record<string, unknown> {
     }
   }
   if (only) return { id: input.id, source: input.source, reads };
+  const syntax =
+    "doc" in parsed && parsed.syntax !== undefined
+      ? parsed
+      : engine.kind === "host"
+        ? engine.read(
+            markdown,
+            { ...strict, typedBlocks: "none", mintIds: false, syntaxOnly: true },
+            true
+          )
+        : undefined;
   const facts: Record<string, unknown> = {
     tasks:
       "doc" in parsed ? { value: tasksOf(parsed.doc) } : { unsupported: "the strict read refuses" },
@@ -225,6 +236,10 @@ function textRecord(input: Input, markdown: string): Record<string, unknown> {
           }
         : { unsupported: "the engine gives no block starts" },
   };
+  facts.html_ranges =
+    syntax && "doc" in syntax && syntax.syntax !== undefined
+      ? { value: htmlRanges(syntax.syntax as Parameters<typeof htmlRanges>[0]) }
+      : { unsupported: "the engine gives no HTML source ranges" };
   const record: Record<string, unknown> = { id: input.id, source: input.source, reads, facts };
   if (written) record.write = written;
   return record;

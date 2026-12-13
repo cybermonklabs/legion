@@ -465,6 +465,7 @@ function identity(): Record<string, string> {
         "data-proof.ts",
         "feff-underscore.ts",
         "closing-tag-item.ts",
+        "html-slash.ts",
         "snippet-fence.ts",
         "rendering-limit.ts",
       ])
