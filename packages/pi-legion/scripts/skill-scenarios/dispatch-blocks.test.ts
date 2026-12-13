@@ -240,10 +240,11 @@ const WITHOUT_REQUEST = "func (s *server) writeHandlerError(w http.ResponseWrite
 // docs glue it built with, so a case whose commit cannot build the program would read as one
 // another parser answered; or a parser, built or kept, that another commit stamped than the one it
 // is opened for, or that names another glue's or docs glue's form than the one its module declares.
-// The module declares what the ask-state, coverage and block-id glues read, which have no form for
-// a package that declares none of it, so the selector chooses a form of each and Go runs. The
-// control is this repository's envoy module, which the tests build the program in and which
-// declares writeHandlerError with the request and the four names DOCS_NAMES lists.
+// The module declares what the ask-state, coverage, ask-comparison and block-id glues read,
+// which have no form for a package that declares none of it, so the selector chooses a form of
+// each and Go runs. The control is this repository's envoy module, which the tests build the
+// program in and which declares writeHandlerError with the request and the four names DOCS_NAMES
+// lists.
 test(
   "a module the program does not build against is a rig error naming the build's error",
   ...rowWithLimit(() => {
@@ -252,7 +253,7 @@ test(
     mkdirSync(docs, { recursive: true });
     writeFileSync(
       path.join(docs, "ask.go"),
-      "package docs\nfunc servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }\nfunc keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }\nfunc requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }\n"
+      "package docs\nfunc servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }\nfunc keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }\nfunc requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }\nfunc refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error, fingerprint func(*pmdoc.Node) (string, error)) error { return nil }\n"
     );
     const pmdoc = path.join(module, "internal/dispatch/pmdoc");
     mkdirSync(pmdoc, { recursive: true });
