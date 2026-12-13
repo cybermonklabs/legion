@@ -1,7 +1,8 @@
 diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
+index caf1486..150b377 100644
 --- a/dev/lib/syntax.js
 +++ b/dev/lib/syntax.js
-@@ -57,29 +57,63 @@
+@@ -57,29 +57,63 @@ export function gfmFootnote() {
   */
  function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
    const self = this
@@ -16,21 +17,6 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
 -  // Find an opening.
 -  while (index--) {
 -    const token = self.events[index][1]
--
--    if (token.type === types.labelImage) {
--      labelStart = token
--      break
--    }
--
--    // Exit if we’ve walked far enough.
--    if (
--      token.type === 'gfmFootnoteCall' ||
--      token.type === types.labelLink ||
--      token.type === types.label ||
--      token.type === types.image ||
--      token.type === types.link
--    ) {
--      break
 +  // No footnote is defined, so `start` finds no call whatever the opening is. Every `]` in a
 +  // document would otherwise walk back over every `]` before it.
 +  //
@@ -57,7 +43,10 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
 +        labelStart = token
 +        break
 +      }
-+
+ 
+-    if (token.type === types.labelImage) {
+-      labelStart = token
+-      break
 +      // Exit if we’ve walked far enough.
 +      if (
 +        token.type === 'gfmFootnoteCall' ||
@@ -68,8 +57,17 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
 +      ) {
 +        break
 +      }
-+    }
-+
+     }
+ 
+-    // Exit if we’ve walked far enough.
+-    if (
+-      token.type === 'gfmFootnoteCall' ||
+-      token.type === types.labelLink ||
+-      token.type === types.label ||
+-      token.type === types.image ||
+-      token.type === types.link
+-    ) {
+-      break
 +    if (floor > 0 && index < floor) {
 +      // Nothing here: whatever the earlier scan stopped on holds for this `]` too.
 +      index = stop.index
@@ -84,7 +82,7 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
      }
    }
  
-@@ -99,7 +133,7 @@
+@@ -99,7 +133,7 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
        self.sliceSerialize({start: labelStart.end, end: self.now()})
      )
  
@@ -93,7 +91,7 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
        return nok(code)
      }
  
-@@ -113,6 +147,8 @@
+@@ -113,6 +147,8 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
  // To do: remove after micromark update.
  /** @type {Resolver} */
  function resolveToPotentialGfmFootnoteCall(events, context) {
@@ -102,20 +100,20 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
    let index = events.length
    /** @type {Token | undefined} */
    let labelStart
-@@ -129,6 +165,12 @@
-   }
+@@ -130,6 +166,12 @@ function resolveToPotentialGfmFootnoteCall(events, context) {
  
    assert(labelStart, 'expected `labelStart` to resolve')
-+
+ 
 +  const guard = context.parser.constructs.elementGuard
 +  const foldedPast = Boolean(guard && guard.null && context._elementGuardFrom !== undefined && context._elementGuardFrom > index)
 +  if (foldedPast) {
 +    for (const fold of guard.null) fold(events, context, true)
 +  }
- 
++
    // Change the `labelImageMarker` to a `data`.
    events[index + 1][1].type = types.data
-@@ -190,6 +232,7 @@
+   events[index + 3][1].type = 'gfmFootnoteCallLabelMarker'
+@@ -190,6 +232,7 @@ function resolveToPotentialGfmFootnoteCall(events, context) {
    ]
  
    events.splice(index, events.length - index + 1, ...replacement)
@@ -123,7 +121,7 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
  
    return events
  }
-@@ -200,7 +243,7 @@
+@@ -200,7 +243,7 @@ function resolveToPotentialGfmFootnoteCall(events, context) {
   */
  function tokenizeGfmFootnoteCall(effects, ok, nok) {
    const self = this
@@ -132,7 +130,7 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
    let size = 0
    /** @type {boolean} */
    let data
-@@ -281,7 +324,7 @@
+@@ -281,7 +324,7 @@ function tokenizeGfmFootnoteCall(effects, ok, nok) {
        effects.exit('chunkString')
        const token = effects.exit('gfmFootnoteCallString')
  
@@ -141,7 +139,7 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
          return nok(code)
        }
  
-@@ -333,6 +376,7 @@
+@@ -333,6 +376,7 @@ function tokenizeGfmFootnoteCall(effects, ok, nok) {
  function tokenizeDefinitionStart(effects, ok, nok) {
    const self = this
    const defined = self.parser.gfmFootnotes || (self.parser.gfmFootnotes = [])
@@ -149,7 +147,7 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
    /** @type {string} */
    let identifier
    let size = 0
-@@ -475,7 +519,8 @@
+@@ -475,7 +519,8 @@ function tokenizeDefinitionStart(effects, ok, nok) {
        effects.consume(code)
        effects.exit('definitionMarker')
  
@@ -159,7 +157,7 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
          defined.push(identifier)
        }
  
-@@ -556,3 +601,22 @@
+@@ -556,3 +601,22 @@ function tokenizeIndent(effects, ok, nok) {
        : nok(code)
    }
  }
@@ -183,9 +181,10 @@ diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
 +  return parser._gfmFootnoteIdentifiers
 +}
 diff --git a/lib/syntax.js b/lib/syntax.js
+index 5a8b1af..dae4020 100644
 --- a/lib/syntax.js
 +++ b/lib/syntax.js
-@@ -59,23 +59,49 @@
+@@ -59,23 +59,49 @@ export function gfmFootnote() {
   */
  function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
    const self = this;
@@ -202,11 +201,6 @@ diff --git a/lib/syntax.js b/lib/syntax.js
 -    const token = self.events[index][1];
 -    if (token.type === "labelImage") {
 -      labelStart = token;
--      break;
--    }
--
--    // Exit if we’ve walked far enough.
--    if (token.type === 'gfmFootnoteCall' || token.type === "labelLink" || token.type === "label" || token.type === "image" || token.type === "link") {
 -      break;
 -    }
 +  // No footnote is defined, so `start` finds no call whatever the opening is. Every `]` in a
@@ -228,7 +222,10 @@ diff --git a/lib/syntax.js b/lib/syntax.js
 +        labelStart = token;
 +        break;
 +      }
-+
+ 
+-    // Exit if we’ve walked far enough.
+-    if (token.type === 'gfmFootnoteCall' || token.type === "labelLink" || token.type === "label" || token.type === "image" || token.type === "link") {
+-      break;
 +      // Exit if we’ve walked far enough.
 +      if (token.type === 'gfmFootnoteCall' || token.type === "labelLink" || token.type === "label" || token.type === "image" || token.type === "link") {
 +        break;
@@ -238,7 +235,7 @@ diff --git a/lib/syntax.js b/lib/syntax.js
 +      // Nothing here: whatever the earlier scan stopped on holds for this `]` too.
 +      index = stop.index;
 +      labelStart = stop.labelStart;
-+    }
+     }
 +    self._gfmFootnoteCallStop = {
 +      seen: entryLength,
 +      index,
@@ -248,7 +245,7 @@ diff --git a/lib/syntax.js b/lib/syntax.js
    }
    return start;
  
-@@ -90,7 +116,7 @@
+@@ -90,7 +116,7 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
        start: labelStart.end,
        end: self.now()
      }));
@@ -257,7 +254,7 @@ diff --git a/lib/syntax.js b/lib/syntax.js
        return nok(code);
      }
      effects.enter('gfmFootnoteCallLabelMarker');
-@@ -103,6 +129,8 @@
+@@ -103,6 +129,8 @@ function tokenizePotentialGfmFootnoteCall(effects, ok, nok) {
  // To do: remove after micromark update.
  /** @type {Resolver} */
  function resolveToPotentialGfmFootnoteCall(events, context) {
@@ -266,19 +263,19 @@ diff --git a/lib/syntax.js b/lib/syntax.js
    let index = events.length;
    /** @type {Token | undefined} */
    let labelStart;
-@@ -113,6 +141,11 @@
-       labelStart = events[index][1];
+@@ -114,6 +142,11 @@ function resolveToPotentialGfmFootnoteCall(events, context) {
        break;
      }
-+  }
+   }
 +  const guard = context.parser.constructs.elementGuard;
 +  const foldedPast = Boolean(guard && guard.null && context._elementGuardFrom !== undefined && context._elementGuardFrom > index);
 +  if (foldedPast) {
 +    for (const fold of guard.null) fold(events, context, true);
-   }
++  }
    // Change the `labelImageMarker` to a `data`.
    events[index + 1][1].type = "data";
-@@ -163,6 +196,7 @@
+   events[index + 3][1].type = 'gfmFootnoteCallLabelMarker';
+@@ -163,6 +196,7 @@ function resolveToPotentialGfmFootnoteCall(events, context) {
    // The ending (`]`, properly parsed and labelled).
    events[events.length - 2], events[events.length - 1], ['exit', call, context]];
    events.splice(index, events.length - index + 1, ...replacement);
@@ -286,7 +283,7 @@ diff --git a/lib/syntax.js b/lib/syntax.js
    return events;
  }
  
-@@ -172,7 +206,7 @@
+@@ -172,7 +206,7 @@ function resolveToPotentialGfmFootnoteCall(events, context) {
   */
  function tokenizeGfmFootnoteCall(effects, ok, nok) {
    const self = this;
@@ -295,7 +292,7 @@ diff --git a/lib/syntax.js b/lib/syntax.js
    let size = 0;
    /** @type {boolean} */
    let data;
-@@ -246,7 +280,7 @@
+@@ -246,7 +280,7 @@ function tokenizeGfmFootnoteCall(effects, ok, nok) {
      if (code === 93) {
        effects.exit('chunkString');
        const token = effects.exit('gfmFootnoteCallString');
@@ -304,7 +301,7 @@ diff --git a/lib/syntax.js b/lib/syntax.js
          return nok(code);
        }
        effects.enter('gfmFootnoteCallLabelMarker');
-@@ -290,6 +324,7 @@
+@@ -290,6 +324,7 @@ function tokenizeGfmFootnoteCall(effects, ok, nok) {
  function tokenizeDefinitionStart(effects, ok, nok) {
    const self = this;
    const defined = self.parser.gfmFootnotes || (self.parser.gfmFootnotes = []);
@@ -312,7 +309,7 @@ diff --git a/lib/syntax.js b/lib/syntax.js
    /** @type {string} */
    let identifier;
    let size = 0;
-@@ -417,7 +452,8 @@
+@@ -417,7 +452,8 @@ function tokenizeDefinitionStart(effects, ok, nok) {
        effects.enter('definitionMarker');
        effects.consume(code);
        effects.exit('definitionMarker');
@@ -322,10 +319,12 @@ diff --git a/lib/syntax.js b/lib/syntax.js
          defined.push(identifier);
        }
  
-@@ -482,4 +518,20 @@
+@@ -482,4 +518,20 @@ function tokenizeIndent(effects, ok, nok) {
      const tail = self.events[self.events.length - 1];
      return tail && tail[1].type === 'gfmFootnoteDefinitionIndent' && tail[2].sliceSerialize(tail[1], true).length === 4 ? ok(code) : nok(code);
    }
+-}
+\ No newline at end of file
 +}
 +
 +/**
@@ -342,4 +341,4 @@ diff --git a/lib/syntax.js b/lib/syntax.js
 +    parser._gfmFootnoteIdentifierArray = defined;
 +  }
 +  return parser._gfmFootnoteIdentifiers;
- }
++}
