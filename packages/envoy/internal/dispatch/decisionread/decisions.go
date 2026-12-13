@@ -68,20 +68,20 @@ func TextSum(text string) string {
 //
 //   - Text, its words, and TextSHA256, their sum (TextSum). An agent's words are the decision's
 //     own (refs.DecisionWords), read off the block's text as the block index recorded it last
-//     (document_block_texts), so a reading it closes with is none of them. A decision whose
-//     document owes its block index is read off the document's newest version, whose markdown
-//     holds it as it stands (walker.changed). A person's words are the ask's question, from its
-//     row: the answer is the ask node's, and no other field restates it.
+//     (document_block_texts), so a reading it closes with is none of them. A block holding `[^`
+//     reads from its document version, whose definitions tell a call from literal text. A decision
+//     whose document owes its block index reads from the document's newest version (walker.changed).
+//     A person's words are the ask's question, from its row: the answer is the ask node's alone.
 //   - Kind, `person` for an ask and `agent` for a `decision` block, the node's shape whoever
 //     decided it; Heading, the ask's question or the decision's first paragraph; Ref, the node's
 //     own address; Asks, the ask an agent's decision settles (from_ask) or the ask itself; Unsure,
 //     true where its uncertainty is `high`.
 //   - Replaced, Kept and WaitingReview from the node: the newest kept_by tuple and the
 //     kept_text_sum value, beside decision_keeps' changed_version, and the newest decided_by
-//     tuple. waiting_review is true for an agent's decision - a `decision` block whose decided_by
-//     names a session, or names nobody - unless it is replaced or the kept sum is its sum as it
-//     stands. A block whose decided_by names a person is that person's decision (spec R4), which
-//     waits for no review whatever its Keep, as an ask never does.
+//     tuple. waiting_review is true for an agent's decision unless it is replaced or its kept sum
+//     is its current sum. Where the sums differ, the words at the Keep's changed_version, read by
+//     this build, can still agree: another renderer spells the same tree otherwise. A block whose
+//     decided_by names a person waits for no review whatever its Keep, as an ask never does.
 //   - ChangedVersion, the version that last changed the decision's own words (refs.DecisionWords),
 //     which a reading added, changed or removed under it does not move: the block's
 //     document_blocks.changed_version, walked back over its
@@ -625,6 +625,13 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 	decidedByPerson := decider != nil && decider.toKind == graphstore.KindPerson
 	decision.WaitingReview = decision.Kind == "agent" && !decidedByPerson && !decision.Replaced &&
 		(decision.Kept == nil || decision.Kept.TextSHA256 != decision.TextSHA256)
+	if decision.WaitingReview && decision.Kept != nil && node.keptVersion != nil && basis.held {
+		// A Keep stores its sum beside the version its words last changed in (api's
+		// keepDecisionNode), so this build's words at that version are the kept words in this
+		// build's spelling, whichever renderer spelled the stored sum.
+		same, _ := versions.sameWords(ctx, basis, *node.keptVersion)
+		decision.WaitingReview = !same
+	}
 	return decision, basis, nil
 }
 
@@ -766,6 +773,14 @@ func (w *walker) changed(ctx context.Context, node heldNode, isType func(blockTy
 		if text == nil {
 			return "", nil, false, false
 		}
+		if strings.Contains(*text, "[^") {
+			// A call is a reference only beside its definition, which the document holds outside
+			// the block, so the block is read where its version stands whole.
+			words, block, held, _, unreadable := fromMarkdown(node.texts[row].Version)
+			if held || unreadable || w.err != nil {
+				return words, block, held, unreadable
+			}
+		}
 		tree, err := pmdoc.ParseRendering(*text)
 		if err != nil {
 			return "", nil, false, true
@@ -802,7 +817,7 @@ func (w *walker) changed(ctx context.Context, node heldNode, isType func(blockTy
 			return answer, nil
 		}
 		if words, _, held, _ := fromRow(row); !held || words != answer.words {
-			return answer, nil
+			return answer, w.err
 		}
 		answer.version, answer.at = node.texts[row].Version, node.texts[row].At
 	} else {
@@ -815,7 +830,7 @@ func (w *walker) changed(ctx context.Context, node heldNode, isType func(blockTy
 			return answer, fmt.Errorf("the recorded text of block %q: %w", node.blockID, errUnreadable)
 		}
 		if !held {
-			return answer, nil
+			return answer, w.err
 		}
 		answer = changedWords{words: words, block: block, version: node.texts[row].Version, at: node.texts[row].At}
 	}
@@ -836,7 +851,7 @@ func (w *walker) changed(ctx context.Context, node heldNode, isType func(blockTy
 			return answer, nil
 		}
 		if words, _, held, _ := fromRow(next); !held || words != answer.words {
-			return answer, nil
+			return answer, w.err
 		}
 		answer.version, answer.at = node.texts[next].Version, node.texts[next].At
 		row = next

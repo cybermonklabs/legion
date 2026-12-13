@@ -54,8 +54,7 @@
  * Basic Multilingual Plane, a flag or a ZWJ sequence alone between two runs; a strong or emphasis
  * nested at the edge of another, whose only character stands beside a joined run; a byte-order
  * mark at a junction; five touching marks whose first strong closes after a literal tilde before
- * U+0085, held by its `readsBack` to its reading without the emphasis that opens on U+0085;
- * one-character words whose other run stands beside U+0085; and literal `$x$` under strong
+ * U+0085; one-character words whose other run stands beside U+0085; and literal `$x$` under strong
  * touching emphasis held with `_`. Where two runs of `*` touch, the readers join them, and the
  * writer must write the characters beside the joined run so that it closes the first mark and
  * opens the second for both readers. A row whose mark holds a U+0020 at its edge reads back with
@@ -142,14 +141,12 @@ const BLOCK_PATH: Readonly<Record<Block, readonly string[]>> = {
 /** A paragraph of `tests/fixtures/inline-writer-trees.json` or
  *  `tests/fixtures/inline-touching-edges.json`: its name, the block it stands in where that is not
  *  the document, its runs as the editor holds them, in order, and the reading both readers must
- *  give back. `readsBack`, where present, is the reading every writer's Markdown gives back
- *  instead: that reading less marks whose delimiter run stands right beside U+000B or U+0085. */
+ *  give back. */
 interface WriterTree {
   readonly name: string;
   readonly block?: Block;
   readonly runs: readonly TreeRun[];
   readonly reading: Reading;
-  readonly readsBack?: Reading;
 }
 
 /** The shared trees this file reads: the paragraphs of `characters that decode as U+FFFD are
@@ -340,14 +337,13 @@ beforeAll(async () => {
 
 /** Holds each of `rows`, the paragraphs of `set`, each built as its tree, to its reading: the tree
  *  itself first, so the writer is held only to the paragraph it is given, then the engine's
- *  reading of the headless writer's Markdown to `readsBack`, or else `reading`. Each failure names
- *  its row, with the writing and the reading. */
+ *  reading of the headless writer's Markdown. Each failure names its row, with the writing and the
+ *  reading. */
 function expectRowsReadBack(rows: readonly WriterTree[], set: string): void {
-  const built = rows.map(({ name, block, runs, reading, readsBack }) => ({
+  const built = rows.map(({ name, block, runs, reading }) => ({
     name,
     block,
     declared: reading,
-    readBack: readsBack ?? reading,
     doc: documentFromJSON(engine.schema, paragraphDocument(runs, block)),
   }));
 
@@ -357,10 +353,10 @@ function expectRowsReadBack(rows: readonly WriterTree[], set: string): void {
   });
   expect(inputs, `the input trees of ${set} that are not their declared paragraphs`).toEqual([]);
 
-  const misread = built.flatMap(({ name, block, doc, readBack }) => {
+  const misread = built.flatMap(({ name, block, doc, declared }) => {
     const written = engine.serializeMarkdown(doc);
     const reading = readingOf(engine.parseMarkdown(written), block);
-    return Bun.deepEquals(reading, readBack, true) ? [] : [{ name, written, reading }];
+    return Bun.deepEquals(reading, declared, true) ? [] : [{ name, written, reading }];
   });
   expect(
     misread,
@@ -502,10 +498,9 @@ test("touching and nested marks keep their marks at any junction", () => {
   // the second mark's words; and a mark whose only text is a delimiter character, touching another
   // mark, alone between letters, or a list item's only text; and chains of three and four touching
   // marks, backslashes, symbols alone between two runs and nested marks at a junction; five
-  // touching marks whose first strong closes before U+0085, held to its `readsBack`; a
-  // one-character word whose other run stands beside U+0085; and literal `$x$` under strong
-  // touching emphasis. Where two runs of `*` touch, the readers join them into one, which must
-  // close the first mark and open the second.
+  // touching marks whose first strong closes before U+0085; a one-character word whose other run
+  // stands beside U+0085; and literal `$x$` under strong touching emphasis. Where two runs of `*`
+  // touch, the readers join them into one, which must close the first mark and open the second.
   expectRowsReadBack(touchingEdges, "the touching and nested marks");
 });
 

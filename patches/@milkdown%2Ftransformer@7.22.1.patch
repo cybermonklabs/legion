@@ -1,8 +1,24 @@
 diff --git a/lib/index.js b/lib/index.js
-index aa0cf0da162c5e4d20568180115de410068f8da3..276696ef9663875f8b549c6de7a7c7194aa738d7 100644
+index aa0cf0da162c5e4d20568180115de410068f8da3..23395f5ed7e3c0a4214dd506cba2a8d75dc1db34 100644
 --- a/lib/index.js
 +++ b/lib/index.js
-@@ -344,7 +344,7 @@ var SerializerState = class extends Stack {
+@@ -260,10 +260,13 @@ var SerializerState = class extends Stack {
+ 							...prevRest,
+ 							children: [...prevChildren, ...currChildren]
+ 						};
+-						return nextChildren.slice(0, -1).concat(this.#maybeMergeChildren(next));
++						// Replace the last child rather than copy the whole list for each merge.
++						nextChildren[nextChildren.length - 1] = this.#maybeMergeChildren(next);
++						return nextChildren;
+ 					}
+ 				}
+-				return nextChildren.concat(child);
++				nextChildren.push(child);
++				return nextChildren;
+ 			}, []);
+ 			return node;
+ 		};
+@@ -344,7 +347,7 @@ var SerializerState = class extends Stack {
  			}
  			if (index < 0) return;
  			this.#openMarks.splice(index, 1);

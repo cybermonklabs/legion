@@ -27,7 +27,7 @@ func (s skip) has(name string) bool { return s.all || s.names[name] }
 // paragraph the renderer does not write (writtenChildren).
 
 // WrittenReadBack is a document a write makes rendered - the markdown the write stores it as -
-// and that markdown read back (ParseRendering). Every whole document a write makes is read back
+// and that markdown read back (ParseRenderingWithSyntax). Every whole document a write makes is read back
 // already, to refuse one that reads back otherwise (RefuseMisreadDocument), so ParseWritten hands
 // that reading to the write: a step of the same write that would read the same rendering again -
 // the task items its issue records, the blocks its advice counts - reads this tree instead of
@@ -38,6 +38,10 @@ func (s skip) has(name string) bool { return s.all || s.names[name] }
 type WrittenReadBack struct {
 	Markdown string
 	Tree     *Node
+	// Syntax is the parser's syntax tree of Markdown from the read that made Tree, under the
+	// read-back's strict policy, each place a byte offset into Markdown. It is shared with every
+	// other reader of that read (sharedReads): a caller that would change it changes a copy.
+	Syntax *SyntaxNode
 }
 
 func ReadBack(doc *Node) (*Node, error) {
@@ -152,10 +156,11 @@ func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
 	return readStored(doc, markdown)
 }
 
-// readStored reads the exact text a write stores, using the stored-markdown parser.
+// readStored reads the exact text a write stores, using the stored-markdown parser, with the
+// syntax tree from the same read.
 func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
-	back, err := ParseRendering(markdown)
-	return WrittenReadBack{Markdown: markdown, Tree: back}, renderedNesting(doc, err)
+	back, syntax, err := ParseRenderingWithSyntax(markdown)
+	return WrittenReadBack{Markdown: markdown, Tree: back, Syntax: syntax}, renderedNesting(doc, err)
 }
 
 // NewMisread names how after, which a write made from before, reads back otherwise where before

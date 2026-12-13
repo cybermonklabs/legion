@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -26,13 +25,11 @@ const censusMark = "pmdoc census: "
 const (
 	censusShardIndexEnv = "PMDOC_CENSUS_SHARD_INDEX"
 	censusShardCountEnv = "PMDOC_CENSUS_SHARD_COUNT"
-	censusHeavyEnv      = "PMDOC_CENSUS_HEAVY"
 )
 
-// censusShard selects every count-th text starting at index, or the heavy bodies alone.
+// censusShard selects every count-th text starting at index.
 type censusShard struct {
 	index, count int
-	heavy        bool
 }
 
 // TestTheCountedBuildReadsEveryTextAsThePlainBuild compares the same reads and writes in both
@@ -40,19 +37,15 @@ type censusShard struct {
 func TestTheCountedBuildReadsEveryTextAsThePlainBuild(t *testing.T) {
 	t.Parallel()
 	n := min(runtime.GOMAXPROCS(0), 4)
-	shards := make([]censusShard, n, n+1)
+	shards := make([]censusShard, n)
 	for i := range shards {
 		shards[i] = censusShard{index: i, count: n}
 	}
-	shards = append(shards, censusShard{count: 1, heavy: true})
 	outcomes := make([][2]map[string]string, len(shards))
 	var children sync.WaitGroup
 	start := func(arm int, name, binary string) {
 		for i, shard := range shards {
 			shardName := fmt.Sprintf("texts-%d-of-%d", shard.index+1, shard.count)
-			if shard.heavy {
-				shardName = "heavy-bodies"
-			}
 			children.Go(func() {
 				t.Run(name+"/"+shardName, func(t *testing.T) {
 					outcomes[i][arm] = runCensusChild(t, binary, shard)
@@ -105,8 +98,7 @@ func runCensusChild(t *testing.T, binary string, shard censusShard) map[string]s
 	out, stderr, err := testwait.RunChild(t, binary, 0, "^TestHeavyBodiesCountedHelper$",
 		countedModeEnv+"=census",
 		censusShardIndexEnv+"="+strconv.Itoa(shard.index),
-		censusShardCountEnv+"="+strconv.Itoa(shard.count),
-		censusHeavyEnv+"="+strconv.FormatBool(shard.heavy))
+		censusShardCountEnv+"="+strconv.Itoa(shard.count))
 	if err != nil {
 		t.Fatalf("census child: %v\n%s\n%s", err, out, stderr)
 	}
@@ -137,18 +129,11 @@ func writeCensus(t *testing.T) {
 	defer SetBlockIDGenerator(nil)
 	index, indexErr := strconv.Atoi(os.Getenv(censusShardIndexEnv))
 	count, countErr := strconv.Atoi(os.Getenv(censusShardCountEnv))
-	heavy, heavyErr := strconv.ParseBool(os.Getenv(censusHeavyEnv))
-	if indexErr != nil || countErr != nil || heavyErr != nil || index < 0 || index >= count ||
-		(heavy && count != 1) {
-		t.Fatalf("invalid census shard: index %q, count %q, heavy %q",
-			os.Getenv(censusShardIndexEnv), os.Getenv(censusShardCountEnv), os.Getenv(censusHeavyEnv))
+	if indexErr != nil || countErr != nil || index < 0 || index >= count {
+		t.Fatalf("invalid census shard: index %q, count %q", os.Getenv(censusShardIndexEnv), os.Getenv(censusShardCountEnv))
 	}
 	out := bufio.NewWriter(os.Stdout)
-	if heavy {
-		writeCensusHeavyBodies(t, out)
-	} else {
-		writeCensusTexts(t, out, index, count)
-	}
+	writeCensusTexts(t, out, index, count)
 	if err := out.Flush(); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +142,7 @@ func writeCensus(t *testing.T) {
 // writeCensusTexts visits fixtures in file order and corpus paths in lexical order within each
 // directory, so both builds give each shard the same texts.
 // It compares each text at its own size because no counted leaf runs a fixture or corpus
-// text at another size. writeCensusHeavyBodies compares heavy bodies at their leaves' sizes.
+// text at another size.
 func writeCensusTexts(t *testing.T, out *bufio.Writer, index, count int) {
 	t.Helper()
 	next := 0
@@ -192,30 +177,6 @@ func writeCensusTexts(t *testing.T, out *bufio.Writer, index, count int) {
 				t.Fatal(err)
 			}
 			text(path, string(markdown))
-		}
-	}
-}
-
-// writeCensusHeavyBodies compares each builder size that a counted leaf uses for the body.
-func writeCensusHeavyBodies(t *testing.T, out *bufio.Writer) {
-	t.Helper()
-	sizesByShape := make(map[string]map[int]struct{})
-	for _, leaves := range [][]countedShape{heavyBodyCapShapes(), heavyBodyParseShapes(), heavyBodyWriteShapes()} {
-		for _, leaf := range leaves {
-			sizes := sizesByShape[leaf.shape]
-			if sizes == nil {
-				sizes = make(map[int]struct{})
-				sizesByShape[leaf.shape] = sizes
-			}
-			sizes[leaf.sizes[0]] = struct{}{}
-			if !leaf.fixedSize {
-				sizes[leaf.sizes[1]] = struct{}{}
-			}
-		}
-	}
-	for _, shape := range heavybodies.Shapes() {
-		for _, size := range slices.Sorted(maps.Keys(sizesByShape[shape.Name])) {
-			censusText(t, out, shape.ID, strconv.Itoa(size), shape.Body(size))
 		}
 	}
 }

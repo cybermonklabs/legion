@@ -117,15 +117,25 @@ type ReadPolicy struct {
 	// Elements is the read's share of its write's element budget: the read weighs the syntax tree
 	// against it before it builds the document, refuses markdown past it (a Refusal of the kind
 	// "elements" whose Message is {"at": the byte offset that passed it}), and answers the weight
-	// (ReadResult.Elements). pmdoc's write budget reads with it.
+	// (ReadResult.Elements). A strict read also counts the blocks, lines, inline nodes, marks and
+	// table cells its parse makes as it goes, beside the nodes the write's earlier reads counted
+	// (ElementBudget.Nodes), stops the parse where that count passes twice the write's limit
+	// (ElementBudget.Limit), and otherwise answers its own count (ReadResult.GuardNodes). A stopped
+	// read then reads the lines up to the end of that line again without the count and answers that
+	// read's refusal of a block or typed block nested past its bound or of its weight, or else a
+	// Refusal whose Message is {"at": the byte offset where the parse stopped, "stopped": true}.
+	// pmdoc's write budget reads with it.
 	Elements *ElementBudget `json:"elements,omitempty"`
 }
 
-// ElementBudget is how many elements a read may make, and how many bytes its Markdown opens with
-// that the server wrote ahead of the caller's text, which make none.
+// ElementBudget is how many elements a read may make, how many bytes its Markdown opens with that
+// the server wrote ahead of the caller's text (which make none), the write's whole element limit,
+// and how many nodes the write's earlier parses already counted against the parse guard.
 type ElementBudget struct {
 	Remaining int `json:"remaining"`
 	Server    int `json:"server"`
+	Limit     int `json:"limit"`
+	Nodes     int `json:"nodes"`
 }
 
 // BlockSpan is where the block at Path, the child indices from the document down to it, stands
@@ -158,6 +168,8 @@ type ReadResult struct {
 	AskBlocks []AskBlock `json:"askBlocks,omitempty"`
 	// Elements is what the syntax tree weighs, when the read had an element budget.
 	Elements int `json:"elements,omitempty"`
+	// GuardNodes is how many nodes the parse guard counted while reading, when the read had a budget.
+	GuardNodes int `json:"guardNodes,omitempty"`
 }
 
 // AskBlock is one question block of a read: its id, and the uuid its copied_from names in its
@@ -178,6 +190,20 @@ type WriteResult struct {
 	// row or cell. A block that wrote nothing of its own stands empty where its next sibling
 	// begins, else where its previous sibling ends, else where its parent begins.
 	Blocks []BlockSpan `json:"blocks"`
+}
+
+type HTMLCommentResult struct {
+	Value    string `json:"value"`
+	ScanWork uint64 `json:"scanWork"`
+}
+
+// TableCodePipeFact uses the unexpanded document's table order and cell indexes, so a caller can
+// point at the same cell its row and column edits address.
+type TableCodePipeFact struct {
+	Table  int    `json:"table"`
+	Row    int    `json:"row"`
+	Column int    `json:"column"`
+	Code   string `json:"code"`
 }
 
 // SyntaxNode is a node of the mdast tree a read's remark plugins left. From and To are its place in
@@ -214,11 +240,13 @@ type SyntaxNode struct {
 }
 
 // SyntaxFacts are the facts of the syntax a parse records on a node from the tokens it read
-// (packages/proof-editor/src/syntax-facts.ts), each place in byte offsets: Resource on a link or a
-// picture written with an address, Fence and FenceLines on a fenced code block, CodeSpan on a code
-// span, Marker on a list item, Directive on a container directive, Label on a footnote definition
-// and a footnote reference (its `[^label]`), CellDelimiters on a table row, ContentStarts on a
-// block quote, a list and a footnote definition, and QuotePrefixes on the root.
+// (packages/proof-editor/src/syntax-facts.ts), each place in byte offsets and each column a count
+// of columns: Resource on a link or a picture written with an address, Fence and FenceLines on a
+// fenced code block, CodeSpan on a code span, Marker on a list item, Directive on a container
+// directive, Label on a footnote definition and a footnote reference (its `[^label]`),
+// CellDelimiters on a table row, ContentStarts on a block quote, a list and a footnote definition,
+// ContentColumns beside them and beside a container directive's own starts, ValueStarts and
+// ValueLeads on a code block and a code span, and QuotePrefixes on the root.
 type SyntaxFacts struct {
 	Resource   *ResourceFacts   `json:"resource,omitempty"`
 	Fence      *FenceFacts      `json:"fence,omitempty"`
@@ -227,6 +255,9 @@ type SyntaxFacts struct {
 	Marker     *ListMarkerFacts `json:"marker,omitempty"`
 	Directive  *DirectiveFacts  `json:"directive,omitempty"`
 	Label      *SyntaxSpan      `json:"label,omitempty"`
+	// Escapes is each character escape's backslash, recorded on the root by the tokenizer.
+	Escapes      []int              `json:"escapes,omitempty"`
+	InlineSource []InlineSourceFact `json:"inlineSource,omitempty"`
 	// CellDelimiters is where each `|` of a table row's line stands that the parser reads as a
 	// delimiter of the row's cells, in order: the header row's and each body row's, none for a row
 	// whose line holds no such `|`. The row's own place is the node's From and To.
@@ -244,15 +275,18 @@ type SyntaxFacts struct {
 	// directive. It is a column count, not an offset.
 	ContentColumns []int              `json:"contentColumns,omitempty"`
 	QuotePrefixes  []QuotePrefixFacts `json:"quotePrefixes,omitempty"`
-	// ValueStarts is where each line of a code block's code that starts with spaces or tabs starts
-	// past the code's own indentation, in line order, and ValueLeads how each starts, one for one.
+	// ValueStarts is where each run of a code block's or a code span's characters that the parser
+	// reads as one token (a line of a code block's code past its indentation, a code span's
+	// characters up to a line ending or backticks) and that starts with spaces or tabs starts, in
+	// order, and ValueLeads how each starts, one for one.
 	ValueStarts []int            `json:"valueStarts,omitempty"`
 	ValueLeads  []ValueLeadFacts `json:"valueLeads,omitempty"`
 }
 
-// ValueLeadFacts say how a line of a code block's code starts: Lead, the columns of spaces and
-// tabs it starts with as the parser counts them, and Rest, how many of those are the virtual
-// spaces left of a tab the code's indentation took only part of, which the code holds as spaces.
+// ValueLeadFacts say how a run of a code block's or a code span's characters starts: Lead, the
+// columns of spaces and tabs it starts with as the parser counts them, and Rest, how many of those
+// are the virtual spaces left of a tab the containers or the code's indentation took only part
+// of, which the code holds as spaces.
 // Both are column counts, not offsets.
 type ValueLeadFacts struct {
 	Lead int `json:"lead"`
@@ -270,6 +304,22 @@ type ResourceFacts struct {
 type SyntaxSpan struct {
 	Start int `json:"start"`
 	End   int `json:"end"`
+}
+
+// InlineSourceFact is a tokenizer's unresolved inline construct or attempted resource, including
+// attempts that produced no syntax node. All places count UTF-8 bytes.
+type InlineSourceFact struct {
+	Type     string `json:"type"`
+	Start    int    `json:"start"`
+	End      int    `json:"end"`
+	Marker   string `json:"marker,omitempty"`
+	Open     bool   `json:"open,omitempty"`
+	Close    bool   `json:"close,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	Image    bool   `json:"image,omitempty"`
+	LabelEnd *int   `json:"labelEnd,omitempty"`
+	Closed   bool   `json:"closed,omitempty"`
+	Defined  bool   `json:"defined,omitempty"`
 }
 
 // FenceFacts say whether a fenced code block's fence was closed.

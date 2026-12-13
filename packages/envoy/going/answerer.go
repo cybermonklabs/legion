@@ -115,9 +115,8 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		Bounds: loopBounds{Time: contracts.GoingRunWindow, Calls: contracts.GoingModelCallMax},
 		OnText: filter.Write,
 	})
-	// runErr is a callback's error or the context ending. The one callback the loop is given
-	// here is the filter's Write, whose error is emit's own, which run.send kept: that is the
-	// one error this run hands its caller, and it is handed back unwrapped.
+	// The writer's error belongs to the caller. A Markdown engine error belongs to the run
+	// instead: text already emitted stays emitted, followed by one fault, never a second Close.
 	if run.emitErr != nil {
 		return run.emitErr
 	}
@@ -130,6 +129,10 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	// end follows it.
 	if run.readErr != nil {
 		return run.readFault(ctx, run.readErr)
+	}
+	if runErr != nil && result.Fault == "" {
+		slog.Warn("going: the Markdown engine could not clear the answer", "error", runErr)
+		return run.send(Fault(contracts.GoingErrorAnswerFailed))
 	}
 	switch result.Fault {
 	case loopFaultTime:
@@ -148,10 +151,14 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		slog.Warn("going: the model service refused the run", "detail", result.Detail)
 		return run.send(Fault(contracts.GoingErrorAnswerFailed))
 	}
-	// The model answered, or it spent the call budget: either way what the filter cleared up to
-	// here is a whole answer - the budget is the budget - so the run ends through the filter's
-	// own Close and not with an error frame.
-	return filter.Close()
+	if err := filter.Close(); err != nil {
+		if run.emitErr != nil {
+			return run.emitErr
+		}
+		slog.Warn("going: the Markdown engine could not clear the answer", "error", err)
+		return run.send(Fault(contracts.GoingErrorAnswerFailed))
+	}
+	return nil
 }
 
 // answerRun is one run's own state: what the model has been given, what is left of the run's

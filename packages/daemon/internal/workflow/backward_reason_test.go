@@ -124,7 +124,7 @@ func TestABackwardMoveWhosePostDispatchWouldRefuseIsRefused(t *testing.T) {
 func TestABackwardMoveCheckedForAnotherPhaseIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, checked string }{
-		{"checked while the issue stood in reviewing", backwardMoveReason(phase.Reviewing, phase.Implementing, "the plan names the wrong table")},
+		{"checked while the issue stood in reviewing", backwardMoveReason(phase.Reviewing, phase.Implementing, claim.RoleTester, "the plan names the wrong table")},
 		{"never checked", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

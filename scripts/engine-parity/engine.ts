@@ -87,9 +87,17 @@ interface EngineHost {
   call(request: unknown): Record<string, unknown>;
 }
 
-/** A host answer that is no read or write answer ({error}) as the refusal it stands for. */
+/** A host answer as the run's shape: the host's refusal `{message, line?, kind?}` and its error
+ *  `{message, stack}` are each their message, so a refusal compares by its words as the headless
+ *  entry point's thrown message does. A head before the host's structured refusal answers the
+ *  message alone. */
 function hostAnswer<Answer>(answer: Record<string, unknown>): Answer | { refusal: string } {
-  if ("error" in answer) return { refusal: `host error: ${String(answer.error)}` };
+  const message = (value: unknown) =>
+    typeof value === "object" && value !== null && "message" in value
+      ? String(value.message)
+      : String(value);
+  if ("error" in answer) return { refusal: `host error: ${message(answer.error)}` };
+  if ("refusal" in answer) return { refusal: message(answer.refusal) };
   return answer as Answer;
 }
 

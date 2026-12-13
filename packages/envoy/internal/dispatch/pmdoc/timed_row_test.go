@@ -1,16 +1,17 @@
-// These rows use CPU time to detect a search in the standard library over the remaining text from
-// each opener: a strings.IndexByte search for ';' from each '&', and a strings.Index search for
-// `-->` from each `<!--`. No counter sees the bytes read inside those calls. The counted a_b&/Render
-// leaf detects the first repeated scan when it runs in pmdoc code.
+// These rows use CPU time to detect work that grows faster than its input where no counter sees
+// it: a search in the standard library over the remaining text from each opener (timedRows), and
+// the editor's engine, which runs in V8 behind the server's adapter (engineCostRows).
 
 package pmdoc
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime/debug"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -90,6 +91,10 @@ func runTimedRow(t *testing.T, testName string) {
 
 func runTimedRowChild(t *testing.T) {
 	t.Helper()
+	if mode := os.Getenv(countedSizeEnv); mode == "engine" || mode == "engine-control" {
+		runEngineCostChild(t, mode == "engine-control")
+		return
+	}
 	testName, shape, operation := os.Getenv(countedRowEnv), os.Getenv(countedShapeEnv), os.Getenv(countedOpEnv)
 	var row timedRow
 	for _, each := range timedRows[testName] {
@@ -143,4 +148,204 @@ func sizeText(size int) string {
 		return fmt.Sprintf("%d MiB", size>>20)
 	}
 	return fmt.Sprintf("%d KiB", size>>10)
+}
+
+// engineCostGrowth is the most CPU time a doubling of an engine cost row's input may take, as a
+// multiple of the CPU time of the size before it: about 2 for work in proportion to the input, and
+// 4 for work for each pair of units.
+const engineCostGrowth = 2.5
+
+// engineCostSamples is how many times a doubling that grew past engineCostGrowth is measured
+// again, both of its sizes, before it fails: a busy machine only adds to a sample, so the least of
+// each side is its work.
+const engineCostSamples = 3
+
+// engineCostRows holds each engine cost row's leaves, which its child finds by shape and
+// operation. Each leaf's operation calls the editor's engine through the server's adapter.
+var engineCostRows = map[string]func() []countedShape{
+	"TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText":                           delimiterAndOpenerShapes,
+	"TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds":                                 runsAndLabelsShapes,
+	"TestParseIsLinearInATableOfEscapedPipes":                                            escapedPipeTableShapes,
+	"TestParseIsLinearInFootnoteReferences":                                              footnoteReferenceShapes,
+	"TestBareURLShapesParseAndRenderLinearly":                                            bareURLShapes,
+	"TestUnclosedRawHTMLShapesParseAndRenderLinearly":                                    unclosedRawHTMLShapes,
+	"TestSearchSnippetIsLinearInItsSource":                                               searchSnippetShapes,
+	"TestHeavyBodiesAtTheBlockCapAreStoredOrRefusedWithinTheirStepsAndBytesPerCharacter": heavyBodyCapShapes,
+	"TestHeavyBodiesAtTheBlockCapParseInWorkProportionalToTheirLength":                   heavyBodyParseShapes,
+	"TestHeavyBodiesAtTheBodyCapParseAndEncodeInWorkProportionalToTheirLength":           heavyBodyWriteShapes,
+}
+
+// runEngineCostRow holds each leaf of the test's row by its CPU time (engineCostSeries), each in a
+// process of its own with one processor, as runTimedRow does, and then a control that the same
+// verdict must fail: the row's first leaf's operation called on every prefix of its input that is
+// a whole number of its smallest size, work that grows with the square of the input. A parse at
+// the cap refuses or stops at its first doubling, so a row that starts with one takes its first
+// rendering read for the control.
+func runEngineCostRow(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	row := t.Name()
+	shapes := engineCostRows[row]()
+	if len(shapes) == 0 {
+		t.Fatalf("no engine cost shapes for %q", row)
+	}
+	control := shapes[0]
+	for _, leaf := range shapes {
+		if control.operation == "parse at the cap" && leaf.operation == "read" {
+			control = leaf
+		}
+		name := strings.ReplaceAll(leaf.shape, "/", "∕")
+		// Go changes spaces to underscores, which would merge two URL spellings.
+		if strings.TrimSpace(name) != name {
+			name = strings.ReplaceAll(name, " ", "␠")
+		}
+		t.Run(name+"/"+leaf.operation, func(t *testing.T) {
+			t.Parallel()
+			runEngineCostChildOf(t, row, leaf, false)
+		})
+	}
+	t.Run("a quadratic control over each prefix", func(t *testing.T) {
+		t.Parallel()
+		runEngineCostChildOf(t, row, control, true)
+	})
+	runTimedRow(t, row)
+}
+
+// engineCostMark begins the line that proves the child judged its leaf.
+const engineCostMark = "engine cost row ran: "
+
+func runEngineCostChildOf(t *testing.T, row string, leaf countedShape, control bool) {
+	t.Helper()
+	out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestHeavyBodiesCountedHelper$",
+		countedModeEnv+"="+timedMode, countedRowEnv+"="+row, countedShapeEnv+"="+leaf.shape,
+		countedOpEnv+"="+leaf.operation, countedSizeEnv+"="+engineCostMode(control), "GOMAXPROCS=1")
+	for line := range strings.SplitSeq(out, "\n") {
+		if line = strings.TrimSpace(line); strings.Contains(line, "engine CPU: ") {
+			t.Log(line)
+		}
+	}
+	if err != nil || !strings.Contains(out, engineCostMark+engineCostMode(control)) {
+		t.Fatalf("%s, held by its CPU time through the engine (%v):\n%s%s", leaf.name, err, out, stderr)
+	}
+}
+
+func engineCostMode(control bool) string {
+	if control {
+		return "engine-control"
+	}
+	return "engine"
+}
+
+func runEngineCostChild(t *testing.T, control bool) {
+	t.Helper()
+	row, shape, operation := os.Getenv(countedRowEnv), os.Getenv(countedShapeEnv), os.Getenv(countedOpEnv)
+	shapes, ok := engineCostRows[row]
+	if !ok {
+		t.Fatalf("%s = %q names no engine cost row", countedRowEnv, row)
+	}
+	for _, leaf := range shapes() {
+		if leaf.shape != shape || leaf.operation != operation {
+			continue
+		}
+		failure := engineCostSeries(t, leaf, control)
+		switch {
+		case control && failure == "":
+			t.Fatalf("%s on each prefix of its input: the CPU verdict passed work that grows with the square of the input", leaf.name)
+		case control:
+			t.Logf("engine CPU: the verdict caught the quadratic control: %s", failure)
+		case failure != "":
+			t.Fatal(failure)
+		}
+		t.Log(engineCostMark + engineCostMode(control))
+		return
+	}
+	t.Fatalf("%s has no engine cost shape %q with operation %q", row, shape, operation)
+}
+
+// refusedAtItsBound reports whether err refuses the elements or the nesting a document makes: the
+// bound of the operation itself, at which a size series stops.
+func refusedAtItsBound(err error) bool {
+	var nesting nestingError
+	return errors.Is(err, ErrTooManyElements) || errors.As(err, &nesting)
+}
+
+// engineCostSeries measures the leaf's operation on the calling goroutine's thread clock, which
+// counts the engine's work, since the adapter runs a call on its caller's thread, and the
+// adapter's encoding and decoding of the call, and not another goroutine or a wait for a core
+// (cputest.MeasureThread). It starts at the leaf's smallest recorded size and doubles it while the
+// body stays within the most a document may hold (MaxDocumentBytes) and within the leaf's own end
+// (countedShape.seriesEnd), and answers the first doubling that cost more than engineCostGrowth
+// times the CPU time of the size before it, or "". Each run checks its operation's outcome. A
+// refusal for the elements or the nesting the document makes ends the series past the recorded
+// sizes, and fails it within them. A control calls the operation on each prefix of the input that
+// is a whole number of the smallest size, in turn.
+func engineCostSeries(t *testing.T, leaf countedShape, control bool) string {
+	t.Helper()
+	smallest := leaf.sizes[0]
+	if smallest <= 0 || leaf.sizes[1] < smallest {
+		t.Fatalf("%s: the recorded sizes %v must be positive and increasing", leaf.name, leaf.sizes)
+	}
+	measure := func(size int) (time.Duration, error) {
+		if control {
+			return engineCPU(t, leaf, size, smallest)
+		}
+		return engineCPU(t, leaf, size, size)
+	}
+	var previous time.Duration
+	previousSize := 0
+	for size := smallest; leaf.seriesEnd == 0 || size <= leaf.seriesEnd; size *= 2 {
+		_, characters, _ := leaf.prepare(t, size)
+		if characters > MaxDocumentBytes {
+			t.Logf("engine CPU: %s: the series ends before %d units, %d bytes, past the %d a document may hold", leaf.name, size, characters, MaxDocumentBytes)
+			return ""
+		}
+		cpu, capped := measure(size)
+		if capped != nil {
+			if size <= leaf.sizes[1] {
+				t.Fatalf("%s at its recorded size of %d units: %v", leaf.name, size, capped)
+			}
+			t.Logf("engine CPU: %s: the operation's own bound ends the series at %d units, %d bytes: %v", leaf.name, size, characters, capped)
+			return ""
+		}
+		for again := 1; previousSize > 0 && float64(cpu) > float64(previous)*engineCostGrowth && again < engineCostSamples; again++ {
+			if before, _ := measure(previousSize); before < previous {
+				previous = before
+			}
+			if after, _ := measure(size); after < cpu {
+				cpu = after
+			}
+		}
+		t.Logf("engine CPU: %s: %d units, %d bytes: %v", leaf.name, size, characters, cpu)
+		if previousSize > 0 && cpu > time.Duration(float64(previous)*engineCostGrowth) {
+			return fmt.Sprintf("%s: the CPU time grew %.2f times, from %v at %d units to %v at %d units, want at most %.1f times",
+				leaf.name, float64(cpu)/float64(previous), previous, previousSize, cpu, size, engineCostGrowth)
+		}
+		previous, previousSize = cpu, size
+	}
+	return ""
+}
+
+// engineCPU is the thread CPU time of one run of the leaf's operation on each input of a whole
+// number of step units up to size, which is one input where step is size. It answers the refusal
+// of the operation's own bound where one run met it.
+func engineCPU(t *testing.T, leaf countedShape, size, step int) (time.Duration, error) {
+	t.Helper()
+	var capped error
+	cpu := cputest.MeasureThread(func(runs int) func() {
+		var calls []func() countedResult
+		for range runs {
+			for end := step; end <= size; end += step {
+				_, _, call := leaf.prepare(t, end)
+				calls = append(calls, call)
+			}
+		}
+		return func() {
+			for _, call := range calls {
+				if result := call(); result.capped != nil {
+					capped = result.capped
+				}
+			}
+		}
+	})
+	return cpu, capped
 }

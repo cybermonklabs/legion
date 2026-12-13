@@ -679,9 +679,13 @@ func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *t
 	createReferenceAPIProject(t, handler, "TBU")
 	issue := createReferenceAPIIssue(t, handler, "TBU")
 	uploaded := uploadIssueDocument(t, handler, issue.Key, "unplaced-quoted-copies.md", document)
-	if stored := versionText(t, database, uploaded.ID, 1); stored != document {
-		t.Fatalf("the document's version 1 stores %d bytes that are not the %d bytes it was sent", len(stored), len(document))
+	// The upload stores the engine's spelling of the list, each item's marker `*`, and every read
+	// below reads that document.
+	stored := "* " + strings.ReplaceAll(document[len("- "):], "\n- ", "\n* ")
+	if version := versionText(t, database, uploaded.ID, 1); version != stored {
+		t.Fatalf("the document's version 1 stores %d bytes that are not the %d bytes of its writing", len(version), len(stored))
 	}
+	storedList := strings.TrimSuffix(stored, "\n")
 
 	ctx := context.Background()
 	ids := blockIDsByText(t, handler, uploaded.ID)
@@ -707,13 +711,13 @@ func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *t
 		if !held {
 			t.Fatalf("paragraph %d, %q, has no outermost container in the block index, which records no container for it, want the list", index, texts[index])
 		}
-		if outer != list {
+		if outer != storedList {
 			t.Fatalf("paragraph %d's outermost container is %d bytes, want the list, the document's %d bytes but its last newline",
-				index, len(outer), len(list))
+				index, len(outer), len(storedList))
 		}
 	}
 
-	placements := requestPlacements(t, list, texts)
+	placements := requestPlacements(t, storedList, texts)
 	unplaced := make([]bool, len(texts))
 	placedCount, unplacedCount := 0, 0
 	for index, placement := range placements {
@@ -741,14 +745,14 @@ func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *t
 		}
 	}
 
-	nested := footnoteParseOf(document, uploaded.ID, true).Nested
-	facts := mustContainerFacts(t, document)
+	nested := footnoteParseOf(stored, uploaded.ID, true).Nested
+	facts := mustContainerFacts(t, stored)
 	for index, text := range texts {
 		what := "placed"
 		if unplaced[index] {
 			what = "unplaced"
 		}
-		cuts, found := rangedPrefix(document, facts, nested, text)
+		cuts, found := rangedPrefix(stored, facts, nested, text)
 		if want := mainCuts(text, "  > "); !found || !slices.Equal(cuts, want) {
 			t.Fatalf("the parse gives paragraph %d, %q, the cuts %v (found %t), want %v, its item's and its quote's", index, text, cuts, found, want)
 		}

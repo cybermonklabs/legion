@@ -433,7 +433,11 @@ func TestACutReadsACodeSpanThatStartsBeforeATagAsCode(t *testing.T) {
 		t.Errorf("headlineTags(%q) = %+v, want the one comment [1, 17)", text, tags)
 	}
 	want := []cutSpan{{start: 0, end: 6}, {start: 9, end: 12, tag: true}, {start: 13, end: 18}}
-	if got := cutSpans(text); !slices.Equal(got, want) {
+	got, err := cutSpans(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
 		t.Errorf("cutSpans(%q) = %+v, want %+v", text, got, want)
 	}
 }

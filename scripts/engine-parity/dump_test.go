@@ -9,7 +9,7 @@ package pmdoc
 // registers the calls of one part of pmdoc's exported API; one that does not compile at a revision
 // is left out there, so this file runs unchanged at every revision, and what a revision lacks is
 // absent from its records rather than a failed build. This file names nothing of pmdoc but Node,
-// Node.JSON and FromJSON.
+// Node.JSON, FromJSON and the cache release of callers/pmdoc/chunk_cache.go.
 //
 // A text input is read under every registered read policy, every registered fact is asked of it,
 // and the tree "parse" reads is written and its rendering read back. A tree input is written and
@@ -19,8 +19,9 @@ package pmdoc
 //
 // With ENGINE_PARITY_SERVE=1 the test answers requests instead of one input file: the production
 // read's long-lived step (serve.ts). It prints `engine-parity-ready <usage>`, then for each line
-// {"in", "out"} of standard input dumps that file and prints `engine-parity-done <usage>`, where
-// <usage> is the process's CPU time in microseconds and its peak memory in bytes.
+// {"in", "out"} of standard input dumps that file, drops what the chunk left in pmdoc's caches
+// (callers/pmdoc/chunk_cache.go) and prints `engine-parity-done <usage>`, where <usage> is the
+// process's CPU time in microseconds, its peak memory in bytes and the bytes the caches held.
 
 import (
 	"bufio"
@@ -334,7 +335,8 @@ func parityServe(t *testing.T) {
 		if err := parityDump(request.In, request.Out); err != nil {
 			t.Fatal(err)
 		}
-		fmt.Printf("engine-parity-done %s\n", parityUsage())
+		held := EngineParityReleaseChunkCaches()
+		fmt.Printf("engine-parity-done %s,\"held\":%d}\n", strings.TrimSuffix(parityUsage(), "}"), held)
 	}
 	if err := scanner.Err(); err != nil {
 		t.Fatal(err)

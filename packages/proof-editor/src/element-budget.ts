@@ -18,18 +18,21 @@
 
 import type { SyntaxNode } from "./engine-host.js";
 
-/** One read's share of its write's budget: how many elements it may make, and how many bytes the
- *  markdown opens with that the server wrote, which make none. */
+/** One read's share of its write's budget: how many elements it may make, how many bytes the
+ *  markdown opens with that the server wrote (which make none), the write's whole element limit,
+ *  and how many nodes the write's earlier parses already counted against the guard. */
 export interface ElementBudget {
   readonly remaining: number;
   readonly server: number;
+  readonly limit: number;
+  readonly nodes: number;
 }
 
 const INLINE = 1;
-const BLOCK = 3;
+export const BLOCK = 3;
 const IMPLIED_BLOCK = BLOCK;
-const TABLE_CELL = 4;
-const HARD_BREAK = 3;
+export const TABLE_CELL = 4;
+export const HARD_BREAK = 3;
 const RAW_HTML = 2;
 const IMAGE = 3;
 const FOOTNOTE_REFERENCE = 2;

@@ -39,22 +39,27 @@ const countedMark = "pmdoc counted run: "
 
 // countedShape pairs a verdict with the operation that builds its readings. prepare reports the
 // actual input units and body length. The operation returns its outcome, including any refusal,
-// encoded length, or failed result check that the parent must judge.
+// encoded length, or failed result check that the parent must judge. seriesEnd is the largest
+// size an engine cost row's series reaches (engineCostSeries), where the input has a bound of its
+// own below the most a document may hold; zero where it has none.
 type countedShape struct {
 	countedLeaf
 	shape, operation string
 	sizes            [2]int
+	seriesEnd        int
 	prepare          func(t *testing.T, size int) (units, characters int, run func() countedResult)
 	// prepareWalks prepares the ygo comparison using the same input as prepare.
 	prepareWalks func(t *testing.T, size int) (units, characters int, run func() countedResult)
 }
 
-// countedResult holds the answer until the allocation measurement ends.
+// countedResult holds the answer until the allocation measurement ends. capped is a refusal for
+// the elements or the nesting the document makes, the operation's own bound (refusedAtItsBound).
 type countedResult struct {
 	tree     *Node
 	text     string
 	rendered bool
 	blocks   int
+	capped   error
 }
 
 func (r countedResult) outcome(t *testing.T) string {
@@ -115,18 +120,8 @@ func countedTreeDigest(t *testing.T, tree *Node) string {
 
 // countedRows lets the child find the same shape and operation that the parent selected.
 var countedRows = map[string]func() []countedShape{
-	"TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText":                           delimiterAndOpenerShapes,
-	"TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds":                                 runsAndLabelsShapes,
-	"TestParseIsLinearInATableOfEscapedPipes":                                            escapedPipeTableShapes,
-	"TestParseIsLinearInFootnoteReferences":                                              footnoteReferenceShapes,
-	"TestBareURLShapesParseAndRenderLinearly":                                            bareURLShapes,
-	"TestUnclosedRawHTMLShapesParseAndRenderLinearly":                                    unclosedRawHTMLShapes,
-	"TestDisplayBodyIsLinearInItsComments":                                               displayBodyCommentShapes,
-	"TestUpdateIsLinearInTheBlockCount":                                                  updateShapes,
-	"TestSearchSnippetIsLinearInItsSource":                                               searchSnippetShapes,
-	"TestHeavyBodiesAtTheBlockCapAreStoredOrRefusedWithinTheirStepsAndBytesPerCharacter": heavyBodyCapShapes,
-	"TestHeavyBodiesAtTheBlockCapParseInWorkProportionalToTheirLength":                   heavyBodyParseShapes,
-	"TestHeavyBodiesAtTheBodyCapParseAndEncodeInWorkProportionalToTheirLength":           heavyBodyWriteShapes,
+	"TestDisplayBodyIsLinearInItsComments": displayBodyCommentShapes,
+	"TestUpdateIsLinearInTheBlockCount":    updateShapes,
 }
 
 // countedStages keeps the four independent readings around the operation, not its preparation.
@@ -147,14 +142,12 @@ type countedMeasurement struct {
 	Outcome                 string
 }
 
-// countedBuild keeps the covered binary and the startup baseline for the life of this test binary.
+// countedBuild keeps the covered binary for the life of this test binary.
 var countedBuild struct {
-	buildOnce, noneOnce sync.Once
-	dir, binary         string
-	modules             map[string]string
-	buildErr            error
-	none                countedStatementRun
-	noneErr             error
+	buildOnce   sync.Once
+	dir, binary string
+	modules     map[string]string
+	buildErr    error
 }
 
 // TestMain removes the shared build directory after all tests that use it have ended.
@@ -322,13 +315,6 @@ func runProfiledCountedChild(t *testing.T, what string, env ...string) (countedM
 	return measured, profile, err
 }
 
-// readCountedNone measures startup once in a child that builds no input.
-func readCountedNone(t *testing.T) (countedStatementRun, error) {
-	t.Helper()
-	_, profile, err := runProfiledCountedChild(t, "the counted none baseline", countedModeEnv+"=none")
-	return countedStatementRun{statements: profile.total}, err
-}
-
 func countedBuildReady(t *testing.T) error {
 	t.Helper()
 	countedBuild.buildOnce.Do(func() { countedBuild.buildErr = buildCounted(t) })
@@ -342,22 +328,11 @@ func runCountedLeaf(t *testing.T, row string, leaf countedShape) {
 	if err := countedBuildReady(t); err != nil {
 		t.Fatal(err)
 	}
-	var none *countedStatementRun
-	if leaf.heavyBody {
-		countedBuild.noneOnce.Do(func() { countedBuild.none, countedBuild.noneErr = readCountedNone(t) })
-		if countedBuild.noneErr != nil {
-			t.Fatal(countedBuild.noneErr)
-		}
-		none = &countedBuild.none
-	}
 	var samples [2]countedSample
 	for i, size := range leaf.sizes {
-		if leaf.fixedSize && i == 1 {
-			break
-		}
-		samples[i] = readCountedSample(t, row, leaf, size, none, false)
+		samples[i] = readCountedSample(t, row, leaf, size, false)
 		if leaf.prepareWalks != nil {
-			walks := readCountedSample(t, row, leaf, size, nil, true)
+			walks := readCountedSample(t, row, leaf, size, true)
 			if walks.units != samples[i].units || walks.characters != samples[i].characters {
 				t.Fatalf("%s at %d: Update and its ygo comparison built different inputs", leaf.name, size)
 			}
@@ -373,9 +348,8 @@ func runCountedLeaf(t *testing.T, row string, leaf countedShape) {
 
 // readCountedSample subtracts the prepare-only child's statement total from the whole child's
 // total. It checks that the difference agrees with the sum of statements times the count change
-// in each block. For heavy bodies it also subtracts the startup-only child from the whole child,
-// so that reading includes the work of preparing the input.
-func readCountedSample(t *testing.T, row string, leaf countedShape, size int, none *countedStatementRun, walks bool) countedSample {
+// in each block.
+func readCountedSample(t *testing.T, row string, leaf countedShape, size int, walks bool) countedSample {
 	t.Helper()
 	what := fmt.Sprintf("%s at %d", leaf.name, size)
 	suffix := ""
@@ -408,7 +382,7 @@ func readCountedSample(t *testing.T, row string, leaf countedShape, size int, no
 	if err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}
-	operation, withPreparation, err := countedStatementDifferences(leaf.name, size, none,
+	operation, err := countedStatementDifference(leaf.name, size,
 		countedStatementRun{units: preparation.Units, statements: prepared.total},
 		countedStatementRun{units: measured.Units, statements: whole.total})
 	if err != nil {
@@ -417,26 +391,18 @@ func readCountedSample(t *testing.T, row string, leaf countedShape, size int, no
 	if op.total != operation {
 		t.Fatalf("%s: the blocks count %d operation-only statements, but the profile totals differ by %d", what, op.total, operation)
 	}
-	var plain countedMeasurement
-	if none != nil {
-		plain, err = runCountedChild(t, os.Args[0], "the invoking build's run of "+what, "", env("plain")...)
-		if err != nil {
-			t.Fatal(err)
-		}
-	} else {
-		prepare := leaf.prepare
-		if walks {
-			prepare = leaf.prepareWalks
-		}
-		units, characters, run := prepare(t, size)
-		plain = countedMeasurement{Units: units, Characters: characters, Outcome: run().outcome(t)}
+	prepare := leaf.prepare
+	if walks {
+		prepare = leaf.prepareWalks
 	}
+	units, characters, run := prepare(t, size)
+	plain := countedMeasurement{Units: units, Characters: characters, Outcome: run().outcome(t)}
 	if err := compareCountedAnswers(what, measured, plain); err != nil {
 		t.Fatalf("%v", err)
 	}
 	return countedSample{
-		units: measured.Units, characters: measured.Characters, operation: operation, withPreparation: withPreparation,
-		operationByModule: op.byModule, countedBytes: measured.Bytes, invokingBytes: plain.Bytes,
+		units: measured.Units, characters: measured.Characters, operation: operation,
+		operationByModule: op.byModule, countedBytes: measured.Bytes,
 		searchedBytes: measured.Stages.Parse + measured.Stages.Render, scanBytes: measured.Stages.Scan,
 		updateItems: measured.Stages.Update, busiest: op.busiest, busiestBlock: op.busiestBlock,
 	}
@@ -460,17 +426,13 @@ func TestHeavyBodiesCountedHelper(t *testing.T) {
 		writeCensus(t)
 		return
 	}
-	if mode == "none" {
-		printCountedMeasurement(t, countedMeasurement{})
-		return
-	}
 	if mode == timedMode {
 		runTimedRowChild(t)
 		return
 	}
 	walks := mode == "prepare-walks" || mode == "whole-walks"
-	if !walks && mode != "prepare" && mode != "whole" && mode != "plain" {
-		t.Fatalf("%s = %q, want prepare, whole, prepare-walks, whole-walks, plain, none, census, or timed", countedModeEnv, mode)
+	if !walks && mode != "prepare" && mode != "whole" {
+		t.Fatalf("%s = %q, want prepare, whole, prepare-walks, whole-walks, census, or timed", countedModeEnv, mode)
 	}
 	row, shape, operation := os.Getenv(countedRowEnv), os.Getenv(countedShapeEnv), os.Getenv(countedOpEnv)
 	shapes, ok := countedRows[row]

@@ -162,7 +162,10 @@ func ParseForWrite(markdown string, live *Node) (*Node, error) {
 // for its blocks - shares this parse rather than making a second one of the same markdown. A
 // refused parse answers the zero read-back.
 func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
-	doc, err := parseForWrite(markdown, live, true, "", NewWriteBudget())
+	// The parse asks for a syntax tree it does not use, so that where markdown is its own
+	// rendering, the read-back, which answers that tree, takes this read rather than a second one
+	// (sharedReads).
+	doc, err := parseForWriteHolding(markdown, live, live, true, "", NewWriteBudget(), true)
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
@@ -217,7 +220,7 @@ func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*N
 // element live already holds need not be creatable by this build, as an upload of the whole
 // document over live may keep it.
 func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, live, opensDocument, "", budget)
+	return parseForWriteHolding(markdown, nil, live, opensDocument, "", budget, false)
 }
 
 // ParseFragmentInto parses markdown a caller writes inside a block of type parent of live, after
@@ -229,7 +232,7 @@ func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudg
 // this build. The tree is a document holding those blocks, as ParseFragment's is; whether they may
 // close the block is InsertInto's to judge, against the children the block holds already.
 func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error) {
-	return parseForWriteHolding(markdown, nil, live, false, parent, budget)
+	return parseForWriteHolding(markdown, nil, live, false, parent, budget, false)
 }
 
 // parseForWrite is the parse ParseForWrite and ParseFragment share. The markdown's tree is judged
@@ -240,15 +243,15 @@ func ParseFragmentInto(markdown, parent string, budget *WriteBudget, live *Node)
 // (writtenContentError), since a caller wrote it in one piece. within is the type of the block
 // whose children the markdown's blocks are, "" for a document's (validateWithin).
 func parseForWrite(markdown string, live *Node, readFrontmatter bool, within string, budget *WriteBudget) (*Node, error) {
-	return parseForWriteHolding(markdown, live, live, readFrontmatter, within, budget)
+	return parseForWriteHolding(markdown, live, live, readFrontmatter, within, budget, false)
 }
 
 // parseForWriteHolding is parseForWrite whose markdown may keep an element held holds that this
 // build cannot create (refuseUncreatable), live being the tree whose block ids it carries:
 // ParseFragmentHolding and ParseFragmentInto carry none, and hold the live document they write
-// into.
-func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, budget *WriteBudget) (*Node, error) {
-	reading, err := readMarkdown(LineFeeds(markdown), readOptions{frontmatter: readFrontmatter, within: within, budget: budget, at: fromStart})
+// into. syntax asks the engine for the syntax tree as well, which the parse does not use.
+func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, budget *WriteBudget, syntax bool) (*Node, error) {
+	reading, err := readMarkdown(LineFeeds(markdown), readOptions{frontmatter: readFrontmatter, within: within, budget: budget, at: fromStart, syntax: syntax})
 	if err != nil {
 		return nil, err
 	}
@@ -592,7 +595,10 @@ func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, b
 	// blank lines skipped above, so it numbers its lines from the caller's: a refusal names the line
 	// in the insert's own markdown. Those two lines are the server's, so they charge the write's
 	// element budget nothing, and no refusal of its elements names one.
-	header := syntheticTableHeader(width)
+	header, err := syntheticTableHeader(width)
+	if err != nil {
+		return nil, false, err
+	}
 	firstLine := 1 + strings.Count(markdown[:start], "\n") - strings.Count(header, "\n")
 	reading, err := readMarkdown(header+markdown[start:end]+"\n", readOptions{
 		frontmatter: true, budget: budget, at: origin{line: firstLine, server: len(header)}, syntax: true,
@@ -632,14 +638,38 @@ func rowsDelimited(syntax *SyntaxNode) bool {
 	return true
 }
 
-func syntheticTableHeader(width int) string {
-	headers := make([]string, width)
-	delimiters := make([]string, width)
+func syntheticTableHeader(width int) (string, error) {
+	headers := make([]*Node, width)
+	body := make([]*Node, width)
 	for index := range headers {
-		headers[index] = "header"
-		delimiters[index] = "---"
+		headers[index] = &Node{Type: "table_header", Children: []*Node{{
+			Type: "paragraph", Children: []*Node{{Type: "text", Text: "header"}},
+		}}}
+		body[index] = &Node{Type: "table_cell", Children: []*Node{{
+			Type: "paragraph", Children: []*Node{{Type: "text", Text: "row"}},
+		}}}
 	}
-	return "| " + strings.Join(headers, " | ") + " |\n| " + strings.Join(delimiters, " | ") + " |\n"
+	rendered, err := Render(&Node{Type: "doc", Children: []*Node{{
+		Type: "table", Children: []*Node{
+			{Type: "table_header_row", Children: headers},
+			{Type: "table_row", Children: body},
+		},
+	}}})
+	if err != nil {
+		return "", err
+	}
+	syntax, err := ReadSyntax(rendered)
+	if err != nil {
+		return "", err
+	}
+	if len(syntax.Children) != 1 || syntax.Children[0].Type != "table" || len(syntax.Children[0].Children) < 2 {
+		return "", fmt.Errorf("pmdoc: synthetic table header read back as no table")
+	}
+	bodyStart := syntax.Children[0].Children[1].From
+	if bodyStart <= 0 || bodyStart > len(rendered) {
+		return "", fmt.Errorf("pmdoc: synthetic table header has no body row offset")
+	}
+	return rendered[:bodyStart], nil
 }
 
 // opensWithAParagraph reports whether this typed block's schema content begins with a paragraph,

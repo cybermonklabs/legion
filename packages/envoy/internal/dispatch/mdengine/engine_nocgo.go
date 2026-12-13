@@ -30,6 +30,11 @@ func (*Engine) Read(context.Context, string, ReadPolicy, bool) (ReadResult, erro
 	return ReadResult{}, ErrUnavailable
 }
 
+// Reads is 0: a build without cgo sends no read.
+func (*Engine) Reads() uint64 { return 0 }
+
+func (*Engine) ReadGeneration() (int, error) { return 0, ErrUnavailable }
+
 // Write answers ErrUnavailable.
 func (*Engine) Write(context.Context, json.RawMessage) (WriteResult, error) {
 	return WriteResult{}, ErrUnavailable
@@ -38,6 +43,14 @@ func (*Engine) Write(context.Context, json.RawMessage) (WriteResult, error) {
 // WriteAttributes answers ErrUnavailable.
 func (*Engine) WriteAttributes(context.Context, string, []WrittenAttribute) (string, error) {
 	return "", ErrUnavailable
+}
+
+func (*Engine) WithoutHTMLComments(context.Context, string) (HTMLCommentResult, error) {
+	return HTMLCommentResult{}, ErrUnavailable
+}
+
+func (*Engine) TableCodePipes(context.Context, json.RawMessage) ([]TableCodePipeFact, error) {
+	return nil, ErrUnavailable
 }
 
 // Close does nothing.

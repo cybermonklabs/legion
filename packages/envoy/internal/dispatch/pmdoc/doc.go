@@ -1,5 +1,5 @@
 // Package pmdoc reads, renders, parses, diffs, and marks a Proof/Milkdown
-// ProseMirror document stored as a Yjs XmlFragment, in pure Go.
+// ProseMirror document stored as a Yjs XmlFragment.
 //
 // A Proof document lives in Postgres as a Yjs update stream. This package
 // owns the tree shape that stream decodes to — a plain Node model restricted
@@ -8,8 +8,8 @@
 // proofApproved, proofAuthored, dispatchAsk) — and its document operations:
 //
 //   - Read decodes a *crdt.YXmlFragment (via github.com/reearth/ygo) into a *Node.
-//   - Render turns a *Node into canonical markdown.
-//   - Parse turns markdown (via goldmark) back into a *Node.
+//   - Render turns a *Node into canonical markdown through the editor's shared engine.
+//   - Parse reads markdown through that same engine into a *Node.
 //   - Update writes the minimal Yjs change that turns a fragment's current tree
 //     into a target *Node, porting y-prosemirror's updateYFragment diff so a
 //     one-word edit produces a one-word delta instead of a full-document replace.
@@ -72,19 +72,6 @@
 // and every Update result is decoded back with the browser's own
 // y-prosemirror, not with this package's Read. See read_test.go,
 // update_test.go, engine_answers_test.go and gen/engine.ts.
-//
-// At a text edge, U+000B and U+0085 are written literally: their references decode as U+FFFD.
-// Their classes can prevent a delimiter run from opening or closing, and the browser editor's
-// engine takes U+0085 for a letter where goldmark takes it for whitespace. Such a textblock is
-// also read back under the engine's character classes (engineMarkdown). The writer keeps the
-// first writing both readers read back as the tree; else the first that Parse reads back and the
-// engine reads less only marks whose delimiter run stands right beside either character, with
-// their delimiters as text: the readers' one exception for such text. It searches link-boundary
-// placements that keep each mark, crossing marks included, and writes a strong or emphasis mark
-// whose run of `*` the engine cannot open or close beside U+0085 as the same mark held with `_`
-// inside one held with `*`, and such a strikethrough with one `~`. Only where no writing of a tree
-// that keeps a mark reads back either way is that edge mark removed. Textblocks without either
-// character at a text's edge keep their existing search.
 //
 // # Regenerating fixtures
 //

@@ -206,3 +206,10 @@ export function typedNestingBoundRefusal(
     (reason) => reason === TYPED_NESTING_BOUND
   );
 }
+
+/** Whether `message`, a strict read's refusal, is the refusal of a typed block's opening past the
+ *  typed nesting bound (`typedNestingBoundRefusal`), which the service gives while it parses. */
+export function refusesTypedNesting(message: string): boolean {
+  const reason = /^line \d+: (.*)$/s.exec(message)?.[1];
+  return reason === TYPED_NESTING_BOUND;
+}
