@@ -15,9 +15,12 @@ import (
 // exclusive mode.
 //
 //   - A pull request event (the ten types that name a pull request by its repository and number)
-//     takes the tree of that pull request's issue. A pull request that is not recorded raises
-//     LGT03 at the take, and the fact runs exclusive; an opened fact of one is the one that records
-//     it. A synchronize of a pull request that is not recorded writes nothing, so it takes no tree
+//     takes the tree of that pull request's issue. A merge also takes, read before its take, the
+//     trees of the pull requests its handler reads: those based on its branch, those whose stacked
+//     check waits on it, and those whose branch is its base (treelock.ForMergedPullRequest). A pull
+//     request that is not recorded raises LGT03 at the take, and the fact runs exclusive; an
+//     opened fact of one is the one that records it. A synchronize of a pull request that is not
+//     recorded writes nothing, so it takes no tree
 //     (treelock.ForPullRequestIfRecorded): its handler reads the pull request in its transaction
 //     and, finding it recorded, ends the attempt (treelock.ErrConditionFailed), and the synchronize
 //     runs again exclusive. A close and a dequeue of one stay exclusive (LGT03): applied before the
