@@ -224,20 +224,24 @@ type ciDaemon struct {
 func newCIDaemon(t *testing.T) *ciDaemon {
 	t.Helper()
 	listener := newCIListener(t)
-	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.EnvoyURL = listener.url })
-	d := &ciDaemon{pauseDaemonRig: r, listener: listener, key: r.issue(1)}
+	d := &ciDaemon{listener: listener}
 	pullPath := fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, ciPullRequest)
-	branch := claim.IssueBranch(d.key)
-	r.o.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == pullPath {
+	// The caller seeds and boots the rig after this returns, so branch is set before any request.
+	var branch string
+	r := newPauseDaemonRigWithGitHub(t, func(cfg *config.Config) { cfg.EnvoyURL = listener.url }, func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet && req.URL.Path == pullPath {
 			d.githubMu.Lock()
-			head := d.pullHead
+			head, pullBranch := d.pullHead, branch
 			d.githubMu.Unlock()
-			writeOpenPull(w, liveRepo, ciPullRequest, branch, head, branchBaseCommit)
+			writeOpenPull(w, liveRepo, ciPullRequest, pullBranch, head, branchBaseCommit)
 			return
 		}
-		serveStartedAgainGitHub(w, r)
-	}})
+		serveStartedAgainGitHub(w, req)
+	})
+	d.pauseDaemonRig, d.key = r, r.issue(1)
+	d.githubMu.Lock()
+	branch = claim.IssueBranch(d.key)
+	d.githubMu.Unlock()
 	r.o.outbox = func(o *outbox) {
 		d.runnerMu.Lock()
 		defer d.runnerMu.Unlock()

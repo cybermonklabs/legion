@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/pause"
@@ -393,6 +394,14 @@ type pauseDaemonRig struct {
 // its issues and claims first (seed), then boots (boot).
 func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig {
 	t.Helper()
+	// GitHub answers each repository at main and an issue branch's create: the first start of an
+	// issue the admission line admits waits for its branch.
+	return newPauseDaemonRigWithGitHub(t, tune, serveStartedAgainGitHub)
+}
+
+// newPauseDaemonRigWithGitHub readies an unbooted rig with the supplied GitHub handler.
+func newPauseDaemonRigWithGitHub(t *testing.T, tune func(*config.Config), handleGitHub http.HandlerFunc) *pauseDaemonRig {
+	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	cfg := workflowConfig(t, workflowNATS(t))
@@ -445,9 +454,7 @@ func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig 
 	r.o.outboxSweep = pauseRigOutboxSweep
 	r.o.controllerFirstWake = time.Second
 	r.o.workflowTokens = idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
-	// GitHub answers each repository at main and an issue branch's create (startedAgainGitHub): the
-	// first start of an issue the admission line admits waits for its branch.
-	r.o.githubAPI = startedAgainGitHub(t)
+	r.o.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: handleGitHub})
 	r.o.supervising = func(sup *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
