@@ -94,7 +94,12 @@ func w1LeaseNew(t *testing.T, mode w1LeaseMode, script, task string, fourth bool
 		script: script, model: rigModelStandin, listenerSessionAge: age,
 		daemonAPIProxy: true, sandboxLocators: true,
 	})
-	r.cfg.Runtime.Kubernetes.IdleRelease.IdleMinutes = 0
+	if r.cfg.Runtime.Kubernetes != nil {
+		r.cfg.Runtime.Kubernetes.IdleRelease.IdleMinutes = 0
+	}
+	if _, releases := idleRelease(r.cfg); releases {
+		t.Fatal("the rig must release no idle claim while the lease is read")
+	}
 	if r.cfg.StallBackstopFor(claim.RoleImplementer) <= 0 || r.cfg.StallLimits.CallBoundFor(claim.RoleImplementer) != 4*time.Hour {
 		t.Fatal("the implementer's ordinary watchdog and four-hour call allowance must remain enabled")
 	}
@@ -132,7 +137,7 @@ func w1LeaseNew(t *testing.T, mode w1LeaseMode, script, task string, fourth bool
 		t.Fatalf("listener age: configured %s, actual %v", age, health)
 	}
 	x.event("configuration", map[string]any{"listener_age": age.String(), "listener_age_source": ageSource, "listener_health": health,
-		"listener_revision": testenvoy.PinnedRevision, "grants_revision": testenvoy.PinnedGrantsRevision, "idle_minutes": 0,
+		"listener_revision": testenvoy.PinnedRevision, "grants_revision": testenvoy.PinnedGrantsRevision, "idle_release": false,
 		"listener_release": testenvoy.PinnedRelease, "listener_image": testenvoy.PinnedImage, "grants_release": testenvoy.PinnedGrantsRelease,
 		"call_allowance":    r.cfg.StallLimits.CallBoundFor(claim.RoleImplementer).String(),
 		"watchdog_backstop": r.cfg.StallBackstopFor(claim.RoleImplementer).String(), "smoke": mode.smoke, "control": mode.control})
