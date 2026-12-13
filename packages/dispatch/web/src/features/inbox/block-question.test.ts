@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { blockQuestionMarkdown } from "./block-question";
+import type { DisplayTree } from "../../api/types";
+import { blockQuestionMarkdown, blockQuestionTree } from "./block-question";
 
 const markdown = [
   "# Cold start",
@@ -28,5 +29,96 @@ describe("blockQuestionMarkdown", () => {
 
   test("is undefined where the document holds no such decision block", () => {
     expect(blockQuestionMarkdown(markdown, blocks, "other")).toBeUndefined();
+  });
+});
+
+describe("blockQuestionTree", () => {
+  const tree: DisplayTree = {
+    content: [
+      {
+        attrs: { blockId: "other" },
+        content: [{ content: [{ text: "Another question.", type: "text" }], type: "paragraph" }],
+        type: "ask",
+      },
+      {
+        content: [
+          {
+            attrs: { blockId: "cold-start" },
+            content: [
+              {
+                content: [
+                  { text: "Choose ", type: "text" },
+                  { content: [{ text: "x", type: "text" }], type: "math_inline" },
+                  { text: ".", type: "text" },
+                ],
+                type: "paragraph",
+              },
+              {
+                content: [{ marks: [{ type: "strong" }], text: "Use the snapshot.", type: "text" }],
+                type: "paragraph",
+              },
+              {
+                content: [
+                  {
+                    content: [
+                      {
+                        content: [{ text: "Full replay", type: "text" }],
+                        type: "paragraph",
+                      },
+                    ],
+                    type: "list_item",
+                  },
+                ],
+                type: "bullet_list",
+              },
+            ],
+            type: "ask",
+          },
+        ],
+        type: "blockquote",
+      },
+      {
+        attrs: { id: "wrong-attribute" },
+        content: [{ content: [{ text: "Not this question.", type: "text" }], type: "paragraph" }],
+        type: "ask",
+      },
+      {
+        attrs: { blockId: "not-an-ask" },
+        content: [{ text: "Not a question.", type: "text" }],
+        type: "paragraph",
+      },
+    ],
+    type: "doc",
+  };
+
+  test("selects the ask by blockId at any depth and keeps only its question paragraphs", () => {
+    expect(blockQuestionTree(tree, "cold-start")).toEqual({
+      content: [
+        {
+          content: [
+            { text: "Choose ", type: "text" },
+            { content: [{ text: "x", type: "text" }], type: "math_inline" },
+            { text: ".", type: "text" },
+          ],
+          type: "paragraph",
+        },
+        {
+          content: [{ marks: [{ type: "strong" }], text: "Use the snapshot.", type: "text" }],
+          type: "paragraph",
+        },
+      ],
+      type: "doc",
+    });
+    expect(blockQuestionTree(tree, "other")).toEqual({
+      content: [{ content: [{ text: "Another question.", type: "text" }], type: "paragraph" }],
+      type: "doc",
+    });
+  });
+
+  test("is undefined without an ask whose blockId matches", () => {
+    expect(blockQuestionTree(undefined, "cold-start")).toBeUndefined();
+    for (const id of ["missing", "wrong-attribute", "not-an-ask"]) {
+      expect(blockQuestionTree(tree, id)).toBeUndefined();
+    }
   });
 });

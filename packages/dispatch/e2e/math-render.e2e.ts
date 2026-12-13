@@ -11,7 +11,7 @@ import {
   createProject,
   publishAgentStreamFrame,
 } from "./api";
-import { documentEditor, openSpec } from "./editor";
+import { documentEditor, indexedBlockAsk, openSpec } from "./editor";
 import { askCard } from "./inbox-pane";
 import { frontLiveView } from "./live-views";
 import {
@@ -62,6 +62,24 @@ test("math draws in documents, comments, asks, messages and live turns", async (
   const comment = await createComment(issue.key, { body: markdown }, referenceAgent);
   const message = await createMessage(issue.key, { body: markdown }, referenceAgent);
   const ask = await createAsk(issue.key, { question: markdown }, referenceAgent);
+  const blockQuestion = forms.markdown.split("\n").find((line) => line.startsWith("Inline $"));
+  expect(blockQuestion).toMatch(/^Inline \$[^$]+\$ remains between prose\.$/);
+  const blockIssue = await createIssue(
+    {
+      project: "CORE",
+      spec: fixture("ask").markdown.replace(
+        "Which transport should we expose?",
+        blockQuestion ?? ""
+      ),
+      title: "Document-backed math ask",
+    },
+    referenceAgent
+  );
+  const blockAsk = await indexedBlockAsk(blockIssue.key, "ask-1");
+  expect(blockAsk).toMatchObject({
+    block_artifact: { id: blockIssue.primary_artifact_id },
+    block_id: "ask-1",
+  });
   const referenced = await createComment(
     issue.key,
     { body: "Valid $\\text{CORE-1}$ and invalid $\\text{CORE-1$.\n\nCORE-1\n" },
@@ -112,6 +130,10 @@ test("math draws in documents, comments, asks, messages and live turns", async (
     await expect(referenceThread.getByRole("link", { name: /CORE-1/ })).toBeVisible();
     await page.goto("/");
     await expectMath(await askCard(page, ask.id));
+    const blockCardQuestion = (await askCard(page, blockAsk.id)).locator("[data-ask-question]");
+    await expect(blockCardQuestion.locator('[data-math-state="ready"] math')).toHaveCount(1);
+    await expect(blockCardQuestion.locator("annotation")).toHaveText("e^{i\\pi} + 1 = 0");
+    await expect(blockCardQuestion).not.toContainText("$");
     await page.goto(`/agents/${SESSION_ID}/live`);
     const live = frontLiveView(page).getByTestId("agent-message-assistant");
     let drawn: ElementHandle<HTMLElement | SVGElement> | null = null;

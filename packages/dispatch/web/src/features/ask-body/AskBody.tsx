@@ -926,12 +926,12 @@ export function AskBody({
             data-ask-question=""
           >
             {renderText({
-              markdown: original?.body ?? blockQuestion ?? displayedAsk.question,
+              markdown: original?.body ?? blockQuestion?.markdown ?? displayedAsk.question,
               source,
               surface: "ask-card-question",
               tree:
-                original === undefined && blockQuestion === undefined
-                  ? displayedAsk.question_tree
+                original === undefined
+                  ? (blockQuestion?.tree ?? displayedAsk.question_tree)
                   : undefined,
             })}
           </div>

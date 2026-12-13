@@ -14,7 +14,7 @@ import { type PageWords, PageWordsProvider } from "../../components/tooltips";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { AskCard } from "../inbox/AskCard";
 import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskHandOn } from "./AskHandOn";
 import { ASKER, Body, bodyOf, openAsk, refuse } from "./ask-body-fixture";
 import type { AskTextRenderer } from "./ask-text";
@@ -502,6 +502,136 @@ test("an anchored ask draws its quote and its document, and a block ask its Open
   } finally {
     block.unmount();
     documentRead.mockRestore();
+  }
+});
+
+const BLOCK_QUESTION_MARKDOWN = ":::ask{#decision-1}\nChoose $x$.\n\n- Ship\n- Hold\n:::\n";
+const BLOCK_QUESTION_READ = {
+  blocks: [
+    {
+      from: 0,
+      id: "decision-1",
+      references: { asks: 0, comments: 0 },
+      to: BLOCK_QUESTION_MARKDOWN.length,
+      token: "block-token",
+      type: "ask",
+    },
+  ],
+  markdown: BLOCK_QUESTION_MARKDOWN,
+  token: "document-token",
+  unsettled: false,
+  version: 1,
+};
+
+test("a block ask's card draws the document's stored math on a page that cannot create math", async () => {
+  expect(loadedEngine()?.parse("Choose $x$.")?.textContent).toBe("Choose $x$.");
+  const documentRead = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue({
+    ...BLOCK_QUESTION_READ,
+    markdown_tree: {
+      content: [
+        {
+          attrs: { blockId: "decision-1" },
+          content: [
+            {
+              content: [
+                { text: "Choose ", type: "text" },
+                { content: [{ text: "x", type: "text" }], type: "math_inline" },
+                { text: ".", type: "text" },
+              ],
+              type: "paragraph",
+            },
+            {
+              content: [
+                {
+                  content: [{ content: [{ text: "Ship", type: "text" }], type: "paragraph" }],
+                  type: "list_item",
+                },
+                {
+                  content: [{ content: [{ text: "Hold", type: "text" }], type: "paragraph" }],
+                  type: "list_item",
+                },
+              ],
+              type: "bullet_list",
+            },
+          ],
+          type: "ask",
+        },
+      ],
+      type: "doc",
+    },
+  });
+  const view = draw(
+    <Body
+      ask={openAsk({
+        block_artifact: { id: "artifact-design", primary: false, slug: "design-notes" },
+        block_id: "decision-1",
+        question: "The ask's plain question.",
+      })}
+    />
+  );
+  try {
+    const question = bodyOf(view.container).querySelector("[data-ask-question]");
+    // happy-dom gives KaTeX no standards-mode document, so the drawn node, not KaTeX's output, is
+    // what tells a stored formula from text the page parsed again.
+    await waitFor(() => {
+      expect(question?.querySelectorAll('[data-math="inline"] [data-math-source]')).toHaveLength(1);
+    });
+    expect(question?.querySelector("[data-math-source]")?.textContent).toBe("x");
+    expect(question?.textContent).toContain("Choose ");
+    expect(question?.textContent).not.toContain("$x$");
+    expect(question?.textContent).not.toContain("The ask's plain question.");
+    expect(question?.querySelector("ul")).toBeNull();
+  } finally {
+    view.unmount();
+    documentRead.mockRestore();
+  }
+});
+
+test("a block ask without a document tree keeps its own question and question tree", async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(whoAmIQuery().queryKey, {
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  queryClient.setQueryData(
+    ["artifact", "artifact-design", "text-with-blocks"],
+    BLOCK_QUESTION_READ
+  );
+  const ask: AskWithTrees = {
+    ...openAsk({
+      block_artifact: { id: "artifact-design", primary: false, slug: "design-notes" },
+      block_id: "decision-1",
+      question: "Stored $y$.",
+    }),
+    question_tree: {
+      content: [
+        {
+          content: [
+            { text: "Stored ", type: "text" },
+            { content: [{ text: "y", type: "text" }], type: "math_inline" },
+            { text: ".", type: "text" },
+          ],
+          type: "paragraph",
+        },
+      ],
+      type: "doc",
+    },
+  };
+  const { view } = renderCard(<Body ask={ask} />, queryClient);
+  try {
+    const question = bodyOf(view.container).querySelector("[data-ask-question]");
+    await waitFor(() => {
+      expect(question?.querySelectorAll('[data-math="inline"] [data-math-source]')).toHaveLength(1);
+    });
+    expect(question?.querySelector("[data-math-source]")?.textContent).toBe("y");
+    expect(question?.textContent).toContain("Stored ");
+    expect(question?.textContent).not.toContain("$y$");
+    expect(question?.textContent).not.toContain("Choose");
+  } finally {
+    view.unmount();
   }
 });
 

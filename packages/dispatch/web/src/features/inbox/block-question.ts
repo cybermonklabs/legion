@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
+import type { DisplayTree } from "../../api/types";
 import type { CitedBlock } from "./citation-label";
 
 /** The question of the decision block `blockId` of `markdown` as the document holds it: the
@@ -21,14 +22,32 @@ export function blockQuestionMarkdown(
   return question === "" ? undefined : question;
 }
 
-/** The question of a decision block's ask with its writer's marks, for the Inbox's card and the
- *  margin's: read from the block's document, which the
- *  page reads once for every card of it. Undefined for an ask that is no decision block, and
- *  until the document is read, when the card shows the ask's own question. */
+export function blockQuestionTree(
+  tree: DisplayTree | undefined,
+  blockId: string
+): DisplayTree | undefined {
+  if (tree === undefined || !Array.isArray(tree.content)) return undefined;
+  const children = tree.content as DisplayTree[];
+  const attrs = tree.attrs as { readonly blockId?: unknown } | undefined;
+  if (tree.type === "ask" && attrs?.blockId === blockId) {
+    const end = children.findIndex((child) => child.type !== "paragraph");
+    const content = end < 0 ? children : children.slice(0, end);
+    return content.length === 0 ? undefined : { content, type: "doc" };
+  }
+  for (const child of children) {
+    const question = blockQuestionTree(child, blockId);
+    if (question !== undefined) return question;
+  }
+  return undefined;
+}
+
+/** The ask's plain question leaves out its writer's marks. Use its document's wording only
+ *  with the stored reading, so the page's input grammar cannot change how it draws. Until that
+ *  reading is available, the card keeps the ask's own question and reading. */
 export function useBlockQuestion(ask: {
   readonly block_id?: string | null;
   readonly block_artifact?: { readonly id: string } | null;
-}): string | undefined {
+}): { readonly markdown: string; readonly tree: DisplayTree } | undefined {
   const artifactId = ask.block_artifact?.id;
   const blockId = ask.block_id ?? undefined;
   const text = useQuery({
@@ -37,5 +56,8 @@ export function useBlockQuestion(ask: {
     queryKey: ["artifact", artifactId, "text-with-blocks"],
   }).data;
   if (text === undefined || blockId === undefined) return undefined;
-  return blockQuestionMarkdown(text.markdown, text.blocks ?? [], blockId);
+  const tree = blockQuestionTree(text.markdown_tree, blockId);
+  if (tree === undefined) return undefined;
+  const markdown = blockQuestionMarkdown(text.markdown, text.blocks ?? [], blockId);
+  return markdown === undefined ? undefined : { markdown, tree };
 }
