@@ -55,6 +55,7 @@ go_test(
         "session_merged_live_test.go",
         "session_protocol_live_test.go",
         "session_records_live_test.go",
+        "session_registration_standin_live_test.go",
         "session_restore_live_test.go",
         "session_rig_test.go",
         "session_send_live_test.go",
