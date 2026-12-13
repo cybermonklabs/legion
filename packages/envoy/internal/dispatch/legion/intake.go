@@ -49,6 +49,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -496,8 +497,9 @@ func (in *Intake) takenOver() {
 }
 
 // startingPoint reads project's daemon whole where its observations have no starting point
-// (ReadReasonStart), where address is set and the project's address is typed (ReadReasonAddress),
-// or where a read is owed and due and no message holds it, for the reasons it is owed for, and
+// (ReadReasonStart), where address is set and the project's address is typed, or where the cursor
+// owes the read of its address, as a write of the same address leaves it (ReadReasonAddress), or
+// where a read is owed and due and no message holds it, for the reasons it is owed for, and
 // reads nothing otherwise (cursor.readFor, called with no message): where a message holds the owed
 // read, the starting read included, the message's redelivery makes it. A settings change and a
 // take-over queue it (queueStartingPoints), and so does a message of a store the project's cursor
@@ -544,7 +546,7 @@ func (in *Intake) startingPoint(ctx context.Context, project string, wake, addre
 		switch {
 		case !current.follows(source.Identity()):
 			reason = ReadReasonStart
-		case address && source.typed():
+		case address && source.typed(), slices.Contains(current.readReasons, ReadReasonAddress):
 			reason = ReadReasonAddress
 		}
 		answer := current.readFor(reason, in.clock.Now(), 0, false, nil)
