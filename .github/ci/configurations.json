@@ -930,7 +930,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--test_env=HOME", "--test_env=DATABASE_URL"],
+      "flags": ["--test_env=HOME"],
       "executor": {
         "workflow": ".github/workflows/docs-site.yaml",
         "job": "build",

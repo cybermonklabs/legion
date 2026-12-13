@@ -990,10 +990,12 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
 `//tools/bazelci/inputidentity` exports the shared Go encoder (`Canonical` and `Identity`).
 `//tools/bazelci/cmd/runtime-inputs` projects the runner and service inputs using it:
 
-- After restoring the caches and starting the remote cache, `setup-bazel` builds the program once with Bazel's pinned Go SDK and copies it to `$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs`.
+- After restoring the caches and starting any selected remote cache, `setup-bazel` runs `bazel run --config=ci //bazel/tools:publish_bun_checkout` only when `publish-bun-checkout` is `'true'`.
+  That input defaults to `'false'`; the shared publisher verifies existing dependency trees against the declared archive and refuses a differing install without repairing or overwriting it.
+  After successful publication, or immediately when publication is not requested, setup builds the Go writer once with Bazel's pinned Go SDK and copies it to `$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs`.
   It calls `runner` once with the caller's repeatable `--require` subjects and writes `LEGION_RUNNER_TOOLS` plus empty service identities to `GITHUB_ENV` only after required-input validation.
   Its opt-in checkout mode also exports `LEGION_CHECKOUT_STATE`; the declared Go tool verifies that inherited value before the native command without refreshing it.
-  Query-only and installation-check jobs skip this build.
+  Query-only and installation-check jobs with either restore flag `'false'` skip publication and this build, even when the publication or required-tool inputs are set.
   Direct service-identity callers use that copied binary, so they need neither another build nor a host Go toolchain for encoding.
   The runner key holds executable bytes, their loader-resolved library bytes, Git's exec-path helpers and init templates, GCC's selected helpers, startup objects and recursive linker-script dependencies, and its ordered include-root payloads.
   It also includes the selected OMP executable and dedicated install tree, the isolated Python interpreter's modules, stdlib/extension/PyYAML payloads and actually loaded libpq, and stable Docker engine version/runtime/security settings.
@@ -1010,7 +1012,19 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
   Discovery responses and individual configuration parses also refuse more than 1,048,576 bytes.
   Missing required inputs, unsupported inputs, broad roots, cycles and exceeded bounds refuse before any assignment.
   Native accesses, observer accesses and static library inspection remain distinct evidence; fixture checks do not establish native or pixel equivalence.
-  No workflow or target selects this requirement yet, and this declaration grants no cache eligibility.
+  This declaration grants no cache eligibility.
+
+  `//docs/site:build` owns PostgreSQL as `DATABASE_URL` and declares `bun`, `bun_checkout`, `go_workspace` and `postgresql`.
+  The shared shell macro activates those tools for the configured docs unit and the docs-pages direct invocation; neither needs a separate tool `--run_under`.
+  Checkout verification refuses a native install that differs from the declared archive instead of normalizing it.
+  The reusable `docs-site.yaml` workflow selects `publish-bun-checkout` and `require-tools: browser_runtime` with the same site-selected expression for both callers: CI's configured `docs/site` unit and docs-pages' direct invocation.
+  The unchanged native `bun install --frozen-lockfile --ignore-scripts` and `(cd docs/site && bunx playwright install chromium)` precede its one normal `setup-bazel` call.
+  Cache restores precede checkout publication and verification; the single runner computation then observes that verified final install under the unchanged `HOME` and browser root.
+  A typecheck-only `docs/docs` selection requests neither publication nor browser discovery and still skips native Bun and Playwright setup.
+  Other setup callers keep the default of no publication, and unselected runner identities omit the browser declaration.
+  Before either docs caller relies on this sequence, the existing publisher must verify the unmodified native install on a real runner.
+  Source wiring and fixture checks do not establish that archive equality, complete native browser-read coverage or screenshot equivalence.
+  Ownership and tool declarations do not establish native browser or pixel equivalence, and the target retains its `no-sandbox`, `requires-network`, `x86_64` and automatic `external` tags.
 
 - The Go `services --services-json` command reads explicitly supplied service metadata and exports `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS`.
   Image identity holds each service's pinned manifest reference and the actual platform image digest read from its container.
