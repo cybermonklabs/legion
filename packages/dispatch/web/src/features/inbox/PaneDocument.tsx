@@ -343,6 +343,7 @@ function useDocumentAtBlock({
   early,
   inView,
   inViewHiddenOnly,
+  roomFree,
   issueKey,
   item,
 }: {
@@ -355,6 +356,9 @@ function useDocumentAtBlock({
   /** Whether `inView` is brought in only where the section leaves it wholly out of view, as a
    *  decision's card is; a comment's mark is brought in whole. */
   inViewHiddenOnly: boolean;
+  /** The document is drawn with no room (a retired one's current text, `RetiredContext`): its
+   *  placement follows that drawing at once, with no settle and no read of the live text. */
+  roomFree: boolean;
   issueKey: string | null;
   item: string;
 }): DocumentAtBlock {
@@ -406,7 +410,10 @@ function useDocumentAtBlock({
   // for what it says. A column beside a list offers neither, so it reads the text itself, under
   // the page's own key, and falls back to the card rather than mounting a document that cannot
   // open.
-  const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
+  const textQuery = useQuery({
+    ...liveTextQueryOptions(artifactId),
+    enabled: settled && !roomFree,
+  });
 
   const artifact = artifactQuery.data;
   // A document whose own admission failed after this column's read succeeded falls back too: the
@@ -414,8 +421,9 @@ function useDocumentAtBlock({
   // shows, so the document reports it here instead (`onUnavailable`). The report names the
   // document it is about, so selecting another row is not answered with the last one's failure.
   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
-  const failed = artifactQuery.isError || textQuery.isError || unavailable === artifactId;
-  const showsDocument = !failed && artifact !== undefined;
+  const failed =
+    !roomFree && (artifactQuery.isError || textQuery.isError || unavailable === artifactId);
+  const showsDocument = roomFree || (!failed && artifact !== undefined);
 
   // The editor draws its blocks after the socket syncs, and a diagram or a picture moves them
   // again afterwards, so the placement runs on every change of the drawn document: the scroll
@@ -830,6 +838,17 @@ function DocumentPaneBody({
         : undefined,
     [hasEarly, host]
   );
+  const readiness = useQuery({
+    ...decisionReadinessQuery(artifactId, blockId),
+    enabled: decision !== undefined,
+  });
+  // A retired document whose disposition and block the readiness gives is drawn with no room,
+  // so nothing it draws waits for the settle that keeps a held key from opening rooms.
+  const roomFree =
+    decision !== undefined &&
+    readiness.data !== undefined &&
+    (retirementOf(readiness.data) === "writable" || retirementOf(readiness.data) === "read_only") &&
+    readinessNode(readiness.data) !== undefined;
   const document = useDocumentAtBlock({
     artifactId,
     blockId,
@@ -845,12 +864,9 @@ function DocumentPaneBody({
     inViewHiddenOnly: thread === undefined,
     issueKey,
     item,
+    roomFree,
   });
   const { artifact, blockFound, failed, user } = document;
-  const readiness = useQuery({
-    ...decisionReadinessQuery(artifactId, blockId),
-    enabled: decision !== undefined,
-  });
   // The ask as the Inbox's own read of its thread holds it, which the card's answer and reply
   // writes update, over the row it was opened from: older data never replaces an early answer.
   const askThread = useQuery({

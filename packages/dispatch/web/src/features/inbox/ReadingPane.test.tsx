@@ -4564,3 +4564,52 @@ test("a retired decision's current text is placed only once its early form's fir
     asks.mockRestore();
   }
 });
+
+// happy-dom lays nothing out, so the column is laid out here: its box 300 px tall, the section's
+// heading 1000 px and the decision's card 2000 px down the retired document's current text.
+test("a far decision in a retired document is placed with its card in the column as its current text draws, with no settled document read and no live-text read", async () => {
+  const ask = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf(retired("writable"))
+  );
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue({
+    ...retiredText(`## Rollout\n\n${SHIP_IT_BLOCK}`),
+    blocks: [{ id: "rollout" }, { id: "ship_it" }],
+  } as unknown as ReturnType<typeof retiredText>);
+  getArtifact.mockImplementation(() => Promise.withResolvers<never>().promise);
+  const asks = mockAskReads([ask]);
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const scroller = globalThis.document.querySelector<HTMLElement>(
+      '[data-testid="inbox-pane-scroller"]'
+    );
+    const scrolled = scroller?.scrollTop ?? 0;
+    if (this === scroller) return new DOMRect(0, 0, 400, 300);
+    if (this.matches('[data-inbox-retired-context] [data-block-id="rollout"]')) {
+      return new DOMRect(0, 1000 - scrolled, 400, 24);
+    }
+    if (this.matches(`[data-inbox-retired-context] [data-ask-card="${ask.id}"]`)) {
+      return new DOMRect(0, 2000 - scrolled, 400, 100);
+    }
+    return real.call(this);
+  });
+  const { view } = renderPane({ ask });
+  try {
+    await waitFor(() =>
+      expect(
+        view.container.querySelector(`[data-inbox-retired-context] [data-inbox-placed="${ask.id}"]`)
+      ).not.toBeNull()
+    );
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller.scrollTop).toBe(1800));
+    expect(getArtifactText).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    rect.mockRestore();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});

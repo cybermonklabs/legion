@@ -968,7 +968,7 @@ test("a decision placed through its early form offers the controls the base's pl
 
 /** A pre-mortem whose retained questions hold decision block `blockId`, the shape the
  *  conversion that retires a document reads. */
-function retiredContent(blockId: string): string {
+function retiredContent(blockId: string, far = false): string {
   return [
     "# Retained questions",
     "",
@@ -991,6 +991,12 @@ function retiredContent(blockId: string): string {
     "",
     "## Questions retained after retirement",
     "",
+    ...(far
+      ? Array.from({ length: 30 }, (_, index) => [
+          `Retained note ${index + 1}: the ledger and the mirrors each keep their own reading.`,
+          "",
+        ]).flat()
+      : []),
     ...decisionLines(blockId, DECISION_QUESTION),
   ].join("\n");
 }
@@ -998,12 +1004,12 @@ function retiredContent(blockId: string): string {
 /** An issue's document holding decision block `blockId`, retired by its pre-mortem conversion
  *  from alice's `page`, the one route that retires a document. An `answered` decision leaves
  *  her questions and is a Reply row, as `seedDecision`'s is. */
-async function seedRetiredDecision(page: Page, blockId: string, answered = false) {
+async function seedRetiredDecision(page: Page, blockId: string, answered = false, far = false) {
   const project = answered ? "RETREPLY" : "RETIRED";
   await createProject({ key: project, name: "Retired decisions" });
   const issue = await createIssue({ project, title: "Retained questions" });
   const created = await createIssueArtifact(issue.key, {
-    content: retiredContent(blockId),
+    content: retiredContent(blockId, far),
     name: "retained-questions.md",
   });
   const { artifactId, askId } = await indexedDecision(blockId);
@@ -1198,6 +1204,29 @@ test("a decision in a retired document whose readiness answers without its block
     await page.goto("/");
     await selectInboxRow(page, seeded.row);
     await expectUnreadableDecision(inboxPane(page), rooms);
+  } finally {
+    await alice.close();
+  }
+});
+
+// The document's own read is held: a retired decision's block is placed as its current text
+// draws, with no settle and no live document read to wait for.
+// SLOW(>=2s): a far decision seeded in a long retained section and its document retired.
+test("a far decision in a retired document opens placed in its current text with its card in the column", async ({
+  browser,
+}) => {
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const seeded = await seedRetiredDecision(page, "far-retired", false, true);
+    await holdDocument(page, seeded.artifactId);
+    await holdReadMarks(page);
+    await page.goto("/");
+    await selectInboxRow(page, seeded.row);
+    const pane = inboxPane(page);
+    const placed = retiredContext(pane, seeded.blockId, seeded.askId);
+    await expect(placed).toBeVisible();
+    await expect.poll(() => inColumn(placed.locator("[data-ask-card]"))).toBe(true);
   } finally {
     await alice.close();
   }
