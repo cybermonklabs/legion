@@ -309,8 +309,7 @@ func workspaceStatusCommand(canonical workspaceStatusOption) (string, error) {
 }
 
 type workspaceStatusOption struct {
-	value   string
-	present bool
+	value string
 }
 
 type eventMetadata struct {
@@ -393,7 +392,7 @@ func readEventMetadata(p string) (eventMetadata, error) {
 					for _, option := range section.Options.Option {
 						switch option.Name {
 						case "workspace_status_command":
-							metadata.workspaceStatus = workspaceStatusOption{value: option.Value, present: true}
+							metadata.workspaceStatus = workspaceStatusOption{value: option.Value}
 						case "deleted_packages":
 							for _, pkg := range strings.Split(option.Value, ",") {
 								if pkg == "" {
