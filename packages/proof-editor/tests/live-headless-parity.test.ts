@@ -1678,6 +1678,102 @@ test("trailing strong space inside strikethrough keeps strike over the space in 
   );
 });
 
+function exactTwoParagraphItemContents(doc: ProseMirrorNode): readonly (readonly DocumentJSON[])[] {
+  const list = doc.firstChild;
+  const item = list?.firstChild;
+  const words = item?.firstChild;
+  const html = item?.lastChild;
+  if (
+    doc.childCount !== 1 ||
+    list?.type.name !== "bullet_list" ||
+    list.childCount !== 1 ||
+    item?.type.name !== "list_item" ||
+    item.childCount !== 2 ||
+    words?.type.name !== "paragraph" ||
+    html?.type.name !== "paragraph"
+  ) {
+    throw new Error("expected one bullet item containing exactly two paragraphs");
+  }
+  return [words.content.toJSON() as DocumentJSON[], html.content.toJSON() as DocumentJSON[]];
+}
+
+test("adjacent strong and emphasis spaces keep their marks in getMarkdown and the headless writer", async () => {
+  const engine = await createHeadlessProof({ blockSchema: serverBlockSchema, blockId: null });
+  const tree: DocumentJSON = {
+    type: "doc",
+    content: [
+      {
+        type: "bullet_list",
+        attrs: { spread: false, blockId: "5cba12f9-a59e-496b-8e43-369f5224816c" },
+        content: [
+          {
+            type: "list_item",
+            attrs: {
+              label: "•",
+              listType: "bullet",
+              spread: false,
+              checked: null,
+              blockId: "b033fa19-9091-4cc4-bb8a-5027e08cf418",
+            },
+            content: [
+              {
+                type: "paragraph",
+                attrs: { blockId: "d026f8fd-008a-4ad6-aa6e-17188e7e0a9a" },
+                content: [
+                  {
+                    type: "text",
+                    text: " A",
+                    marks: [{ type: "strong", attrs: { marker: "*" } }],
+                  },
+                  {
+                    type: "text",
+                    text: " B",
+                    marks: [{ type: "emphasis", attrs: { marker: "*" } }],
+                  },
+                ],
+              },
+              {
+                type: "paragraph",
+                attrs: { blockId: "ab957f8f-3e5e-41f7-b582-956aef2ec66a" },
+                content: [{ type: "html", attrs: { value: "<pre>\ncode\n</pre>", blockId: null } }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const expectedRanges: readonly MarkRange[] = [
+    ["emphasis", 2, 4],
+    ["strong", 0, 2],
+  ];
+  const input = documentFromJSON(engine.schema, tree);
+  const expectedContents = exactTwoParagraphItemContents(input);
+  await withMarksEditor(
+    "",
+    ({ handle, view }) => {
+      handle.setDocumentJSON(tree);
+      expect(exactTwoParagraphItemContents(view.state.doc)).toEqual(expectedContents);
+      const live = handle.getMarkdown();
+      const headless = engine.serializeMarkdown(input);
+      expect(headless).toBe(live);
+      for (const [writer, markdown] of [
+        ["getMarkdown", live],
+        ["headless", headless],
+      ]) {
+        const label = `${writer}: ${JSON.stringify(markdown)}`;
+        const back = engine.parseMarkdown(markdown);
+        expect(exactTwoParagraphItemContents(back), label).toEqual(expectedContents);
+        expect(markRangesOf(back), label).toEqual(expectedRanges);
+      }
+      const lost = engine.parseMarkdown("* &#x20;**A** *B*\n\n  <pre>\n  code\n  </pre>\n");
+      expect(() => expect(exactTwoParagraphItemContents(lost)).toEqual(expectedContents)).toThrow();
+      expect(() => expect(markRangesOf(lost)).toEqual(expectedRanges)).toThrow();
+    },
+    { blockSchema: serverBlockSchema }
+  );
+});
+
 /** Each text run of `doc` with the names of its marks and the types of the nodes that hold it,
  *  outermost first, in document order. */
 function heldRunsOf(doc: ProseMirrorNode): (EdgeRun & { readonly holders: readonly string[] })[] {
