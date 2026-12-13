@@ -99,6 +99,7 @@
       "type": "boolean"
     },
     "opened_event_id": {
+      "format": "int64",
       "type": "integer"
     },
     "options": {
@@ -169,7 +170,8 @@
     "edited_at",
     "asked_of",
     "asked_of_by",
-    "asked_of_at"
+    "asked_of_at",
+    "opened_event_id"
   ],
   "type": "object"
 }

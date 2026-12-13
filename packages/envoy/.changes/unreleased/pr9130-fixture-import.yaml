@@ -69,6 +69,9 @@ body: |-
   All fixture hooks require both test-hook switches.
   Every hook checks supported actor kinds and source timestamps in whole microseconds, and shares
   one canonical ids-map parser. Sources and targets cannot repeat.
+  Artifact-import settlement starts only after the import transaction commits, preserving the
+  copy-lock order. Fixture ask receipts include their historical opened_event_id as a required
+  value on API v2. The review-writer inventory includes the fixture approval path.
 time: 2026-12-12T04:13:43Z
 custom:
     Issue: pr9130

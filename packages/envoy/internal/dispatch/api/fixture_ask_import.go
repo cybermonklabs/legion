@@ -149,7 +149,14 @@ type fixtureAskReviewWrite struct {
 // fixtureAskReceipt is what POST /api/v1/asks/_test/import and /api/v2/_test/asks/import answer.
 type fixtureAskReceipt struct {
 	fixtureItemReceipt
-	Ask shapedAsk `json:"ask"`
+	Ask fixtureAskRead `json:"ask"`
+}
+
+// fixtureAskRead is the imported ask with its historical ask.opened event's id as a required value
+// (R6). The import writes that event already published, so the id names no delivery.
+type fixtureAskRead struct {
+	shapedAsk
+	OpenedEventID int64 `json:"opened_event_id"`
 }
 
 func (s *server) importAskFixture(w http.ResponseWriter, r *http.Request) {
@@ -176,7 +183,12 @@ func (s *server) importAskFixture(w http.ResponseWriter, r *http.Request) {
 		s.writeFixtureImportError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusCreated, fixture.receipt(stored))
+	receipt, err := fixture.receipt(stored)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusCreated, receipt)
 }
 
 func (input fixtureAskInput) request(origins text.Origins) (fixtureAskWrite, error) {
@@ -973,9 +985,12 @@ func requireFixtureArtifactVersion(ctx context.Context, tx pgx.Tx, artifactID st
 	return nil
 }
 
-func (fixture fixtureAskWrite) receipt(ask model.Ask) fixtureAskReceipt {
+func (fixture fixtureAskWrite) receipt(ask model.Ask) (fixtureAskReceipt, error) {
+	if ask.OpenedEventID == nil {
+		return fixtureAskReceipt{}, fmt.Errorf("imported ask %s has no ask.opened event", ask.ID)
+	}
 	return fixtureAskReceipt{
 		fixtureItemReceipt: itemFixtureReceipt(fixture.SourceID, ask.ID, fixture.SourceSHA256, ask.Question, fixture.Allocated, fixture.Unresolved),
-		Ask:                newShapedAsk(ask, false),
-	}
+		Ask:                fixtureAskRead{shapedAsk: newShapedAsk(ask, false), OpenedEventID: *ask.OpenedEventID},
+	}, nil
 }

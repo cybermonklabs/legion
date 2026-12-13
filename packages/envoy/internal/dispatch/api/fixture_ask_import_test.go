@@ -141,7 +141,7 @@ func TestFixtureAskImportUsesChosenIdentityAuthorAndTimeBeforeItsFirstWrites(t *
 					receipt.Ask.EditedAt == nil || *receipt.Ask.EditedAt != timestampValue(editedAt) ||
 					deref(receipt.Ask.AskedOf) != "bob" || deref(receipt.Ask.AskedOfBy) != "alice" ||
 					receipt.Ask.AskedOfAt == nil || !receipt.Ask.AskedOfAt.Equal(askedOfAt) ||
-					receipt.Ask.OpenedEventID == nil || *receipt.Ask.OpenedEventID == 0 ||
+					receipt.Ask.OpenedEventID == 0 ||
 					len(receipt.Ask.Options) != 2 || receipt.Ask.Options[0].ID == "" || receipt.Ask.Options[1].ID == "" ||
 					receipt.Ask.Options[0].Label != "FIFO" || receipt.Ask.Options[0].Description != "Keep strict arrival order." {
 					t.Fatalf("imported ask metadata = %+v", receipt.Ask)

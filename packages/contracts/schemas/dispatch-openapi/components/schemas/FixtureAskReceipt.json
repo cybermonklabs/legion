@@ -19,7 +19,7 @@
       ]
     },
     "ask": {
-      "$ref": "#/components/schemas/AskWithTrees"
+      "$ref": "#/components/schemas/FixtureAskRead"
     },
     "created": {
       "items": {

@@ -218,42 +218,8 @@ func (s *server) importArtifactFixture(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := store.WithHistoricalEvents(r.Context())
-	tx, err := s.begin(ctx)
+	request, imported, err := s.storeFixtureArtifact(ctx, target, input)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
-	project, err := s.lockFixtureImportOwner(ctx, tx, target)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	request, err := input.request(target, project, s.deps.Origins)
-	if err != nil {
-		s.writeFixtureImportError(w, r, err)
-		return
-	}
-	if !request.Primary {
-		if err := refuseTakenFixtureArtifact(ctx, tx, target, request.Artifact); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	for _, ask := range request.BlockAsks {
-		if err := requireFreshFixtureIdentity(ctx, tx, "asks", graphstore.KindAsk, ask.ID, ask.CreatedAt); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	imported, err := hooks.ImportFixture(documentCtx, request)
-	if err != nil {
-		s.writeFixtureImportError(w, r, err)
-		return
-	}
-	if err := ledger.Commit(ctx); err != nil {
 		s.writeFixtureImportError(w, r, err)
 		return
 	}
@@ -268,6 +234,47 @@ func (s *server) importArtifactFixture(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusCreated, receipt)
+}
+
+// storeFixtureArtifact owns the import's transaction: it commits before returning, so the
+// settlement that follows it takes its copy lock while no import transaction holds a pending row
+// or event-owner lock. Every error rolls the import back before the caller can settle anything.
+func (s *server) storeFixtureArtifact(ctx context.Context, target artifactTarget, input fixtureImportInput) (docs.FixtureImport, docs.FixtureImported, error) {
+	var request docs.FixtureImport
+	var imported docs.FixtureImported
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return request, imported, err
+	}
+	defer tx.Rollback(ctx)
+	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
+	project, err := s.lockFixtureImportOwner(ctx, tx, target)
+	if err != nil {
+		return request, imported, err
+	}
+	request, err = input.request(target, project, s.deps.Origins)
+	if err != nil {
+		return request, imported, err
+	}
+	if !request.Primary {
+		if err := refuseTakenFixtureArtifact(ctx, tx, target, request.Artifact); err != nil {
+			return request, imported, err
+		}
+	}
+	for _, ask := range request.BlockAsks {
+		if err := requireFreshFixtureIdentity(ctx, tx, "asks", graphstore.KindAsk, ask.ID, ask.CreatedAt); err != nil {
+			return request, imported, err
+		}
+	}
+	imported, err = s.deps.Docs.(fixtureImportHooks).ImportFixture(documentCtx, request)
+	if err != nil {
+		return request, imported, err
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		return request, imported, err
+	}
+	return request, imported, nil
 }
 
 // decodeFixtureJSON applies the fixture-only strict member rules at the caller's body bound.

@@ -62,8 +62,13 @@ var (
 // back before it returns; and repairIssueAsks runs api.RepairIssueAsks, which repairs each issue
 // in a transaction of its own (repairIssueAsksOf) that its ledger commits or its deferred rollback
 // ends.
+// storeFixtureArtifact commits its import before its caller runs the separate settlement;
+// settleRoomWithRetries refuses a joined context and each settleOwedNow attempt ends its own
+// transaction before the next attempt or the next document starts.
 var ownTransactionFunctions = []string{
 	"docs.Service.settleOwedNow",
+	"docs.Service.settleRoomWithRetries",
+	"api.server.storeFixtureArtifact",
 	"api.server.settleIssueBeforeClose",
 	"api.server.sweepClosedIssueAsks",
 	"api.server.writeIssue",

@@ -1018,6 +1018,9 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 // settleRoomWithRetries gives each room its first attempt, then retries within the caller's
 // shared deadline. Both an issue close and a fixture import use this synchronous settlement.
 func (s *Service) settleRoomWithRetries(ctx context.Context, room string, deadline time.Time) error {
+	if ledgerFrom(ctx).inTransaction() {
+		return errSettleJoined
+	}
 	var err error
 	for attempt := 1; attempt <= issueSettleAttempts && (attempt == 1 || s.clock.Now().Before(deadline)); attempt++ {
 		if attempt > 1 && (ctx.Err() != nil || s.stopping.Load()) {
