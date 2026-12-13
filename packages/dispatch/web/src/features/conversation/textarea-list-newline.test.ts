@@ -25,6 +25,7 @@ import {
   expectMarked,
   itemDepth,
   itemRuns,
+  listBlocks,
   markedBox,
   pressNewline,
   type Run,
@@ -43,10 +44,11 @@ function applyNewline(text: string, caret = text.length): string | undefined {
 
 // The newline key changes nothing where its own text would take a later block from outside the
 // split item, or where words typed at the caret it leaves would change a later block that its text
-// kept, other than the paragraph those words stand in: code that a kept blank's width gives a
-// leading space, an HTML block that gains an indent, code or a list item that the typed paragraph
-// swallows, and a paragraph that becomes a heading's underline. Where it moves, the words typed
-// there join the new item's paragraph and every code and HTML value stays as the key wrote it.
+// kept. Only a paragraph that its text already leaves in the caret's item, and that the typed
+// words begin, may join them. So it refuses where code gains a leading space from a kept blank,
+// an HTML block gains an indent, the typed paragraph swallows code, a list item or a paragraph
+// from outside the item, or a paragraph becomes a heading's underline. Where it moves, every code
+// and HTML value stays as the key wrote it.
 for (const [id, before, caret, after, placed] of [
   ["W-lazy-sibling", "-  a\n  b\n  - kid", 4, "-  a\n  b\n  - kid", 4],
   ["W-lazy-sibling-3", "-  a\n   b\n  - kid", 4, "-  a\n   b\n  - kid", 4],
@@ -78,6 +80,9 @@ for (const [id, before, caret, after, placed] of [
   ["Y-ordered2", "-    a\n    2. kid", 6, "-    a\n- \n  2\\. kid", 9],
   ["Q-quote-control", "- a\n  > b", 3, "- a\n- \n  > b", 6],
   ["Q-quote-blank-control", "- a\n\n  > b", 3, "- a\n\n- \n  > b", 7],
+  ["B-blank-split-more", "- a b\n\n  more", 3, "- a\n-  b\n\n   more", 6],
+  ["P-lift-para", "- P\n  - B\n  -\npara", 13, "- P\n  - B\n  -\npara", 13],
+  ["P-lift-para-indented", "- P\n  - B\n  -\n  para", 13, "- P\n  - B\n  -\n  para", 13],
   ["padded-tab-code", "-\tb\n\n\t    \tcode", 3, "-\tb\n\n\t    \tcode", 3],
   [
     "nested-tab-code",
@@ -91,6 +96,20 @@ for (const [id, before, caret, after, placed] of [
   test(`${id}: the newline key keeps every later block's reading, before and after words are typed`, () => {
     expect(pressNewline(before, caret)).toEqual({ caret: placed, text: after });
     expect(blockValues(typeZed(after, placed))).toEqual(blockValues(after));
+  });
+}
+
+// Words typed after the key join only the paragraph its text left at the caret in the new item:
+// `b`, which the key made the new item's first paragraph, or the split's own ` b`, after which
+// `more` stays the new item's later paragraph.
+for (const [before, caret, items] of [
+  ["- a\n\n  b", 3, [["a"], ["Zed\nb"]]],
+  ["- a b\n\n  more", 3, [["a"], ["Zed b", "more"]]],
+] as const) {
+  test(`words typed after the newline key join only the new item's own paragraph: ${JSON.stringify(before)}`, () => {
+    const made = pressNewline(before, caret);
+    if (made === undefined) throw new Error("The newline key was not taken");
+    expect(listBlocks(typeZed(made.text, made.caret), "a")).toEqual(items);
   });
 }
 

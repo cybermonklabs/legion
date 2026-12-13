@@ -119,8 +119,9 @@ In a textarea, the newline key on an empty item follows the same rule when it mo
 When the newline key leaves its new item's marker line without words, at the end of the item's words or at the end of a line inside them, it also changes nothing if that new item would take a later block that stood outside the split item, or change that outside block's kind or words.
 For example, Enter at the end of `-  a` changes nothing when the next line is `  - kid`, including when a continuation line `  b` stands between them.
 Blocks already inside the split item still go into the new item.
-The key also changes nothing where words typed at the caret it leaves would change a block that stood before typing, other than the paragraph those words go into: that block's kind, its value or the item that holds it.
-So Enter at the end of `- a` changes nothing before an empty line and `  ===`, which typed words would make a heading, and Enter between `a` and ` b` in `- a b` changes nothing before an empty line and indented code, where typed words would narrow the new item's content column and give the code a leading space.
+The key also changes nothing where words typed at the caret it leaves would change a block that stood before typing: that block's kind, its value or the item that holds it.
+The one block they may change is a paragraph that the key already left in the caret's item and that the typed words begin, as `b` in `- a`, `- ` and `  b`.
+So Enter at the end of `- a` changes nothing before an empty line and `  ===`, which typed words would make a heading; Enter between `a` and ` b` in `- a b` changes nothing before an empty line and indented code, where typed words would narrow the new item's content column and give the code a leading space; and Enter on the empty sub-item of `- P`, `  - B`, `  -` and `para` changes nothing, as typed words would take `para` into the lifted item.
 On the empty last item of a sublist whose parent item has blocks after that sublist, the newline key changes nothing.
 Dispatch nests an item at the parent item's content column, which the parent's marker and the whitespace after it set; under an empty parent with no task box, that is one column past its marker, however many spaces or tabs follow it.
 A standard `- ` marker adds two spaces.

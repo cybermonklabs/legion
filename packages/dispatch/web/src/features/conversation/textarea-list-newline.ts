@@ -1379,10 +1379,11 @@ function newlineEdit(text: string, caret: number): NewlineEdit | undefined {
 const TYPED_WORD = "Zed";
 
 /** The newline key's edit (`newlineEdit`), or none where words typed at the caret it leaves would
- *  change a block of its text other than the paragraph they stand in (`keepsTypedBlocks`): code
- *  that a kept blank's width would give a leading space, or a block those words would swallow or
- *  underline. The words go in as the box takes them: through list typing before an inner marker
- *  (`listTypingEdit`), and as the browser's own typing anywhere else. */
+ *  change a block of its text other than a paragraph of the caret's item that they begin
+ *  (`keepsTypedBlocks`): code that a kept blank's width would give a leading space, or a block
+ *  those words would swallow or underline, a paragraph from outside the item included. The words
+ *  go in as the box takes them: through list typing before an inner marker (`listTypingEdit`),
+ *  and as the browser's own typing anywhere else. */
 export function listNewlineEdit(text: string, caret: number): NewlineEdit | undefined {
   const edit = newlineEdit(text, caret);
   if (edit === undefined || (edit.start === edit.end && edit.text === "")) return edit;

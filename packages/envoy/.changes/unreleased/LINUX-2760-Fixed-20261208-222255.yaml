@@ -127,8 +127,10 @@ body: |-
   Blocks already inside the split item still go into the new item; splits inside words with
   words left on the new marker line keep their column-preserving behavior. The key also changes
   nothing where words typed at the caret it leaves would change a block that stood before
-  typing, other than the paragraph those words go into, such as `===` that typed words would
-  make a heading, or indented code that would gain a leading space or join the new item.
+  typing; only a paragraph that the key left in the caret's item and that the typed words begin
+  may join them. So `===` that typed words would make a heading, indented code that would gain a
+  leading space or join the new item, and a paragraph outside the item that a lifted empty item
+  would take in each make the key change nothing.
   A line of only list markers right under an item's words, such as `+` or `- -` under the words
   of `- Alpha`, holds empty items of that item in a writing box, as Tab leaves them there, where
   Markdown, reading that line alone at the start of a block, reads a chain of items that ends in
