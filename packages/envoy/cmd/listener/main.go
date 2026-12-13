@@ -1657,7 +1657,6 @@ func main() {
 	v1Handler := v1API(apiAuthConfig, v1Gate)
 	mux.Handle("/v1", v1Handler)
 	mux.Handle("/v1/", v1Handler)
-	mux.Handle("/debug/pprof/", profileHandler()) // TESTER NEGATIVE CONTROL: serve the profile routes on the API mux
 	// /readyz says whether /v1 can serve: it is the path a load balancer's health check reads (the
 	// edge's), so a starting pod takes no request before its /v1 can serve one, and a pod whose bus
 	// is down takes none until it is back (readyzHandler). /healthz stays as it is for the probes
