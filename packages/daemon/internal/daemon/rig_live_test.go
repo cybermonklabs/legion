@@ -52,6 +52,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -117,6 +118,12 @@ type rigOptions struct {
 	// stand-in unless the proof points it there before it boots (cfg.DispatchURL,
 	// cfg.DispatchTokenFile).
 	dispatch bool
+	// supervising, where set, is handed the supervisor each boot builds and the function that
+	// applies one fact with the workflow's own handlers, once that boot has built both and before
+	// it restores any claim (overrides.supervising): a proof posts an event to a claim's machine
+	// through the supervisor, as the daemon's own passes post one (supervisor.post). Unset, the
+	// boot hands them to nobody, as it does for every other proof.
+	supervising func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
 	// headListener builds the listener from this checkout for a proof of an unreleased listener.
 	// The production-pin proofs leave this false.
 	headListener bool
@@ -453,14 +460,7 @@ func (r *rig) seed(seeds ...rigSeed) {
 		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, s.issue, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the lifecycle of %s: %v", s.issue, err)
 		}
-		token := r.token(s.issue, s.role)
-		if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
-			Token: token, Project: r.project, Tree: s.issue, Issue: s.issue, Role: s.role,
-			Generation: 1, State: supervise.StateLaunching,
-			BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1,
-		}); err != nil {
-			t.Fatalf("record the unfinished launch of %s: %v", token, err)
-		}
+		token := r.admitLaunching(s.issue, s.role)
 		// Unconfirmed and unread: the launch this seed interrupts never put the task in front of an
 		// agent, so the relaunched pane is sent it once it reports ready.
 		if err := r.st.PutDelivery(ctx, token, supervise.Delivery{
@@ -483,6 +483,23 @@ func (r *rig) token(key string, role claim.Role) claim.Token {
 	return token
 }
 
+// admitLaunching records role's claim on issue, a root, mid-launch, as a launch the boot finds
+// interrupted leaves it: generation 1, launching, with a boot token no process holds, so the boot
+// launches it again. It answers the claim's token.
+func (r *rig) admitLaunching(issue string, role claim.Role) claim.Token {
+	t := r.t
+	t.Helper()
+	token := r.token(issue, role)
+	if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
+		Token: token, Project: r.project, Tree: issue, Issue: issue, Role: role,
+		Generation: 1, State: supervise.StateLaunching,
+		BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1,
+	}); err != nil {
+		t.Fatalf("record the unfinished launch of %s: %v", token, err)
+	}
+	return token
+}
+
 // ---- the daemon ---------------------------------------------------------------------------------
 
 // boot starts the daemon over the rig, on the API port every pane was told. The daemon is the
@@ -491,10 +508,19 @@ func (r *rig) token(key string, role claim.Role) claim.Token {
 // the top-level one (startDaemonLoggingFor), at the assertion daemon-boot, and the daemon's reads
 // fail that test too: in a step, that step alone.
 func (r *rig) boot() {
+	r.bootWith(nil)
+}
+
+// bootWith starts the same daemon with the proof's extra overrides, if any.
+func (r *rig) bootWith(edit func(*overrides)) {
 	r.t.Helper()
 	r.booted = time.Now()
 	r.failedAt = "daemon-boot"
-	r.d = startDaemonLoggingFor(r.root, r.t, r.cfg, r.overrides(), slog.New(r.daemon))
+	o := r.overrides()
+	if edit != nil {
+		edit(&o)
+	}
+	r.d = startDaemonLoggingFor(r.root, r.t, r.cfg, o, slog.New(r.daemon))
 	r.failedAt = ""
 	r.d.t = r.t
 }
@@ -517,8 +543,9 @@ func (r *rig) restartDaemon() (stopped, serving time.Time) {
 // overrides is the daemon the rig boots: the local runtime's own wiring (daemonOverrides) over the
 // rig's runtime, whose factory also records what the daemon handed it (built), points every shim's
 // worker-shim command at the relay (localRuntime.stream, which agentCommand reads) and hands the
-// daemon's own stream address to the relay; the API listener on the socket the rig holds; and the
-// workflow's App tokens stood in for.
+// daemon's own stream address to the relay; the API listener on the socket the rig holds; the
+// workflow's App tokens stood in for; and, where the proof asks for them (rigOptions.supervising),
+// the supervisor the boot builds and its function that applies a fact, handed to the proof.
 func (r *rig) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	build := o.runtime
@@ -537,6 +564,7 @@ func (r *rig) overrides() overrides {
 	}
 	o.listen = heldSocketListen(r.apiSocket, r.cfg.Port)
 	o.workflowTokens = &workflowTokenRecorder{}
+	o.supervising = r.opts.supervising
 	return o
 }
 

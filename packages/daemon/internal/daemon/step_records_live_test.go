@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +46,68 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+// actualLaunchProfiles proves that held and refused tries do not add launch rows and every
+// actual launch records rebuilt. The raw CLI answer is kept for downstream reader fixtures.
+func (l *stepRecordsLive) actualLaunchProfiles() {
+	planner, first := l.plannerTakes()
+	// This proof deliberately causes two deaths and one refused start in one logical step.
+	// Leave room for all three without changing the production default or testing its limit.
+	l.cfg.LaunchFailureLimit = 4
+	l.restart()
+	l.wantProfileAnswers("after restart", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "rebuilt"})
+	release := l.holdResumes(1)
+	planner.exit(true)
+	refused := l.awaitResumePast(planner.token, first)
+	actual := l.awaitResumePast(planner.token, refused)
+	l.wantProfileAnswers("a refused try and its held retry", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "rebuilt"})
+	l.wantLaunchRows(planner.token, launchAt(first, "rebuilt"))
+	release()
+	l.relaunchTakes(planner)
+	l.wantProfileAnswers("the actual rebuilt launch", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "rebuilt"})
+	l.wantLaunchRows(planner.token, launchAt(first, "rebuilt"), launchAt(actual, "rebuilt"))
+	planner.exit(true)
+	unchanged := l.wantResumedOn(planner)
+	l.relaunchTakes(planner)
+	l.wantLaunchRows(planner.token, launchAt(first, "rebuilt"), launchAt(actual, "rebuilt"), launchAt(unchanged, "rebuilt"))
+	l.finish(planner, "plan", plannedRound, phase.Implementing)
+	l.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "rebuilt", calls: 3})
+	var output string
+	var printed stepsPrinted
+	waitRead(l.stepRecordsRig, "the CLI profile of the rebuilt run", "dispatch steps", time.Second, func() (stepsPrinted, error) {
+		var code int
+		output, code = l.steps()
+		if code != 0 {
+			return stepsPrinted{}, fmt.Errorf("dispatch steps exits %d: %s", code, output)
+		}
+		var err error
+		printed, err = parseSteps(l.key, output)
+		return printed, err
+	}, func(read stepsPrinted) error { return holdsRebuiltProfileRun(read.lines) })
+	for _, wrong := range []struct {
+		attempt int
+		profile string
+	}{{1, "legacy"}, {1, ""}} {
+		control := append([]stepLine(nil), printed.lines...)
+		for i := range control {
+			if control[i].kind == "step" && control[i].step == 1 && control[i].attempt == wrong.attempt {
+				control[i].profile = wrong.profile
+			}
+		}
+		if err := holdsRebuiltProfileRun(control); err == nil {
+			l.t.Fatalf("negative control: attempt %d relabeled %s passed", wrong.attempt, wrong.profile)
+		}
+	}
+	l.note("actual immutable launch rows: %v", l.launchRows(planner.token))
+	l.note("dispatch steps --issue %s (task head %s):\n%s", l.key, stepRecordsHead, output)
+	if log := os.Getenv(liveDaemonLogEnv); log != "" {
+		path := filepath.Join(filepath.Dir(log), "actual-launch-profile-steps.txt")
+		if err := os.WriteFile(path, []byte(output), 0o600); err != nil {
+			l.t.Fatal(err)
+		}
+		l.note("captured actual CLI answer: %s", path)
+	}
+}
 
 // stepRecordsReaderSession is the session the person's `dispatch steps` runs under, as a person's
 // own shell names one to run dispatch by hand.
@@ -71,13 +134,19 @@ type stepRecordsLive struct {
 // within the same bound after the merge.
 func TestStepRecordsLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
-	l := newStepRecordsLive(t, "scripts/e2e/step-records.sh", 1, "steps-reader")
-	l.note("Dispatch %s (database of its own, NATS off), project %s with default repository %s, issue %s on pull request %d; daemon at dispatch_url %s; the reader is the person's personal token",
-		l.dispatch.base, l.cfg.Project, liveRepo, l.key, l.number, l.cfg.DispatchURL)
-	l.step("walk-to-the-second-review-with-dispatch-up", l.walkToTheSecondReview)
-	l.step("a-phase-moves-while-dispatch-is-down", l.outage)
-	l.step("walk-to-done-with-one-failed-review", l.readByIssue)
-	l.step("a-write-that-names-another-session-is-refused", l.writerRefused)
+	t.Run("walk", func(t *testing.T) {
+		l := newStepRecordsLive(t, "scripts/e2e/step-records.sh", 1, "steps-reader")
+		l.note("Dispatch %s (database of its own, NATS off), project %s with default repository %s, issue %s on pull request %d; daemon at dispatch_url %s; the reader is the person's personal token",
+			l.dispatch.base, l.cfg.Project, liveRepo, l.key, l.number, l.cfg.DispatchURL)
+		l.step("walk-to-the-second-review-with-dispatch-up", l.walkToTheSecondReview)
+		l.step("a-phase-moves-while-dispatch-is-down", l.outage)
+		l.step("walk-to-done-with-one-failed-review", l.readByIssue)
+		l.step("a-write-that-names-another-session-is-refused", l.writerRefused)
+	})
+	t.Run("actual-launch-profiles", func(t *testing.T) {
+		p := newStepRecordsLive(t, "scripts/e2e/step-records.sh", 1, "profile-reader")
+		p.step("a-launch-profile", p.actualLaunchProfiles)
+	})
 }
 
 // newStepRecordsLive is the run a live driver of the walk makes around its steps: the broker the
@@ -90,6 +159,32 @@ func newStepRecordsLive(t *testing.T, script string, issues int, reader string) 
 	t.Helper()
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, script)
+	// Registered before the boot, so it runs after the daemon's stop and before the NATS
+	// connection closes. Leave no consumers or messages for the next proof on this broker.
+	t.Cleanup(func() {
+		ctx := context.Background()
+		stream, err := proof.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+		if err != nil {
+			t.Errorf("take the notification stream to leave it empty: %v", err)
+			return
+		}
+		listed := stream.ConsumerNames(ctx)
+		var consumers []string
+		for name := range listed.Name() {
+			consumers = append(consumers, name)
+		}
+		if err := listed.Err(); err != nil {
+			t.Errorf("list the notification stream's consumers: %v", err)
+		}
+		for _, name := range consumers {
+			if err := stream.DeleteConsumer(ctx, name); err != nil {
+				t.Errorf("delete the notification stream's consumer %s: %v", name, err)
+			}
+		}
+		if err := stream.Purge(ctx); err != nil {
+			t.Errorf("purge the notification stream: %v", err)
+		}
+	})
 	root := liveCLICheckout(t)
 	l := &stepRecordsLive{stepRecordsRig: newStepRecordsRigWith(t, proof, startHandoffDispatch(t, root).scratchDispatch, issues), root: root, cliHome: t.TempDir()}
 	l.mintReader(reader)

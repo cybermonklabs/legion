@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -135,6 +136,17 @@ type DecisionSupersededApproval struct {
 	Approval model.SupersededApproval
 	Asks     []string
 	Nodes    []string
+}
+
+// CarriesVersionText is the carried version in the restore's report and log, or "null"
+// where the superseded approval is no carry.
+//
+// kept for one release: decisions-step
+func (approval *DecisionSupersededApproval) CarriesVersionText() string {
+	if approval.Approval.CarriesVersion == nil {
+		return "null"
+	}
+	return strconv.Itoa(*approval.Approval.CarriesVersion)
 }
 
 // issueDocument is one document of an issue the phase writes: its id, its ref_key (the store's

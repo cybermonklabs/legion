@@ -7,8 +7,7 @@ jobs:
         run: bun run browser
   modelled:
     env:
-      BAZEL_UNIT: browser/modelled
-      BAZEL_TARGETS: //scripts:modelled_test
+      CONFIGURED_GROUP: browser/modelled
     steps:
       - run: scripts/modelled.test.sh
   full-only:

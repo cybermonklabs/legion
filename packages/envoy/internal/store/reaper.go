@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -436,7 +437,7 @@ func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool
 		role := scanned.Role
 		if roles := r.roles(); roles.RefusesRead(role) != nil {
 			_, _, err := bus.BoundedOn(ctx, roles, func() (struct{}, error) {
-				return struct{}{}, roles.Delete(role, nats.LastRevision(scanned.Claim.Revision))
+				return struct{}{}, roles.DeleteWithin(ctx, role, jetstream.LastRevision(scanned.Claim.Revision))
 			})
 			if ended := ctx.Err(); err != nil && ended != nil {
 				return sweep, ended

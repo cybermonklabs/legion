@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/tlsalert"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 // launcherService is the authorization_details "service" this daemon's token logins always
@@ -119,9 +120,11 @@ type Client struct {
 	TokenFile string
 	Log       *slog.Logger
 
-	state       atomic.Pointer[loginState]
-	changed     chan struct{}
-	changedOnce sync.Once
+	state             atomic.Pointer[loginState]
+	changed           chan struct{}
+	changedOnce       sync.Once
+	registrations     *wakepace.Limiter
+	registrationsOnce sync.Once
 
 	clock  clock.Clock
 	gateMu sync.Mutex
@@ -755,25 +758,32 @@ type podSessionBody struct {
 // arrives first waits for it inside ctx where ctx's deadline leaves room, and otherwise answers the
 // outage at once, sending nothing (awaitRoute).
 func (c *Client) RegisterPodSession(ctx context.Context, podUID, podToken, session, thumbprint string, generation int64) (time.Time, error) {
+	expires, _, err := c.registerPodSession(ctx, podUID, podToken, session, thumbprint, generation)
+	return expires, err
+}
+
+// registerPodSession also reports whether the broker answered, even when its answer could not
+// be read as a registration. A failure before an HTTP answer leaves answered false.
+func (c *Client) registerPodSession(ctx context.Context, podUID, podToken, session, thumbprint string, generation int64) (expires time.Time, answered bool, err error) {
 	if thumbprint == "" {
-		return time.Time{}, &MissingThumbprintError{Session: session}
+		return time.Time{}, false, &MissingThumbprintError{Session: session}
 	}
 	token, err := c.serviceToken()
 	if err != nil {
-		return time.Time{}, fmt.Errorf("agent-secrets registration: %w", err)
+		return time.Time{}, false, fmt.Errorf("agent-secrets registration: %w", err)
 	}
 	// send only checks the route, never waiting for it, so the call waits for it here.
 	if err := c.awaitRoute(ctx, http.MethodPost, podSessionsPath); err != nil {
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
 	status, _, raw, cut, err := c.do(ctx, http.MethodPost, podSessionsPath, podSessionBody{PodToken: podToken, Session: session, Thumbprint: thumbprint, Generation: generation}, answerBytes, func(req *http.Request) {
 		req.Header.Set("Authorization", "Bearer "+token)
 	})
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, status != 0, err
 	}
 	if status != http.StatusOK {
-		return time.Time{}, refusal(status, raw, cut)
+		return time.Time{}, true, refusal(status, raw, cut)
 	}
 	var answer struct {
 		PodUID     string    `json:"pod_uid"`
@@ -782,21 +792,21 @@ func (c *Client) RegisterPodSession(ctx context.Context, podUID, podToken, sessi
 		ExpiresAt  time.Time `json:"expires_at"`
 	}
 	if err := json.Unmarshal(raw, &answer); err != nil {
-		return time.Time{}, fmt.Errorf("broker answered %d with a body that is not the contract's shape: %w", status, err)
+		return time.Time{}, true, fmt.Errorf("broker answered %d with a body that is not the contract's shape: %w", status, err)
 	}
 	if answer.PodUID != podUID {
-		return time.Time{}, &AnswerMismatchError{Field: "pod_uid", Pod: podUID, Session: session, Sent: podUID, Answered: answer.PodUID}
+		return time.Time{}, true, &AnswerMismatchError{Field: "pod_uid", Pod: podUID, Session: session, Sent: podUID, Answered: answer.PodUID}
 	}
 	if answer.Generation > generation {
-		return time.Time{}, &SupersededError{Pod: podUID, Session: session, Sent: generation, Answered: answer.Generation}
+		return time.Time{}, true, &SupersededError{Pod: podUID, Session: session, Sent: generation, Answered: answer.Generation}
 	}
 	if answer.Thumbprint != thumbprint {
-		return time.Time{}, &AnswerMismatchError{Field: "thumbprint", Pod: podUID, Session: session, Sent: thumbprint, Answered: answer.Thumbprint}
+		return time.Time{}, true, &AnswerMismatchError{Field: "thumbprint", Pod: podUID, Session: session, Sent: thumbprint, Answered: answer.Thumbprint}
 	}
 	if answer.ExpiresAt.IsZero() {
-		return time.Time{}, fmt.Errorf("broker answered %d with no expires_at", status)
+		return time.Time{}, true, fmt.Errorf("broker answered %d with no expires_at", status)
 	}
-	return answer.ExpiresAt, nil
+	return answer.ExpiresAt, true, nil
 }
 
 // AnswerMismatchError is a registration the broker answered otherwise than the daemon wrote it:
@@ -1148,7 +1158,8 @@ func (c *Client) do(ctx context.Context, method, path string, body any, limit in
 // the bound cut it, which a caller that must tell a whole answer from one cut short reads
 // (Carried), and so does refusal, which quotes a body that is not the contract's shape; every
 // other caller reads the cut body as its contract's shape or not. Of the callers only the token
-// login reads the headers (rateLimitWait). A read that fails is an error.
+// login reads the headers (rateLimitWait). A read that fails is an error, keeping the status so
+// the caller can distinguish a broken answer from a call the broker never answered.
 //
 // A call to a gated route (gatedRoute) has waited for the route already, before it signed or built
 // what it sends (awaitRoute), and is not sent while the route is closed: a 503 another call's
@@ -1188,7 +1199,7 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, lim
 	defer resp.Body.Close()
 	raw, cut, err := redact.ReadBounded(resp.Body, limit)
 	if err != nil {
-		return 0, nil, nil, false, fmt.Errorf("broker %s %s: read the answer: %w", method, path, err)
+		return resp.StatusCode, nil, nil, false, fmt.Errorf("broker %s %s: read the answer: %w", method, path, err)
 	}
 	if gated {
 		c.closeRoute(path, resp.StatusCode, resp.Header, raw, cut)

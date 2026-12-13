@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -37,8 +38,8 @@ func stubCodegraph(t *testing.T, callLog string) {
 	t.Helper()
 	dir := t.TempDir()
 	script := `#!/bin/sh
-printf '%s\n' "$*" >> '` + callLog + `'
-env >"$(mktemp '` + callLog + `.env.XXXXXX')"
+printf '%s\n' "$*" >> ` + shellprefix.Literal(callLog) + `
+env >"$(mktemp ` + shellprefix.Literal(callLog+".env.XXXXXX") + `)"
 marker=".codegraph/.codegraph-initialized"
 case "$1" in
 status)
@@ -132,10 +133,10 @@ func TestWarmCodegraphIndexInBackgroundNeverWaitsAndBuildsOncePerWorkspace(t *te
 		t.Fatal(err)
 	}
 	script := `#!/bin/sh
-echo "$1" >> '` + callLog + `'
+echo "$1" >> ` + shellprefix.Literal(callLog) + `
 case "$1" in
 status) echo '{"initialized":false}' ;;
-init) while [ ! -f '` + release + `' ] && [ -d '` + scratch + `' ]; do sleep 0.05; done ;;
+init) while [ ! -f ` + shellprefix.Literal(release) + ` ] && [ -d ` + shellprefix.Literal(scratch) + ` ]; do sleep 0.05; done ;;
 esac
 `
 	if err := execfile.Write(filepath.Join(bin, "codegraph"), []byte(script), 0o700); err != nil {
@@ -265,7 +266,7 @@ func TestWarmCodegraphIndexRepairsAPartialIndex(t *testing.T) {
 	}
 	binDir := t.TempDir()
 	script := `#!/bin/sh
-printf '%s\n' "$1" >> '` + callLog + `'
+printf '%s\n' "$1" >> ` + shellprefix.Literal(callLog) + `
 case "$1" in
 status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
 esac
@@ -304,7 +305,7 @@ func TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectory(t *testing.T
 	}
 	binDir := t.TempDir()
 	script := `#!/bin/sh
-printf '%s\n' "$1" >> '` + callLog + `'
+printf '%s\n' "$1" >> ` + shellprefix.Literal(callLog) + `
 case "$1" in
 status) echo '{"initialized":false}' ;;
 index) echo 'CodeGraph not initialized' >&2; exit 1 ;;
@@ -374,7 +375,7 @@ func TestWarmCodegraphIndexSkipsRepairWhileABuildIsLive(t *testing.T) {
 	}
 	binDir := t.TempDir()
 	script := `#!/bin/sh
-printf '%s\n' "$1" >> '` + callLog + `'
+printf '%s\n' "$1" >> ` + shellprefix.Literal(callLog) + `
 case "$1" in
 status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
 esac
@@ -464,7 +465,7 @@ func TestWarmCodegraphIndexJudgesAnEmptyLockByItsAge(t *testing.T) {
 			}
 			binDir := t.TempDir()
 			script := `#!/bin/sh
-printf '%s\n' "$1" >> '` + callLog + `'
+printf '%s\n' "$1" >> ` + shellprefix.Literal(callLog) + `
 case "$1" in
 status)` + takeLock + ` echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
 esac
@@ -497,7 +498,7 @@ func TestWarmCodegraphIndexRepairsOncePerWorkspace(t *testing.T) {
 	}
 	binDir := t.TempDir()
 	script := `#!/bin/sh
-printf '%s\n' "$1" >> '` + callLog + `'
+printf '%s\n' "$1" >> ` + shellprefix.Literal(callLog) + `
 case "$1" in
 status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
 esac
@@ -1064,7 +1065,7 @@ func TestWarmCodegraphIndexStillInitializesAFreshWorkspaceWhenStatusFails(t *tes
 	dir := t.TempDir()
 	binDir := t.TempDir()
 	script := `#!/bin/sh
-printf '%s\n' "$1" >> '` + callLog + `'
+printf '%s\n' "$1" >> ` + shellprefix.Literal(callLog) + `
 case "$1" in
 status) echo 'database disk image is malformed' >&2; exit 1 ;;
 index) echo 'CodeGraph not initialized' >&2; exit 1 ;;
@@ -1204,7 +1205,7 @@ func TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing(t
 	fake := func(t *testing.T, callLog, cases string) {
 		t.Helper()
 		binDir := t.TempDir()
-		script := "#!/bin/sh\nprintf '%s\\n' \"$1\" >> '" + callLog + "'\ncase \"$1\" in\n" + cases + "esac\n"
+		script := "#!/bin/sh\nprintf '%s\\n' \"$1\" >> " + shellprefix.Literal(callLog) + "\ncase \"$1\" in\n" + cases + "esac\n"
 		if err := execfile.Write(filepath.Join(binDir, "codegraph"), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -1246,7 +1247,7 @@ func TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing(t
 	// first. Each row's cleanups let the stub's processes go whatever the row did, so a row that
 	// fails leaves none running.
 	t.Run("a build its own bound ended: the timeout named", func(t *testing.T) {
-		r := newBoundRow(t, fake, "echo 'parsing 512 files' >&2; : > '%[1]s/printed'; exec sleep 86400")
+		r := newBoundRow(t, fake, "echo 'parsing 512 files' >&2; : > %[1]s/printed; exec sleep 86400")
 		r.reached("the stub's init to print its line", "printed")
 		r.endTheBound()
 		r.answered("timed out after 1s: parsing 512 files")
@@ -1264,8 +1265,8 @@ func TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing(t
 		grace := codegraphStopGrace
 		codegraphStopGrace = testwait.Remaining(t)
 		t.Cleanup(func() { codegraphStopGrace = grace })
-		r := newBoundRow(t, fake, "echo 'parsing 512 files' >&2; : > '%[1]s/printed'; while [ -d '%[1]s' ] && [ ! -f '%[1]s/go' ]; do sleep 0.01; done; "+
-			"( while kill -0 $$ 2>/dev/null; do sleep 0.01; done; : > '%[1]s/gone'; while [ -d '%[1]s' ] && [ ! -f '%[1]s/release' ]; do sleep 0.01; done; : > '%[1]s/left' ) & kill -KILL $$")
+		r := newBoundRow(t, fake, "echo 'parsing 512 files' >&2; : > %[1]s/printed; while [ -d %[1]s ] && [ ! -f %[1]s/go ]; do sleep 0.01; done; "+
+			"( while kill -0 $$ 2>/dev/null; do sleep 0.01; done; : > %[1]s/gone; while [ -d %[1]s ] && [ ! -f %[1]s/release ]; do sleep 0.01; done; : > %[1]s/left ) & kill -KILL $$")
 		r.reached("the stub's init to print its line", "printed")
 		r.c.AwaitArmed(t, "the init's bound, while the build's shell still runs", 1)
 		r.mark("go")
@@ -1291,7 +1292,8 @@ type boundRow struct {
 }
 
 // newBoundRow starts the warm-up of a fresh workspace under a 1 s bound on a fake clock, with a
-// stub whose `init` runs script, which names the marks directory as %[1]s. Its cleanup, which runs
+// stub whose `init` runs script, which names the marks directory as %[1]s, one literal shell word
+// (shellprefix.Literal) that a mark's name follows: `%[1]s/printed`. Its cleanup, which runs
 // before the marks directory is removed, ends the warm-up's context and writes "release", waits
 // for the warm-up to return, and, once the test has written "go" (which lets a stub start a child
 // that holds its pipes), waits for that child's "left": the context's end SIGTERMs the build's
@@ -1303,7 +1305,7 @@ func newBoundRow(t *testing.T, fake func(t *testing.T, callLog, cases string), s
 	codegraphTimeout = time.Second
 	t.Cleanup(func() { codegraphTimeout = bound })
 	r := &boundRow{t: t, c: clocktest.New(time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)), dir: t.TempDir(), marks: t.TempDir(), done: make(chan struct{})}
-	fake(t, filepath.Join(t.TempDir(), "calls.log"), "status) echo '{\"initialized\":false}' ;;\ninit) "+fmt.Sprintf(script, r.marks)+" ;;\n")
+	fake(t, filepath.Join(t.TempDir(), "calls.log"), "status) echo '{\"initialized\":false}' ;;\ninit) "+fmt.Sprintf(script, shellprefix.Literal(r.marks))+" ;;\n")
 	r.captured = captureStderr(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {

@@ -150,7 +150,8 @@ func (s *Servers) AwaitEveryCopyStored(t *testing.T, conn *natsgo.Conn, stream s
 // information names, its leader and its replicas, read on conn. A consumer created a moment ago can
 // answer its info before its replica group has formed, with no cluster information or no leader,
 // so Hosts reads it again through the shared wait until the group names a leader and every replica
-// the topology stores (testwait.Until).
+// the topology stores (testwait.Until). Each read is sent again while no member answers it
+// (testnats.ReadAgain): a new group's info can draw no answer at all.
 func (s *Servers) Hosts(t *testing.T, conn *natsgo.Conn, stream, consumer string) []*testnats.Server {
 	t.Helper()
 	if s.Cluster == nil {
@@ -161,10 +162,11 @@ func (s *Servers) Hosts(t *testing.T, conn *natsgo.Conn, stream, consumer string
 	if err != nil {
 		t.Fatal(err)
 	}
+	reads := testnats.NewReadLimit()
 	var hosts []*testnats.Server
 	testwait.Until(t, fmt.Sprintf("%s's replica group to name a leader and all %d known hosts", consumer, s.Topology.Replicas), func() (string, bool) {
 		var why string
-		hosts, why = s.hostsOf(ctx, js, stream, consumer)
+		hosts, why = s.hostsOf(ctx, js, reads, stream, consumer)
 		return why, why == ""
 	})
 	return hosts
@@ -172,20 +174,23 @@ func (s *Servers) Hosts(t *testing.T, conn *natsgo.Conn, stream, consumer string
 
 // hostsOf is one read of Hosts: the members consumer's cluster information names, or why it names
 // no leader, an unknown member, or a different number of members than the topology stores.
-// An INFO sent across a leader change can draw no answer. Its 30 s guard ends only that send;
-// the shared wait retries until ctx's unchanged give-up.
-func (s *Servers) hostsOf(ctx context.Context, js natsgo.JetStreamContext, stream, consumer string) ([]*testnats.Server, string) {
+// Each send is bounded by reads' adaptive wait, clipped at 30 s and ctx's unchanged give-up.
+// An answer arriving with cancellation is not a formed replica group.
+func (s *Servers) hostsOf(ctx context.Context, js natsgo.JetStreamContext, reads *testnats.ReadLimit, stream, consumer string) ([]*testnats.Server, string) {
 	if err := ctx.Err(); err != nil {
 		return nil, err.Error()
 	}
-	attempt, cancelAttempt := context.WithTimeout(ctx, 30*time.Second)
-	info, err := js.ConsumerInfo(stream, consumer, natsgo.Context(attempt))
-	if err == nil {
-		err = attempt.Err()
-	}
-	cancelAttempt()
-	if parentErr := ctx.Err(); parentErr != nil {
-		return nil, parentErr.Error()
+	info, err := testnats.ReadAgain(ctx, reads, func(send context.Context) (*natsgo.ConsumerInfo, error) {
+		attempt, cancelAttempt := context.WithTimeout(send, 30*time.Second)
+		defer cancelAttempt()
+		info, err := js.ConsumerInfo(stream, consumer, natsgo.Context(attempt))
+		if ended := attempt.Err(); ended != nil {
+			err = ended
+		}
+		return info, err
+	})
+	if err := ctx.Err(); err != nil {
+		return nil, err.Error()
 	}
 	switch {
 	case err != nil:
@@ -330,7 +335,8 @@ func (s *Servers) ReleaseAndLand(t *testing.T, held Held) {
 
 // Restart stops every server and starts them again on their stores, waits for a cluster to be
 // ready, and answers a new connection of the test's own (testnats.Connect does not reconnect) on
-// which stream and every consumer answer, with a complete consumer listing.
+// which stream and every consumer answer, with a complete consumer listing. On a cluster it has
+// the recovered Raft groups vote while it waits (campaign).
 func (s *Servers) Restart(t *testing.T, stream string) *natsgo.Conn {
 	t.Helper()
 	for _, srv := range s.Servers {
@@ -340,6 +346,7 @@ func (s *Servers) Restart(t *testing.T, stream string) *natsgo.Conn {
 		srv.Start(t)
 	}
 	if s.Cluster != nil {
+		defer s.campaign()()
 		s.Cluster.AwaitReady(t)
 	}
 	conn := testnats.Connect(t, s.URL)
@@ -350,6 +357,34 @@ func (s *Servers) Restart(t *testing.T, stream string) *natsgo.Conn {
 		return why, ready
 	})
 	return conn
+}
+
+// campaign has the cluster's Raft groups that know no leader vote now (testnats.Cluster.Campaign),
+// and again each second, until the func it answers is called. Each member recovers its groups at
+// its start, and a recovered group votes first when its 4 to 9 s election timeout runs out: with
+// the meta group's, each stream's and each consumer's group waiting for it, that wait was most of a
+// cluster's restart. A second is longer than a campaign's longest timeout (800 ms), so a group's
+// vote has begun before it is asked again, and a group a member recovers after one call is asked
+// at the next.
+func (s *Servers) campaign() (stop func()) {
+	done, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			s.Cluster.Campaign()
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-stopped
+	}
 }
 
 // consumersReady reports whether stream answers and every one of its consumers answers its info,

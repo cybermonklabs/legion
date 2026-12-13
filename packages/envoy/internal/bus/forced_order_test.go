@@ -159,14 +159,27 @@ func (r *forcedRig) awaitNewerWrites(t *testing.T, mark int, stores []forcedorde
 	r.AwaitNewerWrites(t, mark, Stream, stores)
 }
 
+// restart restarts the rig's servers (forcedorder's Restart) and waits until the build's two
+// clients, the stream's owner and the session consumers, have each come back from it (cameBack).
+// The restart drops their connections, and the bus refuses a publish while its connection
+// reconnects (ReconnectBufSize -1, connect.go), so a row's next call on either would race the
+// reconnect. Each client's connection and its reconnect count are read before the servers stop:
+// the client's own flag (Client.Connected) follows the connection's events through callbacks that
+// nats.go runs later, so it can still read connected while the connection reconnects.
 func (r *forcedRig) restart(t *testing.T) {
 	t.Helper()
+	owner, consumers := r.owner.watchConnection(), r.consumers.client.watchConnection()
 	r.conn = r.Restart(t, Stream)
 	// Restart proves readiness on its own connection, not the owner's, which has no
 	// reconnect publish buffer. Wait for the connection the next publish actually uses.
 	if err := r.owner.ensureConnWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("the stream's owner to reconnect after the restart: %v", err)
 	}
+	testwait.Until(t, "the stream's owner and the session consumers to come back from the restart", func() (string, bool) {
+		ownerRead, ownerBack := cameBack(owner)
+		consumersRead, consumersBack := cameBack(consumers)
+		return "the owner: " + ownerRead + "; the session consumers: " + consumersRead, ownerBack && consumersBack
+	})
 	// Restart waits for the notification stream, not the selection bucket. Restore
 	// makeSelection's applied-and-led precondition before the next session call reads it.
 	if r.Cluster != nil {
@@ -174,16 +187,37 @@ func (r *forcedRig) restart(t *testing.T) {
 	}
 }
 
+// cameBack reports whether the client w watches has come back from a restart that began after w
+// was taken, read from the connection itself: the client's connection is connected, and it is
+// either another connection than w's, which the client dialled in its place, or w's own after a
+// reconnect in place, which moves its reconnect count (as connWatch.lostRequest tells the two
+// apart). It also says what it read.
+func cameBack(w connWatch) (string, bool) {
+	now := w.client.Connection()
+	switch {
+	case now == nil:
+		return "no connection", false
+	case now != w.conn:
+		return fmt.Sprintf("a connection in place of the one before the restart, %s", now.Status()), now.IsConnected()
+	}
+	reconnects := now.Stats().Reconnects
+	return fmt.Sprintf("the connection it had, %s, reconnected %d times, %d before the restart", now.Status(), reconnects, w.reconnects),
+		reconnects > w.reconnects && now.IsConnected()
+}
+
 // infoSend makes one INFO send, which waits at most wait inside ctx. An INFO sent across a
 // consumer's election can draw no answer, so an unanswered send ends alone and the shared wait that
-// calls infoSend reads again, while ctx, every caller's testwait.Context, keeps its give-up. A send
-// whose wait or ctx had ended when it returned reports that end in place of its answer, which
-// cannot then be told from one that came too late.
+// calls infoSend reads again, while ctx keeps its give-up. A send whose wait or ctx had ended when
+// it returned reports that end in place of its answer, which cannot then be told from one that
+// came too late.
 func infoSend[T any](ctx context.Context, wait time.Duration, send func(context.Context) (T, error)) (T, error) {
 	attempt, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	answer, err := send(attempt)
-	if ended := attempt.Err(); ended != nil {
+	// ctx is read first: its cancellation reaches attempt only after ctx itself has ended.
+	if ended := ctx.Err(); ended != nil {
+		err = ended
+	} else if ended := attempt.Err(); ended != nil {
 		err = ended
 	}
 	return answer, err
@@ -283,7 +317,8 @@ func requireDelivered(t *testing.T, got, want []uint64, what string) {
 // held on every host, a delete and a create of the same name at the same start, the held writes
 // released after the new consumer's own, and a restart. The new consumer must lose the messages the
 // old one had acked (the measured M4): otherwise this topology does not reproduce the collision,
-// and no row's pass means anything.
+// and no row's pass means anything. A later stored marker closes the delivery set; the leader's
+// drained state then confirms every message through that marker was acknowledged.
 func (r *forcedRig) sameNameControl(t *testing.T) {
 	t.Helper()
 	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
@@ -406,12 +441,35 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 		}
 		return fmt.Sprintf("sequence %d; delivered %v", seq, got), seq == marker
 	})
+	reads := testnats.NewReadLimit()
+	testwait.Until(t, fmt.Sprintf("the same-name control's leader to report every message through %d acknowledged", marker), func() (string, bool) {
+		complete := drained(ctx, js, name, marker, r.Cluster != nil, reads)
+		return fmt.Sprintf("drained %t; delivered %v", complete, got), complete
+	})
 	slices.Sort(got)
 	got = slices.Compact(got)
 	if slices.Contains(got, seqs[0]) {
 		t.Fatalf("control: the same-name re-creation delivered %v after the restart, its first message included: the held write did not reach it, so this topology does not reproduce the collision", got)
 	}
 	t.Logf("control: the same-name re-creation delivered %v after the restart, losing %d..%d as measured", got, seqs[0], seqs[forcedAcked])
+}
+
+// drained requires the leader's state: an unapplied assignment can answer INFO with all zeroes.
+// Delivered and ack-floor sequences through last, no new messages pending and no unacknowledged
+// deliveries together rule out any further delivery before another publish.
+func drained(ctx context.Context, js natsgo.JetStreamContext, name string, last uint64, clustered bool, reads *testnats.ReadLimit) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	info, err := testnats.ReadWithin(ctx, reads, func(send context.Context) (*natsgo.ConsumerInfo, error) {
+		return infoSend(send, 5*time.Second, func(attempt context.Context) (*natsgo.ConsumerInfo, error) {
+			return js.ConsumerInfo(Stream, name, natsgo.Context(attempt))
+		})
+	})
+	if ctx.Err() != nil || err != nil || clustered && (info.Cluster == nil || info.Cluster.Leader == "") {
+		return false
+	}
+	return info.Delivered.Stream >= last && info.AckFloor.Stream >= last && info.NumPending == 0 && info.NumAckPending == 0
 }
 
 // heldSession is a session's consumer, made by the build under test, that has delivered every one of

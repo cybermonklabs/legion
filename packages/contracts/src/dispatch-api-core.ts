@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { WriteRecipients } from "./dispatch-api.generated";
 import { DISPATCH_SCOPES, type DISPATCH_TOKEN_SCOPES } from "./dispatch-api-constants";
 import type { ASK_URGENCIES } from "./dispatch-tools";
 import { GATED_STEPS } from "./legion-roles";
@@ -7,6 +8,15 @@ import { GATED_STEPS } from "./legion-roles";
  * Who writes, what a write points at, and the records a project is made of: the shapes every
  * other area of the Dispatch API is built from.
  */
+
+/** A write's audience is not a member of the row returned by a read. */
+export type WithWriteRecipients<Row> = Row & { readonly write_recipients?: WriteRecipients };
+
+/** Negotiated for a write whose older answer is an array or has no body. */
+export type WriteValue<Row> = {
+  readonly value: Row;
+  readonly write_recipients?: WriteRecipients;
+};
 
 /**
  * A stored text read as the ProseMirror document a reader is shown (`pmdoc.ReadForDisplay`),

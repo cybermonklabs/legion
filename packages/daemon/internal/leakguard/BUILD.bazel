@@ -88,6 +88,7 @@ go_test(
         "main_test.go",
         "mergefiles_test.go",
         "objects_test.go",
+        "origin_test.go",
         "parent_held_test.go",
         "parent_read_test.go",
         "prepush_census_test.go",
@@ -96,6 +97,7 @@ go_test(
         "prepush_rig_test.go",
         "prepush_step_test.go",
         "privatecopy_test.go",
+        "push_moved_ref_test.go",
         "push_test.go",
         "repository_test.go",
         "rulefile_test.go",
@@ -129,6 +131,7 @@ go_test(
         "//packages/daemon/cmd/legion:testdata/gh-help/workflow_run.txt",  # keep
     ],
     embed = [":leakguard"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
@@ -183,5 +186,6 @@ go_test_part(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )

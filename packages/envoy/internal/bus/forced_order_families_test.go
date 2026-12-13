@@ -81,7 +81,8 @@ func (r *forcedRig) pendingSession(t *testing.T, id string) *pendingSession {
 // is gone: every row that removes a consumer reads its control here. On a cluster the delete answers
 // before every server has applied it, and for a moment the consumer's own replicas still answer its
 // info (the R3 topology of the lost-state row read one so at a load of 900), so the read is repeated
-// until the cluster answers that the consumer is gone, through the shared wait.
+// until the cluster answers that the consumer is gone, through the shared wait. Unanswered reads
+// and the server's no-leader answer are retried (consumerInfoWithin), never read as absence.
 func (r *forcedRig) removeFromOutside(t *testing.T, name string) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -93,12 +94,25 @@ func (r *forcedRig) removeFromOutside(t *testing.T, name string) {
 	if err := js.DeleteConsumer(Stream, name, natsgo.Context(requestCtx)); err != nil {
 		t.Fatalf("remove %s from outside: %v", name, err)
 	}
+	reads := testnats.NewReadLimit()
 	testwait.Until(t, "the cluster to answer that consumer "+name+" is gone", func() (error, bool) {
-		_, err := infoSend(ctx, 5*time.Second, func(attempt context.Context) (*natsgo.ConsumerInfo, error) {
-			return js.ConsumerInfo(Stream, name, natsgo.Context(attempt))
-		})
+		_, err := consumerInfoWithin(ctx, js, reads, name)
 		return err, errors.Is(err, natsgo.ErrConsumerNotFound)
 	})
+}
+
+// consumerInfoWithin retries unanswered and no-leader INFO sends without moving ctx's give-up.
+// The 5 s guard ends only one send; an answer arriving with cancellation is not an answer.
+func consumerInfoWithin(ctx context.Context, js natsgo.JetStreamContext, reads *testnats.ReadLimit, name string) (*natsgo.ConsumerInfo, error) {
+	info, err := testnats.ReadAgain(ctx, reads, func(send context.Context) (*natsgo.ConsumerInfo, error) {
+		return infoSend(send, 5*time.Second, func(attempt context.Context) (*natsgo.ConsumerInfo, error) {
+			return js.ConsumerInfo(Stream, name, natsgo.Context(attempt))
+		})
+	})
+	if ended := ctx.Err(); ended != nil {
+		err = ended
+	}
+	return info, err
 }
 
 // requireDeliveredFrom fails t unless got holds every one of want, and nothing the stream did not
@@ -525,10 +539,9 @@ func aRegistrationWhoseHeldCandidateReadsAbsent(t *testing.T, r *forcedRig, othe
 	if got.start.Name != fresh {
 		t.Fatalf("the registration answered %s, want the fresh candidate %s", got.start.Name, fresh)
 	}
+	reads := testnats.NewReadLimit()
 	testwait.Until(t, "the held candidate "+held+" to be applied after the release", func() (error, bool) {
-		_, err := infoSend(ctx, 5*time.Second, func(attempt context.Context) (*natsgo.ConsumerInfo, error) {
-			return js.ConsumerInfo(Stream, held, natsgo.Context(attempt))
-		})
+		_, err := consumerInfoWithin(ctx, js, reads, held)
 		return err, err == nil
 	})
 	if current, _, retired := forcedSelection(t, ctx, r.conn, s.id); current != fresh || !slices.Contains(retired, held) {

@@ -291,12 +291,20 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 				if response.Code != http.StatusOK {
 					t.Fatalf("republish the set the drifted copy no longer matches: status=%d body=%s", response.Code, response.Body.String())
 				}
+				// A write's answer carries the write's recipients beside its own fields
+				// (write_recipients); decodeStrict refuses any other member.
 				if tc.name == "role-holder-set" {
-					if answer := decodeStrict[issueRoleHolders](t, response); !sameRoleHolderAnswer(answer, want) {
-						t.Errorf("the republication answered %+v, want the authoritative fold %+v", answer, want)
+					if answer := decodeStrict[struct {
+						issueRoleHolders
+						writeRecipientFields
+					}](t, response); !sameRoleHolderAnswer(answer.issueRoleHolders, want) {
+						t.Errorf("the republication answered %+v, want the authoritative fold %+v", answer.issueRoleHolders, want)
 					}
-				} else if answer := decodeStrict[issueRoleHolderSet](t, response); !sameRoleHolderSetAnswer(answer, set) {
-					t.Errorf("the republication answered %+v, want the complete authoritative set %+v", answer, set)
+				} else if answer := decodeStrict[struct {
+					issueRoleHolderSet
+					writeRecipientFields
+				}](t, response); !sameRoleHolderSetAnswer(answer.issueRoleHolderSet, set) {
+					t.Errorf("the republication answered %+v, want the complete authoritative set %+v", answer.issueRoleHolderSet, set)
 				}
 				legacy := readStoredRoleHolders(t, database, issue)
 				requireStoredRoleHolders(t, legacy, []issueRoleHolder{{Role: "architect", Session: "ses-o"}}, false)
@@ -345,8 +353,11 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("a complete-set republication must not write: status=%d body=%s", response.Code, response.Body.String())
 			}
-			if answer := decodeStrict[issueRoleHolderSet](t, response); !sameRoleHolderSetAnswer(answer, stored) {
-				t.Errorf("the no-op answered %+v, want the complete authoritative set %+v", answer, stored)
+			if answer := decodeStrict[struct {
+				issueRoleHolderSet
+				writeRecipientFields
+			}](t, response); !sameRoleHolderSetAnswer(answer.issueRoleHolderSet, stored) {
+				t.Errorf("the no-op answered %+v, want the complete authoritative set %+v", answer.issueRoleHolderSet, stored)
 			}
 			// A different set must reach the refusal, proving the successful republication
 			// avoided the write path rather than attempting a rewrite.

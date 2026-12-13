@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -54,16 +55,21 @@ func forcedProcess(t *testing.T, urls []string) *SessionConsumers {
 // forcedName is the name of the consumer a call answered as start, for sessionID.
 func forcedName(start SessionConsumerStart, _ string) string { return start.Name }
 
-// forcedPull pulls the consumer a call answered as start, for sessionID, once its info shows a
-// leader. A registration can answer a candidate before its members apply the assignment, so a
-// read starts on that fact, not on the registration's answer. Each INFO send waits at most
-// storedMessageWait, the bus's own wait for a request that carries no deadline (infoSend).
+// A registration can answer a candidate before its members apply the assignment, so forcedPull
+// starts on a led INFO, not on the registration's answer. Unanswered and no-leader INFO sends
+// are retried under ctx's unchanged give-up, each clipped at storedMessageWait (infoSend).
 func forcedPull(t *testing.T, ctx context.Context, consumers *SessionConsumers, start SessionConsumerStart, sessionID string) (*SessionPull, error) {
 	t.Helper()
+	reads := testnats.NewReadLimit()
 	testwait.Until(t, "consumer "+start.Name+" to have a leader", func() (string, bool) {
-		info, err := infoSend(ctx, storedMessageWait, func(attempt context.Context) (*jetstream.ConsumerInfo, error) {
-			return consumers.info(attempt, start.Name)
+		info, err := testnats.ReadAgain(ctx, reads, func(send context.Context) (*jetstream.ConsumerInfo, error) {
+			return infoSend(send, storedMessageWait, func(attempt context.Context) (*jetstream.ConsumerInfo, error) {
+				return consumers.info(attempt, start.Name)
+			})
 		})
+		if ended := ctx.Err(); ended != nil {
+			err = ended
+		}
 		return fmt.Sprintf("info %+v, error %v", info, err), err == nil && consumerLed(consumers, info)
 	})
 	return consumers.Pull(ctx, sessionID, start.Name)
@@ -99,7 +105,8 @@ func forcedSelection(t *testing.T, ctx context.Context, conn *natsgo.Conn, sessi
 // sorted, as the listener's sweep lists them (SessionConsumerSets).
 func forcedSessionNames(t *testing.T, consumers *SessionConsumers, sessionID string) []string {
 	t.Helper()
-	sets, err := consumers.SessionConsumerSets(context.Background())
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t))
+	sets, err := consumers.SessionConsumerSets(ctx)
 	if err != nil {
 		t.Fatalf("list the session consumers: %v", err)
 	}

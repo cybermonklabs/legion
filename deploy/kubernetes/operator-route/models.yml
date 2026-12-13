@@ -1,19 +1,29 @@
 # An example of the operator's models.yml, the Oh My Pi provider file every Legion pod reads
 # (pod.yml mounts it into the image's Oh My Pi profile). The operator copies it into their own
-# directory with overlay.yml, puts the model endpoint's base URL in place of the baseUrl
+# directory with overlay.yml, puts each model endpoint's base URL in place of its baseUrl
 # placeholder, and applies both with apply.sh (README.md beside this file).
 #
-# anthropic through the operator's model gateway, keyed by the pod's projected
-# ServiceAccount token. The gateway reads the key from x-api-key; Oh My Pi caches the command's
-# value for the process and runs it again on a 401, so the token the kubelet rotated is read on
-# the first refusal. `auth: apiKey` makes these models plain API-key callers: without it Oh My Pi
-# sends an anthropic-messages custom model in its Claude Code OAuth shape.
+# anthropic and openai through the operator's model gateway, both keyed by the pod's projected
+# ServiceAccount token. anthropic sends it in x-api-key, where the gateway reads it; openai sends it
+# as its apiKey alone, which Oh My Pi's openai-responses client sends as `Authorization: Bearer`, so
+# the gateway's OpenAI endpoint must take the token as a bearer token. Oh My Pi caches the command's
+# value for the process and runs it again on a 401, so the token the kubelet rotated is read on the
+# first refusal. `auth: apiKey` makes these models plain API-key callers: without it Oh My Pi sends
+# an anthropic-messages custom model in its Claude Code OAuth shape.
+#
+# ${MODEL_BASE_URL} is the gateway's Anthropic Messages endpoint, and ${OPENAI_MODEL_BASE_URL} its
+# OpenAI Responses endpoint, `/v1` included (Oh My Pi calls <base URL>/responses). An operator whose
+# one provider is Anthropic follows every step of README.md beside this file, "One provider".
 #
 # The models carry the standard names every other agent calls. Each entry gives Oh My Pi the
-# metadata for the model the gateway serves; overlay.yml chooses each role's.
+# metadata for the model the gateway serves, as the pinned Oh My Pi catalogues it; overlay.yml
+# chooses each role's.
 #
-# The live harnesses run on this file, each putting LEGION_E2E_MODEL_GATEWAY_URL in place of the
-# placeholder in its own copy.
+# A live harness runs on its own copies of this file and overlay.yml, made as an operator makes
+# theirs: its gateway's Anthropic endpoint (LEGION_E2E_MODEL_GATEWAY_URL) in place of
+# ${MODEL_BASE_URL} and the same gateway's OpenAI Responses endpoint in place of
+# ${OPENAI_MODEL_BASE_URL}, or, for a run with no OpenAI endpoint, README.md's "One provider"
+# taken in both copies.
 providers:
   anthropic:
     baseUrl: ${MODEL_BASE_URL}
@@ -70,5 +80,18 @@ providers:
         reasoning: true
         input: [text, image]
         contextWindow: 1000000
+        maxTokens: 128000
+        cost: {input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5}
+  openai:
+    baseUrl: ${OPENAI_MODEL_BASE_URL}
+    auth: apiKey
+    api: openai-responses
+    apiKey: "!cat /var/run/operator/token"
+    models:
+      - id: gpt-6.1-sol
+        name: GPT-6.1 Sol
+        reasoning: true
+        input: [text, image]
+        contextWindow: 1050000
         maxTokens: 128000
         cost: {input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5}
