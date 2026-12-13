@@ -83,9 +83,12 @@ func TestApprovalCarry(t *testing.T) {
 			if len(posts) == 0 {
 				t.Fatal("the evaluator posted no verdict")
 			}
-			got := posts[len(posts)-1]
-			if got.Head != row.head {
-				t.Fatalf("posted at %s, want new head %s", got.Head, row.head)
+			posted := posts[len(posts)-1]
+			// A verdict with the same conclusion patches the existing run's output.
+			// Read its conclusion from the run at the head, not the patch request.
+			got, ok := h.GitHub.LatestCheckRun(row.head)
+			if posted.Head != row.head || !ok || got.Summary != posted.Summary {
+				t.Fatalf("the evaluator posted %+v, head %s holds %+v (present %t), want the posted summary at the new head", posted, row.head, got, ok)
 			}
 			basis := "approved at " + row.approved[:7]
 			if row.approved != row.head {
