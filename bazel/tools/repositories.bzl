@@ -4,7 +4,10 @@ def _bun_checkout_impl(rctx):
     # @bun_deps already performs the frozen, script-free install. Its package.json
     # is the existing public binding; no projected manifest or second install is needed.
     root = rctx.path(rctx.attr.install).dirname
-    rctx.watch_tree(root)
+    # @bun_deps names what its install is made from in install-inputs.sha256, so this repository
+    # is fetched again whenever that install would change. A watch of the install's tree would
+    # follow node_modules links into a cycle wherever a workspace nests in one it depends on.
+    rctx.watch(root.get_child("install-inputs.sha256"))
     workspaces = rctx.read(root.get_child("workspaces.txt")).splitlines()
     members = ["node_modules"]
     for workspace in workspaces:

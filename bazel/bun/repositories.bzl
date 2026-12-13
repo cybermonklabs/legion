@@ -113,7 +113,9 @@ def _bun_install_impl(rctx):
     patches = root.get_child("patches")
     rctx.watch_tree(patches)
     for patch in patches.readdir():
-        _copy(rctx, root, "patches/" + patch.basename)
+        path = "patches/" + patch.basename
+        _copy(rctx, root, path)
+        inputs.append(path)
 
     # Bun's install cache lives in this repository's own directory and goes with the install:
     # no path outside Bazel holds a byte of it.
@@ -147,6 +149,23 @@ def _bun_install_impl(rctx):
         fail("bun cyclic-bin finalization failed:\n" + result.stdout + result.stderr)
     rctx.delete(cache)
     rctx.delete(home)
+
+    # What the install is made from, by digest. A repository that reads this install watches this
+    # one file (bazel/tools/repositories.bzl): a watch of the install's tree follows each
+    # workspace's node_modules links, and a workspace nested in a workspace it depends on links
+    # back to its own ancestor.
+    tools = {
+        "@bun//:bun": rctx.path(rctx.attr.bun),
+        "//bazel/bun:finalize-cyclic-bins.mjs": rctx.path(rctx.attr._cyclic_bin_finalizer),
+    }
+    names = inputs + tools.keys()
+    digests = rctx.execute(["sha256sum", "--"] + inputs + [str(path) for path in tools.values()])
+    if digests.return_code != 0:
+        fail("bun_install: cannot hash the install's inputs:\n" + digests.stderr)
+    lines = digests.stdout.splitlines()
+    if len(lines) != len(names):
+        fail("bun_install: sha256sum printed %d digests for %d inputs" % (len(lines), len(names)))
+    rctx.file("install-inputs.sha256", "".join(["%s  %s\n" % (line.split(" ")[0], name) for line, name in zip(lines, names)]))
 
     # The runner (bazel/bun/runner.sh) finds node_modules beside this repository's package.json,
     # and each workspace's own node_modules under the directories this file lists.
