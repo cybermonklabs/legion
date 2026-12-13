@@ -993,6 +993,7 @@ async function timePhase(
       { phase, mark: traced ? PLACEMENT_TRACE_MARK : undefined }
     );
     keys = await run();
+    // This read ends the phase; waiting would count work after its last press.
     result = await page.evaluate(() => window.__largeDocumentCost.finish());
   } finally {
     if (traced) trace = await browser?.stopTracing();

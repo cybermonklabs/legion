@@ -250,9 +250,11 @@ if (mode === "shapes") {
       );
       const drawsItsParagraph = (index: number) => {
         const item = byIndex.get(index);
+        if (item?.tagName !== "LI") return false;
+        // This DOM was parsed from a fixed snapshot and receives no asynchronous updates.
+        const spread = item.getAttribute("data-spread");
         return (
-          item?.tagName === "LI" &&
-          item.getAttribute("data-spread") === "false" &&
+          spread === "false" &&
           ![...item.children].some((child) => ["P", "UL", "OL"].includes(child.tagName))
         );
       };

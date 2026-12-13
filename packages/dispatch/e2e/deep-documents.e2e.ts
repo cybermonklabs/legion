@@ -602,11 +602,16 @@ function displayedBlocks(body: Locator) {
     const { copy: drawn, elements, topology } = snapshot();
     // A tight item's only paragraph is drawn as the item's own words (`finishBlock` in
     // web/src/features/refs/MarkdownBody.tsx), so such an item is a text block's element too.
-    const holdsWords = (element: HTMLElement) =>
-      element.tagName === "P" ||
-      (element.tagName === "LI" &&
-        element.getAttribute("data-spread") === "false" &&
-        ![...element.children].some((child) => ["P", "UL", "OL"].includes(child.tagName)));
+    const holdsWords = (element: HTMLElement) => {
+      if (element.tagName === "P") return true;
+      if (element.tagName !== "LI") return false;
+      // This synchronous snapshot cannot interleave an update while its attributes are read.
+      const spread = element.getAttribute("data-spread");
+      return (
+        spread === "false" &&
+        ![...element.children].some((child) => ["P", "UL", "OL"].includes(child.tagName))
+      );
+    };
     let removed = -1;
     let depth = -1;
     for (const [index, element] of elements.entries()) {
@@ -652,6 +657,7 @@ function displayedBlocks(body: Locator) {
         }
         return count;
       };
+      // The snapshot's ancestor counts cannot change during this synchronous choice of item.
       return deepest === undefined || depth(element) > depth(deepest) ? element : deepest;
     }, undefined);
     const list = item?.parentElement;
