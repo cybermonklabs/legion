@@ -7,6 +7,10 @@ on:
     types: [checks_requested]
   workflow_dispatch:
     inputs:
+      namespace-prototype:
+        description: Run the one private-network prototype in the existing pi-envoy job; proves no ownership check.
+        type: boolean
+        default: false
       migration-base:
         description: >-
           The commit main pointed at before the push this run tests. A run on main must name it.
@@ -76,7 +80,7 @@ jobs:
     outputs:
       typecheck: ${{ steps.select.outputs.typecheck }}
       # Native fallbacks retain their complete commands, independently of graph admission.
-      test: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
+      test: ${{ !inputs.namespace-prototype && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
       tooling_checks: ${{ steps.select.outputs.tooling_checks }}
       daemon_go_tests: ${{ steps.select.outputs.daemon_go_tests }}
       plugin_pack: ${{ steps.select.outputs.plugin_pack }}
@@ -101,7 +105,7 @@ jobs:
       dispatch_browser: ${{ steps.select.outputs.dispatch_browser }}
       dispatch_browser_pr: ${{ steps.select.outputs.dispatch_browser_pr }}
       claude_envoy: ${{ steps.select.outputs.claude_envoy }}
-      envoy_go: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
+      envoy_go: ${{ !inputs.namespace-prototype && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
       envoy_go_build: ${{ steps.select.outputs.envoy_go_build }}
       envoy_go_checks: ${{ steps.select.outputs.envoy_go_checks }}
       envoy_infra_go: ${{ steps.select.outputs.envoy_infra_go }}
@@ -110,7 +114,7 @@ jobs:
       envoy_go_race: ${{ steps.select.outputs.envoy_go_race }}
       envoy_go_race_api: ${{ steps.select.outputs.envoy_go_race_api }}
       envoy_go_claim_model: ${{ steps.select.outputs.envoy_go_claim_model }}
-      envoy_go_race_docs: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
+      envoy_go_race_docs: ${{ !inputs.namespace-prototype && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
       dispatch_memory: ${{ steps.select.outputs.dispatch_memory }}
       dispatch_multiprocess: ${{ steps.select.outputs.dispatch_multiprocess }}
       dispatch_two_builds: ${{ steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds }}
@@ -131,6 +135,7 @@ jobs:
       planner_failed: ${{ steps.select.outcome != 'success' && 'true' || steps.select.outputs.planner_failed }}
       held_back: ${{ steps.select.outputs.held_back }}
       pull_request_legs: ${{ steps.select.outputs.pull_request_legs }}
+      namespace_prototype: ${{ steps.select.outputs.namespace_prototype || 'false' }}
       ref_is_main: ${{ steps.ref.outputs.is_main }}
       pull_request: ${{ github.event_name == 'pull_request' && 'true' || '' }}
       base: ${{ steps.base.outputs.sha }}
@@ -144,11 +149,24 @@ jobs:
         timeout-minutes: 1
         env:
           IS_MAIN: ${{ steps.ref.outputs.is_main }}
+          NAMESPACE_PROTOTYPE_MODE: ${{ inputs.namespace-prototype }}
           EVERY_JOB: ${{ inputs.every-job }}
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
           FORMAL_MODELS_DEEP: ${{ inputs.formal-models-deep }}
           MIGRATION_BASE: ${{ inputs.migration-base }}
+          FORMAL_MODELS_MODELS: ${{ inputs.formal-models-models }}
+          ROUND_TRIPS: ${{ inputs.round-trips }}
         run: |
+          if [ "$NAMESPACE_PROTOTYPE_MODE" = true ]; then
+            if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$GITHUB_REF" != refs/heads/scratch/infra-8856-netns-prototype-85b8b356 ]; then
+              echo "::error::namespace-prototype requires the exact authorized scratch workflow_dispatch ref" >&2
+              exit 1
+            fi
+            if [[ $EVERY_JOB == true || -n $TWO_BUILDS_PREVIOUS || $FORMAL_MODELS_DEEP == true || -n $MIGRATION_BASE || -n $FORMAL_MODELS_MODELS || ( -n $ROUND_TRIPS && $ROUND_TRIPS != default ) ]]; then
+              echo "::error::namespace-prototype refuses conflicting dispatch inputs" >&2
+              exit 1
+            fi
+          fi
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=
           if [ -n "$t" ] && [[ $IS_MAIN == true || $EVERY_JOB == true ]]; then
             echo "::error::two-builds-previous runs the two-build job alone: dispatch a tag or a branch, not main, and without every-job" >&2
@@ -203,6 +221,7 @@ jobs:
         timeout-minutes: 30
         env:
           BASE: ${{ steps.base.outputs.sha }}
+          LEGION_NAMESPACE_PROTOTYPE_MODE: ${{ inputs.namespace-prototype }}
         run: |
           set -euo pipefail
           mode='head'
@@ -324,7 +343,7 @@ jobs:
 
   typecheck:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.typecheck == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && ((needs.changes.result != 'success' && !inputs.namespace-prototype) || needs.changes.outputs.typecheck == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-typecheck.yaml
@@ -333,7 +352,7 @@ jobs:
 
   test:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.test == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && ((needs.changes.result != 'success' && !inputs.namespace-prototype) || needs.changes.outputs.test == 'true') }}
     permissions:
       contents: read
       actions: read
@@ -345,7 +364,7 @@ jobs:
 
   tooling-checks:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.tooling_checks == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && ((needs.changes.result != 'success' && !inputs.namespace-prototype) || needs.changes.outputs.tooling_checks == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-test.yaml
@@ -355,7 +374,7 @@ jobs:
 
   daemon-go:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.daemon_go_tests == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && ((needs.changes.result != 'success' && !inputs.namespace-prototype) || needs.changes.outputs.daemon_go_tests == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-daemon-go.yaml
@@ -364,7 +383,7 @@ jobs:
 
   plugin-pack:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.plugin_pack == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && ((needs.changes.result != 'success' && !inputs.namespace-prototype) || needs.changes.outputs.plugin_pack == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
@@ -374,7 +393,7 @@ jobs:
 
   step-models-chain:
     needs: changes
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.step_models_chain == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && ((needs.changes.result != 'success' && !inputs.namespace-prototype) || needs.changes.outputs.step_models_chain == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
@@ -384,7 +403,7 @@ jobs:
 
   private-names-port:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.private_names_port == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && ((needs.changes.result != 'success' && !inputs.namespace-prototype) || needs.changes.outputs.private_names_port == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-private-names-port.yaml
@@ -429,7 +448,7 @@ jobs:
 
   sessions-script:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.sessions_script == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && ((needs.changes.result != 'success' && !inputs.namespace-prototype) || needs.changes.outputs.sessions_script == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-sessions-script.yaml
@@ -553,7 +572,7 @@ jobs:
 
   envoy-go:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && ((needs.changes.result != 'success' && !inputs.namespace-prototype) || needs.changes.outputs.envoy_go == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-go.yaml
@@ -583,7 +602,7 @@ jobs:
 
   text-checks:
     needs: changes
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.text_checks == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && ((needs.changes.result != 'success' && !inputs.namespace-prototype) || needs.changes.outputs.text_checks == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-text-checks.yaml
@@ -620,7 +639,7 @@ jobs:
 
   envoy-go-race-docs:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go_race_docs == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && ((needs.changes.result != 'success' && !inputs.namespace-prototype) || needs.changes.outputs.envoy_go_race_docs == 'true') }}
     permissions:
       contents: read
       actions: read
@@ -766,7 +785,7 @@ jobs:
 
   browser-image:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.browser_image == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && ((needs.changes.result != 'success' && !inputs.namespace-prototype) || needs.changes.outputs.browser_image == 'true') }}
     uses: ./.github/workflows/ci-image-build.yaml
     permissions: &image-build
       contents: read
@@ -783,7 +802,7 @@ jobs:
 
   pgvector-textsearch-image:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.pgvector_textsearch_image == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && ((needs.changes.result != 'success' && !inputs.namespace-prototype) || needs.changes.outputs.pgvector_textsearch_image == 'true') }}
     uses: ./.github/workflows/ci-image-build.yaml
     permissions: *image-build
     with:

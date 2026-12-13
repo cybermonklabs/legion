@@ -2133,6 +2133,7 @@
             "//bazel/tools:omp_release_test",
             "//bazel/sh:checkout_test",
             "//bazel/sh:defs_test",
+            "//.github/scripts:pi_netns_prototype_test",
             "//.github/ci/jobs:tooling-checks_steps"
           ]
         }

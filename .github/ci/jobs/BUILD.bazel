@@ -53,9 +53,12 @@ filegroup(
         "//.github/actions/bazel-test:all_files",
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci_ok_classes.py",
+        "//.github/scripts:pi_netns_prototype_sources",
         "//.github/scripts:workflow_conditions.py",
         "//.github/scripts:workflow_expressions.py",
         "//bazel:bazel_patterns.py",
+        "//packages/pi-legion:scripts/skill-scenarios/rig.sh",
+        "//packages/pi-legion:scripts/skill-scenarios/rig-world.json",
         "//tools/bazelci/cmd/bazel-shards:all_files",
         "//tools/bazelci/configurations:all_files",
     ],
@@ -1116,6 +1119,10 @@ job_steps_test(
         ":action_install_tmux",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-pi-envoy.yaml",
+        "//.github/scripts:pi-legion-runtime-inputs.sh",
+        "//packages/daemon:go.mod",
+        "//packages/pi-legion:scripts/skill-scenarios/rig.sh",
+        "//packages/pi-legion:scripts/skill-scenarios/rig-world.json",
     ],
 )
 

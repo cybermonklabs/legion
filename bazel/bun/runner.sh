@@ -159,9 +159,57 @@ if [ "$junit" = true ]; then
   command+=(--reporter=junit "--reporter-outfile=$XML_OUTPUT_FILE")
 fi
 
+prototype_namespace_matches() {
+  local dropin=$1 namespace=$2 expected
+  [[ ${dropin##*/} =~ ^90-pi-netns-pi-netns-private-[A-Za-z0-9_-]+-net-([1-9][0-9]*)-pid-([1-9][0-9]*)\.conf$ ]] || return 1
+  [ "${BASH_REMATCH[1]}" = "$namespace" ] || return 1
+  expected="NetworkNamespacePath=/proc/${BASH_REMATCH[2]}/ns/net"
+  [ -f "$dropin" ] && [ ! -L "$dropin" ] && [ -r "$dropin" ] || return 1
+  [ "$(stat -c %u -- "$dropin")" = 0 ] || return 1
+  [[ $(<"$dropin") == $'[Service]\n'"$expected"$'\nPrivateMounts=no' ]]
+}
+
 cd "$ws/$directory"
 status=0
-"${command[@]}" || status=$?
+prototype_namespace=false
+own_namespace=$(readlink /proc/self/ns/net 2>/dev/null || true)
+own_namespace=${own_namespace#net:[}
+own_namespace=${own_namespace%]}
+for dropin in /run/systemd/system/docker.service.d/90-pi-netns-pi-netns-private-*-net-*-pid-*.conf; do
+  if prototype_namespace_matches "$dropin" "$own_namespace"; then
+    prototype_namespace=true
+  fi
+done
+# Scratch-only entry witness. The child records itself immediately before exec;
+# exec preserves its PID/start ticks/netns, cwd, groups, environment and argv.
+if [ "$prototype_namespace" = true ] && [ "${TEST_TARGET:-}" = //packages/pi-envoy:bun_test ] && [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ] && [ -d /proc/self/ns ]; then
+  (
+    child=$BASHPID
+    IFS= read -r stat <"/proc/$child/stat"
+    read -r -a fields <<<"${stat##*) }"
+    netns=$(readlink "/proc/$child/ns/net")
+    netns=${netns#net:[}
+    netns=${netns%]}
+    argv_hash=$(printf '%s\0' "${command[@]}" | sha256sum)
+    env_hash=$(env -0 | sha256sum)
+    cwd_hash=$(printf '%s' "$PWD" | sha256sum)
+    groups=
+    while read -r key value; do
+      if [ "$key" = Groups: ]; then
+        read -r -a group_ids <<<"$value"
+        printf -v groups '%s,' "${group_ids[@]}"
+        groups=${groups%,}
+        break
+      fi
+    done <"/proc/$child/status"
+    printf '{"prototype_only":true,"ownership_proven":false,"pid":%s,"start_ticks":%s,"netns":%s,"uid":%s,"gid":%s,"groups":[%s],"argv_sha256":"%s","env_sha256":"%s","cwd_sha256":"%s"}\n' \
+      "$child" "${fields[19]}" "$netns" "$(id -u)" "$(id -g)" "$groups" "${argv_hash%% *}" "${env_hash%% *}" "${cwd_hash%% *}" \
+      >"$TEST_UNDECLARED_OUTPUTS_DIR/netns-test-entry.json"
+    exec "${command[@]}"
+  ) || status=$?
+else
+  "${command[@]}" || status=$?
+fi
 
 for output_file in "${output_files[@]}"; do
   if [ -z "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
