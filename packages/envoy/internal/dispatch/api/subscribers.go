@@ -102,11 +102,15 @@ func exactTopics(topics []string, base string) []string {
 	return exact
 }
 
+// listIssueSubscribers answers GET /api/v1/issues/{key}/subscribers: any credential that reads the
+// issue's project, an agent's that holds no person scope among them; an issue of a project the
+// caller does not read answers 404 NOT_FOUND, as one that does not exist (readsProjectOf).
 func (s *server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
+	key := r.PathValue("key")
+	if !s.readsProjectOf(w, r, s.projectOfIssue, errorf(apicode.NotFound, "no issue %s", key)) {
 		return
 	}
-	s.writeSubscribers(w, r, issueSubscriberBase(r.PathValue("key")))
+	s.writeSubscribers(w, r, issueSubscriberBase(key))
 }
 
 func (s *server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request) {

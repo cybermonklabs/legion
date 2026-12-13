@@ -8,12 +8,12 @@
 # whose defs.bzl names the first SDK that runs on the host (rules_go's go/private/extensions.bzl,
 # host_compatible_toolchain; Gazelle reads the same file). This script finds that repository and
 # the SDK's through `bazel mod dump_repo_mapping`, fetches both with `bazel fetch --repo` and reads
-# the output base with `bazel info`: none of the three loads or analyses a target, so the Bazel
-# server it starts carries no analysis that a later command would discard.
+# the output base with `bazel info`: none of the three loads or analyses a target, so they add no
+# analysis that a later command would discard.
 #
 # Each of these commands reads ~/.bazelrc, where setup-bazel writes the job's startup-flags as a
-# startup line, as every later Bazel command of the job does, so they all take the server this
-# step starts rather than replacing it.
+# startup line, as every other Bazel command of the job does, so they all take one server and none
+# replaces it.
 #
 # Then, as setup-go does: GOTOOLCHAIN=local into $GITHUB_ENV, the SDK's bin and `go env GOPATH`'s
 # bin onto $GITHUB_PATH (the GOPATH bin first, as setup-go leaves them), and the version, without
@@ -38,7 +38,7 @@ want=$(sed -n 's/^toolchain go\([0-9][0-9.a-z]*\)$/\1/p' "$work")
 [ -n "$want" ] || fail "go.work names no Go version in a toolchain or go line"
 
 # Bazel writes its client's environment into the build events of a command that writes them, and
-# the server this step starts serves the job's later commands: neither holds the OIDC request.
+# a server these commands start serves the job's later commands: neither holds the OIDC request.
 unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
 
 # mapped <repository> <name>: the canonical name that <repository>'s repository map gives <name>.

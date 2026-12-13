@@ -406,6 +406,10 @@ curl "http://$(tailscale ip -4):8766/healthz"
 Compose passes `DISPATCH_SERVER_URL` and `NATS_URLS` from `compose/.env` to Dispatch, but not `DISPATCH_SERVED_ORIGINS` or `DISPATCH_FORMER_ORIGINS`.
 The service does not mount an agent's `envoy.json`.
 Set `DISPATCH_NATS_DISABLED=1` when no NATS connection is available.
+When NATS is enabled, provision `ENVOY_NOTIFICATIONS` on the bus before starting Dispatch.
+A shared Envoy listener creates it.
+If NATS confirms the stream is missing, Dispatch exits before serving.
+If NATS is unreachable or the stream read fails, Dispatch starts and checks again in the background.
 
 See the [Dispatch configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) for server settings.
 This table lists what this Compose deployment requires or sets.

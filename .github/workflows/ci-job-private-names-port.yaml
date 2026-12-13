@@ -9,7 +9,6 @@ name: CI job private-names-port
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # What runs here is one harness, .github/scripts/check-private-names-port.test.sh: the port of
 # this repository's four private-name rules, proved by comparison rather than by assertion. Every

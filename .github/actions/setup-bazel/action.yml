@@ -22,6 +22,13 @@ description: >-
   request, and ci.yaml's bazel-disk-superseded deletes the entries its newer saves supersede.
   Forks and merge groups restore only. Bazel still runs on every invocation and decides which
   builds and sandboxed test results have matching inputs; external tests always execute.
+  It also exports versioned input identities: LEGION_RUNNER_TOOLS hashes the actual
+  runner executables, their loader-resolved libraries, Git helpers and templates,
+  and named compiler support files; LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS hold the
+  identities of no services. A job's own services reach a test only through the file that
+  `runtime-inputs services --bazelrc "$RUNNER_TEMP/runtime.bazelrc"` writes and
+  `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci` reads, which no step writes
+  yet. Connection addresses never identify a service, and these keys grant no cache eligibility.
 
   In a job that builds or tests (neither `restore-cache` nor `restore-disk-cache` is 'false'), it
   reads and writes the remote cache in S3 when its three cache inputs (`cache-bucket`,
@@ -92,8 +99,8 @@ inputs:
     description: >-
       Bazel startup options of every Bazel command of the job, as words split on whitespace (the
       race units' --host_jvm_args=-Xmx1g): written as a `startup` line of ~/.bazelrc, which each
-      command reads, so the first command's server, the host-go step's where the job sets that,
-      serves every later one, and no step passes startup options of its own.
+      command reads, so the first command's server serves every later one, and no step passes
+      startup options of its own.
     required: false
     default: ""
   restore-cache:
@@ -323,6 +330,26 @@ runs:
         bash "$GITHUB_ACTION_PATH/remote-cache.sh" start "$binary" "$(ci_tools_field "$bazel_remote_row" version)"
         echo "use=true" >> "$GITHUB_OUTPUT"
 
+    # The runner and empty service identities: //tools/bazelci/cmd/runtime-inputs, built once with
+    # Bazel's pinned Go SDK after the caches above, so a job needs no host Go. A query-only job runs
+    # no test and skips it.
+    # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
+    - name: Record runner and service input identities
+      if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false'
+      shell: bash
+      run: |
+        set -euo pipefail
+        # As in bazel-test: Bazel writes its client's environment into its build events.
+        unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+        started=$(date +%s%N)
+        bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
+        binary=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)
+        execution_root=$(bazel info --config=ci execution_root)
+        mkdir -p "$RUNNER_TEMP/legion-runtime-inputs"
+        cp "$execution_root/$binary" "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs"
+        "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" runner >> "$GITHUB_ENV"
+        echo "setup-bazel: runtime-inputs built and run in $(( ($(date +%s%N) - started) / 1000000 )) ms"
+
     - name: Report whether the job actually uses the remote cache
       if: always()
       shell: bash
@@ -331,8 +358,8 @@ runs:
       run: printf 'setup-bazel remote-cache=%s\n' "$USE"
 
     # After the caches and the remote cache's start, so the SDK comes from the repository cache
-    # restored above and the Bazel server this starts reads the same ~/.bazelrc, its startup line
-    # included, as every later command of the job, which then takes that server. The matcher is
+    # restored above, and its Bazel commands read the same ~/.bazelrc, its startup line included,
+    # as every other command of the job, so all of them share one server. The matcher is
     # setup-go's own, so a go error line keeps its annotation.
     # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
     - if: inputs.host-go == 'true'

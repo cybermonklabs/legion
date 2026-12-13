@@ -27,13 +27,17 @@ import (
 // its tree beside it, as every other stored text is given, read in the mode of the text it was cut
 // from (texttrees.ModeOfKind). A document's first line is its file's name, which the dashboard
 // draws as the characters it is, so it has none. A first line is a cut, which the table holds no
-// row of, so the ten candidates at most are read where they stand (shapeBuilt).
+// row of, so the ten candidates at most are read where they stand (shapeBuilt). A first line is
+// read by the rule it was cut by (refs.Candidate.FirstLinePiece): an item's line that starts at
+// its body's first byte as the whole text it starts, and a document block's, cut from inside its
+// document's markdown, or an item's that starts past its body's first byte, as a piece, so a
+// U+FEFF it starts with is read as the character it is there (pmdoc.PieceMarkdown).
 func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.ErrPrefixAmbiguous) {
 	candidates := ambiguous.Candidates
 	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
 		for index := range candidates {
 			if candidate := &candidates[index]; candidate.Kind != "artifact" {
-				reader.textIn(texttrees.ModeOfKind(candidate.Kind), &candidate.FirstLineTree, candidate.FirstLine)
+				reader.firstLineIn(texttrees.ModeOfKind(candidate.Kind), &candidate.FirstLineTree, candidate.FirstLine, candidate.FirstLinePiece)
 			}
 		}
 	})
