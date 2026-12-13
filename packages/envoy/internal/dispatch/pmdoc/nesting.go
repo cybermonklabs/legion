@@ -139,7 +139,8 @@ func inlineNesting(root ast.Node, source []byte, measured map[*ast.Image]int) (r
 	return refusal, found
 }
 
-// imageNesting is goldmark's link parser measuring every image it makes. Goldmark checks the label
+// imageNesting is the localized copy of goldmark's link parser (link_parser.go) measuring every
+// image it makes. Goldmark checks the label
 // of each link it closes for a link inside it by recursing through the label's nodes
 // (containsLink, parser/link.go:218-231 at v1.8.6), and an image closed inside that label already
 // holds its marks nested, so that walk takes a frame per level of them while goldmark parses,

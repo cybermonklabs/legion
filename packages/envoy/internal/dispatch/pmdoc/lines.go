@@ -670,13 +670,14 @@ func parseSource(p parser.Parser, source []byte, context parser.Context) (ast.No
 // footnote definition back where it is written (definitionsInPlace), and the lines
 // lineRecordingParagraph recorded left on the document root. It is goldmark's tree as goldmark
 // read it, before any bound is held against it, which a reader that answers no refusal reads
-// instead of the refusal (FindDecisionCard).
+// instead of the refusal (FindDecisionCard). Goldmark parses in context through linkLabelContext,
+// so a parser asking whether it reads inside a link label sees the localized link parser's labels.
 func readSource(p parser.Parser, source []byte, context parser.Context) ast.Node {
 	tab := bytes.IndexByte(source, '\t')
 	scanWork.Add(indexByteWork(len(source), tab))
 	context.Set(tabFreeKey, tab < 0)
 	reader := &lastLineColumns{Reader: gmtext.NewReader(source)}
-	root := p.Parse(reader, parser.WithContext(context))
+	root := p.Parse(reader, parser.WithContext(linkLabelContext{context}))
 	definitionsInPlace(root, context)
 	if recorded := context.Get(untrimmedLinesKey); recorded != nil {
 		root.SetAttribute(untrimmedLinesAttr, recorded)

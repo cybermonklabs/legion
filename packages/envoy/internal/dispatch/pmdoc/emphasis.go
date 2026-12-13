@@ -12,7 +12,8 @@ import (
 
 // inlineParsers is goldmark's default inline parsers, each found by its type as blockParsers finds
 // the block parsers it wraps: its emphasis parser replaced by emphasisParser, its link parser
-// measuring the images it makes and pairing their labels' runs (imageNesting), and its raw HTML
+// replaced in its slot by the package's localized copy of it (link_parser.go) measuring the images
+// it makes and pairing their labels' runs (imageNesting), and its raw HTML
 // parser wrapped by the package's own (inlineRawHTMLParser), where that parser stands (400), so
 // every kind of inline raw HTML is read by one parser and every declaration by the one rule
 // (opensDeclaration), which opens one at any ASCII letter where goldmark's parser opens one only
@@ -28,7 +29,7 @@ func inlineParsers(rules delimiterRules) []util.PrioritizedValue {
 		case emphasisType:
 			parsers[index].Value = emphasisParser{rules: rules}
 		case linkType:
-			parsers[index].Value = imageNesting{prioritized.Value.(goldmarkLinkParser)}
+			parsers[index].Value = imageNesting{newLinkParser()}
 		case rawHTMLType:
 			parsers[index].Value = inlineRawHTMLParser{prioritized.Value.(parser.InlineParser)}
 		}

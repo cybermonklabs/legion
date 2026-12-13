@@ -177,8 +177,8 @@ func compactRunReader(rules delimiterRules) parser.Parser {
 }
 
 // sameTree compares a compact parse, its offsets mapped, with the native parse of the writing, node
-// by node: kinds, child counts, text segments and line-break flags, link and image destinations
-// and titles, and raw segments. It names the first difference.
+// by node: kinds, child counts, text segments and line-break flags, link and image destinations,
+// titles and references, and raw segments. It names the first difference.
 func sameTree(native, compact ast.Node, table *compactRuns, nativeSource, compactSource []byte) string {
 	if native.Kind() != compact.Kind() || native.ChildCount() != compact.ChildCount() {
 		return fmt.Sprintf("%s(%d) against %s(%d)", native.Kind(), native.ChildCount(), compact.Kind(), compact.ChildCount())
@@ -208,10 +208,16 @@ func sameTree(native, compact ast.Node, table *compactRuns, nativeSource, compac
 		if string(want.Destination) != string(got.Destination) || string(want.Title) != string(got.Title) {
 			return fmt.Sprintf("link destination/title native %q/%q, compact %q/%q", want.Destination, want.Title, got.Destination, got.Title)
 		}
+		if difference := referenceDifference(want.Reference, got.Reference); difference != "" {
+			return "link " + difference
+		}
 	case *ast.Image:
 		got := compact.(*ast.Image)
 		if string(want.Destination) != string(got.Destination) || string(want.Title) != string(got.Title) {
 			return fmt.Sprintf("image destination/title native %q/%q, compact %q/%q", want.Destination, want.Title, got.Destination, got.Title)
+		}
+		if difference := referenceDifference(want.Reference, got.Reference); difference != "" {
+			return "image " + difference
 		}
 	case *ast.AutoLink:
 		got := compact.(*ast.AutoLink)
@@ -237,6 +243,16 @@ func sameTree(native, compact ast.Node, table *compactRuns, nativeSource, compac
 		if difference := sameTree(wantChild, gotChild, table, nativeSource, compactSource); difference != "" {
 			return difference
 		}
+	}
+	return ""
+}
+
+func referenceDifference(want, got *ast.ReferenceLink) string {
+	if (want == nil) != (got == nil) {
+		return fmt.Sprintf("reference native %v, compact %v", want, got)
+	}
+	if want != nil && (want.Type != got.Type || string(want.Value) != string(got.Value)) {
+		return fmt.Sprintf("reference native %d %q, compact %d %q", want.Type, want.Value, got.Type, got.Value)
 	}
 	return ""
 }
