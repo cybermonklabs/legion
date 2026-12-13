@@ -33,10 +33,16 @@ interface ReadersRow {
  * The row the reader is at in `tree` as a slice of its rows starts, before the slice draws any:
  * the row that holds the focus or contains it, where its box meets the scrollport of the box that
  * scrolls the tree (`readers-place.ts`), else the first drawn row whose box meets it; undefined
- * where no row's does. Read before the slice where the layout is laid out already, and read again
- * at a scroll or a focus change until the slice starts (`row-paint.ts`'s `aroundSlices` and
- * `readAgain`), its reads lay nothing out, and a scroll the reader made since the last slice is
- * in it, never undone. The tree's keeper shares this read (`keepTheReadersRow`).
+ * where no row's does. Undefined too where no focus decides it and that first row is the tree's
+ * own first, its top at or below the scrollport's top: no row of the tree stands above a reader
+ * there, at the top of the outline, and the rows that arrive above them are theirs to see land,
+ * as `readers-place.ts`'s `readersBlock` keeps no reader at a document's first block and the
+ * browser's own scroll anchoring leaves a page at its top. Held there, the rows a later read drew
+ * above the outline's first rows as the page opened scrolled it down by their whole height. Read
+ * before the slice where the layout is laid out already, and read again at a scroll or a focus
+ * change until the slice starts (`row-paint.ts`'s `aroundSlices` and `readAgain`), its reads lay
+ * nothing out, and a scroll the reader made since the last slice is in it, never undone. The
+ * tree's keeper shares this read (`keepTheReadersRow`).
  */
 export function readersRow(tree: HTMLElement | null): ReadersRow | undefined {
   if (tree === null) return undefined;
@@ -50,6 +56,9 @@ export function readersRow(tree: HTMLElement | null): ReadersRow | undefined {
       ? { box, row: focused }
       : firstRowBelow(tree, edge);
   if (read === undefined || read.box.top >= foot) return undefined;
+  if (read.row !== focused && read.row === tree.firstElementChild && read.box.top >= edge) {
+    return undefined;
+  }
   return {
     focused,
     offset: whereTheReaderIs(scroller),
@@ -134,13 +143,11 @@ const READER_INPUT_EVENTS = THE_READERS_EVENTS.filter((type) => type !== "scroll
  * whatever the rows above it do to their height, while the paint draws them or long after it.
  * Returns the focus-commit callback and the dispose.
  *
- * What grows there is a row the browser skipped: the outline's rows stand at
- * `contain-intrinsic-block-size`'s 36 px until they near the viewport (`styles.css`), so a key's
- * move that scrolls the page brings rows above near it, and the browser lays them out at their
- * own height, hundreds of px each for a long row. Scroll anchoring answers that where the browser
- * has it, and WebKit has none: there the whole growth carries the row a key placed down the
- * screen, every slice long drawn. The slices' hold (`holdReadersRow`) answers the rows a slice
- * draws, inside the slice; this answers any change of a row's height, whenever it comes.
+ * What grows there is a row whose height changes after it is drawn: a picture or the typeface
+ * arriving, a cut drawn on it. Scroll anchoring answers that where the browser has it, and WebKit
+ * has none: there the whole growth carries the reader's row down the screen. The slices' hold
+ * (`holdReadersRow`) answers the rows a slice draws, inside the slice; this answers any change of
+ * a row's height, whenever it comes.
  *
  * It answers in a `ResizeObserver` callback on the tree's box, whose height every row's height
  * makes, and which the browser runs after its layout and before it paints: the row is back in
@@ -149,8 +156,9 @@ const READER_INPUT_EVENTS = THE_READERS_EVENTS.filter((type) => type !== "scroll
  * browser tells in its frame, as `keepTheReadersPlace` reads it (`readers-place.ts`); and once
  * the reader's own scroll is over, in the frame that tells it. A committed row focus requests a
  * fresh initial size report, even when the tree's total height is unchanged (the final layout
- * effect in `IssueTree.tsx`). That report takes the focus's first laid-out place: a box read
- * in the commit or its following scroll event can still use a skipped row's remembered height.
+ * effect in `IssueTree.tsx`). That report takes the focus's first laid-out place: the browser's
+ * focus scroll can read the row before the commit moves the rows' acts, which can leave the
+ * tree's height as it was.
  * That keeper is not run for the tree's life instead: its watch over every mutation of the page
  * reads boxes in a microtask of whatever task changed it, a press's included, which lays the page
  * out inside the press, once after each turn of it that changes the page; and it holds the first
@@ -176,10 +184,10 @@ const READER_INPUT_EVENTS = THE_READERS_EVENTS.filter((type) => type !== "scroll
  * that reflows the rows - the cycle, a zoom - is the reader's own move, not a growth to undo.
  * One of them scrolls nothing the engine animates: a key that moves the focus to another row,
  * which the keymap takes from the browser, and whose scroll the browser's focus or the row's own
- * placing (`bringOnScreen`) makes at once. The rows that scroll brings near the viewport grow in
- * the frames after it, while the key still counts as the reader's scroll, so a place taken where
- * such a move left the reader is held through it. The delayed scroll notification for an offset
- * already recorded is still that placement, not another move. A new input that moves the reader
+ * placing (`bringOnScreen`) makes at once. A row above that grows in the frames after it, while
+ * the key still counts as the reader's scroll, is still answered: a place taken where such a move
+ * left the reader is held through it. The delayed scroll notification for an offset already
+ * recorded is still that placement, not another move. A new input that moves the reader
  * (`movesTheReader`), or an unrecorded scroll to a different offset, gives their scroll priority.
  */
 export function keepTheReadersRow(tree: HTMLElement): ReadersRowKeeper {
@@ -188,7 +196,8 @@ export function keepTheReadersRow(tree: HTMLElement): ReadersRowKeeper {
    *  input still counts as their scroll (above). */
   let placedByAMove = false;
   /** Whether the next size report takes a new focus's first laid-out place. A scroll told before
-   *  that layout may take a place too, but cannot replace this report with a skipped height. */
+   *  that layout may take a place too, but cannot replace this report with a place read before
+   *  the commit's layout. */
   let focusNeedsLayout = false;
   /** Whether a press landed in the tree since `place` was taken, up to the frame after the
    *  press's (`pressed`). */

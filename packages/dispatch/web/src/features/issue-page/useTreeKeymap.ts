@@ -97,6 +97,12 @@ export interface TreeKeyboard {
   readonly readsHeld: boolean;
   /** The rows as drawn, in the order the keys move through them. */
   readonly rows: readonly DrawnRow[];
+  /** Whether a drawn row can show an older fold than `rows` gives it, while its newer one waits
+   *  to be drawn (`TreeRows.tsx`'s queue): a row a press gave the focus to shows it until the
+   *  press hands the focus on to the tree (`press-focus.ts`), which a key does only in a task
+   *  after its own. Right and Left then act on the fold the row shows (`aria-expanded`), as its
+   *  fold control's press does. Left out by a tree that draws every row as `rows` gives it. */
+  readonly rowsDrawnLater?: boolean;
   /** The tree the preset left, which the keys that look past the drawn rows walk. */
   readonly root: TreeNode;
   /** The node the rows are drawn from where that is not the issue, and undefined where the
@@ -113,6 +119,15 @@ export interface TreeKeyboard {
 /** One row of the tree that stands for a node. The one row a deeper branch folds to stands for
  *  no node and takes no focus, so the keys step from the row above it to the row below. */
 type NodeRow = Extract<DrawnRow, { kind: "node" }>;
+
+/** The row Right and Left act on (`useTreeKeymap`'s `foldKeyRow`): its place among `rows`, the
+ *  node rows as drawn, and the fold it shows. */
+interface FoldKeyRow {
+  readonly on: number;
+  readonly row: NodeRow;
+  readonly rows: readonly NodeRow[];
+  readonly shown: boolean | undefined;
+}
 
 /** How far a tree reaches when a key steps to its end. */
 const END = Number.MAX_SAFE_INTEGER;
@@ -274,6 +289,23 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     const { elements } = drawn();
     return elements[at(elements)] ?? null;
   };
+  /** The row Right and Left act on, the focused one, with its place among the rows (`drawn`)
+   *  and the fold it shows, once whatever a key reported is cleared; undefined where the focus is
+   *  on no row. Where the tree's rows can be drawn later (`rowsDrawnLater`) the fold is the one
+   *  the row's element shows (`aria-expanded`), which its fold control acts on: open, closed, or
+   *  none where the row draws no fold. */
+  const foldKeyRow = (): FoldKeyRow | undefined => {
+    const { elements, rows } = drawn();
+    const on = at(elements);
+    const row = rows[on];
+    if (row === undefined) return undefined;
+    tree.onReport("");
+    const shownAs =
+      tree.rowsDrawnLater === true ? elements[on]?.getAttribute("aria-expanded") : undefined;
+    const shown =
+      shownAs === undefined ? row.expanded : shownAs === null ? undefined : shownAs === "true";
+    return { on, row, rows, shown };
+  };
   /** One control the focused row draws, by the mark `DecisionActions.tsx` puts on it, or null
    *  where this row draws none or it would refuse a press: a key is offered exactly while the
    *  control it presses would take a click. */
@@ -386,17 +418,15 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       label: "Unfold the focused row, or move into it",
       palette: false,
       run: () => {
-        const { elements, rows } = drawn();
-        const on = at(elements);
-        const row = rows[on];
-        if (row === undefined) return;
-        tree.onReport("");
+        const focused = foldKeyRow();
+        if (focused === undefined) return;
+        const { on, row, rows, shown } = focused;
         // A row with nothing under it gives the key nowhere to go at every width, the row the
         // tree is zoomed to as much as any other, and the key says so at the row. Where the tree
         // is read one node at a time the key zooms into any other row, and steps into the zoom's
         // own row, drawn open over what it holds, as into any open row: zooming into that row
         // again moved nothing and said nothing.
-        if (row.expanded === undefined) {
+        if (shown === undefined) {
           tree.onReport(KEY_REPORTS.nothing_under);
           return;
         }
@@ -404,7 +434,10 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
           tree.onZoom(row.node.id);
           return;
         }
-        if (row.expanded === false) {
+        // The fold the row shows decides, as its fold control's press does: shown folded, the
+        // key opens the branch and steps into nothing it cannot see; shown open over a branch the
+        // rows hold folded, the key opens it too, so the row stands as it shows.
+        if (shown === false || row.expanded !== true) {
           tree.onFold(row.node.id, true);
           return;
         }
@@ -423,11 +456,9 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       label: "Fold the focused row, or move to its parent",
       palette: false,
       run: () => {
-        const { elements, rows } = drawn();
-        const on = at(elements);
-        const row = rows[on];
-        if (row === undefined) return;
-        tree.onReport("");
+        const focused = foldKeyRow();
+        if (focused === undefined) return;
+        const { on, row, rows, shown } = focused;
         if (tree.oneNodeAtATime) {
           // A child of the row the tree is zoomed to asked to zoom to that row, which is the
           // zoom already: at 390 px the key moved nothing and said nothing. It says so at the
@@ -450,7 +481,10 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
           tree.onReport(KEY_REPORTS.already_zoomed);
           return;
         }
-        if (row.expanded === true) {
+        // The fold the row shows decides, as its fold control's press does: shown open, the key
+        // folds it; shown folded over a branch the rows hold open, it closes nothing hidden and
+        // moves to the parent, as from any folded row.
+        if (shown === true) {
           tree.onFold(row.node.id, false);
           return;
         }

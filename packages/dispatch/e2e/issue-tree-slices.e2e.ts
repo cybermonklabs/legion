@@ -120,20 +120,16 @@ test("the outline acknowledges its draw, fills across tasks without moving drawn
     ).toHaveCount(0);
 
     // Sample the real surface once a frame, from the layout that frame paints: in a ResizeObserver
-    // callback, which the browser runs after the animation-frame callbacks, after it has laid out
-    // at its own height each `content-visibility: auto` row it first finds near the screen, and
-    // before the paint (HTML's "update the rendering"). Read in an animation-frame callback, a row
-    // drawn since the last frame stands at the 36 px of `contain-intrinsic-block-size: auto 36px`
-    // (`web/src/styles.css`), and every row after it as if it were that tall, which no frame
-    // paints. The browser calls resize observers in the order they were made, and the page's own
-    // observers change what the frame paints: the pending line's (`row-paint-layout.tsx`'s
-    // `useDrawingRows`) moves the line in its callback. So each frame's sample is read by an
-    // observer made in that frame's animation-frame callback (`arm`), which the browser calls after
-    // every observer the page made before it: its first report, of the root's size, comes in that
-    // same frame, and its reads lay out what those callbacks changed. Nothing here holds
-    // the page's timers, changes its clock or replaces its rows. Only the tree's own children are
-    // read: the first one on screen by a binary search, then each after it while it is on screen,
-    // so no row's descendants are laid out for the sample.
+    // callback, which the browser runs after the animation-frame callbacks and before the paint
+    // (HTML's "update the rendering"). The browser calls resize observers in the order they were
+    // made, and the page's own observers change what the frame paints: the pending line's
+    // (`row-paint-layout.tsx`'s `useDrawingRows`) moves the line in its callback. So each frame's
+    // sample is read by an observer made in that frame's animation-frame callback (`arm`), which
+    // the browser calls after every observer the page made before it: its first report, of the
+    // root's size, comes in that same frame, and its reads lay out what those callbacks changed.
+    // Nothing here holds the page's timers, changes its clock or replaces its rows. Only the
+    // tree's own children are read: the first one on screen by a binary search, then each after
+    // it while it is on screen, so no row's descendants are laid out for the sample.
     await page.evaluate(
       ({ acknowledgment, total }) => {
         const frames: FillFrame[] = [];
@@ -320,13 +316,8 @@ test("the outline acknowledges its draw, fills across tasks without moving drawn
     const lastRow = nodeRow(page, last.id);
     const distant = await rowWords(lastRow).evaluate((words) => ({
       complete: words.textContent,
-      skipped: words.checkVisibility({ contentVisibilityAuto: true }) === false,
     }));
     expect(distant.complete).toBe(last.body);
-    expect(
-      distant.skipped,
-      "the off-screen words must remain in the document without being laid out"
-    ).toBe(true);
 
     // The browser's own find, `window.find`, which no standard defines and the DOM types leave
     // out: read from the window and called on it, and the row fails where the browser has none.

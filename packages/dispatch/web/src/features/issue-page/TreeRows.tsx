@@ -121,9 +121,11 @@ export function TreeRows({
         if (row?.kind === "node") acts.current.onFocus(key, row.node);
       },
       pin: (key: string) => acts.current.onPin(key),
-      toggle: (key: string) => {
+      // The fold the row's control shows: a press does what the control says, whatever newer
+      // state the row's queued draw still waits to show (`QueuedNodeRow`).
+      toggle: (key: string, expanded: boolean | undefined) => {
         const row = acts.current.rows.find((row) => rowKeyOf(row) === key);
-        if (row?.kind === "node") acts.current.onToggle(row.node, row.expanded);
+        if (row?.kind === "node") acts.current.onToggle(row.node, expanded);
       },
     }),
     []
@@ -187,7 +189,7 @@ type RowDrawing = Omit<
   readonly actions: {
     readonly focus: (key: string) => void;
     readonly pin: (key: string) => void;
-    readonly toggle: (key: string) => void;
+    readonly toggle: (key: string, expanded: boolean | undefined) => void;
   };
   readonly authorKind: AuthorKind;
   readonly authorName: string;
@@ -212,14 +214,22 @@ function drawsAtOnce(next: RowDrawing, drawn: RowDrawing): boolean {
 }
 
 /** Keep the row's React identity through later slices, updates and moves. A focused row's
- *  controls and an editor hand-off are drawn at once; bulk mounts and body changes are queued.
- *  A row waiting to be drawn keeps its one place in the queue whatever its props become, and is
- *  drawn by its latest committed props when its turn comes.
+ *  controls and an editor hand-off are drawn at once; bulk mounts and body changes are queued,
+ *  but where the commit that makes them draws what it brings itself (`RowPaint`'s
+ *  `drawInCommit`): a row it mounts is drawn from its first render, and a drawn row it renders
+ *  again in that render. A row waiting to be drawn keeps its one place in the queue whatever its
+ *  props become, and is drawn by its latest committed props when its turn comes; a reader's act
+ *  that changes it makes it one of the act's rows, drawn before the rest (`expedite`), and the
+ *  row the act is made from, where it is drawn already, is drawn again in the act's own task
+ *  (`RowPaint`'s `endCommit`). Until then a drawn row shows its last drawn state, and its fold
+ *  control, and the arrows on it (`useTreeKeymap.ts`'s `rowsDrawnLater`), do what it shows.
  *  A row the page's own focus is about to land on (`RowPaint`'s `arrive`) is drawn focused, its
  *  body open, from its first draw, so the landing a frame later adds nothing to its height. */
 const QueuedNodeRow = memo(function QueuedNodeRow(props: RowDrawing): ReactNode {
   const { paint, rowKey } = props;
-  const [drawn, setDrawn] = useState<RowDrawing>();
+  const [drawn, setDrawn] = useState<RowDrawing | undefined>(() =>
+    paint.drawsInCommit() ? props : undefined
+  );
   const latest = useRef(props);
   // The release of the row's queued draw while it waits (`RowPaint`'s `add`).
   const queued = useRef<(() => void) | undefined>(undefined);
@@ -232,7 +242,9 @@ const QueuedNodeRow = memo(function QueuedNodeRow(props: RowDrawing): ReactNode 
     [paint, rowKey]
   );
   const arrival = useSyncExternalStore(watch, () => paint.arrivalOf(rowKey));
-  const atOnce = drawn !== undefined && drawsAtOnce(props, drawn);
+  const atOnce =
+    (drawn !== props && paint.drawsInCommit()) ||
+    (drawn !== undefined && drawsAtOnce(props, drawn));
   // Leaving the page gives the place up, and StrictMode's simulated remount then queues the row
   // again below; a change of props keeps it.
   useLayoutEffect(
@@ -251,7 +263,8 @@ const QueuedNodeRow = memo(function QueuedNodeRow(props: RowDrawing): ReactNode 
       setDrawn(props);
       return;
     }
-    queued.current ??= paint.add(rowKey, draw);
+    queued.current ??= paint.add(rowKey, draw, drawn !== undefined);
+    paint.expedite(rowKey);
   }, [atOnce, draw, drawn, paint, props, rowKey]);
   const shown = atOnce ? props : drawn;
   if (shown === undefined) return null;
@@ -273,7 +286,10 @@ const DrawNodeRow = memo(function DrawNodeRow({
   const { rowKey } = drawing;
   const focus = useCallback(() => actions.focus(rowKey), [actions, rowKey]);
   const pin = useCallback(() => actions.pin(rowKey), [actions, rowKey]);
-  const toggle = useCallback(() => actions.toggle(rowKey), [actions, rowKey]);
+  const toggle = useCallback(
+    () => actions.toggle(rowKey, drawing.expanded),
+    [actions, rowKey, drawing.expanded]
+  );
   const author = useMemo(
     () => ({ kind: authorKind, name: authorName, reader }),
     [authorKind, authorName, reader]
@@ -281,7 +297,9 @@ const DrawNodeRow = memo(function DrawNodeRow({
   return <NodeRow {...drawing} author={author} onFocus={focus} onPin={pin} onToggle={toggle} />;
 });
 
-/** A branch's counted line, drawn by the same queue as the rows around it, in their order. */
+/** A branch's counted line, drawn by the same queue as the rows around it, in their order, or
+ *  in the commit that brings it where that commit draws what it brings (`drawInCommit`); one a
+ *  reader's act brings is one of the act's rows (`RowPaint`'s `add`). */
 function QueuedBranchMore({
   paint,
   rowKey,
@@ -293,7 +311,7 @@ function QueuedBranchMore({
   paint: RowPaint;
   rowKey: string;
 }): ReactNode {
-  const [drawn, setDrawn] = useState(false);
+  const [drawn, setDrawn] = useState(() => paint.drawsInCommit());
   useLayoutEffect(() => {
     if (!drawn) return paint.add(rowKey, () => setDrawn(true));
   }, [drawn, paint, rowKey]);

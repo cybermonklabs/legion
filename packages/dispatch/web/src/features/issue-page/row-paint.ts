@@ -13,6 +13,19 @@ import { paintAcrossTasks, type SliceYield } from "../../lib/paint-tasks";
  *  different bodies and controls. */
 const ROW_SLICE_MS = 25;
 
+/** How long the task of a reader's act on the tree goes on drawing the rows that act changes or
+ *  brings, counted from the act's own render (`RowPaint`'s `actInCommit`) rather than from the
+ *  first of those rows: the act's commit, its effects, the read before the rows and each row's
+ *  draw with its effects all count against it, and the act's task draws no row once it has run
+ *  this long (`#drawAct`). The rest of that task is bounded by what it drew, not by this clock:
+ *  one tree render where the queue starts or ends there, the slice placing's reads and scroll,
+ *  and the browser's layout and paint of the rows drawn, which took at most this long to draw.
+ *  Measured with the CPU slowed two times, a zoom out that drew 160 rows with their bodies in one
+ *  task took 258 ms of script and 170 ms more to lay them out and paint them; so this leaves the
+ *  rest of an act's task three times its length under 200 ms, and an act on an outline of a few
+ *  dozen rows is still drawn whole in its own task. */
+const ACT_TASK_MS = 50;
+
 /** The mark of the line an outline draws while it holds rows it has not drawn yet. */
 export const ROW_PAINT_PENDING_ATTRIBUTE = "data-row-paint-pending";
 
@@ -37,7 +50,7 @@ export class RowPaint {
   /** Each queued draw, in the order it was queued, with the key of the row it draws. */
   readonly #due = new Map<() => void, string>();
   /** The row the queue draws outward from (`drawFrom`), at its place in the outline's order. */
-  #from: { readonly at: number; readonly order: ReadonlyMap<string, number> } | undefined;
+  #from: Place | undefined;
   readonly #listeners = new Set<() => void>();
   readonly #arrivals = new Map<string, Set<Arrival>>();
   readonly #arrivalWatchers = new Map<string, Set<() => void>>();
@@ -56,6 +69,28 @@ export class RowPaint {
   #stop: (() => void) | undefined;
   #drawing = false;
   #publishing = false;
+  /** Until when, on the page's clock, a row rendered now is drawn in the commit being rendered
+   *  rather than queued (`drawInCommit`); 0 while no commit asks it. */
+  #inCommitUntil = 0;
+  /** The rows a reader's act changed or brought that still wait to be drawn, which are drawn
+   *  before every row but those an arrival or a wait needs (`#next`). */
+  readonly #acted = new Set<string>();
+  /** The row the last act's rows are drawn outward from (`actInCommit`). */
+  #actFrom: Place | undefined;
+  /** Whether the commit being rendered and laid out is a reader's act's (`actInCommit`). */
+  #inAct = false;
+  /** Whether that commit queued a row of the act's, which the act's task draws (`endCommit`). */
+  #actQueued = false;
+  /** The row the commit being rendered acts from (`actInCommit`), drawn in that commit's own
+   *  task where it shows older props than its newest (`endCommit`). */
+  #actAnchor: string | undefined;
+  /** When the act being drawn was rendered, on the page's clock (`ACT_TASK_MS`). */
+  #actStart = 0;
+  /** The act's row `endCommit` drew, which `#drawAct` wakes a tree effect for where one waits
+   *  on it. */
+  #actPublished: string | undefined;
+  /** The queued draws of rows the page already shows with older props (`add`). */
+  readonly #shown = new Set<() => void>();
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
@@ -69,6 +104,88 @@ export class RowPaint {
    *  batch whose preparatory read was dropped (`add`). */
   get placesAfterPublication(): boolean {
     return this.#publishing && this.#placing !== undefined;
+  }
+
+  /** Has the rows the commit being rendered changes or brings drawn in that commit rather than
+   *  queued: those rendered within `ROW_SLICE_MS` of this call (`"slice"`), so a commit that
+   *  brings thousands of rows still draws the rest in the queue's slices, or none (`"none"`). The
+   *  tree asks it as it renders, and each of its commits ends it once laid out (`endCommit`). */
+  drawInCommit(rows: "slice" | "none"): void {
+    this.#inCommitUntil = rows === "slice" ? performance.now() + ROW_SLICE_MS : 0;
+    this.#inAct = false;
+    this.#actQueued = false;
+  }
+
+  /** Whether a row rendered now is drawn in the commit being rendered (`drawInCommit`). */
+  drawsInCommit(): boolean {
+    return performance.now() < this.#inCommitUntil;
+  }
+
+  /** Marks the commit being rendered as a reader's act on the tree, made from row `anchor`: the
+   *  node the act names, or the row the reader is at. That commit draws no row but those that
+   *  answer the act at once (`TreeRows.tsx`'s `drawsAtOnce`); every other row it changes or
+   *  brings, and every row `under` the anchor still waiting to be drawn, is queued as the act's
+   *  (`add`, `expedite`). The anchor's own row, shown with older props than its newest, is drawn
+   *  in the commit's own task apart from the rest (`endCommit`), and the rest in the act's task
+   *  as far as `ACT_TASK_MS` goes, nearest the anchor first in `keys`, the outline's rows in their
+   *  order (`#drawAct`), then in the queue's slices before the rows no act needs. */
+  actInCommit(anchor: string | undefined, keys: readonly string[], under: readonly string[]): void {
+    if (!this.#inAct) this.#actStart = performance.now();
+    this.#inCommitUntil = 0;
+    this.#inAct = true;
+    this.#actQueued = false;
+    this.#actAnchor = anchor;
+    this.#actFrom = placeIn(anchor, keys, this.#actFrom?.order);
+    if (under.length === 0) return;
+    const held = new Set(under);
+    for (const key of this.#due.values()) {
+      if (!held.has(key)) continue;
+      this.#acted.add(key);
+      this.#actQueued = true;
+    }
+  }
+
+  /** Makes row `key`, queued already and changed again by the commit being laid out, one of the
+   *  act's rows where that commit is a reader's act (`actInCommit`). */
+  expedite(key: string): void {
+    if (!this.#inAct) return;
+    this.#acted.add(key);
+    this.#actQueued = true;
+  }
+
+  /** Ends what the commit being laid out asked (`drawInCommit`, `actInCommit`), once every row's
+   *  own layout effects have run. For a reader's act, the act's row, where the page shows it
+   *  with older props than its newest - a fold control pressed on a row whose last change still
+   *  waits, which keeps the focus where it was - is drawn now, in an update React makes before
+   *  the page is painted, whatever waits or arrivals the queue holds and whatever time the rest
+   *  takes; its row is drawn by its latest committed props, so the press's own held focus opens
+   *  no body on it. The act's other rows are drawn in its task once this commit and its effects
+   *  have placed the reader's row (`#drawAct`). */
+  endCommit(): void {
+    this.#inCommitUntil = 0;
+    if (!this.#inAct) return;
+    this.#inAct = false;
+    const anchor = this.#actAnchor;
+    this.#actAnchor = undefined;
+    const queued = this.#actQueued;
+    this.#actQueued = false;
+    this.#actPublished = anchor !== undefined && this.#drawShown(anchor) ? anchor : undefined;
+    if (queued || this.#actPublished !== undefined) queueMicrotask(() => this.#drawAct());
+  }
+
+  /** Takes the queued draw of row `key` off the queue and runs it, where it redraws a row the
+   *  page shows with older props (`add`); answers whether it did. The draw only updates the
+   *  row's state, which React draws once the effect that called this has run. */
+  #drawShown(key: string): boolean {
+    for (const [draw, queued] of this.#due) {
+      if (queued !== key || !this.#shown.has(draw)) continue;
+      this.#due.delete(draw);
+      this.#shown.delete(draw);
+      this.#acted.delete(key);
+      draw();
+      return true;
+    }
+    return false;
   }
 
   /** Draws row `key` as the page's own focus will leave it, and before the rows nothing needs
@@ -145,72 +262,71 @@ export class RowPaint {
    *  (`#next`). The tree asks this at each of its commits, mostly with the rows it gave the last
    *  time, whose places are then kept rather than taken again. */
   drawFrom(key: string | undefined, keys: readonly string[]): void {
-    if (key === undefined) {
-      this.#from = undefined;
-      return;
-    }
-    // Kept only where they are exactly the places `keys` gives: each key at its index and nothing
-    // else. A repeated key cannot stand at two indices, so `keys` holding one takes its places
-    // again, the repeated key at its last.
-    const held = this.#from?.order;
-    const order =
-      held !== undefined &&
-      held.size === keys.length &&
-      keys.every((each, index) => held.get(each) === index)
-        ? held
-        : new Map(keys.map((each, index) => [each, index]));
-    const at = order.get(key);
-    this.#from = at === undefined ? undefined : { at, order };
+    this.#from = placeIn(key, keys, this.#from?.order);
   }
 
   /** Queues `draw`, the draw of row `key`, at the end of the queue, and starts drawing where
-   *  nothing is pending. Answers its release, which takes the draw off the queue and stops the
-   *  drawing where nothing else is queued. A row waiting to be drawn keeps the one registration
-   *  it made, whatever its props become, so it keeps its place, and its callback reads its
-   *  latest committed props (`TreeRows.tsx`'s `QueuedNodeRow`). */
-  add(key: string, draw: () => void): () => void {
+   *  nothing is pending, or, in a reader's act's commit, makes it one of the act's rows, which the
+   *  act's task draws (`actInCommit`). `shown` says the page shows the row already, with older
+   *  props than the draw gives it. Answers its release, which takes the draw off the queue and
+   *  stops the drawing where nothing else is queued. A row waiting to be drawn keeps the one
+   *  registration it made, whatever its props become, so it keeps its place, and its callback
+   *  reads its latest committed props (`TreeRows.tsx`'s `QueuedNodeRow`). */
+  add(key: string, draw: () => void, shown = false): () => void {
     this.#due.set(draw, key);
-    if (!this.#state.pending) {
-      this.#seen = false;
-      this.#woken = false;
+    if (shown) this.#shown.add(draw);
+    if (this.#inAct) {
+      this.#acted.add(key);
+      this.#actQueued = true;
+    } else if (!this.#state.pending) {
       this.#publish(true);
-      // The first slice's read, in a task of its own (`aroundSlices`). Set before the frame the
-      // slice waits for, it runs before the slice's task unless the browser holds it back (a
-      // nested timer's 4 ms): a read not taken by then is dropped, and that slice holds nothing
-      // rather than lay the page out as it starts. Once cancelled it reads nothing, even where
-      // its timer fires after all (`afterComponents`).
-      let reading = true;
-      const read = window.setTimeout(() => {
-        if (reading) this.#upcoming = this.#around?.();
-      }, 0);
-      const stopReading = () => {
-        reading = false;
-        window.clearTimeout(read);
-      };
-      // The pending line must reach a paint before any NodeRow is mounted.
-      const painting = afterComponents(() => {
-        stopReading();
-        let running = true;
-        const stop = paintAcrossTasks(this.#slices(), this.#batch, () => {
-          running = false;
-          this.#stop = undefined;
-          this.#upcoming = undefined;
-          this.#publish(false);
-        });
-        if (running) this.#stop = stop;
-      });
-      this.#stop = () => {
-        stopReading();
-        painting();
-      };
+      this.#start();
     }
     return () => {
       this.#due.delete(draw);
+      this.#shown.delete(draw);
+      this.#acted.delete(key);
       if (this.#due.size !== 0 || this.#drawing) return;
       this.#stop?.();
       this.#stop = undefined;
       this.#upcoming = undefined;
       if (this.#state.pending) this.#publish(false);
+    };
+  }
+
+  /** Draws the queue across tasks, its first slice in the task after the frame after this one,
+   *  under the pending state the caller has published. */
+  #start(): void {
+    this.#seen = false;
+    this.#woken = false;
+    // The first slice's read, in a task of its own (`aroundSlices`). Set before the frame the
+    // slice waits for, it runs before the slice's task unless the browser holds it back (a
+    // nested timer's 4 ms): a read not taken by then is dropped, and that slice holds nothing
+    // rather than lay the page out as it starts. Once cancelled it reads nothing, even where
+    // its timer fires after all (`afterComponents`).
+    let reading = true;
+    const read = window.setTimeout(() => {
+      if (reading) this.#upcoming = this.#around?.();
+    }, 0);
+    const stopReading = () => {
+      reading = false;
+      window.clearTimeout(read);
+    };
+    // The pending line must reach a paint before any NodeRow is mounted.
+    const painting = afterComponents(() => {
+      stopReading();
+      let running = true;
+      const stop = paintAcrossTasks(this.#slices(), this.#batch, () => {
+        running = false;
+        this.#stop = undefined;
+        this.#upcoming = undefined;
+        this.#publish(false);
+      });
+      if (running) this.#stop = stop;
+    });
+    this.#stop = () => {
+      stopReading();
+      painting();
     };
   }
 
@@ -223,57 +339,63 @@ export class RowPaint {
       do {
         const draw = this.#next();
         if (draw === undefined) break;
-        // Capture the key before removing the queued draw.
-        const key = this.#due.get(draw);
-        this.#due.delete(draw);
-        this.#drawing = true;
-        try {
-          flushSync(draw);
-        } finally {
-          this.#drawing = false;
-        }
-        // flushSync also runs pending effects, which may have just registered a wait for this row.
-        if (key !== undefined && this.#waits.has(key)) this.#woken = true;
+        this.#drawOne(draw);
       } while (this.#due.size > 0 && performance.now() < until);
       yield "page";
     }
   }
 
+  /** Draws one queued row, taking it off the queue first. */
+  #drawOne(draw: () => void): void {
+    // Capture the key before removing the queued draw.
+    const key = this.#due.get(draw);
+    this.#due.delete(draw);
+    this.#shown.delete(draw);
+    if (key !== undefined) this.#acted.delete(key);
+    this.#drawing = true;
+    try {
+      flushSync(draw);
+    } finally {
+      this.#drawing = false;
+    }
+    // flushSync also runs pending effects, which may have just registered a wait for this row.
+    if (key !== undefined && this.#waits.has(key)) this.#woken = true;
+  }
+
   /** The queued draw to run next. A row an arrival or a wait needs (`arrive`, `awaitDraw`) comes
    *  before every other: the row the page's own focus is about to land on, the row a key, a zoom
-   *  or the Contents list takes the reader to, and the tree's tab stop. Among those, and among
-   *  the rest where none is needed, it is the first queued where no row is drawn from, else the
-   *  one whose row is nearest the row drawn from (`drawFrom`). */
-  #next(): (() => void) | undefined {
-    const from = this.#from;
+   *  or the Contents list takes the reader to, and the tree's tab stop. A row a reader's act
+   *  changed or brought (`actInCommit`) comes next, the one nearest the act's row first, and
+   *  every other row after those. Among the rows needed, and among the rest, it is the first
+   *  queued where no row is drawn from, else the one whose row is nearest the row drawn from
+   *  (`drawFrom`). With `actOnly`, no other row is drawn: undefined where only those are left. */
+  #next(actOnly = false): (() => void) | undefined {
     // A wait for the next batch (`awaitDraw()`) names no row, so it needs none.
     const needs =
       this.#arrivals.size > 0 || this.#waits.size > (this.#waits.has(undefined) ? 1 : 0);
-    if (from === undefined && !needs) return this.#due.keys().next().value;
+    if (!actOnly && this.#from === undefined && !needs && this.#acted.size === 0) {
+      return this.#due.keys().next().value;
+    }
     let next: (() => void) | undefined;
-    let nextNeeded = false;
+    // 0 for a row needed, 1 for an act's row, 2 for any other.
+    let nextTier = Number.POSITIVE_INFINITY;
     let nearest = Number.POSITIVE_INFINITY;
     for (const [draw, key] of this.#due) {
-      const needed = needs && (this.#arrivals.has(key) || this.#waits.has(key));
-      if (nextNeeded && !needed) continue;
-      const at = from?.order.get(key);
-      // 0 for the row itself, then 1, 3, 5... below it and 2, 4, 6... above it; every row the
-      // same where none is drawn from, so the first queued is taken.
-      const rank =
-        from === undefined
+      const tier =
+        needs && (this.#arrivals.has(key) || this.#waits.has(key))
           ? 0
-          : at === undefined
-            ? Number.POSITIVE_INFINITY
-            : at >= from.at
-              ? Math.max(0, 2 * (at - from.at) - 1)
-              : 2 * (from.at - at);
-      if (next === undefined || (needed && !nextNeeded) || rank < nearest) {
+          : this.#acted.has(key)
+            ? 1
+            : 2;
+      if (tier > nextTier) continue;
+      const rank = rankFrom(tier === 1 ? this.#actFrom : this.#from, key);
+      if (tier < nextTier || rank < nearest) {
         next = draw;
-        nextNeeded = needed;
+        nextTier = tier;
         nearest = rank;
       }
     }
-    return next;
+    return actOnly && nextTier === 2 ? undefined : next;
   }
 
   readonly #batch = (): void => {
@@ -299,6 +421,60 @@ export class RowPaint {
     write?.();
   };
 
+  /** The reader's act's own slice, in the task of the act, once its commit and that commit's
+   *  effects have placed the reader's row (`endCommit`): the rows the act changed or brought,
+   *  and any row a wait needs, nearest the act's row first, while the act's task has run less
+   *  than `ACT_TASK_MS` since the act's render; then the tree's placing, as after a slice's batch.
+   *  The rest stay queued before the rows no act needs, for the queue's slices, which start here
+   *  where nothing was pending and end here where the act's rows were the last. */
+  #drawAct(): void {
+    const idle = !this.#state.pending;
+    // A tree effect waiting on the act's row, which its commit drew (`endCommit`), runs again.
+    const published = this.#actPublished;
+    this.#actPublished = undefined;
+    if (published !== undefined && this.#waits.has(published)) this.#woken = true;
+    const until = this.#actStart + ACT_TASK_MS;
+    const acting = this.#next(true) !== undefined && performance.now() < until;
+    if (acting) {
+      this.#placing = this.#around?.();
+      while (performance.now() < until) {
+        const draw = this.#next(true);
+        if (draw === undefined) break;
+        this.#drawOne(draw);
+      }
+    }
+    const left = this.#due.size > 0;
+    // The queue's state changes here where the act's rows started or ended it.
+    if (!left && !idle) {
+      this.#stop?.();
+      this.#stop = undefined;
+    }
+    // A tree render where the queue's state changes, or where a tree effect waits on a row
+    // drawn here, held as a batch's is (`placesAfterPublication`).
+    if (left === idle || this.#woken || this.#waits.has(undefined)) {
+      this.#woken = false;
+      this.#drawing = true;
+      this.#publishing = true;
+      try {
+        flushSync(() => this.#publish(left));
+      } finally {
+        this.#publishing = false;
+        this.#drawing = false;
+      }
+    }
+    if (acting) {
+      const placing = this.#placing;
+      this.#placing = undefined;
+      const write = placing?.();
+      this.#upcoming = left && !idle ? this.#around?.() : undefined;
+      write?.();
+    }
+    if (idle && this.#due.size > 0) {
+      if (!this.#state.pending) this.#publish(true);
+      this.#start();
+    }
+  }
+
   /** Cancels queued work and releases the tree's arrivals, waits and geometry callback. */
   stop(): void {
     this.#stop?.();
@@ -311,6 +487,14 @@ export class RowPaint {
     this.#placing = undefined;
     this.#seen = false;
     this.#woken = false;
+    this.#acted.clear();
+    this.#shown.clear();
+    this.#actFrom = undefined;
+    this.#actAnchor = undefined;
+    this.#actPublished = undefined;
+    this.#inAct = false;
+    this.#actQueued = false;
+    this.#inCommitUntil = 0;
     this.#state = { pending: false };
   }
 
@@ -328,6 +512,41 @@ function holdIn<K, V>(sets: Map<K, Set<V>>, key: K, value: V): () => void {
   return () => {
     if (held.delete(value) && held.size === 0 && sets.get(key) === held) sets.delete(key);
   };
+}
+
+/** A row's place in the outline's order (`RowPaint`'s `drawFrom`). */
+interface Place {
+  readonly at: number;
+  readonly order: ReadonlyMap<string, number>;
+}
+
+/** Row `key`'s place in `keys`, the outline's rows in their order, or undefined where `key` is
+ *  undefined or not among them. The order `held` gives is kept where it is exactly the places
+ *  `keys` gives: each key at its index and nothing else. A repeated key cannot stand at two
+ *  indices, so `keys` holding one takes its places again, the repeated key at its last. */
+function placeIn(
+  key: string | undefined,
+  keys: readonly string[],
+  held: ReadonlyMap<string, number> | undefined
+): Place | undefined {
+  if (key === undefined) return undefined;
+  const order =
+    held !== undefined &&
+    held.size === keys.length &&
+    keys.every((each, index) => held.get(each) === index)
+      ? held
+      : new Map(keys.map((each, index) => [each, index]));
+  const at = order.get(key);
+  return at === undefined ? undefined : { at, order };
+}
+
+/** How near row `key` is to `from`: 0 for that row, then 1, 3, 5... below it and 2, 4, 6...
+ *  above it; every row the same where none is drawn from, so the first queued is taken. */
+function rankFrom(from: Place | undefined, key: string): number {
+  if (from === undefined) return 0;
+  const at = from.order.get(key);
+  if (at === undefined) return Number.POSITIVE_INFINITY;
+  return at >= from.at ? Math.max(0, 2 * (at - from.at) - 1) : 2 * (from.at - at);
 }
 
 /** Draws row `key` as the page's own focus will leave it (`RowPaint`'s `arrive`), before the rows

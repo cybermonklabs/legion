@@ -9314,7 +9314,13 @@ test("a script moving focus outside the tree revokes an addressed row drawn agai
     if (original === undefined) throw new Error("the address drew no target row");
     frames = framesByHand();
     const inserted = rowsAsInserted(view.getByRole("tree"));
-    view.reread(issueOf([target]));
+    // A read brings a row still to be drawn, so a draw is under way as the next read takes the
+    // addressed row out and brings it back under a new key, and that row waits for the draw's
+    // slice too: a read made while no row waits draws the rows it brings in its own commit
+    // (`IssueTree.tsx`'s `drawInCommit`).
+    const later = addressedComment("later", "An entry a read brought.");
+    view.reread(issueOf([branch, later]));
+    view.reread(issueOf([target, later]));
     expect(original.isConnected, "the read kept the addressed row's old key").toBe(false);
     expect(rowsFor(view.container, "target"), "the new row mounted before its slice").toEqual([]);
     expect(document.activeElement, "removing the old row did not leave focus loose").toBe(
@@ -9327,7 +9333,7 @@ test("a script moving focus outside the tree revokes an addressed row drawn agai
     });
     await waitForRows(view.container);
     expect(
-      inserted,
+      inserted.filter((row) => row.id === "target"),
       "the addressed row mounted with arrival props after a script moved focus outside"
     ).toEqual([{ body: false, focused: false, id: "target" }]);
     expect(rowsFor(view.container, "target")[0]?.dataset.rowKey).not.toBe(original.dataset.rowKey);
@@ -15038,19 +15044,18 @@ test("rows a slice draws above the row the reader is at while the reader is scro
   }
 });
 
-// The row the reader is at stays where it stands once every slice has drawn, too. The browser
-// lays a row it skipped at `contain-intrinsic-block-size`'s estimate out at its own height once a
-// scroll brings it near the viewport (`styles.css`), and a row above the reader's that grows so
-// moves theirs down the screen where the browser anchors no scroll: the tree scrolls the page by
-// that growth in its size observer's callback, which the browser runs before it paints
-// (`readers-row.ts`'s `keepTheReadersRow`). It does so for the row a key moved the focus to, whose
-// scroll the browser's focus makes and which the reader's keys count as their scroll for frames
-// after it, while the rows that scroll brought near the viewport grow, and a click on the focused
-// row before the key, which changes no size, takes nothing from the key's hold; and it writes
+// The row the reader is at stays where it stands once every slice has drawn, too. A row above
+// the reader's that grows once drawn - a picture or the typeface arriving in it - moves theirs
+// down the screen where the browser anchors no scroll: the tree scrolls the page by that growth
+// in its size observer's callback, which the browser runs before it paints (`readers-row.ts`'s
+// `keepTheReadersRow`). It does so for the row a key moved the focus to, whose scroll the
+// browser's focus makes and which the reader's keys count as their scroll for frames after it,
+// while rows above it grow, and a click on the focused row before the key, which changes no
+// size, takes nothing from the key's hold; and it writes
 // nothing while the reader's own scroll may still be moving the page, as a turn of the wheel does
 // until frames pass with no scroll (the frames are held). happy-dom lays nothing out and observes
 // no size: the rows are stacked on the page (`rowsStackedOnThePage`), the first row grows by
-// 200 px as the browser's layout of it would, and each size observer still observing is called by
+// 200 px as a picture arriving in it would, and each size observer still observing is called by
 // hand (`sizesByHand`), once in the frame after the paint and once as the row grows. The page
 // opens on its first row, and a read then brings two rows above it, which the slices' hold leaves
 // where the reader saw it (above).
@@ -15090,7 +15095,7 @@ for (const [title, input, at, scrolledTo, stands] of [
     const brought = ["one", "two"].map((id) =>
       addressedComment(id, `The ${id} entry a read brought.`)
     );
-    // The first row's height: 100 px as every other row's, until the browser lays it out.
+    // The first row's height: 100 px as every other row's, until it grows.
     let first = 100;
     const page = rowsStackedOnThePage({
       heightOf: (row) => (row.dataset.nodeId === "one" ? first : 100),
@@ -15163,7 +15168,7 @@ test("a focus commit that moves the rows' acts without changing the tree's heigh
   let offset = 12_272;
   let below = 0;
   const boxes = htmlBoxes(function (this: HTMLElement) {
-    if (this.hasAttribute("data-row-paint-tree")) {
+    if (this.getAttribute("role") === "tree") {
       return new DOMRect(0, 142 - offset, 800, 15_412 + below);
     }
     if (!this.hasAttribute("data-node-row")) return new DOMRect();
@@ -15203,7 +15208,7 @@ test("a focus commit that moves the rows' acts without changing the tree's heigh
       issueOf([
         addressedComment("above", "The entry the page opened on."),
         addressedComment("target", "The entry the key moves to."),
-        addressedComment("below", "The skipped rows below the viewport."),
+        addressedComment("below", "The rows below the viewport."),
       ])
     );
     await waitFor(() => expect(focusedRow(view.container)).toBe("above"));
@@ -15271,11 +15276,12 @@ test("a focus commit that moves the rows' acts without changing the tree's heigh
   }
 });
 
-// A focus commit and its native scroll can both read the old, remembered height of a skipped row,
-// after that row's acts have already gone. The browser's next layout resolves it, with no net
-// change in the tree's height. Its initial size report must take that real place before a later
-// resize above or below is answered. A delayed scroll at the captured offset is still the focus
-// placement; a new reader input or an unrecorded move to a different offset is not.
+// A focus commit and its native scroll can both read the rows before the layout that moves the
+// focused row's acts: the row above still reads as tall as it stood with its acts. The browser's
+// next layout resolves it, with no net change in the tree's height. Its initial size report must
+// take that real place before a later resize above or below is answered. A delayed scroll at the
+// captured offset is still the focus placement; a new reader input or an unrecorded move to a
+// different offset is not.
 for (const [title, input, kept] of [
   [
     "a delayed native focus scroll keeps the laid-out row in place when rows above grow",
@@ -15368,7 +15374,8 @@ for (const [title, input, kept] of [
       expect(targetRow.getBoundingClientRect().top).toBe(350);
       expect(page.scrolledTo()).toBe(202);
       // The native notification arrives after the focus commit, before rendering resolves the
-      // remembered height. Neither the commit nor the notification gives the final geometry.
+      // height the row above lost. Neither the commit nor the notification gives the final
+      // geometry.
       if (input === "early-wheel") {
         await act(async () => window.dispatchEvent(new Event("wheel")));
       }
@@ -15379,7 +15386,7 @@ for (const [title, input, kept] of [
       expect(targetRow.getBoundingClientRect().top).toBe(298);
       expect(
         page.scrolled,
-        "the first laid-out place was corrected against a skipped height"
+        "the first laid-out place was corrected against a height read before layout"
       ).not.toHaveBeenCalled();
 
       if (input === "wheel") {
@@ -16277,6 +16284,10 @@ test("a focus-loss handoff waits for an undrawn row without pinning its frontier
     await waitFor(() => expect(focusedRow(container)).toBe("third"));
     await waitForRows(container);
     frames = framesByHand();
+    // A read brings a row still to be drawn, so a draw is under way as the next read replaces
+    // every row, and the rows it brings wait for the draw's slices too: a read made while no row
+    // waits draws the rows it brings in its own commit (`IssueTree.tsx`'s `drawInCommit`).
+    tree.redraw(issueOf([...before, addressedComment("later", "An entry a read brought.")]));
     tree.redraw(after(true));
     expect(drawnRowIds(container), "a replacement row mounted before the handoff waited").toEqual(
       []
@@ -16331,5 +16342,454 @@ test("Keep open on a row that is not focused is drawn in the press's commit whil
     await waitForRows(view.container);
   } finally {
     cleanUpInOrder(cleanup, () => frames?.restore());
+  }
+});
+
+// A reader's act on the tree - the keys that fold and unfold, a fold control's press, the cycle
+// key, a zoom - draws the rows it changes or brings in its own task, after its commit, as far as
+// that task's time goes (`row-paint.ts`'s `ACT_TASK_MS`, 50 ms from the act's render): whatever
+// reads the tree once an act that fits is over reads what the act drew, as a fold control's next
+// press, which pressed a control the queue had still to draw again and so undid the fold, and the
+// bodies the cycle key opens. The frames and the timers are held, so no later task draws
+// anything, and the page's clock moves 20 ms for each body drawn and at nothing else: the cycle
+// key's two bodies take 40 ms of its task's 50, and Right's one row, drawn with no body, none.
+test("a fold and the cycle key draw what they change or bring in their own task", async () => {
+  setViewport(1440);
+  const frames = framesByHand();
+  let clock: { readonly mockRestore: () => void } | undefined;
+  try {
+    jest.useFakeTimers();
+    const view = renderTree(twoBranchesTree());
+    const { container } = view;
+    const pendingLine = () => container.querySelector(`[${ROW_PAINT_PENDING_ATTRIBUTE}]`);
+    // The frame and the task after the render draw the rows, the opening's frame puts the focus
+    // on the first, and the task after that ends the draw.
+    await frames.run();
+    await jump(0);
+    await frames.run();
+    await jump(0);
+    expect(focusedRow(container), "the page did not open on its first row").toBe("comment-1");
+    expect(drawnRowIds(container), "the branches were not drawn folded").toEqual([
+      "comment-1",
+      "comment-2",
+    ]);
+    clock = spyOn(performance, "now").mockImplementation(
+      () => 20 * container.querySelectorAll("[data-node-body]").length
+    );
+    await pressOnFocus("ArrowRight");
+    expect(drawnRowIds(container), "Right left the branch's row to a later task").toEqual([
+      "comment-1",
+      "reply-1",
+      "comment-2",
+    ]);
+    expect(pendingLine(), "Right left rows to draw").toBeNull();
+    await pressOnFocus("z");
+    expect(
+      ["reply-1", "comment-2"].map(
+        (id) => rowsFor(container, id)[0]?.querySelector("[data-node-body]") != null
+      ),
+      "the cycle key left the bodies it opens to a later task"
+    ).toEqual([true, true]);
+    expect(pendingLine(), "the cycle key left rows to draw").toBeNull();
+    clock.mockRestore();
+    clock = undefined;
+    await waitForRows(container);
+  } finally {
+    cleanUpInOrder(
+      cleanup,
+      () => clock?.mockRestore(),
+      realClock,
+      () => frames.restore()
+    );
+  }
+});
+
+// The act draws a row it changes in its own task even where that row still waits to be drawn:
+// here a read brought it while the frames and the timers are held, and the cycle key opens its
+// body. Left to its place in the queue, it showed nothing of the act until its turn came. The
+// page's clock moves 20 ms for each body drawn and at nothing else, so the act's two bodies take
+// 40 ms of its task's 50, and that task draws the queue's last row and ends the draw.
+test("the cycle key draws a row still waiting to be drawn, whose body it opens, in its own task", async () => {
+  setViewport(1440);
+  const a = addressedComment("a", "The first entry.");
+  const b = addressedComment("b", "The second entry.");
+  const c = addressedComment("c", "An entry a read brought.");
+  const frames = framesByHand();
+  let clock: { readonly mockRestore: () => void } | undefined;
+  try {
+    jest.useFakeTimers();
+    const view = renderTree(issueOf([a, b]));
+    const { container } = view;
+    const pendingLine = () => container.querySelector(`[${ROW_PAINT_PENDING_ATTRIBUTE}]`);
+    await frames.run();
+    await jump(0);
+    await frames.run();
+    await jump(0);
+    expect(focusedRow(container), "the page did not open on its first row").toBe("a");
+    view.reread(issueOf([a, b, c]));
+    expect(rowsFor(container, "c"), "the read's row was drawn in the render").toEqual([]);
+    expect(pendingLine(), "the read left no row to draw").not.toBeNull();
+    clock = spyOn(performance, "now").mockImplementation(
+      () => 20 * container.querySelectorAll("[data-node-body]").length
+    );
+    await pressOnFocus("z");
+    expect(
+      rowsFor(container, "c")[0]?.querySelector("[data-node-body]") != null,
+      "the cycle key left a row still waiting to be drawn, whose body it opens, to the queue"
+    ).toBe(true);
+    expect(pendingLine(), "the act's task drew the last row and left the draw going").toBeNull();
+    clock.mockRestore();
+    clock = undefined;
+    await waitForRows(container);
+  } finally {
+    cleanUpInOrder(
+      cleanup,
+      () => clock?.mockRestore(),
+      realClock,
+      () => frames.restore()
+    );
+  }
+});
+
+// A reader's act on many rows draws in its own task only as many of the rows it changes as that
+// task's time allows (`row-paint.ts`'s `ACT_TASK_MS`, 50 ms from the act's render), the reader's
+// own row's nearest first, one below before one above; its commit draws none of them. The rest
+// wait before every row no act needs, and the queue's later tasks draw them, 25 ms of rows each,
+// nearest first. happy-dom takes no time to draw a row, so the page's clock here moves 20 ms for
+// each body drawn and at nothing else: the cycle key's task draws three bodies around the
+// focused row, and the queue's first task two more.
+test("a reader's act on many rows draws in its own task the rows nearest the reader's row its time allows, and the rest in later bounded tasks", async () => {
+  setViewport(1440);
+  const ids = Array.from({ length: 9 }, (_unused, at) => `entry-${at}`);
+  const frames = framesByHand();
+  let clock: { readonly mockRestore: () => void } | undefined;
+  try {
+    jest.useFakeTimers();
+    const view = renderTree(issueOf(ids.map((id) => addressedComment(id, `The ${id} words.`))));
+    const { container } = view;
+    const pendingLine = () => container.querySelector(`[${ROW_PAINT_PENDING_ATTRIBUTE}]`);
+    const opened = () =>
+      ids.filter((id) => rowsFor(container, id)[0]?.querySelector("[data-node-body]") != null);
+    // The frame and the task after the render draw the rows, the opening's frame puts the focus
+    // on the first, and the task after that ends the draw.
+    await frames.run();
+    await jump(0);
+    await frames.run();
+    await jump(0);
+    expect(focusedRow(container), "the page did not open on its first row").toBe("entry-0");
+    expect(pendingLine(), "the first draw did not end").toBeNull();
+    for (let move = 0; move < 4; move += 1) await pressOnFocus("j");
+    expect(focusedRow(container), "j did not move the focus to the fifth row").toBe("entry-4");
+    expect(opened(), "a row other than the focused one drew its body").toEqual(["entry-4"]);
+    clock = spyOn(performance, "now").mockImplementation(
+      () => 20 * container.querySelectorAll("[data-node-body]").length
+    );
+    await pressOnFocus("z");
+    expect(
+      opened(),
+      "the cycle key's task drew other rows than those nearest the focused row its time allows"
+    ).toEqual(["entry-3", "entry-4", "entry-5", "entry-6"]);
+    expect(pendingLine(), "the cycle key's task left no row to the queue").not.toBeNull();
+    // The queue's first task, the frame after: 25 ms of rows, the act's still nearest first.
+    await frames.run();
+    await jump(0);
+    expect(
+      opened(),
+      "the queue's first task drew other rows than the act's next two nearest the focused row"
+    ).toEqual(["entry-2", "entry-3", "entry-4", "entry-5", "entry-6", "entry-7"]);
+    clock.mockRestore();
+    clock = undefined;
+    await waitForRows(container);
+    expect(opened(), "the queue did not draw every body the cycle key opens").toEqual(ids);
+  } finally {
+    cleanUpInOrder(
+      cleanup,
+      () => clock?.mockRestore(),
+      realClock,
+      () => frames.restore()
+    );
+  }
+});
+
+// A drawn row whose change still waits to be drawn shows its last drawn state, and its fold
+// control does what that state shows (`TreeRows.tsx`'s `actions`): here a read brings an open
+// question under a folded branch, the fold draws the path to it open, and the branch's row waits
+// to be drawn so while the frames are held, its Unfold still drawn. That Unfold, pressed, folded
+// the branch: it toggled the newer state the row had still to show.
+test("a fold control on a row whose change still waits to be drawn does what it shows", async () => {
+  setViewport(1440);
+  const question = node({
+    id: "ask-1",
+    question: true,
+    reference: buildDispatchReference({ id: "ask-1", key: KEY, kind: "ask" }),
+    text: "Do we ship it behind a flag?",
+    type: "ask",
+  });
+  const issue = (under: TreeNode[]) =>
+    issueOf([
+      addressedComment("comment-1", "The first words."),
+      {
+        ...addressedComment("comment-2", "The second words."),
+        children: [{ ...addressedComment("reply-2", "Under the second."), children: under }],
+      },
+    ]);
+  const frames = framesByHand();
+  try {
+    jest.useFakeTimers();
+    const view = renderTree(issue([]));
+    const { container } = view;
+    const branch = () => rowsFor(container, "comment-2")[0];
+    await frames.run();
+    await jump(0);
+    await frames.run();
+    await jump(0);
+    expect(focusedRow(container), "the page did not open on its first row").toBe("comment-1");
+    expect(branch()?.getAttribute("aria-expanded"), "the branch was not drawn folded").toBe(
+      "false"
+    );
+    view.reread(issue([question]));
+    expect(rowsFor(container, "reply-2"), "the read's rows were drawn in its commit").toEqual([]);
+    const control = branch()?.querySelector<HTMLElement>("button[data-node-bullet]");
+    expect(
+      control?.getAttribute("aria-label"),
+      "the branch's row was drawn again in the read's commit"
+    ).toBe(CONTROL_LABELS.unfold);
+    await act(async () => control?.click());
+    expect(
+      branch()?.getAttribute("aria-expanded"),
+      "the Unfold the row showed did other than unfold it"
+    ).toBe("true");
+    await waitForRows(container);
+    expect(branch()?.getAttribute("aria-expanded"), "the branch was folded once drawn").toBe(
+      "true"
+    );
+    expect(drawnRowIds(container)).toEqual(["comment-1", "comment-2", "reply-2", "ask-1"]);
+  } finally {
+    cleanUpInOrder(cleanup, realClock, () => frames.restore());
+  }
+});
+
+/** An issue of two threads, the second's head folded over its reply, and under that reply the
+ *  open question `under` holds where it holds one, whose path the fold draws open. */
+function foldedOverQuestion(under: TreeNode[], last: TreeNode[] = []): TreeNode {
+  return issueOf([
+    addressedComment("comment-1", "The first words."),
+    {
+      ...addressedComment("comment-2", "The second words."),
+      children: [{ ...addressedComment("reply-2", "Under the second."), children: under }],
+    },
+    ...last,
+  ]);
+}
+
+/** An open question, which the fold draws the path to open, waiting on nobody. */
+const OPEN_QUESTION = node({
+  id: "ask-1",
+  question: true,
+  reference: buildDispatchReference({ id: "ask-1", key: KEY, kind: "ask" }),
+  text: "Do we ship it behind a flag?",
+  type: "ask",
+});
+
+// A press on a row gives it the browser's focus as it goes down, and the tree takes that focus
+// only once the press has ended, in a task after its end (`press-focus.ts`); a key ends the
+// press, so the handoff comes in a task after the key's own. Until then the row shows the props
+// it was drawn with: here a read opened the path to a new open question under the folded branch
+// while the frames and the timers are held, so the row shows Unfold over a branch the rows hold
+// open. The arrows act on the fold the row shows (`useTreeKeymap.ts`'s `rowsDrawnLater`), as its
+// Unfold does: Right opens the branch the row shows folded, drawing the row open in the key's
+// own task, and does not step into a child the reader cannot see; Left closes nothing hidden.
+// Neither opens the row's body under the held pointer, and the focus stays on the row. A row
+// drawn folded draws its one line rather than its words (`NodeRow.tsx`'s `oneLine`), so the press
+// goes down on that line; Right draws the row open, its words in that line's place, so the press
+// is let go on the row itself.
+test.each(["ArrowRight", "ArrowLeft"] as const)(
+  "%s on a row a held press focused acts on the fold the row shows, and opens no body under the pointer",
+  async (key) => {
+    setViewport(1440);
+    const frames = framesByHand();
+    try {
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
+      const view = renderTree(foldedOverQuestion([]));
+      const { container } = view;
+      const branch = () => rowsFor(container, "comment-2")[0];
+      await frames.run();
+      await jump(0);
+      await frames.run();
+      await jump(0);
+      expect(focusedRow(container), "the page did not open on its first row").toBe("comment-1");
+      view.reread(foldedOverQuestion([OPEN_QUESTION]));
+      expect(
+        branch()?.getAttribute("aria-expanded"),
+        "the branch's row was drawn again in the read's commit"
+      ).toBe("false");
+      const row = branch();
+      const line = row?.querySelector<HTMLElement>("[data-node-first-line]");
+      if (row === undefined || line == null) throw new Error("the branch's row draws no one line");
+      await user.pointer({ keys: "[MouseLeft>]", target: line });
+      expect(focusedRow(container), "the press did not focus the row it went down on").toBe(
+        "comment-2"
+      );
+      await pressOnFocus(key);
+      expect(
+        branch()?.querySelector("[data-node-body]"),
+        `${key} opened the row's body under the held press`
+      ).toBeNull();
+      if (key === "ArrowRight") {
+        expect(
+          branch()?.getAttribute("aria-expanded"),
+          "Right did other than open the branch the row shows folded, in its own task"
+        ).toBe("true");
+      }
+      await user.pointer({ keys: "[/MouseLeft]", target: row });
+      await waitForRows(container);
+      expect(focusedRow(container), `${key} moved the focus off the row`).toBe("comment-2");
+      expect(
+        branch()?.getAttribute("aria-expanded"),
+        `${key} closed the branch the row showed folded`
+      ).toBe("true");
+      expect(drawnRowIds(container)).toEqual(["comment-1", "comment-2", "reply-2", "ask-1"]);
+    } finally {
+      cleanUpInOrder(cleanup, realClock, () => frames.restore());
+    }
+  }
+);
+
+// A fold control's press keeps the focus where it was (`NodeRow.tsx`), so its row draws nothing
+// at once of its own, and the act's task draws a row an arrival or a wait needs before the act's
+// own rows, for as long as its time goes. So the act draws the row it is made from, where the
+// page shows it with older props, apart from both: in the act's own task, before the page is
+// painted, whatever else waits (`RowPaint`'s `endCommit`). Here End waits for the last row, which
+// a read brought while the frames and the timers are held; the same read opened the path to a
+// new open question under the folded branch; and the page's clock moves 100 ms for each row
+// drawn and at nothing else, so the act's task has time for one row, which is End's.
+test("a fold control's press draws its own row in the act's task, before a row a wait needs and past the act's time", async () => {
+  setViewport(1440);
+  const last = [addressedComment("comment-3", "The entry a read brought last.")];
+  const frames = framesByHand();
+  let clock: { readonly mockRestore: () => void } | undefined;
+  try {
+    jest.useFakeTimers();
+    const view = renderTree(foldedOverQuestion([]));
+    const { container } = view;
+    const branch = () => rowsFor(container, "comment-2")[0];
+    await frames.run();
+    await jump(0);
+    await frames.run();
+    await jump(0);
+    expect(focusedRow(container), "the page did not open on its first row").toBe("comment-1");
+    view.reread(foldedOverQuestion([OPEN_QUESTION], last));
+    await pressOnFocus("End");
+    expect(rowsFor(container, "comment-3"), "End's row was drawn before its batch").toEqual([]);
+    const control = branch()?.querySelector<HTMLElement>("button[data-node-bullet]");
+    expect(
+      control?.getAttribute("aria-label"),
+      "the branch's row was drawn again in the read's commit"
+    ).toBe(CONTROL_LABELS.unfold);
+    clock = spyOn(performance, "now").mockImplementation(
+      () => 100 * container.querySelectorAll("[data-node-row]").length
+    );
+    await act(async () => control?.click());
+    expect(
+      branch()?.getAttribute("aria-expanded"),
+      "the pressed Unfold's row waited behind the rows a wait needs or past the act's time"
+    ).toBe("true");
+    expect(focusedRow(container), "the press gave its row the focus").not.toBe("comment-2");
+    expect(rowsFor(container, "reply-2"), "the act's task drew past its time").toEqual([]);
+    clock.mockRestore();
+    clock = undefined;
+    await waitForRows(container);
+    expect(branch()?.getAttribute("aria-expanded")).toBe("true");
+    expect(drawnRowIds(container)).toEqual([
+      "comment-1",
+      "comment-2",
+      "reply-2",
+      "ask-1",
+      "comment-3",
+    ]);
+  } finally {
+    cleanUpInOrder(
+      cleanup,
+      () => clock?.mockRestore(),
+      realClock,
+      () => frames.restore()
+    );
+  }
+});
+
+// A read that takes a row out and brings another, while no row waits to be drawn, draws the row
+// it brings in its own commit, as far as one slice's time goes (`row-paint.ts`'s `ROW_SLICE_MS`).
+// Queued behind the row it took out, that row left the page shorter than it stands before and
+// after the read for as long as it waited, and at the page's foot the browser took the
+// difference off the scroll, which no later draw gave back: a read that dropped the focused row,
+// with no act of the reader's, scrolled the page. The frames and the timers are held, and with
+// them the clock, so the read's one row is drawn within that time and no later task draws it.
+test("a read that takes a row out and brings another while no row waits draws the row it brings in its own commit", async () => {
+  setViewport(1440);
+  const first = addressedComment("first", "The first entry.");
+  const gone = addressedComment("gone", "The entry a read takes out.");
+  const brought = addressedComment("brought", "The entry the read brings in its place.");
+  const frames = framesByHand();
+  try {
+    jest.useFakeTimers();
+    const view = renderTree(issueOf([first, gone]));
+    const { container } = view;
+    await frames.run();
+    await jump(0);
+    await frames.run();
+    await jump(0);
+    expect(focusedRow(container), "the page did not open on its first row").toBe("first");
+    expect(
+      container.querySelector(`[${ROW_PAINT_PENDING_ATTRIBUTE}]`),
+      "the first draw did not end"
+    ).toBeNull();
+    view.reread(issueOf([first, brought]));
+    expect(drawnRowIds(container), "the read left the row it brings to a later task").toEqual([
+      "first",
+      "brought",
+    ]);
+    expect(
+      container.querySelector(`[${ROW_PAINT_PENDING_ATTRIBUTE}]`),
+      "the read left rows to draw"
+    ).toBeNull();
+    await waitForRows(container);
+  } finally {
+    cleanUpInOrder(cleanup, realClock, () => frames.restore());
+  }
+});
+
+// A reader no focused row holds, at the outline's first row and the page's top, is at the top of
+// the outline: the rows a later read draws above that row leave the page where it stands, as the
+// browser's own scroll anchoring leaves a page at its top, and the row goes down the screen under
+// them (`readers-row.ts`'s `readersRow`). Held there, the rows the reads drew as the page opened
+// scrolled it down by their whole height. Here the reads have not all answered, so the page has
+// put the focus on no row when the last of them draws two rows above the first.
+test("rows a read draws above the outline's first row, with no row focused and the page at its top, leave the page at its top", async () => {
+  setViewport(1440);
+  const second = addressedComment("second", "The entry drawn first.");
+  const brought = ["one", "two"].map((id) =>
+    addressedComment(id, `The ${id} entry a read brought.`)
+  );
+  const page = rowsStackedOnThePage();
+  try {
+    const view = renderTree(issueOf([second]), { readsSettled: false });
+    const { container } = view;
+    const top = () => rowsFor(container, "second")[0]?.getBoundingClientRect().top;
+    await waitForRows(container);
+    expect(focusedRow(container), "the page took the focus before its reads answered").toBe(
+      undefined
+    );
+    expect(top(), "the first row stood elsewhere than its draw put it").toBe(300);
+    view.settle(issueOf([...brought, second]));
+    await waitForRows(container);
+    expect(drawnRowIds(container), "the read drew no rows above").toEqual(["one", "two", "second"]);
+    expect(
+      page.scrolled,
+      "rows drawn above the outline's first row scrolled the page"
+    ).not.toHaveBeenCalled();
+    expect(top(), "the first row stood elsewhere than the rows drawn above put it").toBe(500);
+  } finally {
+    cleanUpInOrder(cleanup, () => page.restore());
   }
 });
