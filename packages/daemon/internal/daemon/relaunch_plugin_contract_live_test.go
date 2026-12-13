@@ -675,9 +675,12 @@ type contractProofAsk struct {
 	plugins                   *legionruntime.PluginInstall
 	resumeFile, resumeSession string
 	inPlace                   bool
-	at                        time.Time
-	answered                  bool
-	err                       error
+	// bootToken is the boot token the launch hands its process, which that process's registration
+	// carries, so a refused registration names the claim it came from (registrationsOf).
+	bootToken string
+	at        time.Time
+	answered  bool
+	err       error
 }
 
 // contractProofHold is a held Resume: reached closes once the Resume is held, and closing release
@@ -717,7 +720,7 @@ func (w *contractProofRuntime) Resume(ctx context.Context, prev *legionruntime.L
 // keep records the ask op of spec, and answers its place among the asks.
 func (w *contractProofRuntime) keep(op string, spec legionruntime.SpawnSpec) int {
 	ask := contractProofAsk{op: op, claim: spec.Claim, generation: spec.Generation,
-		resumeFile: spec.ResumeSessionFile, resumeSession: spec.ResumeSession, inPlace: spec.InPlaceOfResume, at: time.Now()}
+		resumeFile: spec.ResumeSessionFile, resumeSession: spec.ResumeSession, inPlace: spec.InPlaceOfResume, bootToken: spec.BootToken, at: time.Now()}
 	if spec.Plugins != nil {
 		pair := *spec.Plugins
 		ask.plugins = &pair
@@ -917,6 +920,7 @@ type contractProofRegistration struct {
 	status     int
 	contract   int
 	session    string
+	bootToken  string
 	claim      claim.Token
 	generation uint64
 }
@@ -931,7 +935,7 @@ func (l *contractProofLive) registrations() []contractProofRegistration {
 		at, _ := time.Parse(time.RFC3339Nano, call.At)
 		var asked claim.RegisterRequest
 		_ = json.Unmarshal(call.Body, &asked)
-		registration := contractProofRegistration{at: at, status: call.Status, contract: asked.PluginContract, session: asked.SessionID}
+		registration := contractProofRegistration{at: at, status: call.Status, contract: asked.PluginContract, session: asked.SessionID, bootToken: asked.BootToken}
 		if call.Status == http.StatusOK {
 			var answered claim.RegisterResponse
 			if json.Unmarshal(call.Answer, &answered) == nil {
@@ -944,15 +948,22 @@ func (l *contractProofLive) registrations() []contractProofRegistration {
 }
 
 // registrationsOf is every registration of token's processes that came after since: one the daemon
-// took for token, and one it refused whose session is session, the claim's own.
-func (l *contractProofLive) registrationsOf(token claim.Token, session string, since time.Time) []contractProofRegistration {
+// took for token, and one it refused whose boot token a launch of token handed its process, which a
+// fresh agent in a new session carries too.
+func (r *contractProofRow) registrationsOf(token claim.Token, since time.Time) []contractProofRegistration {
+	booted := map[string]bool{}
+	for _, ask := range r.runtime().recorded() {
+		if ask.claim == token && ask.bootToken != "" {
+			booted[ask.bootToken] = true
+		}
+	}
 	var of []contractProofRegistration
-	for _, registration := range l.registrations() {
+	for _, registration := range r.registrations() {
 		if !registration.at.After(since) {
 			continue
 		}
 		if (registration.status == http.StatusOK && registration.claim == token) ||
-			(registration.status != http.StatusOK && session != "" && registration.session == session) {
+			(registration.status != http.StatusOK && booted[registration.bootToken]) {
 			of = append(of, registration)
 		}
 	}
@@ -1270,7 +1281,7 @@ func (r *contractProofRow) plant(role claim.Role, generation uint64) string {
 func (r *contractProofRow) silent() string {
 	r.t.Helper()
 	marker := "RELAUNCH-" + randomSuffix(r.t)
-	r.hindsight.holdNext(busyRecallHold)
+	r.hindsight.holdNext(marker, busyRecallHold)
 	r.deliver(r.token, "Say the word "+marker+" and nothing else.")
 	contractProofNote("gave %s a task carrying %s, whose memory recall the Hindsight stand-in holds %s", r.token, marker, busyRecallHold)
 	return marker
@@ -1379,7 +1390,7 @@ func (r *contractProofRow) observe(before contractProofBefore, ask contractProof
 	var registrations []contractProofRegistration
 	registered := false
 	if !testwait.Holds(contractProofWithin, idleRigPoll, func() bool {
-		registrations = r.registrationsOf(want.token, before.claim.Session, ask.at)
+		registrations = r.registrationsOf(want.token, ask.at)
 		return len(registrations) > 0
 	}) {
 		miss("registration", "no registration of %s came within %s of its relaunch", want.token, contractProofWithin)
@@ -1660,14 +1671,17 @@ func describeInPlace(inPlace bool) string {
 }
 
 // retired holds that the daemon logged the retirement of the row's claim for prompt failures after
-// before, which makes the relaunch a retirement's, and notes the recall of the task carrying marker
-// that the Hindsight stand-in held.
+// before, which makes the relaunch a retirement's, and that the recall the Hindsight stand-in held
+// was the one of the task carrying marker, the silent failure the retirement answers.
 func (r *contractProofRow) retired(before contractProofBefore, marker string) {
 	r.t.Helper()
 	if logged := r.rig.logged("supervise: retired after prompt failures", map[string]string{"claim": string(r.token)}); logged <= before.retired {
 		r.fails("retired", "the daemon logged no retirement of %s for prompt failures, so the relaunch is no retirement's", r.token)
 	}
 	recall, asked := r.hindsight.recallCarrying(marker)
+	if !asked || recall.held < busyRecallHold {
+		r.fails("recall-held", "the task carrying %s was to wait %s on its memory recall, and the stand-in read %s", marker, busyRecallHold, recall.describe(asked))
+	}
 	contractProofNote("the recall of the task carrying %s: %s", marker, recall.describe(asked))
 	contractProofNote("the daemon retired %s for one silent prompt failure", r.token)
 }
@@ -1679,7 +1693,7 @@ func (r *contractProofRow) retired(before contractProofBefore, marker string) {
 func (r *contractProofRow) staleBy(before contractProofBefore) contractProofAsk {
 	r.t.Helper()
 	first := r.staleAsk(before)
-	r.staleRefusal(before, first)
+	r.staleRefusal(first)
 	return first
 }
 
@@ -1695,24 +1709,33 @@ func (r *contractProofRow) staleAsk(before contractProofBefore) contractProofAsk
 	return first
 }
 
-// staleRefusal holds that the first registration of the process first, a Resume carrying no pair,
-// started was refused on D-1. The daemon answers that registration only once the relaunch it raises
-// has run (staleRegistration's relaunchStale replaces the process in the same decision), so the
-// recorder keeps it then: as the daemon's refusal, or as the recorder's 502 where the relaunch
-// stopped the registering process before the answer reached it. A row that holds that relaunch's
-// Resume reads the refusal only once it has let the Resume go.
-func (r *contractProofRow) staleRefusal(before contractProofBefore, first contractProofAsk) {
+// staleRefusal holds that the process first, a Resume carrying no pair, started installed nothing,
+// since its start command carries no start wrapper, the only part of a launch that installs, and
+// that its first registration was refused on D-1. The daemon answers that registration only once
+// the relaunch it raises has run (staleRegistration's relaunchStale replaces the process in the
+// same decision), so the recorder keeps it then: as the daemon's refusal, or as the recorder's 502
+// where the relaunch stopped the registering process before the answer reached it. A row that
+// holds that relaunch's Resume reads the refusal only once it has let the Resume go.
+func (r *contractProofRow) staleRefusal(first contractProofAsk) {
 	r.t.Helper()
 	var refused []contractProofRegistration
 	r.within("stale", "the registration of "+string(r.token)+"'s generation "+strconv.FormatUint(first.generation, 10), func() bool {
-		refused = r.registrationsOf(r.token, before.claim.Session, first.at)
+		refused = r.registrationsOf(r.token, first.at)
 		return len(refused) > 0
 	})
 	if refused[0].status == http.StatusOK || refused[0].contract != r.older {
 		r.fails("stale", "the first registration after the Resume carrying no pair was %s, want a refusal on D-1 (%d), which makes the claim stale",
 			refused[0], r.older)
 	}
-	contractProofNote("the Resume of generation %d carried no pair and installed nothing; its process registered %s: the claim is stale", first.generation, refused[0])
+	diff, err := r.diff(r.issue.role, first.generation)
+	if err != nil {
+		r.fails("stale", "%v", err)
+	}
+	if script, wrapped := startWrapperOf(diff.Original.Argv); wrapped {
+		r.fails("stale", "the start command of generation %d, a Resume carrying no pair, carries a start wrapper, want none:\n%s", first.generation, script)
+	}
+	contractProofNote("the Resume of generation %d carried no pair and its start command no start wrapper, so it installed nothing; its process registered %s: the claim is stale",
+		first.generation, refused[0])
 }
 
 // refusedResume holds the relaunch first after before, ahead of the launch observe reads: a Resume
@@ -1872,7 +1895,7 @@ func (r *contractProofRow) replacedPod() {
 	})
 	contractProofNote("held the Resume of %s carrying a pair, and the stand-in reported its pod %s ended", r.token, before.uid)
 	hold.let()
-	r.staleRefusal(before, first)
+	r.staleRefusal(first)
 	r.retired(before, marker)
 	ask := r.awaitAsk("spec", "the held relaunch of "+string(r.token), before.asks, func(ask contractProofAsk) bool {
 		return ask.claim == r.token && ask.plugins != nil
