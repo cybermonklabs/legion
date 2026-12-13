@@ -573,7 +573,7 @@ type UnitSummary = Omit<UnitRecord, "texts">;
  * into the file; nothing else writes one, so each line is read as that shape unchecked, and a
  * file that is not this script's own fails where its fields are used.
  */
-function* jsonLines<T>(path: string): Generator<T> {
+export function* jsonLines<T>(path: string): Generator<T> {
   const handle = openSync(path, "r");
   try {
     const chunk = Buffer.allocUnsafe(1 << 20);
@@ -905,7 +905,7 @@ export function classify(reading: TextReading): TextClass {
 
 // --- the readers' own harnesses ----------------------------------------------------------------
 
-async function run(
+export async function run(
   command: readonly string[],
   cwd: string,
   log: string,

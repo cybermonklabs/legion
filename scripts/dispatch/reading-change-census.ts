@@ -1,0 +1,1110 @@
+// reading-change-census.ts - every stored text of a Dispatch database whose reading a change to
+// Dispatch's Markdown readers changes, counted by what changes.
+//
+// Each stored text is read by every reader twice: once in a tree of the base and once in a tree of
+// the change (a revision, or the base with a patch applied). The readers are the readers
+// themselves, run through harnesses that judge nothing:
+//
+//   - Go's, `TestReadingCensusDump` (packages/envoy/internal/dispatch/readingcensus), which
+//     writes pmdoc's display read, Parse, ParseForWrite and QuestionBlocks, itemblocks' Split and
+//     Check, the references and mentions each display tree shows and whether it shows them in
+//     code, and each live document's tree as a room load folds its stored updates;
+//   - the browser editor's engine, `gen/differential.ts` of pmdoc, editing and read-only;
+//   - contracts' ask reader, `askOpenerLines` (dispatch-block-ref.ts), which AskGate reads.
+//
+// The harness in this checkout is copied into both trees, so both run the same harness.
+//
+// ## Reading the database
+//
+// `--print-sql` prints one SELECT that returns every source as JSON rows, one a line under
+// `psql -At`. At read committed, PostgreSQL gives one statement one snapshot, so every source is
+// read as of one moment, Yjs state included; its first row records the transaction's start time,
+// the snapshot (pg_current_snapshot) and, read in the same statement, how many rows each source
+// holds. `--rows FILE` takes psql's output and refuses a file without that row, or one whose rows
+// fall short of its counts: a statement cancelled at its timeout prints no row, and fails the
+// census rather than counting part of it. Yjs updates that a room holds in memory and has not
+// stored are in no snapshot, and the report names them as unknown exposure.
+//
+// ## Running it
+//
+//   bun scripts/dispatch/reading-change-census.ts --print-sql > census.sql
+//   bun scripts/dispatch/reading-change-census.ts --rows rows.txt --base <rev> \
+//     --corrected <rev> [--corrected-patch <file>] [--work <dir>] [--json]
+//
+// `--no-browser` runs Go's readers alone, for a run whose report must say so: it lists the
+// browser readers as unknown exposure, and such a report is incomplete. The work directory holds
+// production text and stays under $TMPDIR; the report holds counts and kinds only.
+import { createHash } from "node:crypto";
+import { appendFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { canonicalTree, jsonLines, type PmNode, run } from "./display-read-census";
+
+const REPO = join(import.meta.dir, "..", "..");
+const ENVOY = "packages/envoy";
+const HARNESS = "packages/envoy/internal/dispatch/readingcensus/dump_test.go";
+const ASK_READER = "scripts/dispatch/reading-change-census-asks.ts";
+const ENGINE_READER = "packages/envoy/internal/dispatch/pmdoc/gen/differential.ts";
+/** How much stored text one shard of reader input holds: each reader takes a shard whole. */
+const SHARD_BYTES = 32 << 20;
+
+export const SOURCES = [
+  "document-version",
+  "issue-comment",
+  "document-comment",
+  "issue-message",
+  "direct-message",
+  "ask-question",
+  "ask-option-label",
+  "ask-option-description",
+  "ask-answer",
+  "ask-resolution",
+  "approval-reason",
+  "priority-description",
+  "live-document",
+] as const;
+
+export type Source = (typeof SOURCES)[number];
+
+/** R6's classes. A text can fall in more than one. */
+export const CLASSES = [
+  "block type or nesting",
+  "list start number",
+  "block starts or rows",
+  "reply whose block is removed or reworded",
+  "reference or mention moved into or out of code",
+  "ask recognized or no longer",
+  "write refused or accepted",
+  "approved version",
+  "earlier version",
+  "live document",
+] as const;
+
+export type ReadingClass = (typeof CLASSES)[number];
+
+/** The kind Go's harness reads a source's text as. */
+function dumpKind(source: Source): string {
+  if (source === "issue-comment" || source === "document-comment") return "comment";
+  if (source === "issue-message" || source === "direct-message") return "message";
+  return source;
+}
+
+/** One stored text, as the corpus holds it. */
+export interface StoredText {
+  readonly id: string;
+  readonly source: Source;
+  readonly md?: string;
+  /** A live document's stored updates at or below its head, base64, in version order. */
+  readonly updates?: readonly string[];
+  readonly artifact?: string;
+  readonly latest?: boolean;
+  readonly approved?: boolean;
+  /** The node id of the block a reply answers (`<kind>/<id>#<block>`). */
+  readonly repliesTo?: string;
+}
+
+/** A block a reply names, as the block index stores it. */
+export interface RepliedBlock {
+  readonly node: string;
+  readonly owner: string;
+  readonly type: string;
+  readonly hash: string;
+}
+
+export interface Snapshot {
+  readonly database: string;
+  readonly transactionStarted: string;
+  readonly snapshot: string;
+  readonly counts: Readonly<Record<string, number>>;
+}
+
+// --- the database read ----------------------------------------------------------------------
+
+/** What each row kind of the statement counts in its first row, by the same predicate. */
+const PARTS = {
+  version: {
+    from: `public.artifact_versions av join public.artifacts a on a.id = av.artifact_id
+      where a.kind = 'doc' and av.markdown is not null`,
+    row: `json_build_object('k', 'version', 'id', av.id, 'artifact', av.artifact_id,
+      'latest', av.number = (select max(l.number) from public.artifact_versions l
+        where l.artifact_id = av.artifact_id),
+      'approved', exists (select 1 from public.artifact_reviews r
+        where r.artifact_id = av.artifact_id and r.version = av.number and r.state = 'approved'),
+      'md', av.markdown)`,
+  },
+  comment: {
+    from: `public.comments c where c.deleted_at is null`,
+    row: `json_build_object('k', 'comment', 'id', c.id,
+      'on', case when c.artifact_id is null then 'issue' else 'document' end,
+      'artifact', c.artifact_id, 'replies_to', c.replies_to_block, 'md', c.body)`,
+  },
+  message: {
+    from: `public.messages m where m.deleted_at is null`,
+    row: `json_build_object('k', 'message', 'id', m.id,
+      'on', case when m.issue_key is null then 'direct' else 'issue' end,
+      'replies_to', m.replies_to_block, 'md', m.body)`,
+  },
+  ask: {
+    from: `public.asks q`,
+    row: `json_build_object('k', 'ask', 'id', q.id, 'question', q.question, 'options', q.options,
+      'answer', q.answer, 'resolution', q.resolution)`,
+  },
+  review: {
+    from: `public.artifact_reviews r where r.reason is not null and r.reason <> ''`,
+    row: `json_build_object('k', 'review', 'id', r.id, 'artifact', r.artifact_id, 'md', r.reason)`,
+  },
+  priority: {
+    from: `public.priority_nodes p where p.attributes ? 'description'`,
+    row: `json_build_object('k', 'priority', 'id', p.id, 'md', p.attributes ->> 'description')`,
+  },
+  live: {
+    // A room load folds the updates at or below the head: the prune checkpoint's ceiling where a
+    // restore left one, else the newest update (docs' headVersion).
+    from: `public.doc_updates u
+      where u.version <= coalesce(
+        (select k.ceiling from public.doc_checkpoints k where k.artifact_id = u.artifact_id),
+        (select max(v.version) from public.doc_updates v where v.artifact_id = u.artifact_id))
+      group by u.artifact_id`,
+    row: `json_build_object('k', 'live', 'artifact', u.artifact_id,
+      'updates', json_agg(translate(encode(u.update, 'base64'), chr(10), '') order by u.version))`,
+  },
+  issue: {
+    from: `public.issues i`,
+    row: `json_build_object('k', 'issue', 'key', i.key)`,
+  },
+  replied: {
+    from: `(select b.node_id, 'comment/' || b.comment_id as owner, b.type, b.text_sha256
+        from public.comment_blocks b where b.removed_at is null
+      union all select b.node_id, 'message/' || b.message_id, b.type, b.text_sha256
+        from public.message_blocks b where b.removed_at is null
+      union all select b.node_id, 'ask/' || b.ask_id, b.type, b.text_sha256
+        from public.ask_blocks b where b.removed_at is null) s
+      where s.node_id in (select c.replies_to_block from public.comments c
+        union select m.replies_to_block from public.messages m)`,
+    row: `json_build_object('k', 'replied', 'node', s.node_id, 'owner', s.owner, 'type', s.type,
+      'hash', s.text_sha256)`,
+  },
+} as const;
+
+type Part = keyof typeof PARTS;
+
+/** The one statement the census reads a database with. */
+export function censusSql(): string {
+  const counts = (Object.keys(PARTS) as Part[])
+    .map((part) => {
+      const { from } = PARTS[part];
+      const counted = part === "live" ? `(select 1 from ${from}) n` : from;
+      return `'${part}', (select count(*) from ${counted})`;
+    })
+    .join(",\n    ");
+  const rows = (Object.keys(PARTS) as Part[]).map(
+    (part) => `select (${PARTS[part].row})::text from ${PARTS[part].from}`
+  );
+  return [
+    `select json_build_object('k', 'snapshot', 'database', current_database(),`,
+    `  'transaction_started', transaction_timestamp(), 'snapshot', pg_current_snapshot()::text,`,
+    `  'counts', json_build_object(\n    ${counts}))::text`,
+    ...rows.map((row) => `union all\n${row}`),
+    ";",
+  ].join("\n");
+}
+
+interface Row {
+  readonly k: string;
+  readonly [field: string]: unknown;
+}
+
+function stringOf(value: unknown): string | undefined {
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+/** The texts one row of the statement holds. An ask is five sources; an empty text is none. */
+export function rowTexts(row: Row): StoredText[] {
+  const id = String(row.id ?? "");
+  const md = stringOf(row.md);
+  switch (row.k) {
+    case "version":
+      return md === undefined
+        ? []
+        : [
+            {
+              id: `version/${id}`,
+              source: "document-version",
+              md,
+              artifact: String(row.artifact),
+              latest: row.latest === true,
+              approved: row.approved === true,
+            },
+          ];
+    case "comment":
+      return md === undefined
+        ? []
+        : [
+            {
+              id: `comment/${id}`,
+              source: row.on === "document" ? "document-comment" : "issue-comment",
+              md,
+              ...(stringOf(row.replies_to) === undefined
+                ? {}
+                : { repliesTo: String(row.replies_to) }),
+            },
+          ];
+    case "message":
+      return md === undefined
+        ? []
+        : [
+            {
+              id: `message/${id}`,
+              source: row.on === "direct" ? "direct-message" : "issue-message",
+              md,
+              ...(stringOf(row.replies_to) === undefined
+                ? {}
+                : { repliesTo: String(row.replies_to) }),
+            },
+          ];
+    case "ask": {
+      const texts: StoredText[] = [];
+      const add = (part: string, source: Source, value: unknown) => {
+        const text = stringOf(value);
+        if (text !== undefined) texts.push({ id: `ask/${id}/${part}`, source, md: text });
+      };
+      add("question", "ask-question", row.question);
+      const options = Array.isArray(row.options) ? row.options : [];
+      options.forEach((option: { id?: string; label?: unknown; description?: unknown }, index) => {
+        const name = option?.id ?? String(index);
+        add(`option/${name}/label`, "ask-option-label", option?.label);
+        add(`option/${name}/description`, "ask-option-description", option?.description);
+      });
+      add("answer", "ask-answer", (row.answer as { text?: unknown } | null)?.text);
+      add("resolution", "ask-resolution", (row.resolution as { reason?: unknown } | null)?.reason);
+      return texts;
+    }
+    case "review":
+      return md === undefined ? [] : [{ id: `review/${id}`, source: "approval-reason", md }];
+    case "priority":
+      return md === undefined ? [] : [{ id: `priority/${id}`, source: "priority-description", md }];
+    case "live":
+      return [
+        {
+          id: `live/${String(row.artifact)}`,
+          source: "live-document",
+          artifact: String(row.artifact),
+          updates: Array.isArray(row.updates) ? (row.updates as string[]) : [],
+        },
+      ];
+    default:
+      return [];
+  }
+}
+
+export interface Corpus {
+  readonly snapshot: Snapshot;
+  readonly texts: string;
+  readonly issues: string;
+  readonly replied: readonly RepliedBlock[];
+}
+
+/**
+ * Writes psql's rows of censusSql into the work directory: the texts as JSONL, the issue keys,
+ * and the replied blocks. Refuses rows without the snapshot row, and rows that fall short of the
+ * counts the statement read with them, so a cut or cancelled read fails the census.
+ */
+export function readRows(rowsPath: string, work: string): Corpus {
+  mkdirSync(work, { recursive: true });
+  const texts = join(work, "texts.jsonl");
+  const issues = join(work, "issues.txt");
+  writeFileSync(texts, "");
+  const keys: string[] = [];
+  const replied: RepliedBlock[] = [];
+  const seen: Record<string, number> = {};
+  let snapshot: Snapshot | undefined;
+  for (const row of jsonLines<Row>(rowsPath)) {
+    if (row.k === "snapshot") {
+      if (snapshot !== undefined) throw new Error(`${rowsPath} holds two snapshot rows`);
+      snapshot = {
+        database: String(row.database),
+        transactionStarted: String(row.transaction_started),
+        snapshot: String(row.snapshot),
+        counts: row.counts as Record<string, number>,
+      };
+      continue;
+    }
+    seen[row.k] = (seen[row.k] ?? 0) + 1;
+    if (row.k === "issue") keys.push(String(row.key));
+    else if (row.k === "replied") {
+      replied.push({
+        node: String(row.node),
+        owner: String(row.owner),
+        type: String(row.type),
+        hash: String(row.hash),
+      });
+    } else {
+      const lines = rowTexts(row).map((text) => `${JSON.stringify(text)}\n`);
+      if (lines.length > 0) appendFileSync(texts, lines.join(""));
+    }
+  }
+  if (snapshot === undefined) {
+    throw new Error(
+      `${rowsPath} holds no snapshot row: the statement did not complete, so nothing it read counts`
+    );
+  }
+  const short = (Object.keys(PARTS) as Part[]).filter(
+    (part) => (seen[part] ?? 0) !== (snapshot?.counts[part] ?? -1)
+  );
+  if (short.length > 0) {
+    throw new Error(
+      `${rowsPath} does not hold the rows its snapshot counted: ${short
+        .map((part) => `${part} ${seen[part] ?? 0} of ${snapshot?.counts[part]}`)
+        .join(", ")}`
+    );
+  }
+  writeFileSync(issues, `${keys.join("\n")}\n`);
+  return { snapshot, texts, issues, replied };
+}
+
+// --- the two trees --------------------------------------------------------------------------
+
+interface TreeSpec {
+  readonly name: "base" | "corrected";
+  readonly rev: string;
+  readonly patch?: string;
+}
+
+/**
+ * A tree of rev, from the repository this script stands in, with this checkout's harnesses copied
+ * in and patch applied. With browser, the whole tree with its install; else Go's module alone.
+ */
+async function prepareTree(spec: TreeSpec, work: string, browser: boolean): Promise<string> {
+  const tree = join(work, "trees", spec.name);
+  rmSync(tree, { recursive: true, force: true });
+  mkdirSync(tree, { recursive: true });
+  const paths = browser ? [] : [ENVOY];
+  await run(
+    ["sh", "-c", `git archive "$0" ${paths.join(" ")} | tar -x -C "$1"`, spec.rev, tree],
+    REPO,
+    join(work, `${spec.name}-archive.log`)
+  );
+  if (spec.patch !== undefined) {
+    await run(
+      ["git", "apply", ...(browser ? [] : [`--include=${ENVOY}/*`]), resolve(spec.patch)],
+      tree,
+      join(work, `${spec.name}-patch.log`)
+    );
+  }
+  for (const harness of browser ? [HARNESS, ASK_READER] : [HARNESS]) {
+    mkdirSync(dirname(join(tree, harness)), { recursive: true });
+    cpSync(join(REPO, harness), join(tree, harness));
+  }
+  if (browser) {
+    await run(
+      ["bun", "install", "--frozen-lockfile"],
+      tree,
+      join(work, `${spec.name}-install.log`)
+    );
+  }
+  return tree;
+}
+
+// --- reading -------------------------------------------------------------------------------
+
+/** What one tree's readers made of one text. */
+export interface Reading {
+  readonly display?: PmNode | null;
+  readonly parse?: { tree?: PmNode; refused?: string };
+  readonly write?: { tree?: PmNode; refused?: string };
+  readonly asks?: readonly { id: string; copied_from?: string }[];
+  readonly split?: readonly { type: string; from: number; to: number; hash: string }[];
+  readonly check?: string;
+  readonly shown?: readonly { ref: string; code: boolean }[];
+  readonly live?: { tree?: PmNode; refused?: string };
+  readonly panic?: string;
+  /** The engine's readings, editing and read-only, and contracts' ask openers. */
+  readonly engine?: PmNode | { error: string };
+  readonly engineReadOnly?: PmNode | { error: string };
+  readonly askOpeners?: readonly string[];
+}
+
+interface Shard {
+  readonly dir: string;
+  readonly texts: StoredText[];
+}
+
+/** Splits the corpus's texts into shards of at most SHARD_BYTES, each written as reader input. */
+function writeShards(textsPath: string, work: string): Shard[] {
+  const shards: Shard[] = [];
+  let bytes = 0;
+  for (const text of jsonLines<StoredText>(textsPath)) {
+    const line = `${JSON.stringify({
+      id: text.id,
+      kind: dumpKind(text.source),
+      md: text.md,
+      updates: text.updates,
+    })}\n`;
+    if (shards.length === 0 || bytes >= SHARD_BYTES) {
+      const dir = join(work, "shards", String(shards.length).padStart(4, "0"));
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "go-in.jsonl"), "");
+      writeFileSync(join(dir, "md-in.jsonl"), "");
+      shards.push({ dir, texts: [] });
+      bytes = 0;
+    }
+    const shard = shards[shards.length - 1];
+    appendFileSync(join(shard.dir, "go-in.jsonl"), line);
+    appendFileSync(
+      join(shard.dir, "md-in.jsonl"),
+      `${JSON.stringify({ id: text.id, md: text.md ?? null })}\n`
+    );
+    bytes += Buffer.byteLength(line);
+    shard.texts.push({ ...text, md: undefined, updates: undefined });
+  }
+  return shards;
+}
+
+async function readShard(
+  shard: Shard,
+  tree: string,
+  name: string,
+  issues: string,
+  browser: boolean
+): Promise<Map<string, Reading>> {
+  const goOut = join(shard.dir, `${name}-go.jsonl`);
+  await run(
+    [
+      "go",
+      "test",
+      "./internal/dispatch/readingcensus",
+      "-run",
+      "^TestReadingCensusDump$",
+      "-count=1",
+      "-timeout",
+      "0",
+    ],
+    join(tree, ENVOY),
+    join(shard.dir, `${name}-go.log`),
+    {
+      GOWORK: "off",
+      READING_CENSUS_IN: join(shard.dir, "go-in.jsonl"),
+      READING_CENSUS_OUT: goOut,
+      READING_CENSUS_ISSUES: issues,
+    }
+  );
+  const readings = new Map<string, Reading>();
+  for (const line of jsonLines<Reading & { id: string }>(goOut)) {
+    const { id, ...reading } = line;
+    readings.set(id, reading);
+  }
+  if (!browser) return readings;
+  const editing = join(shard.dir, `${name}-engine.jsonl`);
+  const readOnly = join(shard.dir, `${name}-engine-readonly.jsonl`);
+  const asks = join(shard.dir, `${name}-asks.jsonl`);
+  const input = join(shard.dir, "md-in.jsonl");
+  await run(
+    ["bun", ENGINE_READER, input, editing, "md"],
+    tree,
+    join(shard.dir, `${name}-engine.log`)
+  );
+  await run(
+    ["bun", ENGINE_READER, "--read-only", input, readOnly, "md"],
+    tree,
+    join(shard.dir, `${name}-engine-readonly.log`)
+  );
+  await run(["bun", ASK_READER, input, asks], tree, join(shard.dir, `${name}-asks.log`));
+  type EngineLine = {
+    id: string;
+    md?: { pm?: PmNode; err?: string } | null;
+    md_readonly?: { pm?: PmNode; err?: string } | null;
+  };
+  const engineReading = (value: EngineLine["md"]): PmNode | { error: string } | undefined =>
+    value === null || value === undefined
+      ? undefined
+      : value.err !== undefined
+        ? { error: value.err }
+        : value.pm;
+  for (const line of jsonLines<EngineLine>(editing)) {
+    const reading = readings.get(line.id);
+    if (reading !== undefined)
+      readings.set(line.id, { ...reading, engine: engineReading(line.md) });
+  }
+  for (const line of jsonLines<EngineLine>(readOnly)) {
+    const reading = readings.get(line.id);
+    if (reading !== undefined) {
+      readings.set(line.id, { ...reading, engineReadOnly: engineReading(line.md_readonly) });
+    }
+  }
+  for (const line of jsonLines<{ id: string; openers?: string[] }>(asks)) {
+    const reading = readings.get(line.id);
+    if (reading !== undefined)
+      readings.set(line.id, { ...reading, askOpeners: line.openers ?? [] });
+  }
+  return readings;
+}
+
+// --- the classes ---------------------------------------------------------------------------
+
+/** A tree's blocks without their text and attributes: what its types and nesting are. */
+export function shape(node: PmNode | null | undefined): string {
+  if (node === null || node === undefined) return "null";
+  if (node.type === "text") return "";
+  const children = (node.content ?? []).map(shape).filter((child) => child !== "");
+  return children.length === 0 ? node.type : `${node.type}(${children.join(",")})`;
+}
+
+/** Each ordered list's start, in document order. */
+export function listStarts(node: PmNode | null | undefined): number[] {
+  const starts: number[] = [];
+  const walk = (current: PmNode): void => {
+    if (current.type === "ordered_list") starts.push(Number(current.attrs?.order ?? 1));
+    for (const child of current.content ?? []) walk(child);
+  };
+  if (node !== null && node !== undefined) walk(node);
+  return starts;
+}
+
+function treeOf(value: PmNode | { error: string } | undefined | null): PmNode | null {
+  if (value === undefined || value === null || "error" in value) return null;
+  return value;
+}
+
+/** The trees each tree's readers made of one text, paired by reader. */
+function treePairs(base: Reading, corrected: Reading): [PmNode | null, PmNode | null][] {
+  return [
+    [base.display ?? null, corrected.display ?? null],
+    [base.parse?.tree ?? null, corrected.parse?.tree ?? null],
+    [base.write?.tree ?? null, corrected.write?.tree ?? null],
+    [treeOf(base.engine), treeOf(corrected.engine)],
+    [treeOf(base.engineReadOnly), treeOf(corrected.engineReadOnly)],
+  ];
+}
+
+function same(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
+}
+
+function topBlocks(tree: PmNode | null | undefined): string[] {
+  return (tree?.content ?? []).map((child) => canonicalTree(child));
+}
+
+function shownCounts(shown: Reading["shown"]): string {
+  const counts = new Map<string, number>();
+  for (const one of shown ?? []) {
+    const key = `${one.code ? "code" : "text"} ${one.ref}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return JSON.stringify([...counts].sort());
+}
+
+/**
+ * The classes one stored text falls in, from the two trees' readings of it. A reply's class is
+ * given by repliedChanged, which reads the text it answers (repliedBlockChanged); a live
+ * document's by liveClass.
+ */
+export function textClasses(
+  text: StoredText,
+  base: Reading,
+  corrected: Reading,
+  repliedChanged: boolean
+): ReadingClass[] {
+  const classes = new Set<ReadingClass>();
+  const pairs = treePairs(base, corrected);
+  if (pairs.some(([left, right]) => shape(left) !== shape(right)))
+    classes.add("block type or nesting");
+  if (pairs.some(([left, right]) => !same(listStarts(left), listStarts(right)))) {
+    classes.add("list start number");
+  }
+  if (!same(base.split, corrected.split)) classes.add("block starts or rows");
+  if (
+    text.source === "document-version" &&
+    !same(topBlocks(base.write?.tree), topBlocks(corrected.write?.tree))
+  ) {
+    classes.add("block starts or rows");
+  }
+  if (repliedChanged) classes.add("reply whose block is removed or reworded");
+  if (shownCounts(base.shown) !== shownCounts(corrected.shown))
+    classes.add("reference or mention moved into or out of code");
+  // An item's body holds no question block of its own: the ask its reader draws is the decision
+  // card itemblocks.Check refuses a write for.
+  const card = (reading: Reading) =>
+    reading.check?.startsWith("*itemblocks.DecisionBlock") === true;
+  if (
+    !same(base.asks, corrected.asks) ||
+    !same(base.askOpeners, corrected.askOpeners) ||
+    card(base) !== card(corrected)
+  ) {
+    classes.add("ask recognized or no longer");
+  }
+  const refusedBase =
+    base.check !== undefined ? base.check !== "ok" : base.write?.refused !== undefined;
+  const refusedCorrected =
+    corrected.check !== undefined
+      ? corrected.check !== "ok"
+      : corrected.write?.refused !== undefined;
+  if (refusedBase !== refusedCorrected) classes.add("write refused or accepted");
+  if (classes.size > 0 && text.source === "document-version") {
+    if (text.approved === true) classes.add("approved version");
+    if (text.latest !== true) classes.add("earlier version");
+  }
+  return CLASSES.filter((name) => classes.has(name));
+}
+
+/**
+ * Whether the block a reply answers is removed or reworded by the change: the block index's row
+ * for it matches a block of the base's split of the text it belongs to (the index holds that
+ * text's current reading), and no block of the change's split has its type and text hash.
+ * Undefined where the index's row matches no block of the base's split either, so the change is
+ * not what moves it.
+ */
+export function repliedBlockChanged(
+  block: RepliedBlock,
+  base: readonly NonNullable<Reading["split"]>[],
+  corrected: readonly NonNullable<Reading["split"]>[]
+): boolean | undefined {
+  const holds = (splits: readonly NonNullable<Reading["split"]>[]) =>
+    splits.some((split) => split.some((one) => one.type === block.type && one.hash === block.hash));
+  if (!holds(base)) return undefined;
+  return !holds(corrected);
+}
+
+/**
+ * A paragraph whose text starts with a list marker that cannot interrupt a paragraph (an empty
+ * item, or a number other than 1) right after a code block: the block the base reading makes from
+ * a list item after indented code. A tree holding one may have read it from such a text, or from
+ * the escaped `2\. b`, which reads the same.
+ */
+export function holdsClassShape(tree: PmNode | null | undefined): boolean {
+  // An empty bullet, a number other than 1, or a bullet whose content opens either of them.
+  const marker =
+    /^(?:[-+*](?:[ \t]*$|[ \t]+(?:[-+*](?:[ \t]|$)|(?!0*1[.)])\d{1,9}[.)](?:[ \t]|$)))|(?!0*1[.)])\d{1,9}[.)](?:[ \t]|$))/u;
+  const walk = (node: PmNode): boolean => {
+    const children = node.content ?? [];
+    for (let index = 1; index < children.length; index++) {
+      const before = children[index - 1];
+      const block = children[index];
+      if (before.type === "code_block" && block.type === "paragraph") {
+        const first = block.content?.[0];
+        if (first?.type === "text" && marker.test(first.text ?? "")) return true;
+      }
+    }
+    return children.some(walk);
+  };
+  return tree !== null && tree !== undefined && walk(tree);
+}
+
+/**
+ * A live document's standing: in the class where its tree holds a top-level block that the base
+ * reading of one of its stored versions makes and the change's reading of that version does not;
+ * else bounded where its tree holds the class's shape; else outside it.
+ */
+export function liveClass(
+  tree: PmNode | null | undefined,
+  versions: readonly { base: Reading; corrected: Reading }[]
+): "actual" | "bound" | "none" {
+  if (tree === null || tree === undefined) return "none";
+  const blocks = new Set(topBlocks(tree));
+  for (const version of versions) {
+    const changed = new Set(topBlocks(version.corrected.write?.tree));
+    for (const block of topBlocks(version.base.write?.tree)) {
+      if (!changed.has(block) && blocks.has(block)) return "actual";
+    }
+  }
+  return holdsClassShape(tree) ? "bound" : "none";
+}
+
+// --- the report ----------------------------------------------------------------------------
+
+export interface ClassCount {
+  readonly class: ReadingClass;
+  /** Distinct texts, by the SHA-256 of their Markdown (a live document by its id). */
+  readonly texts: number;
+  /** Stored items: versions, comments, messages, ask parts, reasons, descriptions, documents. */
+  readonly items: number;
+  readonly sources: Readonly<Partial<Record<Source, number>>>;
+}
+
+export interface Bound {
+  readonly class: ReadingClass;
+  readonly bound: number;
+  readonly proof: string;
+}
+
+export interface Unknown {
+  readonly what: string;
+  readonly why: string;
+  readonly items?: number;
+}
+
+export interface CensusReport {
+  readonly route: string;
+  readonly snapshot: Snapshot;
+  readonly read: Readonly<Partial<Record<Source, number>>>;
+  readonly classes: readonly ClassCount[];
+  readonly bounds: readonly Bound[];
+  readonly unknown: readonly Unknown[];
+  /** Whether every text of the one snapshot was read by every reader. The unstored updates of
+   *  rooms stay unknown exposure whatever the run, and a bound stays a bound. */
+  readonly complete: boolean;
+}
+
+export class Tally {
+  private readonly texts = new Map<ReadingClass, Set<string>>();
+  private readonly items = new Map<ReadingClass, Map<Source, number>>();
+  readonly read: Partial<Record<Source, number>> = {};
+  liveBound = 0;
+  readonly panics: Partial<Record<Source, number>> = {};
+  readonly unreadable: Partial<Record<Source, number>> = {};
+
+  add(text: StoredText, key: string, classes: readonly ReadingClass[]): void {
+    for (const name of classes) {
+      if (!this.texts.has(name)) this.texts.set(name, new Set());
+      this.texts.get(name)?.add(key);
+      const bySource = this.items.get(name) ?? new Map<Source, number>();
+      bySource.set(text.source, (bySource.get(text.source) ?? 0) + 1);
+      this.items.set(name, bySource);
+    }
+  }
+
+  counts(): ClassCount[] {
+    return CLASSES.map((name) => {
+      const sources = Object.fromEntries(this.items.get(name) ?? []) as Partial<
+        Record<Source, number>
+      >;
+      return {
+        class: name,
+        texts: this.texts.get(name)?.size ?? 0,
+        items: Object.values(sources).reduce((total, count) => total + (count ?? 0), 0),
+        sources,
+      };
+    });
+  }
+}
+
+export function censusReport(snapshot: Snapshot, tally: Tally, browser: boolean): CensusReport {
+  const unknown: Unknown[] = [
+    {
+      what: "live documents' unstored updates",
+      why: "a room can hold Yjs updates in memory that it has not stored, and no database snapshot holds them",
+    },
+  ];
+  if (!browser) {
+    unknown.push({
+      what: "the browser's readers",
+      why: "this run read with Go's readers alone (--no-browser): the engine and contracts' ask reader were not run",
+    });
+  }
+  for (const [source, count] of Object.entries(tally.panics)) {
+    unknown.push({
+      what: `${source} texts a reader panicked on`,
+      why: "the reader gave no reading",
+      items: count,
+    });
+  }
+  for (const [source, count] of Object.entries(tally.unreadable)) {
+    unknown.push({
+      what: `${source} whose stored state does not load`,
+      why: "no tree to read",
+      items: count,
+    });
+  }
+  const bounds: Bound[] =
+    tally.liveBound === 0
+      ? []
+      : [
+          {
+            class: "live document",
+            bound: tally.liveBound,
+            proof:
+              "each holds the shape the base reading makes from a list item after indented code (holdsClassShape), " +
+              "with no stored version whose base reading makes that block; the escaped text reads the same, " +
+              "and Dispatch stores no edit's source text, so which of them a base reading made is unknown",
+          },
+        ];
+  return {
+    route: "one SELECT in one read-only transaction (censusSql)",
+    snapshot,
+    read: tally.read,
+    classes: tally.counts(),
+    bounds,
+    unknown,
+    complete:
+      browser &&
+      Object.keys(tally.panics).length === 0 &&
+      Object.keys(tally.unreadable).length === 0,
+  };
+}
+
+function printReport(report: CensusReport): void {
+  console.log(`route: ${report.route}`);
+  console.log(
+    `database ${report.snapshot.database}, transaction started ${report.snapshot.transactionStarted}, snapshot ${report.snapshot.snapshot}`
+  );
+  console.log("Read");
+  console.table(report.read);
+  console.log("Classes: actual counts");
+  console.table(
+    report.classes.map((row) => ({
+      class: row.class,
+      texts: row.texts,
+      items: row.items,
+      ...row.sources,
+    }))
+  );
+  console.log("Upper bounds");
+  console.table(report.bounds);
+  console.log("Unknown exposure");
+  console.table(report.unknown);
+  console.log(`complete: ${report.complete}`);
+}
+
+// --- the run -------------------------------------------------------------------------------
+
+interface RunOptions {
+  readonly printSql: boolean;
+  /** A seed file: seed a database of `server`, read it, and hold the report to its expectations. */
+  readonly seeded?: string;
+  readonly server?: string;
+  readonly rows?: string;
+  readonly base?: string;
+  readonly corrected?: string;
+  readonly correctedPatch?: string;
+  readonly work: string;
+  readonly json: boolean;
+  readonly browser: boolean;
+}
+
+function parseArguments(argv: readonly string[]): RunOptions {
+  const { values } = parseArgs({
+    args: [...argv],
+    options: {
+      "print-sql": { type: "boolean" },
+      seeded: { type: "string" },
+      server: { type: "string" },
+      rows: { type: "string" },
+      base: { type: "string" },
+      corrected: { type: "string" },
+      "corrected-patch": { type: "string" },
+      work: { type: "string" },
+      json: { type: "boolean" },
+      "no-browser": { type: "boolean" },
+    },
+    strict: true,
+  });
+  return {
+    printSql: values["print-sql"] === true,
+    seeded: values.seeded,
+    server: values.server,
+    rows: values.rows,
+    base: values.base,
+    corrected: values.corrected,
+    correctedPatch: values["corrected-patch"],
+    work: values.work ?? join(process.env.TMPDIR ?? "/tmp", "reading-change-census"),
+    json: values.json === true,
+    browser: values["no-browser"] !== true,
+  };
+}
+
+export async function census(options: RunOptions): Promise<CensusReport> {
+  if (options.rows === undefined || options.base === undefined) {
+    throw new Error("--rows and --base are required, with --corrected or --corrected-patch");
+  }
+  const corpus = readRows(options.rows, options.work);
+  const trees = await Promise.all([
+    prepareTree({ name: "base", rev: options.base }, options.work, options.browser),
+    prepareTree(
+      { name: "corrected", rev: options.corrected ?? options.base, patch: options.correctedPatch },
+      options.work,
+      options.browser
+    ),
+  ]);
+  const tally = new Tally();
+  const splits = new Map<
+    string,
+    { base: NonNullable<Reading["split"]>[]; corrected: NonNullable<Reading["split"]>[] }
+  >();
+  const versions = new Map<string, { base: Reading; corrected: Reading }[]>();
+  const replies: { text: StoredText; key: string; node: string; classes: ReadingClass[] }[] = [];
+  const lives: { text: StoredText; tree: PmNode | null }[] = [];
+  const keys = new Map<string, string>();
+  for (const text of jsonLines<StoredText>(corpus.texts)) {
+    keys.set(
+      text.id,
+      text.md === undefined ? text.id : createHash("sha256").update(text.md).digest("hex")
+    );
+  }
+  for (const shard of writeShards(corpus.texts, options.work)) {
+    const base = await readShard(shard, trees[0], "base", corpus.issues, options.browser);
+    const corrected = await readShard(shard, trees[1], "corrected", corpus.issues, options.browser);
+    for (const text of shard.texts) {
+      tally.read[text.source] = (tally.read[text.source] ?? 0) + 1;
+      const left = base.get(text.id);
+      const right = corrected.get(text.id);
+      if (left === undefined || right === undefined) throw new Error(`no reading of ${text.id}`);
+      if (left.panic !== undefined || right.panic !== undefined) {
+        tally.panics[text.source] = (tally.panics[text.source] ?? 0) + 1;
+        continue;
+      }
+      if (text.source === "live-document") {
+        if (left.live?.tree === undefined)
+          tally.unreadable[text.source] = (tally.unreadable[text.source] ?? 0) + 1;
+        lives.push({ text, tree: left.live?.tree ?? null });
+        continue;
+      }
+      const owner = text.id.startsWith("ask/") ? text.id.split("/").slice(0, 2).join("/") : text.id;
+      if (left.split !== undefined && right.split !== undefined) {
+        const entry = splits.get(owner) ?? { base: [], corrected: [] };
+        entry.base.push(left.split);
+        entry.corrected.push(right.split);
+        splits.set(owner, entry);
+      }
+      if (text.source === "document-version" && text.artifact !== undefined) {
+        const list = versions.get(text.artifact) ?? [];
+        list.push({ base: left, corrected: right });
+        versions.set(text.artifact, list);
+      }
+      const classes = textClasses(text, left, right, false);
+      if (text.repliesTo !== undefined) {
+        replies.push({ text, key: keys.get(text.id) ?? text.id, node: text.repliesTo, classes });
+      } else {
+        tally.add(text, keys.get(text.id) ?? text.id, classes);
+      }
+    }
+    rmSync(shard.dir, { recursive: true, force: true });
+  }
+  const replied = new Map(corpus.replied.map((block) => [block.node, block]));
+  for (const reply of replies) {
+    const block = replied.get(reply.node);
+    const owner = block === undefined ? undefined : splits.get(block.owner);
+    const changed =
+      block !== undefined &&
+      owner !== undefined &&
+      repliedBlockChanged(block, owner.base, owner.corrected) === true;
+    tally.add(
+      reply.text,
+      reply.key,
+      changed ? [...reply.classes, "reply whose block is removed or reworded"] : reply.classes
+    );
+  }
+  for (const live of lives) {
+    const standing = liveClass(live.tree, versions.get(live.text.artifact ?? "") ?? []);
+    if (standing === "actual") tally.add(live.text, live.text.id, ["live document"]);
+    if (standing === "bound") tally.liveBound += 1;
+  }
+  return censusReport(corpus.snapshot, tally, options.browser);
+}
+
+/** The seed file's expectations: each class's items by source, and each bound. */
+interface SeedExpectations {
+  readonly expected: Readonly<Partial<Record<ReadingClass, Partial<Record<Source, number>>>>>;
+  readonly expected_bounds: Readonly<Partial<Record<ReadingClass, number>>>;
+}
+
+/** Every way report differs from the seed's expectations, one line each. */
+export function seedMismatches(report: CensusReport, seed: SeedExpectations): string[] {
+  const mismatches: string[] = [];
+  for (const count of report.classes) {
+    const want = seed.expected[count.class] ?? {};
+    for (const source of SOURCES) {
+      const got = count.sources[source] ?? 0;
+      if (got !== (want[source] ?? 0)) {
+        mismatches.push(`${count.class}, ${source}: counted ${got}, seeded ${want[source] ?? 0}`);
+      }
+    }
+  }
+  for (const name of CLASSES) {
+    const got = report.bounds.find((bound) => bound.class === name)?.bound ?? 0;
+    const want = seed.expected_bounds[name] ?? 0;
+    if (got !== want) mismatches.push(`${name}: bounded ${got}, seeded ${want}`);
+  }
+  return mismatches;
+}
+
+/**
+ * The seeded run: a database made on the server `options.server` names, migrated and seeded by
+ * TestReadingCensusSeed from options.seeded, read by censusSql in one read-only transaction as
+ * the production read runs it, and classed; the database is dropped at the end.
+ */
+async function seededRun(options: RunOptions & { seeded: string }): Promise<number> {
+  if (options.server === undefined) throw new Error("--seeded needs --server, a PostgreSQL URL");
+  mkdirSync(options.work, { recursive: true });
+  const database = `reading_census_seed_${process.pid}`;
+  const target = new URL(options.server);
+  target.pathname = `/${database}`;
+  const log = (name: string) => join(options.work, `seeded-${name}.log`);
+  await run(
+    ["psql", options.server, "-X", "-q", "-c", `create database ${database}`],
+    REPO,
+    log("create")
+  );
+  try {
+    await run(
+      [
+        "go",
+        "test",
+        "./internal/dispatch/readingcensus",
+        "-run",
+        "^TestReadingCensusSeed$",
+        "-count=1",
+      ],
+      join(REPO, ENVOY),
+      log("seed"),
+      {
+        GOWORK: "off",
+        READING_CENSUS_SEED_DSN: target.href,
+        READING_CENSUS_SEED_FILE: resolve(options.seeded),
+      }
+    );
+    const sql = join(options.work, "census.sql");
+    const rows = join(options.work, "rows.txt");
+    writeFileSync(sql, censusSql());
+    await run(
+      [
+        "psql",
+        target.href,
+        "-X",
+        "-q",
+        "-w",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "--single-transaction",
+        "-c",
+        "SET TRANSACTION READ ONLY",
+        "-A",
+        "-t",
+        "-f",
+        sql,
+        "-o",
+        rows,
+      ],
+      REPO,
+      log("read")
+    );
+    const report = await census({ ...options, rows });
+    if (options.json) console.log(JSON.stringify(report));
+    else printReport(report);
+    const seed = JSON.parse(readFileSync(options.seeded, "utf8")) as SeedExpectations;
+    const mismatches = seedMismatches(report, seed);
+    for (const mismatch of mismatches) console.error(`seeded run: ${mismatch}`);
+    if (!report.complete)
+      console.error("seeded run: the report is incomplete, so the run does not pass");
+    return mismatches.length === 0 && report.complete ? 0 : 1;
+  } finally {
+    await run(
+      ["psql", options.server, "-X", "-q", "-c", `drop database if exists ${database}`],
+      REPO,
+      log("drop")
+    );
+  }
+}
+
+async function main(options: RunOptions): Promise<number> {
+  if (options.printSql) {
+    console.log(censusSql());
+    return 0;
+  }
+  if (options.seeded !== undefined) return seededRun({ ...options, seeded: options.seeded });
+  const report = await census(options);
+  if (options.json) console.log(JSON.stringify(report));
+  else printReport(report);
+  return 0;
+}
+
+if (import.meta.main) process.exit(await main(parseArguments(Bun.argv.slice(2))));
