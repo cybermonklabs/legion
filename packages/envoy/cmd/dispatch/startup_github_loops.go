@@ -151,7 +151,7 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	}
 	switch {
 	case len(mergeWindow) > 0:
-		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, mergeWindow, slog.Default()).
+		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), startup.ciRecords, mergeWindow, slog.Default()).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow)
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write

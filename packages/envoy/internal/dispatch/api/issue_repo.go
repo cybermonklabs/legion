@@ -83,7 +83,7 @@ func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 	return r.own, r.resolved, nil
 }
 
-// checkIssueRepository is the repository a check's issue resolves to: its own, the nearest one
+// checkIssueRepository is the repository an issue resolves to: its own, the nearest one
 // above it, or its project's default (refs.IssueRepository), under the canonical name that
 // repository is called today (refs.Renames.Canonical over Deps.Renames). It answers three
 // states, and every caller says which it has: a repository; nil answered, the issue that
@@ -129,7 +129,7 @@ func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 func (s *server) checkIssueRepository(ctx context.Context, q store.Queryer, issueKey string) (*string, bool) {
 	repo, err := refs.IssueRepository(ctx, q, issueKey)
 	if err != nil {
-		slog.Warn("dispatch: resolve the repository of a check's issue", "issue", issueKey, "error", err)
+		slog.Warn("dispatch: resolve an issue's repository", "issue", issueKey, "error", err)
 		return nil, false
 	}
 	return s.renamedRepo(repo), true

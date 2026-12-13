@@ -1439,21 +1439,6 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A write of what GitHub answered past the record's bound is no failure: the store writes the record marked Overflowed, which never settles, and the listener lets its claim go when it sees that.
   The loop deletes an answered request only where the key still holds it at that revision (`cistore.Writer.DoneVerifying`), so a request written meanwhile stays for its next read; a request it deleted, or found gone, leaves the watch at once, so one removed with no delete marker, by a purge of its key, is not listed again.
 
-- `GET /api/v1/ci-verification` and `GET /api/v2/ci-verification` read one head's stored verification stamp from the CI stream's leader.
-  The required query fields are `issue`, `owner`, `repo`, `number` and `sha`.
-  The caller must authenticate, see the issue under its current project access, and request the issue's effective repository after repository renames.
-  The lookup preserves `owner` and `repo` casing because CI record keys use GitHub's original spelling.
-  An issue's finished status does not remove that read access.
-  The response contains only `verified_rev` and `verified_stream`, each an exact base-10 string, so JavaScript consumers do not round revisions or stream identities above `9007199254740991`.
-  A present record with no stamp answers `{"verified_rev":"0","verified_stream":"0"}`, which proves no verification.
-  A missing head record is a not-found response; an unavailable reader, a failed repository lookup, or a malformed, wrong-head or overflowed record is a failed read, never a zero stamp or an absent record.
-  This read accepts read-only credentials and writes no CI state or verify request.
-  The existing `dispatch api` command supplies its own credential:
-
-  ```sh
-  dispatch api --path '/api/v1/ci-verification?issue=EXAMPLE-1&owner=acme&repo=widgets&number=7&sha=0123456789abcdef0123456789abcdef01234567'
-  ```
-
 - The listener publishes once the record's `verified_rev` is at or past the revision of its episode's request and below the record's own revision, its `verified_stream` is the bucket's stream now, the record is still ready to settle on what the read merged in, and the record still carries the exact claim ID, generation and snapshot it asked under, as the listener last wrote it (the claim's `claimed_at`), with more than 30 seconds of the claim's life left; that check reads the record fresh, and it is the authorization point (`cistore.Store.ClaimStillHeld`).
   An authorization read that fails keeps the wait and looks again a second later.
   A run the read found unfinished re-arms the record, which moves its generation and takes the claim away, so nothing is published and the head waits for that run; an answer for a claim that has gone authorizes nothing, and the record's next claim writes a request of its own, which no earlier answer reaches.

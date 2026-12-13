@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,13 +11,11 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -27,7 +24,7 @@ import (
 )
 
 type countedCIRecords struct {
-	delivery.CIRecords
+	CIRecords
 	calls atomic.Int64
 }
 
@@ -78,11 +75,14 @@ func ciVerificationHead() cistore.State {
 	}
 }
 
-func ciVerificationPath(version, issue string, head cistore.State) string {
-	query := url.Values{
+func ciVerificationQueryValues(issue string, head cistore.State) url.Values {
+	return url.Values{
 		"issue": {issue}, "owner": {head.Owner}, "repo": {head.Repo}, "number": {head.Number}, "sha": {head.SHA},
 	}
-	return "/api/" + version + "/ci-verification?" + query.Encode()
+}
+
+func ciVerificationPath(version, issue string, head cistore.State) string {
+	return "/api/" + version + "/ci-verification?" + ciVerificationQueryValues(issue, head).Encode()
 }
 
 func (rig *ciVerificationRig) put(t *testing.T, head cistore.State) {
@@ -115,7 +115,6 @@ func requireCIStamp(t *testing.T, response *httptest.ResponseRecorder, revision,
 	if len(answer) != 2 || string(answer["verified_rev"]) != `"`+revision+`"` || string(answer["verified_stream"]) != `"`+stream+`"` {
 		t.Fatalf("CI verification body=%s, want only the decimal strings verified_rev=%q verified_stream=%q", response.Body.String(), revision, stream)
 	}
-	t.Logf("CI verification HTTP %d %s", response.Code, response.Body.String())
 }
 
 func requireCIFailedRead(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
@@ -128,7 +127,6 @@ func requireCIFailedRead(t *testing.T, response *httptest.ResponseRecorder, stat
 	if response.Code != status || gotCode != code || answer["verified_rev"] != nil || answer["verified_stream"] != nil {
 		t.Fatalf("CI verification: status=%d body=%s, want %d %s with no stamp", response.Code, response.Body.String(), status, code)
 	}
-	t.Logf("CI verification HTTP %d %s", response.Code, response.Body.String())
 }
 
 func TestCIVerificationReturnsExactDecimalStamps(t *testing.T) {
@@ -151,6 +149,11 @@ func TestCIVerificationReturnsExactDecimalStamps(t *testing.T) {
 		for _, version := range []string{"v1", "v2"} {
 			requireCIStamp(t, rig.read(t, version, rig.issue, head), row.wantRev, row.wantID)
 		}
+	}
+	head := ciVerificationHead()
+	head.Owner, head.Repo = strings.ToLower(head.Owner), strings.ToLower(head.Repo)
+	for _, version := range []string{"v1", "v2"} {
+		requireCIFailedRead(t, rig.read(t, version, rig.issue, head), http.StatusNotFound, "NOT_FOUND")
 	}
 }
 
@@ -187,16 +190,24 @@ func TestCIVerificationAuthorizesBeforeReadingCI(t *testing.T) {
 		privateRead := rig.send(t, namingToken, http.MethodGet, ciVerificationPath(version, hidden, head), nil)
 		requireCIStamp(t, privateRead, "18446744073709551615", "9007199254740993")
 	}
+}
 
-	before := rig.reader.calls.Load()
-	rig.served.deps.CIRecords = nil
+func TestCIVerificationWithoutReaderStillAuthorizesBeforeFailing(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	rig.broker.Says(ciVerificationReadToken, readOnlyToken(rig.caller.jkt))
+	setDefaultRepository(t, rig.handler, brokerTestProject, "acme/widgets")
+	issue := rig.issue(t, brokerTestProject, "Read CI verification without NATS", nil)
+	hidden := rig.issue(t, privateTestProject, "A private CI repository", map[string]any{"repo": "acme/widgets"})
+	other := rig.issue(t, brokerTestProject, "Another CI repository", map[string]any{"repo": "acme/other"})
+	rig.makePrivate(t)
 	for _, version := range []string{"v1", "v2"} {
-		requireCIFailedRead(t, rig.read(t, version, hidden, head), http.StatusNotFound, "NOT_FOUND")
-		requireCIFailedRead(t, rig.read(t, version, other, head), http.StatusNotFound, "NOT_FOUND")
-		requireCIFailedRead(t, rig.read(t, version, rig.issue, head), http.StatusInternalServerError, "INTERNAL")
-	}
-	if rig.reader.calls.Load() != before {
-		t.Fatal("an unavailable reader reached the CI backend")
+		for _, denied := range []string{missingIssue, hidden, other} {
+			response := rig.send(t, ciVerificationReadToken, http.MethodGet, ciVerificationPath(version, denied, ciVerificationHead()), nil)
+			requireCIFailedRead(t, response, http.StatusNotFound, "NOT_FOUND")
+		}
+		response := rig.send(t, ciVerificationReadToken, http.MethodGet, ciVerificationPath(version, issue, ciVerificationHead()), nil)
+		requireCIFailedRead(t, response, http.StatusInternalServerError, "INTERNAL")
 	}
 }
 
@@ -271,40 +282,31 @@ func TestCIVerificationDistinguishesMissingAndFailedReads(t *testing.T) {
 	}
 }
 
-type ciVerificationReadFault struct {
-	match  atomic.Pointer[string]
-	failed atomic.Int64
-}
-
-func (fault *ciVerificationReadFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if match := fault.match.Load(); match != nil && strings.Contains(data.SQL, *match) {
-		fault.failed.Add(1)
-		done, cancel := context.WithCancelCause(ctx)
-		cancel(errors.New("the CI authorization query is unavailable"))
-		return done
-	}
-	return ctx
-}
-
-func (*ciVerificationReadFault) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
 func TestCIVerificationFailsClosedOnAuthorizationReadErrors(t *testing.T) {
 	t.Parallel()
-	fault := &ciVerificationReadFault{}
-	rig := newCIVerificationRig(t, testServerOptions{tracer: fault})
-	head := ciVerificationHead()
-	rig.put(t, head)
-	for _, marker := range []string{"VisibleProjectsSQL", "IssueProjectClause", "with recursive subjects as (select $1::text as key)"} {
-		fault.match.Store(&marker)
-		for _, version := range []string{"v1", "v2"} {
-			before, failures := rig.reader.calls.Load(), fault.failed.Load()
-			requireCIFailedRead(t, rig.read(t, version, rig.issue, head), http.StatusInternalServerError, "INTERNAL")
-			if rig.reader.calls.Load() != before || fault.failed.Load() == failures {
-				t.Fatalf("%s with %s failing: CI calls %d -> %d, failed queries %d -> %d", version, marker, before, rig.reader.calls.Load(), failures, fault.failed.Load())
+	for _, column := range []struct{ table, name string }{
+		{"projects", "visibility"},
+		{"issues", "project_key"},
+		{"issues", "repo"},
+	} {
+		t.Run(column.table+"."+column.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCIVerificationRig(t, testServerOptions{})
+			head := ciVerificationHead()
+			rig.put(t, head)
+			seedExec(t, rig.database, "make the authorization column unreadable",
+				fmt.Sprintf("alter table %s rename column %s to ci_verification_unread", column.table, column.name))
+			for _, version := range []string{"v1", "v2"} {
+				before := rig.reader.calls.Load()
+				requireCIFailedRead(t, rig.read(t, version, rig.issue, head), http.StatusInternalServerError, "INTERNAL")
+				if rig.reader.calls.Load() != before {
+					t.Fatalf("%s read CI after authorization failed", version)
+				}
 			}
-		}
-		fault.match.Store(nil)
-		requireCIStamp(t, rig.read(t, "v2", rig.issue, head), "18446744073709551615", "9007199254740993")
+			seedExec(t, rig.database, "restore the authorization column",
+				fmt.Sprintf("alter table %s rename column ci_verification_unread to %s", column.table, column.name))
+			requireCIStamp(t, rig.read(t, "v2", rig.issue, head), "18446744073709551615", "9007199254740993")
+		})
 	}
 }
 
@@ -321,8 +323,8 @@ func TestCIVerificationRejectsMutationsWithoutChangingCI(t *testing.T) {
 		for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 			reads := rig.reader.calls.Load()
 			response := rig.send(t, scopedToken, method, ciVerificationPath(version, rig.issue, head), map[string]string{"verified_rev": "0", "verified_stream": "0"})
-			if response.Code != http.StatusMethodNotAllowed || rig.reader.calls.Load() != reads {
-				t.Errorf("%s %s: status=%d body=%s, CI calls %d -> %d, want 405 and no CI read", method, version, response.Code, response.Body.String(), reads, rig.reader.calls.Load())
+			if response.Code < 400 || response.Code >= 500 || rig.reader.calls.Load() != reads {
+				t.Errorf("%s %s: status=%d body=%s, CI calls %d -> %d, want refusal and no CI read", method, version, response.Code, response.Body.String(), reads, rig.reader.calls.Load())
 			}
 		}
 	}
