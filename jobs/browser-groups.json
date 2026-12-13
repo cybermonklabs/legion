@@ -348,7 +348,7 @@
     "label": "v78-moves",
     "entry": "e2e/tester-r17-probe.e2e.ts::v78 move: ",
     "titles": [
-      "v78 move: Shift+Tab moves an adopted paragraph by a padded empty item's content column",
+      "v78 move: Shift+Tab writes a lifted padded empty item as one space and keeps its adopted paragraph",
       "v78 move: Shift+Tab keeps an adopted sibling under a padded empty bullet",
       "v78 move: Shift+Tab keeps an adopted sibling under a padded empty numbered item",
       "v78 move: Shift+Tab writes a pasted tab after a lifted empty bullet as one space, and typed words keep its adopted sibling",

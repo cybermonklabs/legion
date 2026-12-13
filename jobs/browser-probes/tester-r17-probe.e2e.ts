@@ -1530,7 +1530,7 @@ for (const row of validMoves) {
 // Scratch real-browser proof of plan v78 item 21 and the architect's caret decision (A).
 const v78Moves = [
   {
-    name: "Shift+Tab moves an adopted paragraph by a padded empty item's content column",
+    name: "Shift+Tab writes a lifted padded empty item as one space and keeps its adopted paragraph",
     before: "- Alpha\n  -    \n\n    Para",
     after: "- Alpha\n- \n    Para",
     caret: "- Alpha\n  -    ".length,
