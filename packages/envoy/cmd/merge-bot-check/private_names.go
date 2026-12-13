@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -293,29 +292,26 @@ func privateNamesWrong(runs []privateNamesCheckRun, head string, pass time.Time)
 	return !deciding.CompletedAt.Add(time.Second).After(pass.Add(-delivery.WindowReconcileInterval)), nil
 }
 
-func privateNamesBound(groups []privateNamesGroup, base privateNamesBase, pass time.Time, number int, head string) (time.Time, bool) {
-	for _, next := range groups {
-		if !next.PassAt.After(pass) {
-			continue
-		}
-		matches := false
-		for _, member := range next.Members {
-			matches = matches || member.Number == number && member.Head == head
-		}
-		for _, row := range next.LeftOut {
-			matches = matches || row.Number == number && row.Head == head
-		}
-		if !matches {
+func privateNamesBound(next *privateNamesGroup, base privateNamesBase, pass time.Time, number int, head string) (time.Time, bool) {
+	if next == nil || !next.PassAt.After(pass) {
+		return time.Time{}, false
+	}
+	matches := false
+	for _, member := range next.Members {
+		matches = matches || member.Number == number && member.Head == head
+	}
+	for _, row := range next.LeftOut {
+		matches = matches || row.Number == number && row.Head == head
+	}
+	if !matches {
+		return time.Time{}, false
+	}
+	for _, event := range base.Events {
+		if event.CreatedAt.IsZero() || (!event.CreatedAt.Before(pass.Truncate(time.Second)) && !event.CreatedAt.After(next.PassAt)) {
 			return time.Time{}, false
 		}
-		for _, event := range base.Events {
-			if event.CreatedAt.IsZero() || (!event.CreatedAt.Before(pass.Truncate(time.Second)) && !event.CreatedAt.After(next.PassAt)) {
-				return time.Time{}, false
-			}
-		}
-		return next.PassAt, true
 	}
-	return time.Time{}, false
+	return next.PassAt, true
 }
 
 func checkPrivateNames(r *privateNamesRecord, _ options) result {
@@ -335,8 +331,6 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 	mainRead, mainWrong, mainUnknown := 0, 0, 0
 	stackedStaged, stackedWrong, stackedUnknown := 0, 0, 0
 	noBound := 0
-	ordered := append(slices.Clone(r.Groups), r.LaterGroups...)
-	slices.SortFunc(ordered, func(a, b privateNamesGroup) int { return a.PassAt.Compare(b.PassAt) })
 	baseAt := func(group privateNamesGroup, number int, head string) (string, error) {
 		if number <= 0 || head == "" || group.PassAt.IsZero() {
 			return "", fmt.Errorf("missing pull request number, head or pass time")
@@ -350,7 +344,13 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 		}
 		return privateNamesBaseAt(base, group.PassAt)
 	}
-	for _, group := range r.Groups {
+	for i, group := range r.Groups {
+		var next *privateNamesGroup
+		if i+1 < len(r.Groups) {
+			next = &r.Groups[i+1]
+		} else if len(r.LaterGroups) != 0 {
+			next = &r.LaterGroups[0]
+		}
 		for _, member := range group.Members {
 			base, err := baseAt(group, member.Number, member.Head)
 			if err != nil {
@@ -372,7 +372,7 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 			if row.Check != mergebot.PrivateNamesCheck {
 				continue
 			}
-			bound, bounded := privateNamesBound(ordered, r.Bases[strconv.Itoa(row.Number)], group.PassAt, row.Number, row.Head)
+			bound, bounded := privateNamesBound(next, r.Bases[strconv.Itoa(row.Number)], group.PassAt, row.Number, row.Head)
 			if !bounded {
 				noBound++
 			}

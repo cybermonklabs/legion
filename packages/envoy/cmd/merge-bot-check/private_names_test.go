@@ -338,3 +338,21 @@ func TestPrivateNamesBoundRequiresAnUnchangedHeadAndBase(t *testing.T) {
 		})
 	}
 }
+
+func TestPrivateNamesBoundStopsAtTheNextRecordedGroup(t *testing.T) {
+	for _, offset := range []time.Duration{0, -time.Second} {
+		t.Run(offset.String(), func(t *testing.T) {
+			r := readFixture[privateNamesRecord](t, "private-names", "static-group-should-admit")
+			third := r.Groups[1]
+			intervening := third
+			intervening.Members = append(intervening.Members[:0:0], intervening.Members...)
+			intervening.PassAt = r.Groups[0].PassAt.Add(offset)
+			intervening.Members[0].Head = "different"
+			r.Groups = []privateNamesGroup{r.Groups[0], intervening, third}
+			out := checkPrivateNames(&r, options{})
+			if len(out.failures) != 0 || len(out.unknown) != 0 {
+				t.Fatalf("intervening group at %s: %+v; want no fault", offset, out)
+			}
+		})
+	}
+}
