@@ -76,10 +76,14 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// An answer whose question still cites what it cited queues no reconciliation of the
 	// question's references, and settles what the ask owes the reference queues in the statement
 	// that ends its parts' index (docs' planAskPartsCounted).
+	// The comment list read once the writes changed it builds from the list its cold read kept: the
+	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
+	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             11,
 		"bearer-get-ask":             9,
 		expertPressColdComments:      5,
+		expertPressKeptComments:      8,
 		"cookie-post-answer":         35,
 		"cookie-post-comment":        34,
 		expertPressSendName:          36,
@@ -91,6 +95,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"cookie-get-ask":             11,
 		"bearer-get-ask":             9,
 		expertPressColdComments:      5,
+		expertPressKeptComments:      8,
 		"cookie-post-answer":         11,
 		"cookie-post-comment":        10,
 		expertPressSendName:          21,
@@ -106,6 +111,14 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	}
 	t.Run(expertPressSendName, func(t *testing.T) { rig.send(t, expertPressSession) })
 	rig.runPreparedWrites(t, issueKey, nil)
+	// The comment list read again once the writes above changed it builds from the list its cold
+	// read kept (comment_list_rows.go): in one snapshot it reads the comments marked since, with
+	// their side tables, and keeps every other row.
+	t.Run(expertPressKeptComments, func(t *testing.T) {
+		awaitQuietDatabase(t, rig.database, false)
+		rig.request(t, expertPressCase{name: expertPressKeptComments, method: http.MethodGet,
+			path: "/api/v1/issues/" + issueKey + "/comments", status: http.StatusOK})
+	})
 }
 
 // documentLockStatement is the statement that takes a document's advisory lock in a transaction
@@ -157,6 +170,7 @@ const (
 	expertPressSendName        = "cookie-keyed-send"
 	expertPressCommentsTree    = "0.body_tree"
 	expertPressColdComments    = "cookie-get-comments-cold"
+	expertPressKeptComments    = "cookie-get-comments-kept"
 	expertPressSession         = "s1"
 	expertPressStoredComment   = "A **stored** comment for the expert press trace."
 	expertPressBaselineComment = expertPressStoredComment + " (1)"
