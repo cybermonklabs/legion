@@ -197,7 +197,7 @@ var (
 func recordAll(t *testing.T, s *Store, runs ...contracts.CIObservation) {
 	t.Helper()
 	for _, run := range runs {
-		if err := s.Record(t.Context(), run); err != nil {
+		if _, err := s.Record(t.Context(), run); err != nil {
 			t.Fatalf("record %s run %d: %v", run.CheckName, run.CheckRunID, err)
 		}
 	}
