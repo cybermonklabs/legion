@@ -9,7 +9,7 @@ Pulumi language needs only the Pulumi CLI:
 | `envoy-infra:host:Listener` | An `envoy-listener` container on a Docker host: see [host:Listener](#hostlistener). |
 | `envoy-infra:aws:NatsService` | A NATS server with JetStream on ECS Fargate, reachable in the VPC through Cloud Map and on a tailnet through a Tailscale sidecar: see [The AWS components](#the-aws-components). |
 | `envoy-infra:aws:WebhookListener` | Envoy's webhook listener on ECS Fargate, behind your load balancer's target group, with an alarm on each log line that says a delivery or a start went wrong. |
-| `envoy-infra:aws:Dispatch` | Dispatch on ECS Fargate with its PostgreSQL database, its buckets, a pre-deploy census, a nightly backup and its alarms, served behind your load balancer's listener or on a tailnet; it makes the network, cluster, Aurora database, roles, secrets and alarm topic you do not name: see [aws:Dispatch](#awsdispatch). |
+| `envoy-infra:aws:Dispatch` | Dispatch on ECS Fargate with its PostgreSQL database, its buckets, a nightly backup and its alarms, served behind your load balancer's listener or on a tailnet; it makes the network, cluster, Aurora database, roles, secrets and alarm topic you do not name: see [aws:Dispatch](#awsdispatch). |
 | `envoy-infra:aws:SecretsBroker` | The secrets broker on ECS Fargate with its own Aurora PostgreSQL store, the key agent secrets are encrypted under, a nightly dump and its alarms, served behind an internal load balancer of its own or on a tailnet; it makes the network, cluster, store and alarm topic you do not name, and always its own keys, roles and dump bucket: see [aws:SecretsBroker](#awssecretsbroker). |
 | `envoy-infra:gcp:NatsHub` | A NATS server with JetStream on one Google Cloud VM that joins a tailnet, where its clients reach it: see [docs/nats-hub.md](docs/nats-hub.md), which says what it deploys, its inputs and how it is updated, with an example. |
 | `envoy-infra:gcp:ClusteredNatsHub` | NATS with JetStream as three servers on a GKE cluster, one per zone, through the `nats` Helm chart, with an optional session listener, which the hub runs as a workload of its own, and an optional tailnet entry whose hosts forward the tailnet's connections to NATS and to that listener; without the tailnet entry the listener is reached inside the cluster alone: see [gcp:ClusteredNatsHub](#gcpclusterednatshub). |
@@ -4226,17 +4226,17 @@ and `listenerUrl: "http://example-hooks.example-namespace.internal.example:9020"
 ## aws:Dispatch
 
 `envoy-infra:aws:Dispatch` runs native Dispatch on ECS Fargate: the server, its PostgreSQL
-database, four buckets (uploaded files, retained web assets, restore dumps, nightly backups), a
-pre-deploy census that must pass before the service moves to a new image, the nightly backup with
-its schedule and absence alarm, the operator-run restore and files backfill, and alarms on its log
-lines and targets. It needs an `aws`, a `command` and a `random` provider in its `providers` option.
+database, four buckets (uploaded files, retained web assets, restore dumps, nightly backups), the
+nightly backup with its schedule and absence alarm, the operator-run restore and files backfill,
+and alarms on its log lines and targets. It needs an `aws`, a `command` and a `random` provider in
+its `providers` option.
 
 Unlike the Envoy components, it runs commands on the machine that runs Pulumi: the asset copy, the
-database bootstrap, the census and the first backup each start an ECS task and wait for it, the
-start command sets the service's desired count to 1 when it is 0, at each new task definition, and
+database bootstrap and the first backup each start an ECS task and wait for it, the start command
+sets the service's desired count to 1 when it is 0, at each new task definition, and
 `<N>-roll-on-new-login` starts a new deployment. Each is a `command:local:Command` that runs
 `/bin/bash -c` there with the AWS CLI v2 (`aws ecs run-task`, `ecs wait`, `ecs describe-tasks`,
-`ecs list-tasks`, `ecs describe-services`, `ecs update-service`, `logs get-log-events`).
+`ecs list-tasks`, `ecs describe-services`, `ecs update-service`).
 The CLI takes its credentials from that machine's environment, not from the `aws` provider, and the
 region from the component, so that environment must reach the same account as the provider, with
 those actions and `iam:PassRole` on the tasks' roles. A provider that assumes a role into another
@@ -4262,7 +4262,7 @@ into the task (`sslmode=verify-full`). On an RDS Proxy's endpoint (`<name>.proxy
 certificate comes from AWS Certificate Manager rather than the RDS CA, on an Aurora global
 database's writer endpoint (`<name>.global-<id>.global.…`), which names no region, and on any other
 server, for which the component holds no CA, it requires an encrypted connection (`sslmode=require`).
-The service, census and files backfill read `DATABASE_URL` and use the RDS bundle in the Envoy
+The service and the files backfill read `DATABASE_URL` and use the RDS bundle in the Envoy
 image. The restore and backup dump use PostgreSQL images; their scripts install the endpoint
 region's roots before connecting. `databaseTls: "require"` keeps their connections encrypted
 without certificate verification.
@@ -4317,7 +4317,6 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `backupSchedule` | `cron(0 0 * * ? *)` | the nightly dump's schedule |
 | `backupScheduleBoundaryDescription` | a Legion sentence | the backup schedule boundary policy's description; IAM replaces the policy when it changes |
 | `taskSecurityGroupDescription` | `The Fargate tasks of Dispatch <namePrefix><N>` | the task security group's description; EC2 replaces the group when it changes |
-| `censusReportOnly` | `false` | a census refusal passes while no Dispatch task runs (a planned stop) |
 | `startService` | `true` | `false` holds back what runs or watches Dispatch's own task (below) |
 | `adopt` | `false` | as for the Envoy components |
 
@@ -4326,18 +4325,18 @@ tailnet needs the component's own network, since a mount target goes in each sub
 ECS resolves every secret a task reads when the task starts, so a deployment whose secrets the
 operator has not seeded yet cannot start Dispatch. With `startService: false` the component
 registers everything else, the sign-in client and every secret container included, so the
-operator can seed them; and holds back the task definition and the service, the pre-deploy census,
-the start command, the target group and listener rule, the alarms on Dispatch's logs and targets,
-and the nightly backup with its schedule, first run and alarm. The next apply with `startService:
-true` registers them. While they are held back, `serviceName`, `censusReport` and the backup's
-three outputs are empty strings. It is for a first apply: on a running deployment it deletes the
-service, the backup schedule and the service's, the census's and the backup's log groups with
-their logs, as the preview shows. To stop a running Dispatch, scale its service to zero; the next
-apply that changes its task definition, as a new `image` does, starts it again.
+operator can seed them; and holds back the task definition and the service, the start command, the
+target group and listener rule, the alarms on Dispatch's logs and targets, and the nightly backup
+with its schedule, first run and alarm. The next apply with `startService: true` registers them.
+While they are held back, `serviceName` and the backup's three outputs are empty strings. It is
+for a first apply: on a running deployment it deletes the service, the backup schedule and the
+service's and the backup's log groups with their logs, as the preview shows. To stop a running
+Dispatch, scale its service to zero; the next apply that changes its task definition, as a new
+`image` does, starts it again.
 
 ### Outputs
 
-`url`, `image`, `serviceName`, `censusReport` (the last census's output), `clusterArn`, `vpcId`,
+`url`, `image`, `serviceName`, `clusterArn`, `vpcId`,
 `subnetIds`, `taskSecurityGroupId`, `region`, `executionRoleArn`, `databaseName`,
 `databaseCredentialsSecretArn`, `alarmTopicArn`, `filesBucket`, `backfillTaskDefinitionArn`,
 `backfillLogGroupName`, `backfillContainerName`, `restoreBucket`, `restoreTaskDefinitionArn`,
@@ -4409,6 +4408,42 @@ effect. It also creates `<N>-roll-on-new-login`, which exists only in Pulumi sta
 password. In the fixture the alarms' `TargetGroup` dimension and the start command's service name
 are stand-ins for what AWS computes (an auto-named ECS service gets a generated suffix), so a live
 preview, as below, is the proof for a real stack.
+
+The component runs no pre-deploy census. A stack that holds one, as the deployment in the fixture
+does, loses it in the move: its preview deletes `<N>-census`, `<N>-census-task` and
+`<N>-census-log-group`, the last with its logs, and `TestDispatchReproducesTheOracle` records the
+three deletions as a change made on purpose. To keep those logs, set the `retainOnDelete` resource
+option on that log group in the program that declares it now and apply once before the move: the
+move then removes the log group from the stack's state and leaves it, with its logs, in CloudWatch.
+A program that exported the census report drops that export, and the move removes that stack
+output.
+
+A stack that an earlier release of this component made with `startService` true, whatever its
+program sets or exports, loses the same three children at its first apply of this release, the log
+group with its logs. To keep those logs, change the program before the upgrade, while it still pins
+that earlier release: give the component a resource transform, in its `transforms` option or
+registered with `register_resource_transform`
+([Providers and transformations](#providers-and-transformations)), that matches the child whose name
+is `<N>-census-log-group` and whose type is `aws:cloudwatch/logGroup:LogGroup`, sets
+`retainOnDelete` on that child alone and leaves every other resource as it is, and apply once. Then
+move the program to this release: its apply takes the log group out of the stack's state and leaves
+it, with its logs, in CloudWatch. Do not set `retainOnDelete` on the component itself: a component
+passes it to every child, so the census task, the census Command and each child that this upgrade
+or a later change deletes or replaces would stay in AWS. In Python, for a component named
+`dispatch`:
+
+```python
+def retain_census_logs(args: pulumi.ResourceTransformArgs):
+    if args.type_ == "aws:cloudwatch/logGroup:LogGroup" and args.name == "dispatch-census-log-group":
+        return pulumi.ResourceTransformResult(
+            props=args.props,
+            opts=pulumi.ResourceOptions.merge(args.opts, pulumi.ResourceOptions(retain_on_delete=True)),
+        )
+    return None
+```
+
+and add `transforms=[retain_census_logs]` to the component's `pulumi.ResourceOptions`, beside its
+`providers`.
 
 ## aws:SecretsBroker
 
@@ -4526,11 +4561,12 @@ A preview proves a move onto a component. Apply it only when the preview:
 
 - shows every adopted resource as `same`, and no step for its old root-level name;
 - updates, replaces and deletes nothing, apart from what the component's own section says its move
-  replaces;
+  replaces or deletes;
 - creates only what exists only in Pulumi state: the components themselves, and provider resources
   (`pulumi:providers:*`) such as an explicit provider you pass a component and the plugin's own
   default provider, `pulumi:providers:envoy-infra`;
-- changes no stack output.
+- changes no stack output, apart from an export that the component's own section says its move
+  removes.
 
 This lists every step that is not `same`:
 
