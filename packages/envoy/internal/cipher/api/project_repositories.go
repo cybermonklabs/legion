@@ -11,10 +11,13 @@ import (
 )
 
 // EdgeListener is one edge listener's entry of BROKER_NATS_SERVICES as the broker's API reads it
-// (config.NATSCallout.EdgeListeners): the platform account its token names, with its kind, and
-// the projects the entry lists, sorted.
+// (config.NATSCallout.EdgeListeners): the platform account its token names, with its kind, the
+// names of the issuers that token is taken from, and the projects the entry lists, sorted.
 type EdgeListener struct {
-	Account  identity.Account
+	Account identity.Account
+	// Issuers is the names of the issuers the account's token is taken from, as its
+	// BROKER_NATS_SERVICES entry names them, or the first issuer alone where it names none.
+	Issuers  []string
 	Projects []string
 }
 

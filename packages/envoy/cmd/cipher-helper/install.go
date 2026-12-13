@@ -74,6 +74,10 @@ func unitValue(name string, getenv func(string) string) string {
 // person pasted in place of a path, an account or a URL.
 const unitEscapingRule = `a character a unit's Environment= line would need escaped (a space, a tab, a line break, ", ', \, %, $ or ;)`
 
+// needsEscaping is every character install refuses in a value it writes into the unit: the
+// broker URL, each Environment= value and the binary's path on its ExecStart line.
+const needsEscaping = " \t\r\n\"'\\%$;"
+
 // parseInstallFlags is fs.Parse(args) with nothing of args printed or returned. The flag package
 // writes a failure to the flag set's output before it returns it, and the failure's text holds
 // the argument it could not read (bad flag syntax: <arg>, flag provided but not defined:
@@ -196,7 +200,6 @@ func install(args []string, getenv func(string) string, exe string, stdout io.Wr
 	if *url == "" {
 		return errors.New("install needs the broker's URL: pass --url URL or set AGENT_SECRETS_URL")
 	}
-	const needsEscaping = " \t\r\n\"'\\%$;"
 	if strings.ContainsAny(*url, needsEscaping) {
 		return fmt.Errorf("the broker URL holds %s (%s names %s)", unitEscapingRule, urlSetting, redact.URL(*url))
 	}

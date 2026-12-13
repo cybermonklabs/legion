@@ -28,7 +28,7 @@ func writeLensNode(t *testing.T, database *store.Store, state string) {
 	}
 	defer tx.Rollback(ctx)
 	writer, at := model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC()
-	node, held, err := graphstore.ReadNode(ctx, tx, graphstore.KindLens, movedLens)
+	node, held, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, tx, graphstore.KindLens, movedLens)
 	if err != nil {
 		t.Fatalf("read the lens %s: %v", movedLens, err)
 	}

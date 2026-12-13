@@ -11,10 +11,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -193,7 +193,7 @@ func (s *DecisionStep) OwedTotal() *int64 {
 //   - a list of gated steps that holds `decisions` is a projects row whose gated_steps does.
 //
 // kept for one release: decisions-step
-func countDecisionStepOwed(ctx context.Context, q graphstore.Queryer) (DecisionStepOwed, error) {
+func countDecisionStepOwed(ctx context.Context, q store.Queryer) (DecisionStepOwed, error) {
 	var owed DecisionStepOwed
 	if err := q.QueryRow(ctx, `
 		select (select count(*) from decisions_documents()), -- kept for one release: decisions-documents-fn
@@ -456,10 +456,8 @@ func (s *DecisionStep) Run(ctx context.Context) {
 		if err := s.Tick(ctx); err != nil && ctx.Err() == nil {
 			s.log().Warn("dispatch: decisions step tick; the next tick tries again", "error", err)
 		}
-		select {
-		case <-ctx.Done():
+		if clock.Real().Sleep(ctx, s.interval) != nil {
 			return
-		case <-time.After(s.interval):
 		}
 	}
 }
@@ -633,14 +631,25 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 // because the store holds the row's node in another project (graphstore.ErrProjectMoved) is one
 // no run cures, so it fails neither phase 1 nor the boot, and phase 1 owes nothing for it
 // (graphcensus.AsksOwed): it is logged for a person, and the project census names the row.
+//
+// Any other error stops phase 1 where it stands, and every batch committed before it stays.
+// Where it stops the asks pass or the follower pass, graphcensus.BackfillAsks still answers that
+// pass with the rows its committed batches stated, but the pass counted no rows left: it is not
+// Complete, and its Remaining is a zero no count gave (graphcensus.KindBackfill). So its line
+// names no remaining, and the error the step answers says why. Where it stops an object kind,
+// BackfillAsks answers neither that kind nor any pass after it, so no line names them.
 // kept for one release: decisions-step
 func (s *DecisionStep) backfill(ctx context.Context) error {
 	done, err := graphcensus.BackfillAsks(ctx, s.database)
 	for _, kind := range done.Kinds {
-		if kind.Rows > 0 {
-			s.log().Info("dispatch: decisions step stated rows written before this release on the store",
-				"kind", kind.Kind, "rows", kind.Rows, "tuples", kind.Tuples, "remaining", kind.Remaining)
+		if kind.Rows == 0 {
+			continue
 		}
+		line := []any{"kind", kind.Kind, "rows", kind.Rows, "tuples", kind.Tuples, "remaining", kind.Remaining}
+		if !kind.Complete && kind.Remaining <= 0 {
+			line = line[:len(line)-2]
+		}
+		s.log().Info("dispatch: decisions step stated rows written before this release on the store", line...)
 	}
 	if done.Moved != nil {
 		s.log().Error("dispatch: decisions step left rows whose node the store holds in another project", "error", done.Moved)
@@ -655,7 +664,7 @@ func (s *DecisionStep) backfill(ctx context.Context) error {
 // commit other than this process's own. An empty commit is one build with every other empty
 // commit.
 // kept for one release: decisions-step
-func (s *DecisionStep) anotherBuildLive(ctx context.Context, q processes.Querier) (bool, error) {
+func (s *DecisionStep) anotherBuildLive(ctx context.Context, q store.Queryer) (bool, error) {
 	live, err := processes.Live(ctx, q)
 	if err != nil {
 		return false, err

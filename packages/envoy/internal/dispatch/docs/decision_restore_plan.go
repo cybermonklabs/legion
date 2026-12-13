@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // planRestores turns the finder's work into the blocks the restore writes, each item read again
@@ -290,7 +291,7 @@ type specRemoval struct {
 //
 // It is the one test of a person's removal, which the restore reads (removalOf) and the store
 // census's dangling counter reads its returning set by (ReturnDeclined). It writes nothing.
-func readSpecRemoval(ctx context.Context, q Queryer, issue, specID string, ask model.Ask, blockID string) (specRemoval, error) {
+func readSpecRemoval(ctx context.Context, q store.Queryer, issue, specID string, ask model.Ask, blockID string) (specRemoval, error) {
 	rows, err := q.Query(ctx, `select number from artifact_versions where artifact_id = $1::uuid order by number desc`, specID)
 	if err != nil {
 		return specRemoval{}, fmt.Errorf("read the versions of the spec of %s: %w", issue, err)
@@ -346,7 +347,7 @@ func readSpecRemoval(ctx context.Context, q Queryer, issue, specID string, ask m
 // row and the spec work names through q and writes nothing, so the store census runs it in its
 // read-only snapshot (graphcensus.ReturnDeclined), and the dangling counter's returning set holds
 // only the asks the restore writes back.
-func ReturnDeclined(ctx context.Context, q graphstore.Queryer, work graphcensus.RestoreWork) (bool, error) {
+func ReturnDeclined(ctx context.Context, q store.Queryer, work graphcensus.RestoreWork) (bool, error) {
 	var specID string
 	ask, err := ScanAsk(q.QueryRow(ctx, `
 		select `+AskColumns+`, spec.id::text from asks a

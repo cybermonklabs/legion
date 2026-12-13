@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Read Dispatch's existing ten-minute keyed-handler limit from the shared contracts package so
+  clients wait for the same bound.
+time: 2026-12-08T23:11:37Z
+custom:
+    Issue: pr8233

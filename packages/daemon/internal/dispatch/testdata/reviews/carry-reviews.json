@@ -1,0 +1,38 @@
+[
+  {
+    "id": "4e987e14-f772-4a05-bdc6-9e2435b18786",
+    "artifact_id": "50f1a99f-0932-43bb-994f-f0fe7f39721e",
+    "version": 2,
+    "state": "approved",
+    "kind": "person",
+    "carries_version": 1,
+    "actor": {
+      "kind": "user",
+      "id": "smoke",
+      "proven": true
+    },
+    "reason": "Carried forward from the approval of version 1: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it.",
+    "ask_id": null,
+    "created_at": "2026-12-01T11:21:17.639056Z",
+    "content_sha256": "d683053c5afe69e1a88298966b00b38018268bcf07398359d39ee60b07ff175f",
+    "content_sha256_source": "insert"
+  },
+  {
+    "id": "fd7cb28b-b616-46ea-bffb-dc6159ba8e5c",
+    "artifact_id": "50f1a99f-0932-43bb-994f-f0fe7f39721e",
+    "version": 1,
+    "state": "approved",
+    "kind": "person",
+    "carries_version": null,
+    "actor": {
+      "kind": "user",
+      "id": "smoke",
+      "proven": true
+    },
+    "reason": null,
+    "ask_id": null,
+    "created_at": "2026-12-01T11:21:15.568433Z",
+    "content_sha256": "94659231a4ce879b6e453ea60cd4e681351343690aa7785aecffa89b5170d8fd",
+    "content_sha256_source": "insert"
+  }
+]

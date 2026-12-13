@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -301,9 +302,11 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 			r.seed(seedRoot, 2)
 
 			review := record.EventMark{Seq: tc.seq, At: reviewedAt}
+			// The read's review as Dispatch records it: the fixture holds no `kind` key and a null
+			// carries_version, which says it is no carry.
 			want := intake.DispatchArtifact{Key: seedRoot, ArtifactID: seedDoc, Kind: intake.DispatchArtifactApproved, Version: 1, Latest: 2,
 				Mark: review, Actor: seedReviewer, DigestOwed: new(false), Verdict: new(true), VerdictMark: tc.verdict,
-				CurrentSHA256: fixtureDigest}
+				CurrentSHA256: fixtureDigest, CarryKnown: true}
 			if got := r.readFacts(); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 				t.Fatalf("the seed's facts = %+v, want the one read %+v", got, want)
 			}
@@ -333,6 +336,53 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		r.seed(seedRoot, 2)
 		if facts, gate := r.readFacts(), r.gate(seedRoot); len(facts) != 1 || !record.GateOpen(gate) {
 			t.Fatalf("after the seed ran again: facts %+v, gate %+v; want the read applied, the gate open", facts, gate)
+		}
+	})
+
+	t.Run("a seed that reads a session's approval opens nothing and logs the line", func(t *testing.T) {
+		t.Parallel()
+		r := newSeedRig(t)
+		logs := &syncBuffer{}
+		r.runner.log = slog.New(slog.NewJSONHandler(logs, nil))
+		r.put(record.DesignGate{Issue: seedRoot, Step: record.DesignStepSpec, ArtifactID: seedDoc, LatestVersion: 1})
+		r.since(seedRoot, 10)
+		body, err := json.Marshal(map[string]any{"issue_key": seedRoot, "approval": map[string]any{"state": "approved", "version": 1, "latest_version": 1,
+			"seq": 10, "at": reviewedAt.Format(time.RFC3339Nano), "by": map[string]any{"kind": "session", "id": "session-architect"}, "kind": "person",
+			"carries_version": nil}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.client.answer(seedDoc, body)
+		r.seed(seedRoot, 1)
+		if gate := r.gate(seedRoot); record.GateOpen(gate) {
+			t.Fatalf("the gate after the seed = %+v, want it closed: Dispatch records the approval as a session's", gate)
+		}
+		lines := loggedMessages(t, logs.String(), intake.NotAPersonsApprovalLine)
+		if len(lines) != 1 || lines[0]["issue"] != seedRoot || lines[0]["artifact"] != seedDoc || lines[0]["actor"] != "session:session-architect" ||
+			lines[0]["review_kind"] != "person" || fmt.Sprint(lines[0]["version"]) != "1" {
+			t.Fatalf("lines %q = %v, want one naming the session's approval of version 1 of %s on %s", intake.NotAPersonsApprovalLine, lines, seedDoc, seedRoot)
+		}
+	})
+
+	// The fact the seed applies is Dispatch's record of the review its read shows, so a read of
+	// Dispatch's carry of a person's approval applies a fact that is a carry, of the kind and the
+	// carried version the read names, and it opens the gate as the approval it carries would.
+	t.Run("a seed that reads a person's carry applies a fact that is a carry", func(t *testing.T) {
+		t.Parallel()
+		r := newSeedRig(t)
+		r.put(record.DesignGate{Issue: seedRoot, Step: record.DesignStepSpec, ArtifactID: seedDoc, LatestVersion: 2})
+		r.since(seedRoot, 12)
+		r.client.answer(seedDoc, hashGateBody(t, "artifact.json", seedRoot, reviewed(12, reviewedAt, func(approval map[string]any) {
+			approval["version"], approval["kind"], approval["carries_version"] = 2, "person", 1
+		})))
+		r.seed(seedRoot, 2)
+		facts := r.readFacts()
+		if len(facts) != 1 || !facts[0].Carry() || facts[0].CarriesVersion == nil || *facts[0].CarriesVersion != 1 || !facts[0].CarryKnown ||
+			facts[0].ReviewKind == nil || *facts[0].ReviewKind != "person" || !facts[0].OpensGate() || facts[0].PersonApproval() {
+			t.Fatalf("the seed's facts = %+v, want the one read, a person's carry of version 1 that opens the gate and is no person's own approval", facts)
+		}
+		if gate := r.gate(seedRoot); !record.GateOpen(gate) || gate.ApprovedVersion == nil || *gate.ApprovedVersion != 2 {
+			t.Fatalf("the gate after the seed = %+v, want it open on the carry at version 2", gate)
 		}
 	})
 

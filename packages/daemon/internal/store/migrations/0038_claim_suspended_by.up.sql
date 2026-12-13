@@ -3,6 +3,8 @@
 -- the workflow, or its tree lingers) or 'exit' (the tree root's agent reported its own exit). The
 -- daemon resumes a suspended claim by rule unless an operator suspended it; its boot resumes only a
 -- 'daemon' or 'exit' one.
+--
+-- It carries no way back.
 alter table claims add column suspended_by text not null default ''
   check (suspended_by in ('', 'unknown', 'operator', 'daemon', 'exit'));
 

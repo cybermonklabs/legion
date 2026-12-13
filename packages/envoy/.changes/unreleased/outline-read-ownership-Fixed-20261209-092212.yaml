@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The issue outline derives read state from the observers that build its tree instead of observing the same source queries twice.
+  Query keys, event freshness, held content, failure announcements and per-read Retry behavior are unchanged.
+time: 2026-12-09T09:22:12Z
+custom:
+    Issue: outline-read-ownership

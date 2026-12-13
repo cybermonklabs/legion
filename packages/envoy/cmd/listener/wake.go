@@ -25,11 +25,11 @@ const (
 	// (handOffToLegion). The Legion daemon resumes the released claim of that role token, if one of
 	// its own is released. The publish route raises it once, beside the 202 kept or the 404 it
 	// answers, and never beside a hand-off (reportRoleWake): a kept copy reaches the session the
-	// wake brings back inside the copy's hour, and a message sent with keep: false keeps nothing
-	// and reaches that session on its sender's next attempt. The sweep raises it again while a copy
-	// the listener kept on the role's lane has at least twenty minutes of its hour left and no live
-	// session holds the role, at most once for each role in each roleWakeInterval across every
-	// listener (publishSweptRoleWake).
+	// wake brings back before the copy's keep window ends, and a message sent with keep: false
+	// keeps nothing and reaches that session on its sender's next attempt. The sweep raises it
+	// again while a copy the listener kept on the role's lane has at least twenty minutes of its
+	// keep window left and no live session holds the role, at most once for each role in each
+	// roleWakeInterval across every listener (publishSweptRoleWake).
 	wakeKindRole = "role_message"
 	// wakeKindAgent is a message sent to the agent subject of a session that has no record, which
 	// no daemon took (handOffToLegion): an Envoy direct message, or a person's answer, comment or

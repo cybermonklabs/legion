@@ -442,8 +442,8 @@ func TestAGiveUpWithNoControllerRegisteredGetsNoNotice(t *testing.T) {
 // daemon's own, of no issue an architect runs. The validation takes it in a ControllerNotice with
 // its count and the give-ups it names, and refuses it in a Notice, and refuses it naming none.
 func TestTheIntakeGaveUpNoticeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T) {
-	if !controllerOnlyNoticeKind(IntakeGaveUpNotice) {
-		t.Fatalf("the %s kind is not controller-only, so a notice of it would be queued to an architect's topic", IntakeGaveUpNotice)
+	if class, classed := ControllerNoticeClass(IntakeGaveUpNotice); !classed || class != ClassWake {
+		t.Fatalf("the %s kind is classed %q (%t), want a wake, so a notice of it reaches the controller", IntakeGaveUpNotice, class, classed)
 	}
 	if validNoticeKind(IntakeGaveUpNotice) {
 		t.Fatalf("the %s kind is on the architect's own list, so an architect would be told a give-up meant for the controller", IntakeGaveUpNotice)

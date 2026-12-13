@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The architect's ruling (b) of 2026-11-20 08:08Z on dispatch://INFRA-1523: a suggestion records
@@ -47,7 +48,7 @@ func storedSuggestionKind(t *testing.T, database *store.Store, id string) (strin
 func retypeSuggestedWords(t *testing.T, documentService *docs.Service, artifactID, markID, from, to string) {
 	t.Helper()
 	peer := connectBrowserPeer(t, documentService, artifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		retyped := false
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {

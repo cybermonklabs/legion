@@ -112,7 +112,7 @@ func requireBackfilledRole(t *testing.T, database *store.Store, role string, cau
 	ctx := context.Background()
 	page := graphstore.RolePageID(role)
 	for _, node := range []struct{ kind, id string }{{graphstore.KindRole, role}, {graphstore.KindPage, page}} {
-		held, found, err := graphstore.ReadNode(ctx, database.Pool, node.kind, node.id)
+		held, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, node.kind, node.id)
 		if err != nil || !found {
 			t.Fatalf("read node %s %s: found %t, %v", node.kind, node.id, found, err)
 		}

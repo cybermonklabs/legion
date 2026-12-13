@@ -774,7 +774,7 @@ func TestEveryWriteAppendsOnlyTuples(t *testing.T) {
 
 // The two tables are the priority's node and tuple tables under another name: the same columns
 // with the same types, nullability and defaults, the same primary keys, and the same three read
-// indexes. So the day the graph store lands, the rows copy into it column for column.
+// indexes. Both sets of tables use graphstore's vocabulary.
 func TestTheTablesAreThePriorityShape(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	for _, pair := range [][2]string{{"priority_nodes", "workflow_nodes"}, {"priority_tuples", "workflow_tuples"}} {

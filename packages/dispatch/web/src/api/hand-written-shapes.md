@@ -3,9 +3,11 @@
 The Dispatch HTTP API's request and response shapes are generated: `envoy-dispatch openapi`
 reflects the Go route table and the Go types each row takes and answers into one committed file
 per path and component under `packages/contracts/schemas/dispatch-openapi/`.
-Every root `bun install` assembles the ignored document and renders
-`packages/contracts/src/dispatch-api.generated.ts` (`bun run gen:api` in packages/contracts does
-it again), which `@legion/contracts` re-exports.
+The default developer root postinstall assembles the ignored document and renders
+`packages/contracts/src/dispatch-api.generated.ts`; CI's `--ignore-scripts` installs use explicit
+producers before typechecks. `bun run gen:api` in packages/contracts refreshes it for a direct
+`tsc` run or an editor. `@legion/contracts` re-exports it with `export type *`, so bundles and
+Bun execution do not load the module.
 
 So a request or response shape written by hand here is a finding. This file is the list of what
 is left and why each one is not a shape of that kind, so a reader checks the grep's answer rather
@@ -142,5 +144,5 @@ out of scope. The error **bodies** are generated, the six refusals richer than `
 included.
 
 Headers are not in the document either — `Idempotency-Key`, `Dispatch-Login`,
-`Idempotency-Replayed`, `Retry-After`, `If-None-Match`. They are the client's rules about how a
-request is sent, and they live in the transport above.
+`Idempotency-Replayed`, `Retry-After`, `If-None-Match`, `If-Match`, `ETag`. They are the client's
+rules about how a request is sent, and they live in the transport above.

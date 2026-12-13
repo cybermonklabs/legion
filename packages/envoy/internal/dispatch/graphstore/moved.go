@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TupleMovedTo points from a block address that no longer stands to the block it moved to: a
@@ -52,7 +54,7 @@ type Moved struct {
 // The rule is moved_to_reach's, and block_moved_to's for a document's address, called here alone,
 // so the reading of api's blockReferenceNode and getReferences and the readings refs.Closure and
 // refs.BlockLinks make inside their own statements are one rule.
-func MovedTo(ctx context.Context, q Queryer, address string) (Moved, bool, error) {
+func MovedTo(ctx context.Context, q store.Queryer, address string) (Moved, bool, error) {
 	if !strings.Contains(address, "#") {
 		var lens *string
 		if err := q.QueryRow(ctx, `select block_moved_to($1)`, address).Scan(&lens); err != nil {

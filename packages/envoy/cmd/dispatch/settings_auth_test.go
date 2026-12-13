@@ -60,7 +60,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		// with a new key put first, it still opens a refresh token sealed under the key before.
 		t.Run("people store", func(t *testing.T) {
 			database := storetest.Open(t)
-			if err := store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("table-key"), nil).SignIn(context.Background(), "alice@example.com", "refresh-sealed"); err != nil {
+			if err := store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("table-key"), nil).SignIn(context.Background(), "alice@example.com", "refresh-sealed", ""); err != nil {
 				t.Fatal(err)
 			}
 			people, key, err := openPeople(resolveWith(t, map[string]string{"DISPATCH_SIGNING_KEY": "new-key table-key"}), t.TempDir(), database.Pool, nil)

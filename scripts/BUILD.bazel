@@ -46,6 +46,19 @@ harness_test(
     ],
 )
 
+# Job test (unit test/test): the leak-guard image Job harness's test (`bash
+# scripts/leak-guard-image-job.test.sh`). It runs the harness against a stand-in kubectl, a
+# python3 program it writes, that answers as a MultiKueue manager and the worker that deletes the
+# Job's pod as its container ends, and as a cluster that runs its Job itself.
+harness_test(
+    name = "leak_guard_image_job_test",
+    src = "leak-guard-image-job.test.sh",
+    data = [
+        "e2e/leak-guard-image-job.sh",
+        "e2e/leak-guard-image-probe.sh",
+    ],
+)
+
 # Job test (unit test/test): the red-at-base tool's test (`bash
 # scripts/red-at-base.test.sh`). The tool builds its two Go programs out of scripts/red-at-base
 # with the host go and runs go test and bun test over a scratch repository, with GOPROXY=off and
@@ -73,9 +86,16 @@ harness_test(
 # ships and reads its package.json and license.
 bun_test(
     name = "bun_test_third_party_notices",
-    srcs = ["third-party-notices.test.ts"],
-    bun_args = ["scripts/third-party-notices.test.ts"],
+    srcs = [
+        "bundled-dependencies.test.ts",
+        "third-party-notices.test.ts",
+    ],
+    bun_args = [
+        "scripts/third-party-notices.test.ts",
+        "scripts/bundled-dependencies.test.ts",
+    ],
     data = [
+        "bundled-dependencies.ts",
         "third-party-notices.ts",
         "//packages/dispatch:reads_scripts",
     ],
@@ -158,6 +178,7 @@ filegroup(
 # (//packages/daemon:worker_image, //packages/envoy:smoke_image).
 exports_files(
     [
+        "bundled-dependencies.ts",
         "daemon-contract.sh",
         "pi-plugin-prepack.sh",
         "third-party-notices.ts",
@@ -200,10 +221,13 @@ exports_files(
     [
         "assemble-third-party-notices.sh",
         "daemon-contract-order.sh",
+        "e2e/automatic-upgrade-kind.sh",
+        "e2e/broker-boot-recovery.sh",
         "e2e/burstable-kind.sh",
         "e2e/claude-backend-tmux.sh",
         "e2e/controller-sweep-kind.sh",
         "e2e/issue-pod-start-kind.sh",
+        "e2e/role-profile-kind.sh",
         "e2e/share-volumes-kind.sh",
         "e2e/stage1-skeleton.sh",
         "e2e/tar-pin.sh",
@@ -224,7 +248,6 @@ filegroup(
     name = "tree",
     srcs = [
         ":all_files",
-        "//scripts/approval-eval:all_files",
         "//scripts/conflicts:all_files",
         "//scripts/dispatch:all_files",
         "//scripts/e2e/lib:all_files",

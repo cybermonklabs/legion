@@ -1,0 +1,415 @@
+{
+  "header": "/nodes/0/attributes,/nodes/0/author,/nodes/0/decision/kept/kept_at,/nodes/0/decision/links/0/changed_since_tie,/nodes/0/decision/links/0/stale,/nodes/0/decision/links/0/to/changed_at,/nodes/0/decision/links/0/to/changed_by,/nodes/0/decision/links/0/to/made_at,/nodes/0/decision/links/0/to/made_by,/nodes/0/decision/links/0/to/pin/state,/nodes/0/decision/links/0/to/state,/nodes/0/decision/links/0/to/visibility,/nodes/0/decision/waiting_change,/nodes/0/decision/waiting_review,/nodes/0/made_at,/nodes/0/no_conversation,/nodes/0/parent,/nodes/0/placement_seq,/nodes/0/rank,/nodes/0/state,/nodes/0/visibility,/nodes/1/ask/options/0/id,/nodes/1/ask/options/1/id,/nodes/1/attributes,/nodes/1/decision/changed_at,/nodes/1/decision/changed_version,/nodes/1/parent,/nodes/1/placement_seq,/nodes/1/rank,/nodes/1/state,/nodes/1/visibility,/nodes/2/ask/multiple,/nodes/2/ask/options,/nodes/2/ask/urgency,/nodes/2/attributes,/nodes/2/author,/nodes/2/made_at,/nodes/2/parent,/nodes/2/placement_seq,/nodes/2/rank,/nodes/2/state,/nodes/2/visibility,/nodes/3/placement_seq,/nodes/3/rank,/nodes/3/state,/nodes/3/visibility,/nodes/4/attributes,/nodes/4/author,/nodes/4/made_at,/nodes/4/no_conversation,/nodes/4/parent,/nodes/4/placement_seq,/nodes/4/rank,/nodes/4/state,/nodes/4/visibility,/nodes/5/attributes,/nodes/5/author,/nodes/5/made_at,/nodes/5/no_conversation,/nodes/5/parent,/nodes/5/placement_seq,/nodes/5/plan/cycle,/nodes/5/plan/position,/nodes/5/rank,/nodes/5/state,/nodes/5/visibility,/nodes/6/plan/done/cycle,/nodes/6/plan/done/position,/nodes/6/view_of,/nodes/7/attributes,/nodes/7/placement_seq,/nodes/7/rank,/nodes/7/state,/nodes/7/visibility,/nodes/8/anchor/node/state,/nodes/8/attributes,/nodes/8/parent,/nodes/8/placement_seq,/nodes/8/rank,/nodes/8/state,/nodes/8/visibility,/nodes/9/attributes,/nodes/9/author,/nodes/9/made_at,/nodes/9/parent,/nodes/9/placement_seq,/nodes/9/rank,/nodes/9/state,/nodes/9/text,/nodes/9/visibility",
+  "body": {
+    "issue": "HIST-4",
+    "view": "decisions",
+    "version": 1,
+    "converted": false,
+    "tree": null,
+    "history": {
+      "content": "markdown",
+      "boundary": "recording_event",
+      "membership": "complete",
+      "incomplete": []
+    },
+    "view_of": null,
+    "documents": {
+      "spec": "80720000-0000-4000-8000-000000000004",
+      "verification": null,
+      "plan": null
+    },
+    "nodes": [
+      {
+        "kind": "block",
+        "id": "HIST-4/spec#d-one",
+        "block_id": "d-one",
+        "supertag": "decision",
+        "role": "query",
+        "text": ":::decision{#d-one uncertainty=\"high\" uncertainty_reason=\"Need evidence.\"}\nKeep café.\n:::\n",
+        "document": {
+          "artifact_id": "80720000-0000-4000-8000-000000000004",
+          "slug": "spec",
+          "position": 0
+        },
+        "decision": {
+          "block_id": "d-one",
+          "heading": "Keep café.",
+          "ref": "dispatch://HIST-4/spec#b-d-one",
+          "text": ":::decision{#d-one uncertainty=\"high\" uncertainty_reason=\"Need evidence.\"}\nKeep café.\n:::\n",
+          "text_sha256": "1736c7f475bd1ecc078b0eaa2571264b67b25fbe4b8188ca8efcbf7d9641aefa",
+          "kind": "agent",
+          "unsure": true,
+          "replaced": false,
+          "asks": [],
+          "links": [
+            {
+              "from_block": "d-one",
+              "to": {
+                "kind": "block",
+                "id": "HIST-1/spec#r-one",
+                "block_id": "r-one",
+                "issue_key": "HIST-1",
+                "project": "HIST",
+                "ref": "dispatch://HIST-1/spec#b-r-one",
+                "document": "dispatch://HIST-1/spec",
+                "changed_version": 1,
+                "parent": {
+                  "kind": "artifact",
+                  "id": "80720000-0000-4000-8000-000000000001",
+                  "ref": "dispatch://HIST-1/spec"
+                },
+                "parent_version": 1,
+                "pin": {
+                  "version": 1,
+                  "ref": "dispatch://HIST-1/spec#b-r-one@v1",
+                  "text": "Café 🧪 echo echo."
+                }
+              },
+              "created_version": 1,
+              "created_at": "2026-10-01T00:00:05Z",
+              "event": 7
+            }
+          ],
+          "changed_version": 1,
+          "changed_at": "2026-10-01T00:00:00Z",
+          "kept": {
+            "artifact_id": "80720000-0000-4000-8000-000000000004",
+            "block_id": "d-one",
+            "changed_version": 1,
+            "kept_by": "alice"
+          },
+          "uncertainty": "high",
+          "uncertainty_reason": "Need evidence."
+        }
+      },
+      {
+        "kind": "ask",
+        "id": "80720000-0000-4000-8000-000000000101",
+        "supertag": "ask",
+        "role": "query",
+        "author": [
+          {
+            "kind": "session",
+            "id": "asker"
+          }
+        ],
+        "made_at": "2026-10-01T00:00:10Z",
+        "text": "Choose café?",
+        "ask": {
+          "options": [
+            {
+              "label": "A"
+            },
+            {
+              "label": "B",
+              "description": "The second."
+            }
+          ],
+          "urgency": "med",
+          "multiple": false,
+          "answer": "B, exactly.",
+          "selected": [
+            "B"
+          ],
+          "answered_by": "alice",
+          "answered_at": "2026-10-01T00:01:00Z"
+        },
+        "decision": {
+          "block_id": "q-one",
+          "heading": "Choose café?",
+          "ref": "dispatch://HIST-4/ask/80720000-0000-4000-8000-000000000101",
+          "text": "Choose café?",
+          "text_sha256": "278adc7fe7ba2bb2864563d62ea42c5a944103bcae5b6fbc2c47003f00e1168a",
+          "kind": "person",
+          "unsure": false,
+          "replaced": false,
+          "asks": [
+            "80720000-0000-4000-8000-000000000101"
+          ],
+          "links": [],
+          "kept": null,
+          "waiting_review": false,
+          "uncertainty": null,
+          "uncertainty_reason": null,
+          "waiting_change": null
+        },
+        "block_anchor": {
+          "artifact_id": "80720000-0000-4000-8000-000000000001",
+          "block_id": "r-one"
+        }
+      },
+      {
+        "kind": "ask",
+        "id": "80720000-0000-4000-8000-000000000103",
+        "supertag": "ask",
+        "role": "query",
+        "text": "Choose again?",
+        "ask": {
+          "answer": null,
+          "selected": null,
+          "answered_by": null,
+          "answered_at": null
+        }
+      },
+      {
+        "kind": "result",
+        "id": "80720000-0000-4000-8000-000000000201",
+        "supertag": "result",
+        "issue": "HIST-3",
+        "role": "context",
+        "parent": {
+          "kind": "block",
+          "id": "HIST-3/verification-md#c-one",
+          "supertag": "check",
+          "first_line": "Pass café.",
+          "issue": "HIST-3"
+        },
+        "author": [
+          {
+            "kind": "session",
+            "id": "tester"
+          }
+        ],
+        "made_at": "2026-10-01T00:00:40Z",
+        "attributes": {
+          "check_sha256": "ba98c6558ae461c37395c5cf6760982f82b75c69dd628645e0291790b574a4c5",
+          "check_version": "1",
+          "commit": "1111111111111111111111111111111111111111",
+          "excluded": "0",
+          "failed": "0",
+          "negative_control": "print bad",
+          "observed": "ok",
+          "role": "tester",
+          "run": "printf ok",
+          "skipped": "0",
+          "surface": "api",
+          "verdict": "pass"
+        },
+        "text": "ok",
+        "result": {
+          "verdict": "pass",
+          "retracted": {
+            "reason": "wrong environment",
+            "actor": {
+              "kind": "user",
+              "id": "alice"
+            },
+            "created_at": "2026-10-01T00:03:00Z"
+          },
+          "check_version": 1,
+          "check_sha256": "ba98c6558ae461c37395c5cf6760982f82b75c69dd628645e0291790b574a4c5"
+        }
+      },
+      {
+        "kind": "block",
+        "id": "HIST-3/verification-md#c-one",
+        "block_id": "c-one",
+        "supertag": "check",
+        "issue": "HIST-3",
+        "role": "context",
+        "text": ":::check{#c-one serves=\"dispatch://HIST-1/spec#b-r-one@v1\" surface=\"api\" run=\"printf ok\" when=\"before_merge\" negative_control=\"print bad\"}\nPass café.\n:::",
+        "document": {
+          "artifact_id": "80720000-0000-4000-8000-000000000003",
+          "slug": "verification-md",
+          "position": 0
+        },
+        "check": {
+          "text_sha256": "ba98c6558ae461c37395c5cf6760982f82b75c69dd628645e0291790b574a4c5",
+          "changed_version": 1
+        }
+      },
+      {
+        "kind": "block",
+        "id": "HIST-2/plan-md#t2",
+        "block_id": "t2",
+        "supertag": "plan_task",
+        "issue": "HIST-2",
+        "role": "context",
+        "text": ":::plan_task{#t2 parent=\"dispatch://HIST-2/artifact/plan-md#b-t1\" needs=\"dispatch://HIST-2/artifact/plan-md#b-t1\"}\nCheck.\n:::",
+        "document": {
+          "artifact_id": "80720000-0000-4000-8000-000000000002",
+          "slug": "plan-md",
+          "position": 2
+        },
+        "plan": {
+          "needs": [
+            {
+              "kind": "block",
+              "id": "HIST-2/plan-md#t1"
+            },
+            {
+              "kind": "issue",
+              "id": "HIST-9",
+              "half": "done"
+            }
+          ],
+          "size": "8h",
+          "skills": [
+            "go"
+          ],
+          "docs": []
+        }
+      },
+      {
+        "kind": "issue",
+        "id": "HIST-2",
+        "supertag": "issue",
+        "issue": "HIST-2",
+        "role": "context",
+        "parent": null,
+        "rank": "V",
+        "placement_seq": 42,
+        "author": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "proven": true
+          }
+        ],
+        "state": "live",
+        "visibility": "project",
+        "made_at": "2026-09-30T12:00:00Z",
+        "attributes": {},
+        "text": "History two",
+        "plan": {
+          "position": 0,
+          "needs": [],
+          "skills": [],
+          "docs": [],
+          "cycle": false,
+          "start": {
+            "position": 1,
+            "needs": [],
+            "skills": [],
+            "docs": [],
+            "cycle": false
+          },
+          "done": {
+            "needs": [],
+            "skills": [],
+            "docs": []
+          }
+        },
+        "converted": false,
+        "tree": null,
+        "documents": {
+          "spec": "80720000-0000-4000-8000-000000000021",
+          "verification": null,
+          "plan": "80720000-0000-4000-8000-000000000002"
+        }
+      },
+      {
+        "kind": "comment",
+        "id": "80720000-0000-4000-8000-000000000301",
+        "supertag": "comment",
+        "role": "context",
+        "parent": {
+          "kind": "block",
+          "id": "HIST-5/spec#r-mark",
+          "supertag": "requirement",
+          "first_line": "echo \u003cspan data-proof=\"comment\" data-id=\"m-second\" data-by=\"user:alice\"\u003eecho\u003c/span\u003e café.",
+          "issue": "HIST-5"
+        },
+        "author": [
+          {
+            "kind": "session",
+            "id": "messenger",
+            "origin": {
+              "host": "box",
+              "machine": "machine-1",
+              "cwd": "/work",
+              "tmux": "main",
+              "pane": "%1",
+              "session_title": "First title"
+            },
+            "owner": "alice",
+            "service": "system:serviceaccount:legion:messenger",
+            "project": "HIST",
+            "proven": true
+          }
+        ],
+        "made_at": "2026-10-01T00:00:30Z",
+        "edited_at": "2026-10-01T00:05:00Z",
+        "text": "Comment.",
+        "anchor": {
+          "artifact_id": "80720000-0000-4000-8000-000000000005",
+          "block_id": "r-mark",
+          "mark_id": "m-second",
+          "version": 1,
+          "quote": "echo",
+          "orphaned": true,
+          "container_node_id": "HIST-5/spec#r-mark"
+        }
+      },
+      {
+        "kind": "comment",
+        "id": "80720000-0000-4000-8000-000000000302",
+        "supertag": "comment",
+        "role": "context",
+        "author": [
+          {
+            "kind": "user",
+            "id": "alice",
+            "act": {
+              "session": "historical-session",
+              "session_proven": true,
+              "token_id": "token-1",
+              "token_name": "laptop",
+              "scopes": [
+                "person",
+                "approve"
+              ]
+            },
+            "proven": true
+          }
+        ],
+        "made_at": "2026-10-01T00:00:35Z",
+        "deleted_at": "2026-10-01T00:04:00Z",
+        "deleted_by": {
+          "kind": "user",
+          "id": "alice"
+        },
+        "text": "",
+        "anchor": {
+          "node": {
+            "kind": "block",
+            "id": "lens/80720000-0000-4000-8000-000000000501#b1"
+          },
+          "quote": "risk words",
+          "occurrence": 0,
+          "orphaned": false,
+          "segments": [
+            {
+              "block": "lens/80720000-0000-4000-8000-000000000501#b1",
+              "from": 0,
+              "to": 10
+            }
+          ]
+        }
+      },
+      {
+        "kind": "session",
+        "id": "historical-session",
+        "supertag": "session",
+        "role": "context",
+        "title": "First title"
+      }
+    ],
+    "tuples": [
+      {
+        "kind": "part_of",
+        "from": {
+          "kind": "block",
+          "id": "HIST-2/plan-md#t2"
+        },
+        "to": {
+          "kind": "issue",
+          "id": "HIST-2"
+        }
+      }
+    ],
+    "cursor": "page 2 of HIST-4 decisions at version 1",
+    "remaining": 3,
+    "comments_before": "2026-10-01T00:00:30.000000Z,80720000-0000-4000-8000-000000000301"
+  }
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"testing"
@@ -13,16 +14,18 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
-// storetest.MainEager, which makes the answers fixture's template (answersTemplate) before the
-// tests, so the tests that clone it pay for none of its writes.
+// storetest.MainEager, which makes the answers fixture's template (answersTemplate) and the message
+// deliveries' template (messageDeliveriesTemplate) before the tests, so the tests that clone them
+// pay for none of their writes.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
-	os.Exit(storetest.MainEager(m, answersTemplate))
+	os.Exit(storetest.MainEager(m, answersTemplate, messageDeliveriesTemplate))
 }
 
 // A message the listener stored for a session that is not running (state 'queued') is a person's
@@ -58,6 +61,108 @@ func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 			}
 			if want == 1 && (items[0].Kind != "message" || items[0].ID != messageID) {
 				t.Fatalf("a %s delivery listed %#v, want message %s", state, items[0], messageID)
+			}
+		})
+	}
+}
+
+// Targeted (model.SessionAnswer.Targeted) marks every message the session's own delivery reached,
+// whatever its target names: a person's direct message the listener sent, a message on an issue
+// sent to the session that the listener stored while the session did not run (queued), the
+// session's broadcast copy, whose target is its recipient, a message sent to a role the session
+// holds (role:<name>), on an issue and on none, with a person's reply in each of those threads,
+// which takes its root's target, and a message whose target is another session that a delivery
+// to this one lists all the same. No route stores a message on no issue for a role, but the list
+// reads a delivery whatever its message's target, so the rows stand for one. A message on the
+// issue routed to the session that names no target, and a comment, reached it through the route
+// alone and carry no mark. Each session's list marks its own: the other recipient's copy is marked
+// in that recipient's list and is in none of the reader's. The read at a cut marks each item as
+// the read of the present does.
+func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	at := f.now.Add(-time.Hour)
+	toReader, toAsker, toRole := "session:"+answersReader, "session:"+answersAsker, "role:reviewer"
+	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
+	f.issue("AN-1", 1, "Routed to the reader", &toReader, nil)
+	// deliver writes the listener's attempt of m to session in state, with the receipt that dates
+	// that state for a read at a cut (asof's messageDeliveriesShadow).
+	deliver := func(m *writtenMessage, session, state string) {
+		f.messageDelivery(m, session, "btw", state, m.CreatedAt)
+		f.event(m.owner, "message.delivery", m.Author, model.MessageDeliveryEventPayload{
+			MessageID: m.ID, Attempt: 1, Delivery: "btw", SessionID: session, State: state,
+		}, m.CreatedAt)
+	}
+	written := func(m fixtureMessage, topics ...string) *writtenMessage {
+		message := f.message(m)
+		f.messageCreated(message, topics...)
+		return message
+	}
+	direct := written(fixtureMessage{author: alice, body: "Are you free?", target: &toReader, at: at})
+	deliver(direct, answersReader, "sent")
+	onIssue := written(fixtureMessage{issue: "AN-1", author: alice, body: "Please resize the pool.", target: &toReader, at: at.Add(time.Second)})
+	deliver(onIssue, answersReader, "queued")
+	readerCopy := written(fixtureMessage{author: alice, body: "Stand down.", target: &toReader, at: at.Add(2 * time.Second)})
+	askerCopy := written(fixtureMessage{author: alice, body: "Stand down.", target: &toAsker, at: at.Add(2 * time.Second)})
+	f.exec(`
+		with sent as (
+			insert into broadcasts (author, body, delivery) values ($1, 'Stand down.', 'btw') returning id
+		)
+		update messages set broadcast_id = (select id from sent) where id in ($2::uuid, $3::uuid)
+	`, f.encode(alice), readerCopy.ID, askerCopy.ID)
+	deliver(readerCopy, answersReader, "sent")
+	deliver(askerCopy, answersAsker, "sent")
+	routed := written(fixtureMessage{issue: "AN-1", author: alice, body: "Ship it today.", at: at.Add(3 * time.Second)}, agentTopic(answersReader))
+	comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The queue needs an index.", at: at.Add(4 * time.Second)})
+	f.commentCreated(comment, agentTopic(answersReader))
+	elsewhere := written(fixtureMessage{author: alice, body: "For the asker.", target: &toAsker, at: at.Add(5 * time.Second)})
+	deliver(elsewhere, answersReader, "sent")
+	roleOnIssue := written(fixtureMessage{issue: "AN-1", author: alice, body: "Review the pool change.", target: &toRole, at: at.Add(6 * time.Second)})
+	deliver(roleOnIssue, answersReader, "sent")
+	roleReplyOnIssue := written(fixtureMessage{issue: "AN-1", author: alice, body: "The diff is up.", target: &toRole, inReplyTo: roleOnIssue, at: at.Add(7 * time.Second)})
+	deliver(roleReplyOnIssue, answersReader, "sent")
+	roleDirect := written(fixtureMessage{author: alice, body: "Review the queue.", target: &toRole, at: at.Add(8 * time.Second)})
+	deliver(roleDirect, answersReader, "queued")
+	roleDirectReply := written(fixtureMessage{author: alice, body: "Any news on the queue?", target: &toRole, inReplyTo: roleDirect, at: at.Add(9 * time.Second)})
+	deliver(roleDirectReply, answersReader, "sent")
+	f.send()
+
+	readerMarks := map[string]bool{
+		direct.ID: true, onIssue.ID: true, readerCopy.ID: true, elsewhere.ID: true,
+		roleOnIssue.ID: true, roleReplyOnIssue.ID: true, roleDirect.ID: true, roleDirectReply.ID: true,
+		routed.ID: false, comment.ID: false,
+	}
+	cut := asof.CutAt(at.Add(10 * time.Second))
+	for _, read := range []struct {
+		name    string
+		ctx     context.Context
+		session string
+		since   time.Time
+		want    map[string]bool
+	}{
+		{"the reader's list", t.Context(), answersReader, f.now.Add(-72 * time.Hour), readerMarks},
+		{"the reader's list at a cut", asof.WithCut(t.Context(), cut), answersReader, cut.Time().Add(-72 * time.Hour), readerMarks},
+		{"the other recipient's list", t.Context(), answersAsker, f.now.Add(-72 * time.Hour), map[string]bool{askerCopy.ID: true}},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			items, err := List(read.ctx, f.database.Pool, read.session, read.since, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := make(map[string]bool, len(items))
+			for _, item := range items {
+				got[item.ID] = item.Targeted
+				wire, err := json.Marshal(item)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The mark is sent as true where it holds, and left out where it does not.
+				if strings.Contains(string(wire), `"targeted"`) != item.Targeted {
+					t.Errorf("%s %s is sent as %s, want targeted present only as true", item.Kind, item.ID, wire)
+				}
+			}
+			if !maps.Equal(got, read.want) {
+				t.Errorf("the list marks %v targeted, want %v", got, read.want)
 			}
 		})
 	}
@@ -448,47 +553,47 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 	}
 }
 
-// The read of a session's message deliveries (S2) is an index-only scan of
-// message_deliveries_session_taken (20261114081435) over the window's range, the session's entries
-// created since an hour before the window's start, never a read of every delivery the session ever
-// received: through message_deliveries_session (0051), or through the window's own index by the
-// session alone. It is explained twice: as the custom plan a statement's first runs get, and as
-// the generic plan Postgres caches for it afterwards, which knows neither the session nor the
-// window's start.
-func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
+// messageDeliveriesTemplate is the template
+// TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange clones. Its Fill
+// (writeMessageDeliveries) writes, freezes and analyzes the deliveries once per test binary, and
+// TestMain names it (storetest.MainEager), so the test clones their pages, their visibility map
+// and their statistics rather than writing and vacuuming them itself.
+var messageDeliveriesTemplate = storetest.Filled{Key: "the message deliveries fixture", Fill: writeMessageDeliveries}
+
+// writeMessageDeliveries is messageDeliveriesTemplate's Fill: one message and 4,000 deliveries of
+// it over 20 sessions, one an hour back from the database's now, as long-lived sessions' histories
+// of broadcast copies, on pages every one of which is all-visible, as autovacuum keeps a
+// production table's: Postgres costs an index-only scan by that share, and with none it reads the
+// same index through a bitmap heap scan. A VACUUM after a plain insert marks a page only once
+// every snapshot in the database sees the insert committed and its commit is flushed, so a server
+// with synchronous_commit off (the seed's commit not yet flushed when VACUUM reaches its pages), or
+// a snapshot older than the seed in this database, such as an autovacuum worker's, leaves none
+// marked. So the seed is written frozen: COPY FREEZE, which writes only into a table its own
+// transaction created or truncated, marks each page all-visible as it fills it, whatever any
+// snapshot or the WAL flush says. The VACUUM then truncates the empty pages COPY's bulk extension
+// leaves past the last row, as many as the server's buffer settings make it, and ANALYZE gathers
+// the statistics. The test reads its window's start off its own clock once the tests run, which
+// moves it by far less than the hour between two rows. Every connection the Fill takes goes back
+// to the store's pool before it returns, its transaction committed or rolled back.
+func writeMessageDeliveries(ctx context.Context, database *store.Store) error {
 	var messageID string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Broadcast.', 'session:session-0')
 		returning id
 	`).Scan(&messageID); err != nil {
-		t.Fatalf("seed message: %v", err)
+		return fmt.Errorf("seed message: %w", err)
 	}
-	// 4,000 deliveries over 20 sessions, one an hour back from now, as long-lived sessions'
-	// histories of broadcast copies, on pages every one of which is all-visible, as autovacuum
-	// keeps a production table's: Postgres costs an index-only scan by that share, and with none it
-	// reads the same index through a bitmap heap scan. A VACUUM after a plain insert marks a page
-	// only once every snapshot in the database sees the insert committed and its commit is flushed,
-	// so a server with synchronous_commit off (the seed's commit not yet flushed when VACUUM reaches
-	// its pages), or a snapshot older than the seed in this database, such as an autovacuum
-	// worker's, leaves none marked. So the seed is written frozen: COPY FREEZE, which writes only
-	// into a table its own transaction created or truncated, marks each page all-visible as it
-	// fills it, whatever any snapshot or the WAL flush says. The VACUUM then truncates the empty
-	// pages COPY's bulk extension leaves past the last row, as many as the server's buffer settings
-	// make it, and ANALYZE gathers the statistics.
 	seed, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the seed: %v", err)
+		return fmt.Errorf("begin the seed: %w", err)
 	}
 	defer seed.Rollback(ctx)
 	if _, err := seed.Exec(ctx, `truncate message_deliveries`); err != nil {
-		t.Fatalf("truncate deliveries for the frozen copy: %v", err)
+		return fmt.Errorf("truncate deliveries for the frozen copy: %w", err)
 	}
 	var now time.Time
 	if err := seed.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
-		t.Fatalf("read the seed's now: %v", err)
+		return fmt.Errorf("read the seed's now: %w", err)
 	}
 	var rows strings.Builder
 	for n := 1; n <= 4000; n++ {
@@ -499,14 +604,30 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 		copy message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
 		from stdin (freeze)
 	`); err != nil {
-		t.Fatalf("seed deliveries: %v", err)
+		return fmt.Errorf("seed deliveries: %w", err)
 	}
 	if err := seed.Commit(ctx); err != nil {
-		t.Fatalf("commit the seed: %v", err)
+		return fmt.Errorf("commit the seed: %w", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `vacuum analyze message_deliveries`); err != nil {
-		t.Fatalf("vacuum deliveries: %v", err)
+		return fmt.Errorf("vacuum deliveries: %w", err)
 	}
+	return nil
+}
+
+// The read of a session's message deliveries (S2) is an index-only scan of
+// message_deliveries_session_taken (20261114081435) over the window's range, the session's entries
+// created since an hour before the window's start, never a read of every delivery the session ever
+// received: through message_deliveries_session (0051), or through the window's own index by the
+// session alone. It is explained twice: as the custom plan a statement's first runs get, and as
+// the generic plan Postgres caches for it afterwards, which knows neither the session nor the
+// window's start.
+func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
+	t.Parallel()
+	database := storetest.OpenFilled(t, messageDeliveriesTemplate)
+	ctx := context.Background()
+	// The clone holds the template's pages, visibility map and statistics as the Fill left them
+	// (writeMessageDeliveries).
 	var pages, visible int
 	if err := database.Pool.QueryRow(ctx, `
 		select relpages, relallvisible from pg_class where oid = 'message_deliveries'::regclass

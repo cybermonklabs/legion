@@ -18,5 +18,14 @@
 -- migration starts at 0. A cursor of 0 means no catch-up yet: the catch-up reads from the root's
 -- last handout (issues.handout_seq), since below it lie events of an earlier generation or of the
 -- time before the root was handed its tree.
+--
+-- A daemon of a release before this migration that runs on a database a later release has
+-- migrated applies Dispatch's events without moving any issue's catch-up cursor. Before a later
+-- release starts on that database again, every cursor is set to null, or its boot catch-up replays
+-- the events the earlier daemon already applied; a catch-up from a null cursor replays nothing and
+-- sets the cursor to the issue's latest event on Dispatch. The way back that closes this header
+-- (migrations.WayBack) is that statement.
+--
+-- update issues set caught_up_seq = null;
 alter table issues add column caught_up_seq bigint check (caught_up_seq >= 0);
 alter table issues alter column caught_up_seq set default 0;

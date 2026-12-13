@@ -100,13 +100,15 @@ type StatusWrite struct {
 	CloseGeneration uint64 `json:"closeGeneration,omitempty"`
 	// ObservedSeq is the Dispatch sequence of the write that a set-back undoes (ReassertStatusRow):
 	// a session's write, or the daemon's own hand-over todo that arrived stale (ReassertStatusWrite
-	// names each case). Before each write the runner reads the issue's events after it and
-	// finishes the row without writing when a later event changed the status and the daemon did
-	// not write that event, so a set-back never writes over a move that came after the write it
-	// undoes: the owning architect's, or a person's (dispatch://INFRA-3178 R3). A row with zero,
-	// which an earlier release queued, writes as that release wrote it. That release decodes a
-	// payload strictly, so a rollback removes the key first (the way back of migration
-	// 20261120012547).
+	// names each case). A set-back never writes over a status change that came after that write and
+	// that the daemon did not make (a person's, the owning architect's, or a session's next status,
+	// which a set-back of its own answers): the workflow drops the row as it applies such a change's
+	// event (SupersededSetBacks), and before each write the runner reads the issue's events after
+	// ObservedSeq and finishes the row without writing when one of them is such a change, which
+	// covers a change whose event the daemon has not applied. A row with zero, which an earlier
+	// release queued, writes as that release wrote it, and the workflow drops none such. That
+	// release decodes a payload strictly, so a rollback removes the key first (the way back of
+	// migration 20261120012547).
 	ObservedSeq int64 `json:"observedSeq,omitempty"`
 }
 

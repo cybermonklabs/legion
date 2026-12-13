@@ -1,0 +1,121 @@
+diff --git a/packages/daemon/internal/admit/rank.go b/packages/daemon/internal/admit/rank.go
+index 98f5565..3c0f30d 100644
+--- a/packages/daemon/internal/admit/rank.go
++++ b/packages/daemon/internal/admit/rank.go
+@@ -5,6 +5,7 @@ import (
+ 	"fmt"
+ 	"slices"
+ 	"sync"
++	"time"
+ 
+ 	"github.com/jackc/pgx/v5"
+ 
+@@ -24,6 +25,9 @@ type rankReads struct {
+ 	journal     []rankInput
+ 	accepted    uint64
+ 	decision    *record.RankDecision
++	// pendingAt and outstandingAt are when the pending and the outstanding ask committed, which
++	// the rig's temporary rank read line names (RankAskedAt).
++	pendingAt, outstandingAt time.Time
+ }
+ 
+ // UseRankReads registers the reader's wake before Admission applies any facts.
+@@ -38,12 +42,21 @@ func (a *Admission) TakeRankAsk() (intake.RankAsk, bool) {
+ 		return intake.RankAsk{}, false
+ 	}
+ 	r.outstanding, r.pending = r.pending, intake.RankAsk{}
++	r.outstandingAt = r.pendingAt
+ 	ask := r.outstanding
+ 	ask.Returned, ask.Starting = slices.Clone(ask.Returned), slices.Clone(ask.Starting)
+ 	ask.Holding, ask.Waiting = slices.Clone(ask.Holding), slices.Clone(ask.Waiting)
+ 	return ask, true
+ }
+ 
++// RankAskedAt is when the ask TakeRankAsk last took committed. Only the rig's temporary rank read
++// line reads it (scripts/e2e/admission-pass-load-rank-reader.patch).
++func (a *Admission) RankAskedAt() time.Time {
++	a.rank.mu.Lock()
++	defer a.rank.mu.Unlock()
++	return a.rank.outstandingAt
++}
++
+ // RankDecision gives the last committed decision and its ask ID. Callers must not modify it.
+ func (a *Admission) RankDecision() (uint64, *record.RankDecision) {
+ 	a.rank.mu.Lock()
+@@ -90,7 +103,7 @@ func (a *Admission) askRank(ctx context.Context, ask intake.RankAsk) {
+ 			r.mu.Unlock()
+ 			return
+ 		}
+-		r.published, r.pending = ask.ID, ask
++		r.published, r.pending, r.pendingAt = ask.ID, ask, time.Now()
+ 		r.mu.Unlock()
+ 		if r.wake != nil {
+ 			r.wake()
+diff --git a/packages/daemon/internal/daemon/delivery_rank.go b/packages/daemon/internal/daemon/delivery_rank.go
+index 269a11a..21ded28 100644
+--- a/packages/daemon/internal/daemon/delivery_rank.go
++++ b/packages/daemon/internal/daemon/delivery_rank.go
+@@ -57,14 +57,20 @@ func (w *workflowRuntime) readDeliveryRank(ctx context.Context) {
+ 		if !time.Now().Before(retryRead) {
+ 			retryRead = time.Time{}
+ 			if ask, ok := w.admission.TakeRankAsk(); ok {
++				line := rankReadLine{ask: ask, asked: w.admission.RankAskedAt(), took: time.Now()}
+ 				read, heard := w.fetchWatchedDeliveryRank(ctx, ask, setProjects, subscribed)
++				line.fetch = time.Since(line.took)
+ 				subscribed = heard
+ 				id := fmt.Sprintf("delivery-rank:%s:%s:%d", ask.Project, w.bootID, ask.ID)
+ 				w.applyRankFact(ctx, id, read)
+-				if taken, _ := w.admission.RankDecision(); taken != ask.ID {
++				taken, _ := w.admission.RankDecision()
++				line.taken = taken == ask.ID
++				if !line.taken {
+ 					failures++
+-					retryRead = time.Now().Add(backoff.Wait(rankRetryBase, failures))
++					line.backoff = backoff.Wait(rankRetryBase, failures)
++					retryRead = time.Now().Add(line.backoff)
+ 				}
++				line.log(w.log, read, failures)
+ 				continue
+ 			}
+ 		}
+diff --git a/packages/daemon/internal/daemon/rank_read_line.go b/packages/daemon/internal/daemon/rank_read_line.go
+new file mode 100644
+index 0000000..a5ec28c
+--- /dev/null
++++ b/packages/daemon/internal/daemon/rank_read_line.go
+@@ -0,0 +1,35 @@
++package daemon
++
++import (
++	"log/slog"
++	"time"
++
++	"github.com/sjawhar/legion/daemon/internal/intake"
++)
++
++// The admission-pass load rig's temporary reading of the rank reader: one line for each ask
++// readDeliveryRank takes. Only the rig's builds carry it
++// (scripts/e2e/admission-pass-load-rank-reader.patch); the daemon's own sources never do.
++
++// rankReadMsg is the message of that line.
++const rankReadMsg = "delivery rank: a read (temporary)"
++
++// rankReadLine is one ask the reader took: the ask, when it committed (admit's RankAskedAt), when
++// the reader took it, the fetch's duration, whether admission took the answer, and the backoff
++// the reader kept before its next read where it did not.
++type rankReadLine struct {
++	ask     intake.RankAsk
++	asked   time.Time
++	took    time.Time
++	fetch   time.Duration
++	taken   bool
++	backoff time.Duration
++}
++
++// log writes the line once the read's fact applied, with the read's outcome (an answer, or the
++// reason it is unread) and the reader's failures after it.
++func (l rankReadLine) log(log *slog.Logger, read intake.RankDecisionRead, failures int) {
++	log.Info(rankReadMsg, "ask", l.ask.ID, "project", l.ask.Project, "asked", l.asked, "took", l.took,
++		"fetch_ms", l.fetch.Milliseconds(), "answered", read.Answer != nil, "unread", read.Unread,
++		"taken", l.taken, "failures", failures, "backoff_ms", l.backoff.Milliseconds())
++}
