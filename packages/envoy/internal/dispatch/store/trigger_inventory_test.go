@@ -140,14 +140,15 @@ func dispatchTriggers() []triggerListing {
 	}
 	// The question map's revisions: each table's triggers, by the events it writes on.
 	for table, events := range map[string][]string{
-		"artifact_versions": {"changed", "written"},
-		"artifacts":         {"changed", "deleted", "inserted"},
-		"asks":              {"changed", "written"},
-		"comments":          {"changed", "deleted"},
-		"document_blocks":   {"changed", "deleted", "inserted"},
-		"graph_nodes":       {"changed", "deleted", "inserted"},
-		"graph_tuples":      {"changed", "deleted", "inserted"},
-		"project_access":    {"changed", "written"},
+		"artifact_deletions": {"changed", "written"},
+		"artifact_versions":  {"changed", "written"},
+		"artifacts":          {"changed", "deleted", "inserted"},
+		"asks":               {"changed", "written"},
+		"comments":           {"changed", "deleted"},
+		"document_blocks":    {"changed", "deleted", "inserted"},
+		"graph_nodes":        {"changed", "deleted", "inserted"},
+		"graph_tuples":       {"changed", "deleted", "inserted"},
+		"project_access":     {"changed", "written"},
 	} {
 		for _, event := range events {
 			add(table, table+"_question_revisions_"+event, table+"_question_revisions", "question map")
