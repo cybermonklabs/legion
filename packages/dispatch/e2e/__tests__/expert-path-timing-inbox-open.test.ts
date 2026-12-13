@@ -741,7 +741,9 @@ test("joint uncertainty agrees with exhaustive eligibility and time assignments 
       estimated("optional-unknown", "unsupported", unknownAsset),
     ];
     const requiredUnknown = [estimated("required-unknown")];
-    let assignments = [Array.from({ length: 20 }, (_, i) => (i < slowCount ? 300 : 100))];
+    let assignments: number[][] = [
+      Array.from({ length: 20 }, (_, i) => (i < slowCount ? 300 : 100)),
+    ];
     for (const choices of [[100], [300], [0, 300]]) {
       assignments = assignments.flatMap((values) => [
         values,

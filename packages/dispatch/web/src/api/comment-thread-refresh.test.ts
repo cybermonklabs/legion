@@ -74,11 +74,12 @@ function eventOf(row: (typeof cases)[number]): DispatchEvent {
 for (const row of cases) {
   test(`${row.name} refreshes the focused comment thread and no unrelated thread`, async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const replies = row.members.map((id) => ({ id, reply_to: row.selected }));
     const before = {
       comment: { id: row.selected, reply_to: row.selected === "B" ? "A" : "B" },
-      replies: row.members.map((id) => ({ id, reply_to: row.selected })),
+      replies,
     } as CommentRead;
-    const after = { ...before, replies: [...before.replies, { id: "updated" }] } as CommentRead;
+    const after = { ...before, replies: [...replies, { id: "updated" }] } as CommentRead;
     const observer = new QueryObserver(client, {
       queryKey: ["comment", row.selected],
       initialData: before,

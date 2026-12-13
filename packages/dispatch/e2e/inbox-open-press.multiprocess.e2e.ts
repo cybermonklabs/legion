@@ -43,6 +43,7 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { DatadogRum } from "@datadog/browser-rum-slim";
 import type {
   Browser,
   BrowserContext,
@@ -156,10 +157,7 @@ declare global {
         }
       | undefined;
     __probeElements: (Element | null)[];
-    DD_RUM?: {
-      addAction: (name: string, context?: object) => void;
-      getInternalContext: () => { session_id?: string } | undefined;
-    };
+    DD_RUM?: DatadogRum;
   }
 }
 
