@@ -408,6 +408,33 @@ function alicePromotes(room: Room): void {
 }
 
 /**
+ * Alice deletes the first table's header row with a transaction that promotes no row, and table
+ * repair (`tableRepairPlugin`) makes the first body row the header in the transaction it appends.
+ */
+function aliceLeavesTheHeaderToRepair(room: Room): void {
+  const { view } = room.alice;
+  let at = -1;
+  view.state.doc.descendants((node, pos) => {
+    if (at < 0 && node.type.name === "table") at = pos;
+    return at < 0;
+  });
+  const table = view.state.doc.nodeAt(at);
+  const header = table?.firstChild;
+  if (table == null || header == null) throw new Error("the document holds no table");
+  const rows = table.content.cut(header.nodeSize);
+  const tr = view.state.tr.replaceWith(
+    at,
+    at + table.nodeSize,
+    table.type.create(table.attrs, rows, table.marks)
+  );
+  expect(tr.doc.nodeAt(at)?.firstChild?.type.name).toBe("table_row");
+  view.dispatch(tr);
+  const repaired = view.state.doc.nodeAt(at)?.firstChild;
+  expect(repaired?.type.name).toBe("table_header_row");
+  expect(repaired?.textContent).toBe(rows.firstChild?.textContent);
+}
+
+/**
  * An API write that retypes the first list into an ordered list whose items keep their block ids
  * and their paragraphs', the shape the server writes for a list-type replace, read from the
  * server as it stands.
@@ -510,6 +537,15 @@ describe("carries text typed into a body row a promotion took", () => {
     eachDelivery({ markdown: TABLE, replace: alicePromotes, type: typesRichRun, unit: "A1" }, [
       "the typing first",
     ]);
+  });
+});
+
+describe("carries text typed into a body row table repair promoted", () => {
+  eachDelivery({
+    markdown: TABLE,
+    replace: aliceLeavesTheHeaderToRepair,
+    type: typesKept,
+    unit: "A1",
   });
 });
 
