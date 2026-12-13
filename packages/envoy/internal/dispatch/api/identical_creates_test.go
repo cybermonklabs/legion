@@ -375,10 +375,12 @@ func TestIdenticalCreatesCallNoPolicyForEachRow(t *testing.T) {
 				}
 				var shape []byte
 				if mode == "force_generic_plan" {
-					// GENERIC_PLAN needs unbound parameters, not the extended protocol's bind values.
-					if err := tx.QueryRow(ctx, "explain (generic_plan,format json,verbose,costs off) "+stand.SQL, pgx.QueryExecModeSimpleProtocol).Scan(&shape); err != nil {
-						t.Fatal(err)
+					// pgx's parameter sanitization must not consume GENERIC_PLAN's placeholders.
+					results, err := tx.Conn().PgConn().Exec(ctx, "explain (generic_plan,format json,verbose,costs off) "+stand.SQL).ReadAll()
+					if err != nil || len(results) != 1 || len(results[0].Rows) != 1 || len(results[0].Rows[0]) != 1 {
+						t.Fatalf("explain the generic forced scan: %d results, %v", len(results), err)
 					}
+					shape = results[0].Rows[0][0]
 				} else {
 					if err := tx.QueryRow(ctx, "explain (format json,verbose,costs off) "+stand.SQL, stand.Args...).Scan(&shape); err != nil {
 						t.Fatal(err)
