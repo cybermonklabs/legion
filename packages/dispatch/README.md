@@ -16,6 +16,15 @@ feed keep the issue, Inbox, documents, and sidebar current.
 The issue outline keeps held content when a source refresh fails.
 A source read that fails before its first answer shows its own Retry.
 
+The Inbox keeps a row under the reader's focus or pointer when another read removes it from the list.
+This includes a priority change that puts the row outside the current filter.
+The row stays in its previous group until the reader moves away.
+A hand-on is made with Hand this question to, in the card's More actions menu.
+A successful Assign to me or hand-on removes the row only if it leaves the reader's list.
+A change the reader makes to the list's own filters, section, agent or view removes the row at once only if the new list excludes it, as typing in the search box does.
+These rules do not depend on whether another row shares the group.
+While a reading view hides the list, a pointer left over the old list row does not keep that row or view open.
+
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
 conversation and the Activity tab holds the issue's whole event history. The Spec document
@@ -68,12 +77,11 @@ Saving a comment edit in Threads rereads each open whole comment or ask thread c
 Other comment editors keep their existing comment-list refresh after saving.
 A check reads deferred result bodies only when its unfold draws result rows, not when a phone draws only the counted line.
 
-Title-only agent readers share one QueryCache listener per client and stable snapshots for the whole list and merged named rows.
-They create no query observers or polling registrations.
-Under a reference-read hold (`ReferenceReadsHeld`), such a reader reads the snapshot as it renders and adds no listener to it until the hold ends.
-On the new issue page, cached named rows override whole-list titles even when the whole read answered later.
-A named answer that omits a session leaves its whole-list title available to these title-only readers.
-Other surfaces take titles from the whole list alone, even after a new-page visit leaves named answers cached.
+Agent names use the shared registry's states read (`GET /api/v1/agents/states`) for the sessions and roles the page draws.
+The registry batches those names into the page's chunks, shared by text names, state marks and delivery recipients.
+A picker reads the full list only while open; the page's names use that list while it is open.
+Title-only readers follow the registry's cached titles without starting another read.
+Under a reference-read hold (`ReferenceReadsHeld`), a reader names nothing and follows no answer until the hold ends.
 Issue-page slots share a bounded cache of trees built from unchanged query answer references.
 Dashboard passes each named statement's server reading beside its excerpt, so revealing more waiting decisions does not parse that statement's markdown again.
 

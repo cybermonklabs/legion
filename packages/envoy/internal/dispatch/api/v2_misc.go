@@ -86,7 +86,7 @@ type agentsV2Query struct {
 // listAgentsV2 answers GET /api/v2/agents: one page of the list GET /api/v1/agents answers whole
 // (agentRows).
 func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
-	rows, ok := s.agentRows(w, r, namedSessions{})
+	rows, ok := s.agentRows(w, r)
 	if !ok {
 		return
 	}
@@ -251,7 +251,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"first. The number is read in the project the search is narrowed to where it names one; where it names "+
 	"several, it names that number's issue of each of them; and otherwise it is read in "+
 	"number_project, the project of the page the search was made from, which narrows nothing. A q of plain words "+
-	"matches an item holding any of them, and BM25 weighs a rare word above a common one; a q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches, which requires its other words too, and "+
+	"matches an item holding any of them, and BM25 weighs a rare word above a common one; a q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches, which offers what stands on either side of an OR as alternatives, requires together the words and phrases written side by side without OR, and excludes each -word and -\"phrase\", and "+
 	"the answer's query names the forms it read. project=<key>, repeatable, narrows every leg to those projects, with no default "+
 	"project; status= the status of the issue a row belongs to (a row with no issue matches none); author= the "+
 	"actor id that wrote the item a row names; from and to, RFC3339, from inclusive and to exclusive, when that "+

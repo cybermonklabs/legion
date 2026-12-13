@@ -159,7 +159,7 @@ function detailsAct(view: "spec" | "plan"): FirstLoadAct {
             ]),
             ...events,
             ...prReads,
-            "/api/v1/agents?id=legion-daemon%3ALAY",
+            "/api/v1/agents/states?id=issue-layout-planner&id=legion-daemon%3ALAY",
             `/api/v1/references?kind=blocked_by&to=dispatch%3A%2F%2F${seed.key}`,
           ];
           // Each drawn target names every answer it needs, including asks and the refused check.
@@ -173,7 +173,10 @@ function detailsAct(view: "spec" | "plan"): FirstLoadAct {
             reads,
             chainedReads: [
               { path: refused, after: events },
-              { path: "/api/v1/agents?id=legion-daemon%3ALAY", after: events },
+              {
+                path: "/api/v1/agents/states?id=issue-layout-planner&id=legion-daemon%3ALAY",
+                after: events,
+              },
               ...prReads.slice(1).map((path) => ({ path, after: [pull] })),
             ],
             paints: [

@@ -231,7 +231,10 @@ _E2E_UNREAD = ["*.md"]
 # What the browser legs read of this package, every file but _E2E_UNREAD's (the web app's build
 # inputs, :build_inputs, and every test file among them), and the files of other packages that
 # every target reads. :all_files and :build_inputs hold the guides too, so the legs' data
-# (:e2e_data) name this and neither of them.
+# (:e2e_data) name this and neither of them. Unlike _LANE_DATA, it keeps web/dist/**: the dist a
+# job's dashboard step builds before Bazel runs is a declared input of each browser leg, whose
+# digests Bazel records, and those digests bind the bytes this tree's server serves
+# (e2e/browser-consumption.ts, sourceBindingOf).
 filegroup(
     name = "e2e_inputs",
     srcs = glob(
@@ -573,6 +576,27 @@ filegroup(
         "web/src/**/*.tsx",
     ]),
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The web app's sources outside its tests, with the manifest and the TypeScript settings Bun reads
+# for them, which the count-filters HTTP driver (//packages/envoy/scripts:count_filters and its
+# typecheck) runs and compiles: it imports the Inbox's and the agents page's count rules from
+# web/src, so a change to them or to what they import reaches its two targets.
+filegroup(
+    name = "count_filters_reads",
+    srcs = glob(
+        [
+            "package.json",
+            "tsconfig*.json",
+            "web/src/**",
+            "web/tsconfig*.json",
+        ],
+        exclude = [
+            "**/*.test.ts",
+            "**/*.test.tsx",
+        ],
+    ),
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 # Files the step targets of //.github/ci/jobs read: the leg rows the browser job's merge reads,

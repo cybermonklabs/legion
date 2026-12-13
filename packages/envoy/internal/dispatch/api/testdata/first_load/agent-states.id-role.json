@@ -1,0 +1,47 @@
+{
+  "request": "GET /api/v1/agents/states?id=ses-planner&role=reviewer",
+  "as": "alice, signed in",
+  "headers": {"Dispatch-Trees": "1"},
+  "status": 200,
+  "etag": "\"3c85e58dc433a4e467aefd65f3b263c7ab5c36650875cb2de5f5c62a0a4f824f\"",
+  "body": {
+    "items": [
+      {
+        "session_id": "ses-planner",
+        "title": "Planner with no role",
+        "dir": "/work/ses-planner",
+        "machine_id": "pod-a",
+        "host": "pod-a",
+        "roles": [],
+        "capabilities": [
+          "aside",
+          "btw",
+          "steer"
+        ],
+        "state": "live",
+        "last_seen": null
+      },
+      {
+        "session_id": "ses-reviewer",
+        "title": "Reviewer and merger of FLD-1",
+        "dir": "/work/ses-reviewer",
+        "machine_id": "pod-a",
+        "host": "pod-a",
+        "roles": [
+          "reviewer",
+          "merger"
+        ],
+        "capabilities": [
+          "aside",
+          "btw",
+          "steer"
+        ],
+        "state": "live",
+        "last_seen": null
+      }
+    ],
+    "total": 2,
+    "limit": 100,
+    "offset": 0
+  }
+}
