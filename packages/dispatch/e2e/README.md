@@ -585,7 +585,9 @@ Every Graph `[data-decision-statements] a` must resolve from its owning row and 
 Decision cards remain allowed, and the provenance-free statement must have no shaping link.
 That check counts the `[data-decision-statements] a` links inside every row `nodeRow` matches for the statement, reads the count with `settledValue` (`e2e/settled.ts`) until two reads a poll apart agree, and compares the settled count with 0 in an ordinary `expect`.
 A link that stays drawn gives a stable nonzero count, which fails that comparison; the check does not wait for the count to fall to 0.
-The API attachment records the first admitted node with a canonical child as the erasure-control identity; isolated frontend controls must fail membership or placement for erasure, and provenance for an invented decision link, not setup.
+The `gv07-api-oracle` attachment records the first admitted node with a canonical child as `erasureCandidate` and the provenance-free statement's ID as `inventionTarget`.
+It declares both targets before capture so evidence tooling does not reselect them from fixture order or rendered words.
+Isolated frontend controls must fail membership or placement for erasure, and provenance for an invented decision link, not setup.
 
 `OR-17`'s read mark is a PUT, and the API client sends `Idempotency-Key` only with a POST or a PATCH (`goesUnderKey`, `web/src/api/client.ts`).
 `outline/read-dwell-success` reads the mark's key from the write store instead, with `watchStoredPuts` (`e2e/keyed-writes.ts`) installed after the hold, so the watcher reads the key before the hold takes the request.

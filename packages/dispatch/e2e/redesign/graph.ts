@@ -326,6 +326,7 @@ export const gv07: Scenario = async (page, source) => {
       paths: idPaths,
     })),
     erasureCandidate: erasureCandidate?.id,
+    inventionTarget: absent.id,
     serverPages: walk.map(({ cursor, comments_before, remaining }) => ({
       cursor,
       comments_before,
