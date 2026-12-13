@@ -222,6 +222,20 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 			r.testRecord = r.writeRecord(held.Session, "test")
 			r.rollbackRecord(claim.RoleTester, phase.Testing, "r-served-test-record")
 			r.rollbackReleaseCompletion(r.testerCall, claim.RoleTester, r.testRecord, phase.Reviewing, claim.RoleReviewer)
+			reviewerToken := r.token(claim.RoleReviewer)
+			// Native pacing precedes registration; a queued launch can outlast its registration bound.
+			if !testwait.Holds(testwait.Remaining(t), time.Second, func() bool {
+				select {
+				case <-r.twoTree.exited:
+					t.Fatalf("r-served-next-start: R exited before launching %s\n%s", reviewerToken, r.twoTree.logs.String())
+				default:
+				}
+				return slices.ContainsFunc(daemonMessages(t, r.twoTree.logs.String(), "supervise: launched"), func(line map[string]any) bool {
+					return line["claim"] == string(reviewerToken)
+				})
+			}) {
+				t.Fatalf("r-served-next-start: R never launched the reviewer its tester completion started\n%s", r.twoTree.logs.String())
+			}
 			r.heldTurn(claim.RoleReviewer, phase.Reviewing, r.reviewerCall)
 			r.rollbackDelivered(claim.RoleReviewer, phase.Reviewing)
 			reviewer := r.twoTree.pane(r.token(claim.RoleReviewer))
