@@ -8,20 +8,26 @@ import (
 	"testing"
 )
 
-// TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds HeldRows' IN-list source,
-// lifecycleIndexKinds, to the lifecycle lane's kinds: a kind added to or removed from one list and
-// not the other would make HeldRows read a different set of rows than the lane runs.
-func TestLifecycleIndexKindsAreTheLifecycleLanesKinds(t *testing.T) {
+// TestLifecycleIndexKindsAndUnindexedKindsAreTheLifecycleLanesKinds holds HeldRows' two branches
+// to the lifecycle lane: a kind added to the lane must join exactly one of them.
+func TestLifecycleIndexKindsAndUnindexedKindsAreTheLifecycleLanesKinds(t *testing.T) {
 	t.Parallel()
-	if !slices.Equal(lifecycleIndexKinds, laneKinds[LaneLifecycle]) {
-		t.Fatalf("lifecycleIndexKinds = %v, want the lifecycle lane's kinds %v", lifecycleIndexKinds, laneKinds[LaneLifecycle])
+	inventory := append(slices.Clone(lifecycleIndexKinds), lifecycleUnindexedKinds...)
+	for _, kind := range lifecycleUnindexedKinds {
+		if slices.Contains(lifecycleIndexKinds, kind) {
+			t.Fatalf("lifecycle kind %q is both indexed and unindexed", kind)
+		}
+	}
+	if !slices.Equal(inventory, laneKinds[LaneLifecycle]) {
+		t.Fatalf("indexed %v plus unindexed %v, want the lifecycle lane's kinds %v",
+			lifecycleIndexKinds, lifecycleUnindexedKinds, laneKinds[LaneLifecycle])
 	}
 }
 
 // TestLifecycleKindIndexMatchesTheCodeDefinition reads the partial index predicate of
-// outbox_project_kind_due from the database and compares it to the lifecycle kinds the code
-// defines in laneKinds[LaneLifecycle]. A new lifecycle kind added to the code but not to the
-// migration, or removed from the code but not from the migration, fails this test.
+// outbox_project_kind_due from the database and compares it to the indexed lifecycle kinds.
+// Its migration fixes the predicate, so a lifecycle kind added later belongs to
+// lifecycleUnindexedKinds.
 func TestLifecycleKindIndexMatchesTheCodeDefinition(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -47,13 +53,13 @@ func TestLifecycleKindIndexMatchesTheCodeDefinition(t *testing.T) {
 	}
 	sort.Strings(indexKinds)
 
-	codeKinds := make([]string, len(laneKinds[LaneLifecycle]))
-	for i, kind := range laneKinds[LaneLifecycle] {
+	codeKinds := make([]string, len(lifecycleIndexKinds))
+	for i, kind := range lifecycleIndexKinds {
 		codeKinds[i] = string(kind)
 	}
 	sort.Strings(codeKinds)
 
 	if !slices.Equal(indexKinds, codeKinds) {
-		t.Fatalf("outbox_project_kind_due predicate kinds differ from laneKinds[LaneLifecycle]:\n  index:  %v\n  code:   %v", indexKinds, codeKinds)
+		t.Fatalf("outbox_project_kind_due predicate kinds differ from lifecycleIndexKinds:\n  index:  %v\n  code:   %v", indexKinds, codeKinds)
 	}
 }

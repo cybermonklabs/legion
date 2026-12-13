@@ -493,6 +493,37 @@ func TestRunStopsInsideAPodGraceWhileItsBootReconcilesOrphans(t *testing.T) {
 	}
 }
 
+func TestAStopDuringTheHeldSettleEndsTheConsumersInsideThePodGrace(t *testing.T) {
+	t.Parallel()
+	natsURL := workflowNATS(t)
+	cfg := workflowConfig(t, natsURL)
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.workflowTokens = &workflowTokenRecorder{}
+	o.stopBudget = time.Second
+	held := startDaemonHeldAtSettle(t, cfg, o, quietLogger())
+	stream, err := workflowJetStream(t, natsURL).Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the Dispatch and wake consumers pulling beside the held settle before the stop", func() bool {
+		for _, kind := range []string{"dispatch", "wake"} {
+			consumer, err := stream.Consumer(t.Context(), "legion-go-"+cfg.Project+"-"+kind)
+			if err != nil || consumer.CachedInfo().NumWaiting == 0 {
+				return false
+			}
+		}
+		return true
+	})
+	took, stopped := stopWithin(t, held.d, held.logs, stopHangGuard(o.stopBudget))
+	t.Logf("the stop during settle returned in %s", took)
+	logsStopping(t, stopped)
+	neverStarted(t, held.logs.String())
+	neededNoBudget(t, stopped)
+	if lastBootStopped(t, cfg) == nil {
+		t.Fatal("the stop during settle left its boot unstamped")
+	}
+}
+
 // quietStop requires the stop to have logged nothing at WARN or ERROR: a rollout's stop cuts
 // decisions short by design, and the next boot takes their claims up.
 func quietStop(t *testing.T, stopLog string) {

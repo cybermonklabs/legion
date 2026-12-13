@@ -15,7 +15,7 @@ import (
 // sweepStall is a fake runtime whose periodic orphan sweep (grace orphanGrace) answers to no
 // context, as a Sandbox sweep whose cluster API takes the request and never answers it does. The
 // boot's own reconciliation (grace zero) passes through, so the daemon still starts. The sweep
-// runs in one of the goroutines supervision.stop waits for (supervision.start), and that wait is
+// runs in one of the goroutines supervision.stop waits for (supervision.settle), and that wait is
 // the one this test needs to outlast the stop's budget; the stall ends when the test does, so the
 // daemon this test leaves behind closes what it holds before the next test takes the shared NATS
 // server.

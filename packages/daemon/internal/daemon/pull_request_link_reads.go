@@ -110,8 +110,8 @@ func (w *workflowRuntime) readLink(ctx context.Context, issue, repo string, numb
 // request under that its link does not carry (readLink): the decoder matches a repository without
 // case, but NATS matches the subject Envoy publishes, which carries GitHub's spelling, with it. A
 // held set that names repo under that spelling already costs one atomic load. A publication
-// JetStream refuses leaves the set as it was, keeps repo for the next one (heardMissed) and wakes
-// the refresher's job that publishes it (republishHeard).
+// JetStream refuses leaves the set as it was and keeps repo for republishRepositories. Its own
+// wake avoids waiting for the late refresher's GitHub reads.
 func (w *workflowRuntime) hearGitHubSpelling(ctx context.Context, repo ghrepo.Repository) {
 	spelledAs := func(held *[]ghrepo.Repository) bool {
 		return held != nil && slices.Contains(*held, repo)
@@ -139,7 +139,7 @@ func (w *workflowRuntime) hearGitHubSpelling(ctx context.Context, repo ghrepo.Re
 		w.heardMissed = append(w.heardMissed, repo)
 		w.heardPending.Store(true)
 		wake(w.heardWake)
-		w.log.Warn("workflow: GitHub intake was not told GitHub's spelling of a linked repository, so the refresher publishes the whole heard set again",
+		w.log.Warn("workflow: GitHub intake was not told GitHub's spelling of a linked repository, so the subscription republisher publishes the whole heard set again",
 			"repo", repo.String(), "error", err)
 		return
 	}

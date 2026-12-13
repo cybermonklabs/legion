@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -17,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
-
-// These two tests are a check of their own (dispatch://INFRA-3589, check l2), and its negative
-// control runs them at the commit before that change. So they name only what that commit has:
-// the retry's delay and limit are literal durations here, and the log lines string literals.
 
 // releaseStore is the store over the rig's pool, for the release's own writes: the mark
 // (ReleaseIdleIssue), a role stop's record (ReleaseSuspendedClaim) and the cancel
@@ -163,12 +158,8 @@ func loggedLines(rig wakeRig, level, message string) []string {
 	return lines
 }
 
-// R3: a wake report that comes while a release has stopped the role's process and has not yet
-// recorded the claim as released is applied again every 30 seconds until the release ends, for
-// at most 15 minutes after the report. A cancelled release's queued start brings the role back
-// with no wake of its own, and a wake for a claim in no release is applied once. A wake taken
-// minutes after its report records the take's time as the resume's time, so the stuck rule does
-// not count the wait.
+// A listener wake accepted during a release takes effect once its claim is released. Its
+// deferred effect preserves the report's own bound and counts its resume from the take.
 func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -201,16 +192,12 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 			setClaimState(t, rig.pool, claim.RoleImplementer, "idle", "")
 			boundary := markRelease(t, st)
 
-			err := applyWake(rig, "wake", fact)
-			var later *intake.RetryLater
-			if !errors.As(err, &later) || later.After != 30*time.Second {
-				t.Fatalf("applying the wake during the release = %v, want a retry after 30s: the wake finds no released claim yet, and dropping it leaves the pod released", err)
+			deferred := acceptedDuringRelease(t, rig, "wake", fact)
+			if err := applyWake(rig, "wake", fact); err != nil {
+				t.Fatalf("applying the duplicate report = %v", err)
 			}
-			if !strings.Contains(later.Error(), "the "+tc.kind+" wake for "+name+" finds") {
-				t.Fatalf("retry = %v, want it to name the %s wake and its detail %q", later, tc.kind, name)
-			}
-			if processedEvent(t, rig.pool, "wake") {
-				t.Fatal("the retried wake is recorded as applied, want it unrecorded so its redelivery applies")
+			if rows := deferredWakeRows(t, rig.pool); len(rows) != 1 {
+				t.Fatalf("deferred listener wakes = %+v, want one after a duplicate report", rows)
 			}
 			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
 				t.Fatalf("supervise start rows = %+v, want none while the wake waits", starts)
@@ -219,13 +206,13 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 				t.Fatalf("pod resumes = %v, want none while the wake waits", resumes)
 			}
 
-			// The release records the claim as released, and the wake is delivered again.
+			// The release records the claim as released, and the outbox applies the saved wake.
 			setClaimState(t, rig.pool, claim.RoleImplementer, "suspended", "released")
 			if err := st.ReleaseSuspendedClaim(context.Background(), wakeProjectToken(t), "LEGION-208", wakeToken(t, claim.RoleImplementer), boundary); err != nil {
 				t.Fatalf("record the claim the release suspended: %v", err)
 			}
-			if err := applyWake(rig, "wake", fact); err != nil {
-				t.Fatalf("applying the redelivered wake = %v, want it applied", err)
+			if err := applyDeferredWake(t, rig, deferred); err != nil {
+				t.Fatalf("applying the deferred wake = %v, want it applied", err)
 			}
 			oneWake(t, rig.pool, claim.RoleImplementer, tc.kind, name)
 		})
@@ -323,11 +310,9 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 	})
 
 	// (k) A release whose workspace check declines it ends at the decline, which cancels it before
-	// any role stops (store.Store.DeclineIssueRelease). A wake report held while that release stood
-	// is applied at its next delivery, which comes at the bound, where a release still standing
-	// drops it: it finds the claim live in no release and does nothing more, as (e) does, with no
-	// retry and no warning that drops it. Its control is the first delivery, made while the release
-	// stands, which is retried.
+	// any role stops (store.Store.DeclineIssueRelease). A wake report accepted while that release
+	// stood is applied by its deferred effect at the bound: it finds the claim live in no release
+	// and only marks the message, with no warning that drops it.
 	t.Run("(k) a declined release ends, and the wake it held is applied", func(t *testing.T) {
 		rig := newWakeRig(t)
 		st := releaseStore(t, rig.pool)
@@ -337,10 +322,7 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 		markRelease(t, st)
 
 		fact := intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer", At: wakeAt, Report: "report-agent"}
-		var later *intake.RetryLater
-		if err := applyWake(rig, "wake", fact); !errors.As(err, &later) {
-			t.Fatalf("applying the wake while the release stands = %v, want a retry", err)
-		}
+		deferred := acceptedDuringRelease(t, rig, "wake", fact)
 		resume := func(_ claim.Token, role claim.Role, run store.IssueRun, _ store.DroppedWake) (store.IdleReleaseRow, error) {
 			row, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
 				Role: role, Generation: run.StartOf("LEGION-208", role)}, time.Now())
@@ -356,11 +338,9 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 			t.Fatalf("DeclineIssueRelease = %+v, %v; want the decline recorded and no resume: no role had stopped", declined, err)
 		}
 
-		// The next delivery comes at the bound, where a release still standing drops the wake: only
-		// the decline's end of the release keeps it.
 		rig.clock.now = wakeAt.Add(WakeHeldForRelease)
-		if err := applyWake(rig, "wake", fact); err != nil {
-			t.Fatalf("applying the held wake after the decline = %v, want it applied with no retry", err)
+		if err := applyDeferredWake(t, rig, deferred); err != nil {
+			t.Fatalf("applying the deferred wake after the decline = %v", err)
 		}
 		if !processedEvent(t, rig.pool, "wake") {
 			t.Fatal("the held wake is not recorded as applied after the decline, want it applied once")
@@ -380,11 +360,10 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 	// (k2) The workspace check's first attempt fails, and the role stop of the same pass runs: the
 	// implementer's claim is suspended as `released` and recorded on the mark. A later attempt of
 	// the check declines the release, and the decline queues the stopped role's resume, as a
-	// cancel does (store.Store.DeclineIssueRelease). A wake report held while the release stood is
-	// applied at its next delivery after the decline: it counts the role as coming back on that
-	// queued start and takes no second start, as (c) does. One start in all. Its controls are the
-	// first delivery, made while the release stands, which is retried, and the first attempt's
-	// decline, which fails and leaves the mark standing, so the role stop still acts.
+	// cancel does (store.Store.DeclineIssueRelease). The wake accepted while the release stood
+	// counts the role as coming back on that queued start and takes no second start. Its control
+	// is the first attempt's decline, which fails and leaves the mark standing, so the role stop
+	// still acts.
 	t.Run("(k2) a decline after a failed first check resumes the stopped role, and the wake it held takes no second start", func(t *testing.T) {
 		rig := newWakeRig(t)
 		st := releaseStore(t, rig.pool)
@@ -394,10 +373,7 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 		boundary := markRelease(t, st)
 
 		fact := intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer", At: wakeAt, Report: "report-agent"}
-		var later *intake.RetryLater
-		if err := applyWake(rig, "wake", fact); !errors.As(err, &later) {
-			t.Fatalf("applying the wake while the release stands = %v, want a retry", err)
-		}
+		deferred := acceptedDuringRelease(t, rig, "wake", fact)
 		resume := func(_ claim.Token, role claim.Role, run store.IssueRun, _ store.DroppedWake) (store.IdleReleaseRow, error) {
 			row, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
 				Role: role, Generation: run.StartOf("LEGION-208", role)}, time.Now())
@@ -434,8 +410,8 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 			t.Fatalf("supervise start rows after the decline = %+v, want the decline's one start of the implementer with no task", starts)
 		}
 
-		if err := applyWake(rig, "wake", fact); err != nil {
-			t.Fatalf("applying the held wake after the decline = %v, want it applied with no retry", err)
+		if err := applyDeferredWake(t, rig, deferred); err != nil {
+			t.Fatalf("applying the deferred wake after the decline = %v", err)
 		}
 		if !processedEvent(t, rig.pool, "wake") {
 			t.Fatal("the held wake is not recorded as applied after the decline, want it applied once")
@@ -576,16 +552,13 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 		// it waited for the release in that time.
 		report := wakeAt.Add(-(9*time.Minute + 30*time.Second))
 		fact := intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer", At: report, Report: "report-agent"}
-		var later *intake.RetryLater
-		if err := applyWake(rig, "wake", fact); !errors.As(err, &later) {
-			t.Fatalf("applying the wake during the release = %v, want a retry: the release has not recorded the claim", err)
-		}
+		deferred := acceptedDuringRelease(t, rig, "wake", fact)
 		setClaimState(t, rig.pool, claim.RoleImplementer, "suspended", "released")
 		if err := st.ReleaseSuspendedClaim(ctx, project, "LEGION-208", wakeToken(t, claim.RoleImplementer), boundary); err != nil {
 			t.Fatalf("record the claim the release suspended: %v", err)
 		}
-		if err := applyWake(rig, "wake", fact); err != nil {
-			t.Fatalf("applying the redelivered wake = %v, want it applied", err)
+		if err := applyDeferredWake(t, rig, deferred); err != nil {
+			t.Fatalf("applying the deferred wake = %v, want it applied", err)
 		}
 		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeAgentMessage, "session-implementer")
 

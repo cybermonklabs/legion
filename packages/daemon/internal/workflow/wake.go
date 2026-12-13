@@ -68,11 +68,10 @@ type Pods interface {
 	ClaimBySession(ctx context.Context, tx pgx.Tx, session string) (supervise.Claim, bool, error)
 	// ClaimInReleaseBySession and ClaimInReleaseByToken are the live claim a listener's report
 	// names while a release of its pod has not ended: a claim neither suspended, failed nor
-	// retired, whose issue's release mark still stands. They answer the claim, when the release
-	// was marked, and whether there is one. A wake that finds such a claim comes before the
-	// release records the claim as released, and is applied again (listenerWake).
-	ClaimInReleaseBySession(ctx context.Context, tx pgx.Tx, session string) (supervise.Claim, time.Time, bool, error)
-	ClaimInReleaseByToken(ctx context.Context, tx pgx.Tx, token string) (supervise.Claim, time.Time, bool, error)
+	// retired, whose issue's release mark still stands, with that mark. A report that finds such a
+	// claim is accepted and its wake deferred to the outbox (listenerWakeInRelease).
+	ClaimInReleaseBySession(ctx context.Context, tx pgx.Tx, session string) (store.ReleasingClaim, bool, error)
+	ClaimInReleaseByToken(ctx context.Context, tx pgx.Tx, token string) (store.ReleasingClaim, bool, error)
 	// StartQueued is whether the outbox holds a start of issue's role at generation that names
 	// no phase and waits for no slot, such as the start a cancelled release queues for each claim
 	// it suspended or the start a wake queues. The outbox resumes the role when that row runs, so
@@ -179,15 +178,15 @@ func PauseWakeRow(issue record.Issue, role claim.Role, pause int64) record.Super
 	return wakeRow(issue, role, pods.WakePause, "", pause, "")
 }
 
-// A wake report that finds its claim in a release that has not ended is applied again every
-// wakeRetryInRelease, until WakeHeldForRelease after the report's own time. That limit is longer
-// than INFRA's 610-second bound on a stop (runtime/sandbox), so a release that ends records the
-// claim inside it. A release that has not ended by then has a fault of its own, and the wake is
-// dropped with one warning (listenerWakeInRelease). WakeHeldForRelease is R3's bound on the
-// release too (dispatch://INFRA-3589): a teardown whose record of the release cannot be written
-// runs again until its first attempt at or past WakeHeldForRelease after the release's mark,
-// which finishes without that record and clears the mark in the transaction that settles the
-// wakes taken under it (internal/daemon's recordGivenUp and settleGivenUp).
+// A listener report that finds its claim in a release that has not ended is accepted, and its
+// deferred wake reads the release again every wakeRetryInRelease, until WakeHeldForRelease after
+// the report's own time. That limit is longer than INFRA's 610-second bound on a stop
+// (runtime/sandbox), so a release that ends records the claim inside it. A release that has not
+// ended by then has a fault of its own, and the wake is dropped with one warning (dropHeldWake).
+// WakeHeldForRelease bounds the release too: a teardown whose record of the release cannot be
+// written runs again until its first attempt at or past WakeHeldForRelease after the release's
+// mark, which finishes without that record and clears the mark in the transaction that settles
+// the wakes taken under it (internal/daemon's recordGivenUp and settleGivenUp).
 const (
 	wakeRetryInRelease = 30 * time.Second
 	WakeHeldForRelease = 15 * time.Minute
@@ -437,13 +436,11 @@ func retellWakeTask(kind, detail, task string, from, to WakeStop) (string, bool)
 // because the listener does not know which daemon owns a session and must not learn.
 //
 // A live claim whose pod a release is still taking makes the report wait for the release to end
-// (listenerWakeInRelease). Any other claim of that name the report marks for the message it
-// carried, in this transaction and whatever the claim's state (markMessage, dispatch://INFRA-5682
-// R1), so a wake of the claim that already waits in the pacing moves to the message queue. A
-// claim that is released is woken as well (listenerWakeReleased), and the start that wake queues
-// finds the claim marked. A role report that names a claim that is not released may still name the
-// architect of a tree root the tree's close took over, which the wake of a retro's finding brings
-// back while its tree takes it (retroWake).
+// in the outbox (listenerWakeInRelease), and so does any later report of a claim whose earlier
+// accepted report still waits there, so the claim's reports act in the order they came. Any other
+// claim of that name the report marks for the message it carried, in this transaction and
+// whatever the claim's state (markMessage), so a wake of the claim that already waits in the
+// pacing moves to the message queue, and wakes as wakeNamed says.
 //
 // The claim in a release is read first, and the claim of that name in any state only when there
 // is none. The two reads are two statements of one READ COMMITTED transaction, so a release can
@@ -471,12 +468,12 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 			detail = fact.Session
 		}
 	}
-	held, marked, found, err := readInRelease(ctx, tx, name)
+	held, found, err := readInRelease(ctx, tx, name)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if found {
-		return intake.Result{}, e.listenerWakeInRelease(ctx, tx, held, marked, kind, detail, fact)
+		return intake.Result{}, e.listenerWakeInRelease(ctx, tx, held, kind, detail, fact)
 	}
 	named, found, err := readNamed(ctx, tx, name)
 	if err != nil || !found {
@@ -484,16 +481,30 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 		// permanent processed mark for a report that did no work here.
 		return intake.Result{Unspent: err == nil && fact.Kind == intake.ListenerWakeFollowed}, err
 	}
+	pending, err := e.store.ListenerWakePending(ctx, tx, named.Issue, named.Token, 0)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if pending {
+		return intake.Result{}, e.deferListenerWake(ctx, tx, store.ReleasingClaim{Claim: named}, kind, detail, fact)
+	}
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
 		return intake.Result{}, err
 	}
+	return intake.Result{}, e.wakeNamed(ctx, tx, named, kind, detail)
+}
+
+// wakeNamed wakes the claim a report named once no release holds it: a released claim through
+// listenerWakeReleased, and the architect of a tree root the tree's close took over through the
+// wake of a retro's finding (retroWake), which only a role report brings back.
+func (e *Engine) wakeNamed(ctx context.Context, tx pgx.Tx, named supervise.Claim, kind, detail string) error {
 	switch {
 	case named.Released():
-		return intake.Result{}, e.listenerWakeReleased(ctx, tx, named, kind, detail)
-	case fact.Kind == intake.ListenerWakeRole:
-		return intake.Result{}, e.retroWake(ctx, tx, named)
+		return e.listenerWakeReleased(ctx, tx, named, kind, detail)
+	case kind == pods.WakeRoleMessage:
+		return e.retroWake(ctx, tx, named)
 	}
-	return intake.Result{}, nil
+	return nil
 }
 
 // markMessage marks the claim token for the message a listener's report carried, which has
@@ -523,25 +534,128 @@ func (e *Engine) listenerWakeReleased(ctx context.Context, tx pgx.Tx, released s
 	return err
 }
 
-// listenerWakeInRelease is a report that found held, a live claim whose issue's release mark,
-// marked then, still stands (Pods.ClaimInReleaseBySession, Pods.ClaimInReleaseByToken). A release
-// stops a role's process before it records the claim as released, and that record waits for the
-// stop to end. The report is then applied again after wakeRetryInRelease (intake.RetryLater,
-// Waiting): once the release records the claim, the report marks and wakes it, and once a cancel
-// ends the release, the report finds the claim live or its start queued, and marks it. A report
-// still in that gap WakeHeldForRelease after its own time drops its wake with one warning, once
-// the fact that drops it commits, and marks the claim as every other report marks the claim it
-// names (markMessage): the message still waits for the role, whatever wake brings it back.
-func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supervise.Claim, marked time.Time, kind, detail string, fact intake.ListenerWake) error {
-	deadline := fact.At.Add(WakeHeldForRelease)
-	if !e.now().Before(deadline) {
-		e.warnOnCommit(ctx, "wake: a wake that came during a release was dropped: the release did not end within 15 minutes of the report",
-			"issue", held.Issue, "role", held.Role, "kind", kind, "detail", detail, "report", fact.Report, "at", fact.At)
-		return e.markMessage(ctx, tx, held.Token, fact.At)
+// listenerWakeInRelease is a report that found held, a live claim whose issue's release mark still
+// stands. A release stops a role's process before it records the claim as released, and that
+// record comes from the outbox's run of the release. A report that waited for it in intake would
+// hold the wake consumer behind every release, so it is accepted here and its wake waits in the
+// outbox (deferListenerWake). A report already past its bound drops its wake (dropHeldWake).
+func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held store.ReleasingClaim, kind, detail string, fact intake.ListenerWake) error {
+	if e.pastReportBound(fact.At) {
+		pending, err := e.store.ListenerWakePending(ctx, tx, held.Claim.Issue, held.Claim.Token, 0)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return e.deferListenerWake(ctx, tx, held, kind, detail, fact)
+		}
+		return e.dropHeldWake(ctx, tx, held.Claim, kind, detail, fact.Report, fact.At)
 	}
-	return &intake.RetryLater{After: wakeRetryInRelease, Waiting: true, Err: fmt.Errorf(
-		"the %s wake for %s finds %s's %s in a release marked at %s; it is applied again until the release ends, at the latest until %s",
-		kind, detail, held.Issue, held.Role, marked.UTC().Format(time.RFC3339), deadline.UTC().Format(time.RFC3339))}
+	return e.deferListenerWake(ctx, tx, held, kind, detail, fact)
+}
+
+// pastReportBound is whether a report made at at has waited WakeHeldForRelease for its release.
+func (e *Engine) pastReportBound(at time.Time) bool {
+	return !e.now().Before(at.Add(WakeHeldForRelease))
+}
+
+// dropHeldWake drops a wake whose release outlasted its report's bound, with one warning once the
+// fact that drops it commits, and marks the claim as every other report marks the claim it names
+// (markMessage): the message still waits for the role, whatever wake brings it back.
+func (e *Engine) dropHeldWake(ctx context.Context, tx pgx.Tx, held supervise.Claim, kind, detail, report string, at time.Time) error {
+	e.warnOnCommit(ctx, "wake: a wake that came during a release was dropped: the release did not end within 15 minutes of the report",
+		"issue", held.Issue, "role", held.Role, "kind", kind, "detail", detail, "report", report, "at", at)
+	return e.markMessage(ctx, tx, held.Token, at)
+}
+
+// deferListenerWake enqueues report's wake in report's own transaction, so the report's processed
+// mark and its pending effect commit together, and leaves the message mark and the wake's take to
+// that effect (deferredListenerWake). A claim whose issue has no record, or no run, has nothing to
+// fence an effect on, and its released claim's wake would take nothing: it is only marked.
+func (e *Engine) deferListenerWake(ctx context.Context, tx pgx.Tx, held store.ReleasingClaim, kind, detail string, report intake.ListenerWake) error {
+	issue, err := e.store.Issue(ctx, tx, held.Claim.Issue)
+	if err != nil {
+		return err
+	}
+	if issue == nil || issue.GenerationOf("start", held.Claim.Role) == 0 {
+		return e.markMessage(ctx, tx, held.Claim.Token, report.At)
+	}
+	e.logOnCommit(ctx, "wake: a listener report is accepted and its wake waits in the outbox", "issue", issue.Key,
+		"role", held.Claim.Role, "kind", kind, "detail", detail, "report", report.Report, "release", held.Release)
+	return e.enqueue(ctx, tx, issue.Key, listenerWakeApply(held, *issue, kind, detail, report))
+}
+
+// listenerWakeApply is the one constructor of a deferred listener wake: the claim and release the
+// report resolved, the role-start run of issue, and the report as the listener made it.
+func listenerWakeApply(held store.ReleasingClaim, issue record.Issue, kind, detail string, report intake.ListenerWake) record.ListenerWakeApply {
+	wake := record.ListenerWakeApply{Claim: held.Claim.Token, Role: held.Claim.Role, Tree: held.Claim.Tree,
+		Generation: issue.GenerationOf("start", held.Claim.Role), Release: held.Release, MarkedAt: held.MarkedAt,
+		Report: report.Report, Kind: kind, Detail: detail, At: report.At}
+	if kind != pods.WakeRoleMessage {
+		wake.Session = report.Session
+	}
+	return wake
+}
+
+// deferredListenerWake applies a wake deferListenerWake accepted, reading its claim, run and
+// release again in this fact's own transaction. A wake of another run or tree, or of a session the
+// claim no longer holds, finishes stale with no effect. A release still standing, the one the
+// report met or a newer one, answers a wait, which the outbox's executor holds on the row, until
+// the report's own bound drops it. Otherwise the claim is marked and woken as a report's is
+// (wakeNamed), so wakeReleased's guards decide: a queued start or an open resume takes nothing, and
+// the start it queues carries its wake kind's fences.
+func (e *Engine) deferredListenerWake(ctx context.Context, tx pgx.Tx, fact intake.DeferredListenerWake) (intake.Result, error) {
+	if e.cfg.Pods == nil {
+		return intake.Result{}, nil
+	}
+	wake := fact.Wake
+	held, inRelease, err := e.cfg.Pods.ClaimInReleaseByToken(ctx, tx, string(wake.Claim))
+	if err != nil {
+		return intake.Result{}, err
+	}
+	current, found := held.Claim, inRelease
+	if !inRelease {
+		if current, found, err = e.cfg.Pods.ClaimByToken(ctx, tx, string(wake.Claim)); err != nil {
+			return intake.Result{}, err
+		}
+	}
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if stale := staleListenerWake(wake, current, found, issue); stale != "" {
+		e.logOnCommit(ctx, "wake: a deferred listener wake is stale and finishes with no effect", "issue", fact.Issue,
+			"role", wake.Role, "kind", wake.Kind, "report", wake.Report, "why", stale)
+		return intake.Result{}, nil
+	}
+	if inRelease {
+		if e.pastReportBound(wake.At) {
+			return intake.Result{}, e.dropHeldWake(ctx, tx, current, wake.Kind, wake.Detail, wake.Report, wake.At)
+		}
+		return intake.Result{}, &intake.RetryLater{After: wakeRetryInRelease, Waiting: true, Err: fmt.Errorf(
+			"the %s wake for %s finds %s's %s in a release marked at %s; it is applied again until the release ends, at the latest until %s",
+			wake.Kind, wake.Detail, current.Issue, current.Role, held.MarkedAt.UTC().Format(time.RFC3339),
+			wake.At.Add(WakeHeldForRelease).UTC().Format(time.RFC3339))}
+	}
+	if err := e.markMessage(ctx, tx, current.Token, wake.At); err != nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.wakeNamed(ctx, tx, current, wake.Kind, wake.Detail)
+}
+
+// staleListenerWake is why a deferred wake no longer reaches the recipient it was accepted for,
+// and "" while it does. A relaunch of the same session keeps the run, so it is not stale.
+func staleListenerWake(wake record.ListenerWakeApply, current supervise.Claim, found bool, issue *record.Issue) string {
+	switch {
+	case !found:
+		return "its claim is gone"
+	case issue == nil:
+		return "its issue has no record"
+	case current.Tree != wake.Tree || issue.GenerationOf("start", wake.Role) != wake.Generation:
+		return "its run ended"
+	case wake.Session != "" && current.Session != wake.Session:
+		return "its session was replaced"
+	}
+	return ""
 }
 
 // wakeOnSettlement wakes a released pod on a CI settlement the daemon records for the head of its

@@ -142,21 +142,26 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	// (idleRigSendDuringTheStop). The send route reported the wake at once, before the release
 	// recorded the claim as released. The listener's own report of the stored copy came
 	// idleRigAgentWait after the send, while the stop was still held, so it too came before the
-	// release recorded the claim. Each report waits for the release and is applied again, and
-	// the pod comes back once. A daemon that dropped a wake that came during a release would drop
-	// both, and the pod would not come back for the message.
+	// release recorded the claim. Each report is accepted with a deferred wake that the outbox
+	// applies once the release ends, and the pod comes back once. A daemon that dropped a wake that
+	// came during a release would drop both, and the pod would not come back for the message.
 	t.Run("AWakeDuringAHeldStopBringsThePodBackOnce", func(t *testing.T) {
 		issue := rig.issue(idleRigHeldStop)
 		session := rig.session(issue)
 		rig.awaitResumed(issue, 2)
 		rig.awaitTask(issue, "The wake is a message somebody sent to your session ("+session+")")
-		// The daemon logged the wait, with an error that names the session and the issue whose
-		// release the wake waited for (workflow's listenerWakeInRelease).
+		// The daemon accepted the wake while the release still stopped the role (workflow's
+		// listenerWakeInRelease), and intake sent no report of it back.
+		if accepted := rig.loggedWhere("wake: a listener report is accepted and its wake waits in the outbox", func(entry map[string]any) bool {
+			return entry["issue"] == issue.key && entry["detail"] == session
+		}); accepted == 0 {
+			t.Errorf("the daemon logged no accepted wake for %s, want at least one: the wake came while the release still stopped the role", session)
+		}
 		if waited := rig.loggedWhere("an intake fact waits and is applied again after its delay", func(entry map[string]any) bool {
 			reason := fmt.Sprint(entry["error"])
 			return strings.Contains(reason, session) && strings.Contains(reason, issue.key)
-		}); waited == 0 {
-			t.Errorf("the daemon logged no wait for the wake of %s, want at least one: the wake came while the release still stopped the role", session)
+		}); waited != 0 {
+			t.Errorf("intake sent the wake of %s back %d times, want none: the accepted wake waits in the outbox", session, waited)
 		}
 		// The wake was taken after the release recorded the claim as released: its resume is
 		// recorded against that release (store.TakePodWake), and a wake taken before the

@@ -56,6 +56,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"RetroReport":               RetroReport{Issue: issue},
 		"RetroBoundEnded":           RetroBoundEnded{Issue: issue},
 		"PodBackstopDue":            PodBackstopDue{Issue: issue},
+		"DeferredListenerWake":      DeferredListenerWake{Issue: issue},
 		"WorkerSilent":              WorkerSilent{Issue: issue},
 		"WorkerBackgroundStalled":   WorkerBackgroundStalled{Issue: issue},
 	}

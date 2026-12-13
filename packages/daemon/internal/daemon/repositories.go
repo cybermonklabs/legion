@@ -981,9 +981,9 @@ func (r *retrying) ran(retry bootprobe.Retry) {
 // isDue is whether at, a job's due time, has come by now; a zero at never does.
 func isDue(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 
-// refreshRepositories is the refresher: one goroutine that runs eight jobs until ctx ends, each
-// started by its own cause, and none of them a read of a repository mapping, which Dispatch
-// keeps for no daemon any longer.
+// refreshRepositories runs the repository reads after the settle. Subscription repair runs
+// separately in republishRepositories so a refused filter update does not wait for the settle or
+// for a GitHub read.
 //
 //  1. The boot's preparation of the repositories the records name (prepareAtStart), once, as it
 //     starts.
@@ -999,8 +999,7 @@ func isDue(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 //     recovery has release waits to tell, the wait is cut to the time left to reads().holdBound,
 //     or to none once that time is up, until a run begins past the bound; recoveryHoldLeft's doc
 //     has the rule. Such a cut wait does not move the backoff on.
-//  4. The heard set published again (republishHeard), at once when a record's own consumer update
-//     was refused (hearRecorded, heardWake), and on reads().retry while it fails (heardPending).
+//  4. Subscription repair runs separately in republishRepositories, beside intake.
 //  5. A held default branch read again (rereadHeldBranches), at the end of each rate limit a
 //     default branch was held through (heldThroughLimit, heldWake).
 //  6. The live records read again (refreshLive), at the commit of each write that can change them
@@ -1024,7 +1023,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 	}
 	w.prepareAtStart(ctx)
 	retry := w.reads().retry
-	var reread, recovery, heard, live, follow, listedWrites retrying
+	var reread, recovery, live, follow, listedWrites retrying
 	liveFailed := false
 	for {
 		now := time.Now()
@@ -1032,7 +1031,6 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		reread.stand(len(bad) != 0, now, retry)
 		unread := append(w.recoveringReasons(), w.unreadReasons()...)
 		recovery.stand(len(unread) != 0, now, retry)
-		heard.stand(w.heardPending.Load(), now, retry)
 		live.stand(liveFailed, now, retry)
 		owed := w.followReasons()
 		follow.stand(len(owed) != 0, now, retry)
@@ -1043,7 +1041,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		}
 		heldAt := w.heldDue()
 		var next time.Time
-		for _, at := range []time.Time{reread.due, recoverAt, heard.due, live.due, heldAt, follow.due, listedWrites.due} {
+		for _, at := range []time.Time{reread.due, recoverAt, live.due, heldAt, follow.due, listedWrites.due} {
 			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 				next = at
 			}
@@ -1061,8 +1059,6 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 			// A default branch was held through a rate limit: the next turn arms job 5's clock.
 		case <-w.recoverWake:
 			w.recoverRepositories(ctx)
-		case <-w.heardWake:
-			_ = w.republishHeard(ctx)
 		case <-w.liveWake:
 			liveFailed = w.refreshLive(ctx) != nil
 		case <-w.followWake:
@@ -1085,10 +1081,6 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 					recovery.ran(retry)
 				}
 			}
-			if isDue(heard.due, now) {
-				_ = w.republishHeard(ctx)
-				heard.ran(retry)
-			}
 			if isDue(live.due, now) {
 				liveFailed = w.refreshLive(ctx) != nil
 				live.ran(retry)
@@ -1110,8 +1102,41 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 	}
 }
 
-// republishHeard is the refresher's fourth job: it publishes the whole heard set again after
-// JetStream refused an update a repository the daemon works asked for (heardPending, hearOrPend).
+// republishRepositories repairs subscriptions beside intake, without waiting for repository
+// preparation or recovery to finish their GitHub reads.
+func (w *workflowRuntime) republishRepositories(ctx context.Context) {
+	retry := w.reads().retry
+	var heard retrying
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	timer.Stop()
+	if w.heardPending.Load() {
+		_ = w.republishHeard(ctx)
+	}
+	for {
+		heard.stand(w.heardPending.Load(), time.Now(), retry)
+		var due <-chan time.Time
+		if !heard.due.IsZero() {
+			timer.Reset(time.Until(heard.due))
+			due = timer.C
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.heardWake:
+			timer.Stop()
+			if w.heardPending.Load() {
+				_ = w.republishHeard(ctx)
+			}
+		case <-due:
+			_ = w.republishHeard(ctx)
+			heard.ran(retry)
+		}
+	}
+}
+
+// republishHeard publishes the whole heard set again after JetStream refused an update a
+// repository the daemon works asked for (heardPending, hearOrPend).
 // The set is every repository the records name (heardRepositories), read in a read-only
 // transaction of its own, with every repository the held set names and every one whose own update
 // was refused (heardMissed), so a publication adds and never takes away: the records are never
@@ -1123,8 +1148,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 // the stream answered slowly (INFRA-3169). It holds heardMu for both steps, the lock every write of
 // the held set takes (hearRepository), so a recording whose repository the snapshot missed adds it
 // after this publication and is never narrowed away by it. It clears heardPending once the
-// publication applies, and a failure is logged and left pending, for the refresher to run it again
-// on reads().retry.
+// publication applies, and a failure is logged and left pending for republishRepositories.
 func (w *workflowRuntime) republishHeard(ctx context.Context) error {
 	w.heardMu.Lock()
 	defer w.heardMu.Unlock()
@@ -2155,9 +2179,7 @@ func (w *workflowRuntime) heardAtBoot(ctx context.Context) ([]ghrepo.Repository,
 // changes nothing here; the boot's own set covers it (heardAtBoot).
 //
 // A consumer update JetStream refuses leaves the record as it is, marks the heard set pending
-// (heardPending) and wakes the refresher's fourth job, which publishes the set whole
-// (republishHeard): nothing inside the transaction can fail on it, so no JetStream trouble rolls
-// an admission back.
+// (heardPending) and wakes republishRepositories: JetStream trouble must not roll admission back.
 func (w *workflowRuntime) hearRecorded(ctx context.Context, recorded string) {
 	if recorded == "" || !store.CommitScoped(ctx) {
 		return
@@ -2176,7 +2198,7 @@ func (w *workflowRuntime) hearRecorded(ctx context.Context, recorded string) {
 
 // hearOrPend has GitHub intake hear repo (hearRepository), and where JetStream refuses the update,
 // keeps repo for the next publication of the whole set (heardMissed), marks the set pending
-// (heardPending) and wakes the refresher's fourth job, which publishes it (republishHeard).
+// (heardPending) and wakes republishRepositories.
 func (w *workflowRuntime) hearOrPend(ctx context.Context, repo ghrepo.Repository) {
 	if err := w.hearRepository(ctx, repo); err != nil {
 		w.heardMu.Lock()
@@ -2184,7 +2206,7 @@ func (w *workflowRuntime) hearOrPend(ctx context.Context, repo ghrepo.Repository
 		w.heardMu.Unlock()
 		w.heardPending.Store(true)
 		wake(w.heardWake)
-		w.log.Warn("workflow: GitHub intake was not told of a repository the daemon works, so the refresher publishes the whole heard set again",
+		w.log.Warn("workflow: GitHub intake was not told of a repository the daemon works, so intake publishes the whole heard set again",
 			"repo", repo.String(), "error", err)
 	}
 }
@@ -2241,6 +2263,11 @@ func (w *workflowRuntime) hearRepository(ctx context.Context, repo ghrepo.Reposi
 // consumers it opened). It is called under no transaction of the pool: the call reaches JetStream
 // and, for a durable consumer that is missing, the pool itself (INFRA-3169).
 func (w *workflowRuntime) updateSubscription(ctx context.Context, repositories []ghrepo.Repository) error {
+	if w.beforeSubscriptionUpdate != nil {
+		if err := w.beforeSubscriptionUpdate(ctx, repositories); err != nil {
+			return err
+		}
+	}
 	if w.setRepositories != nil {
 		return w.setRepositories(ctx, repositories)
 	}

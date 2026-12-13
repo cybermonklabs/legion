@@ -2953,6 +2953,15 @@ const (
 	ListenerWakeReady    = "listener_ready"
 )
 
+// DeferredListenerWake uses its outbox row's identity, not the already-accepted source report's.
+// Its mark and fenced effect commit together, so a failed row finish can replay it safely.
+type DeferredListenerWake struct {
+	Issue string
+	Wake  record.ListenerWakeApply
+}
+
+func (f DeferredListenerWake) namedIssue() (string, bool) { return f.Issue, true }
+
 // PodBackstopDue is one armed backstop of a released pod coming due (the pod_wake_backstops row
 // at its due_at): the phase worker it names is woken whatever else did or did not happen since
 // the release. It is never decoded from an event — the daemon's own pass reads the due rows and

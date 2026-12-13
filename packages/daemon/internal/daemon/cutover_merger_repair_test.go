@@ -75,9 +75,8 @@ const cutoverOldContract = 68
 // cutoverStoredSeq is the Dispatch sequence each issue of the old record stores. liveDispatch's
 // listing answers every issue at sequence 1, which is below it, so admission's boot reconcile
 // neither applies a listed issue (applySummary passes over a summary older than the record) nor
-// holds one for the Dispatch consumer (it holds only a summary ahead of the record). A held key
-// would stop every admission pass until that consumer caught up, and the consumers start only
-// after the repair.
+// holds one for the Dispatch consumer (it holds only a summary ahead of the record). The repair
+// precedes intake's start beside the settle, so a held key could not be released during the repair.
 const cutoverStoredSeq = 5
 
 // cutoverWait bounds each wait of this test on the daemon's own work after its boot: a launch, a

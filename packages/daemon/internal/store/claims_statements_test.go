@@ -346,11 +346,11 @@ func fixtureRows(t *testing.T) []planRow {
 			return err
 		})),
 		one("internal/store PodRecords.ClaimInReleaseBySession 1", scans(bySession(1), release), tx(func(ctx context.Context, tx pgx.Tx, f *planFixture) error {
-			_, _, _, err := records(f).ClaimInReleaseBySession(ctx, tx, "ses-45a")
+			_, _, err := records(f).ClaimInReleaseBySession(ctx, tx, "ses-45a")
 			return err
 		})),
 		one("internal/store PodRecords.ClaimInReleaseByToken 1", scans(byTokenScan(), release), tx(func(ctx context.Context, tx pgx.Tx, f *planFixture) error {
-			_, _, _, err := records(f).ClaimInReleaseByToken(ctx, tx, "legion-legion-legion-45-implementer")
+			_, _, err := records(f).ClaimInReleaseByToken(ctx, tx, "legion-legion-legion-45-implementer")
 			return err
 		})),
 		one("internal/store ReadPhaseCompletion 1", byToken(), func(ctx context.Context, f *planFixture) error {

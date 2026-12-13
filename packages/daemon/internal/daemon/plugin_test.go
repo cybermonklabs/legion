@@ -72,7 +72,7 @@ func pluginTestLocator(token claim.Token) *runtime.Locator {
 // A claim re-adopted at boot on another plugin contract than the daemon's own — recorded 0, as
 // every claim is at the first boot on this release, or an earlier daemon's own number — is
 // relaunched at once onto the current plugin, charged nothing, through the boot pass
-// (refreshStalePlugins) supervision.start runs before any unfinished launch. Driven through a real
+// (refreshStalePlugins) supervision.settle runs before any unfinished launch. Driven through a real
 // daemon boot over claims seeded in the store first (seedWorkflowTree), since what this pins is what
 // the daemon's own boot does with claims it loaded from the store itself.
 func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *testing.T) {
@@ -361,7 +361,7 @@ func TestBootLeavesALaunchingClaimToItsRegistration(t *testing.T) {
 // would ever take it off. It is left suspended, as the lane leaves every claim with no process
 // to replace (supervise's refreshPlugin reads HoldsCapability).
 //
-// The negative controls are one each: the de-round pass dropped from supervision.start, which
+// The negative controls are one each: the de-round pass dropped from supervision.settle, which
 // leaves both rounds standing, and the refresh pass's skip put back to `c.UpdateRound != ""`,
 // which leaves the live claim unrefreshed at this boot. Both are read where this test asks for the
 // round and the resume.
