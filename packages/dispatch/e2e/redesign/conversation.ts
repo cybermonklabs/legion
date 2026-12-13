@@ -101,7 +101,12 @@ export const cv04: Scenario = async (page, source) => {
 
 export const cv05: Scenario = async (page, source) => {
   const fixture = await source.load("ordinary");
-  assertUniqueRendererIds(fixture.statements);
+  const shaped = fixture.statements[0];
+  const decision = fixture.decisions[0];
+  if (shaped === undefined || decision === undefined) {
+    throw new Error("ordinary fixture requires a shaped statement and its decision");
+  }
+  assertUniqueRendererIds([...fixture.statements, ...fixture.decisions]);
   await openView(page, fixture, "conversation");
   await expect(
     row(page, fixture.asks[0]?.id ?? ""),
@@ -121,6 +126,21 @@ export const cv05: Scenario = async (page, source) => {
   ).toHaveCount(0);
   for (const view of ["spec", "verification", "graph"] as const) {
     await openView(page, fixture, view);
+    if (view === "graph") {
+      const card = nodeRow(page, decision).locator("[data-decision-card]");
+      await expect(card, "Graph draws its shaping decision card before checks run").toHaveCount(1);
+      const statementLink = card.locator("[data-decision-statements] a").first();
+      const expectedLabel = shaped.words.replace(/\s+/g, " ").trim();
+      await expect(
+        statementLink,
+        "Graph decision card resolves its linked statement label before checks run"
+      ).toHaveText(expectedLabel, { useInnerText: true });
+      await source.record("cv-05-graph-decision-readiness", {
+        decision: decision.id,
+        resolvedChars: expectedLabel.length,
+        statement: shaped.id,
+      });
+    }
     for (const statement of fixture.statements)
       await expect(nodeRow(page, statement)).toHaveCount(1);
   }

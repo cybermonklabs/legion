@@ -751,6 +751,10 @@ The current frontend still requires `[data-ask-body]` and forbids `[data-decisio
 `CV-01`, `CV-04` and `DI-03` keep their strict shared-ask packet and radio selectors on both frontends.
 They never map to the base's private option buttons.
 
+`CV-05` waits for the Graph decision card's linked statement to resolve before its row checks, because the initial raw directive is not a readiness witness for that card.
+Checking that resolved card does not prove that no raw directive appeared while loading or that the page stayed within its layout-shift budget.
+Those product checks need a cold-page observation, not a wait for the final text.
+
 `SP-01` and `SP-03` read a statement's shaping decision, on the current frontend, in the one `[data-spec-item]` whose own row is the statement (`specItem`, `e2e/redesign/page.ts`).
 Their shared `expectSpecItem` guard requires that item to be unique.
 Inside that item they read the `[data-spec-decision]` packet whose `[data-spec-source]` names the decision's node, so a packet of another item does not count; the packet must also be unique.
