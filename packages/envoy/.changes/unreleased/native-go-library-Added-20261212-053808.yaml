@@ -19,9 +19,12 @@ body: |-
   and moves a position only after the host's durable record holds the copy,
   writes a move that handles nothing, a passed marker, a read's end or a moved
   watermark, with outcome `accounted`, reports gaps as gaps, dead-letters a
-  permanent refusal before its position moves, delivers a held role's copies
-  in stored order with ordered role receipts, and retires every context of a
-  session that ends.
+  permanent refusal before its position moves, and waits at a newer envelope
+  format without a receipt, position advance or dead letter, counting it and
+  telling `Host.WaitsForNewerReader` once per stored copy in a session.
+  Reconnects do not repeat that notice; a new session reports it again.
+  It delivers a held role's copies in stored order with ordered role receipts,
+  and retires every context of a session that ends.
   Each context change, a registration, a follow, an unfollow or a retirement,
   draws one change id of 128 bits from the session's random source and keeps
   it for every retry, a lost answer, an `unavailable`, a reconnect, a recovery

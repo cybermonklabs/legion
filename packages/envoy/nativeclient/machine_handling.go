@@ -31,7 +31,9 @@ func (m *Machine) pump(c *contextState, now time.Time) {
 			}
 		}
 		m.pumpRoles(c, now)
-		m.sendRead(c, now)
+		if !c.formatWaiting {
+			m.sendRead(c, now)
+		}
 		m.sendChange(c, now)
 	} else if c.retiring != nil {
 		for c.idle() && len(c.notices) > 0 {
@@ -41,8 +43,16 @@ func (m *Machine) pump(c *contextState, now time.Time) {
 	m.sendDeadLetter(c, now)
 }
 
-// next takes one step of the context's work, and says whether it took one.
+// next takes one step of the context's work, and says whether it took one. A context parked on a
+// newer-format copy still takes its notices: a gap the machine learned, a registration answer.
 func (m *Machine) next(c *contextState, now time.Time) bool {
+	if c.formatWaiting {
+		if c.idle() && len(c.notices) > 0 {
+			m.takeNotice(c, now)
+			return true
+		}
+		return false
+	}
 	state := entryLive
 	if c.reading {
 		state = entryChained
@@ -158,6 +168,11 @@ func (m *Machine) takeLive(c *contextState, i int) {
 func (m *Machine) handle(c *contextState, e *entry) {
 	switch e.frame.Item.Type {
 	case native.ItemTypeCopy:
+		if e.newer != nil {
+			c.formatWaiting = true
+			m.newerFormat(c, e.newer)
+			return
+		}
 		if e.refusal != nil {
 			m.refuse(c, e)
 			return
@@ -183,6 +198,10 @@ func (m *Machine) handle(c *contextState, e *entry) {
 func (m *Machine) replay(c *contextState, i int) {
 	e := c.buf[i]
 	c.remove(i)
+	if e.newer != nil {
+		m.newerFormat(c, e.newer)
+		return
+	}
 	c.tickets++
 	c.item = &item{ticket: c.tickets, copy: e.copy}
 	m.emit(Deliver{Context: c.id, Ticket: c.tickets, Copy: *e.copy})

@@ -480,3 +480,264 @@ func TestAReplayFrameReachesTheHostAsAReplayAndMovesNoPosition(t *testing.T) {
 		t.Fatalf("delivered %+v, want live copy 6 by its predecessor after the replay", d.Copy)
 	}
 }
+
+func TestEnvelopeFormatsDeliverRefuseOrWaitInOrder(t *testing.T) {
+	t.Parallel()
+	body := envelopeBody(t, 4)
+	for _, tc := range []struct {
+		name string
+		body []byte
+		want string
+	}{
+		{"absent", body, "deliver"},
+		{"format 1", append([]byte(`{"format":1,`), body[1:]...), "deliver"},
+		{"malformed format 1", append([]byte(`{"format":1,"source_session":null,`), body[1:]...), "refuse"},
+		{"format 2", []byte(`{"format":2,"event_id":false}`), "wait"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, activatedAt(3))
+			id := r.connect(5).Request.RequestID
+			header := copyHeader(t, r.mailbox, streamA, 4)
+			effects := r.live(serviceFrame(t, header, r.mailbox, 4, streamA, id, 3, tc.body))
+			switch tc.want {
+			case "deliver":
+				d := one[nativeclient.Deliver](t, effects)
+				if d.Copy.MailboxSeq != 4 || d.Copy.Envelope.Format != 1 {
+					t.Fatalf("delivered %+v, want copy 4", d.Copy)
+				}
+				none[nativeclient.SendDeadLetter](t, effects)
+				r.handled(effects)
+			case "refuse":
+				dl := wantDeadLetter(t, effects, 4, nativeclient.CountEnvelopeRefused, "malformed envelope")
+				w := one[nativeclient.WritePosition](t, r.deadLettered(dl))
+				if w.Position.MailboxSeq != 4 || w.Position.ReadSeq != 4 || w.Position.Outcome != native.OutcomeRefused || w.Position.SourceSeq != 3 {
+					t.Fatalf("position %+v, want refusal at 4 with source position 3", w.Position)
+				}
+				r.written(w.Write)
+			case "wait":
+				none[nativeclient.Deliver](t, effects)
+				none[nativeclient.SendDeadLetter](t, effects)
+				none[nativeclient.SendReceipt](t, effects)
+				none[nativeclient.WritePosition](t, effects)
+				if c := one[nativeclient.Count](t, effects); c.Reason != nativeclient.CountNewerFormat || c.Detail != "2" {
+					t.Fatalf("count %+v, want newer_format with detail 2", c)
+				}
+				notice := one[nativeclient.WaitsForNewerReader](t, effects)
+				want := nativeclient.NewerFormatCopy{
+					Session: session, MailboxSubject: r.mailbox, MailboxSeq: 4, MailboxStreamID: streamA,
+					PublicationDigest: header[native.HeaderPublicationDigest][0],
+					Origin:            native.Origin{Subject: originTopic, Project: "INFRA"}, Format: 2,
+				}
+				if notice.Context != r.ctx || notice.Copy != want {
+					t.Fatalf("notice %+v, want context %s and %+v", notice, r.ctx, want)
+				}
+			}
+			effects = r.live(r.catchCopy(id, r.mailbox, 5, 4))
+			effects = append(effects, r.readDone(id, 5, 5)...)
+			if tc.want == "wait" {
+				none[nativeclient.Deliver](t, effects)
+				none[nativeclient.SendDeadLetter](t, effects)
+				none[nativeclient.SendReceipt](t, effects)
+				none[nativeclient.WritePosition](t, effects)
+				none[nativeclient.WaitsForNewerReader](t, effects)
+				wantCounts(t, effects)
+				if v := r.view(); v.MailboxSeq != 3 || v.ReadSeq != 3 || v.AccountedSeq != 3 {
+					t.Fatalf("view %+v, want copy 4 to block progress at 3", v)
+				}
+			} else if d := one[nativeclient.Deliver](t, effects); d.Copy.MailboxSeq != 5 {
+				t.Fatalf("delivered %+v, want copy 5 after copy 4", d.Copy)
+			}
+		})
+	}
+}
+
+func TestNewerFormatWaitIsOncePerMachineAcrossReconnects(t *testing.T) {
+	t.Parallel()
+	newReader := func() *rig {
+		return newRig(t, activatedAt(3), func(cfg *nativeclient.Config) { cfg.BufferFrames = 1 })
+	}
+	r := newReader()
+	r.settle()
+	future := r.liveCopy(4, 3)
+	future.data = []byte(`{"format":2}`)
+	effects := r.live(future)
+	one[nativeclient.WaitsForNewerReader](t, effects)
+	wantCounts(t, effects, nativeclient.CountNewerFormat)
+	effects = r.live(r.liveCopy(5, 4))
+	effects = append(effects, r.live(r.liveCopy(6, 5))...)
+	effects = append(effects, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat))...)
+	effects = append(effects, r.fire(nativeclient.TimerCatchup, r.now.Add(nativeclient.DefaultCatchupAnswer))...)
+	none[nativeclient.WaitsForNewerReader](t, effects)
+	none[nativeclient.Deliver](t, effects)
+	none[nativeclient.WritePosition](t, effects)
+	none[nativeclient.SendDeadLetter](t, effects)
+	none[nativeclient.SendCatchup](t, effects)
+	for _, c := range all[nativeclient.Count](effects) {
+		if c.Reason == nativeclient.CountNewerFormat {
+			t.Fatalf("repeated newer-format count %+v", c)
+		}
+	}
+
+	r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+	read := r.connect(5)
+	effects = r.live(serviceFrame(t, copyHeader(t, r.mailbox, streamA, 4), r.mailbox, 4, streamA, read.Request.RequestID, 3, future.data))
+	none[nativeclient.WaitsForNewerReader](t, effects)
+	wantCounts(t, effects)
+	none[nativeclient.Deliver](t, effects)
+	none[nativeclient.SendDeadLetter](t, effects)
+	none[nativeclient.WritePosition](t, effects)
+	if v := r.view(); v.MailboxSeq != 3 || v.ReadSeq != 3 {
+		t.Fatalf("reconnect passed the waiting copy: %+v", v)
+	}
+
+	restarted := newReader()
+	restarted.settle()
+	effects = restarted.live(future)
+	one[nativeclient.WaitsForNewerReader](t, effects)
+	wantCounts(t, effects, nativeclient.CountNewerFormat)
+}
+
+func TestANewerFormatRoleCopyBlocksLaterOwnAndRoleWorkWithoutAReceipt(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	r.connect()
+	msg := r.liveRole(roleCopy(11, 10))
+	msg.data = []byte(`{"format":2,"sender":false}`)
+	effects := r.run(r.live(msg))
+	notice := one[nativeclient.WaitsForNewerReader](t, effects)
+	if cp := notice.Copy; cp.MailboxSubject != r.subject || cp.MailboxSeq != 11 || cp.MailboxStreamID != streamA || cp.Origin != (native.Origin{Subject: roleOrigin, Project: roleProject}) || cp.Format != 2 {
+		t.Fatalf("notice %+v, want role copy 11 waiting at format 2", cp)
+	}
+	wantCounts(t, effects, nativeclient.CountNewerFormat)
+	effects = append(effects, r.push(roleCopy(12, 11))...)
+	effects = append(effects, r.run(r.live(r.liveCopy(4, 3)))...)
+	none[nativeclient.Deliver](t, effects)
+	none[nativeclient.ReportGap](t, effects)
+	none[nativeclient.SendReceipt](t, effects)
+	none[nativeclient.SendDeadLetter](t, effects)
+	none[nativeclient.WritePosition](t, effects)
+	if v := r.roleView(); v.Committed != 10 || v.Passed != 10 || v.Pending != 0 || len(v.Queued) != 0 {
+		t.Fatalf("role view %+v, want no receipt or position past 10", v)
+	}
+	if v := r.view(); v.MailboxSeq != 3 || v.ReadSeq != 3 {
+		t.Fatalf("own position passed the role's waiting copy: %+v", v)
+	}
+}
+
+func TestNewerFormatNoticesKeyTheStreamMailboxAndSequence(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, withPosition(3, 3))
+	for _, tc := range []struct {
+		stream, mailbox string
+		seq             uint64
+		notify          bool
+	}{
+		{streamA, r.mailbox, 4, true},
+		{streamA, r.mailbox, 4, false},
+		{streamA, r.siblingMailbox, 4, true},
+		{streamA, r.mailbox, 5, true},
+		{streamB, r.mailbox, 4, true},
+		{streamB, r.mailbox, 4, false},
+	} {
+		r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+		effects := r.tailOK(r.subscribe(), tc.stream, 9)
+		if gaps := all[nativeclient.ReportGap](effects); len(gaps) != 0 {
+			w := one[nativeclient.WritePosition](t, r.host(gaps[0].Ticket, nativeclient.HostApplied))
+			effects = r.written(w.Write)
+		}
+		read := one[nativeclient.SendCatchup](t, effects)
+		effects = r.live(serviceFrame(t, copyHeader(t, tc.mailbox, tc.stream, tc.seq), tc.mailbox, tc.seq, tc.stream, read.Request.RequestID, cursorOf(read.Request), []byte(`{"format":2}`)))
+		if tc.notify {
+			notice := one[nativeclient.WaitsForNewerReader](t, effects)
+			if cp := notice.Copy; cp.MailboxStreamID != tc.stream || cp.MailboxSubject != tc.mailbox || cp.MailboxSeq != tc.seq {
+				t.Fatalf("notice %+v, want stored copy %+v", cp, tc)
+			}
+			wantCounts(t, effects, nativeclient.CountNewerFormat)
+		} else {
+			none[nativeclient.WaitsForNewerReader](t, effects)
+			wantCounts(t, effects)
+		}
+		none[nativeclient.Deliver](t, effects)
+		none[nativeclient.SendDeadLetter](t, effects)
+		none[nativeclient.WritePosition](t, effects)
+	}
+}
+
+func TestANewerFormatWaitKeepsTopicChangesRunningThroughRetryAndCommit(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(3))
+	r.settle()
+	future := r.liveCopy(4, 3)
+	future.data = []byte(`{"format":2}`)
+	one[nativeclient.WaitsForNewerReader](t, r.live(future))
+	first := one[nativeclient.SendFollow](t, r.follow(r.ctx, 1, extraTopic))
+	none[nativeclient.SendUnfollow](t, r.change(r.ctx, 2, listenerwire.CatchupVerbUnfollow, originTopic))
+	effects := r.followAnswer(first, &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable})
+	second := one[nativeclient.SendFollow](t, r.fire(nativeclient.TimerChange, r.armedAt(effects, nativeclient.TimerChange)))
+	if second.Request.Change != first.Request.Change || second.Request.RequestID == first.Request.RequestID {
+		t.Fatalf("retry %+v, want change %s under a new request id", second, first.Request.Change)
+	}
+	effects = r.followAnswer(second, nil)
+	changed(t, effects, 1)
+	unfollow := one[nativeclient.SendUnfollow](t, effects)
+	changed(t, r.unfollowAnswer(unfollow, nil), 2)
+	if v := r.view(); !slices.Equal(v.Topics, []string{extraTopic}) || v.MailboxSeq != 3 || v.ReadSeq != 3 {
+		t.Fatalf("view %+v, want committed topic changes with delivery still at 3", v)
+	}
+	none[nativeclient.Deliver](t, r.live(r.liveCopy(5, 4)))
+}
+
+func TestANewerFormatRoleWaitStillSendsAnEarlierDeadLettersRetry(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	r.connect()
+	refused := r.liveCopy(4, 3)
+	refused.data = []byte("not json")
+	first := one[nativeclient.SendDeadLetter](t, r.run(r.live(refused)))
+	future := r.liveRole(roleCopy(11, 10))
+	future.data = []byte(`{"format":2}`)
+	one[nativeclient.WaitsForNewerReader](t, r.run(r.live(future)))
+	effects := r.step(nativeclient.RequestFailed{Now: r.now, Context: r.ctx, Verb: listenerwire.CatchupVerbDeadLetter, RequestID: first.Request.RequestID})
+	none[nativeclient.WritePosition](t, effects)
+	second := one[nativeclient.SendDeadLetter](t, r.fire(nativeclient.TimerDeadLetter, r.armedAt(effects, nativeclient.TimerDeadLetter)))
+	if second.Request.MailboxSeq != 4 || second.Request.RequestID == first.Request.RequestID {
+		t.Fatalf("dead-letter retry %+v, want the earlier copy 4 under a new request id", second)
+	}
+	w := one[nativeclient.WritePosition](t, r.deadLettered(second))
+	if p := w.Position; p.MailboxSeq != 4 || p.Outcome != native.OutcomeRefused || p.SourceSeq != 3 {
+		t.Fatalf("position %+v, want the earlier refused copy 4 durable", p)
+	}
+	none[nativeclient.Deliver](t, r.written(w.Write))
+	none[nativeclient.Deliver](t, r.run(r.live(r.liveCopy(5, 4))))
+	if v := r.roleView(); v.Committed != 10 || v.Passed != 10 || v.Pending != 0 {
+		t.Fatalf("role position %+v passed the waiting copy", v)
+	}
+}
+
+func TestANewerFormatWaitStillRecoversARetiredFollow(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(3))
+	r.settle()
+	future := r.liveCopy(4, 3)
+	future.data = []byte(`{"format":2}`)
+	one[nativeclient.WaitsForNewerReader](t, r.live(future))
+	first := one[nativeclient.SendFollow](t, r.follow(r.ctx, 1, extraTopic))
+	ref := refusalOf(listenerwire.CatchupRefusalRetired)
+	tail := one[nativeclient.SendTail](t, r.followAnswer(first, ref))
+	effects := r.tailRefusedAs(r.ctx, tail.Request.RequestID, ref)
+	reg := one[nativeclient.SendRegistration](t, effects)
+	gap := one[nativeclient.ReportGap](t, effects)
+	wantGap(t, gap.Gap, ref)
+	none[nativeclient.SendFollow](t, r.registered(r.ctx, reg, 9))
+	effects = r.host(gap.Ticket, nativeclient.HostApplied)
+	again := one[nativeclient.SendFollow](t, effects)
+	if again.Request.Change != first.Request.Change {
+		t.Fatalf("the follow went again as %+v, want change %s", again.Request, first.Request.Change)
+	}
+	effects = append(effects, r.followAnswer(again, nil)...)
+	changed(t, effects, 1)
+	none[nativeclient.Deliver](t, effects)
+	none[nativeclient.SendCatchup](t, effects)
+	none[nativeclient.WaitsForNewerReader](t, effects)
+}

@@ -411,6 +411,15 @@ type ReportGap struct {
 	Gap     Gap
 }
 
+// WaitsForNewerReader tells the host that a copy cannot be read by this library. It takes no
+// HostAnswer and releases no later work.
+type WaitsForNewerReader struct {
+	Context string
+	Copy    NewerFormatCopy
+}
+
+func (WaitsForNewerReader) effect() {}
+
 // WritePosition writes the context's position to envoy_session_positions, under the key subject
 // native.NativePositionKeySubject builds for its session and context, n.<pkey>, which the driver
 // reads off its mailbox subject. The driver answers with PositionWritten or PositionWriteFailed
@@ -473,6 +482,9 @@ const (
 	// a role copy's refusal receipt, names this reason and its decoder's error; a replay's copy is
 	// dropped. Detail is the error.
 	CountEnvelopeRefused = "envelope_refused"
+	// CountNewerFormat: a stored copy waits for a newer reader. Detail is its format. Each stored
+	// copy is counted once in a Machine's life, including across reconnects.
+	CountNewerFormat = "newer_format"
 	// CountAgentInputRefused: a copy of the daemon's agent-input family the host must not see
 	// (native.ReadOrigin). A permanent refusal, whose dead letter, or a role copy's refusal receipt,
 	// names this reason and its case; a replay's copy is dropped. Detail is the case, one of the
@@ -545,6 +557,17 @@ type Copy struct {
 	// for every other copy. A replay moves no position, and the host's answer for it writes nothing.
 	Replay   string
 	Envelope listenerwire.Envelope
+}
+
+// NewerFormatCopy identifies a copy whose envelope format this reader does not support.
+type NewerFormatCopy struct {
+	Session           string
+	MailboxSubject    string
+	MailboxSeq        uint64
+	MailboxStreamID   string
+	PublicationDigest string
+	Origin            native.Origin
+	Format            listenerwire.EnvelopeFormat
 }
 
 // The gap kinds the machine reports beside the mailbox gap kinds of native (GapKindRetention,

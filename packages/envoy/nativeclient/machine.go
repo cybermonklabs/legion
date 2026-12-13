@@ -168,6 +168,9 @@ type Machine struct {
 	newRequestID func() string
 	newChangeID  func() (string, error)
 	contexts     map[string]*contextState
+	// newerFormats keys each copy the host was told waits for a newer reader, so a reconnect or
+	// a scope change's merged view that meets it again in this session neither counts nor tells.
+	newerFormats map[newerFormatKey]struct{}
 	// armed is the time each armed timer is set for.
 	armed map[Timer]time.Time
 	out   []Effect
@@ -238,6 +241,10 @@ type contextState struct {
 	item        *item
 	hostWaiting bool
 	tickets     uint64
+
+	// formatWaiting stops reads and deliveries after a newer-format copy until a new connection
+	// or stream identity meets it again.
+	formatWaiting bool
 
 	// writing is the position write in flight, writeHold one that failed and waits for its
 	// retry, and writeQueued a write the context owes that waits for the one in flight.
@@ -341,12 +348,15 @@ const (
 )
 
 // entry is one buffered frame, or a gap a read's answer named (frame zero, gap set) among a read's
-// frames. A copy frame holds its copy, or the permanent refusal it takes its place with, whose
-// reason and detail a role copy's refusal receipt carries.
+// frames. A copy frame holds its copy, the permanent refusal it takes its place with, whose reason
+// and detail a role copy's refusal receipt carries, or, for a newer envelope format, the copy that
+// waits for a newer reader.
 type entry struct {
 	frame   native.Frame
 	copy    *Copy
 	refusal *deadLetter
+	newer   *NewerFormatCopy
+	replay  bool
 	gap     *Gap
 	size    int
 	// arrived numbers the frame among every frame the context took.
@@ -361,9 +371,10 @@ func (e *entry) framed() bool {
 	return e.frame.Sequence != 0
 }
 
-// isCopy says the entry is a data copy's frame: one the host can be given, or a refused one.
+// isCopy says the entry is a data copy's frame: one the host can be given, a refused one, or one
+// that waits for a newer reader.
 func (e *entry) isCopy() bool {
-	return e.copy != nil || e.refusal != nil
+	return e.copy != nil || e.refusal != nil || e.newer != nil
 }
 
 // frameBuffer is a buffer of entries in arrival order, a context's or a role mailbox's. frames and

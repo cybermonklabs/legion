@@ -802,3 +802,160 @@ func TestLibsVProtocolAScopeChangeRepeatsNoHandledMailAndTheNewContextTakesTheOl
 		t.Fatalf("the host was shown %q, want each copy once", calls)
 	}
 }
+
+func TestLibsVProtocolEnvelopeFormatsDeliverRefuseAndWaitForANewerReader(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t, true)
+	r.position()
+	plant := func(n int, body []byte) uint64 {
+		return r.plant(plantedCopy{origin: liveSendSubject, project: "INFRA", source: "format-source", sourceSeq: uint64(n), data: body})
+	}
+	body := r.envelope(2)
+	malformed := r.envelope(3)
+	seqs := []uint64{
+		plant(1, r.envelope(1)),
+		plant(2, append([]byte(`{"format":1,`), body[1:]...)),
+		plant(3, append([]byte(`{"format":1,"source_session":null,`), malformed[1:]...)),
+		plant(4, []byte(`{"format":2,"event_id":false}`)),
+		plant(5, r.envelope(5)),
+	}
+	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
+	held := proxy.Withhold(serviceSubject(t, listenerwire.CatchupVerbDeadLetter, r.ctx), "")
+	tap := newWireTap()
+	s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), tap.on)
+	r.hostShown(0, copyLine(seqs[0], 1), copyLine(seqs[1], 2))
+	r.awaitHeld("the malformed format-1 copy's dead letter", held, 2)
+	if p := r.positionOf(r.ctx, "the position before the dead letter is durable", func(native.NativePosition) bool { return true }); p.MailboxSeq != seqs[1] || p.ReadSeq != seqs[1] {
+		t.Fatalf("position %+v, want the last valid format-1 copy at %d", p, seqs[1])
+	}
+	if records := r.deadLetters(); len(records) != 0 {
+		t.Fatalf("dead letters %+v before the intake received the refusal", records)
+	}
+	held.Release()
+	waitNewerCount := func(nth, beforeCalls int) nativeclient.Count {
+		var got nativeclient.Count
+		r.until(fmt.Sprintf("count %d of %s", nth, nativeclient.CountNewerFormat), func() bool {
+			calls := r.host.calls.all()
+			for _, call := range calls[min(beforeCalls, len(calls)):] {
+				if call.newer == nil {
+					t.Fatalf("the host was shown %q while waiting for format 2", shown(calls))
+				}
+			}
+			n := 0
+			for _, c := range r.counts.all() {
+				if c.Reason == nativeclient.CountNewerFormat {
+					n++
+					if n == nth {
+						got = c
+						return true
+					}
+				}
+			}
+			return false
+		})
+		return got
+	}
+	if c := waitNewerCount(1, 2); c.Context != r.ctx || c.Detail != "2" {
+		t.Fatalf("newer-format count %+v, want context %s and format 2", c, r.ctx)
+	}
+	r.readsEnded()
+	r.countOf(nativeclient.CountEnvelopeRefused, 1)
+	stream, err := r.operator.Stream(testwait.Context(t), native.MailboxStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := stream.GetMsg(testwait.Context(t), seqs[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := nativeclient.NewerFormatCopy{
+		Session: liveSession, MailboxSubject: r.mailbox, MailboxSeq: seqs[3],
+		MailboxStreamID: r.writer.MailboxIdentity(), PublicationDigest: stored.Header.Get(native.HeaderPublicationDigest),
+		Origin: native.Origin{Subject: liveSendSubject, Project: "INFRA"}, Format: 2,
+	}
+	p := r.positionOf(r.ctx, "the durable refusal position", func(native.NativePosition) bool { return true })
+	if p.MailboxSeq != seqs[2] || p.ReadSeq != seqs[2] || p.SourceSeq != 2 || p.Outcome != native.OutcomeRefused {
+		t.Fatalf("position %+v, want the malformed copy at %d refused, with source position 2", p, seqs[2])
+	}
+	if v := r.view(s, "the blocked view", func(nativeclient.ContextView) bool { return true }); v.MailboxSeq != seqs[2] || v.ReadSeq != seqs[2] {
+		t.Fatalf("view %+v passed the waiting format-2 copy", v)
+	}
+	records := r.deadLetters()
+	if len(records) != 1 || records[0].MailboxSeq != seqs[2] || records[0].Reason != nativeclient.CountEnvelopeRefused || records[0].MailboxSubject != r.mailbox {
+		t.Fatalf("dead letters %+v, want only the malformed format-1 copy", records)
+	}
+	for _, w := range positionsWritten(t, tap.carried.all(), r.ctx) {
+		if w.MailboxSeq >= seqs[3] || w.ReadSeq >= seqs[3] {
+			t.Fatalf("position write %+v passed the waiting format-2 copy", w)
+		}
+	}
+	// Reconnecting the same Session reads copy 4 again without repeating the count or notice.
+	catchup := serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx)
+	beforeReads := len(sentOn(tap.carried.all(), catchup))
+	proxy.Cut()
+	r.view(s, "the lost connection", func(v nativeclient.ContextView) bool { return !v.Subscribed })
+	proxy.Restore()
+	r.clock.Advance(liveReconnect)
+	reconnectAt := r.clock.Now()
+	awaitRecorded(t, "the reconnect read answered on the wire", tap.carried, func(all []carried) (struct{}, bool) {
+		r.moveRetries()
+		reqs := sentOn(all, catchup)
+		if len(reqs) <= beforeReads {
+			return struct{}{}, false
+		}
+		replies := messagesOf(all, false)
+		for _, req := range reqs[beforeReads:] {
+			if req.reply == "" {
+				continue
+			}
+			for _, m := range replies {
+				if m.subject != req.reply {
+					continue
+				}
+				if ans, err := listenerwire.DecodeCatchup[listenerwire.CatchupCatchupAnswer](m.body); err == nil && ans.Result != nil {
+					return struct{}{}, true
+				}
+			}
+		}
+		return struct{}{}, false
+	})
+	// The reconnect read's frames and answer are processed once its R deadline is disarmed.
+	r.until("the reconnect read answer taken", func() bool {
+		return len(armedBetween(r.clock.Armed(), reconnectAt.Add(sessionPeriods.CatchupAnswer), r.clock.Now().Add(sessionPeriods.CatchupAnswer))) == 0
+	})
+	r.readsEnded()
+	// Close waits for all host goroutines, so any WaitsForNewerReader call has recorded by return.
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	calls := r.host.calls.all()
+	if len(calls) != 3 || calls[2].newer == nil {
+		t.Fatalf("host calls %q, want two deliveries and one newer-reader notice", shown(calls))
+	}
+	if *calls[2].newer != want {
+		t.Fatalf("notice %+v, want %+v", *calls[2].newer, want)
+	}
+	newerCounts := 0
+	for _, c := range r.counts.all() {
+		if c.Reason == nativeclient.CountNewerFormat {
+			newerCounts++
+		}
+	}
+	if newerCounts != 1 {
+		t.Fatalf("newer_format counted %d times in one Session across reconnect, want 1", newerCounts)
+	}
+	s2 := r.startWith([]string{proxy.URL()}, "nativeclient-restarted-"+t.Name(), nil)
+	if c := waitNewerCount(2, 3); c.Context != r.ctx || c.Detail != "2" {
+		t.Fatalf("second session newer-format count %+v, want context %s and format 2", c, r.ctx)
+	}
+	if err := s2.Close(); err != nil {
+		t.Fatal(err)
+	}
+	calls = r.host.calls.all()
+	if len(calls) != 4 || calls[3].newer == nil || *calls[3].newer != want {
+		t.Fatalf("host calls after new Session %q, want a second newer-reader notice %+v", shown(calls), want)
+	}
+	if records := r.deadLetters(); len(records) != 1 {
+		t.Fatalf("dead letters %+v after a new Session, want only the malformed copy", records)
+	}
+}

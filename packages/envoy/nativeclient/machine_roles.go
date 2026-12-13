@@ -303,7 +303,7 @@ func (m *Machine) takeRole(c *contextState, f native.Frame, data []byte, size in
 	e := &entry{frame: f, size: size}
 	switch {
 	case f.Item.Copy != nil:
-		e.copy, e.refusal = m.decodeCopy(&f, data)
+		e.copy, e.refusal, e.newer = m.decodeCopy(&f, data)
 	case f.Item.Gap != nil:
 		e.gap = &Gap{Kind: f.Item.Gap.Kind, MailboxStreamID: f.MailboxStreamID, MailboxSubject: f.Subject, MailboxSeq: f.Sequence, RoleGap: f.Item.Gap}
 	}
@@ -436,13 +436,15 @@ func (m *Machine) chainRole(c *contextState, mb *roleMailbox, e *entry) bool {
 func (m *Machine) pumpRoles(c *contextState, now time.Time) {
 	for _, r := range c.roles {
 		for _, mb := range r.mailboxes {
-			for {
+			for !c.formatWaiting {
 				m.routeRole(c, mb, now)
 				if !m.nextRole(c, mb, now) {
 					break
 				}
 			}
-			m.sendRoleRead(c, mb, now)
+			if !c.formatWaiting {
+				m.sendRoleRead(c, mb, now)
+			}
 			m.sendNextReceipt(c, mb, now)
 		}
 	}
@@ -565,6 +567,11 @@ func (m *Machine) dropRoleChain(mb *roleMailbox) {
 // refusal receipt behind the receipts before it instead, and stays the mailbox's item, so nothing
 // past it goes to the host until that receipt's success.
 func (m *Machine) giveRole(c *contextState, mb *roleMailbox, e *entry) {
+	if e.newer != nil {
+		c.formatWaiting = true
+		m.newerFormat(c, e.newer)
+		return
+	}
 	if d := e.refusal; d != nil {
 		m.count(c, d.reason, d.detail)
 		mb.item = &roleItem{run: mb.run, entry: e}

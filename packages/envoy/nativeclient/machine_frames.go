@@ -1,8 +1,8 @@
 package nativeclient
 
 import (
-	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,8 +14,9 @@ import (
 // holds Nats-Stream to ENVOY_MAILBOXES, every header its kind needs, and Nats-TTL to a republished
 // frame) and when the mailbox it names is one the context may read; it drops and counts every
 // other message. A copy frame holds its copy with the verified origin native.ReadOrigin reads from
-// the frame, or the permanent refusal it takes its place with (machine_refusals.go). A taken frame
-// waits in the live buffer until a tail answer decides its mailbox_stream_id: until then it is
+// the frame, the permanent refusal it takes its place with (machine_refusals.go), or the copy that
+// waits for a newer reader. A taken frame waits in the live buffer until a tail answer decides its
+// mailbox_stream_id: until then it is
 // neither compared with any position nor given to the host.
 
 // subscribe takes a confirmed live subscription: the identity is held again only from the answer
@@ -55,6 +56,7 @@ func (m *Machine) disconnect(c *contextState) {
 	c.buf, c.frames, c.bytes = nil, 0, 0
 	c.attempt = nil
 	c.reading, c.readHold = false, false
+	c.formatWaiting = false
 	c.gapDue, c.gapReported, c.gapQueued = false, false, false
 	if c.reg != nil {
 		c.reg.pending = false
@@ -109,16 +111,18 @@ func (m *Machine) take(c *contextState, header map[string][]string, data []byte)
 	if !ok {
 		return
 	}
-	e := &entry{frame: f, size: size}
+	e := &entry{frame: f, size: size, replay: replay != ""}
 	if f.Item.Copy != nil {
-		e.copy, e.refusal = m.decodeCopy(&f, data)
+		e.copy, e.refusal, e.newer = m.decodeCopy(&f, data)
 		if replay != "" {
 			if e.refusal != nil {
 				// The replay's copy was refused, and dead-lettered, when the context first met it.
 				m.count(c, e.refusal.reason, e.refusal.detail)
 				return
 			}
-			e.copy.Replay = replay
+			if e.copy != nil {
+				e.copy.Replay = replay
+			}
 		}
 	}
 	if m.overBound(&c.frameBuffer, e.size) {
@@ -155,20 +159,29 @@ func (m *Machine) replayOf(c *contextState, header map[string][]string, f *nativ
 }
 
 // decodeCopy is the copy frame f carries with body data, with the verified origin
-// native.ReadOrigin reads from the frame alone, or the permanent refusal it takes its place with:
-// a family copy the host must not see, or a body that is no envelope.
-func (m *Machine) decodeCopy(f *native.Frame, data []byte) (*Copy, *deadLetter) {
+// native.ReadOrigin reads from the frame alone; the permanent refusal it takes its place with, a
+// family copy the host must not see or a body that is no envelope of a format the library reads;
+// or, for an envelope whose format is above that, the copy that waits for a newer reader.
+func (m *Machine) decodeCopy(f *native.Frame, data []byte) (*Copy, *deadLetter, *NewerFormatCopy) {
 	cp := f.Item.Copy
 	origin, err := native.ReadOrigin(f.Subject, cp.OriginSubject, cp.OriginProject, m.session)
 	if err != nil {
-		return nil, originRefusal(err)
+		return nil, originRefusal(err), nil
 	}
-	var env listenerwire.Envelope
-	if err := json.Unmarshal(data, &env); err != nil {
-		return nil, envelopeRefusal(err)
+	env, err := listenerwire.DecodeEnvelope(data)
+	if newer := (*listenerwire.UnsupportedEnvelopeFormatError)(nil); errors.As(err, &newer) {
+		return nil, nil, &NewerFormatCopy{
+			Session:           m.session,
+			MailboxSubject:    f.Subject,
+			MailboxSeq:        f.Sequence,
+			MailboxStreamID:   f.MailboxStreamID,
+			PublicationDigest: cp.PublicationDigest,
+			Origin:            origin,
+			Format:            listenerwire.EnvelopeFormat(newer.Format),
+		}
 	}
-	if err := env.Validate(); err != nil {
-		return nil, envelopeRefusal(err)
+	if err != nil {
+		return nil, envelopeRefusal(err), nil
 	}
 	return &Copy{
 		MailboxSubject:    f.Subject,
@@ -176,7 +189,29 @@ func (m *Machine) decodeCopy(f *native.Frame, data []byte) (*Copy, *deadLetter) 
 		PublicationDigest: cp.PublicationDigest,
 		Origin:            origin,
 		Envelope:          env,
-	}, nil
+	}, nil, nil
+}
+
+// newerFormatKey names one stored copy: its mailbox_stream_id, mailbox and sequence.
+type newerFormatKey struct {
+	stream, subject string
+	seq             uint64
+}
+
+// newerFormat counts copy cp, which waits for a newer reader, and tells the host so, once in the
+// machine's life for each stored copy: the host learns of the wait once, and a new session, whose
+// reader may still be too old, tells it again.
+func (m *Machine) newerFormat(c *contextState, cp *NewerFormatCopy) {
+	key := newerFormatKey{stream: cp.MailboxStreamID, subject: cp.MailboxSubject, seq: cp.MailboxSeq}
+	if _, told := m.newerFormats[key]; told {
+		return
+	}
+	if m.newerFormats == nil {
+		m.newerFormats = map[newerFormatKey]struct{}{}
+	}
+	m.newerFormats[key] = struct{}{}
+	m.count(c, CountNewerFormat, strconv.FormatFloat(float64(cp.Format), 'g', -1, 64))
+	m.emit(WaitsForNewerReader{Context: c.id, Copy: *cp})
 }
 
 // overflow discards the buffer's volatile copies, the frame that would pass its bound among them,
@@ -228,7 +263,7 @@ func (m *Machine) route(c *contextState, now time.Time) {
 			return
 		}
 		switch {
-		case e.copy != nil && e.copy.Replay != "":
+		case e.replay:
 			e.state = entryReplay
 			i++
 			continue
@@ -294,6 +329,7 @@ func (m *Machine) decide(c *contextState, id string, sentAt uint64, restored *ui
 		// The identity the view is bound to stands: no replacement is owed.
 		c.replacing, c.restoredThrough = "", nil
 	default:
+		c.formatWaiting = false
 		// The read in progress counts in the replaced stream's sequences, so it ends here; its
 		// accepted frames were of that stream, and the loop above settled them. So does a dead
 		// letter's refused copy: the restarted view meets it again under the new identity.

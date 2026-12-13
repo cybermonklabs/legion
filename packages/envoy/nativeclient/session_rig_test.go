@@ -305,6 +305,7 @@ type hostCall struct {
 	copy    *nativeclient.Copy
 	gap     *nativeclient.Gap
 	control *nativeclient.AgentStreamControl
+	newer   *nativeclient.NewerFormatCopy
 }
 
 // fakeHost records each call and answers HostApplied, and a request control with answer. With
@@ -327,6 +328,11 @@ func (h *fakeHost) Handle(_ context.Context, c nativeclient.Copy) (nativeclient.
 func (h *fakeHost) ReportGap(_ context.Context, g nativeclient.Gap) (nativeclient.HostOutcome, error) {
 	h.calls.add(hostCall{gap: &g})
 	return nativeclient.HostApplied, nil
+}
+
+func (h *fakeHost) WaitsForNewerReader(_ context.Context, c nativeclient.NewerFormatCopy) error {
+	h.calls.add(hostCall{newer: &c})
+	return nil
 }
 
 func (h *fakeHost) AgentStream(_ context.Context, c nativeclient.AgentStreamControl) ([]byte, error) {
