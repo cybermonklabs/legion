@@ -110,3 +110,55 @@ func (r Reads) RemovalEvent(ctx context.Context, repo string, number int, groupS
 	}
 	return mergebot.RemovalEvent{}, false, fmt.Errorf("removal timeline of %s#%d exceeded 1000 events", repo, number)
 }
+
+// QueueRemovalObservation binds one removal after an intent without assuming a merge-group SHA.
+func (r Reads) QueueRemovalObservation(ctx context.Context, repo string, number int, since time.Time) (mergebot.RemovalEvent, bool, error) {
+	var after *string
+	seen := map[string]bool{}
+	var event mergebot.RemovalEvent
+	matches := 0
+	for range 10 {
+		var data struct {
+			Repository *struct {
+				Pull *struct {
+					Timeline *removalTimelinePage `json:"timelineItems"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		}
+		if err := r.queueQuery(ctx, repo, removalTimelineQuery, map[string]any{"number": number, "after": after}, &data); err != nil {
+			return mergebot.RemovalEvent{}, false, err
+		}
+		if data.Repository == nil || data.Repository.Pull == nil || data.Repository.Pull.Timeline == nil || data.Repository.Pull.Timeline.PageInfo == nil || data.Repository.Pull.Timeline.Nodes == nil {
+			return mergebot.RemovalEvent{}, false, fmt.Errorf("removal timeline of %s#%d is incomplete", repo, number)
+		}
+		page := data.Repository.Pull.Timeline
+		for _, node := range page.Nodes {
+			if node.Type != "RemovedFromMergeQueueEvent" || node.ID == "" || node.CreatedAt.IsZero() {
+				return mergebot.RemovalEvent{}, false, fmt.Errorf("removal timeline of %s#%d contains an unread event", repo, number)
+			}
+			if node.CreatedAt.Truncate(time.Second).Equal(since.Truncate(time.Second)) {
+				return mergebot.RemovalEvent{}, false, fmt.Errorf("removal time of %s#%d is ambiguous", repo, number)
+			}
+			if node.CreatedAt.Before(since) {
+				continue
+			}
+			if node.Reason == nil || *node.Reason == "" {
+				return mergebot.RemovalEvent{}, false, fmt.Errorf("removal reason of %s#%d is unread", repo, number)
+			}
+			matches++
+			event = mergebot.RemovalEvent{At: node.CreatedAt.UTC(), Reason: *node.Reason}
+		}
+		if !page.PageInfo.HasNextPage {
+			if matches > 1 {
+				return mergebot.RemovalEvent{}, false, fmt.Errorf("multiple removals of %s#%d are ambiguous", repo, number)
+			}
+			return event, matches == 1, nil
+		}
+		after = page.PageInfo.EndCursor
+		if after == nil || *after == "" || seen[*after] {
+			return mergebot.RemovalEvent{}, false, fmt.Errorf("removal timeline of %s#%d did not advance", repo, number)
+		}
+		seen[*after] = true
+	}
+	return mergebot.RemovalEvent{}, false, fmt.Errorf("removal timeline of %s#%d exceeded 1000 events", repo, number)
+}
