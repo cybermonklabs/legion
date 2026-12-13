@@ -364,6 +364,240 @@ test("a `#id` in the passage names the question of the decision's document", asy
   }
 });
 
+// An ask's answer is a whole stored text, which the server reads past the one byte order mark it
+// starts with, so the key right after the mark starts the text and is cited, as the Decisions tab
+// links it. An agent's decision is its block's own content, cut from inside its document, where a
+// U+FEFF it starts with is its first character and the key against it cites nothing
+// (`blockTextIsAPiece`). Both are drawn from one reading, whose text is the key and its words, so
+// what links is what each text cites.
+test("a passage of an ask's answer that opens with a byte order mark links the key after it, and an agent's decision that does links nothing", async () => {
+  const reading = displayTree("CORE-1 confirmed");
+  const askId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const answered = item({
+    answer: "\ufeffCORE-1 confirmed",
+    answer_state: "answered",
+    answer_tree: reading,
+    answered_at: "2026-10-02T00:00:00Z",
+    answered_by: "bob",
+    kind: "person",
+    node: { id: askId, kind: "ask" },
+    question: "Name them notices",
+    ref: `dispatch://CORE-1/ask/${askId}`,
+    selected: [],
+    text: "Name them notices",
+  });
+  const decided = item({ text: "\ufeffCORE-1 confirmed" });
+  // The cache says CORE-1 exists, so a bare `CORE-1` a text cites links. The row names what a
+  // text links, never what a title says, so the summary's own read stays out and reaches no
+  // network when the cached answer goes stale.
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["issue-summary", "CORE-1"], {
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Cut the release",
+  });
+  const summary = spyOn(api, "getIssueSummary").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  const view = renderPlain(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        {[answered, { ...decided, decision: { ...decided.decision, text_tree: reading } }].map(
+          (shown) => (
+            <DecisionCard
+              isClosed={false}
+              issueKey="CORE-1"
+              item={shown}
+              key={shown.id}
+              onSelect={() => {}}
+              selected={false}
+              statementExcerpt={NO_EXCERPT}
+            />
+          )
+        )}
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    const [ask, agent] = screen.getAllByRole("article");
+    if (ask === undefined || agent === undefined) throw new Error("the two cards were not drawn");
+    await waitFor(() =>
+      expect(
+        [...ask.querySelectorAll("[data-decision-text] [data-dispatch-ref]")].map((reference) =>
+          reference.getAttribute("data-dispatch-ref")
+        )
+      ).toEqual(["dispatch://CORE-1"])
+    );
+    await waitFor(() =>
+      expect(agent.querySelector("[data-decision-text]")?.textContent).toContain("confirmed")
+    );
+    expect(agent.querySelector("[data-decision-text] [data-dispatch-ref]")).toBeNull();
+  } finally {
+    view.unmount();
+    summary.mockRestore();
+  }
+});
+
+/** Draws the margin's card of `shown` with CORE-1 known to the cache, so a bare `CORE-1` a text
+ *  cites links, and answers the references the card links once the block that opens with
+ *  `CORE-1 ships Friday.` has linked its key: the card's text is read in one body, so by then it
+ *  has linked all it cites. The row names what a text links, never what a title says, so the
+ *  summary's own read stays out and reaches no network when the cached answer goes stale. */
+async function linksOnceFridayLinks(shown: DecisionMarginItem): Promise<string[]> {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["issue-summary", "CORE-1"], {
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Cut the release",
+  });
+  const summary = spyOn(api, "getIssueSummary").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  const view = renderPlain(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <DecisionCard
+          isClosed={false}
+          issueKey="CORE-1"
+          item={shown}
+          onSelect={() => {}}
+          selected={false}
+          statementExcerpt={NO_EXCERPT}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    const card = screen.getByRole("article");
+    await waitFor(() =>
+      expect(
+        within(card)
+          .getByText(/ships Friday/)
+          .querySelector("[data-dispatch-ref]")
+          ?.getAttribute("data-dispatch-ref")
+      ).toBe("dispatch://CORE-1")
+    );
+    return [...card.querySelectorAll("[data-dispatch-ref]")].map(
+      (reference) => reference.getAttribute("data-dispatch-ref") ?? ""
+    );
+  } finally {
+    view.unmount();
+    summary.mockRestore();
+  }
+}
+
+// An agent's decision is its block's own content, cut from inside its document, where a U+FEFF it
+// starts with is its first character and the key against it cites nothing (`blockTextIsAPiece`).
+// With no reading the card's text is the decision's blocks, trimmed as Go trims them, so the mark
+// stays and the key after it links nothing there either, as the Decisions tab links it. The block
+// after it starts with the key, which it cites, so the passage links that one key.
+test("a passage of an agent's decision with no reading whose content opens with a U+FEFF links no key against it", async () => {
+  const { decision, ...rest } = item({ text: "\ufeffCORE-1 confirmed\n\nCORE-1 ships Friday." });
+  expect(
+    await linksOnceFridayLinks({ ...rest, decision: { ...decision, text_tree: undefined } })
+  ).toEqual(["dispatch://CORE-1"]);
+});
+
+/** The fields of an ask bob answered with `answer`, an answer that carried no reading of its
+ *  words: a pod of the build before this one serves none during a rolling deploy. */
+function answeredWithNoReading(answer: string): Partial<DecisionEntry> {
+  const askId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  return {
+    answer,
+    answer_state: "answered",
+    answered_at: "2026-10-02T00:00:00Z",
+    answered_by: "bob",
+    kind: "person",
+    node: { id: askId, kind: "ask" },
+    question: "Name them notices",
+    ref: `dispatch://CORE-1/ask/${askId}`,
+    selected: [],
+    text: "Name them notices",
+  };
+}
+
+// An ask's answer is a whole stored text, which the server reads past the one byte order mark it
+// starts with: a second mark is a character of the text, and the key against it cites nothing.
+// With no reading the card drops the answer's one mark before it splits it into blocks, so its
+// text is pieces of the answer, the first of which opens with the second mark, read as a piece
+// and spelled as one for the parse that draws it (`pieceMarkdown`), so it links no key after the
+// mark, as the Decisions tab links it. The block after it starts with the key, which it cites,
+// so the passage links that one.
+test("a passage of an ask's answer with no reading that opens with two byte order marks links no key after them", async () => {
+  expect(
+    await linksOnceFridayLinks(
+      item(answeredWithNoReading("\ufeff\ufeffCORE-1 confirmed\n\nCORE-1 ships Friday."))
+    )
+  ).toEqual(["dispatch://CORE-1"]);
+});
+
+// The server reads an ask's answer past the one byte order mark it starts with, so the `#` right
+// after the mark opens a heading, which the passage leaves out, as it leaves out a heading of a
+// reading and as the Decisions tab leaves this one out. With no reading the card drops that mark
+// before it splits the answer, so its first block is that heading.
+test("a passage of an ask's answer with no reading that opens with a byte order mark and a heading leaves the heading out", async () => {
+  const view = renderCard(answeredWithNoReading("\ufeff# Why\n\nBody"));
+  try {
+    expect(await screen.findByText("Body")).toBeDefined();
+    expect(view.container.querySelector("[data-decision-text]")?.textContent).toBe("Body");
+  } finally {
+    view.unmount();
+  }
+});
+
+// The U+FEFF that opens the block after an answer's heading is a character of the text, at its
+// byte 8, and no byte order mark, so the key right after it cites nothing. With no reading the
+// passage is the answer's blocks below its heading, each a piece of it, so it is read as a piece
+// and spelled as one for the parse that draws it (`pieceMarkdown`), which keeps the character, and
+// links no key there, as the Decisions tab links it. The block after it starts with the key,
+// which it cites, so the passage links that one.
+test("a passage of an ask's answer with no reading whose body opens with a U+FEFF after its heading links no key against it", async () => {
+  expect(
+    await linksOnceFridayLinks(
+      item(answeredWithNoReading("## Why\n\n\ufeffCORE-1 ships\n\nCORE-1 ships Friday."))
+    )
+  ).toEqual(["dispatch://CORE-1"]);
+});
+
+// A block of a decision's own content that opens with a U+FEFF is a piece of its document, where
+// the character is content, so the server reads `\ufeff# Why` as a paragraph and no heading. With
+// no reading the card parses the passage to draw it, and the parse reads a whole text and would
+// drop the character as a byte order mark and draw a heading, so the passage is spelled as the
+// piece it is (`pieceMarkdown`) and drawn as the server reads it, as the Decisions tab draws it.
+test("a passage with no reading whose block opens with a U+FEFF before a `#` draws that block as a paragraph", async () => {
+  const { decision, ...rest } = item({
+    text: ":::decision{#d-1}\nStore notices in a table.\n\n\ufeff# Why\n:::\n",
+  });
+  const view = render(
+    <MemoryRouter>
+      <DecisionCard
+        isClosed={false}
+        issueKey="CORE-1"
+        item={{ ...rest, decision: { ...decision, text_tree: undefined } }}
+        onSelect={() => {}}
+        selected={false}
+        statementExcerpt={NO_EXCERPT}
+      />
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-decision-text]")?.textContent).toContain("Why")
+    );
+    const passage = view.container.querySelector("[data-decision-text]");
+    expect(passage?.querySelector("h1, h2, h3, h4, h5, h6")).toBeNull();
+    expect(
+      [...(passage?.querySelectorAll("p") ?? [])].map((paragraph) => paragraph.textContent)
+    ).toEqual(["\ufeff# Why"]);
+  } finally {
+    view.unmount();
+  }
+});
+
 // The name is a record of that document too, so the card's name reads a `#id` in it as the
 // question it names in that document. Handed no record, the name keeps `#q2`.
 test("a #id in the heading names the question of the decision's document in the card's name", async () => {
