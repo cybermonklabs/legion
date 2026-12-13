@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/cievidence"
 )
 
 type privateNamesGroup struct {
@@ -218,9 +220,6 @@ func privateNamesWrong(runs []privateNamesCheckRun, pass time.Time) (bool, error
 		if run.ID <= 0 || run.Status == "" {
 			return false, fmt.Errorf("check run lacks id or status")
 		}
-		if run.StartedAt == nil && run.Status != "queued" && run.Status != "requested" && run.Status != "waiting" && run.Status != "pending" {
-			return false, fmt.Errorf("check run %d has no start time", run.ID)
-		}
 		if run.StartedAt != nil && run.StartedAt.After(pass) {
 			continue
 		}
@@ -228,7 +227,7 @@ func privateNamesWrong(runs []privateNamesCheckRun, pass time.Time) (bool, error
 			deciding = run
 		}
 	}
-	if deciding == nil || deciding.StartedAt == nil || deciding.Status != "completed" || deciding.Conclusion != "success" {
+	if deciding == nil || deciding.StartedAt == nil || deciding.Status != "completed" || cievidence.Conclusion(deciding.Conclusion).Class() != cievidence.ClassPass {
 		return false, nil
 	}
 	if deciding.CompletedAt == nil || deciding.CompletedAt.IsZero() {
