@@ -307,6 +307,7 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 		issueKey, _ := fieldRowCreateIssue(t, head, proj, "Upload CLI JSON lone-CR")
 		uploadPath := "/api/v1/issues/" + issueKey + "/artifacts"
 		proxy := famClientStartProxy(t, head, uploadPath, []famClientStep{{Target: head}})
+		head.quiesce(t, "upload-clients/cli-json-name")
 		before := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, []string{"artifacts", "artifact_versions"})
 
 		const leftTok, rightTok = "UPCLIJSONL", "UPCLIJSONR"
@@ -664,32 +665,41 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 			})
 		}
 
-		t.Run("v2-ignores-query-name", func(t *testing.T) {
+		t.Run("v2-refuses-undeclared-query-name", func(t *testing.T) {
 			mp, ct := fieldRowBuildMultipart(t, []fieldRowMPPart{
 				{Field: "name", Body: []byte("v2-body-only-clean.md")},
 				{Field: "actor", Body: []byte(`{"kind":"session","id":"` + idRefSharedAgentSess + `"}`)},
 				{Field: "file", Filename: "v2q.md", ContentType: "text/markdown", Body: []byte("# V2Q\n")},
 			})
-			ans, _, _ := head.sendBuilt(t, identifierBuiltRequest{
+			ans, _, logLines := head.sendBuilt(t, identifierBuiltRequest{
 				Method:     http.MethodPost,
 				Path:       "/api/v2/issues/" + issueKey + "/artifacts?" + url.Values{"name": {"V2QIGNL\rV2QIGNR"}}.Encode(),
 				Body:       string(mp),
 				Headers:    http.Header{"Content-Type": {ct}},
 				Credential: credPersonalPerson,
-				UserAgent:  h.nextUserAgent("upload-v2-ignores-query"),
+				UserAgent:  h.nextUserAgent("upload-v2-undeclared-query"),
 			})
-			if ans.status != http.StatusCreated {
-				t.Fatalf("v2 body-only upload with ?name=<lone-cr>: status=%d, want 201", ans.status)
+			if ans.status != http.StatusBadRequest {
+				t.Fatalf("v2 upload with undeclared ?name=<lone-cr>: status=%d, want 400", ans.status)
+			}
+			fieldRowRequireCode(t, ans, "INVALID_QUERY")
+			if findings := scanIdentifierLeaks(ans.body, ans.header, logLines, identifierLeakScanConfig{
+				CaseID: "upload-v2-undeclared-query",
+				Tokens: []identifierSideTokenPair{{FieldID: "?name", Left: "V2QIGNL", Right: "V2QIGNR"}},
+			}); len(findings) != 0 {
+				t.Errorf("v2 upload undeclared ?name leaked value: %s", formatLeakFindingsSummary(findings))
 			}
 		})
 	})
 
 	t.Run("v1-json-stray-closing-bracket", func(t *testing.T) {
 		left, right := fieldRowTokens("v1-stray-bracket")
+		const cleanProj, badProj = "FUP1", "FUP2"
+		fieldRowEnsureProject(t, head, cleanProj)
+		fieldRowEnsureProject(t, head, badProj)
 		rawClean, _ := json.Marshal(map[string]any{
-			"project": proj,
+			"project": cleanProj,
 			"title":   "Stray closing bracket clean control",
-			"force":   true,
 			"labels":  []string{left + "-clean-" + right},
 			"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 		})
@@ -705,9 +715,8 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 		}
 
 		rawBad, _ := json.Marshal(map[string]any{
-			"project": proj,
+			"project": badProj,
 			"title":   "Stray closing bracket lone-CR",
-			"force":   true,
 			"labels":  []string{left + "\r" + right},
 			"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 		})
@@ -741,6 +750,7 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 		issueKey, _ := fieldRowCreateIssue(t, head, proj, "Client first attempt refused")
 		uploadPath := "/api/v1/issues/" + issueKey + "/artifacts"
 		proxy := famClientStartProxy(t, head, uploadPath, []famClientStep{{Target: head, Drop: false}})
+		head.quiesce(t, "client/first-attempt-refused")
 		before := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, []string{"artifacts", "artifact_versions"})
 
 		res := famClientRunCLI(t, cliPath, proxy.server.URL, head.Creds.PersonalPersonToken,
@@ -776,6 +786,7 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 			{Target: head, Drop: true},
 			{Target: head, Drop: false},
 		})
+		head.quiesce(t, "client/lost-refusal")
 		before := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, []string{"artifacts", "artifact_versions"})
 
 		res := famClientRunCLI(t, cliPath, proxy.server.URL, head.Creds.PersonalPersonToken,
@@ -819,6 +830,7 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 				Target: head,
 				Drop:   false,
 				BeforeForward: func() {
+					head.quiesce(t, "client/lost-warning-build-answer")
 					beforeRetry = captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, []string{"artifacts", "artifact_versions"})
 				},
 			},

@@ -233,6 +233,7 @@ func famWholeSetMustStatus(t *testing.T, stack *identifierRoleStack, cred identi
 
 func famWholeSetAssertRefusedNoEffect(t *testing.T, stack *identifierRoleStack, req identifierBuiltRequest, wantCode, wantField string) {
 	t.Helper()
+	stack.quiesce(t, req.UserAgent)
 	before := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, req.ExtraTables)
 	ans, _, logLines := stack.sendBuilt(t, req)
 	after := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, req.ExtraTables)

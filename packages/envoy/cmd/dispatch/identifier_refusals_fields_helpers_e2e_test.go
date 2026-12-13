@@ -80,7 +80,6 @@ func fieldRowEnsureProject(t *testing.T, stack *identifierRoleStack, key string)
 		return
 	}
 	stack.ensureSeedProject(t, key)
-	fieldRowAwaitOutboxDrained(t, stack)
 	c.projects[key] = true
 }
 
@@ -238,7 +237,6 @@ func fieldRowCreateIssue(t *testing.T, stack *identifierRoleStack, project, titl
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.Key == "" {
 		t.Fatalf("%s decode created issue: err=%v body=%s", stack.Role, err, string(ans.body))
 	}
-	fieldRowAwaitOutboxDrained(t, stack)
 	return out.Key, out.PrimaryArtifactID
 }
 
@@ -261,7 +259,6 @@ func fieldRowCreateAsk(t *testing.T, stack *identifierRoleStack, issueKey, quest
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" {
 		t.Fatalf("%s decode created ask: err=%v body=%s", stack.Role, err, string(ans.body))
 	}
-	fieldRowAwaitOutboxDrained(t, stack)
 	return out.ID
 }
 
@@ -284,7 +281,6 @@ func fieldRowCreateComment(t *testing.T, stack *identifierRoleStack, issueKey, b
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" {
 		t.Fatalf("%s decode created comment: err=%v body=%s", stack.Role, err, string(ans.body))
 	}
-	fieldRowAwaitOutboxDrained(t, stack)
 	return out.ID
 }
 
@@ -311,7 +307,6 @@ func fieldRowUploadDocument(t *testing.T, stack *identifierRoleStack, issueKey, 
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.Artifact.ID == "" {
 		t.Fatalf("%s decode uploaded doc: err=%v body=%s", stack.Role, err, string(ans.body))
 	}
-	fieldRowAwaitOutboxDrained(t, stack)
 	return out.Artifact.ID, out.Artifact.Slug
 }
 
@@ -347,7 +342,6 @@ func fieldRowUploadImage(t *testing.T, stack *identifierRoleStack, issueKey, nam
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.Artifact.ID == "" {
 		t.Fatalf("%s decode uploaded image: err=%v body=%s", stack.Role, err, string(ans.body))
 	}
-	fieldRowAwaitOutboxDrained(t, stack)
 	return out.Artifact.ID, out.Artifact.Slug
 }
 
@@ -523,17 +517,6 @@ func fieldRowEnsureInterruptResponder(t *testing.T, stack *identifierRoleStack, 
 	c.interruptResponders[sessionID] = true
 }
 
-func fieldRowAwaitOutboxDrained(t *testing.T, stack *identifierRoleStack) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		var pending int
-		if err := stack.Pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM events WHERE published_at IS NULL`).Scan(&pending); err == nil && pending == 0 {
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-}
 func fieldRowAwaitBroadcastDeliveries(t *testing.T, stack *identifierRoleStack, broadcastID string) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
