@@ -549,6 +549,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -569,6 +570,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -702,8 +704,10 @@ filegroup(
         "//.github/scripts:all_files",
         "//bazel:all_files",
         "//bazel/bun:all_files",
+        "//bazel/deb:all_files",
         "//bazel/go:all_files",
         "//bazel/sh:all_files",
+        "//bazel/tools:all_files",
         "//docs/site:all_files",
         "//packages/cipher-client:all_files",
         "//packages/claude-envoy:all_files",
@@ -962,6 +966,7 @@ filegroup(
         "//packages/envoy/internal/cipher/reread:all_files",
         "//packages/envoy/internal/cipher/rulehost:all_files",
         "//packages/envoy/internal/cipher/secrets:all_files",
+        "//packages/envoy/internal/cipher/secrets/secretstest:all_files",
         "//packages/envoy/internal/cipher/secretstore:all_files",
         "//packages/envoy/internal/cipher/secretstore/aws:all_files",
         "//packages/envoy/internal/cipher/secretstore/aws/awstest:all_files",
@@ -1017,6 +1022,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/delivery/citebody:all_files",
         "//packages/envoy/internal/dispatch/delivery/deliveryseed:all_files",
         "//packages/envoy/internal/dispatch/delivery/deliverytest:all_files",
+        "//packages/envoy/internal/dispatch/delivery/distinct:all_files",
         "//packages/envoy/internal/dispatch/delivery/linearhistory:all_files",
         "//packages/envoy/internal/dispatch/delivery/measures:all_files",
         "//packages/envoy/internal/dispatch/deliveryaudit:all_files",
@@ -1057,6 +1063,9 @@ filegroup(
         "//packages/envoy/internal/dispatch/legionfacts:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent/cmd:all_files",
+        "//packages/envoy/internal/dispatch/mergebot:all_files",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:all_files",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotstore:all_files",
         "//packages/envoy/internal/dispatch/mergewindow:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/cancel:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts:all_files",
@@ -1068,6 +1077,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/openapifiles:all_files",
         "//packages/envoy/internal/dispatch/outbox:all_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:all_files",
+        "//packages/envoy/internal/dispatch/outbox/threadreach:all_files",
         "//packages/envoy/internal/dispatch/platform/routing:all_files",
         "//packages/envoy/internal/dispatch/pmdoc:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/gen:all_files",
@@ -1232,8 +1242,10 @@ filegroup(
         "//packages/envoy/testnatscallout:all_files",
         "//packages/envoy/testnatsimages:all_files",
         "//packages/envoy/testnatsinprocess:all_files",
+        "//packages/envoy/testnatsstream:all_files",
         "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
+        "//packages/envoy/testwait:all_files",
         "//packages/envoy/tlstimeout:all_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:all_files",
         "//packages/envoy/topology:all_files",
@@ -1265,10 +1277,13 @@ filegroup(
         "//tools/bazelci/cmd/bazel-shards:all_files",
         "//tools/bazelci/cmd/bazel-sweep:all_files",
         "//tools/bazelci/cmd/ci-test-results:all_files",
+        "//tools/bazelci/cmd/runtime-inputs:all_files",
         "//tools/bazelci/configurations:all_files",
         "//tools/bazelci/execlog:all_files",
         "//tools/bazelci/github:all_files",
+        "//tools/bazelci/inputidentity:all_files",
         "//tools/bazelci/internal/shell:all_files",
+        "//tools/bazelci/runtimeinputs:all_files",
         "//tools/bazelci/s3record:all_files",
         "//tools/internal/testcheckout:all_files",
         "//tools/models/cmd/models:all_files",
@@ -1344,6 +1359,13 @@ exports_files(
         "//packages/envoy/modelreplay:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
+)
+
+# The store's behavioral rollback test runs the operator's SQL without an extracted copy.
+# keep
+exports_files(
+    ["docs/rollbacks/20261130141605_deployment_roles.md"],
+    visibility = ["//packages/daemon/internal/store:__pkg__"],
 )
 
 # The tool-fallback step target holds it: tool-fallback-row-call-sites.sh reads its `row =` lines.

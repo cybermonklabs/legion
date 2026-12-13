@@ -21,8 +21,8 @@ const (
 	moveWindowsEnd   = "<!-- binding-move-windows:end -->"
 )
 
-// bindingMoveWindows is the seven windows R1 names for the binding-move estimate, by the ids the
-// docs list them under.
+// bindingMoveWindows is the windows R1 names for the binding-move estimate, by the ids the docs
+// list them under.
 var bindingMoveWindows = []string{
 	"live-unseen-relay",
 	"ended-recreated-undelivered",
@@ -103,9 +103,8 @@ func nextOf(t *testing.T, standIn *listenertest.StandIn, text string) listenerte
 // framed by A and answered received, never done; A's next request is held and its standing request
 // expires; B pulls, and after U's acknowledgement wait the server sends U to B, which the session
 // answers received. Before A's health probe goes on: U counts once as delivered at each listener,
-// and B counts no binding move. The docs list all seven windows of the estimate. Every step waits
-// at a barrier or on an event; the acknowledgement and health intervals keep their production
-// values.
+// and B counts no binding move. The docs list every window of the estimate. Every step waits at a
+// barrier or on an event; the acknowledgement and health intervals keep their production values.
 func TestTheBindingMoveEstimateMissesALiveUnseenRelay(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
