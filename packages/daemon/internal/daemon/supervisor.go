@@ -679,12 +679,6 @@ func (s *supervisor) helloResolver(tokens *api.BootTokens, timeout time.Duration
 		if _, known, err := resolve(bootToken); err != nil || !known {
 			return "", 0, false, false, err
 		}
-		select {
-		case <-s.restored:
-		case <-s.ctx.Done():
-			s.log.Info("worker stream: a hello's boot token was real, but the boot never became ready", "error", s.ctx.Err())
-			return "", 0, false, false, nil
-		}
 		launch, known, err := resolve(bootToken)
 		if err != nil || !known {
 			return "", 0, false, false, err
