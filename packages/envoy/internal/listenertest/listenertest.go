@@ -1,12 +1,12 @@
 // Package listenertest is what a test of the Envoy listener process takes rather than copies: the
-// listener's test build (Binary), its start on a port the test holds (Start), a session's stand-in
-// that answers each relay frame by a rule the test gives (StartStandIn), and a client of the
-// observation build's control server (Control), which holds the listener at its named barriers and
-// reads its ordered stream of events. It is an ordinary package rather than a _test.go file because
-// cmd/listener is package main, whose test helpers no other package can import, and the tests of
-// cmd/listener and of the programs beside it (the probe) start the same listener. It also opens the
-// listener's buckets for tests that run without a listener (OpenCIStore, OpenRoleRegistry,
-// OpenSessionRegistry).
+// listener's test build (Binary), its start on a port the test holds (Start), on a server provisioned
+// with the buckets a listener copies (Provision), a session's stand-in that answers each relay frame
+// by a rule the test gives (StartStandIn), and a client of the observation build's control server
+// (Control), which holds the listener at its named barriers and reads its ordered stream of events.
+// It is an ordinary package rather than a _test.go file because cmd/listener is package main, whose
+// test helpers no other package can import, and the tests of cmd/listener and of the programs beside
+// it (the probe) start the same listener. It also opens the listener's buckets for tests that run
+// without a listener (OpenCIStore, OpenRoleRegistry, OpenSessionRegistry).
 //
 // A package whose tests call Binary or Start runs them through cmdtest.Main (or cmdtest.Run), which
 // makes and removes the directory the binary is built into.
@@ -107,6 +107,11 @@ type Options struct {
 	// (ENVOY_OBSERVATION_HOLD), each until the test releases it through Control.
 	Observe bool
 	Holds   []string
+	// Unprovisioned starts the listener on the server as the test left it. Without it Start
+	// provisions the server first (Provision), since no listener creates a bucket it copies: a test
+	// sets it when it provisions the server itself, because the listener's own grant does not let
+	// Start do it, or when it means the listener to start on a server holding no bucket.
+	Unprovisioned bool
 }
 
 // Listener is a listener process a test started, serving /v1 on the loopback port Port of URL.
@@ -124,13 +129,17 @@ type Listener struct {
 // Start starts a listener as options say, on a loopback port the test holds from that moment,
 // which the process inherits as ENVOY_LISTEN_FD and serves on, so no other program can take the
 // port before it serves; PORT names the same port, which the listener checks against the socket.
-// With Options.Observe it waits for the line that names the control server's address, and fails
-// the test when the listener exits first.
+// It provisions the server first (Provision) unless Options.Unprovisioned. With Options.Observe it
+// waits for the line that names the control server's address, and fails the test when the listener
+// exits first.
 func Start(t testing.TB, options Options) *Listener {
 	t.Helper()
 	binary := options.Binary
 	if binary == "" {
 		binary = Binary(t, Build{})
+	}
+	if !options.Unprovisioned {
+		Provision(t, options.NATSURL, options.Env)
 	}
 	held := cmdtest.HoldPort(t)
 	url := "http://127.0.0.1:" + strconv.Itoa(held.Port)
