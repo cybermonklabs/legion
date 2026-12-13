@@ -942,6 +942,46 @@ const normalizedStateSchema = z.object({
   save: normalizedDocumentSchema,
   comment: z.string(),
 });
+const normalizedBlocksSchema = z
+  .array(
+    z.object({ id: z.string(), type: z.string(), from: z.number(), to: z.number() }).passthrough()
+  )
+  .nullable();
+const normalizedTargetsSchema = z
+  .object({
+    targets: z
+      .array(z.object({ ref: z.string(), gone: z.boolean().optional() }).passthrough())
+      .nullable(),
+  })
+  .passthrough();
+const normalizedIndexRowsSchema = z.object({
+  read_at: z.string(),
+  latest_versions: z.record(z.string(), z.number()),
+  document_block_versions: z.array(
+    z
+      .object({
+        artifact_id: z.string(),
+        version: z.number().nullable(),
+        store_version: z.number().nullable(),
+        store_owed_at: z.string().nullable(),
+        windows_owed_at: z.string().nullable(),
+      })
+      .passthrough()
+  ),
+  document_blocks: z.array(
+    z.object({ artifact_id: z.string(), block_id: z.string(), type: z.string() }).passthrough()
+  ),
+});
+const owedDocumentArm =
+  "packages/envoy/internal/dispatch/docs/block_index.go: ReconcileBlockIndex -> owedDocuments -> indexOwedDocument; its index write sets version and store_version and clears store_owed_at";
+const normalizedOwedBy = {
+  row: "the document_block_versions_owe trigger on artifact_versions (migrations 0122 and 20261108070000), which each version write fires",
+  version: owedDocumentArm,
+  store_version: owedDocumentArm,
+  store_owed_at: owedDocumentArm,
+  windows_owed_at:
+    "packages/envoy/internal/dispatch/docs/block_index.go: windowDrift -> windowDocument -> packages/envoy/internal/dispatch/refs/blocks.go: WriteDocumentWindows, which clears windows_owed_at",
+};
 
 /** Record a public read or write without turning a route's refusal into a harness error. */
 async function normalizedCall(
@@ -1025,6 +1065,40 @@ async function normalizedStage(name: string, artifact: string) {
   return result;
 }
 
+async function normalizedTargets(
+  name: string,
+  issue: string,
+  document: z.infer<typeof normalizedDocumentSchema>,
+  originalIds?: readonly string[]
+) {
+  const listed = await normalizedCall(`${name}-blocks`, `/api/v1/artifacts/${document.id}/blocks`);
+  const blocks =
+    (listed.status === 200 ? normalizedBlocksSchema.parse(JSON.parse(listed.response)) : null) ??
+    [];
+  const targets: { block_id: string; ref: string; status: number; resolved: boolean }[] = [];
+  for (const [index, id] of (originalIds ?? blocks.map((block) => block.id)).entries()) {
+    const ref = `dispatch://${issue}/artifact/${document.slug}#b-${id}`;
+    const answer = await normalizedCall(
+      `${name}-${index}`,
+      `/api/v1/reference-targets?ref=${encodeURIComponent(ref)}`,
+      "GET",
+      undefined,
+      { "Dispatch-Trees": "1" }
+    );
+    const resolved =
+      answer.status === 200 &&
+      (normalizedTargetsSchema.parse(JSON.parse(answer.response)).targets ?? []).some(
+        (row) => row.ref === ref && row.gone === false
+      );
+    targets.push({ block_id: id, ref, status: answer.status, resolved });
+  }
+  return {
+    blocks_status: listed.status,
+    blocks: blocks.map(({ id, type, from, to }) => ({ id, type, from, to })),
+    targets,
+  };
+}
+
 async function normalizedP0() {
   need(sha256(normalized31) === normalized31SHA, "the normalized 31 bytes changed");
   await mkdir(join(evidence, "normalized31"), { recursive: true });
@@ -1090,6 +1164,11 @@ async function normalizedH() {
   await save("normalized31/h-storage-before.json", await storage(issue));
   const read = await normalizedStage("h-read-p0-version", state.edit.id);
   const saveRead = await normalizedStage("h-read-p0-version-save", state.save.id);
+  await save("normalized31/h-step2-reads.json", {
+    edit_text: read.text,
+    save_text: saveRead.text,
+    save_version: saveRead.version,
+  });
   const comments = await normalizedCall(
     "h-body-display",
     `/api/v1/issues/${issue}/comments`,
@@ -1120,31 +1199,7 @@ async function normalizedH() {
       response: search.response,
     })
   );
-  const blocks = await get(
-    `/api/v1/artifacts/${state.edit.id}/blocks`,
-    z
-      .array(
-        z
-          .object({
-            id: z.string(),
-            type: z.string(),
-            from: z.number(),
-            to: z.number(),
-          })
-          .passthrough()
-      )
-      .nullable()
-  );
-  for (const [index, block] of (blocks ?? []).entries()) {
-    const ref = `dispatch://${issue}/artifact/${state.edit.slug}#b-${block.id}`;
-    await normalizedCall(
-      `h-index-target-${index}`,
-      `/api/v1/reference-targets?ref=${encodeURIComponent(ref)}`,
-      "GET",
-      undefined,
-      { "Dispatch-Trees": "1" }
-    );
-  }
+  await normalizedTargets("h-index-target", issue, state.edit);
   const actor = { kind: "session", id: "inline-client-proof" };
   const edit = await normalizedCall("h-edit", `/api/v1/artifacts/${state.edit.id}/edits`, "POST", {
     ops: [{ op: "replace", find: "b", with: "c" }],
@@ -1158,22 +1213,185 @@ async function normalizedH() {
     kept_rest: edited.stored === expected,
     actual: edited,
   });
-  if (saveRead.text !== null) {
-    const saved = await normalizedCall("h-save", `/api/v1/issues/${issue}/artifacts`, "POST", {
+}
+
+/** The unchanged save: a whole-document upload of the text this server answered before the edit. */
+async function normalizedSave() {
+  const state = normalizedStateSchema.parse(await readJSON<unknown>("normalized31/state.json"));
+  const { issue } = state;
+  const reads = z
+    .object({
+      edit_text: z.string().nullable(),
+      save_text: z.string().nullable(),
+      save_version: z.number().nullable(),
+    })
+    .parse(await readJSON<unknown>("normalized31/h-step2-reads.json"));
+  const actor = { kind: "session", id: "inline-client-proof" };
+  if (reads.save_text !== null) {
+    const saveRoute = `/api/v1/issues/${issue}/artifacts`;
+    const saved = await normalizedCall("h-save", saveRoute, "POST", {
       name: state.save.name,
-      content: saveRead.text,
+      content: reads.save_text,
       actor,
     });
     const afterSave = await normalizedStage("h-after-save", state.save.id);
+    const versions = {
+      write: `explicit whole-document upload of the unchanged text, POST ${saveRoute}`,
+      version_before: reads.save_version,
+      version_after: afterSave.version,
+    };
     await save("normalized31/h-save-result.json", {
       status: saved.status,
-      saved_step2_text: saveRead.text,
-      same_as_edit_document_read: saveRead.text === read.text,
-      kept_step2_text: afterSave.stored === saveRead.text,
+      ...versions,
+      saved_step2_text: reads.save_text,
+      same_as_edit_document_read: reads.save_text === reads.edit_text,
+      kept_step2_text: afterSave.stored === reads.save_text,
       actual: afterSave,
     });
+    console.log(
+      JSON.stringify({ normalized31: "h-save-versions", status: saved.status, ...versions })
+    );
   }
   await save("normalized31/h-storage-after.json", await storage(issue));
+}
+
+/** Judge both documents after PHASE's write and wait: exit 0 with no finding, 3 with one. */
+async function normalizedIndex(phase: string) {
+  need(phase === "after-edit" || phase === "after-save", "the phase is after-edit or after-save");
+  const state = normalizedStateSchema.parse(await readJSON<unknown>("normalized31/state.json"));
+  const rows = normalizedIndexRowsSchema.parse(
+    await readJSON<unknown>(`normalized31/h-${phase}-index-rows.json`)
+  );
+  const wait = z
+    .object({ bound_seconds: z.number(), waited_seconds: z.number(), timed_out: z.boolean() })
+    .parse(await readJSON<unknown>(`normalized31/h-${phase}-index-wait.json`));
+  const writes = {
+    edit: ["P0 upload, version 1", "H doc-edit: one replace of b with c"],
+    save: [
+      "P0 upload, version 1",
+      ...(phase === "after-save"
+        ? ["H explicit whole-document upload of the unchanged text it answered"]
+        : []),
+    ],
+  };
+  const documents = [];
+  for (const role of ["edit", "save"] as const) {
+    const document = state[role];
+    const latest = rows.latest_versions[document.id];
+    need(latest !== undefined, `the ${role} document holds no stored version`);
+    const row = rows.document_block_versions.find((item) => item.artifact_id === document.id);
+    const outstanding: { column: string; actual: unknown; expected: unknown; owed_by: string }[] =
+      [];
+    if (!row) {
+      outstanding.push({
+        column: "row",
+        actual: null,
+        expected: "a row",
+        owed_by: normalizedOwedBy.row,
+      });
+    } else {
+      const expected = {
+        version: latest,
+        store_version: latest,
+        store_owed_at: null,
+        windows_owed_at: null,
+      };
+      for (const column of Object.keys(expected) as (keyof typeof expected)[]) {
+        if (row[column] !== expected[column]) {
+          outstanding.push({
+            column,
+            actual: row[column],
+            expected: expected[column],
+            owed_by: normalizedOwedBy[column],
+          });
+        }
+      }
+    }
+    const textRead = await normalizedCall(
+      `h-${phase}-text-${role}`,
+      `/api/v1/artifacts/${document.id}/text`
+    );
+    const text =
+      textRead.status === 200
+        ? z
+            .object({ unsettled: z.boolean(), version: z.number().nullish() })
+            .passthrough()
+            .parse(JSON.parse(textRead.response))
+        : null;
+    const indexed = rows.document_blocks.filter((item) => item.artifact_id === document.id);
+    const left = await readJSON<{ response: string }>(
+      `normalized31/p0-version-left-${role}-blocks.json`
+    );
+    const originalBlocks = normalizedBlocksSchema.parse(JSON.parse(left.response)) ?? [];
+    const ids = (given: string[]) => JSON.stringify(given.toSorted());
+    const originalIds = originalBlocks.map((block) => block.id);
+    const p0Ids = ids(originalIds);
+    const publicRead = await normalizedTargets(
+      `h-${phase}-targets-${role}`,
+      state.issue,
+      document,
+      originalIds
+    );
+    documents.push({
+      role,
+      document,
+      writes: writes[role],
+      latest_version: latest,
+      index_row: row ?? null,
+      indexed_blocks: indexed,
+      text_status: textRead.status,
+      unsettled: text?.unsettled ?? null,
+      text_version: text?.version ?? null,
+      outstanding,
+      kept_p0_block_ids:
+        originalIds.length === 2 &&
+        ids(publicRead.blocks.map((block) => block.id)) === p0Ids &&
+        ids(indexed.map((block) => block.block_id)) === p0Ids,
+      ...publicRead,
+    });
+  }
+  const search = await normalizedCall(`h-${phase}-search`, "/api/v1/search?q=urgency");
+  const results =
+    search.status === 200
+      ? (z
+          .object({
+            results: z.array(z.object({ id: z.string() }).passthrough()).nullable(),
+          })
+          .passthrough()
+          .parse(JSON.parse(search.response)).results ?? [])
+      : [];
+  const fixtures = { edit: state.edit.id, save: state.save.id, comment: state.comment };
+  const found = Object.fromEntries(
+    Object.entries(fixtures).map(([name, id]) => [name, results.some((item) => item.id === id)])
+  );
+  const findings = [
+    ...(wait.timed_out ? [`the wait reached its ${wait.bound_seconds}s bound`] : []),
+    ...documents.flatMap((document) => [
+      ...(document.unsettled === false ? [] : [`${document.role} text is not settled`]),
+      ...document.outstanding.map((debt) => `${document.role} ${debt.column} still owed`),
+      ...(document.kept_p0_block_ids ? [] : [`${document.role} block ids differ from P0's`]),
+      ...(document.blocks_status === 200
+        ? []
+        : [`${document.role} blocks answered ${document.blocks_status}`]),
+      ...document.targets
+        .filter((target) => !target.resolved)
+        .map((target) => `${document.role} target ${target.ref} did not resolve`),
+    ]),
+    ...Object.entries(found)
+      .filter(([, hit]) => !hit)
+      .map(([name]) => `the search for urgency did not find the ${name} fixture`),
+  ];
+  const result = {
+    phase,
+    read_at: rows.read_at,
+    wait,
+    findings,
+    documents,
+    search: { status: search.status, found },
+  };
+  await save(`normalized31/h-${phase}-index-result.json`, result);
+  console.log(JSON.stringify({ normalized31_index: phase, findings, search: result.search }));
+  if (findings.length > 0) process.exitCode = 3;
 }
 
 const [mode, label = "", ...rest] = process.argv.slice(2);
@@ -1186,7 +1404,9 @@ else if (mode === "check-control") await checkControl(label, rest);
 else if (mode === "continuation") await continuation(label);
 else if (mode === "normalized31-p0") await normalizedP0();
 else if (mode === "normalized31-h") await normalizedH();
+else if (mode === "normalized31-save") await normalizedSave();
+else if (mode === "normalized31-index") await normalizedIndex(label);
 else
   throw new Error(
-    "the mode is builds, generate <server>, inputs, cells <server>, report, check-control <file> [<expected cell>...], continuation <server>, normalized31-p0 or normalized31-h"
+    "the mode is builds, generate <server>, inputs, cells <server>, report, check-control <file> [<expected cell>...], continuation <server>, normalized31-p0, normalized31-h, normalized31-save or normalized31-index <after-edit|after-save>"
   );

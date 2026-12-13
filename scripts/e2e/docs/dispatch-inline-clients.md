@@ -130,9 +130,28 @@ The current server records:
 - a reference-target read for each live block.
 
 It then makes one public doc-edit replace of `b` with `c` in the first document.
-It makes one whole-document upload of the second document's text exactly as this server returned it, which is an agent client's unchanged save.
-For each step it records the request, answer, stored bytes, version and approval.
+After the edit, it waits for this server's block index, then records what it holds, as the next paragraphs say.
+It then makes one whole-document upload of the second document's text exactly as this server returned it before the edit, which is an agent client's unchanged save.
+After the save, it waits and records in the same way.
+For each write it records the request, answer, stored bytes, version and approval.
 Test hooks stay off.
+
+Each wait is bounded by two intervals of this checkout's `BlockIndexReconcileInterval` (`internal/dispatch/docs/block_index.go`), read as `dispatch-two-builds.sh` reads it for its drain.
+The server's own block-index reconciliation runs on its own lease and schedule; the mode does not index, re-store, repair or call any route that forces either.
+An `unsettled: false` read shows only that the text is settled, so the wait also reads the database.
+It waits until each document's text read answers `unsettled: false` and its `document_block_versions` row has `version` and `store_version` at the document's latest stored version, with `store_owed_at` and `windows_owed_at` null.
+
+When the wait ends, `normalized31/h-<phase>-index-rows.json` keeps, as the database holds them, both documents' `document_block_versions` rows, their latest stored versions and their `document_blocks` rows.
+`h-<phase>-block-index-log.txt` keeps the server's `block index` log lines, and the phase is `after-edit` or `after-save`.
+The mode then reads each document's text, its blocks route, a reference-target read of each block the predecessor's version held and a search for `urgency`.
+`h-<phase>-index-result.json` keeps these reads and each document's writes, with every column still owed and the path of the server that owes it.
+That path is the reconciliation's owed-document arm for `version`, `store_version` and `store_owed_at`, and its window arm for `windows_owed_at`.
+
+A debt left at the bound is a finding, and so are an unsettled text, a block id that differs from the predecessor's, a block target that does not resolve, and a search that misses a fixture.
+The run records both phases, then fails, naming each phase with a finding.
+The second document's new version is the explicit upload's own versioned write.
+It is kept apart from the edit's version and is not evidence of R9's rule that a renderer change alone writes no version.
+The mode records approval as the server answers it and exercises no approval carry or restore.
 
 A refusal or changed reading is kept as evidence.
 The mode does not repair it and does not replace the predecessor's bytes.
