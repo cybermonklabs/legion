@@ -790,6 +790,39 @@ loads only the implementer's Legion plugin beside Claude Envoy, without a commun
 The release builds `legion/` with the bundle and packs it into the published package.
 A standalone Claude Code session does not load it.
 
+## Idle-release wake context
+
+The idle-release explanations for role messages, direct agent messages and followed topics are not ordinary inbound messages.
+The original event still uses the existing active delivery path and is the only input that starts its event turn.
+An unavailable, expired, skipped or unretained original does not turn its explanation into a fallback task.
+A later resend remains an ordinary message.
+
+After claim registration, the shared context consumer reads `POST /legion/v1/claims/context` without delaying `claims/ready`.
+The claim's abort signal stops the consumer.
+The existing first-turn claim bound remains 30 seconds by default.
+The Claude adapter saves each context through the mod's `session.context`, never `session.message` or the bridge inbox.
+The mod calls `$.session.append` with a user-side meta row and does not submit a prompt, register an unread row or create a pointer prompt.
+A context that arrives during a streamed request cannot change that request or start another one when it ends.
+It is available to the next independent request.
+
+`src/session-context.ts` uses the native transcript as the append-only journal because pod restoration preserves that transcript, not the mod's key-value store.
+Each row's text contains a `<legion-context>` record with the stable context id and the already-composed content.
+The adapter serializes saves, rejects a reused id with different content, and reads the row back before it fsyncs the transcript.
+Only then does its save promise resolve and permit a daemon acknowledgement.
+Append, readback and fsync failures reject the save and leave the context unacknowledged.
+A retry after an append or a restart finds the existing id instead of appending another copy.
+The mod also coalesces duplicate context calls while the same process runs.
+
+The journal reader uses native `sessionId`, `uuid`, `parentUuid`, `type` and message text fields.
+It excludes sidechains and assistant echoes.
+It follows the active parent chain, stopping at a compaction boundary or summary rather than following `logicalParentUuid` into discarded history.
+`dist/session-hook.js session-context` restores missing journal records at `SessionStart` and before a recovered user prompt.
+At compaction it supplies the journal again because the hook can run before the new boundary is on disk.
+Restored hook context counts as an active copy, so a later prompt does not restore it again.
+The recreated-workspace disclosure uses the same inert journal with a launch-generation id.
+Its phase record marks the disclosure sent only after the durable save.
+Ordinary Envoy messages retain their existing prompt, unread-row and pointer rules.
+
 ## The bundle
 
 The marketplace installs this package from npm, as `@sjawhar/claude-envoy`, into Claude
@@ -1161,11 +1194,25 @@ twice and compares the two builds, which is what the release's build job runs; n
 checkout holds a built copy to compare against.
 `bun packages/claude-envoy/scripts/build.ts --codex-out <dir>` builds the Codex plugin ("Codex
 CLI" above).
-The real-binary tests skip unless `LEGION_TEST_CLAUDE` names a Claude Code binary.
+Most real-binary tests skip unless `LEGION_TEST_CLAUDE` names a Claude Code binary.
 `tests/answers-claude.test.ts` runs the real Claude Code, the release `.claude-code-pin` at the
 repository root pins, against a stand-in Messages endpoint and Dispatch: the list reaches the model
 at startup, on `--resume`, after `/compact` and in a subagent. It skips without `LEGION_TEST_CLAUDE`,
 except on GitHub Actions, where `.github/actions/install-claude-code` installs the pin.
+
+`tests/legion-context-claude.test.ts` never skips a missing, empty or unusable Claude prerequisite.
+It resolves the executable installed by `.github/actions/install-claude-code`, checks `.claude-code-pin` against `packages/daemon/docker/claude-code/package-lock.json`, and records executable digests.
+Claude Code is not assumed to exist in the worker image.
+Its native harness uses the real mod, session hooks, context adapter and consumer against a loopback stand-in Messages endpoint.
+It records original-event-owned requests separately from context saves and acknowledgements.
+Set `LEGION_TEST_WAKE_CONTEXT_ARTIFACT_DIR` to retain its journal and request evidence outside its temporary directory.
+The Claude harness uses no NATS service or sessions database.
+Run it in isolation with the package's preload and guard:
+
+```bash
+LEGION_TEST_CLAUDE=/absolute/path/to/claude bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/legion-context-claude.test.ts -t 'daemon context appends durably without a prompt or unread-row wake'
+```
+
 
 The reference cases (`real references: …`) need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
 The startup, resume, compaction and subagent cases need neither.

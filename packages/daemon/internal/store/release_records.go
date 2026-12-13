@@ -430,7 +430,7 @@ func retellWakesUnderRelease(ctx context.Context, tx pgx.Tx, issue string, claim
 	if retell == nil || len(claims) == 0 {
 		return nil
 	}
-	return retellStarts(ctx, tx, issue, retell, `where outbox.issue = $1 and outbox.id > $2 and `+wakeStartRow+`
+	return retellStarts(ctx, tx, issue, retell, false, `where outbox.issue = $1 and outbox.id > $2 and `+wakeStartRow+`
 		and `+startNamesClaimIn("$3::text[]"), issue, last, claims)
 }
 
@@ -444,9 +444,9 @@ func retellWakesUnderRelease(ctx context.Context, tx pgx.Tx, issue string, claim
 // (record.SuperviseRequest.WakeDetail), NULL where the payload carries none. That kind and that
 // detail are what WakeTask rendered the start's task with. retell answers the task the start
 // carries from now on: WakeTask of that kind and detail in other words, rendered again
-// (workflow's retellWakeTask). Only the task changes: the start keeps its role, generation, wake
-// kind, detail, pause and the rest of its payload. A start whose task retell answers unchanged is
-// not written.
+// (workflow's retellWakeTask). A protected retell also removes context provenance: its pause or
+// cancelled-release explanation must stay active even if an earlier daemon serialized the start
+// as ordinary idle-release context. Release-wording retells retain that provenance.
 //
 // A start that carries no detail and a task is a start an earlier daemon queued, before the start
 // carried the detail. Its task cannot be rendered again, and no words are cut out of it either. So
@@ -456,8 +456,7 @@ func retellWakesUnderRelease(ctx context.Context, tx pgx.Tx, issue string, claim
 // (wakeStartRow), which carries a wake kind. A start with a detail and no wake kind is no wake's
 // start: record's validateOutboxPayload refuses one when it is written and when it is read, and
 // no caller chooses one, so its task is not rendered again either.
-func retellStarts(ctx context.Context, tx pgx.Tx, issue string, retell func(kind, detail, task string) string, choose string, args ...any) error {
-	// startsToRetell is what the Scan below reads of each start, in the Scan's order.
+func retellStarts(ctx context.Context, tx pgx.Tx, issue string, retell func(kind, detail, task string) string, protected bool, choose string, args ...any) error {
 	const startsToRetell = `select outbox.id, outbox.payload->>'role', coalesce(outbox.payload->>'task', ''),
 		outbox.payload->>'wakeKind', outbox.payload->>'wakeDetail' from outbox `
 	rows, err := tx.Query(ctx, startsToRetell+choose+` order by outbox.id`, args...)
@@ -469,6 +468,7 @@ func retellStarts(ctx context.Context, tx pgx.Tx, issue string, retell func(kind
 		task string
 	}
 	var writes []retold
+	var protectedIDs []int64
 	for rows.Next() {
 		var id int64
 		var role, task, kind string
@@ -476,6 +476,9 @@ func retellStarts(ctx context.Context, tx pgx.Tx, issue string, retell func(kind
 		if err := rows.Scan(&id, &role, &task, &kind, &detail); err != nil {
 			rows.Close()
 			return fmt.Errorf("read the starts of %s's wakes to tell again: %w", issue, err)
+		}
+		if protected {
+			protectedIDs = append(protectedIDs, id)
 		}
 		if task == "" {
 			continue
@@ -496,6 +499,12 @@ func retellStarts(ctx context.Context, tx pgx.Tx, issue string, retell func(kind
 		if _, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{task}', to_jsonb($2::text)) where id = $1`,
 			w.id, w.task); err != nil {
 			return fmt.Errorf("rewrite the task of outbox row %d, the start of a wake of %s: %w", w.id, issue, err)
+		}
+	}
+	if len(protectedIDs) != 0 {
+		if _, err := tx.Exec(ctx, `update outbox set payload = payload - 'wakeContext'
+			where id = any($1::bigint[]) and payload ? 'wakeContext'`, protectedIDs); err != nil {
+			return fmt.Errorf("keep the retold wakes of %s active: %w", issue, err)
 		}
 	}
 	return nil

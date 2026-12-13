@@ -391,6 +391,22 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 				})
 			},
 		},
+		"POST /legion/v1/claims/context": {
+			search: func(t *testing.T) {
+				rec := readOnlySent.h.request(http.MethodPost, "/legion/v1/claims/context", ContextRequest{
+					ClaimToken: readOnlySent.token, SessionID: readOnlySent.session, Secret: readOnlySent.secret,
+				}, nil)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("claims/context = %d, want 200: %s", rec.Code, rec.Body)
+				}
+				assertBodyHidesLookID(t, "after send 200", rec)
+				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
+					return f.h.request(http.MethodPost, "/legion/v1/claims/context", ContextRequest{
+						ClaimToken: f.token, SessionID: f.session, Secret: "wrong-secret",
+					}, nil)
+				})
+			},
+		},
 		"POST /legion/v1/claims/release-records": {
 			search: func(t *testing.T) {
 				rec := readOnlySent.h.request(http.MethodPost, "/legion/v1/claims/release-records", ReleaseRecordsRequest{

@@ -5,6 +5,8 @@ import {
   LegionChildRequest,
   LegionClaimRequest,
   LegionCompactResponse,
+  LegionContextRequest,
+  LegionContextResponse,
   LegionControllerGrantRequest,
   LegionControllerNoticeRequest,
   LegionControllerNoticeResponse,
@@ -126,6 +128,8 @@ export type ActivityInput = z.input<typeof LegionActivityRequest>;
  * the claim owes now. */
 export type OwedInput = z.input<typeof LegionOwedRequest>;
 
+export type ContextInput = z.input<typeof LegionContextRequest>;
+
 export interface LegionDaemonClient {
   /** The daemon's whole state. */
   readonly state: () => Promise<LegionState>;
@@ -176,6 +180,11 @@ export interface LegionDaemonClient {
     input: OwedInput,
     options?: { readonly signal?: AbortSignal }
   ) => Promise<LegionOwed>;
+  /** Saved IDs acknowledge only context the host has already journaled durably. */
+  readonly context: (
+    input: ContextInput,
+    options?: { readonly signal?: AbortSignal }
+  ) => Promise<z.output<typeof LegionContextResponse>>;
   /** The deployment's idle-release records of one window: every release, resume and hold the
    * daemon recorded at or after `since`, oldest first. It is authenticated by the claim, as
    * `activity` is, and the claim's secret rides in the body rather than a query string, which
@@ -1030,6 +1039,14 @@ export function createLegionDaemonClient(
     // async, so a request the contract refuses comes back as a rejected promise, not a throw.
     owed: async (input, options) =>
       post("/legion/v1/claims/owed", LegionOwedRequest, LegionOwedResponse, input, options?.signal),
+    context: async (input, options) =>
+      post(
+        "/legion/v1/claims/context",
+        LegionContextRequest,
+        LegionContextResponse,
+        input,
+        options?.signal
+      ),
     releaseRecords: (input) =>
       post(
         "/legion/v1/claims/release-records",

@@ -152,6 +152,7 @@ function pane(
         return new Response(registered, { headers: { "content-type": "application/json" } });
       }
       if (route.endsWith("/claims/ready") && options.ready !== undefined) return options.ready();
+      if (route.endsWith("/claims/context")) return Response.json({ contexts: [] });
       return new Response(null, { status: 204 });
     }) as typeof fetch,
   });

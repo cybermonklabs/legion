@@ -32,6 +32,7 @@ import { daemonContract } from "@legion/contracts/daemon-contract";
 import {
   LegionCapabilityReport,
   type LegionCapabilityReportBody,
+  LegionContextRequest,
 } from "@legion/contracts/legion-api";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
@@ -149,6 +150,7 @@ const natsConnectGates = new Map<string, () => Promise<void>>();
  * runs them when it chooses, with no clock involved.
  */
 const scheduledTimeouts: (() => void | Promise<void>)[] = [];
+const paneStops: (() => Promise<unknown> | undefined)[] = [];
 /** Runs, in order, every callback a fixture context's `setTimeout` was handed so far. */
 async function runScheduledTimeouts(): Promise<void> {
   for (const callback of scheduledTimeouts.splice(0)) await callback();
@@ -534,6 +536,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  for (const stop of paneStops.splice(0)) await stop();
   // A row that holds Bun's fake clock, or pins the system time, and is ended by the command's
   // guard never reaches its own `finally`, so the real clock comes back here first, before the
   // removals below and the next row.
@@ -1031,6 +1034,7 @@ async function claimPane(options: {
     init: RequestInit | undefined
   ) => Response | Promise<Response> | undefined;
   readonly ensureOnDisk?: () => Promise<void>;
+  readonly flushJournal?: () => Promise<void>;
   readonly branch?: readonly unknown[];
   readonly title?: { readonly name: string; readonly source: "auto" | "user" };
   readonly bindEnvoy?: boolean;
@@ -1097,6 +1101,7 @@ async function claimPane(options: {
       options.readyPosted?.();
       return (await options.ready?.(readyAttempts)) ?? new Response(null, { status: 204 });
     }
+    if (url.pathname === "/legion/v1/claims/context") return Response.json({ contexts: [] });
     if (url.pathname === "/legion/v1/claims/turn-outcome") {
       return Response.json({ refusedRun: 0, failed: false });
     }
@@ -1162,6 +1167,8 @@ async function claimPane(options: {
       ...base.sessionManager,
       // What the session was resumed with.
       getBranch: () => [...(options.branch ?? [])],
+      getEntries: () => [...(options.branch ?? []), ...fixture.entries],
+      ...{ flush: options.flushJournal ?? (async () => undefined) },
     },
     models: routerModels(fixture.models),
     setInterval: (callback, intervalMs) => {
@@ -1177,6 +1184,7 @@ async function claimPane(options: {
       timers.push({ callback, delayMs });
     },
   };
+  paneStops.push(() => fixture.handlersFor("session_shutdown").at(-1)?.({}, context));
   const errors: string[] = [];
   return {
     claimToken,
@@ -1592,6 +1600,14 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           ompSessionFile: "/tmp/ses_worker.jsonl",
           agentId: "ses_worker",
           pluginContract: PLUGIN_CONTRACT,
+        },
+      },
+      {
+        path: "/legion/v1/claims/context",
+        body: {
+          claimToken: pane.claimToken,
+          sessionId: "ses_worker",
+          secret: pane.registration.secret,
         },
       },
       {
@@ -9024,10 +9040,6 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
         ? [{ message, options: pane.sentMessageOptions[i] }]
         : []
     );
-  // A resumed session, its history uncompacted turns, whose role launcher said its workspace was
-  // recreated: at session start the plugin saves one notice naming the issue's branch, and no
-  // branch it assumes the repository's default to be, as a steer that starts no turn, so Oh My
-  // Pi stores it ahead of the next turn whatever starts that turn.
   test("a resume told LEGION_WORKSPACE_RECREATED=true saves one notice ahead of its next turn", async () => {
     process.env.LEGION_WORKSPACE_RECREATED = "true";
     const history = [
@@ -9051,7 +9063,7 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
           display: true,
           details: { id: expect.any(String) },
         },
-        options: { deliverAs: "steer", triggerTurn: false },
+        options: { deliverAs: "nextTurn", triggerTurn: false },
       },
     ]);
     expect(JSON.stringify(notices(pane))).not.toMatch(/\bmain\b/);
@@ -9129,13 +9141,6 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
     message: { role, content: [{ type: "text", text }] },
   });
 
-  // The daemon's next task is an RPC prompt, and Oh My Pi first recovers a failed last turn: an
-  // empty `length` stop is dropped by moving the branch back to that turn's parent, which takes the
-  // copy saved after it off the branch. before_agent_start runs after that recovery and puts the
-  // notice into the run's messages when the branch no longer holds this process's copy; while the
-  // branch holds it, nothing is added. Once the first run starts, nothing is owed. The recovery left
-  // the saved copy in the live context, so from the re-send on each request keeps the first copy
-  // alone, and before it no request is touched.
   test("a prompt whose recovery dropped the saved notice carries it again, once", async () => {
     let branch: readonly unknown[] = [];
     const { id, pane, beforeAgentStart, requestOf, context } = await recoveryPane(() => branch);
@@ -9218,6 +9223,60 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
     expect(
       await requestOf({ messages: [copy(earlier), copy(id), task, copy(id)] }, context)
     ).toEqual({ messages: [copy(earlier), copy(id), task] });
+  });
+});
+
+describe.skipIf(skip)("the daemon wake-context journal", () => {
+  test("busy context is acknowledged only after its journal persists and reaches one independent request copy", async () => {
+    const row = {
+      id: "41",
+      content: "The original is unavailable. Review entry review-entry-41.",
+      wakeKind: "role_message",
+      eventId: "event-41",
+    };
+    let fail = true;
+    let failed = false;
+    let saved = false;
+    let durable = false;
+    let pane: ClaimPane;
+    pane = await claimPane({
+      role: "reviewer",
+      idle: () => false,
+      flushJournal: async () => {
+        if (fail) {
+          failed = true;
+          throw new Error("journal unavailable");
+        }
+        durable = true;
+      },
+      extraRoutes: (url, body) => {
+        if (url.pathname !== "/legion/v1/claims/context") return undefined;
+        const request = LegionContextRequest.parse(body);
+        if (request.saved !== undefined) {
+          expect(durable).toBe(true);
+          expect([...new Set(request.saved)]).toEqual(["41"]);
+          saved = true;
+        }
+        return Response.json({ contexts: saved ? [] : [row, row] });
+      },
+    });
+    try {
+      await pane.start();
+      await until("the journal write to fail", () => failed);
+      expect(saved).toBe(false);
+      expect(pane.sentMessages.some((message) => "customType" in message &&
+        message.customType === "legion-wake-context")).toBe(false);
+      fail = false;
+      await until("replay to persist and acknowledge the context", () => saved);
+      expect(pane.entries.filter((entry) => entry.customType === "legion-wake-context")).toHaveLength(1);
+      const request = { role: "user", content: [{ type: "text", text: "independent event" }] };
+      const result = await pane.handlers.get("context")?.({ messages: [request] }, pane.context);
+      expect(result).toEqual({
+        messages: [request, expect.objectContaining({ role: "custom", content: row.content })],
+      });
+    } finally {
+      await pane.handlersFor("session_shutdown").at(-1)?.({}, pane.context);
+    }
   });
 });
 

@@ -26,6 +26,15 @@ claude-envoy's bundles inline it too.
 - `src/legion-claim-core.ts` registers the session with the daemon and claims the Envoy role using the daemon-minted token.
   `src/claim-first-turn-bound.ts` bounds that deferred claim: the session's first turn or 30 seconds by default, whichever comes first.
 
+- `src/wake-context.ts` consumes the daemon's durable context inbox through `POST /legion/v1/claims/context`.
+  The claim boot starts it after recording the capability, without waiting for a read or a journal write before `claims/ready`.
+  Hosts provide `saveWakeContext` and the claim's stop signal.
+  Each save must journal the stable context ID idempotently and resolve only after the durable write succeeds.
+  The consumer acknowledges only saved IDs, retries failed reads, writes and acknowledgements, and aborts its request or five-second wait when the claim stops.
+  An older daemon that does not serve the route stops the consumer without an active prompt fallback.
+  Hosts restore the journal into later model requests without starting or steering a turn.
+  Hosts without the callback leave context unsaved in the daemon until a plugin refresh or deployment supplies support.
+
 - `src/jj-attribution.ts` adds the session and role commit trailers through the pane's jj overlay, with the deployment's `Dispatch:` trailer where configured; roles do not write those trailers themselves.
 
 ## Dependency rules

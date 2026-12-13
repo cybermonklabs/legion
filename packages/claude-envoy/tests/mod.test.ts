@@ -766,6 +766,24 @@ test("a row stored behind a prompt dropped while that row was being stored is po
   await turn("turn-after-strand", 1)
 })
 
+test("session.context appends without a prompt or an unread completion wake", async () => {
+  const { server } = started()
+  const sent = submits.length
+  const stored = appends.length
+  const args = { id: "wake-context-1", content: "An unavailable original is not event delivery." }
+  const idle = await server.request("session.context", args)
+  expect(idle.uuid).toBe(appendedRow(stored + 1))
+  expect(await server.request("session.context", args)).toEqual(idle)
+  expect(submits.length).toBe(sent)
+  expect((await server.request("session.state", undefined)).unread).toEqual([])
+  await turn("context-streaming", 1, async () => {
+    await server.request("session.context", { ...args, id: "wake-context-2" })
+  })
+  await server.request("session.state", undefined)
+  expect(appends.length).toBe(stored + 2)
+  expect(submits.length).toBe(sent)
+})
+
 // An idle session takes the message as the prompt of a new turn and nothing else: an appended
 // row starts nothing, so a card only appended would wait for the person to type, and a card
 // appended *and* quoted reached the model twice (INFRA-1026, handoff v6). The row Claude Code

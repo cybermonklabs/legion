@@ -1569,7 +1569,7 @@ GROUPS = [
         "TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep",
         "TestAWakeAboutAnArchitectReachesTheArchitectAboveIt",
         "TestAWakeAfterAReleaseThatGaveUpClosesTheResumeItLeftOpenAndTakesItsOwn",
-        "TestAWakesTaskIsSentBeforeTheAnswerThatRaisedTheArchitectsEntry",
+        "TestAMessageWakesContextLeavesTheArchitectsAnswerAsItsTask",
         "TestAWokenReleasedRoleSuspendedBeforeAnyPodIsNamedWhereThePodWent",
         "TestAWorkerStartRunsOnItsLaneWithoutASweep",
         "TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns",

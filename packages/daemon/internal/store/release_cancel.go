@@ -617,7 +617,7 @@ func retellWakesOf(ctx context.Context, tx pgx.Tx, project, issue string, claims
 	if retell == nil || len(claims) == 0 {
 		return nil
 	}
-	return retellStarts(ctx, tx, issue, retell, `join lateral (select 1 from pod_resumes r where r.project = $1 and r.issue = $2 and r.id > $3
+	return retellStarts(ctx, tx, issue, retell, true, `join lateral (select 1 from pod_resumes r where r.project = $1 and r.issue = $2 and r.id > $3
 			and `+startNamesClaim("r.claim")+` limit 1) woken on true
 		where outbox.issue = $2 and outbox.id > $5 and `+wakeStartRow+` and `+startNamesClaimIn("$4::text[]"),
 		project, issue, wake, claims, last)

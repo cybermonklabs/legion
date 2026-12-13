@@ -9,6 +9,10 @@
 - `src/envoy-channel-server.ts`: the MCP stdio server, the session's Envoy ingress, which serves the `envoy_*` tools.
 
 - `hooks/mod.ts`: the mod, which writes into a terminal session; `hooks/mod-writer.ts` decides whether a message becomes a prompt or a row.
+  Inert `session.context` writes always append and never join the message writer's unread or prompt paths.
+
+- `src/session-context.ts`: journals stable context ids in native transcript rows and fsyncs them before the daemon can acknowledge them.
+  `hooks/session-hook.ts` restores records that prompt recovery or compaction removed from the active parent chain.
 
 - `bin/dispatch`: puts the `dispatch` command on the Bash tool's `PATH`.
 
@@ -31,7 +35,12 @@
 
 - No Dispatch call goes through the MCP server, and no permission relay is carried: no reply path here authenticates its sender.
 
-- Every message into a terminal session goes through the mod's `session.message`.
+- Every ordinary message into a terminal session goes through the mod's `session.message`.
+  Idle-release explanations and recreated-workspace disclosures instead use `session.context`.
+  Those context writes call `$.session.append` without `$.prompt.submit`, unread tracking, pointer prompts or the active bridge inbox.
+  Their native user-meta rows carry `sessionId`, `uuid`, `parentUuid` and text containing the stable context id.
+  The transcript, rather than plugin-data or `$.store`, survives pod replacement.
+  The claim-lifetime consumer starts after registration without holding `claims/ready` and acknowledges only after the journal's readback and fsync.
 
 - Every registry write goes through the session's one `serialized` chain, and nothing in it waits without a bound, since shutdown's deregistration queues behind it.
 

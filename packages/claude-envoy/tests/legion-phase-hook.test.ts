@@ -26,6 +26,7 @@ import {
 } from "../src/legion-phase-hook"
 import { markUpdateAnswered, updateAnsweredMarked } from "../src/update-answered-marker"
 import { waitFor } from "./channel-session-harness"
+import type { ModSessionContext } from "../hooks/mod-protocol"
 
 const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 /** The contract this build speaks, as `legion-claim.ts` reads it (`daemonContract`): this
@@ -82,6 +83,7 @@ interface Harness {
   readonly daemonPaths: readonly string[]
   /** The lines this endpoint wrote into the bridge's inbox, in order. */
   readonly inbox: readonly string[]
+  readonly contexts: readonly ModSessionContext[]
   readonly published: readonly PublishInput[]
   readonly reports: readonly ActivityInput[]
   /** Every question this endpoint asked the daemon about what the claim owes, in order. */
@@ -107,6 +109,7 @@ async function harness(
     readonly inbox?: boolean
     /** What the bridge answers the `attempt`th inbox write; queued by default. */
     readonly inboxAnswer?: (attempt: number) => Promise<void>
+    readonly contextAnswer?: (context: ModSessionContext) => Promise<void>
     /** What the listener answers the `attempt`th publish; accepted by default. */
     readonly publish?: (
       input: PublishInput,
@@ -152,6 +155,7 @@ async function harness(
   })
   const lines: string[] = []
   const inbox: string[] = []
+  const contexts: ModSessionContext[] = []
   const published: PublishInput[] = []
   const reports: ActivityInput[] = []
   let turnsStarted = 0
@@ -171,6 +175,10 @@ async function harness(
       reports.push(input)
       if (options.reportActivityFails === true) throw new Error("the daemon refused the report")
       await daemon.activity(input, { signal })
+    },
+    saveContext: async (context) => {
+      await options.contextAnswer?.(context)
+      contexts.push(context)
     },
     inbox:
       options.inbox === false
@@ -192,6 +200,7 @@ async function harness(
     record,
     recordAtDaemonRead: () => atRead,
     inbox,
+    contexts,
     daemonPaths: paths,
     published,
     reports,
@@ -1300,8 +1309,8 @@ test("a resumed session whose task arrives first is not reminded on top of it", 
   }
 })
 
-test("a worker whose workspace was recreated is told once, as a turn of its own", async () => {
-  const { endpoint, record, inbox, boot, close } = await harness({
+test("a worker whose workspace was recreated saves inert context once per recreation", async () => {
+  const { endpoint, record, inbox, contexts, boot, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
     env: { LEGION_WORKSPACE_RECREATED: "true" },
@@ -1309,18 +1318,16 @@ test("a worker whose workspace was recreated is told once, as a turn of its own"
   })
   try {
     boot()
-    await waitFor(async () => inbox.length > 0, "the recreated-workspace notice")
-    expect(inbox[0]).toContain("from what was pushed to legion/LEGION-208")
-    // Recorded in the record the rhythm and count live in, so a server Claude Code restarts
-    // inside the same process does not repeat it.
+    await waitFor(async () => contexts.length === 1, "the durable recreated-workspace context")
+    expect(contexts[0]?.content).toContain("from what was pushed to legion/LEGION-208")
+    expect(inbox).toEqual([])
     expect(await record()).toEqual({
       state: "active",
       count: 0,
       reported: false,
       recreatedNoticeSent: true,
     })
-    // The turn it starts is an inbound message like any other: it says nothing of what is owed.
-    await endpoint.handle({ event: "UserPromptSubmit", prompt: inbox[0] ?? "" })
+    await endpoint.handle({ event: "UserPromptSubmit", prompt: "An independent event" })
     expect(await record()).toEqual({
       state: "active",
       count: 0,
@@ -1328,14 +1335,15 @@ test("a worker whose workspace was recreated is told once, as a turn of its own"
       recreatedNoticeSent: true,
     })
     await Bun.sleep(40)
-    expect(inbox.length).toBe(1)
+    expect(contexts.length).toBe(1)
+    expect(inbox).toEqual([])
   } finally {
     await close()
   }
 })
 
 test("a record that already says the recreated-workspace notice was sent earns no second one", async () => {
-  const { inbox, boot, close } = await harness({
+  const { inbox, contexts, boot, close } = await harness({
     record: recorded("active", 0, { recreatedNoticeSent: true }),
     claim: implementer,
     env: { LEGION_WORKSPACE_RECREATED: "true" },
@@ -1345,6 +1353,7 @@ test("a record that already says the recreated-workspace notice was sent earns n
     boot()
     await Bun.sleep(40)
     expect(inbox).toEqual([])
+    expect(contexts).toEqual([])
   } finally {
     await close()
   }
@@ -1357,7 +1366,7 @@ test("a workspace recreated again, after a launch that recreated nothing, is tol
   // recreation the worker has not been told of.
   const launch = async (record: string, recreated: "true" | "false") => {
     const {
-      inbox,
+      contexts,
       boot,
       record: written,
       close,
@@ -1369,13 +1378,13 @@ test("a workspace recreated again, after a launch that recreated nothing, is tol
     try {
       boot()
       if (recreated === "true") {
-        await waitFor(async () => inbox.length > 0, "the recreated-workspace notice")
+        await waitFor(async () => contexts.length > 0, "the recreated-workspace context")
       } else {
         // Nothing is to happen, so there is no condition to wait for: the file's own small
         // multiple of the 20 ms interval, as its other nothing-happens cases use.
         await Bun.sleep(40)
       }
-      return { told: inbox.length, record: JSON.stringify(await written()) }
+      return { told: contexts.length, record: JSON.stringify(await written()) }
     } finally {
       await close()
     }
@@ -1388,6 +1397,24 @@ test("a workspace recreated again, after a launch that recreated nothing, is tol
   expect(third.told).toBe(1)
   // Three launches, each of which may wait out `waitFor`'s own 5 s deadline.
 }, 20_000)
+
+test("a recreated-workspace journal failure is not recorded as delivered", async () => {
+  const { record, contexts, inbox, boot, close, lines } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    env: { LEGION_WORKSPACE_RECREATED: "true", LEGION_STALL_RESUME_MS: "600000" },
+    contextAnswer: async () => { throw new Error("journal unavailable") },
+  })
+  try {
+    boot()
+    await waitFor(async () => lines.some((line) => line.includes("journal unavailable")), "the failed journal diagnostic")
+    expect(contexts).toEqual([])
+    expect(inbox).toEqual([])
+    expect(await record()).toEqual({ state: "active", count: 0, reported: false })
+  } finally {
+    await close()
+  }
+})
 
 test("the architect notice a resumed worker's reminder earns names what the worker last said before its relaunch", async () => {
   const before = await harness({
