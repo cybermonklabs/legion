@@ -423,7 +423,7 @@ func TestLibsVProtocolAFamilyCopyTheHostMustNotSeeIsDeadLetteredBeforeThePositio
 		if v := r.view(s, "the session's view", func(nativeclient.ContextView) bool { return true }); v.MailboxSeq != before || v.ReadSeq != before {
 			t.Fatalf("with %s copy's dead letter held back, the session's position is %+v, want it at %d", c.name, v, before)
 		}
-		if p := r.positionOf(r.ctx, "the position key", func(native.NativePosition) bool { return true }); p.MailboxSeq != before || p.Outcome != outcome {
+		if p := r.positionOf(r.ctx, "the preceding copy's position written", func(p native.NativePosition) bool { return p.MailboxSeq >= before }); p.MailboxSeq != before || p.Outcome != outcome {
 			t.Fatalf("with %s copy's dead letter held back, the position key holds %s, want mailbox_seq %d %s", c.name, writeLine(p), before, outcome)
 		}
 		if records := r.deadLetters(); len(records) != i {
