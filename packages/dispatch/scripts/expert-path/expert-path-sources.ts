@@ -12,6 +12,7 @@ import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limit
 import { RUM_MARKS } from "../../web/src/lib/timing-contract";
 import { shellQuote } from "../shell-quote";
 import { matchDeliveryRequests } from "./expert-path-delivery";
+import { type InboxRepair, qualifyInboxServers } from "./expert-path-inbox-open";
 import {
   ACCEPT_WINDOW,
   addIssueAskAttribution,
@@ -49,13 +50,18 @@ import {
   type Window,
 } from "./expert-path-inputs";
 import { validEvidence } from "./expert-path-record";
-import type {
-  Evidence,
-  EvidenceSources,
-  Inputs,
-  RequestDelivery,
-  ReviewedCause,
-  Transcript,
+import { admittedRequests } from "./expert-path-report";
+import {
+  type Deployment,
+  deploymentSpan,
+  type Evidence,
+  type EvidenceSources,
+  type Inputs,
+  type RequestDelivery,
+  type ReviewedCause,
+  type Selection,
+  selectionAssets,
+  type Transcript,
 } from "./expert-path-schema";
 
 export const sites: Readonly<Record<string, string>> = {
@@ -187,6 +193,7 @@ export interface Logging {
 
 export interface ReadOptions {
   login: string;
+  inboxRepair?: InboxRepair | undefined;
   issues: readonly [string, string];
   window: Window;
   requestWindow: Window;
@@ -195,7 +202,7 @@ export interface ReadOptions {
   origin: string | undefined;
   withTq: boolean;
   rum: RumScope | undefined;
-  provenance: { server: string; merge: string; since: number; proof: string } | undefined;
+  provenance: { merge: string; selection: Selection } | undefined;
   causes: string | undefined;
 }
 
@@ -217,25 +224,52 @@ function childEnvironment(command: string): Record<string, string> {
   return env;
 }
 
-async function readCommand(argv: string[], source: string, keepWarnings = false) {
+async function runCommand(argv: string[], captureOutput = false, keepWarnings = false) {
   try {
     const proc = Bun.spawn(argv, {
       stdin: "ignore",
-      stdout: "pipe",
+      stdout: captureOutput ? "pipe" : "ignore",
       stderr: keepWarnings ? "pipe" : "ignore",
       env: childEnvironment(argv[0] ?? ""),
       signal: AbortSignal.timeout(120_000),
     });
     const [out, warnings, exit] = await Promise.all([
-      new Response(proc.stdout).text(),
+      captureOutput ? new Response(proc.stdout).text() : "",
       keepWarnings ? new Response(proc.stderr).text() : "",
       proc.exited,
     ]);
-    if (exit === 0) return { out, warnings };
+    return { out, warnings, exit };
   } catch {
     // Tool output and runtime exceptions may contain private arguments.
+    return { out: "", warnings: "", exit: undefined };
   }
+}
+
+async function readCommand(argv: string[], source: string, keepWarnings = false) {
+  const { out, warnings, exit } = await runCommand(argv, true, keepWarnings);
+  if (exit === 0) return { out, warnings };
   return fail(`${source} failed. Check the tool and its read access.`);
+}
+
+export async function commitContains(base: string, commit: string): Promise<boolean | undefined> {
+  const { exit } = await runCommand(["git", "merge-base", "--is-ancestor", base, commit]);
+  return exit === 0 ? true : exit === 1 ? false : undefined;
+}
+
+// Exit 1 is git's answer that the merge is not an ancestor; any other failure leaves it unknown.
+async function holdsMerge(merge: string, deployment: Deployment): Promise<void> {
+  const { server } = deployment;
+  const { exit } = await runCommand(["git", "merge-base", "--is-ancestor", merge, server]);
+  if (exit === 1) {
+    fail(
+      `Server build ${server}, which served from ${deploymentSpan(deployment)}, does not contain merge ${merge}.`
+    );
+  }
+  if (exit !== 0) {
+    fail(
+      `Cannot check whether server build ${server} contains merge ${merge}. The runner needs both commits locally.`
+    );
+  }
 }
 
 async function readAPI(
@@ -727,7 +761,16 @@ function rumQuery(scope: RumScope, mark?: Mark): string {
   const custom = mark === undefined ? " @action.type:custom" : "";
   const id = mark?.action ? ` @action.id:${mark.action}` : "";
   const request = mark?.requestId ? ` @context.request_id:${mark.requestId}` : "";
-  return `@type:action${custom} @application.id:${scope.application} env:${scope.environment} version:${JSON.stringify(scope.build.toLowerCase())} @context.web_build:${JSON.stringify(scope.build)} @action.target.name:${action}${id}${request}`;
+  const builds = mark === undefined ? scope.builds : [mark.build];
+  const [open, close] = builds.length > 1 ? ["(", ")"] : ["", ""];
+  const versions = builds.map((build) => JSON.stringify(build.toLowerCase())).join(" OR ");
+  const assets = builds.map((build) => JSON.stringify(build)).join(" OR ");
+  const selected = `version:${open}${versions}${close} @context.web_build:${open}${assets}${close} @action.target.name:${action}`;
+  const population =
+    scope.everyInboxAsset && mark === undefined
+      ? `((${selected}) OR @action.target.name:"dispatch.inbox.open")`
+      : selected;
+  return `@type:action${custom} @application.id:${scope.application} env:${scope.environment} ${population}${id}${request}`;
 }
 
 function rumLink(scope: RumScope, window: Window, mark?: Mark): URL {
@@ -893,11 +936,16 @@ interface SourceInputs {
 export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs> {
   const reviewed = await readCauses(opts.causes);
   if (opts.provenance) {
-    await readCommand(
-      ["git", "merge-base", "--is-ancestor", opts.provenance.merge, opts.provenance.server],
-      "Local verification that the server build contains the merge"
-    );
+    const { merge, selection } = opts.provenance;
+    for (const deployment of selection.deployments) await holdsMerge(merge, deployment);
   }
+  if (opts.inboxRepair && opts.provenance)
+    await qualifyInboxServers(
+      opts.inboxRepair,
+      opts.provenance.selection,
+      opts.window,
+      commitContains
+    );
   const queries: string[] = [];
   const marks = opts.rum === undefined ? [] : await readRum(opts.rum, opts.window, queries);
   const requestReadWindow =
@@ -909,6 +957,7 @@ export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs>
         };
   let requests: Iterable<RequestRow>;
   let deliveryRequests: Iterable<RequestRow>;
+  let unmappedMarginRequests: readonly RequestRow[] | undefined;
   let listeners: ListenerRow[] = [];
   const mayReadAskLists = opts.rum === undefined && opts.origin !== undefined;
   let hasAskAnswer = false;
@@ -961,8 +1010,19 @@ export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs>
       mayReadAskLists &&
       collected.some((row) => row.askId !== undefined && inWindow(row.at, opts.requestWindow));
   } else return fail("Select a request log source.");
-  const pairs = matchDeliveryRequests(deliveryRequests, opts.requestWindow, opts.rum?.build);
-  if (opts.logging !== undefined) {
+  const selection = opts.provenance?.selection;
+  if (selection !== undefined) {
+    const admitted = admittedRequests({ requests, window: opts.window }, selection);
+    requests = admitted.requests;
+    deliveryRequests = admitted.requests;
+    unmappedMarginRequests = admitted.unmappedMarginRequests;
+  }
+  const assets = selection === undefined ? undefined : selectionAssets(selection);
+  const pairs =
+    opts.inboxRepair === undefined
+      ? matchDeliveryRequests(deliveryRequests, opts.requestWindow, assets)
+      : [];
+  if (opts.logging !== undefined && opts.inboxRepair === undefined) {
     // A listener can log completion after the acceptance request starts or the Send exits.
     const listenerWindow = {
       from: opts.requestWindow.from,
@@ -998,12 +1058,14 @@ export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs>
       : undefined;
   return {
     input: {
+      inboxRepair: opts.inboxRepair,
       window: opts.window,
       requestWindow: opts.requestWindow,
       login: opts.login,
       issues: opts.issues,
-      build: opts.rum?.build,
+      selection,
       requests,
+      unmappedMarginRequests,
       askIssues,
       listeners,
       events,

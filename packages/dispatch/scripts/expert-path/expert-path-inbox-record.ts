@@ -1,0 +1,269 @@
+import {
+  exactBoundObservation,
+  type InboxEvent,
+  type InboxRepair,
+  type InboxReport,
+  inboxJudged,
+  inboxProvenance,
+  summarizeInbox,
+} from "./expert-path-inbox-open";
+import {
+  assetPattern,
+  commitPattern,
+  DAY,
+  fail,
+  inWindow,
+  parseJSON,
+  record,
+  stamp,
+} from "./expert-path-inputs";
+import {
+  COHORTS,
+  MINIMUM,
+  PER_BUILD_LABEL,
+  PRIMARY,
+  type ReportRow,
+  STEPS,
+  UNATTRIBUTED_BUILD,
+} from "./expert-path-schema";
+
+const HEADING = "## Inbox open production verdict";
+const FENCE = "```inbox-open-evidence";
+const figure = (value: unknown) =>
+  value === undefined
+    ? "not available"
+    : value === "over the bound"
+      ? "over 15 s"
+      : value === "unbounded"
+        ? "unknown or over bound"
+        : typeof value === "object" && value !== null && "atLeast" in value
+          ? `at least ${value.atLeast} ms`
+          : `${value} ms`;
+
+export function inboxSpeed(report: InboxReport): "pass" | "miss" | "unknown" | "pending" {
+  const speeds = COHORTS.map((cohort) => report.cohorts[cohort].speed);
+  if (speeds.includes("miss")) return "miss";
+  if (speeds.includes("unknown")) return "unknown";
+  if (speeds.includes("pending")) return "pending";
+  return "pass";
+}
+
+export function inboxVerdictLines(report: InboxReport): string[] {
+  return COHORTS.map((cohort) => {
+    const row = report.cohorts[cohort];
+    return `Inbox open ${cohort} verdict: ${row.verdict}. Judged: ${row.judged}; native: ${row.native}; bound: ${row.bound}; measured p90: ${figure(row.measuredP90)}; pass-favouring p90: ${figure(row.favourableP90)}; miss-favouring p90: ${figure(row.unfavourableP90)}; speed condition: ${row.speed}.`;
+  });
+}
+
+export function renderInboxReport(report: InboxReport, md: (text: string) => string): string[] {
+  const { repair, window } = report;
+  return [
+    HEADING,
+    "",
+    ...inboxVerdictLines(report),
+    `Inbox open speed condition: ${inboxSpeed(report)}.`,
+    "",
+    `Repair ${repair.commit}; first serving throughout at ${stamp(repair.since)}. [Serving metadata](<${repair.proof}>). Fixed UTC window: ${stamp(window.from)} to ${stamp(window.to)}.`,
+    `Repair of ${md(repair.cause.cause)}. [Earlier failed or unknown record](<${repair.cause.record}>). [Cause evidence](<${repair.cause.evidence}>).`,
+    ...repair.previous.map(
+      (prior) =>
+        `Earlier Inbox window ${stamp(prior.from)} to ${stamp(prior.to)}; repair ${prior.repair}; verdict ${md(prior.verdict)}. [Original record](<${prior.record}>).`
+    ),
+    ...repair.assets.map(
+      (asset) =>
+        `Client asset ${md(asset.browser)}: ${asset.containsRepair === true ? "repair ancestry proved" : asset.containsRepair === false ? "known pre-repair" : "incomplete provenance"}; commit ${asset.commit ?? "unknown"}; build-record SHA-256 ${asset.buildRecordSha256 ?? "unknown"}.${asset.buildEvidence === undefined ? "" : ` [Independent build evidence](<${asset.buildEvidence}>).`}`
+    ),
+    "Client build-record digests, exact asset membership and commit ancestry qualify assets independently of server serving intervals. Release-proof URLs alone qualify no client asset. Tabs loaded before an unrelated roll remain in the fixed window.",
+    ...COHORTS.map((cohort) => {
+      const row = report.cohorts[cohort];
+      return `Inbox open ${cohort} accounting: total ${row.total}; known pre-repair ${row.preRepair}; uncertain provenance: ${row.uncertain}; unknown time ${row.unknownTime}; missing observations ${row.missing}; unsupported-browser estimates ${row.unsupported}; unusable own timing ${row.unusable}; server split unknown ${row.withoutServer}; unexplained bounds ${row.unexplainedBounds}; joined owner-list comment reads ${row.ownerListReads}. Uncertainty categories can overlap; each event is assigned once in the joint computation.`;
+    }),
+    ...report.assets.flatMap((asset) =>
+      COHORTS.map(
+        (cohort) =>
+          `Inbox client asset ${md(asset.browser)}, ${cohort}: ${asset.cohorts[cohort].count} judged; median ${figure(asset.cohorts[cohort].median)}; p90 ${figure(asset.cohorts[cohort].p90)}; maximum ${figure(asset.cohorts[cohort].max)}.`
+      )
+    ),
+    ...report.browsers.map(
+      (browser) =>
+        `Inbox forwarding client ${md(browser.browser)}, page-measured Element Timing support ${browser.support}: ${browser.count} opens.`
+    ),
+    ...repair.bounds.map(
+      (bound) =>
+        `Inbox bound ${md(bound.event)}: ${md(bound.classification)}. [Exact event evidence](<${bound.evidence}>).`
+    ),
+    ...repair.external.map(
+      (cause) =>
+        `Inbox external alternative, ${md(cause.cohort)}: ${md(cause.cause)}; owner ${md(cause.owner)}; why this tree cannot change it: ${md(cause.whyUnchangeable)}. [Latency evidence](<${cause.evidence}>). [Ownership and unchangeability evidence](<${cause.unchangeableEvidence}>). This is an alternative for that cohort's numeric miss, not a met target.`
+    ),
+    "Native paints and actual bounds are judged. Missing observations and valid unsupported-browser estimates have unknown result time. Unknown eligibility and timing are assigned jointly, once per event. The two p90 assignments bracket the 200 ms pass/fail decision, not the numerical extrema of every optional subset. Fewer than 20 judged events or no native draw leaves the result pending. RUM browser/version fields describe the forwarding client; they cannot identify a person's browser or platform or establish browser shares. The page's support field is independent of whether this open supplied a paint; absent or invalid support is unknown, not loss of a valid native time. Measurement limitations are never external latency causes. Press-to-request-start and frame-estimate diagnostics decide nothing. Unjoined whole-press timing stays counted, with no invented server sample. Other expert-path steps retain their own rules; they are not this production verdict.",
+    "",
+    FENCE,
+    JSON.stringify({ repair, window, events: report.events }),
+    "```",
+    "",
+  ];
+}
+
+export function readInboxRecord(
+  markdown: string,
+  validEvidence: (url: string) => boolean
+): InboxReport | undefined {
+  const blocks = [...markdown.matchAll(/```inbox-open-evidence\s*\n([\s\S]*?)\n```/g)];
+  if (!markdown.includes(HEADING) && blocks.length === 0) return;
+  if (blocks.length !== 1) fail("Inbox open record needs exactly one event evidence block.");
+  const raw = record(parseJSON(blocks[0]?.[1] ?? "", "Inbox open record evidence"));
+  const repair = record(raw?.repair);
+  const window = record(raw?.window);
+  if (
+    !repair ||
+    !window ||
+    !Array.isArray(raw?.events) ||
+    !Array.isArray(repair.assets) ||
+    !Array.isArray(repair.bounds) ||
+    !Array.isArray(repair.previous) ||
+    !Array.isArray(repair.external)
+  )
+    fail("Inbox open record has invalid repair or event evidence.");
+  const validURL = (value: unknown) => typeof value === "string" && validEvidence(value);
+  const cause = record(repair.cause);
+  if (!validURL(repair.proof) || !validURL(cause?.record) || !validURL(cause?.evidence))
+    fail("Inbox open record lacks repair cause or serving evidence.");
+  for (const proof of repair.bounds) {
+    const entry = record(proof);
+    if (
+      !validURL(entry?.evidence) ||
+      !["late-content", "missing-observation", "unknown"].includes(String(entry?.classification))
+    )
+      fail("Inbox open bound lacks exact evidence.");
+  }
+  const assetIds = new Set<string>();
+  for (const value of repair.assets) {
+    const asset = record(value);
+    if (
+      !asset ||
+      typeof asset.browser !== "string" ||
+      !assetPattern.test(asset.browser) ||
+      assetIds.has(asset.browser)
+    )
+      fail("Inbox open record has invalid client asset evidence.");
+    assetIds.add(asset.browser);
+    if (
+      asset.containsRepair !== undefined &&
+      (typeof asset.containsRepair !== "boolean" ||
+        typeof asset.commit !== "string" ||
+        !commitPattern.test(asset.commit) ||
+        !validURL(asset.buildEvidence) ||
+        typeof asset.buildRecordSha256 !== "string" ||
+        !/^[0-9a-f]{64}$/.test(asset.buildRecordSha256))
+    )
+      fail("Inbox open record declares proven provenance without independent build evidence.");
+  }
+  for (const proof of repair.external) {
+    const entry = record(proof);
+    if (
+      entry?.kind !== "external-latency" ||
+      !validURL(entry.evidence) ||
+      !validURL(entry.unchangeableEvidence) ||
+      typeof entry.owner !== "string" ||
+      entry.owner.trim() === "" ||
+      typeof entry.whyUnchangeable !== "string" ||
+      entry.whyUnchangeable.trim() === ""
+    )
+      fail("Inbox open external alternative lacks external latency or unchangeability evidence.");
+  }
+  if (typeof window.from !== "number" || typeof window.to !== "number" || window.to <= window.from)
+    fail("Inbox open record has an invalid UTC window.");
+  if (
+    typeof repair.since !== "number" ||
+    !Number.isSafeInteger(repair.since) ||
+    window.from !== Math.ceil(repair.since / DAY) * DAY ||
+    window.to % DAY !== 0 ||
+    window.to - window.from > 7 * DAY
+  )
+    fail("Inbox open record resets the repair's fixed UTC window.");
+  const resolvedRepair = repair as unknown as InboxRepair;
+  const ids = new Set<string>();
+  for (const value of raw.events) {
+    const event = record(value);
+    if (
+      !event ||
+      typeof event.id !== "string" ||
+      ids.has(event.id) ||
+      typeof event.at !== "number" ||
+      !inWindow(event.at, { from: window.from, to: window.to }) ||
+      typeof event.configured !== "boolean" ||
+      typeof event.asset !== "string" ||
+      typeof event.hasServer !== "boolean" ||
+      !["repaired", "pre-repair", "unknown"].includes(String(event.provenance)) ||
+      !["native", "bound", "missing", "unsupported", "unusable", "visible-before-bound"].includes(
+        String(event.observation)
+      ) ||
+      (event.observation === "native" &&
+        (typeof event.ms !== "number" || !Number.isFinite(event.ms) || event.ms <= 0))
+    )
+      fail("Inbox open record has invalid or duplicated event evidence.");
+    if (inboxProvenance(resolvedRepair, event.asset) !== event.provenance)
+      fail("Inbox open event eligibility contradicts its asset provenance.");
+    if (
+      event.observation === "visible-before-bound" &&
+      !exactBoundObservation(resolvedRepair.bounds.find((proof) => proof.event === event.id))
+    )
+      fail("Inbox open bound exception lacks exact visible-before-bound evidence.");
+    ids.add(event.id);
+  }
+  const report = summarizeInbox(
+    raw.events as InboxEvent[],
+    repair as unknown as InboxRepair,
+    { from: window.from, to: window.to },
+    MINIMUM,
+    STEPS["inbox-open"].target
+  );
+  const lines = markdown.split(/\r?\n/).map((line) => line.trim());
+  for (const line of inboxVerdictLines(report)) {
+    const prefix = line.split(" verdict:")[0];
+    if (
+      lines.filter((each) => each.startsWith(`${prefix} verdict:`)).length !== 1 ||
+      !lines.includes(line)
+    )
+      fail("Inbox open verdict disagrees with its joint event evidence.");
+  }
+  if (!lines.includes(`Inbox open speed condition: ${inboxSpeed(report)}.`))
+    fail("Inbox open speed condition disagrees with its cohort evidence.");
+  return report;
+}
+
+export function validateInboxRows(
+  rows: readonly Pick<
+    ReportRow,
+    "step" | "part" | "cohort" | "count" | "p90" | "build" | "window"
+  >[],
+  report: InboxReport
+): void {
+  for (const row of rows) {
+    if (
+      row.step !== "inbox-open" ||
+      row.build === UNATTRIBUTED_BUILD ||
+      PER_BUILD_LABEL.test(row.build)
+    )
+      continue;
+    const events = report.events.filter((event) => row.cohort === "all" || event.configured);
+    if (row.window.from !== report.window.from || row.window.to !== report.window.to)
+      fail("Inbox open row uses another window than its evidence.");
+    if (row.part === PRIMARY) {
+      const judged = events.filter(inboxJudged);
+      if (row.count !== judged.length || row.p90 !== report.cohorts[row.cohort].measuredP90)
+        fail("Inbox open whole-step row drops or changes judged events.");
+    }
+    if (row.part.startsWith("Server GET ")) {
+      const count = events.filter(
+        (event) =>
+          event.provenance === "repaired" &&
+          event.hasServer &&
+          event.serverPart === row.part &&
+          event.observation !== "unusable"
+      ).length;
+      if (row.count !== count) fail("Inbox open server split invents or drops joined evidence.");
+    }
+  }
+}
