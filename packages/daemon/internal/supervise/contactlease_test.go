@@ -86,11 +86,15 @@ func TestR1LeaseOrder(t *testing.T) {
 	t.Run("held_suspension", func(t *testing.T) {
 		h := r1LeaseHarness(t)
 		h.reach(StateWorking)
-		err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator, Deadline: epoch.Add(2 * time.Hour)})
+		h.m.deps.Timeouts.Stop = 2 * time.Hour
+		err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
 		if !errors.Is(err, ErrSuspendHeld) {
 			t.Fatalf("suspend = %v, want a held suspension", err)
 		}
-		h.advance(time.Hour)
+		h.advance(time.Hour - time.Nanosecond)
+		h.wantState(StateWorking)
+		h.wantCalls("Suspend", 0)
+		h.advance(time.Nanosecond)
 		h.wantState(StateSuspended)
 		h.wantBudgets(Budgets{})
 		h.wantCalls("Resume", 0)
