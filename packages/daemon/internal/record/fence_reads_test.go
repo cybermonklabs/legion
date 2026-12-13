@@ -52,6 +52,10 @@ var projectReadAllowed = map[string]string{
 		"holds their trees, and a pull request that joins them after this read trips the write fence",
 	"internal/treelock withRestingTrees": "the steps a cue writes onto, by the issue, document or request they rest on, read before the " +
 		"take: the scope then holds their trees, and a step that starts resting after this read trips the write fence",
+	"internal/treelock withIssueClaims": "the trees of the claims of the issues a claim fact names, by issue, read before the take: " +
+		"the scope then holds them, and a claim that moves tree after this read trips the write fence",
+	"internal/treelock recordedHeads": "whether a pull request is recorded on one head, by repository and branch, read before the take " +
+		"as recordedPullRequests reads by number: the handler reads the head again in its transaction",
 	"internal/treelock ProjectReadOfNews": "the news guard's own read: the claims of the standing deliveries that carry news of one tree",
 	"internal/treelock ProjectReadOfAncestors": "the ancestor guard's own read: the issue rows of the ancestors it is given, by key from " +
 		"an array (key = an element of unnest($1)), which the classifier does not read as a key predicate",
