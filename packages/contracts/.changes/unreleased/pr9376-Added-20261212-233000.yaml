@@ -7,4 +7,4 @@ body: |-
   optional `content_from` and `content_to` that a version's typed blocks carry.
 time: 2026-12-12T23:30:00Z
 custom:
-    Issue: LINUX-3829
+    Issue: pr9376
