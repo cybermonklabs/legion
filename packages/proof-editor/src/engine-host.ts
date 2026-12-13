@@ -901,11 +901,7 @@ const SOURCE_OFFSET_FIELDS: Record<string, true> = {
   markerEnd: true,
 };
 
-function mapSourceFact(
-  fact: unknown,
-  offset: (index: number) => number,
-  copy: boolean
-): unknown {
+function mapSourceFact(fact: unknown, offset: (index: number) => number, copy: boolean): unknown {
   if (Array.isArray(fact)) {
     const result: unknown[] = copy ? new Array(fact.length) : fact;
     for (let index = 0; index < fact.length; index++) {

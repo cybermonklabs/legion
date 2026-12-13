@@ -217,9 +217,7 @@ for (const mode of ["ordinary", "fallback"] as const) {
       expect(actual?.valueLeads).toEqual(facts?.valueLeads);
       expect(actual?.valueStarts).toEqual(facts?.valueStarts?.map(at));
     }
-    const containers = source.filter(
-      (node) => node.type === "blockquote" || node.type === "list"
-    );
+    const containers = source.filter((node) => node.type === "blockquote" || node.type === "list");
     expect(containers.map((node) => node.type)).toEqual(["blockquote", "list"]);
     for (const node of containers) {
       const starts = node.data?.contentStarts;
@@ -252,8 +250,10 @@ for (const mode of ["ordinary", "fallback"] as const) {
       const data = node.data as SyntaxFacts | undefined;
       return data?.quotePrefixes ?? [];
     });
+    const nativeQuotes = native.data?.quotePrefixes;
+    if (nativeQuotes === undefined) throw new Error("native root has no quote prefixes");
     expect(quotes).toEqual(
-      native.data?.quotePrefixes?.map((quote) => ({
+      nativeQuotes.map((quote) => ({
         start: at(quote.start),
         markerEnd: at(quote.markerEnd),
         end: at(quote.end),
