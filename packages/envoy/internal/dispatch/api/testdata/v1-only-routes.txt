@@ -179,7 +179,9 @@ PUT /api/v1/me/asks/{id}/snooze
 GET /api/v1/me/documents/{id}/read
 PUT /api/v1/me/documents/{id}/read
 POST /api/v1/me/inbox/dismiss
+POST /api/v1/me/inbox/dismiss-by-type # INFRA-8695, the Inbox's Mark all read and its dismissal by the list's narrowing follow its Type filter (post-freeze, awaiting /api/v2)
 POST /api/v1/me/inbox/read
+POST /api/v1/me/inbox/read-by-type # INFRA-8695, the Inbox's Mark all read and its dismissal by the list's narrowing follow its Type filter (post-freeze, awaiting /api/v2)
 PUT /api/v1/me/issues/{key}/state
 GET /api/v1/me/replies
 GET /api/v1/me/reviews # filtered direct document reviews (post-freeze, awaiting /api/v2)

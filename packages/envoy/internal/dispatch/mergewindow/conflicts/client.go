@@ -28,9 +28,6 @@ func NewClient(baseURL string, client *http.Client) *Client {
 	return &Client{baseURL: strings.TrimRight(baseURL, "/"), http: client}
 }
 
-// URL names the worker a client calls, so a compatibility warning identifies the older build.
-func (c *Client) URL() string { return c.baseURL }
-
 type workerRequest interface {
 	fetchToken() string
 }
@@ -129,14 +126,15 @@ func (c *Client) Conflicts(ctx context.Context, req Request) (Response, error) {
 	return res, nil
 }
 
-// ForwardMerges asks the worker, for each pair, whether To only merges Base into From and resolves
-// no conflict doing so: From is an ancestor of To, and every commit From..To adds that Base lacks
-// is a merge of two parents of which Base holds at least one, the first or the second, and whose
-// tree is the tree a clean re-merge of its two parents writes (ForwardMergeAnswer). It also lists
-// the conflict merges of each range, even when From is not an ancestor of To. The worker answers
-// at most 64 pairs a request and refuses more, so ForwardMerges sends any number of pairs 64 at a
-// time, one request after another, each under ctx and, where ctx has a deadline, carrying it as
-// the request's Deadline, by which the worker answers what it has.
+// ForwardMerges asks the worker, for each pair, for both rules in ForwardMergeAnswer:
+// ForwardMergeOnly accepts only clean base merges whose re-merge writes the recorded tree;
+// BaseMergesOnly also accepts base merges whose re-merge conflicts. Both require From to be an
+// ancestor of To and each commit From..To adds that Base lacks to have two parents, at least one
+// held by Base in either position. It also lists the conflict merges of each range, even when
+// From is not an ancestor of To. The worker answers at most 64 pairs a request and refuses more,
+// so ForwardMerges sends any number of pairs 64 at a time, one request after another, each under
+// ctx and, where ctx has a deadline, carrying it as the request's Deadline, by which the worker
+// answers what it has.
 // The response holds one answer per pair, in the pairs' order: the answers of each request that
 // completed, and, for each pair of a request that failed or answered the wrong number of pairs,
 // or that was never sent because ctx had ended, an error answer saying which. A request that

@@ -1,0 +1,551 @@
+[
+  {
+    "name": "an ask waiting on the viewer",
+    "viewer": "alice",
+    "now": "2026-12-06T12:00:00Z",
+    "asks": [
+      {
+        "id": "ask-1",
+        "author": { "kind": "session", "id": "session-a" },
+        "issue_key": "CORE-1",
+        "issue": { "key": "CORE-1", "title": "Fix the build", "assignee": "alice" },
+        "waiting_on": "human",
+        "waiting_on_person": "alice",
+        "snoozed_until": null,
+        "created_at": "2026-12-06T09:00:00Z",
+        "state": "open"
+      }
+    ],
+    "credential_requests": [],
+    "unread": 0,
+    "waiting_count": 1,
+    "sidebar": 1,
+    "sessions": [
+      {
+        "session_id": "session-a",
+        "waiting_on_you": 1,
+        "waiting_on_agent": 0,
+        "issue_keys": ["CORE-1"]
+      }
+    ]
+  },
+  {
+    "name": "an ask whose turn is the agent's",
+    "viewer": "alice",
+    "now": "2026-12-06T12:00:00Z",
+    "asks": [
+      {
+        "id": "ask-1",
+        "author": { "kind": "session", "id": "session-a" },
+        "issue_key": "CORE-1",
+        "issue": { "key": "CORE-1", "title": "Fix the build", "assignee": "alice" },
+        "waiting_on": "agent",
+        "waiting_on_person": "alice",
+        "snoozed_until": null,
+        "created_at": "2026-12-06T09:00:00Z",
+        "state": "open"
+      }
+    ],
+    "credential_requests": [],
+    "unread": 0,
+    "waiting_count": 0,
+    "sidebar": 0,
+    "sessions": [
+      {
+        "session_id": "session-a",
+        "waiting_on_you": 0,
+        "waiting_on_agent": 1,
+        "issue_keys": ["CORE-1"]
+      }
+    ]
+  },
+  {
+    "name": "an ask waiting on another person",
+    "viewer": "alice",
+    "now": "2026-12-06T12:00:00Z",
+    "asks": [
+      {
+        "id": "ask-1",
+        "author": { "kind": "session", "id": "session-a" },
+        "issue_key": "CORE-2",
+        "issue": { "key": "CORE-2", "title": "Rotate the keys", "assignee": "bob" },
+        "waiting_on": "human",
+        "waiting_on_person": "bob",
+        "snoozed_until": null,
+        "created_at": "2026-12-06T09:00:00Z",
+        "state": "open"
+      }
+    ],
+    "credential_requests": [],
+    "unread": 0,
+    "waiting_count": 0,
+    "sidebar": 0,
+    "sessions": [
+      {
+        "session_id": "session-a",
+        "waiting_on_you": 0,
+        "waiting_on_agent": 0,
+        "issue_keys": ["CORE-2"]
+      }
+    ]
+  },
+  {
+    "name": "an ask with an empty person",
+    "viewer": "alice",
+    "now": "2026-12-06T12:00:00Z",
+    "asks": [
+      {
+        "id": "ask-1",
+        "author": { "kind": "session", "id": "session-a" },
+        "issue_key": "CORE-1",
+        "issue": { "key": "CORE-1", "title": "Fix the build", "assignee": null },
+        "waiting_on": "human",
+        "waiting_on_person": "",
+        "snoozed_until": null,
+        "created_at": "2026-12-06T09:00:00Z",
+        "state": "open"
+      }
+    ],
+    "credential_requests": [],
+    "unread": 0,
+    "waiting_count": 0,
+    "sidebar": 0,
+    "sessions": [
+      {
+        "session_id": "session-a",
+        "waiting_on_you": 0,
+        "waiting_on_agent": 0,
+        "issue_keys": ["CORE-1"]
+      }
+    ]
+  },
+  {
+    "name": "an ask snoozed past now",
+    "viewer": "alice",
+    "now": "2026-12-06T12:00:00Z",
+    "asks": [
+      {
+        "id": "ask-1",
+        "author": { "kind": "session", "id": "session-a" },
+        "issue_key": "CORE-1",
+        "issue": { "key": "CORE-1", "title": "Fix the build", "assignee": "alice" },
+        "waiting_on": "human",
+        "waiting_on_person": "alice",
+        "snoozed_until": "2026-12-06T13:00:00Z",
+        "created_at": "2026-12-06T09:00:00Z",
+        "state": "open"
+      }
+    ],
+    "credential_requests": [],
+    "unread": 0,
+    "waiting_count": 0,
+    "sidebar": 0,
+    "sessions": [
+      {
+        "session_id": "session-a",
+        "waiting_on_you": 0,
+        "waiting_on_agent": 0,
+        "issue_keys": ["CORE-1"]
+      }
+    ]
+  },
+  {
+    "name": "an ask whose snooze ended before now",
+    "viewer": "alice",
+    "now": "2026-12-06T12:00:00Z",
+    "asks": [
+      {
+        "id": "ask-1",
+        "author": { "kind": "session", "id": "session-a" },
+        "issue_key": "CORE-1",
+        "issue": { "key": "CORE-1", "title": "Fix the build", "assignee": "alice" },
+        "waiting_on": "human",
+        "waiting_on_person": "alice",
+        "snoozed_until": "2026-12-06T11:00:00Z",
+        "created_at": "2026-12-06T09:00:00Z",
+        "state": "open"
+      }
+    ],
+    "credential_requests": [],
+    "unread": 0,
+    "waiting_count": 1,
+    "sidebar": 1,
+    "sessions": [
+      {
+        "session_id": "session-a",
+        "waiting_on_you": 1,
+        "waiting_on_agent": 0,
+        "issue_keys": ["CORE-1"]
+      }
+    ]
+  },
+  {
+    "name": "a snooze that ends exactly at now",
+    "viewer": "alice",
+    "now": "2026-12-06T12:00:00Z",
+    "asks": [
+      {
+        "id": "ask-1",
+        "author": { "kind": "session", "id": "session-a" },
+        "issue_key": "CORE-1",
+        "issue": { "key": "CORE-1", "title": "Fix the build", "assignee": "alice" },
+        "waiting_on": "human",
+        "waiting_on_person": "alice",
+        "snoozed_until": "2026-12-06T12:00:00Z",
+        "created_at": "2026-12-06T09:00:00Z",
+        "state": "open"
+      }
+    ],
+    "credential_requests": [],
+    "unread": 0,
+    "waiting_count": 1,
+    "sidebar": 1,
+    "sessions": [
+      {
+        "session_id": "session-a",
+        "waiting_on_you": 1,
+        "waiting_on_agent": 0,
+        "issue_keys": ["CORE-1"]
+      }
+    ]
+  },
+  {
+    "name": "a snoozed ask whose turn is the agent's",
+    "viewer": "alice",
+    "now": "2026-12-06T12:00:00Z",
+    "asks": [
+      {
+        "id": "ask-1",
+        "author": { "kind": "session", "id": "session-a" },
+        "issue_key": "CORE-1",
+        "issue": { "key": "CORE-1", "title": "Fix the build", "assignee": "alice" },
+        "waiting_on": "agent",
+        "waiting_on_person": "alice",
+        "snoozed_until": "2026-12-06T13:00:00Z",
+        "created_at": "2026-12-06T09:00:00Z",
+        "state": "open"
+      }
+    ],
+    "credential_requests": [],
+    "unread": 0,
+    "waiting_count": 0,
+    "sidebar": 0,
+    "sessions": [
+      {
+        "session_id": "session-a",
+        "waiting_on_you": 0,
+        "waiting_on_agent": 1,
+        "issue_keys": ["CORE-1"]
+      }
+    ]
+  },
+  {
+    "name": "an ask on a project document by a session",
+    "viewer": "alice",
+    "now": "2026-12-06T12:00:00Z",
+    "asks": [
+      {
+        "id": "ask-1",
+        "author": { "kind": "session", "id": "session-a" },
+        "issue_key": null,
+        "document": { "project": "CORE", "slug": "runbook", "name": "Runbook" },
+        "waiting_on": "human",
+        "waiting_on_person": "alice",
+        "snoozed_until": null,
+        "created_at": "2026-12-06T09:00:00Z",
+        "state": "open"
+      }
+    ],
+    "credential_requests": [],
+    "unread": 0,
+    "waiting_count": 1,
+    "sidebar": 1,
+    "sessions": [
+      { "session_id": "session-a", "waiting_on_you": 1, "waiting_on_agent": 0, "issue_keys": [] }
+    ]
+  },
+  {
+    "name": "two asks of one session on one issue",
+    "viewer": "alice",
+    "now": "2026-12-06T12:00:00Z",
+    "asks": [
+      {
+        "id": "ask-1",
+        "author": { "kind": "session", "id": "session-a" },
+        "issue_key": "CORE-1",
+        "issue": { "key": "CORE-1", "title": "Fix the build", "assignee": "alice" },
+        "waiting_on": "human",
+        "waiting_on_person": "alice",
+        "snoozed_until": null,
+        "created_at": "2026-12-06T09:00:00Z",
+        "state": "open"
+      },
+      {
+        "id": "ask-2",
+        "author": { "kind": "session", "id": "session-a" },
+        "issue_key": "CORE-1",
+        "issue": { "key": "CORE-1", "title": "Fix the build", "assignee": "alice" },
+        "waiting_on": "human",
+        "waiting_on_person": "alice",
+        "snoozed_until": null,
+        "created_at": "2026-12-06T10:00:00Z",
+        "state": "open"
+      }
+    ],
+    "credential_requests": [],
+    "unread": 0,
+    "waiting_count": 2,
+    "sidebar": 2,
+    "sessions": [
+      {
+        "session_id": "session-a",
+        "waiting_on_you": 2,
+        "waiting_on_agent": 0,
+        "issue_keys": ["CORE-1"]
+      }
+    ]
+  },
+  {
+    "name": "asks of two sessions",
+    "viewer": "alice",
+    "now": "2026-12-06T12:00:00Z",
+    "asks": [
+      {
+        "id": "ask-1",
+        "author": { "kind": "session", "id": "session-b" },
+        "issue_key": "CORE-2",
+        "issue": { "key": "CORE-2", "title": "Rotate the keys", "assignee": "bob" },
+        "waiting_on": "agent",
+        "waiting_on_person": "bob",
+        "snoozed_until": null,
+        "created_at": "2026-12-06T09:00:00Z",
+        "state": "open"
+      },
+      {
+        "id": "ask-2",
+        "author": { "kind": "session", "id": "session-a" },
+        "issue_key": "CORE-1",
+        "issue": { "key": "CORE-1", "title": "Fix the build", "assignee": "alice" },
+        "waiting_on": "human",
+        "waiting_on_person": "alice",
+        "snoozed_until": null,
+        "created_at": "2026-12-06T10:00:00Z",
+        "state": "open"
+      }
+    ],
+    "credential_requests": [],
+    "unread": 0,
+    "waiting_count": 1,
+    "sidebar": 1,
+    "sessions": [
+      {
+        "session_id": "session-a",
+        "waiting_on_you": 1,
+        "waiting_on_agent": 0,
+        "issue_keys": ["CORE-1"]
+      },
+      {
+        "session_id": "session-b",
+        "waiting_on_you": 0,
+        "waiting_on_agent": 1,
+        "issue_keys": ["CORE-2"]
+      }
+    ]
+  },
+  {
+    "name": "an ask by a person",
+    "viewer": "alice",
+    "now": "2026-12-06T12:00:00Z",
+    "asks": [
+      {
+        "id": "ask-1",
+        "author": { "kind": "user", "id": "bob" },
+        "issue_key": "CORE-1",
+        "issue": { "key": "CORE-1", "title": "Fix the build", "assignee": "alice" },
+        "waiting_on": "human",
+        "waiting_on_person": "alice",
+        "snoozed_until": null,
+        "created_at": "2026-12-06T09:00:00Z",
+        "state": "open"
+      }
+    ],
+    "credential_requests": [],
+    "unread": 0,
+    "waiting_count": 1,
+    "sidebar": 1,
+    "sessions": []
+  },
+  {
+    "name": "an ask of a second project waiting on another person",
+    "viewer": "alice",
+    "now": "2026-12-06T12:00:00Z",
+    "asks": [
+      {
+        "id": "ask-1",
+        "author": { "kind": "session", "id": "session-a" },
+        "issue_key": "CORE-1",
+        "issue": { "key": "CORE-1", "title": "Fix the build", "assignee": "alice" },
+        "waiting_on": "human",
+        "waiting_on_person": "alice",
+        "snoozed_until": null,
+        "created_at": "2026-12-06T09:00:00Z",
+        "state": "open"
+      },
+      {
+        "id": "ask-2",
+        "author": { "kind": "session", "id": "session-a" },
+        "issue_key": "OPS-1",
+        "issue": { "key": "OPS-1", "title": "Page the on-call", "assignee": "bob" },
+        "waiting_on": "human",
+        "waiting_on_person": "bob",
+        "snoozed_until": null,
+        "created_at": "2026-12-06T10:00:00Z",
+        "state": "open"
+      }
+    ],
+    "credential_requests": [],
+    "unread": 0,
+    "waiting_count": 1,
+    "sidebar": 1,
+    "sessions": [
+      {
+        "session_id": "session-a",
+        "waiting_on_you": 1,
+        "waiting_on_agent": 0,
+        "issue_keys": ["CORE-1", "OPS-1"]
+      }
+    ]
+  },
+  {
+    "name": "the count for one project",
+    "viewer": "alice",
+    "now": "2026-12-06T12:00:00Z",
+    "project": "CORE",
+    "asks": [
+      {
+        "id": "ask-1",
+        "author": { "kind": "session", "id": "session-a" },
+        "issue_key": "CORE-1",
+        "issue": { "key": "CORE-1", "title": "Fix the build", "assignee": "alice" },
+        "waiting_on": "human",
+        "waiting_on_person": "alice",
+        "snoozed_until": null,
+        "created_at": "2026-12-06T09:00:00Z",
+        "state": "open"
+      },
+      {
+        "id": "ask-2",
+        "author": { "kind": "session", "id": "session-a" },
+        "issue_key": "OPS-1",
+        "issue": { "key": "OPS-1", "title": "Page the on-call", "assignee": "alice" },
+        "waiting_on": "human",
+        "waiting_on_person": "alice",
+        "snoozed_until": null,
+        "created_at": "2026-12-06T10:00:00Z",
+        "state": "open"
+      },
+      {
+        "id": "ask-3",
+        "author": { "kind": "session", "id": "session-b" },
+        "issue_key": null,
+        "document": { "project": "CORE", "slug": "runbook", "name": "Runbook" },
+        "waiting_on": "human",
+        "waiting_on_person": "alice",
+        "snoozed_until": null,
+        "created_at": "2026-12-06T10:30:00Z",
+        "state": "open"
+      },
+      {
+        "id": "ask-4",
+        "author": { "kind": "session", "id": "session-b" },
+        "issue_key": null,
+        "document": { "project": "OPS", "slug": "pager-guide", "name": "Pager guide" },
+        "waiting_on": "human",
+        "waiting_on_person": "alice",
+        "snoozed_until": null,
+        "created_at": "2026-12-06T11:00:00Z",
+        "state": "open"
+      }
+    ],
+    "credential_requests": [],
+    "unread": 0,
+    "waiting_count": 2,
+    "sidebar": 2,
+    "sessions": [
+      {
+        "session_id": "session-a",
+        "waiting_on_you": 1,
+        "waiting_on_agent": 0,
+        "issue_keys": ["CORE-1"]
+      },
+      { "session_id": "session-b", "waiting_on_you": 1, "waiting_on_agent": 0, "issue_keys": [] }
+    ]
+  },
+  {
+    "name": "a pending credential request",
+    "viewer": "alice",
+    "now": "2026-12-06T12:00:00Z",
+    "asks": [],
+    "credential_requests": [
+      { "record_id": "rec-1", "state": "pending", "requested_at": "2026-12-06T11:00:00Z" }
+    ],
+    "unread": 0,
+    "waiting_count": 0,
+    "sidebar": 1,
+    "sessions": []
+  },
+  {
+    "name": "an expired credential request",
+    "viewer": "alice",
+    "now": "2026-12-06T12:00:00Z",
+    "asks": [],
+    "credential_requests": [
+      { "record_id": "rec-1", "state": "expired", "requested_at": "2026-12-05T11:00:00Z" }
+    ],
+    "unread": 0,
+    "waiting_count": 0,
+    "sidebar": 0,
+    "sessions": []
+  },
+  {
+    "name": "a credential request with no state, from an older broker",
+    "viewer": "alice",
+    "now": "2026-12-06T12:00:00Z",
+    "asks": [],
+    "credential_requests": [{ "record_id": "rec-1", "requested_at": "2026-12-06T11:00:00Z" }],
+    "unread": 0,
+    "waiting_count": 0,
+    "sidebar": 1,
+    "sessions": []
+  },
+  {
+    "name": "unread threads",
+    "viewer": "alice",
+    "now": "2026-12-06T12:00:00Z",
+    "asks": [
+      {
+        "id": "ask-1",
+        "author": { "kind": "session", "id": "session-a" },
+        "issue_key": "CORE-1",
+        "issue": { "key": "CORE-1", "title": "Fix the build", "assignee": "alice" },
+        "waiting_on": "human",
+        "waiting_on_person": "alice",
+        "snoozed_until": null,
+        "created_at": "2026-12-06T09:00:00Z",
+        "state": "open"
+      }
+    ],
+    "credential_requests": [],
+    "unread": 3,
+    "waiting_count": 1,
+    "sidebar": 4,
+    "sessions": [
+      {
+        "session_id": "session-a",
+        "waiting_on_you": 1,
+        "waiting_on_agent": 0,
+        "issue_keys": ["CORE-1"]
+      }
+    ]
+  }
+]

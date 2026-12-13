@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
+import { messageKey } from "@legion/pi-shared/context-request";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
-import { messageKey } from "./context-message";
 import {
   MESSAGE_TAKEN_ENTRY,
   messageTaken,

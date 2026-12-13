@@ -12,6 +12,7 @@ go_test(
     name = "phase_test",
     srcs = ["phase_test.go"],
     embed = [":phase"],
+    tags = ["x86_64"],
     deps = ["//packages/daemon/internal/claim"],
 )
 

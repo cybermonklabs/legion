@@ -71,7 +71,12 @@ const PICTURES_TIMEOUT_MS = 20_000
  * `packages/dispatch/web/src/features/agent-view/use-session-switch.ts`), so a person learns why
  * the answer is late before the page stops waiting for it.
  */
-const COMMAND_WAITING_MS = 10_000
+export const COMMAND_WAITING_MS = 10_000
+
+/** The variable that names a shorter wait than `COMMAND_WAITING_MS` for the channel server's
+ *  router (`shorterInterval`): the real-binary row whose command is still running waits for the
+ *  notice it sends. */
+export const COMMAND_WAITING_VARIABLE = "CLAUDE_ENVOY_COMMAND_WAITING_MS"
 
 /** The most messages whose row of the conversation has not arrived yet. A person's messages are
  *  delivered one at a time and the row follows within a moment; this is the bound that keeps a
