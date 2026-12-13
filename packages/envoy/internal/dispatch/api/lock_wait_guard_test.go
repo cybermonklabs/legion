@@ -100,6 +100,8 @@ type lockWaitExemption struct {
 var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 	"internal/dispatch/access/store.go": {
 		"TieSession": {{"with locked as ( select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text)) )", lockInsideALargerStatement}}},
+	"internal/dispatch/api/agent_interrupts.go": {
+		"recordWithdrawals": {{"order by wanted.position for no key update of d", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/comment_delivery.go": {
 		"answerCommentDelivery": {{"from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", rowLockReadsItsAnswer}},
 		"claimCommentDeliveryAttempt": {
@@ -120,6 +122,9 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 			{"where message_id = $1 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer},
 			{"select target from messages where id = $1 for no key update", rowLockReadsItsAnswer},
 			{"select target, body, edited_at, deleted_at is not null from messages where id = $1 for no key update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/api/message_write_receipts.go": {
+		"reconcileWriteReceipt": {{"from message_deliveries where message_id = $1 and attempt = $2 and write_receipt_due_at = $3 for update", rowLockReadsItsAnswer}},
+		"writtenDelivery":       {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/p0_scope.go": {
 		"recheckPatchP0": {{"select 1 from project_controllers where project_key = $1 and session = $2 for share", rowLockReadsWhetherARowAnswered}}},
 	"internal/dispatch/api/related_terms.go": {
