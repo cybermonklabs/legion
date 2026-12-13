@@ -300,7 +300,7 @@ func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]
 	if recallOldQuery(text) == "" {
 		return nil, nil
 	}
-	if err := srv.prepareSearchOfThePresent(ctx); err != nil {
+	if _, err := srv.prepareSearchOfThePresent(ctx); err != nil {
 		return nil, err
 	}
 	return recallOldKeywordSearch(ctx, srv, project, text)

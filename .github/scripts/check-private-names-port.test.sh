@@ -514,7 +514,7 @@ push_fixture() {
     return 1
   fi
   mkdir -p "$root/.github/scripts"
-  git -C "$root" init -q
+  git -C "$root" init -q -b main
   git -C "$root" config user.email author@example.com
   git -C "$root" config user.name "A Author"
   git -C "$root" remote add upstream https://example.invalid/o/n.git

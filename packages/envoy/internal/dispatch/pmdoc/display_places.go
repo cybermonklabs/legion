@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/yuin/goldmark/ast"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // displayPlaces is where the display read of a text draws code, where the text's top-level blocks
@@ -25,9 +27,10 @@ type displayPlaces struct {
 	// fences is each fenced code block's opening line, in order: no text of the read, but where a
 	// fenced block opens it draws a code block, so that one holding no line still draws code there.
 	fences []textRange
-	// blocks is the text's top-level blocks, in order, every byte of the text in one of them:
-	// the front matter, and each block of the body from where it opens to where the next one
-	// opens (displaySpans).
+	// blocks is the text's top-level blocks, in order, every byte of the text in one of them but
+	// the byte order mark the read drops (text.WithoutLeadingMark), which belongs to no block: the
+	// front matter, and each block of the body from where it opens to where the next one opens
+	// (displaySpans).
 	blocks []textRange
 	// marks is how many matches the tree the reader is shown marks (highlightSnippet).
 	marks int
@@ -45,21 +48,22 @@ func (places displayPlaces) drawsCode() bool {
 // with: the drawn tree is finished with the mode's steps (displayModeSteps) and its matches are
 // counted by the walk that marks them for DisplaySnippetJSON (highlightSnippet), which rewrites
 // this tree, read for nothing else. A read that leaves no tree, markdown displayRoot refuses as a
-// whole or a panic, is literal text: it draws no code and is one block, and its marks are the
-// literal text's. Each offset of the read is mapped back to the byte of markdown it stands for
-// (offsetsBack).
+// whole or a panic, is literal text: it draws no code and is one block, past the byte order mark
+// the read drops, and its marks are the literal text's. Each offset of the read is mapped back to
+// the byte of markdown it stands for (offsetsBack).
 func readDisplayPlaces(markdown string, mode DisplayMode, start, stop string) displayPlaces {
 	var read placesRead
 	_, marks := highlightSnippet(displayModeSteps(readForDisplay(markdown, mode, &read), mode), start, stop, false)
 	if read.noTree {
-		return displayPlaces{blocks: []textRange{{0, len(markdown)}}, marks: marks}
+		_, begin := text.WithoutLeadingMark(markdown)
+		return displayPlaces{blocks: []textRange{{begin, len(markdown)}}, marks: marks}
 	}
-	back := offsetsBack(markdown)
+	back, shift := offsetsBack(markdown)
 	return displayPlaces{
-		code:    mergedRanges(mappedBack(read.code, back)),
-		skipped: mergedRanges(mappedBack(read.skipped, back)),
-		fences:  mergedRanges(mappedBack(read.fences, back)),
-		blocks:  mappedBack(read.blocks, back),
+		code:    mergedRanges(mappedBack(read.code, back, shift)),
+		skipped: mergedRanges(mappedBack(read.skipped, back, shift)),
+		fences:  mergedRanges(mappedBack(read.fences, back, shift)),
+		blocks:  mappedBack(read.blocks, back, shift),
 		marks:   marks,
 	}
 }
@@ -166,39 +170,51 @@ func (read *placesRead) skip(opened int) {
 	}
 }
 
-// offsetsBack is, for markdown as ReadForDisplay writes it (LineFeeds, then nulAsReplacement), the
-// byte of markdown each byte of the written text stands for, and the end of markdown after them;
-// nil where every byte stands at its own offset. The line feed a CR LF is written as stands for the
+// offsetsBack is, for markdown as ReadForDisplay writes it (text.WithoutLeadingMark, LineFeeds,
+// then nulAsReplacement), where the written text stands in markdown: mark, the bytes of the byte
+// order mark the read drops, 3 or 0, and back, the byte of markdown each byte of the written text
+// stands for and the end of markdown after them. The written text holds no mark, so each of its
+// bytes stands mark bytes later in markdown. The line feed a CR LF is written as stands for the
 // carriage return, so a range that holds it holds both bytes, and each of the three bytes of the
 // U+FFFD a U+0000 is written as stands for the U+0000. A lone carriage return is written as one
-// line feed, which stands at its own offset.
-func offsetsBack(markdown string) []int {
-	if !strings.Contains(markdown, "\r\n") && strings.IndexByte(markdown, 0) < 0 {
-		return nil
+// line feed, which stands at its own offset. back is nil where markdown holds no CR LF and no
+// U+0000: mark alone then moves every byte (mappedBack), so a text that starts with the mark and
+// holds neither builds no table.
+func offsetsBack(markdown string) (back []int, mark int) {
+	unmarked, mark := text.WithoutLeadingMark(markdown)
+	if !strings.Contains(unmarked, "\r\n") && strings.IndexByte(unmarked, 0) < 0 {
+		return nil, mark
 	}
-	back := make([]int, 0, len(markdown)+2*strings.Count(markdown, "\x00")+1)
-	for at := 0; at < len(markdown); at++ {
+	back = make([]int, 0, len(unmarked)+2*strings.Count(unmarked, "\x00")+1)
+	for at := 0; at < len(unmarked); at++ {
 		switch {
-		case markdown[at] == '\r' && at+1 < len(markdown) && markdown[at+1] == '\n':
-			back = append(back, at)
+		case unmarked[at] == '\r' && at+1 < len(unmarked) && unmarked[at+1] == '\n':
+			back = append(back, mark+at)
 			at++
-		case markdown[at] == 0:
-			back = append(back, at, at, at)
+		case unmarked[at] == 0:
+			back = append(back, mark+at, mark+at, mark+at)
 		default:
-			back = append(back, at)
+			back = append(back, mark+at)
 		}
 	}
-	return append(back, len(markdown))
+	return append(back, len(markdown)), mark
 }
 
 // mappedBack is ranges, ranges of a normalized text, in place as ranges of the text it was
-// written from (offsetsBack), or ranges as they stand where back is nil.
-func mappedBack(ranges []textRange, back []int) []textRange {
-	if back == nil {
-		return ranges
-	}
-	for index, each := range ranges {
-		ranges[index] = textRange{back[each.start], back[each.stop]}
+// written from (offsetsBack): each mapped through back where there is one, and else each moved
+// mark bytes on, past the byte order mark the text was written without, which moves none where
+// mark is 0.
+func mappedBack(ranges []textRange, back []int, mark int) []textRange {
+	switch {
+	case back != nil:
+		for index, each := range ranges {
+			ranges[index] = textRange{back[each.start], back[each.stop]}
+		}
+	case mark > 0:
+		for index := range ranges {
+			ranges[index].start += mark
+			ranges[index].stop += mark
+		}
 	}
 	return ranges
 }
@@ -296,6 +312,27 @@ func composedPieces(outer, inner []sourcePiece) []sourcePiece {
 		}
 	}
 	return composed
+}
+
+// pieceSpelled is markdown, which pieces map into a text it is cut from, spelled as a piece of
+// that text (PieceMarkdown) where its first byte stands past that text's first: a U+FEFF it starts
+// with is content there, which a read of markdown as a whole text would drop as a byte order mark.
+// The line feed the spelling puts in front stands at no byte of the other text, so each piece moves
+// on past it, written in place. Where the first byte is the other text's first, a U+FEFF it starts
+// with is that text's own byte order mark, and markdown comes back as it came, as it does where the
+// first byte stands nowhere in the other text, as a sentinel does.
+func pieceSpelled(markdown string, pieces []sourcePiece) (string, []sourcePiece) {
+	if len(pieces) == 0 || pieces[0].from > 0 || pieces[0].at == 0 {
+		return markdown, pieces
+	}
+	spelled := PieceMarkdown(markdown)
+	if lead := len(spelled) - len(markdown); lead > 0 {
+		for index := range pieces {
+			pieces[index].from += lead
+			pieces[index].to += lead
+		}
+	}
+	return spelled, pieces
 }
 
 // drawsOutside reports whether drawn, the places of an answer that pieces map into the source held
