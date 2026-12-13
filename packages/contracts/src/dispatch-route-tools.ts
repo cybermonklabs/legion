@@ -13,6 +13,7 @@ import {
   DEFINE_SELECTIONS_MAX,
 } from "./dispatch-api-limits";
 import type { DispatchToolRoute, DispatchToolSpec } from "./dispatch-tools";
+import { MAX_REFERENCE_TARGET_BYTES } from "./dispatch-text-rules";
 import { goTrimSpace } from "./go-blank";
 import type { SchemaApi, SchemaNode } from "./tool-schema";
 
@@ -2033,6 +2034,65 @@ export const dispatchRouteToolSpecs = [
     }),
   },
   {
+    name: "dispatch_read_session_ask_counts",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading open-ask counts by agent session",
+      past: "Read open-ask counts by agent session",
+      count: "session",
+    },
+    example: {},
+    description:
+      "Read open-ask counts grouped by the session that wrote each ask, for the person you act for. " +
+      "The answer is {sessions}, ordered by session_id, with session_id, waiting_on_you, waiting_on_agent and issue_keys in each entry. " +
+      "Only sessions that wrote at least one ask the Inbox lists have an entry. " +
+      "waiting_on_you uses dispatch read-asks-waiting-count's rule. " +
+      "waiting_on_agent counts asks whose turn is the agent's, whoever they wait on and regardless of the caller's snoozes. " +
+      "issue_keys holds distinct issue keys in ascending order. An ask on a project document contributes no issue key. " +
+      "Asks written by people contribute no entry. The answer contains no ask rows or text.",
+    arguments: () => ({}),
+    strict: true,
+    routes: get("/api/v1/me/asks/by-session"),
+  },
+  {
+    name: "dispatch_read_asks_waiting_count",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the number of asks waiting on you",
+      past: "Read the number of asks waiting on you",
+    },
+    example: {},
+    description:
+      "Read {count}, the number of open asks waiting on the person you act for. " +
+      "Count only asks the Inbox lists on open issues or project documents, with waiting_on human and no snooze after the server's current time. " +
+      "The responsible person is the ask's handoff recipient, otherwise its issue's assignee, otherwise its project's default assignee. " +
+      "That person must be the person you act for. The answer contains no ask rows. " +
+      "This count excludes credential requests awaiting a decision and unread threads, which the Inbox adds separately. " +
+      "A snooze that expires changes the count at the next read.",
+    arguments: () => ({}),
+    strict: true,
+    routes: get("/api/v1/me/asks/waiting-count"),
+  },
+  {
+    name: "dispatch_read_project_asks_waiting_count",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the number of {project}'s asks waiting on you",
+      past: "Read the number of {project}'s asks waiting on you",
+    },
+    example: { project: "DSP" },
+    description:
+      "Read {count}, the number of one project's open asks waiting on the person you act for. " +
+      "Use dispatch read-asks-waiting-count's rule, limited to asks on that project's open issues or project documents. " +
+      "The answer contains no ask rows. A missing project returns 404 PROJECT_NOT_FOUND.",
+    arguments: (z) => ({ project: z.string().describe(PROJECT_KEY) }),
+    strict: true,
+    routes: get("/api/v1/projects/{key}/asks/waiting-count", { params: { key: "project" } }),
+  },
+  {
     name: "dispatch_list_my_answers",
     label: {
       kind: "read",
@@ -2432,6 +2492,52 @@ export const dispatchRouteToolSpecs = [
     }),
     strict: true,
     routes: get("/api/v1/agents/known", { query: ["id"] }),
+  },
+  {
+    name: "dispatch_read_agent_states",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the states of named agent sessions and role holders",
+      past: "Read the states of named agent sessions and role holders",
+      count: "session",
+    },
+    example: { id: ["session-0123456789abcdef"] },
+    description:
+      "Read the listener states of sessions named by id and sessions holding roles named by role, each session once, ordered by session_id. " +
+      "The stored listener list is at most five seconds old. " +
+      "Each item holds session_id, title, dir, machine_id, host, roles, capabilities, state (live or unresponsive), and last_seen. " +
+      "host defaults to machine_id when the listener names no host. " +
+      "last_seen is null for a live session and the listener's epoch milliseconds for an unresponsive session. " +
+      "A named id absent from that list has no item: its session is not running. " +
+      `Name 1 to ${KNOWN_SESSIONS_MAX} id and role values combined, including duplicates. ` +
+      "A request without id or role values returns 400 INVALID_QUERY. " +
+      `Requests above that combined bound or with empty values or values longer than ${MAX_REFERENCE_TARGET_BYTES} bytes also return 400 INVALID_QUERY. ` +
+      `limit defaults to ${KNOWN_SESSIONS_MAX}, so one page holds all matches. ` +
+      "The answer is {items, total, limit, offset}, where total counts matching sessions. " +
+      "Dispatch returns 503 ENVOY_UNAVAILABLE without a configured listener, 503 ENVOY_REFILLING with Retry-After during refill, and 503 until the listener answers.",
+    arguments: (z) => ({
+      id: z
+        .array(z.string({ min: 1 }), { max: KNOWN_SESSIONS_MAX })
+        .describe(
+          `Session ids to read, each sent as its own id parameter. id and role together name 1 to ${KNOWN_SESSIONS_MAX} values.`
+        )
+        .optional(),
+      role: z
+        .array(z.string({ min: 1 }), { max: KNOWN_SESSIONS_MAX })
+        .describe(
+          `Read the sessions holding these roles, each sent as its own role parameter. id and role together name 1 to ${KNOWN_SESSIONS_MAX} values.`
+        )
+        .optional(),
+      limit: z
+        .number({ int: true, min: 1, max: KNOWN_SESSIONS_MAX })
+        .describe(`Sessions per page. ${KNOWN_SESSIONS_MAX} when omitted.`)
+        .optional(),
+      offset: z.number({ int: true, min: 0 }).describe("Matching sessions to skip.").optional(),
+    }),
+    narrows: { id: "filter", role: "filter", limit: "page", offset: "page" },
+    strict: true,
+    routes: get("/api/v1/agents/states", { query: ["id", "role", "limit", "offset"] }),
   },
   {
     name: "dispatch_broadcast",
@@ -2849,10 +2955,44 @@ export const dispatchRouteToolSpecs = [
     },
     example: { document: "0190c7d2-1111-7222-8333-444444444444" },
     description:
-      "Remove a document of an issue that is still untouched: made by typing a title and never written in, with nothing in Dispatch pointing at it. Dispatch refuses any other document (409 ARTIFACT_NOT_UNTOUCHED) and a project's document (400 ARTIFACT_PROJECT_DOCUMENT). Use it only when a person asks to delete that document. Undo does not bring it back.",
+      "Soft-delete a document of an issue or project, on an open or closed issue, written in or not. " +
+      "Dispatch preserves its contents and history, including every version, comment, ask, review, check result and link. " +
+      "The delete withdraws its open block asks and approval requests, and leaves answered asks answered. " +
+      "A deleted document is absent from ordinary lists and search. " +
+      "Most reads and writes return 410 ARTIFACT_DELETED, naming who deleted it and when. " +
+      "Its events, comments, asks, reviews, check results and references remain readable. A second delete changes nothing. " +
+      "Dispatch refuses primary and role documents with 409 ARTIFACT_NOT_DELETABLE, and files, pictures and agent conversation files with 400 ARTIFACT_KIND_MISMATCH. " +
+      "Use it only when a person asks to delete that document. The bar's Undo does not restore it. " +
+      "Restore it explicitly with dispatch restore-document.",
     arguments: (z) => ({ document: z.string().describe(DOCUMENT_ID) }),
     strict: true,
     routes: send("DELETE", "/api/v1/artifacts/{id}", { params: { id: "document" }, body: [] }),
+  },
+  {
+    name: "dispatch_restore_document",
+    label: {
+      kind: "write",
+      verb: "restore",
+      present: "Restoring the document {document}",
+      past: "Restored the document {document}",
+    },
+    example: { document: "0190c7d2-1111-7222-8333-444444444444" },
+    description:
+      "Restore a soft-deleted document of an issue or project, on an open or closed issue. " +
+      "The document reads again with all its contents, versions, comments, asks, reviews, check results and links. " +
+      "Asks withdrawn by the delete open again on an open issue or a project document. " +
+      "On a closed issue, they remain withdrawn until the issue reopens. " +
+      "Dispatch runs the settlement owed at deletion, restoring edits typed before deletion that no settlement saved. " +
+      "The answer is the document, and Dispatch records artifact.restored in the issue's history or the project document's events. " +
+      "Restoring a live document returns it without changes or a new event. " +
+      "Files, pictures and agent conversation files return 400 ARTIFACT_KIND_MISMATCH. " +
+      "This is the explicit action that reverses dispatch remove-document.",
+    arguments: (z) => ({ document: z.string().describe(DOCUMENT_ID) }),
+    strict: true,
+    routes: send("POST", "/api/v1/artifacts/{id}/restores", {
+      params: { id: "document" },
+      body: [],
+    }),
   },
   {
     name: "dispatch_rebuild_document",

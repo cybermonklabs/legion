@@ -17,4 +17,6 @@ var UnofferedTools = map[string]string{
 	"dispatch_delivery_rank":       "reads a project's delivery rank with the route's whole body as one argument; the command bar uses dispatch_read_delivery_rank, the tool for that route, instead",
 	"dispatch_followers":           "prints a comment thread's followers or an issue's subscribers in lines the dispatch command writes from its own reads; the command bar uses dispatch_list_comment_followers and dispatch_list_issue_subscribers, the tools for those routes, instead",
 	"dispatch_artifact_rename":     "renames a document named by its issue or project and its slug, filename or id; the command bar uses dispatch_rename_document, the tool for that route, instead",
+	"dispatch_artifact_delete":     "deletes a document named by its issue or project and its slug, filename or id; the command bar uses dispatch_remove_document, the tool for that route, instead",
+	"dispatch_artifact_restore":    "restores a document named by its issue or project and its slug, filename or id; the command bar uses dispatch_restore_document, the tool for that route, instead",
 }

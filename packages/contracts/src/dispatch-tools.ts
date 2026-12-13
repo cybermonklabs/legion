@@ -1041,10 +1041,11 @@ const COMMENT_ARGUMENT =
   "dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an " +
   "8+ character id prefix that is unique on its owner.";
 
-/** dispatch_edit_comment's rule: an etag names the read whose revision its blocks are read at, so a
- *  call names that revision once. The bar's port is goingToolRules' entry of the tool. */
+/** dispatch_edit_comment's rule: blocks are read at a revision, which base_revision names or the
+ *  read an etag answered names, so a call with blocks names it once. The bar's port is
+ *  goingToolRules' entry of the tool. */
 const EDIT_COMMENT_REVISION_RULE =
-  "Send etag or base_revision, not both: blocks sent with etag take the revision of the read that answered it.";
+  "Send etag or base_revision, not both, and send one of them with blocks: blocks sent with etag take the revision of the read that answered it.";
 
 /** Who may decide a suggestion and what refuses the decision, which dispatch_accept_suggestion
  *  and dispatch_reject_suggestion each say, written once so the two say it the same way. */
@@ -2002,7 +2003,7 @@ export const dispatchToolSpecs = [
       "comment still reaches you directly; a mention whose receipt timed out can arrive twice, and the " +
       "second copy is the same comment); an agent's events and every other change on the issue still " +
       "need a subscription to it, except in an ask you follow: anyone else's answer, hand-back, " +
-      "resolution or edit of it (other than a quiet edit), and every reply there (new, edited, resolved " +
+      "resolution or edit of it (other than a quiet one), and every reply there (new, edited, resolved " +
       "or reopened), reach you " +
       "as its follower. Claiming is refused with 409 ISSUE_CLAIMED " +
       "when another session holds the issue and is still running; the refusal names that session, so talk to " +
@@ -2645,7 +2646,7 @@ export const dispatchToolSpecs = [
         )
         .describe(
           "Optional: the blocks whose ids the edit keeps, in body order. Send base_revision or " +
-            "etag with it: Dispatch refuses blocks with neither, with 400 INVALID_COMMENT."
+            "etag with it: a call with neither is refused before anything is sent."
         )
         .optional(),
       base_revision: z
@@ -2673,8 +2674,14 @@ export const dispatchToolSpecs = [
     }),
     validation: {
       check: (value) => {
-        const input = value as { readonly etag?: unknown; readonly base_revision?: unknown };
-        return input.etag === undefined || input.base_revision === undefined;
+        const input = value as {
+          readonly etag?: unknown;
+          readonly base_revision?: unknown;
+          readonly blocks?: unknown;
+        };
+        const etag = input.etag !== undefined;
+        const revision = input.base_revision !== undefined;
+        return !(etag && revision) && (input.blocks === undefined || etag || revision);
       },
       message: EDIT_COMMENT_REVISION_RULE,
     },
@@ -3718,6 +3725,66 @@ export const dispatchToolSpecs = [
       message: `${ARTIFACT_OWNER_AND_SOURCE_RULE} ${ARTIFACT_CONTENT_NAME_RULE}`,
       refusal: (value) => artifactProblem(value) ?? ARTIFACT_OWNER_AND_SOURCE_RULE,
     },
+  },
+  {
+    name: "dispatch_artifact_delete",
+    label: {
+      kind: "write",
+      verb: "delete",
+      present: "Deleting the document {artifact}",
+      past: "Deleted the document {artifact}",
+    },
+    example: { issue: "DSP-1", artifact: "design.md" },
+    description:
+      "Delete a document of an issue or of a project, on an open or a closed issue, written in or not. " +
+      "Dispatch keeps every row of it - its versions, comments, asks, reviews, check results and links - and marks it deleted with who deleted it and when, " +
+      "and appends artifact.removed to the issue's history, or to a project document's own events. " +
+      "The delete withdraws each open block ask of the document and each open approval request of it; an answered ask stays answered. " +
+      "Every later read or write of the document, dispatch doc-read among them, is refused 410 ARTIFACT_DELETED, naming who deleted it and when, " +
+      "while its events, comments, asks, reviews, check results and links still read as for a live document; " +
+      "dispatch artifact-restore brings it back, and no upload can take its name or its slug until then. " +
+      "A second delete of a deleted document changes nothing and prints who deleted it and when. " +
+      "The issue's primary document and a document that plays a role, such as the issue's plan.md, are refused 409 ARTIFACT_NOT_DELETABLE, saying which; " +
+      "a file or an image is refused 400 ARTIFACT_KIND_MISMATCH. " +
+      OWNER_REFERENCE,
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_REFERENCE).optional(),
+      project: z.string().describe("Project key owning the document.").optional(),
+      artifact: z
+        .string()
+        .describe(
+          "The document's artifact id, slug, or filename; a deleted one is found by each too."
+        ),
+    }),
+    validation: documentOwnerValidation(true),
+    strict: true,
+  },
+  {
+    name: "dispatch_artifact_restore",
+    label: {
+      kind: "write",
+      verb: "restore",
+      present: "Restoring the document {artifact}",
+      past: "Restored the document {artifact}",
+    },
+    example: { issue: "DSP-1", artifact: "design.md" },
+    description:
+      "Restore a deleted document of an issue or of a project, on an open or a closed issue, and print it. " +
+      "It reads again with every version, comment, ask, review, check result and link it kept: the asks its delete withdrew open again on an open issue, " +
+      "and on a closed issue stay withdrawn until the issue reopens. It appends artifact.restored to the issue's history, or to a project document's own events. " +
+      "A restore of a live document changes nothing and prints the document. " +
+      "Name the deleted document by its artifact id, slug, or filename, as before its delete. While it is deleted, reads of events, comments, asks, reviews, check results and links answer as for a live document. " +
+      "Other reads and writes are refused 410 ARTIFACT_DELETED, naming who deleted it and when. " +
+      "dispatch artifact-delete deletes one, and refuses the issue's primary document and a document that plays a role 409 ARTIFACT_NOT_DELETABLE; " +
+      "a file or an image is refused 400 ARTIFACT_KIND_MISMATCH. " +
+      OWNER_REFERENCE,
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_REFERENCE).optional(),
+      project: z.string().describe("Project key owning the document.").optional(),
+      artifact: z.string().describe("The deleted document's artifact id, slug, or filename."),
+    }),
+    validation: documentOwnerValidation(true),
+    strict: true,
   },
   {
     name: "dispatch_artifact_rename",

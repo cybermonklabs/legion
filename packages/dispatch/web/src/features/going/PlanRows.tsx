@@ -1156,7 +1156,7 @@ export function PlanRowView({
   readonly row: GoingPlanRow;
   readonly undo?: GoingUndoLine;
 }): ReactNode {
-  const agents = useAgentText();
+  const agents = useAgentText(row);
   const waiting = rowWaits(row) && planWaits(plan);
   const unticked = untickedRows(plan, draft);
   const ticked = !unticked.has(row.row);

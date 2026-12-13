@@ -108,16 +108,6 @@ var goingV2OnlyRows = map[string][]string{
 	"dispatch_edit_comment": {"PUT /api/v2/comments/{id}/body"},
 }
 
-// goingV2HeaderArguments is, by "<METHOD> <pattern>", each request header a /api/v2 row sends and
-// the argument of its tool whose value the header carries. The row's translation sends that
-// argument in the header and in no body (goingTranslateV2), GET /api/v2/going-actions serves the
-// binding beside the row (goingRouteV2), and buildGoingCatalogue refuses a binding whose row the
-// argument does not pick by naming it (goingArgumentPresent), so the header is sent on every call
-// that takes the row and on no call that takes another.
-var goingV2HeaderArguments = map[string]map[string]string{
-	"PUT /api/v2/comments/{id}/body": {"If-Match": "etag"},
-}
-
 // GoingUndo is how a write of one row is undone, as the catalogue serves it: the kind, and every
 // row of the table the undo writes through, none for a write that is not undone.
 type GoingUndo struct {
@@ -228,7 +218,7 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 		},
 	},
 	// An edit that names no etag takes the PATCH. One that names etag takes the body's PUT, which
-	// sends it as If-Match (goingV2HeaderArguments) and writes only over the body that tag names.
+	// sends it as If-Match (routeRow.GoingHeaders) and writes only over the body that tag names.
 	"dispatch_edit_comment": {
 		{
 			Method: http.MethodPatch, Pattern: "/api/v2/comments/{id}",
@@ -353,6 +343,7 @@ type GoingRoute struct {
 	auth         routeAuth
 	scopes       routeScopeSet
 	body         map[string]any
+	headers      map[string]string
 }
 
 // GoingAction is one action an agent may propose: a dispatch tool that writes, with the
@@ -471,7 +462,7 @@ func BuildGoingCatalogue() (GoingCatalogue, error) {
 // no tool spec has; and at /api/v1 a row with no translation, a row whose undo is none of the four
 // or writes through a row that is no write of this table, a tool whose entry and spec disagree on
 // its rows (goingToolRows), and a tool of Dispatch the bar neither serves nor leaves out
-// (goingUnheldTool); and at /api/v2 a header binding (goingV2HeaderArguments) whose row the
+// (goingUnheldTool); and at /api/v2 a header binding (routeRow.GoingHeaders) whose row the
 // call does not take by naming the bound argument, and one of a row the catalogue does not hold.
 // A /api/v2 row's translation is goingTranslateV2's, made of the row itself.
 // register refuses to mount a table it answers an error for, so a catalogue entry can only ever
@@ -491,7 +482,7 @@ func buildGoingCatalogue(routes []apiRoute, version apiVersion) (GoingCatalogue,
 		version:  version,
 	}
 	var refusals []string
-	// bound is each row of goingV2HeaderArguments the /api/v2 catalogue holds.
+	// bound is each row declaring GoingHeaders the /api/v2 catalogue holds.
 	bound := map[string]bool{}
 	for _, tool := range contracts.DispatchTools {
 		written, writes := goingWriteTools[tool.Name]
@@ -568,9 +559,10 @@ func buildGoingCatalogue(routes []apiRoute, version apiVersion) (GoingCatalogue,
 				body:         row.Body,
 			}
 			if version == apiV2 {
-				route.translate = goingTranslateV2(row, picks)
-				for _, header := range slices.Sorted(maps.Keys(goingV2HeaderArguments[name])) {
-					argument := goingV2HeaderArguments[name][header]
+				route.headers = mounted.GoingHeaders
+				route.translate = goingTranslateV2(row, picks, route.headers)
+				for _, header := range slices.Sorted(maps.Keys(route.headers)) {
+					argument := route.headers[header]
 					bound[name] = true
 					if !takes[argument] || row.WhenArgument != argument || row.WhenValue != goingArgumentPresent {
 						refusals = append(refusals, fmt.Sprintf("%s: %s sends %q as %s, and the row is not the one a call takes by naming %q",
@@ -601,9 +593,9 @@ func buildGoingCatalogue(routes []apiRoute, version apiVersion) (GoingCatalogue,
 				refusals = append(refusals, name+": no dispatch tool of that name (packages/contracts/src/dispatch-tools.ts)")
 			}
 		}
-		for name := range goingV2HeaderArguments {
-			if !bound[name] {
-				refusals = append(refusals, "goingV2HeaderArguments binds a header of "+name+", which is no /api/v2 row of the catalogue")
+		for name, route := range served {
+			if len(route.GoingHeaders) > 0 && !bound[name] {
+				refusals = append(refusals, "GoingHeaders binds a header of "+name+", which is no /api/v2 row of the catalogue")
 			}
 		}
 	} else {
@@ -729,7 +721,7 @@ type goingActionV2 struct {
 // /api/v2/asks/{id}/state; where whether a call names one argument picks the row, that argument
 // (WhenArgument) and whether the row takes the calls that name it or those that do not
 // (WhenPresent); each request header the row sends, with the argument whose value it carries and
-// which no body then carries (goingV2HeaderArguments); and those two in words. Each is absent where
+// which no body then carries (routeRow.GoingHeaders); and those two in words. Each is absent where
 // the row has none.
 type goingRouteV2 struct {
 	Method       string            `json:"method"`
@@ -749,7 +741,7 @@ func goingActionsV2(catalogue GoingCatalogue) []goingActionV2 {
 		for at, route := range action.Routes {
 			served := goingRouteV2{
 				Method: route.Method, Pattern: route.Pattern, Body: route.body,
-				Headers: goingV2HeaderArguments[route.Method+" "+route.Pattern],
+				Headers: route.headers,
 			}
 			var words []string
 			if route.whenArgument != "" {
@@ -778,12 +770,11 @@ func goingActionsV2(catalogue GoingCatalogue) []goingActionV2 {
 
 // goingTranslateV2 is the translation of row, a /api/v2 row (goingToolRoutesV2), which picks are
 // the arguments that pick among its tool's rows: the path the call's arguments fill; each header
-// goingV2HeaderArguments binds for the row, carrying its argument's value, as the comment body's
+// routeRow.GoingHeaders binds for the row, carrying its argument's value, as the comment body's
 // PUT sends etag in If-Match; and a JSON body of every other argument but the picks and those
 // headers' arguments, with the row's fixed body part beside them. It carries no in-process
 // condition (goingCondition), so a call sends another server exactly what it sends in-process.
-func goingTranslateV2(row goingToolRoute, picks []string) goingTranslator {
-	headerArguments := goingV2HeaderArguments[row.Method+" "+row.Pattern]
+func goingTranslateV2(row goingToolRoute, picks []string, headerArguments map[string]string) goingTranslator {
 	unsent := make(map[string]bool, len(row.Path)+len(picks)+len(headerArguments))
 	for _, argument := range row.Path {
 		unsent[argument] = true

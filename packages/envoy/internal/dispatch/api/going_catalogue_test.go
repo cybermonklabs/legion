@@ -744,6 +744,8 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 // TestTheV2GoingTableIsTheSuccessorsOfTheV1Table states, read against routes, the served table,
 // awaiting, the awaiting list, and v2Only, the rows that answer no /api/v1 row (goingV2OnlyRows),
 // one line each, so a control can hand it another v2Only and see the same check refuse it.
+// The served routes include both mounts of a dual-version row, each /api/v1 mount with its own
+// /api/v2 successor, including a document's restore.
 func goingV2SuccessorProblems(routes []apiRoute, awaiting []string, v2Only map[string][]string) []string {
 	var problems []string
 	report := func(format string, arguments ...any) {
@@ -841,12 +843,13 @@ func goingV2SuccessorProblems(routes []apiRoute, awaiting []string, v2Only map[s
 // tool names that issue, so no /api/v2 row binds it; a row goingV2OnlyRows names is a route
 // /api/v2 serves that no /api/v1 route names as its Successor; a /api/v1 row that names no
 // Successor has no /api/v2 route to answer it and must be on the awaiting list
-// (testdata/v1-awaiting-v2-routes.txt); the /api/v2 catalogue builds on the served table, and a
+// (testdata/v1-awaiting-v2-routes.txt); a row served at both versions, as a document's restore is,
+// names its own /api/v2 mount as its successor; the /api/v2 catalogue builds on the served table, and a
 // /api/v2 row naming a route of /api/v1, fixing a body member the tool takes as an argument, or
 // sending a header its call does not name, fails the build.
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
-	// Not parallel: its subtests add a tool's rows to goingToolRoutesV2 and a binding to
-	// goingV2HeaderArguments, the tables every server of the package reads at Register.
+	// Not parallel: its subtests add a tool's rows to goingToolRoutesV2, the table every server of
+	// the package reads at Register.
 	served := &server{}
 	routes := served.routes()
 	awaiting := readAwaitingV2Routes(t)
@@ -876,19 +879,28 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 			t.Fatalf("naming the PATCH in goingV2OnlyRows answered %q, want %q", problems, want)
 		}
 	})
+	// withHeaders is the served table with row's GoingHeaders set to headers, on a copy.
+	withHeaders := func(t *testing.T, row string, headers map[string]string) []apiRoute {
+		t.Helper()
+		changed := slices.Clone(routes)
+		for index, route := range changed {
+			if route.Version == apiV2 && route.Method+" "+route.Pattern == row {
+				changed[index].GoingHeaders = headers
+				return changed
+			}
+		}
+		t.Fatalf("the served table holds no /api/v2 row %s", row)
+		return nil
+	}
 	t.Run("a header on the row a call takes without naming its argument fails the build", func(t *testing.T) {
-		goingV2HeaderArguments["PATCH /api/v2/comments/{id}"] = map[string]string{"If-Match": "etag"}
-		testcleanup.Add(t, func() { delete(goingV2HeaderArguments, "PATCH /api/v2/comments/{id}") })
-		_, err := buildGoingCatalogue(routes, apiV2)
+		_, err := buildGoingCatalogue(withHeaders(t, "PATCH /api/v2/comments/{id}", map[string]string{"If-Match": "etag"}), apiV2)
 		if err == nil || !strings.Contains(err.Error(), `dispatch_edit_comment: PATCH /api/v2/comments/{id} sends "etag" as If-Match, and the row is not the one a call takes by naming "etag"`) {
 			t.Fatalf("the build answered %v, want the PATCH's header refused", err)
 		}
 	})
 	t.Run("a header bound on a row the catalogue does not hold fails the build", func(t *testing.T) {
-		goingV2HeaderArguments["PUT /api/v2/widgets/{id}"] = map[string]string{"If-Match": "etag"}
-		testcleanup.Add(t, func() { delete(goingV2HeaderArguments, "PUT /api/v2/widgets/{id}") })
-		_, err := buildGoingCatalogue(routes, apiV2)
-		if err == nil || !strings.Contains(err.Error(), "goingV2HeaderArguments binds a header of PUT /api/v2/widgets/{id}, which is no /api/v2 row of the catalogue") {
+		_, err := buildGoingCatalogue(withHeaders(t, "GET /api/v2/openapi", map[string]string{"If-Match": "etag"}), apiV2)
+		if err == nil || !strings.Contains(err.Error(), "GoingHeaders binds a header of GET /api/v2/openapi, which is no /api/v2 row of the catalogue") {
 			t.Fatalf("the build answered %v, want the binding of no row refused", err)
 		}
 	})

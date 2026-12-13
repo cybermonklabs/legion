@@ -6,7 +6,7 @@ package contracts
 import "encoding/json"
 
 var tool_dispatch_read_openapi = dispatchToolEntry{
-	next: &tool_dispatch_read_delivery_rank,
+	next: &tool_dispatch_list_document_versions,
 	tool: DispatchTool{
 		Name:        "dispatch_read_openapi",
 		Description: "Read the OpenAPI 3.1 document of the server's mounted /api/v2 routes, including each route's arguments, response shape and refusals. This public read changes nothing.",

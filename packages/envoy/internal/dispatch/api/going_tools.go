@@ -1035,10 +1035,11 @@ var goingWriteTools = map[string]goingWriteTool{
 		}},
 		Undo: goingUndoNotUndone, Class: goingClassSuggestion, Event: "suggestion.rejected",
 	},
-	// A document's name before the rename is not read, and no route brings back a removed
-	// document or takes a version back out.
+	// Rename and version writes keep no safe reverse. Delete and restore can settle edits
+	// and change ask state, so they are separate approved actions rather than each other's Undo.
 	"dispatch_rename_document":  {Undo: goingUndoNotUndone, Class: goingClassField, Event: "artifact.renamed"},
 	"dispatch_remove_document":  {Undo: goingUndoNotUndone, Class: goingClassText, Event: "artifact.removed"},
+	"dispatch_restore_document": {Undo: goingUndoNotUndone, Class: goingClassText, Event: "artifact.restored"},
 	"dispatch_rebuild_document": {Undo: goingUndoNotUndone, Class: goingClassText, Event: "artifact.version"},
 	"dispatch_name_version":     {Undo: goingUndoNotUndone, Class: goingClassField, Event: "artifact.version"},
 	// A review is the person's own word, which answers the approval request and reaches whoever
@@ -1234,6 +1235,10 @@ var goingReadTools = map[string]goingReadTool{
 	"dispatch_read_forward_merge":                {},
 	"dispatch_read_source_map":                   {},
 	"dispatch_read_event_pages":                  {},
+	"dispatch_read_agent_states":                 {},
+	"dispatch_read_session_ask_counts":           {},
+	"dispatch_read_asks_waiting_count":           {},
+	"dispatch_read_project_asks_waiting_count":   {},
 	"dispatch_read_delivery_rank":                {},
 	"dispatch_list_architecture_sources":         {},
 	"dispatch_list_project_architecture_sources": {},
@@ -1421,8 +1426,13 @@ func (exclusion goingExclusion) String() string {
 // option reaches (expandStatusOptions), each with its own landing and its own Undo.
 const goingExcludedStatusChange = "a status change with an option: the bar reaches its outcome through one update row for each issue it reaches"
 
-// goingExcludedRoutes is every route a person's credential may call that no tool calls, by
-// "<METHOD> <pattern>", each with its reason.
+// goingCommentBodyPutReason is why PUT /api/v2/comments/{id}/body needs no tool of its own
+// (routeRow.GoingExcluded): what dispatch_edit_comment meets of its need, and what it leaves out.
+const goingCommentBodyPutReason = "the same author-only body replacement through editCommentAs and correctionActor: carried block ids, and with etag the PUT's precondition, the body and block index read under the comment's lock and held to that ETag (409 PRECONDITION_FAILED with nothing written where another save or a block index moved it), the blocks' base revision taken from that read, and a body equal to the stored one writing nothing; the bar's edit carries etag on its in-process PATCH condition, never a header or member another build ignores, and keeps the PATCH's answer with the replaced body, which Undo writes back. Left out: the PUT's answer, the written body under its new ETag, which a later edit takes from another dispatch_read_comment_body"
+
+// goingExcludedRoutes is every route of a route file a person's credential may call that no tool
+// calls, by "<METHOD> <pattern>", each with its reason. An /api/v2 row states its own in its file
+// (routeRow.GoingExcluded).
 var goingExcludedRoutes = map[string]goingExclusion{
 	"GET /api/v1/credential-requests":                               {kind: goingExcludedCredential},
 	"POST /api/v1/credential-requests/{id}/approve":                 {kind: goingExcludedCredential},
@@ -1466,7 +1476,6 @@ var goingExcludedRoutes = map[string]goingExclusion{
 	"PUT /api/v1/issues/{key}/design-gates":                         {kind: goingExcludedDaemonUngated},
 	"PUT /api/v1/projects/{key}/gated-steps":                        {kind: goingExcludedDaemonUngated},
 	"PUT /api/v1/issues/{key}/role-holders":                         {kind: goingExcludedDaemon},
-	"PUT /api/v2/issues/{key}/role-holder-session-set":              {kind: goingExcludedDaemon},
 	"PUT /api/v1/issues/{key}/steps/{id}":                           goingExcludedDaemonRefusing(apicode.StepWriter),
 	"PUT /api/v1/issues/{key}/steps/{id}/rating":                    goingExcludedDaemonRefusing(apicode.StepWriter),
 	"PUT /api/v1/issues/{key}/steps/{id}/experiment":                goingExcludedDaemonRefusing(apicode.StepWriter),
@@ -1475,7 +1484,7 @@ var goingExcludedRoutes = map[string]goingExclusion{
 	"POST /api/v1/projects/{key}/results":                           {kind: goingExcludedNoPerson},
 	"POST /api/v1/issues/{key}/status-change":                       goingExcludedThrough(goingIssueUpdateTool, goingExcludedStatusChange),
 	"POST /api/v1/issues/{key}/status-writes":                       goingExcludedThrough(goingIssueUpdateTool, "the PATCH's status write marked with a UUID its caller reads back from the event: the bar writes the same status through its update row, whose landing records the write as the run's"),
-	"PUT /api/v2/comments/{id}/body":                                goingExcludedThrough("dispatch_edit_comment", "the same author-only body replacement through editCommentAs and correctionActor: carried block ids, and with etag the PUT's precondition, the body and block index read under the comment's lock and held to that ETag (409 PRECONDITION_FAILED with nothing written where another save or a block index moved it), the blocks' base revision taken from that read, and a body equal to the stored one writing nothing; the bar's edit carries etag on its in-process PATCH condition, never a header or member another build ignores, and keeps the PATCH's answer with the replaced body, which Undo writes back. Left out: the PUT's answer, the written body under its new ETag, which a later edit takes from another dispatch_read_comment_body"),
+	"POST /api/v1/issues/{key}/_test/ask-repair":                    {kind: goingExcludedTestHook},
 	"POST /api/v1/live/_test/disconnect":                            {kind: goingExcludedTestHook},
 	"POST /api/v1/live/_test/rotate":                                {kind: goingExcludedTestHook},
 	"POST /api/v1/artifacts/_test/quiesce":                          {kind: goingExcludedTestHook},

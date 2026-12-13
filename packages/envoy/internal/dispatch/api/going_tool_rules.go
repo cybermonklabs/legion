@@ -181,7 +181,8 @@ var goingToolRules = map[string]goingToolRule{
 	"dispatch_follow":   goingFollowTargetProblem,
 	"dispatch_unfollow": goingFollowTargetProblem,
 	"dispatch_edit_comment": func(call goingRuleCall, rule string) string {
-		return goingIfBroken(!call.has("etag") || !call.has("base_revision"), rule)
+		etag, revision := call.has("etag"), call.has("base_revision")
+		return goingIfBroken(!(etag && revision) && (!call.has("blocks") || etag || revision), rule)
 	},
 	"dispatch_comment": func(call goingRuleCall, _ string) string {
 		owner := goingIfBroken(goingDocumentOwnerKept(call, true, false), goingOwnerRule)

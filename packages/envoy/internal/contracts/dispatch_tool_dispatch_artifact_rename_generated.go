@@ -16,6 +16,8 @@ var tool_dispatch_artifact_rename = dispatchToolEntry{
 			{Name: "artifact", Kind: ToolFieldString, Required: true, Description: "The document to rename: its artifact id, slug, or filename."},
 			{Name: "name", Kind: ToolFieldString, Required: true, Description: "The document's new name; its slug and its dispatch:// reference stay.", Min: new(float64(1))},
 		},
-		Example: json.RawMessage("{\"issue\":\"DSP-1\",\"artifact\":\"plan.md\",\"name\":\"Rollout plan.md\"}"),
+		Example:    json.RawMessage("{\"issue\":\"DSP-1\",\"artifact\":\"plan.md\",\"name\":\"Rollout plan.md\"}"),
+		Validation: "Exactly one of issue and project is required; with project, artifact names the document.",
+		Label:      ToolLabel{Kind: "write", Verb: "rename", Present: "Renaming the document {artifact} to {name}", Past: "Renamed the document {artifact} to {name}"},
 	},
 }

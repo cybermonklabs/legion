@@ -12,7 +12,8 @@ body: |-
   beside that read's answer: the edit is then held to that tag under the comment's lock, as the
   PUT holds its If-Match, so an edit over a save or a block index made since the read is refused
   409 PRECONDITION_FAILED with nothing written, blocks take the revision of that read, and a body
-  equal to the stored one writes nothing and leaves nothing for Undo. A conditional edit still
+  equal to the stored one, sent with no blocks or with the comment's current blocks where they
+  start, writes nothing and leaves nothing for Undo. A conditional edit still
   answers the replaced body, which Undo writes back. The tag rides on the bar's in-process
   request alone: PATCH /api/v1/comments/{id} off the network answers an If-Match header or an
   etag member as before, by writing the edit. GET /api/v2/going-actions gives

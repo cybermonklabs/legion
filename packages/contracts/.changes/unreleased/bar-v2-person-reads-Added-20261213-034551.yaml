@@ -1,18 +1,22 @@
 kind: Added
 body: |-
-  Bound read tools for the v2-only person routes: dispatch_read_merge_bot_groups,
+  Bound read tools for person routes: dispatch_read_merge_bot_groups,
   dispatch_read_openapi, dispatch_list_document_versions, dispatch_read_comment_body,
   dispatch_read_role_holder_sessions, dispatch_list_issue_steps,
   dispatch_read_legion_admission_blocks, dispatch_list_lens_kinds,
-  dispatch_list_project_issues, dispatch_read_forward_merge, dispatch_read_source_map and
-  dispatch_read_event_pages.
+  dispatch_list_project_issues, dispatch_read_forward_merge, dispatch_read_source_map,
+  dispatch_read_event_pages, dispatch_read_agent_states, dispatch_read_session_ask_counts,
+  dispatch_read_asks_waiting_count and dispatch_read_project_asks_waiting_count.
   Each uses the generic route-backed command; the shadow command's text and JSON output
   do not change.
   dispatch_read_comment_body sets the new printsETag spec field, so its command prints the
   route's ETag on a line after its JSON. The field also reaches the Dispatch server, whose
-  command bar tells its model the tag for the same tools. dispatch_edit_comment takes etag,
-  refused beside base_revision: blocks sent with etag take the revision of the read that
-  answered it.
+  command bar tells its model the tag for the same tools. dispatch_edit_comment takes etag or
+  base_revision, not both, and blocks need one of them: blocks sent with etag take the revision
+  of the read that answered it.
+  dispatch_remove_document now soft-deletes issue and project documents without discarding
+  their contents or history. dispatch_restore_document restores them explicitly. The command
+  bar's Undo does not restore a deleted document.
 time: 2026-12-13T03:45:51Z
 custom:
   Issue: bar-v2-person-reads

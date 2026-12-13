@@ -491,6 +491,13 @@ export const WRITE_ROWS = {
   callRoute: z.looseObject({}),
   /** The same, for a bound POST that stores nothing (`BOUND_POSTS_STORING_NOTHING`). */
   callRouteStoringNothing: storesNothing(z.looseObject({})),
+  /** `artifactRestoreCommand` prints the restored document by its name and slug, and names its
+   *  owner from the call's own arguments. */
+  restoreArtifact: z.looseObject({
+    id: artifactFields.id,
+    slug: artifactFields.slug,
+    name: artifactFields.name,
+  }),
   invokeLens: z.looseObject({
     address: z.string(),
     kind: z.string(),

@@ -597,8 +597,14 @@ export function parseCommand(
       // more likely a flag's unquoted value spilling over (`--body hi SHA-256`), so it is refused.
       if (ISSUE_KEY.test(token) && surface.flags.has("--issue")) {
         if (index === 0) {
+          // A command whose --issue is a list (it appends) takes the bare key as its first item,
+          // as `--issue <key>` would, so a later --issue adds to it.
+          const appends = surface.flags.get("--issue")?.action === "append";
+          const claimed = appends
+            ? claim("issue", "--issue", true)
+            : claim("issue", `the issue key ${token}`, false);
           // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
-          if (claim("issue", `the issue key ${token}`, false)) args["issue"] = token;
+          if (claimed) args["issue"] = appends ? [token] : token;
         } else {
           // Advising `--issue` when a flag already set it would only lead to a second refusal.
           const earlier = setBy.get("issue");
