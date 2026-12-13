@@ -537,7 +537,7 @@ func (h *twoTreeHarness) descendants(pid int) []int {
 func (h *twoTreeHarness) completionLogs(want func(loggedRecord) bool) []loggedRecord {
 	h.t.Helper()
 	var found []loggedRecord
-	for _, entry := range loggedMessages(h.t, h.logs.String(), lateCompletionAnswered) {
+	for _, entry := range daemonMessages(h.t, h.logs.String(), lateCompletionAnswered) {
 		at, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(entry["time"]))
 		record := loggedRecord{Message: fmt.Sprint(entry["msg"]), Attrs: entry, at: at}
 		if want(record) {
@@ -545,6 +545,30 @@ func (h *twoTreeHarness) completionLogs(want func(loggedRecord) bool) []loggedRe
 		}
 	}
 	return found
+}
+
+// daemonMessages is each JSON record of a running `legion start`'s combined output, logs, whose
+// message starts with msg. The daemon writes its slog records and plain notes, such as the
+// codegraph warm-up's "[legion] ..." line (workspace's warmCodegraphIndexOn), to one stderr, so a
+// line that opens no JSON object is a note and no record. The text after the last newline is a
+// line the daemon is still writing, which a later read decodes whole.
+func daemonMessages(t *testing.T, logs, msg string) []map[string]any {
+	t.Helper()
+	lines := strings.Split(logs, "\n")
+	var records []map[string]any
+	for _, line := range lines[:len(lines)-1] {
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(line), &fields); err != nil {
+			t.Fatalf("decode the daemon's log record %q: %v", line, err)
+		}
+		if text, _ := fields["msg"].(string); strings.HasPrefix(text, msg) {
+			records = append(records, fields)
+		}
+	}
+	return records
 }
 
 func twoTreeClaimEvidence(c api.OperatorClaim) map[string]any {
@@ -572,7 +596,7 @@ func (h *twoTreeHarness) captureServerObservations() {
 	if h.logs == nil {
 		return
 	}
-	lines := loggedMessages(h.t, h.logs.String(), "")
+	lines := daemonMessages(h.t, h.logs.String(), "")
 	for _, line := range lines[h.logCursor:] {
 		var kind string
 		switch line["msg"] {

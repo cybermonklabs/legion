@@ -151,7 +151,7 @@ func proveCompletionRollback(t *testing.T, backend runtime.Backend) {
 			token := r.token(claim.RoleImplementer)
 			r.twoTree.killPane(token)
 			r.await("support to launch the pane's real replacement", time.Minute, func() bool {
-				return slices.ContainsFunc(loggedMessages(t, r.twoTree.logs.String(), "supervise: launched"), func(line map[string]any) bool {
+				return slices.ContainsFunc(daemonMessages(t, r.twoTree.logs.String(), "supervise: launched"), func(line map[string]any) bool {
 					generation, _ := line["generation"].(float64)
 					return line["claim"] == string(token) && generation > float64(original.Claim.Generation)
 				})

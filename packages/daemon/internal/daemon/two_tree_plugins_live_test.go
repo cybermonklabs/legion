@@ -99,7 +99,7 @@ func (r *lateCompletionLive) finishOldPaneUpgrade(before *twoTreeOldTurn) {
 		})
 		actual := h.pane(token)
 		observed := false
-		for _, line := range loggedMessages(r.t, h.logs.String(), "") {
+		for _, line := range daemonMessages(r.t, h.logs.String(), "") {
 			if line["claim"] == string(token) &&
 				line["msg"] == "supervise: the process speaks another plugin contract; relaunching it onto the current plugin" &&
 				line["pluginContract"] == float64(old.Contract) && line["daemonApiVersion"] == float64(current.Contract) {
