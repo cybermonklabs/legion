@@ -63,11 +63,13 @@ var _ = declareRoute(routeDecl{
 func searchTimingDescription() string {
 	meaning, keyword := (&server{}).searchBoundsAtACut(SearchStatementBound)
 	return fmt.Sprintf(
-		"A regular search statement has a %d-second limit. At a cut the meaning statement has %s. "+
+		"A regular search statement has a %d-second limit. The keyword half of a search, its candidate "+
+			"read and a keywords-only search's page statement, has %s of it. At a cut the meaning statement has %s. "+
 			"Search scans check every %s whether the client disconnected. When a "+
 			"meaning statement times out, the server logs it and tries one keyword query while the request still "+
 			"waits. The fallback has up to %s, or %s at a cut. ",
-		wholeDurationUnits(SearchStatementBound, time.Second), secondsDescription(meaning),
+		wholeDurationUnits(SearchStatementBound, time.Second), secondsDescription(searchKeywordBound),
+		secondsDescription(meaning),
 		intervalInWords(wholeDurationUnits(searchClientConnectionCheckInterval, time.Second), "second"),
 		secondsDescription(searchTimeoutFallbackBudget), secondsDescription(keyword),
 	)

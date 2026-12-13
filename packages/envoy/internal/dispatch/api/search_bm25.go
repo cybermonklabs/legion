@@ -949,16 +949,16 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, n
 }
 
 // readBM25 runs the bm25 read for parameters in tx, the transaction its statement then runs in, so
-// both read one snapshot's search_items. tx bounds each statement to bound (searchScanSettings), and
-// once the read has answered, readBM25 bounds the rest of tx to what the read left of it, so the
-// read and the statement after it together run within the one bound a search has, as a single
-// statement did. A read that used all of it leaves the statement 1 ms (store.StatementTimeout),
-// which Postgres ends as it ends any statement past its bound (searchStatementEnded). The caller
-// applies searchBM25ReadPlanSettings when it opens the transaction. The reset and remaining
-// timeout go together in one message afterward, even when no built index answers any list and the
-// read runs no query (TestEmptyBM25ReadRestoresPlanSettings). A nil engine occurs when a test calls
-// a runner or readBM25 directly; production reads it in searchAnswer or runSearch before opening
-// this transaction.
+// both read one snapshot's search_items. tx bounds the read to bound, or to the keyword half's
+// bound where bound is longer (beginSearchRead). Once the read has answered, readBM25 bounds the
+// rest of tx to what the read left of bound, so the read and the statement after it together run
+// within the one bound a search has, as a single statement did. A read that used all of it leaves
+// the statement 1 ms (store.StatementTimeout), which Postgres ends as it ends any statement past
+// its bound (searchStatementEnded). The caller applies searchBM25ReadPlanSettings when it opens
+// the transaction. The reset and remaining timeout go together in one message afterward, even when
+// no built index answers any list and the read runs no query (TestEmptyBM25ReadRestoresPlanSettings).
+// A nil engine occurs when a test calls a runner or readBM25 directly; production reads it in
+// searchAnswer or runSearch before opening this transaction.
 func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
 	started := time.Now()
 	statements := parameters.statements()
@@ -995,6 +995,13 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 		return searchBM25Read{}, err
 	}
 	return read, nil
+}
+
+// searchBM25ReadBound is the setting that bounds a search of the present's statements up to and
+// including its bm25 read to the keyword half's bound (searchKeywordBound), where the
+// transaction's own bound is longer (beginSearchRead).
+func searchBM25ReadBound() string {
+	return store.StatementTimeoutSetting(searchKeywordBound)
 }
 
 // scanBM25Read is the bm25 read's answer in rows, a run of its statement: each candidate's list,

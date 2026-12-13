@@ -1003,12 +1003,12 @@ type cutRoutedPage struct {
 	absent, expectedAbsent string
 }
 
-// cutRoutedStatementBound gives a large-corpus routed meaning statement at a cut 60 s and its
-// keyword fallback the usual 6 s, through the server's cutStatementBound; such a server sets no
-// searchCutKeywordBudget, since a routed page that falls back fails cutRoutedPageCheck at any
-// budget. These tests check answers and reads, not speed, so the production 9 s meaning share
-// must not decide a routed page under load. Routed reads get the same margin as direct comparison
-// reads (cutReadResponse).
+// cutRoutedStatementBound gives a large-corpus routed meaning statement at a cut more than 60 s,
+// the bound less what its keyword fallback keeps (searchKeywordBudgetAtACut), through the server's
+// cutStatementBound; such a server sets no searchCutKeywordBudget, since a routed page that falls
+// back fails cutRoutedPageCheck at any budget. These tests check answers and reads, not speed, so
+// production's meaning share at a cut (searchBoundsAtACut) must not decide a routed page under
+// load. Routed reads get the same margin as direct comparison reads (cutReadResponse).
 const cutRoutedStatementBound = 66 * time.Second
 
 // cutRoutedPageCheck builds the check of one routed page's meaning answer at offset. A degraded
