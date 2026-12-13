@@ -209,11 +209,13 @@ func TestALinkedHeadPushWithPullRequestsOfTwoTreesTakesBothKeys(t *testing.T) {
 }
 
 // With no pull request recorded on fix/foo (the decoder's index still holds the link's head), the
-// push's first take raises LGT03, and the attempt that commits holds legion.apply_fact. The control
-// gives the push a scope with its head left out, so an unrecorded head resolves to no tree, as an
-// unknown claim does: the first attempt then holds the shared barrier and no legion.apply_fact, and
-// the test fails.
-func TestALinkedHeadPushOfAnUnrecordedPullRequestRunsExclusive(t *testing.T) {
+// push writes nothing on the head, so it takes no tree (treelock.ForPullRequestHeadIfRecorded): the
+// attempt that commits holds the shared barrier, no legion.apply_fact and no tree key, and the push
+// falls back nowhere. Its handler reads the head's pull requests in its transaction (the push's
+// no-tree condition) and finds none. The control is the head's scope that raises LGT03 where no
+// pull request is recorded on it: the push then runs again exclusive, and the test fails on the
+// locks and the fallback.
+func TestALinkedHeadPushOfAnUnrecordedPullRequestRunsWithNoTree(t *testing.T) {
 	// Not parallel: a daemon's boot sets the process's one fact scope (treelock.UseSerial).
 	r := newTreesRig(t, 1, phase.Implementing)
 	a := r.roots[0]
@@ -230,19 +232,19 @@ func TestALinkedHeadPushOfAnUnrecordedPullRequestRunsExclusive(t *testing.T) {
 	hold.await(t, "the push to fix/foo")
 	var pid int32
 	r.awaitWhile("no backend holds the barrier", func() bool {
-		pid = r.barrierHolder("ExclusiveLock")
+		pid = r.barrierHolder("ShareLock")
 		if pid == 0 {
-			pid = r.barrierHolder("ShareLock")
+			pid = r.barrierHolder("ExclusiveLock")
 		}
 		return pid != 0
 	}, func() string { return "" })
-	if got := r.heldLocks(pid); got != "barrier [ExclusiveLock granted], legion.apply_fact true, tree keys []" {
-		t.Fatalf("the attempt of the push that commits holds %s; want the barrier exclusive and legion.apply_fact", got)
+	if got := r.heldLocks(pid); got != "barrier [ShareLock granted], legion.apply_fact false, tree keys []" {
+		t.Fatalf("the attempt of the push that commits holds %s; want the barrier shared, no legion.apply_fact and no tree key", got)
 	}
 	hold.let()
 	r.awaitApplied("github", push)
-	if got := r.fallbacks(); !slices.Equal(got, []string{"intake.Push (unrecorded)"}) {
-		t.Fatalf("fallbacks %v; want the push's one, for an unrecorded head", got)
+	if got := r.fallbacks(); len(got) != 0 {
+		t.Fatalf("fallbacks %v; want none: a push to a head with no recorded pull request writes nothing on it", got)
 	}
 }
 
