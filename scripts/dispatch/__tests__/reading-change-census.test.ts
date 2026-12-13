@@ -19,8 +19,10 @@ import {
   liveClass,
   type PmNode,
   type Reading,
+  raiseEngineLimits,
   readRows,
-  repliedBlockChanged,
+  refused,
+  repliedBlockStanding,
   rowTexts,
   type StoredText,
   Tally,
@@ -230,21 +232,32 @@ describe("AskGate's question blocks", () => {
 describe("a block a reply answers", () => {
   const block = { node: "comment/c#b-1", owner: "comment/c", type: "paragraph", hash: "h1" };
 
-  test("is changed where the change merges its text into another block", () => {
+  test("is removed or reworded where the change merges its text into another block", () => {
     const base = [[{ type: "paragraph", from: 9, to: 13, hash: "h1" }]];
     const corrected = [[{ type: "ordered_list", from: 9, to: 28, hash: "h2" }]];
-    expect(repliedBlockChanged(block, base, corrected)).toBe(true);
+    expect(repliedBlockStanding(block, base, corrected)).toBe("removed or reworded");
   });
 
   test("keeps its id where only its type changes, since the re-index matches a block by its text", () => {
     const base = [[{ type: "paragraph", from: 9, to: 13, hash: "h1" }]];
     const corrected = [[{ type: "ordered_list", from: 9, to: 13, hash: "h1" }]];
-    expect(repliedBlockChanged(block, base, corrected)).toBe(false);
+    expect(repliedBlockStanding(block, base, corrected)).toBe("kept");
+  });
+
+  test("whose text the change holds in fewer blocks, one at least, keeps an id nobody can name", () => {
+    const base = [
+      [
+        { type: "paragraph", from: 0, to: 4, hash: "h1" },
+        { type: "paragraph", from: 6, to: 10, hash: "h1" },
+      ],
+    ];
+    const corrected = [[{ type: "ordered_list", from: 0, to: 10, hash: "h1" }]];
+    expect(repliedBlockStanding(block, base, corrected)).toBe("same text removed");
   });
 
   test("is not the change's where the base's split does not hold it either", () => {
     const stale = [[{ type: "paragraph", from: 0, to: 5, hash: "other" }]];
-    expect(repliedBlockChanged(block, stale, stale)).toBeUndefined();
+    expect(repliedBlockStanding(block, stale, stale)).toBe("not in the base");
   });
 });
 
@@ -280,11 +293,16 @@ describe("the report's completeness", () => {
   test("a run in which a TypeScript reader gave no reading of some text is incomplete", () => {
     const tally = new Tally();
     tally.typescriptMissing["issue-comment"] = 1;
+    tally.typescriptMissing["document-version"] = 1;
     const report = censusReport(snapshot, tally);
     expect(report.complete).toBe(false);
     expect(report.unknown.map((one) => one.what)).toContain(
       "issue-comment texts a TypeScript reader gave no reading of"
     );
+    const versions = report.unknown.find(
+      (one) => one.what === "document-version texts a TypeScript reader gave no reading of"
+    );
+    expect(versions?.why).toContain("the class of a live document");
   });
 
   test("a text a reader did not read in one tree is no reading, counted once by source with each reader named", () => {
@@ -314,14 +332,36 @@ describe("the report's completeness", () => {
     expect(versions?.why).toContain("the class of a live document");
   });
 
-  test("a throw out of Bun's runtime is no reading of the engine's, and leaves the text unread", () => {
+  test("an engine's throw that is no refusal is no reading of the engine's, and leaves the text unread", () => {
     const deep = "RangeError: Maximum call stack size exceeded.";
-    const limited = withEngineReading({}, "engine", { err: deep });
+    const limited = withEngineReading({}, "engine", { unread: deep });
     expect(limited.engine).toBeUndefined();
     expect(limited.unread).toEqual({ engine: deep });
     expect(
-      withEngineReading({}, "engine read-only", { err: "Error: no such node" }).engineReadOnly
-    ).toEqual({ error: "Error: no such node" });
+      withEngineReading({}, "engine read-only", { err: "Error: unknown typed block x" })
+        .engineReadOnly
+    ).toEqual({ error: "Error: unknown typed block x" });
+  });
+
+  test("an engine's refusal is told from its defects as the engine host tells them", () => {
+    expect(refused(Object.assign(new Error("too many elements"), { kind: "elements" }))).toBe(true);
+    expect(refused(Object.assign(new Error("no node"), { code: "parserMatchError" }))).toBe(true);
+    expect(refused(new Error("unknown typed block `x`"))).toBe(true);
+    expect(refused(new Error("line 3: a typed block opening continues a paragraph"))).toBe(true);
+    expect(refused(new TypeError("unknown typed block `x`"))).toBe(false);
+    expect(refused(new RangeError("Maximum call stack size exceeded."))).toBe(false);
+    expect(refused(new Error("Cannot read properties of undefined"))).toBe(false);
+  });
+
+  test("two different refusals of one text are a change of that reader", () => {
+    const refusedAs = (why: string): Reading => ({ parse: { refused: why } });
+    expect(changedReaders(refusedAs("line 2: x"), refusedAs("line 3: x"))).toContain("go parse");
+    expect(changedReaders(refusedAs("line 2: x"), refusedAs("line 2: x"))).not.toContain(
+      "go parse"
+    );
+    expect(changedReaders({ engine: { error: "a" } }, { engine: { error: "b" } })).toContain(
+      "engine"
+    );
   });
 
   test("a document's newest version read as its head otherwise in one tree is a reader's change", () => {
@@ -341,18 +381,25 @@ describe("the report's completeness", () => {
     expect(failureClass(stored)).toBe("no class this script knows");
   });
 
-  test("names the replies and mentions it could not judge, where there are any", () => {
+  test("names the replies and mentions it could not judge, where there are any, and its limits", () => {
     const tally = new Tally();
     tally.replies.stale = 2;
+    tally.replies.sameText = 1;
     tally.unresolved["issue-comment"] = 1;
     const report = censusReport(snapshot, tally);
     const named = new Map(report.unknown.map((one) => [one.what, one.items]));
     expect(
       named.get("replies whose block's indexed hash matches no block of the base's split")
     ).toBe(2);
+    expect(
+      named.get(
+        "replies whose block's text the change's split holds in fewer blocks than the base's, one at least"
+      )
+    ).toBe(1);
     expect(named.get("issue-comment texts with a #id or a short id")).toBe(1);
     expect(named.has("replies whose block has no block row the read found")).toBe(false);
     expect(report.complete).toBe(true);
+    expect(report.engineLimits).toContain("30 minutes of CPU time and 6 GiB of heap");
   });
 
   test("an engine that throws on a text in one tree alone reads it otherwise", () => {
@@ -373,6 +420,26 @@ describe("a census run", () => {
     await expect(
       census({ ...options, rows: "rows.txt", work: join(work, "unchanged") })
     ).rejects.toThrow(/--corrected or --corrected-patch is required/);
+  });
+
+  test("raises each tree's engine limits, and refuses a tree that states them otherwise", () => {
+    const engineFile = (tree: string) =>
+      join(tree, "packages/envoy/internal/dispatch/mdengine/engine.go");
+    const stated = (tree: string, cpu: string) => {
+      mkdirSync(join(tree, "packages/envoy/internal/dispatch/mdengine"), { recursive: true });
+      writeFileSync(
+        engineFile(tree),
+        `const (\n\tDefaultCPULimit = ${cpu}\n\tDefaultHeapLimit = 934 << 20\n)\n`
+      );
+      return tree;
+    };
+    const raised = stated(join(work, "limits"), "33 * time.Second");
+    raiseEngineLimits(raised);
+    expect(readFileSync(engineFile(raised), "utf8")).toBe(
+      "const (\n\tDefaultCPULimit = 30 * time.Minute\n\tDefaultHeapLimit = 6 << 30\n)\n"
+    );
+    const otherwise = stated(join(work, "limits-otherwise"), "40 * time.Second");
+    expect(() => raiseEngineLimits(otherwise)).toThrow(/does not state DefaultCPULimit/);
   });
 
   test("whose corrected revision names the base's commit, with no patch, is refused", () => {

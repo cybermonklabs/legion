@@ -10,8 +10,9 @@
 //     its head is shown), Parse, ParseForWrite and QuestionBlocks, itemblocks' Split and Check,
 //     the references and mentions each display tree shows and whether it shows them in code, and
 //     each live document's tree as a room load folds its stored updates;
-//   - the browser editor's engine, editing and read-only, through pmdoc's `createMarkdownReader`
-//     (`reading-change-census-engine.ts`);
+//   - the browser editor's engine, editing and read-only, through pmdoc's `createEngine`, each
+//     throw kept as the engine's refusal of the text or as no reading (refused,
+//     `reading-change-census-engine.ts`);
 //   - AskGate's reader of question blocks, `questionBlocks` (envoy-client's src/markdown.ts), read
 //     as AskGate's `newAsks` reads an artifact upload's whole text; each block is compared by its
 //     id and the attributes its opening line writes, so a change to a block's body alone is no
@@ -24,9 +25,19 @@
 // be the one-engine switch or later, whose trees hold what the harnesses call
 // (pmdoc.HoldSharedReads, EngineFailed, ErrPanic, ParseWithSourceStarts and LineFeeds,
 // texttrees.ModeOfKind, and questionBlocks' attributes). A text a reader did not read in either
-// tree (the engine stopped at a limit, threw or is not in the build, the reader panicked, or Bun's
-// runtime ran out of stack or heap) has no reading to compare: none of its readers' readings is
-// counted, and the report lists it as unknown exposure.
+// tree (the engine stopped even at its raised limits, threw or is not in the build, the reader
+// panicked, or Bun's runtime ran out of stack or heap) has no reading to compare: none of its
+// readers' readings is counted, and the report lists it as unknown exposure.
+//
+// Each tree's engine runs with its limits raised out of any stored text's reach (ENGINE_LIMITS,
+// raiseEngineLimits; the report states them): a call stopped at its CPU time or heap limit gives
+// no reading, and whether one stops depends on the machine's load and the isolate's state, so a
+// limit could stop a reader's own call and not the harness's probe of it, or stop one tree's
+// reading and not the other's. With the limits out of reach, the engine failures left are its
+// script's throws and a build without it, which repeat on the same text, so the probes and
+// Check's second call see them. mdengine reports no call's CPU time, so a text that takes longer
+// or more heap than production's limits allow is read here all the same, and its reading counted,
+// though production may show it as its literal text in both builds.
 //
 // ## Reading the database
 //
@@ -621,9 +632,9 @@ function commitOf(rev: string, repository: string): string {
 }
 
 /**
- * A tree of rev, from the repository this script stands in: its whole archive with patch applied
- * and this checkout's harnesses copied in, its packages installed, and the engine bundle its Go
- * readers embed built from its own sources.
+ * A tree of rev, from the repository this script stands in: its whole archive with patch applied,
+ * the engine's limits raised (raiseEngineLimits) and this checkout's harnesses copied in, its
+ * packages installed, and the engine bundle its Go readers embed built from its own sources.
  */
 async function prepareTree(spec: TreeSpec, work: string): Promise<string> {
   const tree = join(work, "trees", spec.name);
@@ -638,6 +649,7 @@ async function prepareTree(spec: TreeSpec, work: string): Promise<string> {
   if (spec.patch !== undefined) {
     await run(["git", "apply", resolve(spec.patch)], tree, log("patch"));
   }
+  raiseEngineLimits(tree);
   for (const harness of HARNESSES) {
     mkdirSync(dirname(join(tree, harness)), { recursive: true });
     cpSync(join(REPO, harness), join(tree, harness));
@@ -645,6 +657,34 @@ async function prepareTree(spec: TreeSpec, work: string): Promise<string> {
   await run(["bun", "install", "--frozen-lockfile"], tree, log("install"));
   await run(["bun", "run", "build:engine"], join(tree, ENGINE_BUILD), log("engine"));
   return tree;
+}
+
+/** Each line of mdengine's engine.go that states production's limit of one engine call, and the
+ *  line a census tree states it with: out of reach of any stored text (the file's header says
+ *  why). */
+const ENGINE_LIMITS = [
+  ["\tDefaultCPULimit = 33 * time.Second\n", "\tDefaultCPULimit = 30 * time.Minute\n"],
+  ["\tDefaultHeapLimit = 934 << 20\n", "\tDefaultHeapLimit = 6 << 30\n"],
+] as const;
+
+/** The limits ENGINE_LIMITS gives each tree, as the report states them. */
+const ENGINE_LIMITS_STATED =
+  "30 minutes of CPU time and 6 GiB of heap a call, where production's are 33 s and 934 MiB";
+
+/** Raises the engine's limits in tree (ENGINE_LIMITS), and refuses a tree whose engine.go states
+ *  either limit otherwise, which the census cannot raise. */
+export function raiseEngineLimits(tree: string): void {
+  const path = join(tree, "packages/envoy/internal/dispatch/mdengine/engine.go");
+  let source = readFileSync(path, "utf8");
+  for (const [production, census] of ENGINE_LIMITS) {
+    if (source.split(production).length !== 2) {
+      throw new Error(
+        `${path} does not state ${production.trim()} once, so the census cannot raise the engine's limits in this tree`
+      );
+    }
+    source = source.replace(production, census);
+  }
+  writeFileSync(path, source);
 }
 
 // --- reading -------------------------------------------------------------------------------
@@ -675,7 +715,9 @@ export interface Reading {
   /** What the display tree's mention reads asked to resolve and the census does not: one for each
    *  of its texts that holds a `#id`, and one for each short id. */
   readonly unresolved?: number;
-  readonly live?: { tree?: PmNode; refused?: string };
+  /** A live document's tree as a room load folds its stored updates; a load that fails is in
+   *  `unread`. */
+  readonly live?: { tree: PmNode };
   readonly unread?: Readonly<Record<string, string>>;
   readonly panic?: string;
   /** The engine's readings, editing and read-only, and AskGate's question blocks, each its id and
@@ -796,25 +838,41 @@ async function readShard(
   return readings;
 }
 
-/** One engine's answer for one text, as reading-change-census-engine.ts writes it: its tree or
- *  its throw, or null where the text has no Markdown. */
-type EngineAnswer = { pm?: PmNode; err?: string } | null;
+/** One engine's answer for one text, as reading-change-census-engine.ts writes it: its tree, its
+ *  refusal (`err`), or a throw that is no refusal (`unread`), or null where the text has no
+ *  Markdown. */
+type EngineAnswer = { pm?: PmNode; err?: string; unread?: string } | null;
 
-/** A throw out of Bun's runtime rather than the engine: a deep enough text exhausts
- *  JavaScriptCore's call stack, and a large enough one its heap, neither of which is the browser
- *  engine's reading of the text. */
-const RUNTIME_LIMIT = /^RangeError: (?:Maximum call stack size exceeded|Out of memory)/;
+/** The typed-block step's refusal words, as the engine host matches them (TYPED_REFUSAL,
+ *  packages/proof-editor/src/engine-host.ts). */
+const TYPED_REFUSAL =
+  /^(?:(?:unknown )?typed block |a footnote definition inside a typed block |line \d+: )/;
 
-/** reading with one engine's answer for its text: the tree, or the engine's own throw as
- *  `{error}`, or, for a throw out of the runtime (RUNTIME_LIMIT), the reader named in `unread`. */
+/**
+ * Whether a throw of the engine's parseMarkdown is its refusal of the text, by the rule the engine
+ * host answers Go's readers by (refusalOrError, packages/proof-editor/src/engine-host.ts): an error
+ * carrying a `kind`, Milkdown's `parserMatchError`, or a plain Error in the typed-block step's
+ * refusal words. The host takes the last only from the step that runs before the document is
+ * built, which a caller of parseMarkdown cannot tell apart. Any other throw, a TypeError or Bun's
+ * RangeError among them, is a defect or a limit of the runtime, and no reading of the text.
+ */
+export function refused(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if ("kind" in error && typeof error.kind === "string") return true;
+  if ("code" in error && error.code === "parserMatchError") return true;
+  return Object.getPrototypeOf(error) === Error.prototype && TYPED_REFUSAL.test(error.message);
+}
+
+/** reading with one engine's answer for its text: the tree, or the engine's refusal as `{error}`,
+ *  or, for a throw that is no refusal, the reader named in `unread`. */
 export function withEngineReading(
   reading: Reading,
   reader: "engine" | "engine read-only",
   answer: EngineAnswer | undefined
 ): Reading {
   if (answer === null || answer === undefined) return reading;
-  if (answer.err !== undefined && RUNTIME_LIMIT.test(answer.err)) {
-    return { ...reading, unread: { ...reading.unread, [reader]: answer.err } };
+  if (answer.unread !== undefined) {
+    return { ...reading, unread: { ...reading.unread, [reader]: answer.unread } };
   }
   const value = answer.err !== undefined ? { error: answer.err } : answer.pm;
   return reader === "engine"
@@ -950,11 +1008,33 @@ export const READERS = [
 
 export type ReaderName = (typeof READERS)[number];
 
+/**
+ * Each tree reader's reading of one text as changedReaders compares it, in treePairs' order: its
+ * tree, or, where it drew none, its refusal or its throw, so that two different refusals of one
+ * text are a change of that reader too.
+ */
+function readingKeys(reading: Reading): string[] {
+  const tree = (node: PmNode | null | undefined) =>
+    node === null || node === undefined ? "null" : canonicalTree(node);
+  const parsed = (outcome: Reading["parse"]) =>
+    outcome?.refused === undefined ? tree(outcome?.tree) : `refused ${outcome.refused}`;
+  const engine = (value: Reading["engine"]) =>
+    value !== undefined && "error" in value ? `threw ${value.error}` : tree(value);
+  return [
+    tree(reading.display),
+    tree(reading.display_latest),
+    parsed(reading.parse),
+    parsed(reading.write),
+    engine(reading.engine),
+    engine(reading.engineReadOnly),
+  ];
+}
+
 /** The readers whose reading of one text differs between the two trees, in any way. */
 export function changedReaders(base: Reading, corrected: Reading): ReaderName[] {
-  const tree = (node: PmNode | null) => (node === null ? "null" : canonicalTree(node));
-  const changed: ReaderName[] = treePairs(base, corrected).flatMap(([left, right], index) =>
-    tree(left) === tree(right) ? [] : [READERS[index]]
+  const right = readingKeys(corrected);
+  const changed: ReaderName[] = readingKeys(base).flatMap((key, index) =>
+    key === right[index] ? [] : [READERS[index]]
   );
   if (!same(base.gateBlocks, corrected.gateBlocks)) changed.push("askgate question blocks");
   return changed;
@@ -991,7 +1071,7 @@ function shownCounts(shown: Reading["shown"]): string {
 
 /**
  * The classes one stored text falls in, from the two trees' readings of it. A reply's class is
- * given by repliedChanged, which reads the text it answers (repliedBlockChanged); a live
+ * given by repliedChanged, which reads the text it answers (repliedBlockStanding); a live
  * document's by liveClass.
  */
 export function textClasses(
@@ -1042,23 +1122,38 @@ export function textClasses(
   return CLASSES.filter((name) => classes.has(name));
 }
 
+/** Where the block a reply answers stands after the change (repliedBlockStanding). */
+export type ReplyStanding =
+  | "kept"
+  | "removed or reworded"
+  | "not in the base"
+  | "same text removed";
+
 /**
- * Whether the block a reply answers is removed or reworded by the change. A re-index keeps a
- * block's id where a block of the new split has its text (itemblocks.Align, rule 1, by hash
- * alone), so a block that only changes type keeps its id and its text; the block a reply names is
- * removed or reworded where no block of the change's split has its text hash. Undefined where the
- * index's row matches no block of the base's split either: the index does not hold that text's
- * current reading, so the change is not what moves it.
+ * Where the block a reply answers stands after the change. A re-index gives each block of the new
+ * split the id of the first untaken stored block of its text (itemblocks.Align, rules 1 and 2, by
+ * hash), so a block that only changes type keeps its id and its text. The block a reply names is
+ * removed or reworded where no block of the change's split has its text hash, and kept where the
+ * change's split holds as many blocks of that text as the base's, or more. Where it holds fewer,
+ * one at least, a block of the same text was removed, and which of them keeps its id is unknown.
+ * Not in the base where no block of the base's split holds the index's hash: the index does not
+ * hold that text's current reading, so the change is not what moves it.
  */
-export function repliedBlockChanged(
+export function repliedBlockStanding(
   block: RepliedBlock,
   base: readonly (readonly SplitBlock[])[],
   corrected: readonly (readonly SplitBlock[])[]
-): boolean | undefined {
-  const holds = (splits: readonly (readonly SplitBlock[])[]) =>
-    splits.some((split) => split.some((one) => one.hash === block.hash));
-  if (!holds(base)) return undefined;
-  return !holds(corrected);
+): ReplyStanding {
+  const count = (splits: readonly (readonly SplitBlock[])[]) =>
+    splits.reduce(
+      (total, split) => total + split.filter((one) => one.hash === block.hash).length,
+      0
+    );
+  const before = count(base);
+  const after = count(corrected);
+  if (before === 0) return "not in the base";
+  if (after === 0) return "removed or reworded";
+  return after < before ? "same text removed" : "kept";
 }
 
 /**
@@ -1131,6 +1226,8 @@ export interface Unknown {
 
 export interface CensusReport {
   readonly route: string;
+  /** The engine's limits a call in each tree ran under (raiseEngineLimits). */
+  readonly engineLimits: string;
   readonly snapshot: Snapshot;
   readonly read: Readonly<Partial<Record<Source, number>>>;
   /** How many texts each reader reads otherwise in the change's tree. */
@@ -1149,7 +1246,6 @@ export class Tally {
   readonly read: Partial<Record<Source, number>> = {};
   liveBound = 0;
   readonly panics: Partial<Record<Source, number>> = {};
-  readonly unreadable: Partial<Record<Source, number>> = {};
   readonly typescriptMissing: Partial<Record<Source, number>> = {};
   /** The texts a reader did not read in either tree, by source, each counted once, with every
    *  reader that did not read one. */
@@ -1157,8 +1253,9 @@ export class Tally {
   /** Texts whose display tree holds a `#id` or a short id, which the census does not resolve. */
   readonly unresolved: Partial<Record<Source, number>> = {};
   /** Replies whose block's change is unknown: no block row was read for it, its text was not split
-   *  in both trees, or no block of the base's split holds its indexed hash. */
-  readonly replies = { unindexed: 0, unsplit: 0, stale: 0 };
+   *  in both trees, no block of the base's split holds its indexed hash, or the change's split
+   *  holds fewer blocks of its text than the base's, one at least. */
+  readonly replies = { unindexed: 0, unsplit: 0, stale: 0, sameText: 0 };
   readonly readers: Partial<Record<ReaderName, number>> = {};
 
   /** Counts text where a reader did not read it in either tree, and reports whether one did not:
@@ -1223,14 +1320,7 @@ export function censusReport(snapshot: Snapshot, tally: Tally): CensusReport {
   for (const [source, count] of Object.entries(tally.typescriptMissing)) {
     unknown.push({
       what: `${source} texts a TypeScript reader gave no reading of`,
-      why: "the engine or AskGate's question block reader wrote no line for them in one of the trees, so they are in no class and no reader's count",
-      items: count,
-    });
-  }
-  for (const [source, count] of Object.entries(tally.unreadable)) {
-    unknown.push({
-      what: `${source} whose stored state does not load`,
-      why: "no tree to read",
+      why: `the engine or AskGate's question block reader wrote no line for them in one of the trees, so they are in no class and no reader's count${source === "document-version" ? LIVE_UNKNOWN : ""}`,
       items: count,
     });
   }
@@ -1238,7 +1328,7 @@ export function censusReport(snapshot: Snapshot, tally: Tally): CensusReport {
     if (held === undefined) continue;
     unknown.push({
       what: `${source} texts a reader did not read (${[...held.readers].sort().join(", ")})`,
-      why: `the engine stopped at a CPU time or heap limit, threw or is not in the build, Bun's runtime ran out of stack or heap, or two calls of one reader answered otherwise, which is no verdict on the text; every other reader's reading of such a text is left out too, so it is in no class and no reader's count${source === "document-version" ? LIVE_UNKNOWN : ""}`,
+      why: `the reader drew no tree the census can compare: the engine stopped even at its raised limits, threw or is not in the build, Bun's runtime ran out of stack or heap, two calls of one reader answered otherwise, a live document's stored state does not load, or a tree does not encode, none of which is a verdict on the text; every other reader's reading of such a text is left out too, so it is in no class and no reader's count${source === "document-version" ? LIVE_UNKNOWN : ""}`,
       items: held.texts,
     });
   }
@@ -1265,6 +1355,11 @@ export function censusReport(snapshot: Snapshot, tally: Tally): CensusReport {
       "replies whose block's indexed hash matches no block of the base's split",
       "the block index does not hold the base's reading of that text, so whether the change removes or rewords the block is unknown",
     ],
+    [
+      tally.replies.sameText,
+      "replies whose block's text the change's split holds in fewer blocks than the base's, one at least",
+      "a block of the same text was removed, and the re-index gives each block of a text the id of the first untaken stored block of that text (itemblocks.Align), so which block keeps its id is unknown",
+    ],
   ];
   for (const [count, what, why] of replies) {
     if (count > 0) unknown.push({ what, why, items: count });
@@ -1284,6 +1379,7 @@ export function censusReport(snapshot: Snapshot, tally: Tally): CensusReport {
         ];
   return {
     route: "one SELECT in one read-only transaction (censusSql)",
+    engineLimits: ENGINE_LIMITS_STATED,
     snapshot,
     read: tally.read,
     readerChanges: tally.readers,
@@ -1293,13 +1389,13 @@ export function censusReport(snapshot: Snapshot, tally: Tally): CensusReport {
     complete:
       Object.keys(tally.panics).length === 0 &&
       Object.keys(tally.typescriptMissing).length === 0 &&
-      Object.keys(tally.unreadable).length === 0 &&
       Object.keys(tally.unread).length === 0,
   };
 }
 
 function printReport(report: CensusReport): void {
   console.log(`route: ${report.route}`);
+  console.log(`engine limits: ${report.engineLimits}`);
   console.log(
     `database ${report.snapshot.database}, transaction started ${report.snapshot.transactionStarted}, snapshot ${report.snapshot.snapshot}`
   );
@@ -1437,9 +1533,16 @@ async function readAndClass(
       }
       if (tally.unreadBy(text, left, right)) continue;
       if (text.source === "live-document") {
-        if (left.live?.tree === undefined)
-          tally.unreadable[text.source] = (tally.unreadable[text.source] ?? 0) + 1;
-        lives.push({ text, tree: left.live?.tree ?? null });
+        const tree = left.live?.tree;
+        if (tree === undefined || right.live?.tree === undefined) {
+          tally.unreadBy(text, { unread: { live: "no live tree" } }, right);
+          continue;
+        }
+        lives.push({ text, tree });
+        continue;
+      }
+      if (typescriptMissing(left, right)) {
+        tally.typescriptMissing[text.source] = (tally.typescriptMissing[text.source] ?? 0) + 1;
         continue;
       }
       if ((left.unresolved ?? 0) > 0 || (right.unresolved ?? 0) > 0) {
@@ -1457,10 +1560,6 @@ async function readAndClass(
         list.push({ base: left, corrected: right });
         versions.set(text.artifact, list);
       }
-      if (typescriptMissing(left, right)) {
-        tally.typescriptMissing[text.source] = (tally.typescriptMissing[text.source] ?? 0) + 1;
-        continue;
-      }
       for (const reader of changedReaders(left, right)) {
         tally.readers[reader] = (tally.readers[reader] ?? 0) + 1;
       }
@@ -1477,17 +1576,18 @@ async function readAndClass(
   for (const reply of replies) {
     const block = replied.get(reply.node);
     const owner = block === undefined ? undefined : splits.get(block.owner);
-    const changed =
+    const standing =
       block === undefined || owner === undefined
         ? undefined
-        : repliedBlockChanged(block, owner.base, owner.corrected);
+        : repliedBlockStanding(block, owner.base, owner.corrected);
     if (block === undefined) tally.replies.unindexed += 1;
     else if (owner === undefined) tally.replies.unsplit += 1;
-    else if (changed === undefined) tally.replies.stale += 1;
+    else if (standing === "not in the base") tally.replies.stale += 1;
+    else if (standing === "same text removed") tally.replies.sameText += 1;
     tally.add(
       reply.text,
       reply.key,
-      changed === true
+      standing === "removed or reworded"
         ? [...reply.classes, "reply whose block is removed or reworded"]
         : reply.classes
     );

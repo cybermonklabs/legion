@@ -136,7 +136,7 @@ func TestReadingCensusDump(t *testing.T) {
 	if !twoItemList(pmdoc.ReadForDisplay(list, pmdoc.DisplayLatest)) {
 		t.Fatalf("ReadForDisplay(%q) answered no two-item list: the engine does not read Markdown in this build, which needs cgo and the engine bundle", list)
 	}
-	display := &displayLog{other: slog.NewTextHandler(os.Stderr, nil)}
+	display := &displayLog{other: os.Stderr}
 	previous := slog.Default()
 	slog.SetDefault(slog.New(display))
 	t.Cleanup(func() { slog.SetDefault(previous) })
@@ -198,7 +198,12 @@ func dump(input dumpInput, origins text.Origins, keys knownKeys, display *displa
 		}
 	}()
 	if input.Kind == "live-document" {
-		record.Live = liveTree(input.Updates)
+		tree, err := liveTree(input.Updates)
+		if err != nil {
+			record.unread("live", err.Error())
+		} else if encoded, ok := record.encode("live", tree); ok {
+			record.Live = &outcome{Tree: encoded}
+		}
 		return record
 	}
 	// The strict reads of one text share the engine's answer while a hold stands, so a reader
@@ -229,22 +234,24 @@ func dump(input dumpInput, origins text.Origins, keys knownKeys, display *displa
 		mode = pmdoc.DisplayVersion
 	}
 	if tree := record.readDisplay("display", md, mode, display); tree != nil {
-		record.Display = treeJSON(tree)
-		names := &resolver{keys: keys}
-		shown, err := shownRefs(tree, origins, names)
-		if record.verdict("mentions", err) {
-			record.Shown = shown
+		if encoded, ok := record.encode("display", tree); ok {
+			record.Display = encoded
+			names := &resolver{keys: keys}
+			shown, err := shownRefs(tree, origins, names)
+			if record.verdict("mentions", err) {
+				record.Shown = shown
+			}
+			record.Unresolved = names.asked
 		}
-		record.Unresolved = names.asked
 	}
 	if input.Kind == "document-version" && input.Latest {
 		if tree := record.readDisplay("display latest", md, pmdoc.DisplayLatest, display); tree != nil {
-			record.DisplayLatest = treeJSON(tree)
+			record.DisplayLatest, _ = record.encode("display latest", tree)
 		}
 	}
 	if answered("parse", parse) {
 		if parsed, err := pmdoc.Parse(md); record.verdict("parse", err) {
-			record.Parse = result(parsed, err)
+			record.Parse = record.outcome("parse", parsed, err)
 		}
 	}
 	if input.Kind == "document-version" {
@@ -254,7 +261,7 @@ func dump(input dumpInput, origins text.Origins, keys knownKeys, display *displa
 		}
 		if answered("write", write) {
 			if written, err := pmdoc.ParseForWrite(md, nil); record.verdict("write", err) {
-				record.Write = result(written, err)
+				record.Write = record.outcome("write", written, err)
 			}
 		}
 		if answered("question blocks", questionBlocks) {
@@ -507,12 +514,14 @@ const (
 // characters for every read it cannot draw, and says only in its log which of those is no verdict
 // on the text: a read past a limit, a throw, a panic it recovered, where a refusal production
 // shows too is not logged (engine_display.go, readForDisplay). The harness reads one text at a
-// time, so what is logged during one read is that read's. Every other record goes to other.
+// time, so what is logged during one read is that read's. Every other record is written to other
+// as its level, its message and its error's class alone: an attribute's value, such as a panic's
+// recovered value or its stack, can quote the text.
 type displayLog struct {
 	mu      sync.Mutex
 	failure string
 	panic   string
-	other   slog.Handler
+	other   io.Writer
 }
 
 func (l *displayLog) Enabled(context.Context, slog.Level) bool { return true }
@@ -541,9 +550,12 @@ func (l *displayLog) Handle(ctx context.Context, record slog.Record) error {
 			l.failure = fmt.Sprint(failure)
 		}
 	default:
-		if l.other.Enabled(ctx, record.Level) {
-			return l.other.Handle(ctx, record)
+		line := record.Level.String() + " " + record.Message
+		if failure != nil {
+			line += " (" + errorClass(failure) + ")"
 		}
+		_, err := fmt.Fprintln(l.other, line)
+		return err
 	}
 	return nil
 }
@@ -569,57 +581,76 @@ func (l *displayLog) take() (failure, panicked string) {
 	return failure, panicked
 }
 
-func result(tree *pmdoc.Node, err error) *outcome {
+// errorClass names err without its words, which can quote the text: the refusal class pmdoc
+// names it by, else whether the engine did not answer, else its Go type.
+func errorClass(err error) string {
+	if class := pmdoc.RefusalClass(err); class != "" {
+		return class
+	}
+	if pmdoc.EngineFailed(err) {
+		return "the engine did not answer"
+	}
+	return reflect.TypeOf(err).String()
+}
+
+// outcome is a parse's answer as the census records it: its refusal, or its tree (encode), nil
+// where the tree does not encode.
+func (r *dumpOutput) outcome(reader string, tree *pmdoc.Node, err error) *outcome {
 	if err != nil {
 		return &outcome{Refused: err.Error()}
 	}
-	return &outcome{Tree: treeJSON(tree)}
+	encoded, ok := r.encode(reader, tree)
+	if !ok {
+		return nil
+	}
+	return &outcome{Tree: encoded}
+}
+
+// encode is tree as the census compares it (treeJSON), or false where Node.JSON refuses it, which
+// names reader in Unread: the reader drew a tree, and the census cannot compare it.
+func (r *dumpOutput) encode(reader string, tree *pmdoc.Node) (json.RawMessage, bool) {
+	encoded, err := treeJSON(tree)
+	if err != nil {
+		r.unread(reader, "encode its tree: "+err.Error())
+		return nil, false
+	}
+	return encoded, true
 }
 
 // liveTree folds a live document's stored updates into one document, as a room load does
 // (docs.fold, docs.decodeStoredState), with no format cleanup as every copy of a room replays
-// (docs.documentCopyOptions), and reads its tree from the fragment rooms keep it in.
-func liveTree(updates []string) *outcome {
+// (docs.documentCopyOptions), and reads its tree from the fragment rooms keep it in. A document
+// whose stored state does not load has no tree to read in that census tree.
+func liveTree(updates []string) (*pmdoc.Node, error) {
 	if len(updates) == 0 {
-		return &outcome{Refused: "no stored update"}
+		return nil, errors.New("no stored update")
 	}
 	doc := crdt.New(crdt.WithFormatCleanup(false))
 	for index, encoded := range updates {
 		update, err := base64.StdEncoding.DecodeString(encoded)
 		if err != nil {
-			return &outcome{Refused: fmt.Sprintf("update %d: %v", index, err)}
+			return nil, fmt.Errorf("update %d: %w", index, err)
 		}
 		if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
-			return &outcome{Refused: fmt.Sprintf("apply update %d: %v", index, err)}
+			return nil, fmt.Errorf("apply update %d: %w", index, err)
 		}
 	}
-	tree, err := pmdoc.Read(doc.GetXmlFragment("prosemirror"))
-	if err != nil {
-		return &outcome{Refused: err.Error()}
-	}
-	return &outcome{Tree: treeJSON(tree)}
+	return pmdoc.Read(doc.GetXmlFragment("prosemirror"))
 }
 
 // treeJSON is a tree as the census compares it: Node.JSON with every block id dropped, since each
-// read mints its own; nil where Node.JSON refuses the tree.
-func treeJSON(tree *pmdoc.Node) json.RawMessage {
-	if tree == nil {
-		return nil
-	}
+// read mints its own.
+func treeJSON(tree *pmdoc.Node) (json.RawMessage, error) {
 	encoded, err := tree.JSON()
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var generic any
 	if err := json.Unmarshal(encoded, &generic); err != nil {
-		return nil
+		return nil, err
 	}
 	dropBlockIDs(generic)
-	stripped, err := json.Marshal(generic)
-	if err != nil {
-		return nil
-	}
-	return stripped
+	return json.Marshal(generic)
 }
 
 func dropBlockIDs(value any) {
