@@ -387,7 +387,7 @@ func (b *dispatchBuild) newBackup() error {
 	firstRun, err := b.runOnce("backup-first-run", b.backupTask, logs,
 		onceTask{containerName: upload, exitContainer: upload, otherContainers: []string{dump}, waitMinutes: backupWaitMinutes},
 		"40m", pulumi.Array{b.backupTask.Arn},
-		pulumi.DependsOn(append([]pulumi.Resource{b.backupTask, b.census, b.service}, b.secretPolicies...)), b.keptPolicies())
+		pulumi.DependsOn(append([]pulumi.Resource{b.backupTask, b.service}, b.secretPolicies...)), b.keptPolicies())
 	if err != nil {
 		return err
 	}

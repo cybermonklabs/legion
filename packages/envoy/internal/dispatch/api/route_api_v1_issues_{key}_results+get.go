@@ -31,7 +31,7 @@ var _ = declareRoute(routeDecl{
 		"Each basis carries {kind: pull_request, commit, pull_request, merged, learned_at: {at, kind}}. " +
 		"A merged basis contains the final head. learned_at uses the later of checked_at (read_at) and the update time from the latest pull request webhook (updated_at). " +
 		"A pull request linked in another repository also names that repository as repo (owner/name), to distinguish pull requests with the same number. " +
-		"Without ?at=, a before_merge check with branches compares only with matching heads. A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches only in that repository, under its current name when Dispatch records a rename. Repository names ignore case. Branch names match exactly. " +
+		"Without ?at=, a before_merge check with branches compares only with matching heads. A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches only in that repository. Repository names ignore case. Branch names match exactly. " +
 		"If branch filtering leaves no heads, compared_nothing and pass_stands.reason are no_pull_request_on_branches. Repository scope is applied first: an empty ci_repo scope keeps no_pull_request_or_branch, repository_unreadable or read_failed instead. " +
 		"A part is a pull request that matches any check's branches in the Verification document, in that check's ci_repo repository where it names one. A before_merge check without branches compares with nothing while any part is open; one that carries ci_repo is a check of that repository alone, and compares with nothing only while a part of that repository is open. " +
 		"It returns compared_nothing and pass_stands.reason of not_yet_due, pass_stands.answer of no, no subjects, and no derived CI result. " +
@@ -208,9 +208,8 @@ var _ = declareRoute(routeDecl{
 		"deadline. For each exact check run name, the highest run ID decides. Dispatch reads no check runs if " +
 		"the issue has no check that CI proves.\n\n" +
 		"A before_merge check that carries ci_repo is read at the heads of the issue's pull requests in that repository " +
-		"alone. Dispatch compares the names without case, trims one trailing .git as GitHub does, and reads " +
-		"an old name of a renamed repository as its new name, under which every row is stored. On a read " +
-		"without ?at=, branch filtering and part deferral apply as above; a part open in another repository " +
+		"alone. Dispatch compares the names without case and trims one trailing .git as GitHub does. On a " +
+		"read without ?at=, branch filtering and part deferral apply as above; a part open in another repository " +
 		"does not hold this check back. Each choice is made among the pull requests in scope alone: the " +
 		"open heads there or, with none open there, the final head of the one that merged last there. If " +
 		"Dispatch cannot order those merges, the check reads read_failed. Those heads alone are the check's " +

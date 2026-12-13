@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"log/slog"
-	"maps"
 	"slices"
 	"strings"
 
@@ -108,8 +107,8 @@ func (c *comparisonReader) learnPartBranches(checks []displaymodel.CheckBlock) {
 		if len(check.Branches) == 0 {
 			continue
 		}
-		check.BranchScope = c.canonicalBranchScope(docs.CheckBranchScope(check.Branches))
-		scope := c.server.ciRepoScope(*check)
+		check.BranchScope = docs.CheckBranchScope(check.Branches)
+		scope := ciRepoScope(*check)
 		branches := c.partBranches[check.IssueKey]
 		if branches == nil {
 			branches = make(model.CheckBranchSet, len(check.BranchScope))
@@ -125,34 +124,6 @@ func (c *comparisonReader) learnPartBranches(checks []displaymodel.CheckBlock) {
 			branches[branch] = struct{}{}
 		}
 	}
-}
-
-// canonicalCheckBranch resolves a qualified entry to the repository's current lowercase name.
-func (c *comparisonReader) canonicalCheckBranch(branch model.CheckBranch) model.CheckBranch {
-	if branch.Repo != "" {
-		branch.Repo = c.server.deps.Renames.Canonical(branch.Repo)
-	}
-	return branch
-}
-
-// canonicalBranchScope copies the parsed scope only if a repository was renamed.
-func (c *comparisonReader) canonicalBranchScope(scope model.CheckBranchSet) model.CheckBranchSet {
-	var renamed model.CheckBranchSet
-	for branch := range scope {
-		canonical := c.canonicalCheckBranch(branch)
-		if canonical == branch {
-			continue
-		}
-		if renamed == nil {
-			renamed = maps.Clone(scope)
-		}
-		delete(renamed, branch)
-		renamed[canonical] = struct{}{}
-	}
-	if renamed != nil {
-		return renamed
-	}
-	return scope
 }
 
 // comparisonKeyFor keeps part checks out of the whole-issue memo entry, including
@@ -244,9 +215,9 @@ func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, 
 // beside its number, compared without case (R18); a head of the issue's own repository names
 // none, and nor does any head where Dispatch cannot name the issue's repository (a nil issueRepo),
 // so each prints with its number alone, as before. The head of a pull request the issue links in
-// a repository it does not resolve to names that repository under the canonical name the link is
-// read by (AttributedHead.LinkedRepo), whatever issueRepo is, so a reader can tell it from a pull
-// request of the same number in the issue's own repository.
+// a repository it does not resolve to names that repository as its link names it, lowercased
+// (AttributedHead.LinkedRepo), whatever issueRepo is, so a reader can tell it from a pull request
+// of the same number in the issue's own repository.
 func headBasis(head delivery.AttributedHead, issueRepo *string) model.CheckBasis {
 	number := head.Number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: head.HeadSHA, PullRequest: &number, Merged: !head.Open}
