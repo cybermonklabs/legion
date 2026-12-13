@@ -6,7 +6,14 @@
       "Async Capable": false,
       "Join Type": "Left",
       "Disabled": false,
-      "Output": ["(v.artifact_id IS NOT NULL)", "v.version", "v.store_version", "(v.store_owed_at IS NOT NULL)", "COALESCE(v.store_owed_rule, 1)", "(InitPlan 4).col1"],
+      "Output": [
+        "(v.artifact_id IS NOT NULL)",
+        "v.version",
+        "v.store_version",
+        "(v.store_owed_at IS NOT NULL)",
+        "COALESCE(v.store_owed_rule, 1)",
+        "(InitPlan 4).col1"
+      ],
       "Inner Unique": false,
       "Plans": [
         {
@@ -34,7 +41,9 @@
               "Parallel Aware": false,
               "Async Capable": false,
               "Disabled": false,
-              "Output": ["(COALESCE((NULLIF(current_setting('dispatch.viewer_open'::text, true), ''::text))::boolean, false) AND (NOT COALESCE((NULLIF(current_setting('dispatch.viewer_private'::text, true), ''::text))::boolean, true)))"]
+              "Output": [
+                "(COALESCE((NULLIF(current_setting('dispatch.viewer_open'::text, true), ''::text))::boolean, false) AND (NOT COALESCE((NULLIF(current_setting('dispatch.viewer_private'::text, true), ''::text))::boolean, true)))"
+              ]
             },
             {
               "Node Type": "Limit",
@@ -80,7 +89,9 @@
           "Parallel Aware": false,
           "Async Capable": false,
           "Disabled": false,
-          "Output": ["(COALESCE((NULLIF(current_setting('dispatch.viewer_open'::text, true), ''::text))::boolean, false) AND (NOT COALESCE((NULLIF(current_setting('dispatch.viewer_private'::text, true), ''::text))::boolean, true)))"]
+          "Output": [
+            "(COALESCE((NULLIF(current_setting('dispatch.viewer_open'::text, true), ''::text))::boolean, false) AND (NOT COALESCE((NULLIF(current_setting('dispatch.viewer_private'::text, true), ''::text))::boolean, true)))"
+          ]
         },
         {
           "Node Type": "Result",
@@ -100,7 +111,13 @@
           "Schema": "public",
           "Alias": "v",
           "Disabled": false,
-          "Output": ["v.artifact_id", "v.version", "v.store_version", "v.store_owed_at", "v.store_owed_rule"],
+          "Output": [
+            "v.artifact_id",
+            "v.version",
+            "v.store_version",
+            "v.store_owed_at",
+            "v.store_owed_rule"
+          ],
           "Index Cond": "(v.artifact_id = $1)",
           "Filter": "((InitPlan 5).col1 OR (InitPlan 6).col1 OR dispatch_artifact_visible(v.artifact_id))"
         }
