@@ -34,7 +34,7 @@ Each leg pipes those arguments through `xargs -r` to `.github/scripts/race_memor
 and `RACE_MEM_LIMIT_KB=8388608` gives the sampler its 8 GiB bound.
 The native JSON events are uploaded even on failure.
 The caller retains the existing draft and event rules without a graph-reach prerequisite.
-Pull requests admit only leg 3; merge groups and the daily full run admit all three legs.
+Pull requests admit only leg 3; ordinary dispatches and the daily full run admit all three legs.
 
 ## How the native test groups are validated
 

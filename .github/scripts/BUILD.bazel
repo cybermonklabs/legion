@@ -381,6 +381,15 @@ harness_test(
     ],
 )
 
+harness_test(
+    name = "ci_cutover_test",
+    src = "ci-cutover.test.sh",
+    data = [
+        "workflow_expressions.py",
+        "//:.github/workflows/ci.yaml",
+    ],
+)
+
 # Job test: the Postgres service settings and their read-back.
 harness_test(
     name = "postgres_service_settings_test",

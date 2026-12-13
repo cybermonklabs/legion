@@ -74,7 +74,7 @@ env:
 
 jobs:
   changes:
-    if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !github.event.pull_request.draft && github.event_name != 'merge_group' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     outputs:
@@ -250,7 +250,7 @@ jobs:
 
   lint:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && github.event_name != 'merge_group' }}
     permissions: &bazel-cache
       contents: read
       actions: read
@@ -271,7 +271,7 @@ jobs:
 
   priority-conflicts:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && github.event_name != 'merge_group' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -343,7 +343,7 @@ jobs:
 
   typecheck:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.typecheck == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && github.event_name != 'merge_group' && (needs.changes.result != 'success' || needs.changes.outputs.typecheck == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-typecheck.yaml
@@ -352,7 +352,7 @@ jobs:
 
   test:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.test == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && github.event_name != 'merge_group' && (needs.changes.result != 'success' || needs.changes.outputs.test == 'true') }}
     permissions:
       contents: read
       actions: read
@@ -364,7 +364,7 @@ jobs:
 
   tooling-checks:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.tooling_checks == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && github.event_name != 'merge_group' && (needs.changes.result != 'success' || needs.changes.outputs.tooling_checks == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-test.yaml
@@ -374,7 +374,7 @@ jobs:
 
   daemon-go:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.daemon_go_tests == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && github.event_name != 'merge_group' && (needs.changes.result != 'success' || needs.changes.outputs.daemon_go_tests == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-daemon-go.yaml
@@ -383,7 +383,7 @@ jobs:
 
   plugin-pack:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.plugin_pack == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && github.event_name != 'merge_group' && (needs.changes.result != 'success' || needs.changes.outputs.plugin_pack == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
@@ -393,7 +393,7 @@ jobs:
 
   step-models-chain:
     needs: changes
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.step_models_chain == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && github.event_name != 'merge_group' && (needs.changes.result != 'success' || needs.changes.outputs.step_models_chain == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
@@ -403,7 +403,7 @@ jobs:
 
   private-names-port:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.private_names_port == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && github.event_name != 'merge_group' && (needs.changes.result != 'success' || needs.changes.outputs.private_names_port == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-private-names-port.yaml
@@ -448,7 +448,7 @@ jobs:
 
   sessions-script:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.sessions_script == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && github.event_name != 'merge_group' && (needs.changes.result != 'success' || needs.changes.outputs.sessions_script == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-sessions-script.yaml
@@ -572,7 +572,7 @@ jobs:
 
   envoy-go:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && github.event_name != 'merge_group' && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-go.yaml
@@ -602,7 +602,7 @@ jobs:
 
   text-checks:
     needs: changes
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.text_checks == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && github.event_name != 'merge_group' && (needs.changes.result != 'success' || needs.changes.outputs.text_checks == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-text-checks.yaml
@@ -639,7 +639,7 @@ jobs:
 
   envoy-go-race-docs:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go_race_docs == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && github.event_name != 'merge_group' && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go_race_docs == 'true') }}
     permissions:
       contents: read
       actions: read
@@ -767,7 +767,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: .github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-and-the-daily-full-run
+  # why: .github/ci-notes/ci-job-worker-image.md#when-the-job-runs
   worker-image:
     needs: changes
     if: (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name == 'merge_group' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true')) && needs.changes.outputs.worker_image == 'true'
@@ -786,7 +786,7 @@ jobs:
 
   browser-image:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.browser_image == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && github.event_name != 'merge_group' && (needs.changes.result != 'success' || needs.changes.outputs.browser_image == 'true') }}
     uses: ./.github/workflows/ci-image-build.yaml
     permissions: &image-build
       contents: read
@@ -803,7 +803,7 @@ jobs:
 
   pgvector-textsearch-image:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.pgvector_textsearch_image == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && github.event_name != 'merge_group' && (needs.changes.result != 'success' || needs.changes.outputs.pgvector_textsearch_image == 'true') }}
     uses: ./.github/workflows/ci-image-build.yaml
     permissions: *image-build
     with:
@@ -969,7 +969,7 @@ jobs:
       - browser-image
       - pgvector-textsearch-image
       - merge-window-image
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 189 # 10 min verdict + 175 min hold + 4 min other steps; reconcile replaces hold.
     env:

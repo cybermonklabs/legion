@@ -17,7 +17,7 @@ Each step has a five-minute limit so a stalled mirror does not hold the job unti
 daemon-go-race-rest's PostgreSQL 18 install has a five-minute limit of its own.
 
 To measure this setup, read the start and finish of `Install tmux` in the daemon legs that run it.
-On a pull request only plain leg 2 is admitted; merge groups request every eligible daemon leg.
+On a pull request only plain leg 2 is admitted; ordinary dispatches request every eligible daemon leg.
 
 ## Why the PostgreSQL installer avoids the LLVM dependency chain
 
@@ -191,7 +191,7 @@ An unreadable or invalid plan under successful `changes`, including `planner_fai
 
 On a pull request, the planner omits the legs that `.github/ci/pull-request-held-back.json` holds back.
 If the admitted legs omit `workflow_test`, the proof's plan is absent and its job is skipped, which proves nothing.
-A merge group requests every eligible leg, so a run that selects that target supplies the stable proof's result.
+An ordinary dispatch requests every eligible leg, so a run that selects that target supplies the stable proof's result.
 A new workflow test is outside this proof until its name is added to the declaration; a listed test that is renamed or removed fails the proof in each run that selects `workflow_test`.
 
 The consumer evaluates the producer's artifacts through `.github/actions/ci-unit-result`, with the caller's changes and the producer matrix's result.

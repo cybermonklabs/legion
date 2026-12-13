@@ -29,9 +29,9 @@ import yaml
 # The directories walk does not enter. .codegraph is the launcher's CodeGraph index, which no
 # check reads.
 SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor", ".codegraph"}
-# The checks main's ruleset requires, by check run name: the one list every checker reads them
-# from. private-names joins the ruleset once its pull_request_target workflow reports it.
-REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
+# The checks main's ruleset requires and the head checks the bot also reads.
+REQUIRED_CHECKS = ("pr-title", "merge-bot")
+PROTECTED_CHECKS = (*REQUIRED_CHECKS, "ci-ok", "private-names")
 # The ci.yaml job reports the required name only for a merge group's first attempt; a staging
 # dispatch and a scheduled run use distinct names. A skipped job's unevaluated name expression
 # is not the required check name.

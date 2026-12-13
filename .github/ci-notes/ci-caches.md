@@ -11,9 +11,8 @@ workflow file to.
 
 ## Why a workflow of its own fills the caches, on a push to main
 
-ci-caches.yaml fills the Actions caches ci.yaml's jobs restore, so a pull request or a merge group
-finds them warm. ci.yaml runs on no push to main: the queue tests every change on the tree it
-lands as, so a run on a push to main would only test that tree again.
+ci-caches.yaml fills the Actions caches ci.yaml's test jobs restore.
+The merge bot tests the candidate tree before it enters the queue, so ci.yaml runs no tests on a native merge-group event.
 No step of that workflow saves a cache entry any more, and the actions it calls save only in a
 dispatched or a scheduled run, so the caches it restores need a filler of their own, and
 ci-caches.yaml is it.
@@ -923,7 +922,7 @@ that saves.
 The configured planner in `changes` restores the shared Bazel repository cache and passes setup-bazel
 no cache input, so it starts no remote cache; it has no separate `changes-git` cache or companion fill workflow.
 `bazel-shards plan` runs bazel-diff between base and head on pull requests and stores no diff
-result between runs. Merge groups, schedules and ordinary dispatches request the full eligible population.
+result between runs. Schedules and ordinary dispatches request the full eligible population.
 
 ## The Bazel caches
 
@@ -932,14 +931,14 @@ Every job of ci.yaml that runs Bazel sets it up through `.github/actions/setup-b
 `.github/workflows/ci-caches.yaml` fills it on every push to main (and on a workflow_dispatch with `only: all` or `only: bazel`) in three jobs: `bazel-units`, `bazel-repository` and `bazel-superseded`.
 
 No job sets, restores or saves a Bazel disk cache.
-The remote cache in S3 ([The remote cache](#the-remote-cache)) holds the builds and test results a job reuses, for main, merge groups and pull requests alike, so no job of ci.yaml saves a Bazel entry in the Actions cache.
+The remote cache in S3 ([The remote cache](#the-remote-cache)) holds the builds and test results CI jobs reuse, so no job of ci.yaml saves a Bazel entry in the Actions cache.
 Rule 14's `check_no_bazel_disk_cache`, which `check_cache_round_trip` calls, refuses an `actions/cache` step of any workflow or local action that names a Bazel disk cache: a key of the bazel-disk family, or the path `/tmp/legion-bazel/disk-cache`.
 It reads the key and the path as written, and with each `${{ inputs.<name> }}` replaced by the input's default or by the value a call gives it.
 
 The repository cache is shared per OS and architecture, one entry per platform (`bazel-repository-<os>-<arch>-<sha>`, restored with prefix `bazel-repository-<os>-<arch>-`).
 Every job on a platform resolves its external repositories from the same `MODULE.bazel` and `MODULE.bazel.lock` (the Go SDK, Go modules, Bun binary and workspace packages, `rules_go` and `gazelle`), so one repository cache per OS and architecture serves them all: two entries (`Linux/ARM64` and `Linux/X64`, ~0.46 GB together), where one for each of the 49 jobs would repeat the same archives (~7.62 GB).
 A job whose build needs an external repository the shared entry lacks downloads it.
-The repository cache is restore-only outside the fill: merge groups, pull requests, schedules and dispatches restore it and save nothing.
+The repository cache is restore-only outside the fill: pull requests, schedules and dispatches restore it and save nothing.
 
 `bazel-units` runs `bazel/cache-fill.sh platforms`: one `(os, arch, runner)` leg per distinct OS and architecture across the jobs that restore the repository cache and `changes`.
 `bazel-repository` runs one leg per platform via `bazel/cache-fill.sh repository <os> <arch>`, which runs `bazel build --config=ci --keep_going --nobuild //...` and `--nobuild` for every distinct `--config=<x>` batch used by jobs on that platform, then prunes `$REPOSITORY_CACHE` to entries touched or written during that fill.

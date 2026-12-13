@@ -11,7 +11,7 @@ each multi-line script an exported shell function as in envoy-go-build, in two g
 Twenty-four are queued after checkout, Setup Bun, `bun install`, the bun.lock check, the base step,
 the base-commit fetch and setup-bazel: the install gives them node_modules; the bun.lock check rewrites
 bun.lock, which check-playwright-version.sh and the tree-wide scans read.
-On a merge group the base step finds main's commit under the group and fetches it; a staging dispatch takes its base from `changes`.
+A staging dispatch takes its base from `changes`.
 The fetch step fetches each base commit the daemon API contract check, ShellCheck and the quality report compare with that the checkout lacks; setup-bazel puts bazel on the PATH.
 The two fetch steps are the job's only fetches with a depth, and they run one after the other, so
 no pooled command fetches with a depth. Five are queued after setup-go and the `go-notices` restore,
@@ -129,14 +129,14 @@ Whether the lock is still what the compile command would write today is settled 
 The two commands are compared with each run of whitespace read as one space.
 uv indents the command it records in the lock's header with spaces of its own (`#    uv pip compile`), and requirements.in's comment indents it with others.
 
-The step runs in the lint job, which runs on every change (ci-ok's `always_run` class), so the check runs on every pull request and merge group, and no Bazel unit selects it.
+The step runs in the lint job on eligible pull requests and dispatches; no Bazel unit selects it.
 On a change that touches neither file it costs two file reads.
 The harness `.github/scripts/check-azure-cli-lock.test.sh` holds each refusal, and its target `//.github/scripts:check_azure_cli_lock_test` runs in the test job's unit.
 It runs the check with every proxy and package index pointed at a closed port and with stand-ins for uv, pip, pip3, curl and wget first on `PATH`: none of them is called.
 
 ## The full-tree Gazelle check
 
-Lint runs `bazel run --config=ci //:gazelle -- -mode=diff` once, over every Go package, on both pull requests and merge groups.
+Lint runs `bazel run --config=ci //:gazelle -- -mode=diff` once, over every Go package, on eligible pull requests and dispatches.
 It does not filter packages by the changed paths and does not write into the checkout.
 A difference or a failed Gazelle command fails lint and therefore ci-ok.
 The fix is `bazel run //:gazelle` from the repository root, followed by committing the BUILD.bazel files it writes.

@@ -15,15 +15,9 @@ can always read it.
 
 The check's own header says what an oversized workflow file does: above GitHub's cap it starts
 no run at all, and it says so with a run that holds no jobs, no annotation and no error. Turn
-that on ci.yaml itself and the pull request is stuck with nothing to read. ci.yaml carries this
-check in its `ci-filters` job, but a ci.yaml that crossed the cap starts no run, so that job
-never runs, `ci-ok` is never reported, main's ruleset holds the pull request on a check that
-will never arrive, and nothing on the pull request says why. A check that lives only inside the
-file it measures cannot report on the one change that breaks it. This workflow is a few
-kilobytes, so it runs whatever ci.yaml weighs, and it reports the reason in words.
-
-It is not a required check and nothing adds it to a ruleset: it reports, and a person reads the
-failure and acts on it. The verdict main requires is still `ci-ok`.
+that on ci.yaml itself and its `ci-filters` job never runs, so `ci-ok` is never reported.
+This workflow is small enough to start and report the reason.
+The merge bot reads CI results before it enters a pull request into the queue.
 
 A pull request touching .github/workflows runs it, draft or not. The trigger names no `types:`,
 so it is GitHub's default of `opened, synchronize, reopened`, which a draft's own pushes arrive
@@ -31,11 +25,7 @@ as; and no job or step here reads `github.event.pull_request.draft`, because a d
 where an oversized ci.yaml is written, and a draft whose CI has otherwise gone quiet is the head
 this check has to speak on.
 
-No `merge_group` trigger. .github/scripts/ci_workflow_rules.py's
-check_one_merge_group_workflow holds ci.yaml to be the only workflow of this repository that
-runs on a merge group, and a merge group runs ci.yaml, whose `ci-filters` job carries this same
-check. So a group is covered already, and a run here would both repeat that check and be the
-second merge-group workflow that rule refuses.
+There is no `merge_group` trigger: the bot tests the candidate before it enters the queue.
 
 ## What a newer push cancels
 

@@ -328,6 +328,21 @@ check "names the job and the term it lacks" \
 check "says why the changes job's own skip is not enough" \
   "$(contains "$out" 'gh run rerun --failed` does not re-run the `changes` that succeeded')"
 
+echo "case: a job excluded from all merge groups keeps the rerun safeguard"
+root=$(fixture no-group-guard)
+replace "$root/.github/workflows/ci.yaml" \
+  "    if: needs.changes.outputs.app == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')" \
+  "    if: \${{ needs.changes.outputs.app == 'true' && github.event_name != 'merge_group' }}"
+run_check "$root"
+check "the job's exclusion is accepted" "$(is "$status" 0)"
+
+echo "case: a job cannot post the merge-bot check"
+root=$(fixture merge-bot-name)
+replace "$root/.github/workflows/ci.yaml" $'\n  image:\n' $'\n  image:\n    name: merge-bot\n'
+run_check "$root"
+check "the substituted check is refused" "$(is "$status" 1)"
+check "names the check" "$(contains "$out" "job image is named merge-bot")"
+
 echo "case: a merge-group-only job with no attempt-1 term"
 root=$(fixture rerun-guard-cancel)
 cancel_job "$root"
@@ -345,7 +360,7 @@ replace "$root/.github/workflows/ci.yaml" $'\n  image:\n' $'\n  image:\n    name
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the job and the check" \
-  "$(contains "$out" "job image is named ci-ok, a check main's ruleset requires")"
+  "$(contains "$out" "job image is named ci-ok, a protected check")"
 
 echo "case: a job named for the other required check"
 root=$(fixture pr-title-job)
@@ -353,7 +368,7 @@ replace "$root/.github/workflows/ci.yaml" $'\n  image:\n' $'\n  image:\n    name
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the job and the check" \
-  "$(contains "$out" "job image is named pr-title, a check main's ruleset requires, and is not the pr-title job")"
+  "$(contains "$out" "job image is named pr-title, a protected check, and is not the pr-title job")"
 
 # The two names, the reconcile step's if: and the ref step's run: the fixture carries, as
 # check_ci_ok holds them and prints them.
@@ -371,7 +386,7 @@ replace "$root/.github/workflows/ci.yaml" "    name: $prtitle_name" "    name: P
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the name it carries and the one it must carry" \
-  "$(has "$out" "job pr-title carries \`name: PR title\`, and pr-title is a check main's ruleset requires: give it \`name: $prtitle_name\`")"
+  "$(has "$out" "job pr-title carries \`name: PR title\`, and pr-title is a protected check: give it \`name: $prtitle_name\`")"
 
 echo "case: a required check's job carries no name, so a dispatch of a branch would report it"
 # A required check's job with no name: a workflow_dispatch run of a pull request's branch posts
@@ -385,7 +400,7 @@ for job in ci-ok pr-title; do
   run_check "$root"
   check "$job: fails" "$(is "$status" 1)"
   check "$job: says it carries no name and names the one it must carry" \
-    "$(has "$out" "job $job carries no \`name:\`, and $job is a check main's ruleset requires: give it \`name: $want\`")"
+    "$(has "$out" "job $job carries no \`name:\`, and $job is a protected check: give it \`name: $want\`")"
   check "$job: and says what a dispatch of a branch does" \
     "$(has "$out" "never sits beside the pull request's $job on the branch's head")"
 done
@@ -413,7 +428,7 @@ for form in "github.ref != 'refs/heads/main'" "github.ref_name != 'main'"; do
   run_check "$root"
   check "$form: fails" "$(is "$status" 1)"
   check "$form: names the form it carries and the one it must carry" \
-    "$(has "$out" "job ci-ok carries \`name: $named\`, and ci-ok is a check main's ruleset requires: give it \`name: $ciok_name\`")"
+    "$(has "$out" "job ci-ok carries \`name: $named\`, and ci-ok is a protected check: give it \`name: $ciok_name\`")"
 done
 
 echo "case: a job whose name expression can evaluate to a required check's name"
@@ -426,7 +441,7 @@ replace "$root/.github/workflows/ci.yaml" $'\n  image:\n' \
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the job, its name and the check it can evaluate to" \
-  "$(contains "$out" "job image carries \`name: \${{ github.event_name == 'merge_group' && 'ci-ok' || 'image' }}\`, which evaluates to ci-ok on some run, a check main's ruleset requires, and is not the ci-ok job")"
+  "$(contains "$out" "job image carries \`name: \${{ github.event_name == 'merge_group' && 'ci-ok' || 'image' }}\`, which evaluates to ci-ok on some run. ci-ok is a protected check")"
 root=$(fixture image-named-by-expression)
 replace "$root/.github/workflows/ci.yaml" $'\n  image:\n' \
   $'\n  image:\n    name: ${{ github.event_name == \'merge_group\' && \'image (queue)\' || \'image\' }}\n'
@@ -568,7 +583,7 @@ replace "$root/.github/workflows/ci.yaml" \
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "says a skipped required check passes" \
-  "$(contains "$out" "job pr-title is named for a check main's ruleset requires and its if: holds a term that skips it on a re-run attempt of a merge-group run")"
+  "$(contains "$out" "job pr-title is named for a protected check and its if: skips a merge-group re-run")"
 
 echo "case: pr-title skipped on a dispatch, so its check run carries the name expression's text"
 # The shape this rule refuses: a dispatched run skipped pr-title, and GitHub, which evaluates a
@@ -589,7 +604,7 @@ replace "$root/.github/workflows/ci.yaml" "    if: \${{ !cancelled() }}" \
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the verdict and what a skip would hand the group" \
-  "$(contains "$out" "job ci-ok is named for a check main's ruleset requires and its if: holds a term that skips it on a re-run attempt of a merge-group run: a skipped job's check run is a passing required check, so that attempt would merge on ci-ok concluded by nothing")"
+  "$(contains "$out" "job ci-ok is named for a protected check and its if: skips a merge-group re-run")"
 
 echo "case: a job CI_OK_EXEMPT does not name the pr-title job"
 root=$(fixture pr-title-not-exempt)
@@ -608,7 +623,7 @@ replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the check nothing would carry" \
-  "$(contains "$out" "this file has no pr-title job, a check main's ruleset requires")"
+  "$(contains "$out" "this file has no pr-title job. The queue needs that check")"
 
 echo "case: the ci-ok job does not need a job of the file"
 root=$(fixture ci-ok-needs-missing)
@@ -687,7 +702,7 @@ replace "$root/.github/workflows/ci.yaml" "$names_name" "    name: private-names
 run_check "$root"
 check "a plain name: fails" "$(is "$status" 1)"
 check "asks for the merge-group name" \
-  "$(contains "$out" "job private-names carries \`name: private-names\`, and private-names is a check main's ruleset requires that another workflow posts on a pull request's head")"
+  "$(contains "$out" "job private-names carries \`name: private-names\`, and private-names is a protected check that another workflow posts on a pull request's head")"
 root=$(fixture merge-group-check-no-attempt)
 replace "$root/.github/workflows/ci.yaml" "$names_if" "    if: (github.event_name == 'merge_group') || github.event_name == 'schedule'"
 run_check "$root"
@@ -725,7 +740,7 @@ replace "$root/.github/workflows/ci.yaml" $'\n  ci-ok:\n    name: '"$ciok_name"$
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the check nothing would carry" \
-  "$(contains "$out" "this file has no ci-ok job, the check main's ruleset requires")"
+  "$(contains "$out" "this file has no ci-ok job. CI needs its verdict")"
 
 
 echo "case: a step of ci.yaml gated on a push, an event the workflow does not run on"

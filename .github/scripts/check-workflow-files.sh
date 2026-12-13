@@ -58,7 +58,7 @@
 #      a scope added to a called workflow alone stops every run of its caller with no signal on the
 #      head. A caller with no `permissions` anywhere passes GitHub's
 #      default, which this check cannot read, so it is refused too.
-#   9. a job that a check main's ruleset requires is named for, read from its `name:` or, where it
+#   9. a job named for a check the ruleset or merge bot reads, from its `name:` or, where it
 #      has none, its job id, as GitHub names it: named so as a plain word while it carries an
 #      `if:` (where the `if:` skips it, its check run, of that name, reads as a pass); named so by
 #      a `<condition> && '<check>' || '<other>'` expression whose condition is not its own `if:`
@@ -185,7 +185,7 @@ import yaml
 import ci_workflow_rules
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
 from postgres_service_steps import SETTINGS, check_postgres_services, service_command
-from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, STAGING_CHECK_IF,
+from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, PROTECTED_CHECKS, STAGING_CHECK_IF,
                             KeyMarkLoader, events, key_mark, mapping_get, merge_group_check_name, one_line,
                             repeated_keys, scalar)
 
@@ -469,7 +469,7 @@ def check_check_posters(path: Path, jobs: dict) -> None:
                 problem(path, f"{path}: job '{job_id}' can carry the name {check}, which only "
                               f"{MERGE_GROUP_CHECKS[check]}'s job {check} and .github/workflows/ci.yaml's job "
                               f"{check} may post: a job of any other workflow a pull request runs would post "
-                              f"a passing check of that name, which main's ruleset requires." + limits(path))
+                              f"a passing check of that name, which the merge bot reads." + limits(path))
 
 
 def check_one_condition(path: Path, jobs: dict) -> None:
@@ -487,23 +487,23 @@ def check_one_condition(path: Path, jobs: dict) -> None:
         name = job_name(job_id, job)
         given = "its `name:`" if "name" in job else "its job id, which GitHub names a job by when it has no `name:`"
         if "${{" not in name:
-            if name in REQUIRED_CHECKS and own:
-                problem(path, f"{path}: job '{job_id}' is named {name} by {given}, a check main's "
-                              f"ruleset requires, as a plain word, and carries an `if:`, so where "
+            if name in PROTECTED_CHECKS and own:
+                problem(path, f"{path}: job '{job_id}' is named {name} by {given}, a protected check, "
+                              f"as a plain word, and carries an `if:`, so where "
                               f"that `if:` skips the job its check run {name} reads as a pass. Write "
                               f"the `if:` into the name: `${{{{ <if> && '{name}' || '<another "
                               f"name>' }}}}`." + limits(path))
             continue
-        yields = carried_names(name) & set(REQUIRED_CHECKS)
+        yields = carried_names(name) & set(PROTECTED_CHECKS)
         if not yields:
             continue
         arms = name_arms(name)
-        required = {i for i, (_, named) in enumerate(arms or []) if named in REQUIRED_CHECKS}
+        required = {i for i, (_, named) in enumerate(arms or []) if named in PROTECTED_CHECKS}
         staging_name = (str(path) == ".github/workflows/ci.yaml" and job_id in MERGE_GROUP_CHECKS
                         and name == merge_group_check_name(job_id, True))
         if arms is None or required - {0, len(arms) - 1} or (0 in required and len(arms) > 3 and not staging_name):
             problem(path, f"{path}: job '{job_id}' carries `name: {name}`, which can evaluate to "
-                          f"{', '.join(sorted(yields))}, a check main's ruleset requires, in a form "
+                          f"{', '.join(sorted(yields))}, a protected check, in a form "
                           f"this rule does not read. Write it as `${{{{ <if> && '<check>' || "
                           f"'<another name>' }}}}`, with the job's `if:` as its condition, or as "
                           f"`${{{{ <condition> && '<check>' || <second condition> && '<another name>' "
@@ -520,8 +520,8 @@ def check_one_condition(path: Path, jobs: dict) -> None:
             runs += f" || ({STAGING_CHECK_IF})"
         if runs != own:
             named_else = "" if second is None else f", and {second[1]} where `{second[0]}` holds"
-            problem(path, f"{path}: job '{job_id}' is named {check}, a check main's ruleset "
-                          f"requires, where `{wanted}` holds{named_else}, and runs where "
+            problem(path, f"{path}: job '{job_id}' is named {check}, a protected check, "
+                          f"where `{wanted}` holds{named_else}, and runs where "
                           f"{f'`{own}` holds' if own else 'nothing skips it (it has no `if:`)'}. "
                           f"GitHub evaluates the name only where the job runs, so its `if:` must be "
                           f"`{runs}`, or the check is posted where it should not be, or "
@@ -534,9 +534,8 @@ def check_one_condition(path: Path, jobs: dict) -> None:
     calls_ci = any(isinstance(job, dict) and str(job.get("uses", "")).strip() == CI_WORKFLOW for job in jobs.values())
     if calls_ci and not verdict_named:
         problem(path, f"{path}: a job of this workflow calls {CI_WORKFLOW[2:]}, whose own verdict is "
-                      f"posted as `<job> / {CI_VERDICT}`, which main's ruleset does not read, and no "
-                      f"job of this workflow is named for {CI_VERDICT}, so nothing holds the pull "
-                      f"request out of the queue while the call runs. Name the job that holds it "
+                      f"posted as `<job> / {CI_VERDICT}`, not as the caller's verdict, and no "
+                      f"job of this workflow is named for {CI_VERDICT}. Name the job that holds it "
                       f"`${{{{ <if> && '{CI_VERDICT}' || '<another name>' }}}}`." + limits(path))
     if holder is None:
         return

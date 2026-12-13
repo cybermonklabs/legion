@@ -524,8 +524,8 @@ run can read to a job that runs a PR-authored Dockerfile. This job's permissions
 every scope `.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the
 `attest` job this call skips: its workflow-level
 block, which applies to the build (packages: write, actions: read and checks: write for the
-ci-ok report its build receives on ci.yaml's merge-group and daily calls,
-.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-and-the-daily-full-run, id-token:
+ci-ok report its build receives on CI calls,
+.github/ci-notes/ci-job-worker-image.md#when-the-job-runs, id-token:
 write for the Bazel cache of those calls' Bazel steps,
 .github/ci-notes/ci-caches.md#the-remote-cache, and attestations:
 read for its kept step's read of the image's attestations on a release build), and the block its `attest` job

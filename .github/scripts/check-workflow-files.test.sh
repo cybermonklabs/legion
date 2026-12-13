@@ -509,7 +509,7 @@ root=$(fixture merge-group-check-drift)
 merge_group_file "$root" "$merge_group_if" "github.event_name == 'merge_group'"
 run_check "$root"
 check "a merge-group name whose condition is not the job's if: exits 1" "$(is "$status" 1)"
-check "names the drift" "$(contains "$out" "job 'private-names' is named private-names, a check main's ruleset requires, where")"
+check "names the drift" "$(contains "$out" "job 'private-names' is named private-names, a protected check, where")"
 # Widening the if: admits a pull request; narrowing it drops the scheduled check.
 for drift in widened merge-group-only; do
   case $drift in
@@ -521,7 +521,7 @@ for drift in widened merge-group-only; do
   run_check "$root"
   check "$label, beside the three-arm name: exits 1" "$(is "$status" 1)"
   check "names both conditions, the if: and the one it must be" \
-    "$(has_text "$out" ".github/workflows/ci.yaml: job 'private-names' is named private-names, a check main's ruleset requires, where \`$merge_group_if\` holds, and private-names (schedule) where \`github.event_name == 'schedule'\` holds, and runs where \`$drift_if\` holds. GitHub evaluates the name only where the job runs, so its \`if:\` must be \`$merge_group_job_if\`")"
+    "$(has_text "$out" ".github/workflows/ci.yaml: job 'private-names' is named private-names, a protected check, where \`$merge_group_if\` holds, and private-names (schedule) where \`github.event_name == 'schedule'\` holds, and runs where \`$drift_if\` holds. GitHub evaluates the name only where the job runs, so its \`if:\` must be \`$merge_group_job_if\`")"
   check "refuses that one and nothing else" "$(contains "$out" '^1 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 done
 

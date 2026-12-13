@@ -34,7 +34,7 @@ import yaml
 from workflow_expressions import (STRING, Evaluator, Refused, Unknown, Unresolved, embedded_expressions, input_enabled,
                                   interpolate, resolved_matrix, runs, substitute_embedded, text_of, workflow_inputs)
 
-from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, STAGING_CHECK_IF,
+from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, PROTECTED_CHECKS, STAGING_CHECK_IF,
                             UniqueKeyLoader, events, merge_group_check_name, one_line)
 
 WORKFLOW = ".github/workflows/ci.yaml"
@@ -46,6 +46,7 @@ REPO = Path.cwd().resolve()
 # private-names and cancel-started needs, and which makes it the router: a ci.yaml without it (a
 # test's fixture of another rule) is held to none of ROUTER_RULES.
 ROUTER_JOB = "changes"
+CI_CHECK_JOBS = ("ci-ok", "pr-title", "private-names")
 
 
 @dataclass(frozen=True)
@@ -468,56 +469,30 @@ def check_push_conditions(documents: dict, problems: list) -> None:
                                                 f"`{found}`: {why}; {PUSH_INSTEAD}"))
 
 
-# ------------------------------------------------------- the re-run of a merge-group run
-# A group is tested once, so every job of a re-run attempt of a merge-group run must skip. The
-# term that does it is a job's own: `gh run rerun --failed` leaves out a `changes` that
-# succeeded and hands the attempt that job's outputs again, so an `if:` testing only
-# `needs.changes.outputs.<x>` runs the job in full on an attempt the group has no use for, and
-# its report step posts a ci-ok on the dead group's head. A job that runs on merge_group alone
-# (`cancel-started` and `worker-image`) needs only the attempt half, so each job is asked for one
-# term and never for both.
-#
-# A job named for a required check (REQUIRED_CHECKS) is asked for neither, and refused one,
-# because a skip is no safe outcome for it: a job an `if:` holds back is skipped, and a skipped
-# job's check run is a passing required check, so the term that saves every other job from a dead
-# group would hand that group the check it merges on, concluded by nothing. Each of those jobs
-# runs on every attempt and refuses an attempt above the first in a step, which fails and makes
-# the check a failure.
-# A MERGE_GROUP_CHECKS job is the exception, held as a merge-group-only job is: its name is an
-# expression that is the required check only where a group's first attempt runs it
-# (workflow_paths.MERGE_GROUP_CHECK_IF), so a skip posts that expression's text and no check of
-# the required name, and a re-run attempt leaves the first attempt's check standing.
+# A failed-only re-run can reuse outputs from an earlier attempt, so an excluded caller must
+# exclude the event in its own condition rather than relying on the router's skip.
 RERUN_GUARD = ("(github.event_name != 'merge_group' || github.run_attempt == '1')",
                re.compile(r"\(\s*github\.event_name\s*!=\s*'merge_group'\s*\|\|"
                           r"\s*github\.run_attempt\s*==\s*'1'\s*\)"))
 MERGE_GROUP_ONLY = re.compile(r"github\.event_name\s*==\s*'merge_group'")
 ATTEMPT_ONE = re.compile(r"github\.run_attempt\s*==\s*'1'")
+NO_MERGE_GROUP = re.compile(r"(?:&&\s*)github\.event_name\s*!=\s*'merge_group'\s*(?:&&|\}\})")
 
 
 def check_rerun_guard(document: dict, problems: list) -> None:
-    """Each job of ci.yaml but the REQUIRED_CHECKS ones must hold, in its own `if:`, the term that
-    skips it on a re-run attempt of a merge-group run: the disjunction RERUN_GUARD names, or, for a
-    merge-group-only job, `github.run_attempt == '1'`. A job that runs only where the run selects as
-    a pull request holds it too, though no merge group selects so: the term costs nothing there.
-    A job named for a required check must hold neither, for the reason above: its skip is a passing
-    required check. Read off the if: text, as check_push_conditions is: the same test written
-    another way is the review's to catch.
-
-    It reads ci.yaml alone, and no workflow ci.yaml calls: the `if:` this rule is about is the
-    caller job's, which stays in ci.yaml whatever file holds that job's steps, and a called
-    file's own jobs run or skip with the caller that started them."""
+    """Check caller conditions for a merge-group exclusion or the existing rerun guard."""
     wanted, found = RERUN_GUARD
     for job_id, job in (document.get("jobs") or {}).items():
         condition = str((job or {}).get("if", ""))
-        if job_id in REQUIRED_CHECKS and job_id not in MERGE_GROUP_CHECKS:
+        if job_id in CI_CHECK_JOBS and job_id not in MERGE_GROUP_CHECKS:
             if found.search(condition) or ATTEMPT_ONE.search(condition):
-                problems.append(error(WORKFLOW, f"job {job_id} is named for a check main's ruleset "
-                                                f"requires and its if: holds a term that skips it on a re-run attempt of a "
-                                                f"merge-group run: a skipped job's check run is a passing required check, so that "
-                                                f"attempt would merge on {job_id} concluded by nothing; drop the term and refuse "
-                                                f"the attempt in a step of the job instead"))
+                problems.append(error(WORKFLOW, f"job {job_id} is named for a protected check and its if: "
+                                                f"skips a merge-group re-run. A skipped check can read as "
+                                                f"success. Refuse the re-run in a step instead."))
             continue
         if found.search(condition):
+            continue
+        if NO_MERGE_GROUP.search(condition):
             continue
         if MERGE_GROUP_ONLY.search(condition):
             if not ATTEMPT_ONE.search(condition):
@@ -2366,24 +2341,9 @@ REPORT_STATUS = "${{ job.status }}"
 # A report step's `job:` that reads an input of its file rather than naming the caller outright,
 # resolved through the calling job's `with:`.
 CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
-# The checks main's ruleset requires, each carried by the ci.yaml job of that name: a job's own
-# check run is in its run's own check suite, where one POSTed with POST /repos/.../check-runs
-# joins the Actions App's first suite at that commit. ci-ok is the verdict over every other job,
-# pr-title runs check-pr-text.sh on a pull request and a merge group. No other job of ci.yaml may
-# carry one of these names, since a job posts the check its display name gives and a skipped job
-# posts a passing one.
-#
-# Each of the two carries the one `name:` dispatch_name gives it, and no other. GitHub evaluates
-# a job's name only when the job runs. ci-ok runs on every event, and is named `ci-ok` on every
-# run but a limited dispatch (limited_dispatch): a dispatch of any ref other than exactly
-# refs/heads/main, or, where ci.yaml's dispatch takes the input formal-models-deep, any dispatch
-# that sets it, which runs formal-models alone. pr-title runs on every run but
-# a draft's (PR_TITLE_IF), and its steps check nothing on a dispatch or a scheduled run, where it
-# carries a name of its own. A draft's run skips it, leaves the name unevaluated, and its check
-# run carries the expression's text, which is no pr-title either. A dispatch of a branch tests the
-# branch's own tree, not its merge with the base, and its check runs land on the branch's head,
-# which is a pull request's head: under the plain name that commit would carry a second ci-ok with
-# another tree's verdict.
+# Distinct names keep a branch dispatch's results separate from its pull request's results.
+# A skipped job can post a passing check, so other jobs cannot use a protected name.
+# GitHub evaluates a job's name only when the job runs.
 #
 # Whether a dispatch is of main is read by a shell test in the changes job (REF_STEP), not by an
 # expression: GitHub's `==` and `!=` ignore case, so `github.ref != 'refs/heads/main'` is false
@@ -2437,10 +2397,7 @@ def reconcile_condition(limited: str, staging: bool = False) -> str:
     return f"${{{{ always() && !({limited}){staging_guard} && !({HOLD_TERM}) }}}}"
 
 
-# ci.yaml's env entry naming the jobs outside ci-ok's accounting: the job that exists to stop a
-# doomed merge-group run, VERDICT_JOB, which reports no verdict to itself, every other
-# REQUIRED_CHECKS job, whose own check run the queue reads, and the jobs a pull request alone runs
-# that no merge group waits for (changelog-fragments).
+# Jobs outside ci-ok's accounting include the canceller and the independent name checks.
 EXEMPT_LIST = "CI_OK_EXEMPT"
 
 
@@ -2484,7 +2441,7 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     The env binds no list of those classes (OLD_CLASS_LISTS). Every job but `changes` must end
     with the report step, or a merge-group run that job's failure decides posts no ci-ok until
     the verdict job has waited for every other job, and a job that calls a workflow must hand that
-    workflow `ci-ok-changes` for its job's report step. Each REQUIRED_CHECKS name is a job of this
+    workflow `ci-ok-changes` for its job's report step. Each CI_CHECK_JOBS name is a job of this
     file that carries the name dispatch_name gives it, or for a MERGE_GROUP_CHECKS name the one
     merge_group_check_name gives it, no other job carries it or a name expression that can
     evaluate to it, VERDICT_JOB's reconcile step (RECONCILE_STEP) carries reconcile_condition, and
@@ -2541,7 +2498,7 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                                             f"tested for 'true', or name it in {EXEMPT_LIST}"))
     for job_id, job in jobs.items():
         named = str((job or {}).get("name", job_id))
-        if job_id in REQUIRED_CHECKS:
+        if job_id in CI_CHECK_JOBS:
             merge_group = job_id in MERGE_GROUP_CHECKS
             want_name = merge_group_check_name(job_id, staging_dispatch) if merge_group else dispatch_name(job_id, limited)
             if named != want_name:
@@ -2560,19 +2517,16 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                        f"expression's text, never a passing {job_id}" if merge_group else
                        f"{dispatched} reports under a name of its own and never sits beside "
                        f"the pull request's {job_id} on the branch's head, while {others}")
-                problems.append(error(WORKFLOW, f"job {job_id} {carried}, and {job_id} is a check main's "
-                                                f"ruleset requires{kind}: give it `name: {want_name}`, so that {why}"))
+                problems.append(error(WORKFLOW, f"job {job_id} {carried}, and {job_id} is a protected check"
+                                                f"{kind}: give it `name: {want_name}`, so that {why}"))
             continue
-        if named in REQUIRED_CHECKS:
-            problems.append(error(WORKFLOW, f"job {job_id} is named {named}, a check main's ruleset "
-                                            f"requires, and is not the {named} job: a job posts its own check, and a skipped one "
-                                            f"posts a pass, so the job of that name is the only one that may carry it"))
+        if named in PROTECTED_CHECKS:
+            problems.append(error(WORKFLOW, f"job {job_id} is named {named}, a protected check, "
+                                            f"and is not the {named} job. A skipped job can post a pass."))
             continue
-        for check in sorted(quoted_names(named) & set(REQUIRED_CHECKS)):
-            problems.append(error(WORKFLOW, f"job {job_id} carries `name: {named}`, which evaluates to {check} on "
-                                            f"some run, a check main's ruleset requires, and is not the {check} job: a "
-                                            f"job posts its own check, and a skipped one posts a pass, so the job of "
-                                            f"that name is the only one that may carry it"))
+        for check in sorted(quoted_names(named) & set(PROTECTED_CHECKS)):
+            problems.append(error(WORKFLOW, f"job {job_id} carries `name: {named}`, which evaluates to {check} "
+                                            f"on some run. {check} is a protected check; only its own job may carry it."))
     verdict_steps = (jobs.get(VERDICT_JOB) or {}).get("steps") or []
     for step in verdict_steps:
         if isinstance(step, dict) and step.get("name") == RECONCILE_STEP and str(step.get("if", "")) != reconcile_if:
@@ -2601,16 +2555,12 @@ def check_ci_ok(documents: dict, problems: list) -> None:
         problems.append(error(WORKFLOW, f"the changes job holds {len(ref_steps)} step(s) with id {REF_STEP_ID}, and "
                                         f"must hold exactly one, named \"{REF_STEP_NAME}\", with no `if:` and `run: "
                                         f"{REF_STEP_RUN}`: it is what writes {REF_OUTPUT}, and {why_shell}"))
-    for check in REQUIRED_CHECKS:
+    for check in CI_CHECK_JOBS:
         if check in MERGE_GROUP_CHECKS and check not in jobs:
-            problems.append(error(WORKFLOW, f"this file has no {check} job, a check main's ruleset requires "
-                                            f"that another workflow posts on a pull request's head: its own check run "
-                                            f"is that check on a merge group, and the queue cannot merge a group nothing "
-                                            f"reports it on"))
+            problems.append(error(WORKFLOW, f"this file has no {check} job. Its public check runs on "
+                                            f"the first merge-group attempt."))
         elif check != VERDICT_JOB and check not in jobs:
-            problems.append(error(WORKFLOW, f"this file has no {check} job, a check main's ruleset "
-                                            f"requires: its own check run is that check on a pull request and on a merge group, "
-                                            f"and the queue cannot merge a group nothing reports it on"))
+            problems.append(error(WORKFLOW, f"this file has no {check} job. The queue needs that check."))
     title = jobs.get("pr-title")
     if isinstance(title, dict) and str(title.get("if", "")) != PR_TITLE_IF:
         problems.append(error(WORKFLOW, f"job pr-title carries `if: {squash(str(title.get('if', '')))}`: give it "
@@ -2628,10 +2578,8 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                                             f"holds, so it runs {when}, and nowhere else"))
     verdict = jobs.get(VERDICT_JOB)
     if verdict is None:
-        problems.append(error(WORKFLOW, f"this file has no {VERDICT_JOB} job, the check main's ruleset "
-                                        f"requires: it needs every other job, fails when ci-ok.sh's verdict over their results "
-                                        f"is failure, and so carries that verdict in this run's own check suite, where a posted "
-                                        f"check run joins the first suite at the commit"))
+        problems.append(error(WORKFLOW, f"this file has no {VERDICT_JOB} job. CI needs its verdict on "
+                                        f"pull requests and dispatches."))
     else:
         needed = verdict.get("needs") or []
         needed = [needed] if isinstance(needed, str) else [str(job_id) for job_id in needed]
