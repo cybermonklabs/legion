@@ -64,6 +64,7 @@ function ThreadHarness({
     <div onChange={() => afterInput(runtime.thread.composer)}>
       <AgentThread
         commands={undefined}
+        composer={runtime.thread.composer}
         contentIds={CONTENT_IDS}
         empty="Nothing yet."
         front
@@ -173,7 +174,10 @@ function typeText(input: HTMLTextAreaElement, text: string, isComposing = false)
   const native = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
   if (native?.set === undefined) throw new Error("HTMLTextAreaElement has no value setter.");
   const start = input.selectionStart;
-  native.set.call(input, input.value.slice(0, start) + text + input.value.slice(input.selectionEnd));
+  native.set.call(
+    input,
+    input.value.slice(0, start) + text + input.value.slice(input.selectionEnd)
+  );
   input.setSelectionRange(start + text.length, start + text.length);
   input.dispatchEvent(
     new InputEvent("input", {
@@ -288,39 +292,38 @@ test("composer caret: a parent render queued before a keystroke writes no older 
 test.each([
   { draft: "", caret: 0, typed: "a", name: "clears a one-character draft back to empty" },
   { draft: "abcd", caret: 2, typed: "x", name: "restores the draft from before the keystroke" },
-])("composer caret: a composer that $name in the keystroke's own task keeps its text", async ({
-  caret,
-  draft,
-  typed,
-}) => {
-  const typedText = draft.slice(0, caret) + typed + draft.slice(caret);
-  const seen: string[] = [];
-  let armed = false;
-  await withComposer(
-    draft,
-    caret,
-    async ({ composer, input, resize, writes }) => {
-      armed = true;
-      await act(async () => typeText(input, typed));
+])(
+  "composer caret: a composer that $name in the keystroke's own task keeps its text",
+  async ({ caret, draft, typed }) => {
+    const typedText = draft.slice(0, caret) + typed + draft.slice(caret);
+    const seen: string[] = [];
+    let armed = false;
+    await withComposer(
+      draft,
+      caret,
+      async ({ composer, input, resize, writes }) => {
+        armed = true;
+        await act(async () => typeText(input, typed));
 
-      expect(seen).toEqual([typedText]);
-      expect(composer.getState().text).toBe(draft);
-      expect(input.value).toBe(draft);
-      expect(writes).not.toContain(typedText);
+        expect(seen).toEqual([typedText]);
+        expect(composer.getState().text).toBe(draft);
+        expect(input.value).toBe(draft);
+        expect(writes).not.toContain(typedText);
 
-      await act(async () => resize(480));
-      expect(composer.getState().text).toBe(draft);
-      expect(input.value).toBe(draft);
-      expect(writes).not.toContain(typedText);
-    },
-    (composer) => {
-      if (!armed) return;
-      armed = false;
-      seen.push(composer.getState().text);
-      composer.setText(draft);
-    }
-  );
-});
+        await act(async () => resize(480));
+        expect(composer.getState().text).toBe(draft);
+        expect(input.value).toBe(draft);
+        expect(writes).not.toContain(typedText);
+      },
+      (composer) => {
+        if (!armed) return;
+        armed = false;
+        seen.push(composer.getState().text);
+        composer.setText(draft);
+      }
+    );
+  }
+);
 
 // happy-dom carries no input method: the row dispatches the events a composition sends and reads
 // what the page does with them, and proves nothing of a real IME's own state.
