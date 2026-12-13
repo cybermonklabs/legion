@@ -26,10 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The recorder and person reader come from references_size_test.go and
-// references_size_plant_test.go at 87577952346f6b0cb73806f02ca09603e7bf9b8b.
-// Statements come from this build's refs.Closure, including its real loadArtifactNodes call.
-// This file is copied unchanged to c62e57598f7327e611e8589535879477cc6c9d2c.
+// Compiling this same recorder at the head and comparison base keeps the capture
+// method identical while each build supplies its own query implementations.
 //
 //go:embed rule_project_plant_timing_test.go
 var ruleProjectPlantTimingSource []byte

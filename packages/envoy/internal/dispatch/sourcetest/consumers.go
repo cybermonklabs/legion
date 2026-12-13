@@ -11,8 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	pg "github.com/pganalyze/pg_query_go/v6"
 )
 
 const maxSQLFlowStates = 64
@@ -169,7 +167,7 @@ func (candidate SQLCandidate) AnalysisSQL() (string, error) {
 		}
 	}
 	analysis := witness.String()
-	if _, err := pg.Parse(analysis); err != nil {
+	if _, err := ParseSQL(analysis); err != nil {
 		return "", fmt.Errorf("proved scalar family's analysis input does not parse: %w", err)
 	}
 	return analysis, nil
@@ -205,12 +203,25 @@ type sqlFlowState struct {
 	control token.Token
 }
 
+type sqlHelperInvocation struct {
+	name   string
+	body   *ast.BlockStmt
+	values string
+	active string
+}
+
+type sqlHelperResult struct {
+	rows [][]sqlFlowValue
+	err  error
+}
+
 type sqlStringEvaluator struct {
 	constants map[string]string
 	builders  map[string]StringBuilder
 	inputs    map[string]bool
 	info      *types.Info
 	active    map[string]bool
+	completed map[sqlHelperInvocation]sqlHelperResult
 }
 
 type sqlFlowContext struct {
@@ -819,14 +830,29 @@ func (e *sqlStringEvaluator) evaluate(expression ast.Expr, pkg string, values ma
 					bound[name] = sqlFlowValue{known: true}
 				}
 			}
-			context := &sqlFlowContext{evaluator: e, initial: bound, results: builder.results}
-			e.active[key] = true
-			sqlFlow(builder.body, builder.pkg, e.constants, e.builders, e.inputs, e.info, nil, "", false, false, nil, context)
-			delete(e.active, key)
-			if context.err != nil {
-				choices = append(choices, sqlFlowValue{err: context.err})
+			// Recursion refusals depend on the active ancestry, not just the bound values.
+			invocation := sqlHelperInvocation{
+				name:   key,
+				body:   builder.body,
+				values: sqlFlowStateKey(sqlFlowState{values: bound}),
+				active: strings.Join(slices.Sorted(maps.Keys(e.active)), "\x01"),
 			}
-			for _, row := range context.rows {
+			result, cached := e.completed[invocation]
+			if !cached {
+				context := &sqlFlowContext{evaluator: e, initial: bound, results: builder.results}
+				e.active[key] = true
+				sqlFlow(builder.body, builder.pkg, e.constants, e.builders, e.inputs, e.info, nil, "", false, false, nil, context)
+				delete(e.active, key)
+				result = sqlHelperResult{rows: context.rows, err: context.err}
+				if e.completed == nil {
+					e.completed = make(map[sqlHelperInvocation]sqlHelperResult)
+				}
+				e.completed[invocation] = result
+			}
+			if result.err != nil {
+				choices = append(choices, sqlFlowValue{err: result.err})
+			}
+			for _, row := range result.rows {
 				if len(row) == 1 {
 					choices = append(choices, row[0])
 				} else {
@@ -1671,7 +1697,7 @@ func isFlowTrackedType(t types.Type) bool {
 }
 
 func sqlHasNoStatement(text string) bool {
-	tree, err := pg.Parse(text)
+	tree, err := ParseSQL(text)
 	return err == nil && len(tree.Stmts) == 0
 }
 
@@ -1856,85 +1882,145 @@ func SQLForwardingExecutors(sources []Source, info *types.Info) (map[string]int,
 	return forwarders, forwardedParams
 }
 
+// Bound data must not impersonate a neighboring field or collection element.
+// Nested values share one writer so framing does not allocate intermediate keys.
 func sqlFlowStateKey(state sqlFlowState) string {
-	var builder strings.Builder
-	if state.ended {
-		builder.WriteByte('E')
+	var key sqlFlowKeyWriter
+	key.WriteByte('S')
+	key.flag(state.ended)
+	key.number(int64(state.control))
+	key.values(state.values)
+	return key.String()
+}
+
+type sqlFlowKeyWriter struct {
+	strings.Builder
+	digits [20]byte
+}
+
+func (key *sqlFlowKeyWriter) flag(value bool) {
+	if value {
+		key.WriteByte(1)
 	} else {
-		builder.WriteByte('A')
+		key.WriteByte(0)
 	}
-	builder.WriteString(strconv.Itoa(int(state.control)))
-	names := make([]string, 0, len(state.values))
-	for name := range state.values {
+}
+
+func (key *sqlFlowKeyWriter) number(value int64) {
+	key.Write(strconv.AppendInt(key.digits[:0], value, 10))
+	key.WriteByte(':')
+}
+
+func (key *sqlFlowKeyWriter) text(value string) {
+	key.number(int64(len(value)))
+	key.WriteString(value)
+}
+
+func (key *sqlFlowKeyWriter) values(values map[string]sqlFlowValue) {
+	key.WriteByte('M')
+	key.flag(values != nil)
+	key.number(int64(len(values)))
+	if len(values) < 2 {
+		for name, value := range values {
+			key.text(name)
+			key.value(&value)
+		}
+		return
+	}
+	names := make([]string, 0, len(values))
+	for name := range values {
 		names = append(names, name)
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		value := state.values[name]
-		builder.WriteByte('\x00')
-		builder.WriteString(name)
-		builder.WriteByte('=')
-		if value.known {
-			builder.WriteByte('K')
-		} else {
-			builder.WriteByte('U')
-		}
-		builder.WriteByte(byte('1' + value.truth))
-		builder.WriteString(strconv.Itoa(int(value.kind)))
-		builder.WriteByte(byte('1' + value.nilness))
-		if value.object != nil {
-			builder.WriteString(fmt.Sprintf("O%d:%s", value.object.Pos(), value.object.Name()))
-		}
-		if value.sequence {
-			builder.WriteString("L" + strconv.Itoa(value.length))
-		}
-		if value.fields != nil {
-			builder.WriteString("R" + sqlFlowStateKey(sqlFlowState{values: value.fields}))
-		}
-		if value.entries != nil {
-			builder.WriteString("M" + sqlFlowStateKey(sqlFlowState{values: value.entries}))
-		}
-		if value.unknownType != nil {
-			builder.WriteString("U" + types.TypeString(value.unknownType, func(pkg *types.Package) string { return pkg.Path() }))
-			builder.WriteString(fmt.Sprintf("@%d:%s", value.unknownExpr.Pos(), types.ExprString(value.unknownExpr)))
-		}
-		if value.integer != nil {
-			builder.WriteString(fmt.Sprintf("N%d:%d:%#v", value.integer.low, value.integer.high, value.integer.origins))
-		}
-		if value.family != nil {
-			for _, segment := range value.family.Segments {
-				builder.WriteString(fmt.Sprintf("S%d:%s", len(segment.Literal), segment.Literal))
-				if segment.Hole != nil {
-					builder.WriteString(fmt.Sprintf("H%#v", *segment.Hole))
-				}
+		value := values[name]
+		key.text(name)
+		key.value(&value)
+	}
+}
+
+func (key *sqlFlowKeyWriter) list(values []sqlFlowValue) {
+	key.WriteByte('L')
+	key.flag(values != nil)
+	key.number(int64(len(values)))
+	for index := range values {
+		key.value(&values[index])
+	}
+}
+
+func (key *sqlFlowKeyWriter) origins(origins []SQLScalarOrigin) {
+	key.WriteByte('O')
+	key.flag(origins != nil)
+	key.number(int64(len(origins)))
+	for index := range origins {
+		origin := &origins[index]
+		key.text(origin.Expression)
+		key.number(int64(origin.Position))
+		key.text(origin.Producer)
+		key.text(origin.Type)
+	}
+}
+
+func (key *sqlFlowKeyWriter) value(value *sqlFlowValue) {
+	key.WriteByte('V')
+	key.flag(value.known)
+	key.number(int64(value.truth))
+	key.number(int64(value.kind))
+	key.number(int64(value.nilness))
+	key.flag(value.object != nil)
+	if value.object != nil {
+		key.number(int64(value.object.Pos()))
+		key.text(value.object.Name())
+	}
+	key.flag(value.sequence)
+	if value.sequence {
+		key.number(int64(value.length))
+	}
+	key.values(value.fields)
+	key.values(value.entries)
+	key.flag(value.unknownType != nil)
+	if value.unknownType != nil {
+		key.text(types.TypeString(value.unknownType, func(pkg *types.Package) string { return pkg.Path() }))
+		key.number(int64(value.unknownExpr.Pos()))
+		key.text(types.ExprString(value.unknownExpr))
+	}
+	key.flag(value.integer != nil)
+	if value.integer != nil {
+		key.number(value.integer.low)
+		key.number(value.integer.high)
+		key.origins(value.integer.origins)
+	}
+	key.flag(value.family != nil)
+	if value.family != nil {
+		key.flag(value.family.Segments != nil)
+		key.number(int64(len(value.family.Segments)))
+		for index := range value.family.Segments {
+			segment := &value.family.Segments[index]
+			key.text(segment.Literal)
+			key.flag(segment.Hole != nil)
+			if segment.Hole != nil {
+				key.text(segment.Hole.Domain)
+				key.text(segment.Hole.Template)
+				key.number(int64(segment.Hole.TemplateStart))
+				key.number(int64(segment.Hole.TemplateEnd))
+				key.origins(segment.Hole.Origins)
 			}
 		}
-		for _, element := range value.elements {
-			builder.WriteString("I" + sqlFlowStateKey(sqlFlowState{values: map[string]sqlFlowValue{"": element}}))
-		}
-		if value.callable != nil {
-			builder.WriteString("B" + strconv.Itoa(int(value.callable.body.Pos())))
-		}
-		if value.forwarded {
-			builder.WriteByte('F')
-		}
-		for _, choice := range value.choices {
-			builder.WriteByte('C')
-			builder.WriteString(sqlFlowStateKey(sqlFlowState{values: map[string]sqlFlowValue{"": choice}}))
-		}
-		for _, part := range value.tuple {
-			builder.WriteByte('T')
-			builder.WriteString(sqlFlowStateKey(sqlFlowState{values: map[string]sqlFlowValue{"": part}}))
-		}
-		builder.WriteString(value.consumer)
-		builder.WriteByte('\x01')
-		builder.WriteString(value.text)
-		builder.WriteByte('\x02')
-		if value.err != nil {
-			builder.WriteString(value.err.Error())
-		}
 	}
-	return builder.String()
+	key.list(value.elements)
+	key.flag(value.callable != nil)
+	if value.callable != nil {
+		key.number(int64(value.callable.body.Pos()))
+	}
+	key.flag(value.forwarded)
+	key.list(value.choices)
+	key.list(value.tuple)
+	key.text(value.consumer)
+	key.text(value.text)
+	key.flag(value.err != nil)
+	if value.err != nil {
+		key.text(value.err.Error())
+	}
 }
 
 func dedupFlowStates(states []sqlFlowState) []sqlFlowState {
@@ -2017,16 +2103,32 @@ func sqlInputsWithFlow(body *ast.BlockStmt, pkg string, constants map[string]str
 		initial = []any{nil}
 	}
 	var bindings []SQLInputs
+	seenInitial, seenBindings := map[string]bool{}, map[string]bool{}
+	appendBinding := func(binding SQLInputs) {
+		key := sqlFlowStateKey(sqlFlowState{values: binding.values})
+		if !seenBindings[key] {
+			seenBindings[key] = true
+			bindings = append(bindings, binding)
+		}
+	}
 	for _, input := range initial {
 		values, err := initialSQLValues(body, info, input)
 		if err != nil {
-			bindings = append(bindings, SQLInputs{values: map[string]sqlFlowValue{"\x00error": {err: err}}})
+			appendBinding(SQLInputs{values: map[string]sqlFlowValue{"\x00error": {err: err}}})
 			continue
 		}
+		// Equivalent tuples otherwise multiply at every caller and closure capture edge.
+		key := sqlFlowStateKey(sqlFlowState{values: values})
+		if seenInitial[key] {
+			continue
+		}
+		seenInitial[key] = true
 		evaluator := &sqlStringEvaluator{constants: constants, builders: builders, info: info, active: map[string]bool{}}
 		context := &sqlFlowContext{evaluator: evaluator, initial: values, capture: target, callee: callee}
 		sqlFlow(body, pkg, constants, builders, nil, info, nil, "", false, false, nil, context)
-		bindings = append(bindings, context.bindings...)
+		for _, binding := range context.bindings {
+			appendBinding(binding)
+		}
 	}
 	return bindings
 }
@@ -2790,12 +2892,12 @@ func sqlFlow(
 		}
 		return []sqlFlowState{state}
 	}
-	initial := sqlFlowState{values: map[string]sqlFlowValue{}}
-	if initialValues != nil {
-		initial.values = maps.Clone(initialValues)
-	}
+	initial := sqlFlowState{values: maps.Clone(initialValues)}
 	if context != nil {
 		initial.values = maps.Clone(context.initial)
+	}
+	if initial.values == nil {
+		initial.values = make(map[string]sqlFlowValue)
 	}
 	if forwardedParam != "" {
 		if _, bound := initial.values[forwardedParam]; !bound {

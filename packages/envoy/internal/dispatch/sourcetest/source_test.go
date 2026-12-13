@@ -637,6 +637,128 @@ func shadowed(sql string) {
 	}
 }
 
+func TestSQLFlowReusesEquivalentHelperCallsWithoutMixingInputs(t *testing.T) {
+	t.Parallel()
+	helpers, previous := "", "leaf"
+	for index := range 12 {
+		name := "step" + string(rune('a'+index))
+		helpers += "func " + name + `(plan read) read {
+	left, right := ` + previous + `(plan), ` + previous + `(plan)
+	if left.column != right.column { return right }
+	return left
+}
+`
+		previous = name
+	}
+	sources := requestFixtureSources(t, map[string]string{
+		"reader/queries.go": `package reader
+import "strconv"
+type row interface { Scan(...any) }
+type queryer interface { QueryRow(ctx any, sql string, args ...any) row }
+var q queryer
+type read struct { table, column string; args []any }
+func compiled(column string) string { return column }
+func leaf(plan read) read {
+	plan.column = compiled(plan.column)
+	return plan
+}
+` + helpers + `
+func run(raw string) {
+	for _, input := range []read{
+		{table: "issues", column: "key", args: []any{"one"}},
+		{table: "issues", column: "key", args: []any{"one", "two"}},
+		{table: "priority_members", column: "inherited", args: []any{"one", "two"}},
+		{table: "issues", column: raw, args: []any{"one"}},
+	} {
+		plan := ` + previous + `(input)
+		q.QueryRow(nil, "select " + plan.column + " from " + plan.table + " where id = $" + strconv.Itoa(len(plan.args)), plan.args...)
+	}
+}
+`,
+	})
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	if _, err := (&types.Config{Importer: importer.Default()}).Check("reader", sources[0].Positions, []*ast.File{sources[0].File}, info); err != nil {
+		t.Fatal(err)
+	}
+	builders := StringBuilders(sources, info)
+	calls := 0
+	if err := BindStringBuilder(builders, "reader.compiled", func(args ...string) string {
+		calls++
+		if calls > 3 {
+			t.Fatal("equivalent helper subgraphs were interpreted again")
+		}
+		return args[0]
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var body *ast.BlockStmt
+	for _, declaration := range sources[0].File.Decls {
+		if fn, ok := declaration.(*ast.FuncDecl); ok && fn.Name.Name == "run" {
+			body = fn.Body
+		}
+	}
+	candidates := SQLCandidatesWithFlow(body, "reader", nil, builders, info, nil, "")
+	got, rejected := map[string]bool{}, 0
+	for _, candidate := range candidates {
+		if candidate.Err != nil {
+			rejected++
+		} else {
+			got[candidate.SQL] = true
+		}
+	}
+	if len(candidates) != 4 || rejected != 1 || len(got) != 3 ||
+		!got["select key from issues where id = $1"] ||
+		!got["select key from issues where id = $2"] ||
+		!got["select inherited from priority_members where id = $2"] {
+		t.Errorf("repeated helper SQL alternatives = %+v", candidates)
+	}
+	if calls != 3 {
+		t.Errorf("compiled producer calls = %d, want one for each complete record input", calls)
+	}
+}
+
+func TestSQLFlowHelperReuseKeepsActiveRecursion(t *testing.T) {
+	t.Parallel()
+	sources := requestFixtureSources(t, map[string]string{
+		"reader/queries.go": `package reader
+type row interface { Scan(...any) }
+type queryer interface { QueryRow(ctx any, sql string, args ...any) row }
+var q queryer
+var indirect = first
+func first(known bool) string {
+	if known { return "select key from issues" }
+	return second()
+}
+func second() string { return first(true) }
+func run() {
+	q.QueryRow(nil, first(false))
+	q.QueryRow(nil, indirect(false))
+	q.QueryRow(nil, second())
+}
+`,
+	})
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	if _, err := (&types.Config{}).Check("reader", sources[0].Positions, []*ast.File{sources[0].File}, info); err != nil {
+		t.Fatal(err)
+	}
+	builders := StringBuilders(sources, info)
+	for _, declaration := range sources[0].File.Decls {
+		if fn, ok := declaration.(*ast.FuncDecl); ok && fn.Name.Name == "run" {
+			candidates := SQLCandidatesWithFlow(fn.Body, "reader", nil, builders, info, nil, "")
+			if len(candidates) != 3 || candidates[0].Err == nil || candidates[1].Err != nil || candidates[2].Err != nil ||
+				candidates[1].SQL != "select key from issues" || candidates[2].SQL != "select key from issues" {
+				t.Errorf("active recursion changed a later helper result: %+v", candidates)
+			}
+		}
+	}
+}
+
 func TestSQLFlowBindsNamedScalarHelpersAndReceivers(t *testing.T) {
 	t.Parallel()
 	sources := requestFixtureSources(t, map[string]string{
@@ -1435,8 +1557,10 @@ var q queryer
 type read struct { table, column string; data any }
 func send(plan read) { q.QueryRow(nil, "select " + plan.column + " from " + plan.table, plan.data) }
 func caller(data any) {
-	send(read{table: "issues", column: "key", data: data})
-	send(read{table: "priority_members", column: "inherited", data: data})
+	plan := read{table: "issues", column: "key", data: data}
+	send(plan)
+	plan = read{table: "priority_members", column: "inherited", data: data}
+	send(plan)
 }
 `,
 	})
@@ -1461,7 +1585,11 @@ func caller(data any) {
 	builders := StringBuilders(sources, info)
 	var inputs []any
 	for _, statement := range caller.Body.List {
-		call := statement.(*ast.ExprStmt).X.(*ast.CallExpr)
+		invocation, ok := statement.(*ast.ExprStmt)
+		if !ok {
+			continue
+		}
+		call := invocation.X.(*ast.CallExpr)
 		for _, input := range SQLCallInputsWithFlow(caller.Body, "reader", nil, builders, info, call, send) {
 			inputs = append(inputs, input)
 		}
@@ -1479,6 +1607,255 @@ func caller(data any) {
 	}
 	if !got["select key from issues"] || !got["select inherited from priority_members"] {
 		t.Errorf("caller SQL fields were mixed: %v", got)
+	}
+}
+
+func TestSQLFlowStateFramingKeepsDistinctDownstreamCandidates(t *testing.T) {
+	t.Parallel()
+	sources := requestFixtureSources(t, map[string]string{
+		"reader/queries.go": `package reader
+type row interface { Scan(...any) }
+type queryer interface { QueryRow(ctx any, sql string, args ...any) row }
+var q queryer
+type plan struct { a, b string }
+func send(statement string) { q.QueryRow(nil, statement) }
+func forward(p plan) {
+	statement := "select key from issues"
+	if p.a != "x" { statement = "select inherited from priority_members" }
+	send(statement)
+}
+func caller() {
+	forward(plan{a: "x", b: "y\x02\x00b=K101\x01z"})
+	forward(plan{a: "x\x02\x00b=K101\x01y", b: "z"})
+}
+`,
+	})
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	if _, err := (&types.Config{}).Check("reader", sources[0].Positions, []*ast.File{sources[0].File}, info); err != nil {
+		t.Fatal(err)
+	}
+	functions := map[string]*ast.FuncDecl{}
+	for _, declaration := range sources[0].File.Decls {
+		if fn, ok := declaration.(*ast.FuncDecl); ok {
+			functions[fn.Name.Name] = fn
+		}
+	}
+	builders := StringBuilders(sources, info)
+	var initial []any
+	for _, statement := range functions["caller"].Body.List {
+		call := statement.(*ast.ExprStmt).X.(*ast.CallExpr)
+		for _, input := range SQLCallInputsWithFlow(functions["caller"].Body, "reader", nil, builders, info, call, functions["forward"]) {
+			initial = append(initial, input)
+		}
+	}
+	forward := functions["forward"]
+	send := functions["send"]
+	call := forward.Body.List[2].(*ast.ExprStmt).X.(*ast.CallExpr)
+	bindings := SQLCallInputsWithFlow(forward.Body, "reader", nil, builders, info, call, send, initial...)
+	inputs := make([]any, len(bindings))
+	for index, binding := range bindings {
+		inputs[index] = binding
+	}
+	candidates := SQLCandidatesWithFlow(send.Body, "reader", nil, builders, info, nil, "", inputs...)
+	got := map[string]bool{}
+	for _, candidate := range candidates {
+		if candidate.Err != nil {
+			t.Fatalf("ordinary record data poisoned executable SQL: %v", candidate.Err)
+		}
+		got[candidate.SQL] = true
+	}
+	if len(candidates) != 2 || !got["select key from issues"] || !got["select inherited from priority_members"] {
+		t.Errorf("record data erased a downstream SQL alternative: %+v", candidates)
+	}
+}
+
+func TestSQLFlowDeduplicatesCaptureInputsAndOutputsWithoutMixingRecords(t *testing.T) {
+	t.Parallel()
+	sources := requestFixtureSources(t, map[string]string{
+		"reader/queries.go": `package reader
+import "strconv"
+type row interface { Scan(...any) }
+type queryer interface { QueryRow(ctx any, sql string, args ...any) row }
+var q queryer
+type read struct { table, column string; args []any }
+func compiled(column string) string { return column }
+func send(plan read) {
+	q.QueryRow(nil, "select " + plan.column + " from " + plan.table + " where id = $" + strconv.Itoa(len(plan.args)), plan.args...)
+}
+func outer(plan read, extra bool) {
+	plan.column = compiled(plan.column)
+	send(plan)
+}
+func caller(raw string) {
+	outer(read{table: "issues", column: "key", args: []any{"one"}}, true)
+	outer(read{table: "issues", column: "key", args: []any{"one"}}, false)
+	outer(read{table: "issues", column: "key", args: []any{"one", "two"}}, true)
+	outer(read{table: "priority_members", column: "inherited", args: []any{"one", "two"}}, true)
+	outer(read{table: "issues", column: raw, args: []any{"one"}}, true)
+}
+`,
+	})
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	if _, err := (&types.Config{Importer: importer.Default()}).Check("reader", sources[0].Positions, []*ast.File{sources[0].File}, info); err != nil {
+		t.Fatal(err)
+	}
+	functions := map[string]*ast.FuncDecl{}
+	for _, declaration := range sources[0].File.Decls {
+		if fn, ok := declaration.(*ast.FuncDecl); ok {
+			functions[fn.Name.Name] = fn
+		}
+	}
+	builders := StringBuilders(sources, info)
+	var initial []any
+	for _, statement := range functions["caller"].Body.List {
+		call := statement.(*ast.ExprStmt).X.(*ast.CallExpr)
+		for _, input := range SQLCallInputsWithFlow(functions["caller"].Body, "reader", nil, builders, info, call, functions["outer"]) {
+			initial = append(initial, input, input)
+		}
+	}
+	directCalls := 0
+	if err := BindStringBuilder(builders, "reader.compiled", func(args ...string) string {
+		directCalls++
+		if directCalls > 4 {
+			t.Fatal("equivalent capture inputs were evaluated again")
+		}
+		return args[0]
+	}); err != nil {
+		t.Fatal(err)
+	}
+	outer := functions["outer"]
+	send := functions["send"]
+	call := outer.Body.List[1].(*ast.ExprStmt).X.(*ast.CallExpr)
+	bindings := SQLCallInputsWithFlow(outer.Body, "reader", nil, builders, info, call, send, initial...)
+	if len(bindings) != 4 {
+		t.Fatalf("captured records = %d, want three distinct complete records and one unknown sibling", len(bindings))
+	}
+	if directCalls == 0 {
+		t.Fatal("capture did not evaluate the bound producer")
+	}
+	inputs := make([]any, len(bindings))
+	for index, binding := range bindings {
+		inputs[index] = binding
+	}
+	candidates := SQLCandidatesWithFlow(send.Body, "reader", nil, builders, info, nil, "", inputs...)
+	got, rejected := map[string]bool{}, 0
+	for _, candidate := range candidates {
+		if candidate.Err != nil {
+			rejected++
+		} else {
+			got[candidate.SQL] = true
+		}
+	}
+	if len(candidates) != 4 || rejected != 1 || len(got) != 3 ||
+		!got["select key from issues where id = $1"] ||
+		!got["select key from issues where id = $2"] ||
+		!got["select inherited from priority_members where id = $2"] {
+		t.Errorf("deduplicated capture changed executable alternatives: %+v", candidates)
+	}
+}
+
+func TestSQLFlowCaptureDedupKeepsConsumersAndFamilyOrigins(t *testing.T) {
+	t.Parallel()
+	sources := requestFixtureSources(t, map[string]string{
+		"reader/queries.go": `package reader
+import "strconv"
+type row interface { Scan(...any) }
+type queryer interface { QueryRow(ctx any, sql string, args ...any) row }
+var q queryer
+const primary = "select inherited from priority_members"
+const secondary = "select inherited from priority_members"
+func setting(value int64) string { return "set local statement_timeout = " + strconv.FormatInt(max(value, 1), 10) }
+func send(statement string) { q.QueryRow(nil, statement) }
+func switched(fn func()) { fn() }
+func forward(statement string) { switched(func() { send(statement) }) }
+func caller(left, right int64) {
+	forward(primary)
+	forward(secondary)
+	forward(setting(left))
+	forward(setting(right))
+}
+`,
+	})
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	if _, err := (&types.Config{Importer: importer.Default()}).Check("reader", sources[0].Positions, []*ast.File{sources[0].File}, info); err != nil {
+		t.Fatal(err)
+	}
+	constants, err := ExactStringConstants(sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	functions := map[string]*ast.FuncDecl{}
+	for _, declaration := range sources[0].File.Decls {
+		if fn, ok := declaration.(*ast.FuncDecl); ok {
+			functions[fn.Name.Name] = fn
+		}
+	}
+	builders := StringBuilders(sources, info)
+	var initial []any
+	for _, statement := range functions["caller"].Body.List {
+		call := statement.(*ast.ExprStmt).X.(*ast.CallExpr)
+		for _, input := range SQLCallInputsWithFlow(functions["caller"].Body, "reader", constants, builders, info, call, functions["forward"]) {
+			initial = append(initial, input, input)
+		}
+	}
+	forward := functions["forward"]
+	send := functions["send"]
+	closure := forward.Body.List[0].(*ast.ExprStmt).X.(*ast.CallExpr).Args[0].(*ast.FuncLit)
+	captured := SQLCapturedInputsWithFlow(forward.Body, "reader", constants, builders, info, closure, initial...)
+	if len(captured) != 4 {
+		t.Fatalf("captured closure alternatives = %d, want two consumers and two source families", len(captured))
+	}
+	closureInputs := make([]any, len(captured))
+	for index, binding := range captured {
+		closureInputs[index] = binding
+	}
+	call := closure.Body.List[0].(*ast.ExprStmt).X.(*ast.CallExpr)
+	bindings := SQLCallInputsWithFlow(closure.Body, "reader", constants, builders, info, call, send, closureInputs...)
+	if len(bindings) != 4 {
+		t.Fatalf("captured provenance alternatives = %d, want two consumers and two source families", len(bindings))
+	}
+	consumers, origins := map[string]bool{}, map[string]bool{}
+	families := 0
+	for _, binding := range bindings {
+		dispatches, _ := sqlFlow(send.Body, "reader", constants, builders, nil, info, nil, "", false, false, binding.values)
+		if len(dispatches) != 1 || dispatches[0].Err != nil {
+			t.Fatalf("captured statement was not executable: %+v", dispatches)
+		}
+		dispatch := dispatches[0]
+		if dispatch.Family == nil {
+			consumers[dispatch.Consumer] = true
+			if dispatch.SQL != "select inherited from priority_members" {
+				t.Errorf("captured consumer SQL = %q", dispatch.SQL)
+			}
+			continue
+		}
+		families++
+		analysis, err := dispatch.AnalysisSQL()
+		if err != nil || analysis == dispatch.SQL {
+			t.Fatalf("captured source family lost its raw form: %q, %v", analysis, err)
+		}
+		for _, segment := range dispatch.Family.Segments {
+			if segment.Hole != nil {
+				for _, origin := range segment.Hole.Origins {
+					if origin.Producer == "typed input" {
+						origins[origin.Expression] = true
+					}
+				}
+			}
+		}
+	}
+	if len(consumers) != 2 || !consumers["reader.primary"] || !consumers["reader.secondary"] ||
+		families != 2 || !origins["left"] || !origins["right"] {
+		t.Errorf("capture merged consumer or family provenance: consumers=%v families=%d origins=%v", consumers, families, origins)
 	}
 }
 
