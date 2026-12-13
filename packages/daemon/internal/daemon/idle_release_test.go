@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -957,45 +956,5 @@ func TestTheIdleTickDoesNothingWhenReleaseIsOff(t *testing.T) {
 				t.Fatal("tickIdle kept running with release off")
 			}
 		})
-	}
-}
-
-// The notice of a held suspension that keeps a waiting pod names no credential wait: only the
-// re-role of a supervised claim waits on its slot's launcher (reroleWaitsForCredential, which the
-// walk reads through startWait), and a start of the idle view names no claim, so the notice reads
-// no launcher (unownedPodWaiters). The implementer's start waits for its task branch alone, in a
-// pod whose implementer launcher predates the credential wait, and the notice names that branch
-// alone. The control is unownedPodWaiters reading the launcher of every waiting start, which names
-// a wait before that launcher could safely change implementer to implementer, a wait this start
-// does not have.
-func TestAnUnownedPodWaitNoticeNamesNoCredentialWait(t *testing.T) {
-	t.Parallel()
-	const pod, branch = "pod-1", "legion/LEGION-208.b"
-	slot := claim.Agent(claim.RoleImplementer)
-	rig := newIdleRig(t)
-	rig.suspendedByOperator(t)
-	rig.rt.mu.Lock()
-	rig.rt.lacksTaskBranch = pod
-	rig.rt.oldLaunchers = map[claim.Agent]string{slot: pod}
-	rig.rt.mu.Unlock()
-	rig.rt.ScriptIssuePod(rig.issue.Key, pod)
-	if live, waits, err := rig.rt.SlotWaitsForCredential(rig.issue.Key, slot); err != nil || waits || live != pod {
-		t.Fatalf("the launcher of the slot %s = %q, %t, %v; want pod %s with no credential wait: this test proves nothing", slot, live, waits, err, pod)
-	}
-	rig.startWaitsForPodOn(t, claim.RoleImplementer, "", branch)
-
-	rig.w.releaseUnownedPods(context.Background())
-	notices := podWaitHeldNotices(t, rig)
-	if len(notices) != 1 {
-		t.Fatalf("the pass queued %d pod-wait-held notices, want one", len(notices))
-	}
-	for _, want := range []string{"implementer of LEGION-208 cannot start.",
-		"was made before it could run the task branch " + branch + ", and no role runs in it."} {
-		if !strings.Contains(notices[0], want) {
-			t.Errorf("the notice's reason %q does not say %q", notices[0], want)
-		}
-	}
-	if strings.Contains(notices[0], "before its launcher could safely change") {
-		t.Errorf("the notice's reason %q names a credential wait, which the start does not have", notices[0])
 	}
 }

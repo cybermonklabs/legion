@@ -269,9 +269,14 @@ func TestAnUnownedPodWaitNoticeNamesNoUnreadCause(t *testing.T) {
 // adopt waits on that branch, so does such a start of the second implementer, `implementer-2`,
 // whose slot the pod has, a start of `implementer-2` waits on its slot where the pod lacks it, and
 // a start of the checker on its role. Where they wait together, the notice names the slot, then the
-// role, then the branch. The control is the notice as it stood, which read the slot and the role
-// alone, and read a start the runtime found no such lack of as one that lacks its slot where that
-// is not its role's own and its role otherwise: a start on the branch read as a lacked role or slot.
+// role, then the branch. The notice reads no slot's launcher: only the re-role of a supervised
+// claim waits on it (reroleWaitsForCredential, which the walk reads through startWait), and a start
+// of the idle view names no claim, so a start on a task branch in a pod whose launcher predates the
+// credential wait names that branch alone. The controls are the notice as it stood, which read the
+// slot and the role alone, and read a start the runtime found no such lack of as one that lacks its
+// slot where that is not its role's own and its role otherwise: a start on the branch read as a
+// lacked role or slot; and unownedPodWaiters reading the launcher of every waiting start, which
+// names a wait before that launcher could safely change implementer to implementer.
 func TestAnUnownedPodWaitNoticeWordsEachWaitAsTheRuntimeReadsThePod(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -285,9 +290,11 @@ func TestAnUnownedPodWaitNoticeWordsEachWaitAsTheRuntimeReadsThePod(t *testing.T
 	}
 	for _, tc := range []struct {
 		name string
-		// lacks and lacksTaskBranch are what the rig's runtime reads the pod as lacking.
+		// lacks, lacksTaskBranch and oldLaunchers are what the rig's runtime reads the pod as
+		// lacking, and each slot whose launcher in the pod predates the credential wait.
 		lacks           map[claim.Role]string
 		lacksTaskBranch string
+		oldLaunchers    map[claim.Agent]string
 		// starts wait in this order; an empty agent is the role's own.
 		starts    []start
 		want, not []string
@@ -296,6 +303,11 @@ func TestAnUnownedPodWaitNoticeWordsEachWaitAsTheRuntimeReadsThePod(t *testing.T
 			starts: []start{{role: claim.RoleImplementer, branch: branch}},
 			want:   []string{"implementer of LEGION-208 cannot start.", "was made " + onBranch + ", and no role runs in it."},
 			not:    []string{"before the deployment defined", "the slot of the claim's agent"}},
+		{name: "a task branch the pod cannot adopt, in a pod whose launcher predates the credential wait", lacksTaskBranch: pod,
+			oldLaunchers: map[claim.Agent]string{claim.Agent(claim.RoleImplementer): pod},
+			starts:       []start{{role: claim.RoleImplementer, branch: branch}},
+			want:         []string{"implementer of LEGION-208 cannot start.", "was made " + onBranch + ", and no role runs in it."},
+			not:          []string{"before its launcher could safely change"}},
 		{name: "a task branch the pod cannot adopt, of an agent whose slot the pod has", lacksTaskBranch: pod,
 			starts: []start{{agent: "implementer-2", role: claim.RoleImplementer, branch: branch}},
 			want:   []string{"implementer of LEGION-208 cannot start.", "was made " + onBranch + ", and no role runs in it."},
@@ -318,9 +330,14 @@ func TestAnUnownedPodWaitNoticeWordsEachWaitAsTheRuntimeReadsThePod(t *testing.T
 			rig.w.records = rig.issues
 			rig.suspendedByOperator(t)
 			rig.rt.mu.Lock()
-			rig.rt.lacks, rig.rt.lacksTaskBranch = tc.lacks, tc.lacksTaskBranch
+			rig.rt.lacks, rig.rt.lacksTaskBranch, rig.rt.oldLaunchers = tc.lacks, tc.lacksTaskBranch, tc.oldLaunchers
 			rig.rt.mu.Unlock()
 			rig.rt.ScriptIssuePod(rig.issue.Key, pod)
+			for slot, old := range tc.oldLaunchers {
+				if live, waits, err := rig.rt.SlotWaitsForCredential(rig.issue.Key, slot); err != nil || waits || live != old {
+					t.Fatalf("the launcher of the slot %s = %q, %t, %v; want pod %s with no credential wait: the case proves nothing", slot, live, waits, err, old)
+				}
+			}
 			for _, s := range tc.starts {
 				var named claim.Token
 				if s.agent != "" {

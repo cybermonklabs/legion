@@ -293,7 +293,10 @@ func (e *Engine) withdrawUnowed(ctx context.Context, tx pgx.Tx, s TaskScope, pr 
 // back into merging (askMergerAtEntry). A pull request that is not open or a tree that lingers
 // tells nobody. stored is the plan of issue's run, which the ready's fact read once (claimReady).
 func (e *Engine) askAgainAtLaunch(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, fact intake.ClaimReady, token claim.Token, runs []record.Run) error {
-	pr, err := askAgain(ctx, e.store, tx, e.cfg.Deployment, issue, stored, fact.Role, token, fact.Launch, e.now(), runs)
+	if !launchAskable(fact.Launch, fact.Role, e.cfg.Deployment) {
+		return nil
+	}
+	pr, err := askAgain(ctx, e.store, tx, issue, stored, fact.Role, token, fact.Launch, e.now(), runs)
 	if err != nil || pr == nil {
 		return err
 	}
@@ -367,7 +370,7 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 	if merger == nil || supervise.FailedOrRetired(merger.State) || !launchAskable(merger.Launch, merger.Role, e.cfg.Deployment) {
 		return nil
 	}
-	pr, err := askAgain(ctx, e.store, tx, e.cfg.Deployment, issue, s.plan, claim.RoleMerger, token, merger.Launch, e.now(), runs)
+	pr, err := askAgain(ctx, e.store, tx, issue, s.plan, claim.RoleMerger, token, merger.Launch, e.now(), runs)
 	if err != nil || pr == nil {
 		return err
 	}
@@ -440,20 +443,18 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, s TaskScope, rol
 // names it (record.Store.PullRequestRowOfRun), none where it names none, and for a claim that runs
 // none the first row of the task agentRun answers among each task's
 // (record.Store.TaskPullRequestRows): its row alone, which no caller writes back, nil where it
-// sent nothing. It sends nothing to a launch no new ask can go to (launchAskable), judged by role:
-// a ready names the role its claim's step has now. The move into merging and the end of a row
-// pass the role asked, one of Legion's own, which no deployment loses, and judge the launch by the
-// claim's current role themselves (launchAskable). A pull request that is not open and a tree
-// that lingers tell nobody. Its callers are a launch's ready (askAgainAtLaunch) and the move into
+// sent nothing. Each caller applies launchAskable to the claim's current role, which may differ
+// from the asked role passed here. A pull request that is not open and a tree that lingers tell
+// nobody. Its callers are a launch's ready (askAgainAtLaunch) and the move into
 // merging (askMergerAtEntry), each with the claim of the worker on role's step (RoleWorker) and
 // the issue's open runs that claim was read from (runs), which the asked role's worker is read
 // from too, and the end of a row of the ask (MergeForwardAskEnded), with the row's role and the
 // claim the executor's row reached and no runs, which askAgain then reads where it needs them; the
 // executor makes that end without an engine, so askAgain writes the row through store (queueAsk,
 // queuedRow).
-func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, deployment plan.Deployment, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
+func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
 	launch uint64, now time.Time, runs []record.Run) (*record.PullRequest, error) {
-	if !launchAskable(launch, role, deployment) || !record.InWorkflow(issue) {
+	if !record.InWorkflow(issue) {
 		return nil, nil
 	}
 	task, run, ran, err := agentRun(ctx, store, tx, issue, stored, role, token)
@@ -631,7 +632,7 @@ func MergeForwardAskEnded(ctx context.Context, store record.Store, tx pgx.Tx, de
 	if err != nil {
 		return false, err
 	}
-	pr, err := askAgain(ctx, store, tx, deployment, *issue, stored, ask.Role, token, launch, now, nil)
+	pr, err := askAgain(ctx, store, tx, *issue, stored, ask.Role, token, launch, now, nil)
 	return pr != nil, err
 }
 

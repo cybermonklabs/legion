@@ -851,7 +851,7 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return nil, err
 					}
-					again, err := askAgain(ctx, h.r.engine.store, tx, h.r.engine.Deployment(), issue, s.plan, role, token, 7, h.r.engine.now(), runs)
+					again, err := askAgain(ctx, h.r.engine.store, tx, issue, s.plan, role, token, 7, h.r.engine.now(), runs)
 					if err != nil {
 						return nil, err
 					}
