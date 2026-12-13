@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Durable intake starts after the boot's listing and repairs, without waiting for the worker
+  image probe or stored-fact replay. Claim restoration still requires a passing image probe;
+  hellos, relaunches, the outbox and Ready wait for the settle. Restored claims receive their
+  full boot and registration allowance when hellos are admitted. Each replayed fact can wait
+  for the fact turn without spending its transaction budget. A listener wake blocked by an
+  unfinished idle release is accepted durably and applied once after the release, so later
+  events on its source stream can proceed.
+time: 2026-12-13T16:00:00Z
+custom:
+    Issue: INFRA-8673

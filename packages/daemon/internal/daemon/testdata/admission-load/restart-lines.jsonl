@@ -1,0 +1,3 @@
+{"time":"2026-12-13T11:35:47.504205669Z","level":"INFO","msg":"legion workflow boot stage","stage":"outbox"}
+{"time":"2026-12-13T11:35:47.633546258Z","level":"INFO","msg":"legion workflow boot stage","stage":"consumers"}
+{"time":"2026-12-13T11:38:00.746166864Z","level":"INFO","msg":"legion daemon started","project":"ACME","address":"127.182.44.155:49903","workerStream":"unix:///scratch/work/tmp-head/lg1297784555/worker-stream.sock","runtime":"tmux","admissionCap":8,"migrationsApplied":0,"claims":936,"boot":2}
