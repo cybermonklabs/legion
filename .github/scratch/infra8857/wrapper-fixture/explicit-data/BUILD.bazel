@@ -1,0 +1,29 @@
+load("@bazel_skylib//lib:shell.bzl", "shell")
+load("//bazel/tools:defs.bzl", "with_tools_test")
+
+with_tools_test(
+    name = "shell_data",
+    test = "//bazel/sh:checkout.sh",
+    tools = ["go", "bun", "postgresql"],
+    args = ["--in", package_name(), "--", "bash", "../shell-contract.sh"] + [shell.quote(word) for word in ["once", "two words", "$${FIXTURE_EXPANDED}"]],
+    data = [
+        "message.txt",
+        "//.github/scratch/infra8857/wrapper-fixture:shell-contract.sh",
+        "//:bazel_pins",
+    ],
+    env = {
+        "FIXTURE_ORIGINAL": "original environment value",
+        "FIXTURE_PUBLIC_LABEL": "//" + package_name() + ":shell_data",
+        "FIXTURE_DATA_PATH": package_name() + "/message.txt",
+        "FIXTURE_PACKAGE": package_name(),
+        "FIXTURE_EXPANDED": "literal-[*]",
+        "FIXTURE_GO": "$(rlocationpath //bazel/tools:go)",
+        "FIXTURE_BUN": "$(rlocationpath @bun//:bun)",
+        "FIXTURE_PSQL": "$(rlocationpath @postgresql//:psql)",
+    },
+    env_inherit = ["FIXTURE_INHERITED"],
+    size = "small",
+    tags = ["fixture-public", "no-sandbox"],
+    target_compatible_with = ["@platforms//os:linux"],
+    timeout = "short",
+)

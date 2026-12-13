@@ -258,7 +258,7 @@ class Inspector:
             "limits": {"wall_seconds": 1500, "command_seconds": 120,
                        "command_count": 100, "command_stdout_bytes": 24 * MIB,
                        "command_stderr_bytes": MIB, "all_command_bytes": 192 * MIB,
-                       "source_bytes": 192 * MIB, "one_source_bytes": 4 * MIB,
+                       "source_bytes": 512 * MIB, "one_source_bytes": 4 * MIB,
                        "tracked_paths": 60000, "report_bytes": 48 * MIB},
         }
 
@@ -277,7 +277,7 @@ class Inspector:
             if not resolved.is_relative_to(self.root) or not resolved.is_file():
                 raise Incomplete(f"Source escapes the checkout or is not regular: {path}")
             size = resolved.stat().st_size
-            if size > 4 * MIB or self.source_bytes + size > 192 * MIB:
+            if size > 4 * MIB or self.source_bytes + size > 512 * MIB:
                 raise Incomplete(f"Source read exceeds the declared byte bound: {path}")
             data = resolved.read_bytes()
         except FileNotFoundError:

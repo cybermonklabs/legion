@@ -1,0 +1,22 @@
+load("@bazel_skylib//lib:shell.bzl", "shell")
+load("//bazel/go:defs.bzl", "go_test")
+
+[go_test(
+    name = name,
+    srcs = ["contract_test.go"],
+    args = [shell.quote("-fixture-arg=" + word) for word in ["once", "two words", "literal-[*]"]],
+    data = ["testdata/message.txt", "//bazel/tools:go", "@bun//:bun", "@postgresql//:psql"],
+    env = {
+        "FIXTURE_ORIGINAL": "original environment value",
+        "FIXTURE_PUBLIC_LABEL": "//" + package_name() + ":" + name,
+        "FIXTURE_GO": "$(rlocationpath //bazel/tools:go)",
+        "FIXTURE_BUN": "$(rlocationpath @bun//:bun)",
+        "FIXTURE_PSQL": "$(rlocationpath @postgresql//:psql)",
+    },
+    env_inherit = ["FIXTURE_INHERITED"],
+    size = "small",
+    tags = ["fixture-public", "cpu:4"],
+    target_compatible_with = ["@platforms//os:linux"] if name == "go_linux" else [],
+    timeout = "short",
+    tools = ["go", "bun", "postgresql"],
+) for name in ["go_wrapped", "go_linux"]]

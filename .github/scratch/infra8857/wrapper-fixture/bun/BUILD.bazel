@@ -1,0 +1,25 @@
+load("@bazel_skylib//lib:shell.bzl", "shell")
+load("//bazel/bun:defs.bzl", "bun_test")
+
+bun_test(
+    name = "bun_native",
+    srcs = ["//.github/scratch/infra8857/wrapper-fixture:contract.test.ts"],
+    before = "printf 'before-ran\\n' > " + package_name() + "/before.txt",
+    bun_args = [shell.quote(word) for word in ["./contract.test.ts", "--test-name-pattern", "^wrapped Bun contract$$", "--timeout=10000"]],
+    data = ["message.txt"],
+    directory = ".github/scratch/infra8857/wrapper-fixture",
+    env = {
+        "FIXTURE_ORIGINAL": "original environment value",
+        "FIXTURE_PUBLIC_LABEL": "//" + package_name() + ":bun_native",
+        "FIXTURE_BUN": "$(rlocationpath @bun//:bun)",
+        "FIXTURE_TOOL_SET": "bun",
+        "FIXTURE_DATA_DIRECTORY": "bun",
+    },
+    env_inherit = ["FIXTURE_INHERITED"],
+    install = False,
+    script = None,
+    size = "small",
+    tags = ["fixture-public", "cpu:4"],
+    target_compatible_with = ["@platforms//os:linux"],
+    timeout = "short",
+)
