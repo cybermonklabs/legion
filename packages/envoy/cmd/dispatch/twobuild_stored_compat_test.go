@@ -503,10 +503,11 @@ func compatSyntaxRanges(root *pmdoc.SyntaxNode) (nodes []*pmdoc.SyntaxNode, rang
 // compatMarkerChange reports whether got, H's reading of its stored Markdown stored, differs from
 // the authored tree want only by R2's one allowed change: a strong or emphasis mark held `_` that
 // the writer wrote with `*`, at a place where `_` cannot open or close. Every text, mark type and
-// range and every other attribute must be equal. For each such mark, stored with that mark's two
-// delimiter runs spelled `_` must not read back as a reading with the same text and the same marks
-// over the same characters, whatever marker the reader reports: a mark that forms with `_` is one
-// the writer could have kept. It names why it refuses.
+// range and every other attribute must be equal. Each such mark is written as one or more syntax
+// nodes of its kind; stored with one node's two delimiter runs spelled `_` must not read back as a
+// reading with the same text and the same marks over the same characters, whatever marker the
+// reader reports: a mark that forms with `_` is one the writer could have kept. It names why it
+// refuses.
 func compatMarkerChange(t *testing.T, defaults map[string]map[string]map[string]any, want, got json.RawMessage, stored string) (bool, string) {
 	t.Helper()
 	wantTree, err := pmdoc.FromJSON(compatWithDefaults(t, defaults, compatWithoutMarkers(t, want)))
@@ -554,38 +555,50 @@ func compatMarkerChange(t *testing.T, defaults map[string]map[string]map[string]
 			}
 			span := [2]int{indices[from], indices[to-1] + 1}
 			from = to
-			var node *pmdoc.SyntaxNode
+			// A range the tree holds as one mark can be written as several nodes, where another
+			// mark ends inside it: `***Mid*****End**` writes a strong over `MidEnd` as two.
+			var tiles []int
 			for index, candidate := range nodes {
-				if candidate.Type == kind && ranges[index] == span {
-					node = candidate
+				if candidate.Type == kind && span[0] <= ranges[index][0] && ranges[index][1] <= span[1] {
+					tiles = append(tiles, index)
 				}
 			}
-			if node == nil {
-				return false, fmt.Sprintf("no %s node covers characters %d to %d", kind, span[0], span[1])
+			slices.SortFunc(tiles, func(a, b int) int { return ranges[a][0] - ranges[b][0] })
+			at := span[0]
+			for _, index := range tiles {
+				if ranges[index][0] != at {
+					break
+				}
+				at = ranges[index][1]
+			}
+			if len(tiles) == 0 || at != span[1] {
+				return false, fmt.Sprintf("no %s nodes tile characters %d to %d", kind, span[0], span[1])
 			}
 			size := 1
 			if kind == "strong" {
 				size = 2
 			}
-			run := strings.Repeat("*", size)
-			if node.To-node.From < 2*size || stored[node.From:node.From+size] != run || stored[node.To-size:node.To] != run {
-				return false, fmt.Sprintf("the %s at %d to %d is not written with %s", kind, node.From, node.To, run)
+			run, underscores := strings.Repeat("*", size), strings.Repeat("_", size)
+			for _, index := range tiles {
+				node := nodes[index]
+				if node.To-node.From < 2*size || stored[node.From:node.From+size] != run || stored[node.To-size:node.To] != run {
+					return false, fmt.Sprintf("the %s at %d to %d is not written with %s", kind, node.From, node.To, run)
+				}
+				variant := stored[:node.From] + underscores + stored[node.From+size:node.To-size] + underscores + stored[node.To:]
+				reading, err := pmdoc.Parse(variant)
+				if err != nil {
+					t.Logf("R2-MARKER-EVIDENCE kind=%s span=%v variant=%q refused=%v", kind, ranges[index], variant, err)
+					continue
+				}
+				raw, err := reading.JSON()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if compatSameCharacters(compatCharacters(t, defaults, compatWithoutMarkers(t, raw)), plain) {
+					return false, fmt.Sprintf("the %s over characters %d to %d forms with `_`: %q", kind, ranges[index][0], ranges[index][1], variant)
+				}
+				t.Logf("R2-MARKER-EVIDENCE kind=%s span=%v variant=%q reads=%s", kind, ranges[index], variant, raw)
 			}
-			underscores := strings.Repeat("_", size)
-			variant := stored[:node.From] + underscores + stored[node.From+size:node.To-size] + underscores + stored[node.To:]
-			reading, err := pmdoc.Parse(variant)
-			if err != nil {
-				t.Logf("R2-MARKER-EVIDENCE kind=%s span=%v variant=%q refused=%v", kind, span, variant, err)
-				continue
-			}
-			raw, err := reading.JSON()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if compatSameCharacters(compatCharacters(t, defaults, compatWithoutMarkers(t, raw)), plain) {
-				return false, fmt.Sprintf("the %s over characters %d to %d forms with `_`: %q", kind, span[0], span[1], variant)
-			}
-			t.Logf("R2-MARKER-EVIDENCE kind=%s span=%v variant=%q reads=%s", kind, span, variant, raw)
 		}
 	}
 	return true, ""
