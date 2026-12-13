@@ -290,6 +290,9 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 	// writes there. legion_take_trees resolves the scope before the barriers, to know their
 	// projects, and again after the keys, so the late fact's first take ends with LGT02 and its
 	// second, the same scope resolved again, holds tree B's key: the record of takes holds that one.
+	// The late fact is a Dispatch event of X the record already holds (sequence 1, the record's),
+	// so the parent it shows (none) moves nothing (record.Issue.Outdates); a newer event showing no
+	// parent would remove the adopted parent, a move between trees, and begin exclusive (tree_move).
 	t.Run("moved-issue", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		w := copyRuntime(t, pool, &copyBoard{}, 2)
@@ -303,7 +306,8 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 		adopting.await(t, "the adoption")
 		// The late fact runs on a pool of its own, under the copy runtime's pool's project, so it
 		// meets the adoption at the database's barrier, where pg_locks shows its wait.
-		late := applyingAsync(markHold(t.Context(), "late"), secondPool(t, pool, w.pool.Project()), "test", "x-late", labelledUpdate(queued),
+		lateFact := intake.DispatchIssue{Key: queued, Status: "todo", HandedOver: true, Seq: 1}
+		late := applyingAsync(markHold(t.Context(), "late"), secondPool(t, pool, w.pool.Project()), "test", "x-late", lateFact,
 			heldWrite{key: queued, title: "written by the late fact"})
 		testwait.Eventually(t, "the late fact of X to wait on the barrier", func() bool { return barrierWaiting(t, pool, w.pool.Project(), "ShareLock") })
 		adopting.let()
