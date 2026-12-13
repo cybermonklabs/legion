@@ -5,9 +5,13 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 )
 
 type priorityProjectsOriginsFixture struct {
@@ -42,13 +46,20 @@ func seedPriorityProjectsOrigins(t *testing.T, w priorityProjectsWorld) priority
 			(key, project_key, number, title, parent_key, created_by, rank, status)
 			select 'OPEN-' || ($1::integer + n), 'OPEN', $1::integer + n, 'Origin boundary',
 			       case when n > 0 then 'OPEN-' || ($1::integer + n - 1) end,
-			       '{"kind":"user","id":"owner"}'::jsonb, 'a0', 'todo'
+			       '{"kind":"user","id":"owner"}'::jsonb, 'a0',
+			       case when n = $2::integer then 'backlog' else 'todo' end
 			from generate_series(0, $2::integer) n`, base, depth)
 		root, leaf := fmt.Sprintf("OPEN-%d", base), fmt.Sprintf("OPEN-%d", base+depth)
-		w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+root,
-			map[string]any{"advances": []string{w.priority}}, http.StatusOK)
-		w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+leaf,
-			map[string]any{"status": "backlog", "advances": []string{w.priority}}, http.StatusOK)
+		if err := pgx.BeginFunc(t.Context(), w.database.Pool, func(tx pgx.Tx) error {
+			by := model.Actor{Kind: "user", ID: rlsOwner}
+			at := time.Now()
+			if err := prioritystore.Advance(t.Context(), tx, root, w.priority, by, at); err != nil {
+				return err
+			}
+			return prioritystore.Advance(t.Context(), tx, leaf, w.priority, by, at)
+		}); err != nil {
+			t.Fatal(err)
+		}
 		if depth == 32 {
 			fixture.at32 = leaf
 		} else {
