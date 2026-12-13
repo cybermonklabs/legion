@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "model",
     srcs = [
+        "block_readiness.go",
         "kept_delivery.go",
         "model.go",
         "write_recipients.go",
