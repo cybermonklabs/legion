@@ -769,7 +769,7 @@ kubectl -n "$namespace" create --dry-run=server -f "$manifest" || {
 echo
 echo "== creating the Job ($run_label_key=$run_label)"
 kubectl -n "$namespace" create -o json -f "$manifest" > "$work/created.json" || {
-  echo "adopt-large-checkout-job: the create was refused; nothing of this run is left" >&2
+  echo "adopt-large-checkout-job: the create command failed; the API server may still have stored the Job, so the clean-up deletes this run's Jobs by its label" >&2
   exit 2
 }
 workload=$(jq -r .metadata.name "$work/created.json")
