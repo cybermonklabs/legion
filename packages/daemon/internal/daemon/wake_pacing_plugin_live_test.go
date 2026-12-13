@@ -326,10 +326,13 @@ func wakePluginCutover(t *testing.T, controller, background bool) {
 	r.boot()
 	r.step("new-contract-boot-keeps-idle-and-working-processes", func() {
 		if controller {
-			wakePluginAwait(r, "controller-relaunch-is-immediate", 15*time.Second, func() bool { return r.rt.current(controllerToken) != oldController })
-			if oldController.running() {
-				r.fails("old-controller-ended", "the new controller launched while the old process still runs")
-			}
+			wakePluginAwait(r, "controller-relaunch-decided-at-boot", 15*time.Second, func() bool {
+				return wakePluginRelaunchDecided(r, mark, controllerToken, "boot")
+			})
+			wakePluginAwait(r, "controller-relaunch-registered-during-held-worker-turn", paneReady, func() bool {
+				c := r.claim(controllerToken)
+				return r.rt.current(controllerToken) != oldController && !oldController.running() && c.PluginContract == api.DaemonAPIVersion() && r.claim(working).State == "working"
+			})
 			wakePluginReadBuild(r, controllerToken, controllerModel, api.DaemonAPIVersion(), "CURRENT-CONTROLLER")
 		} else if len(r.rt.LaunchesOf(controllerToken)) != 0 {
 			r.fails("no-controller-boot", "the operator-configured boot launched a controller")
@@ -634,7 +637,11 @@ func wakePluginCatchUps(t *testing.T) {
 				boot()
 				wakePluginAwait(r, "daemon-started-after-restore", time.Minute, func() bool { return len(wakePluginLines(r, mark, "legion daemon started")) > 0 })
 				restored, started := wakePluginLines(r, mark, wakePluginRestored), wakePluginLines(r, mark, "legion daemon started")
-				if len(restored) != 1 || restored[0].Attrs["row"] != float64(held.ID) || restored[0].Attrs["issue"] != key || restored[0].Attrs["heldFrom"] != held.Notice.PacedFrom.UTC().Format(time.RFC3339Nano) || restored[0].at.After(started[0].at) {
+				heldFrom, parseErr := time.Time{}, errors.New("no single restore line")
+				if len(restored) == 1 {
+					heldFrom, parseErr = time.Parse("2006-01-02 15:04:05.999999999 -0700 MST", fmt.Sprint(restored[0].Attrs["heldFrom"]))
+				}
+				if len(restored) != 1 || restored[0].Attrs["row"] != float64(held.ID) || restored[0].Attrs["issue"] != key || parseErr != nil || !heldFrom.Equal(held.Notice.PacedFrom) || restored[0].at.After(started[0].at) {
 					r.fails("startup-row-issue-heldFrom-before-started", "actual held row %d held from %s: restore %+v; started %+v", held.ID, held.Notice.PacedFrom, restored, started)
 				}
 				var ran loggedRecord
@@ -802,6 +809,24 @@ func wakePluginLines(r *rig, mark int, msg string) []loggedRecord {
 		}
 	}
 	return lines
+}
+
+// The local runtime waits for an old process to exit before resuming its
+// session, so the daemon's unpaced boot decision is the "at once" evidence.
+func wakePluginRelaunchDecided(r *rig, mark int, token claim.Token, trigger string) bool {
+	decided, ran := false, false
+	for _, line := range wakePluginLines(r, mark, "") {
+		if line.Attrs["claim"] != string(token) {
+			continue
+		}
+		switch line.Message {
+		case "supervise: the process speaks another plugin contract; relaunching it onto the current plugin":
+			decided = decided || line.Attrs["trigger"] == trigger
+		case wakePluginRan:
+			ran = ran || (line.Attrs["kind"] == "plugin-refresh" && line.Attrs["paced"] == false && line.Attrs["waited"] == false)
+		}
+	}
+	return decided && ran
 }
 
 func wakePluginLogEvidence(r *rig, mark int) []map[string]any {
