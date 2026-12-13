@@ -22,7 +22,10 @@ import type { TextSource } from "./text-references";
  * What one event costs a page in question-map requests. The page draws 50 texts through
  * `MarkdownBody`: 40 comments of CORE-1 whose text the server binds to document D, each writing
  * `#q2` and `#6224`; 5 comments of CORE-2 bound to document E, whose `copy` block is a copy of D's
- * ask; and 5 comments of CORE-3 bound to document F, which declares no question. Each row
+ * ask; and 5 comments of CORE-3 bound to document F, which declares no question. The reads that
+ * answered the texts name each one's document (`TextSource.document`), so the page reads each
+ * document's map once and no source's binding; a page an older Dispatch answered leaves each
+ * document unnamed, and reads each source's binding first (`openPage`'s `named`). Each row
  * refreshes the page for one event as the feed does (`eventRefreshTargets`, then
  * `refreshQueries`), runs the scheduler's timers, and counts the page's calls of
  * `GET /api/v1/references/questions`.
@@ -45,23 +48,6 @@ afterEach(realClock);
 const SOURCE_ASK = "ask-1";
 const SOURCE_ASK_REFERENCE = `dispatch://CORE-1/ask/${SOURCE_ASK}`;
 
-const BOUND_TO_D: readonly TextSource[] = Array.from({ length: 40 }, (_, n) => ({
-  id: `c-${n}`,
-  issue: "CORE-1",
-  kind: "comment",
-}));
-const BOUND_TO_E: readonly TextSource[] = Array.from({ length: 5 }, (_, n) => ({
-  id: `e-${n}`,
-  issue: "CORE-2",
-  kind: "comment",
-}));
-const BOUND_TO_F: readonly TextSource[] = Array.from({ length: 5 }, (_, n) => ({
-  id: `f-${n}`,
-  issue: "CORE-3",
-  kind: "comment",
-}));
-const TEXTS = [...BOUND_TO_D, ...BOUND_TO_E, ...BOUND_TO_F];
-
 /** The document the server binds each text's source to (`refs.ScopeOf`): its own id for a
  *  document, else the one its comment's issue gives it here. */
 function documentOf(kind: string, id: string): string {
@@ -80,22 +66,56 @@ function documentOf(kind: string, id: string): string {
   throw new Error(`no text of this page has the source ${kind} ${id}`);
 }
 
-/** The page on `client`: each text in a section of its own, the one named by `without` left
- *  out. */
-function PageView({ client, without }: { client: QueryClient; without?: string }): ReactNode {
+/** The texts of the page, each as the read that answered it names its document where `named`,
+ *  and as an older Dispatch's answer leaves it unnamed otherwise. */
+function textsOf(named: boolean): readonly TextSource[] {
+  return [
+    ...Array.from({ length: 40 }, (_, n) => ({ id: `c-${n}`, issue: "CORE-1" })),
+    ...Array.from({ length: 5 }, (_, n) => ({ id: `e-${n}`, issue: "CORE-2" })),
+    ...Array.from({ length: 5 }, (_, n) => ({ id: `f-${n}`, issue: "CORE-3" })),
+  ].map(({ id, issue }) => ({
+    document: named ? documentOf("comment", id) : undefined,
+    id,
+    issue,
+    kind: "comment" as const,
+  }));
+}
+const TEXTS = textsOf(true);
+const BOUND_TO_D = TEXTS.filter((source) => source.issue === "CORE-1");
+
+/** Each document map the page reads, once. */
+const DOCUMENT_MAPS = [
+  ["artifact", "doc-d"],
+  ["artifact", "doc-e"],
+  ["artifact", "doc-f"],
+];
+
+/** The page on `client`: each of `texts` in a section of its own, the one named by `without`
+ *  left out. */
+function PageView({
+  client,
+  texts = TEXTS,
+  without,
+}: {
+  client: QueryClient;
+  texts?: readonly TextSource[];
+  without?: string;
+}): ReactNode {
   return (
     <QueryClientProvider client={client}>
       <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
-        {TEXTS.filter((source) => source.id !== without).map((source) => (
-          <section data-source={source.id} key={source.id}>
-            <MarkdownBody
-              markdown={
-                source.issue === "CORE-1" ? "Holding on #q2, see #6224." : "Copied as #copy."
-              }
-              source={source}
-            />
-          </section>
-        ))}
+        {texts
+          .filter((source) => source.id !== without)
+          .map((source) => (
+            <section data-source={source.id} key={source.id}>
+              <MarkdownBody
+                markdown={
+                  source.issue === "CORE-1" ? "Holding on #q2, see #6224." : "Copied as #copy."
+                }
+                source={source}
+              />
+            </section>
+          ))}
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -127,7 +147,10 @@ function linksBySource(container: HTMLElement): Record<string, (string | null)[]
 const byKindAndId = (one: readonly string[], other: readonly string[]): number =>
   `${one[0]} ${one[1]}`.localeCompare(`${other[0]} ${other[1]}`);
 
-function expectCalls(page: Page, expected: readonly string[][]): void {
+function expectCalls(
+  page: Pick<Page, "getReferenceQuestions">,
+  expected: readonly string[][]
+): void {
   const calls = page.getReferenceQuestions.mock.calls
     .map(([kind, id]): string[] => [kind, id])
     .sort(byKindAndId);
@@ -136,9 +159,11 @@ function expectCalls(page: Page, expected: readonly string[][]): void {
   );
 }
 
-/** Opens the page, waits until each text has drawn its links from its reads, and clears the
- *  spies, so a row counts only what its own event sends. */
-async function openPage(): Promise<Page> {
+/** Opens the page of texts the reads named the documents of, or, with `named` false, of texts an
+ *  older Dispatch answered with no document named; waits until each text has drawn its links
+ *  from its reads, and clears the spies, so a row counts only what its own event sends. */
+async function openPage({ named = true }: { named?: boolean } = {}): Promise<Page> {
+  const texts = textsOf(named);
   const maps: Record<string, ReferenceQuestions> = {
     "doc-d": {
       document: "doc-d",
@@ -197,7 +222,7 @@ async function openPage(): Promise<Page> {
   const client = appClient();
   // The feed starts the scheduler's record of each fetch as it subscribes (`useEventFeed`).
   trackQueryFetches(client);
-  const view = render(<PageView client={client} />);
+  const view = render(<PageView client={client} texts={texts} />);
   const page: Page = {
     client,
     close: () => {
@@ -213,23 +238,24 @@ async function openPage(): Promise<Page> {
   };
   try {
     await tick(200, 10);
-    // The control of every row: the page drew each text's link from a read of its own source,
-    // so a row that counts no call counts it over 50 mounted reads. Each text of D and E links
+    // The control of every row: the page drew each text's link from the reads its texts name,
+    // so a row that counts no call counts it over 50 mounted texts. Each text of D and E links
     // its one `#id`, and no text of F anything.
     expect(linksBySource(view.container), "the page drew each text's #id").toEqual(
       Object.fromEntries(
-        TEXTS.map((source) => [
+        texts.map((source) => [
           source.id,
           source.issue === "CORE-3" ? [] : [`/issues/CORE-1/asks/${SOURCE_ASK}`],
         ])
       )
     );
-    const sources = getReferenceQuestions.mock.calls
-      .map(([kind, id]): string[] => [kind, id])
-      .filter(([kind]) => kind === "comment")
-      .sort(byKindAndId);
-    expect(sources, "the page read the question map of each text's source").toEqual(
-      TEXTS.map((source): string[] => [source.kind, source.id]).sort(byKindAndId)
+    // Texts whose reads named their documents read each document's map once and no source's
+    // binding; texts no read named read each source's binding, then each document's map once.
+    expectCalls(
+      { getReferenceQuestions },
+      named
+        ? DOCUMENT_MAPS
+        : [...texts.map((source): string[] => [source.kind, source.id]), ...DOCUMENT_MAPS]
     );
   } catch (error) {
     page.close();
@@ -368,6 +394,19 @@ for (const row of [
     ],
     title: "an ask event that names no block and no document reads the maps that hold the ask",
   },
+  // A change of who may see a project can change every map the reader holds and which document
+  // each text belongs to: it reads every question-map read the page holds again. A page whose
+  // reads named each text's document holds no source's binding, so that is each document's map;
+  // a page an older Dispatch answered holds each source's binding too, which the change reaches.
+  {
+    event: eventOf(
+      "project.access_changed",
+      { issue: null },
+      { change: "visibility", project: "CORE" }
+    ),
+    expected: DOCUMENT_MAPS,
+    title: "a change of project access reads each document's map again",
+  },
   {
     event: eventOf(
       "project.access_changed",
@@ -375,13 +414,12 @@ for (const row of [
       { change: "visibility", project: "CORE" }
     ),
     expected: [
-      ...TEXTS.map((source): string[] => [source.kind, source.id]),
-      ["artifact", "doc-d"],
-      ["artifact", "doc-e"],
-      ["artifact", "doc-f"],
+      ...textsOf(false).map((source): string[] => [source.kind, source.id]),
+      ...DOCUMENT_MAPS,
     ],
+    named: false,
     title:
-      "a change of project access reads each question-map read again, the read of each source among them",
+      "a change of project access reads each question-map read again, the read of each source a page an older Dispatch answered holds among them",
   },
   // A question block added to another issue's spec: the ask.opened its settlement writes names
   // that spec as the block's document (`block_artifact`), so a page that shows no text bound to
@@ -414,7 +452,7 @@ for (const row of [
   },
 ]) {
   test(row.title, async () => {
-    const page = await openPage();
+    const page = await openPage({ named: "named" in row ? row.named : true });
     try {
       await deliver(page, row.event);
       expectCalls(page, row.expected);

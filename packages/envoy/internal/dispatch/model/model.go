@@ -187,19 +187,46 @@ type Credential struct {
 	// access.CredentialCovers': for a full member's credential, and one that names no person, only
 	// which private projects it reaches; for a restricted member's, every project it reaches.
 	Projects []string
-	// ResultsOnly is a broker-issued token that writes only the results of its project's spec
-	// checks (ciphertoken.ScopeResults): one the secrets broker minted from a result entry for one
-	// CI run, naming a person, one project and the run. The person stays inside the server: a
-	// result, an answer and the access log name the run (SpecCheckRecorder). Dispatch serves it on
-	// the routes whose declaration states ResultsScope (api's routeDecl.ResultsScope) and on
-	// caller-introspection routes. Every other route answers it 403 RESULTS_ONLY_TOKEN
+	// ResultsOnly is a credential that writes only the results of a project's spec checks. Two
+	// credentials set it: a broker-issued token (ciphertoken.ScopeResults) the secrets broker
+	// minted from a result entry for one CI run, naming a person, one project and the run, which
+	// carries CI; and a CI job's own GitHub Actions OIDC token, which Dispatch's results verifier
+	// verified (api's actionsTokenActor), naming no person and no project, which carries Actions.
+	// The person a broker's token names stays inside the server: a result, an answer and the
+	// access log name the run (SpecCheckRecorder). Dispatch serves either on the routes whose
+	// declaration states ResultsScope (api's routeDecl.ResultsScope), and a broker's token on
+	// caller-introspection routes too. Every other route answers it 403 RESULTS_ONLY_TOKEN
 	// (refuseLimitedToken) before anything else the route does. False for every other credential.
 	ResultsOnly bool
-	// CI is the run a ResultsOnly credential was minted for, read whole by the verifier
+	// CI is the run a broker's ResultsOnly credential was minted for, read whole by the verifier
 	// (ciphertoken.Caller.CI, oauthwire.ParseCIRun): what that credential writes is held to the
 	// run's commit, repository and check run, and its stored columns come from this one reading.
-	// Nil for every other credential.
+	// Nil for every other credential, a GitHub Actions token among them.
 	CI *oauthwire.Run
+	// Actions is the run a ResultsOnly credential that is a CI job's own GitHub Actions OIDC
+	// token names, read whole from its verified claims (ActionsRun). What that credential writes
+	// is held to the run's event, workflow, repository, pull request's base and check run by the
+	// results route. Nil for every other credential, a broker's results token among them.
+	Actions *ActionsRun
+}
+
+// ActionsRun is the run a CI job's own GitHub Actions OIDC token names, as Dispatch's results
+// verifier read it from the token's verified claims (api's actionsRunOf): each claim of that name
+// as GitHub writes it, every one of them set but BaseRef, SHA, WorkflowSHA and JobWorkflowSHA 40
+// lowercase hex digits, and ID, Attempt and CheckRun the claims run_id, run_attempt and
+// check_run_id read as positive numbers. WorkflowRef is the token's workflow_ref, the workflow
+// file the run entered through, at the commit WorkflowSHA, and JobWorkflowRef its
+// job_workflow_ref, the file the job is written in, at JobWorkflowSHA, each
+// `<repository>/<path>@<ref>` as GitHub writes them. A reader takes neither as a branch's ref:
+// a pull request's run is on refs/pull/<n>/merge. Whether each names the file the results route
+// takes at the run's own ref is the route's to judge, so the reading refuses no ref. BaseRef is
+// the token's base_ref, which GitHub writes as the name of the pull request's base branch on a
+// pull_request and a pull_request_target run, and empty on a pull_request_review run (run
+// 47834167184), a merge_group run and a schedule run; whether it is the repository's default
+// branch is the route's to judge too, so the reading takes it as it is, empty included.
+type ActionsRun struct {
+	Repository, WorkflowRef, WorkflowSHA, JobWorkflowRef, JobWorkflowSHA, Ref, BaseRef, SHA, EventName, RunnerEnvironment string
+	ID, Attempt, CheckRun                                                                                                 int64
 }
 
 // Holds reports whether the credential holds one scope. A nil Credential holds none, so a
@@ -1983,11 +2010,14 @@ type AttestationSubject struct {
 	Digest map[string]string `json:"digest"`
 }
 
-// SpecCheckPredicate is what a spec check's result says. Dispatch writes every field from the
-// results token or its own read of the run, from GitHub and from the spec files at the commit,
-// except Verdict and Observed, which the job wrote: Check and ProcedureDigest are the check as the
-// files hold it, Test its test part, Job and Leg the name of the run's check run cut at its last
-// " (", Run the run the result was written in, and Recorder who wrote it.
+// SpecCheckPredicate is what a spec check's result says. Dispatch derives it from a broker
+// results token, a job's own verified GitHub Actions token, or its own read of a run, together
+// with GitHub and the spec files, except Verdict and Observed, which the job wrote. Check and
+// ProcedureDigest identify the check in those files, and Test is its test part. A broker-token
+// write and Dispatch's run reader derive Job and Leg through specresults' legacy workflow
+// reading; an own-token write maps the check-run name through checkrunjob.JobOf, after the
+// caller's prefix on a review run, and derives its leg from that mapped job. Run names the run
+// and Recorder identifies the writer.
 type SpecCheckPredicate struct {
 	Project         string            `json:"project"`
 	Check           string            `json:"check"`
@@ -2023,13 +2053,13 @@ type SpecCheckRun struct {
 	RunnerEnvironment string `json:"runner_environment"`
 }
 
-// SpecCheckRecorder is who wrote a result. A result a CI job wrote with its results token (POST
-// /api/v1/projects/{key}/results) names the session of the run's workflow and the broker's
-// principal of it, as the token proved them, and no Read. A result Dispatch wrote from its own read
-// of a CI-results run names that read: the one session every such result carries
-// (specresults.ReadSession), the principal of the run's workflow in the broker's spelling, and
-// Read, the run and attempt read. It names no person: the airlock authenticated a run, or Dispatch
-// read one, and the person a result entry names is the broker's configuration, who ran no test.
+// SpecCheckRecorder is who wrote a result. A broker results-token write names the session and
+// principal that token proved. A job's own GitHub Actions token instead derives them from its
+// verified repository and job workflow: ci-results:<repository>/<path> and
+// workflow-results:<repository>/<path>. Neither carries Read. Dispatch's own read of a CI-results
+// run names specresults.ReadSession, the workflow's principal in the broker's spelling, and Read,
+// the run and attempt read. None names a person: the credential proves a run, or Dispatch reads
+// one; a person named in the broker's configuration ran no test.
 // Read is the one member a release before it does not know, and a reader that knows only Session
 // and Principal reads both on every result.
 type SpecCheckRecorder struct {
@@ -2153,6 +2183,65 @@ type CheckResultRetractedEventPayload struct {
 	CheckBlockID string `json:"check_block_id"`
 	CommitSHA    string `json:"commit_sha"`
 	Reason       string `json:"reason"`
+}
+
+// CheckStateChangedEventType is the event Dispatch appends on a check's issue each time the state
+// of one of its `before_merge` checks at an open head, or at a head an open pull request has left,
+// changes.
+const CheckStateChangedEventType = "check.state_changed"
+
+// CheckStatesActor writes every check.state_changed: a system actor, since the state is what
+// Dispatch computed from the results, not something a person or a session wrote. Broker.Notify is
+// false for a system actor, so the event reaches no inbox; the outbox still publishes it.
+var CheckStatesActor = Actor{Kind: "system", ID: "dispatch-check-states"}
+
+// CheckStateChangedEventPayload is the payload of check.state_changed, appended on the check's
+// issue: the state of one before_merge check at one head, as passStandsOf computed it. The head is
+// open, or one an open pull request has left (a former head): PullRequests names the open pull
+// requests at the head, or that were at it.
+// Check, CheckVersion and State are nil in the set form: the event that tells a head's set of
+// checks when no check's own event tells it (a head with no check, a check removed).
+// CheckArtifactID is nil where the issue has no Verification document.
+type CheckStateChangedEventPayload struct {
+	Issue           string   `json:"issue"`
+	CheckArtifactID *string  `json:"check_artifact_id"`
+	Repo            string   `json:"repo"`
+	Head            string   `json:"head"`
+	PullRequests    []int    `json:"pull_requests"`
+	Checks          []string `json:"checks"`
+	Check           *string  `json:"check"`
+	CheckVersion    *int     `json:"check_version"`
+	State           *string  `json:"state" enum:"yes,no,unknown"`
+	Reason          string   `json:"reason" enum:",fail,no_result,pass_and_fail,read_failed"`
+	Roles           []string `json:"roles"`
+	Results         []string `json:"results"`
+	// CICase is the `ci.case` of a check CI proves at this head ("not_completed" while its run
+	// goes on), "" for every other check: a case where the job ended
+	// (contracts.CheckCICaseJobRecorded, or a conclusion cievidence.Conclusion.Ended takes) or one
+	// of contracts.CheckCICasesNotEnded, the list @legion/contracts' schema closes `ci_case` to. A
+	// struct tag cannot name a constant, so the tag spells the list out, and
+	// TestTheCICaseTagIsContractsList holds it to CHECK_CI_CASES_ENDED of packages/contracts and
+	// contracts.CheckCICasesNotEnded, in their order.
+	CICase string `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started"`
+	// Serial counts the issue's check.state_changed events: 1, 2, 3 and on, one counter for the
+	// issue across all its heads.
+	Serial int64 `json:"serial"`
+}
+
+// MarshalJSON writes each list a writer left nil as [], never null: every reader of the event
+// reads its lists as arrays, and @legion/contracts' schema refuses null for any of them.
+func (payload CheckStateChangedEventPayload) MarshalJSON() ([]byte, error) {
+	type encoded CheckStateChangedEventPayload
+	shape := encoded(payload)
+	if shape.PullRequests == nil {
+		shape.PullRequests = []int{}
+	}
+	for _, list := range []*[]string{&shape.Checks, &shape.Roles, &shape.Results} {
+		if *list == nil {
+			*list = []string{}
+		}
+	}
+	return json.Marshal(shape)
 }
 
 // RoleUndeliveredEventType is the event Dispatch's outbox appends on an event's own owner when its
@@ -2483,6 +2572,9 @@ type Ask struct {
 	// person. Set on ask reads only (inbox rows, ask lists, the ask detail), never on the ask.*
 	// event payloads.
 	WaitingOnPerson string `json:"waiting_on_person,omitempty"`
+	// Scope is the document a reader-specific read named for the ask's texts (TextScope), set on
+	// those reads alone and never written to JSON.
+	Scope TextScope `json:"-"`
 	// Rewrite is the ask's rewrite where one runs, was written or failed (TextRewrite). Set on
 	// ask reads only (api.loadAskReadDetails, api.loadAskEditsAndRewrite), never on the ask.* event
 	// payloads.
@@ -3044,6 +3136,9 @@ type MyReplyReply struct {
 	CreatedAt time.Time  `json:"created_at"`
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 	DeletedBy *Actor     `json:"deleted_by,omitempty"`
+	// NamedDocument names, for the reader, the document a `#id` in FirstLine resolves against:
+	// the reply's own scope, or for an answer the ask's.
+	NamedDocument
 }
 
 // MyReplySession is the agent session an Agent row's thread was sent to: the session's id and the
@@ -3732,6 +3827,78 @@ type CommentDeliveryEventPayload struct {
 	ReplyID   *string `json:"reply_id"`
 }
 
+// TextScope is the document one read named for the `#id`s of one comment's, ask's or message's
+// text, for the reader of that read: the scope refs.ScopeColumn answered beside the text's row,
+// by refs.ScopeOf's rules and that reader's visibility. It is metadata of one answer to one
+// reader, so no stored row, event payload or frame of the bus carries it (`json:"-"` wherever it
+// stands); a read shape writes it as its question_document member (NamedDocument).
+//
+// Written as a member it takes the three states a client reads: absent where no read named it
+// (IsZero, read by `omitzero`), JSON null where the read named none, and the document's id as a
+// string otherwise. It is a comparable value, so a read shape that embeds it compares as it did.
+type TextScope struct {
+	// Named says a read named the text's document, or named none: false on a text no read named
+	// one for, such as the answer of a write or an event payload as it is stored.
+	Named bool
+	// Document is the id of the document, "" where the read named none for its reader.
+	Document string
+}
+
+// ScopeNamed is the scope a read answered for one text: document, the value of a scope column,
+// nil where the column answered none.
+func ScopeNamed(document *string) TextScope {
+	if document == nil {
+		return TextScope{Named: true}
+	}
+	return TextScope{Named: true, Document: *document}
+}
+
+// IsZero reports that no read named the scope, which `omitzero` leaves out of the object.
+func (s TextScope) IsZero() bool {
+	return !s.Named
+}
+
+// MarshalJSON writes a named scope: the document's id, or null where the read named none.
+func (s TextScope) MarshalJSON() ([]byte, error) {
+	if s.Document == "" {
+		return []byte("null"), nil
+	}
+	return json.Marshal(s.Document)
+}
+
+// UnmarshalJSON reads a member a read wrote as named: null is none, a string the document's id.
+// An absent member is never read, so it stays the zero value, not named.
+func (s *TextScope) UnmarshalJSON(data []byte) error {
+	var document *string
+	if err := json.Unmarshal(data, &document); err != nil {
+		return err
+	}
+	*s = ScopeNamed(document)
+	return nil
+}
+
+// JSONSchemaBytes is the schema of the member (the OpenAPI reflector's RawExposer): the
+// document's id or null. Absence is the member's json tag's to say.
+func (TextScope) JSONSchemaBytes() ([]byte, error) {
+	return []byte(`{"type":["string","null"]}`), nil
+}
+
+// NamedDocument is the question_document member of a read shape that carries the text of a
+// comment, an ask or a message: the id of the document a `#id` in that text resolves against for
+// the reader of the read (TextScope), JSON null where it resolves against none for that reader.
+// It is absent where no read named it - a write's answer, and an answer of a build before this
+// member - so its three states are the three a client reads: a document, none, or not named. A
+// read shape embeds it last, so the members before it keep their order.
+type NamedDocument struct {
+	QuestionDocument TextScope `json:"question_document,omitzero"`
+}
+
+// NamedDocumentOf is scope as a read shape writes it: absent where no read named it, null where
+// the read named none, and the document's id otherwise.
+func NamedDocumentOf(scope TextScope) NamedDocument {
+	return NamedDocument{QuestionDocument: scope}
+}
+
 type Comment struct {
 	ID         string  `json:"id"`
 	IssueKey   *string `json:"issue_key"`
@@ -3773,6 +3940,9 @@ type Comment struct {
 	// RepliesToBlock is the node id comments.replies_to_block stores, null for a comment that
 	// names no block; ReplyBlock is read from it, and only for a comment that names one.
 	RepliesToBlock *string `json:"-"`
+	// Scope is the document a reader-specific read named for the comment's body (TextScope), set
+	// on those reads alone and never written to JSON.
+	Scope TextScope `json:"-"`
 }
 
 // ReplyBlock is the block a reply answers: its node id ('<item kind>/<item id>#<block id>') and
@@ -3813,6 +3983,10 @@ type ReplyBlock struct {
 	DeletedBy  *Actor     `json:"deleted_by,omitempty"`
 	Quote      *string    `json:"quote,omitempty"`
 	Occurrence *int       `json:"occurrence,omitempty"`
+	// Scope is the document a reader-specific read named for Text: the scope of the item that
+	// holds the block (TextScope), set on those reads alone and never written to JSON, so no
+	// event payload that carries the block names it.
+	Scope TextScope `json:"-"`
 }
 
 // ItemBlocks is the answer of GET /api/v1/comments/{id}/blocks and GET
@@ -4098,6 +4272,9 @@ type Message struct {
 	// RepliesToBlock is the node id messages.replies_to_block stores, null for a message that
 	// names no block; ReplyBlock is read from it, and only for a message that names one.
 	RepliesToBlock *string `json:"-"`
+	// Scope is the document a reader-specific read named for the message's body (TextScope), set
+	// on those reads alone and never written to JSON.
+	Scope TextScope `json:"-"`
 }
 
 // MessageDelivery records one attempt to reach a live agent with a targeted message.
@@ -4285,14 +4462,17 @@ type MessageWithdrawnEventPayload struct {
 // /api/v2/issues/{key}/handoffs lists it as each row's handoff (api.handoffV2), and POST
 // /api/v2/issues/{key}/handoffs answers it. Phase is a lowercase slug (Legion writes plan,
 // implement, test and review), Version counts from 1 within the issue and phase, and Author is the
-// session that wrote it.
+// session that wrote it. CheckStatesSerial is an optional serial of the issue's
+// check.state_changed events (CheckStateChangedEventPayload.Serial); no route or column sets it,
+// so every handoff omits it.
 type HandoffSummary struct {
-	ID        string    `json:"id"`
-	IssueKey  string    `json:"issue_key"`
-	Phase     string    `json:"phase"`
-	Version   int       `json:"version"`
-	Author    Actor     `json:"author"`
-	CreatedAt time.Time `json:"created_at"`
+	ID                string    `json:"id"`
+	IssueKey          string    `json:"issue_key"`
+	Phase             string    `json:"phase"`
+	Version           int       `json:"version"`
+	Author            Actor     `json:"author"`
+	CreatedAt         time.Time `json:"created_at"`
+	CheckStatesSerial *int64    `json:"check_states_serial,omitempty"`
 }
 
 // Handoff is one phase handoff with its body: Body is the exact text the session sent, one JSON
@@ -4645,6 +4825,12 @@ type GraphNode struct {
 	Visibility     string      `json:"visibility,omitempty" enum:"project,author"`
 	Text           string      `json:"text,omitempty"`
 	Pin            *BlockPin   `json:"pin,omitempty"`
+	// NamedDocument names, on a node of a comment, an ask or a message a read of the graph
+	// resolved for its reader, the document a `#id` in that item's text resolves against for that
+	// reader (refs' node loaders read it beside the node), null where it resolves against none;
+	// on a document's node, the document itself (refs.ScopeOf of a document). A node of any other
+	// kind is no reference source and leaves it out.
+	NamedDocument
 	// Frames is an interaction's frames, each one `frame` value of its node, in sequence, on the
 	// read of the run's own address (refs.Node), and absent for a run that holds none, for a run
 	// at an edge's far end and for every other kind. A run whose answer is withdrawn - a comment
@@ -4667,10 +4853,17 @@ type GraphFrame struct {
 // NodeParent names the node a graph node belongs to: its kind and its node id (an artifact's
 // uuid, an issue's key, a component's `<project>/<id>`), and Ref, its dispatch:// address,
 // absent for a parent that has none (a session, a direct message, a document no project owns).
+// NamedDocument is the document a `#id` in the parent's own text resolves against for the read's
+// reader (refs.ScopeOf of the parent): the parent's id where it is a document, the scope of a
+// comment, an ask or a message parent, which the loader reads beside the node, for a block parent
+// its holder's, since a block's text is its holder's, and null for a parent whose text belongs to
+// no document. A block's excerpt is its parent's text, so a reader of a block node reads the
+// parent's. A parent no reader-specific read named carries none.
 type NodeParent struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
 	Ref  string `json:"ref,omitempty"`
+	NamedDocument
 }
 
 // BlockPin is a block reference pinned to a version of its document (`#b-<id>@v<N>`): the
@@ -4811,6 +5004,15 @@ type Event struct {
 	// filled only for a caller that sent `Dispatch-Trees: 1` and on every /ws/live event frame,
 	// where a browser can set no header.
 	Trees map[string]json.RawMessage `json:"trees,omitempty"`
+	// Scope is the document an HTTP read of an owner's event log named, for its reader, for the
+	// text of the comment, the ask or the message the payload is of (TextScope). It is set on
+	// that read alone and never written to JSON: neither the stored payload nor a frame of the
+	// live feed, which every subscriber shares, names it.
+	Scope TextScope `json:"-"`
+	// QuotedAskScope is, on the same read, the document the question of the ask a comment's event
+	// quotes (CommentEventPayload.AskQuestion) resolves against for that reader, which is the
+	// ask's own scope and may differ from the comment's. Never written to JSON either.
+	QuotedAskScope TextScope `json:"-"`
 }
 
 // EditPrecondition asks Dispatch to apply document operations only against the

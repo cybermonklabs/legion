@@ -720,7 +720,7 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	read := askV2Read{order: "a.created_at, a.id", markOf: include.markOf}
+	read := askV2Read{order: "a.created_at, a.id", markOf: include.markOf, scopeFor: &who}
 	read.where("a.artifact_id = " + read.argument(artifact.ID))
 	if condition := askStateCondition(query.State, false); condition != "" {
 		read.where(condition)
@@ -811,23 +811,27 @@ type artifactCommentsV2Query struct {
 // those of /api/v1's comment lists (commentListRoute), whose bodies for the same document differ.
 const artifactCommentsV2Route = http.MethodGet + " /api/v2/artifacts/{id}/comments"
 
-// artifactCommentsV2ETag is commentListETag for one page of a document's /api/v2 comment list,
-// under a line
-// naming the version, so no validator one version gave matches the other's answer.
-func (s *server) artifactCommentsV2ETag(artifactID string, basis commentListBasis, query pageQuery, trees bool) string {
+// artifactCommentsV2ETag is commentListETag for one page of a document's /api/v2 comment list for
+// who, with who's credential and the scopes of the comments the page answers (readCommentPageBasis,
+// writeReaderScopes), under a line naming the version, so no validator one version gave matches
+// the other's answer.
+func (s *server) artifactCommentsV2ETag(who model.Actor, artifactID string, basis commentListBasis, query pageQuery, trees bool) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nlast_seq=%d\nlimit=%d\noffset=%d\n",
 		artifactID, basis.watermark, basis.lastSeq, query.Limit, query.Offset)
+	writeReaderScopes(hash, who, basis.scopes)
 	return s.listETag(hash, trees)
 }
 
 // listArtifactCommentsV2 answers GET /api/v2/artifacts/{id}/comments: one page of the comment list
 // GET /api/v1/artifacts/{id}/comments answers (answerCommentList), under a validator of its own and
-// kept under the /api/v2 route's own key. At a cut, as /api/v1's list at a cut, it reads no
-// validator, whose counters keep no history, and nothing kept: the page is read every time
-// (answerCommentPageV2).
+// kept under the /api/v2 route's own key, each the caller's own as that list's are. The validator
+// reads the scopes of the page's comments alone (readCommentPageBasis). At a cut, as /api/v1's
+// list at a cut, it reads no validator, whose counters keep no history, and nothing kept: the page
+// is read every time (answerCommentPageV2).
 func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
 		return
 	}
 	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, readsDeleted)
@@ -837,15 +841,15 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	query := v2Query[artifactCommentsV2Query](r).pageQuery
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		s.answerCommentPageV2(w, r, owner, "", query, listAnswerKey{}, false)
+		s.answerCommentPageV2(w, r, who, owner, "", query, listAnswerKey{}, false)
 		return
 	}
-	basis, err := s.readCommentListBasis(r.Context(), owner)
+	basis, err := s.readCommentPageBasis(r.Context(), owner, "", query)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	etag := s.artifactCommentsV2ETag(artifact.ID, basis, query, wantsDisplayTrees(r))
+	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, wantsDisplayTrees(r))
 	if answerNotModified(w, r, etag) {
 		return
 	}
@@ -853,7 +857,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
-	s.answerCommentPageV2(w, r, owner, "", query, kept, basis.ownerHeld)
+	s.answerCommentPageV2(w, r, who, owner, "", query, kept, basis.ownerHeld)
 }
 
 // createArtifactCommentV2 answers POST /api/v2/artifacts/{id}/comments: the comment POST

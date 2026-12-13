@@ -57,8 +57,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"components_reason_tree. The Legion daemon uses exclude=artifacts for its IssueRow read. " +
 			"At a cut the slim read answers the historical issue row too, or 404 ISSUE_NOT_FOUND if the issue " +
 			"was made after the cut; include=legion is refused 400 AS_OF_NOT_SERVED. Undeclared query keys " +
-			"are refused 400 QUERY_KEY_UNKNOWN before any issue lookup. A server that predates exclude names " +
-			"that key in the refusal.",
+			"are refused 400 QUERY_KEY_UNKNOWN when named once or 400 INVALID_QUERY when named more than once, " +
+			"before any issue lookup. A server that predates exclude names that key in the refusal.",
 		Handler:  s.getIssueV2,
 		Resource: "issues", Kind: kindItem, Key: "{key}",
 		Query:    issueReadV2Query{},

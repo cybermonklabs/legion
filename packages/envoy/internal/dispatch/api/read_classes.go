@@ -63,9 +63,10 @@ const (
 	// row of that table names as its successor (applyAsOfPolicy).
 	asOfAnswers
 	// asOfNoHistory is a row that holds no history: it answers the present only, refuses every
-	// as_of 400 AS_OF_NOT_SERVED (asOfGate), or 400 QUERY_KEY_UNKNOWN on a row whose query the
-	// decoder reads, which declares no as_of (asOfGate, apiRoute.decoded). On a read of this
-	// kind, refuseLimitedToken refuses a read-only token that carries a cut with 403
+	// as_of 400 AS_OF_NOT_SERVED (asOfGate) or, on a row whose query the decoder reads, which
+	// declares no as_of (asOfGate, apiRoute.decoded), an as_of named once 400 QUERY_KEY_UNKNOWN
+	// (the decoder) and one named more than once 400 INVALID_QUERY (refuseRepeatedQueryKeys). On a
+	// read of this kind, refuseLimitedToken refuses a read-only token that carries a cut with 403
 	// AS_OF_TOKEN_NOT_SERVED, unless the route is marked for caller introspection.
 	asOfNoHistory
 	// asOfCaller is GET /api/v1/whoami and its /api/v2 successor GET /api/v2/me alone
@@ -383,7 +384,10 @@ func declaredRead(name string) readEntry {
 	if !declared {
 		return readEntry{}
 	}
-	entry := readEntry{Writes: route.Read.Writes, WriteNote: route.Read.WriteNote, AsOf: asOfNoHistory}
+	entry := readEntry{
+		Writes: route.Read.Writes, RefuseReadOnly: route.Read.RefuseReadOnly,
+		WriteNote: route.Read.WriteNote, AsOf: asOfNoHistory,
+	}
 	if route.Read.AsOf == asOfCaller {
 		entry.AsOf = asOfCaller
 	}

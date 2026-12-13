@@ -19,6 +19,9 @@ type MyAnswerReply struct {
 	EditedAt  *time.Time   `json:"edited_at,omitempty"`
 	DeletedAt *time.Time   `json:"deleted_at,omitempty"`
 	DeletedBy *model.Actor `json:"deleted_by,omitempty"`
+	// NamedDocument names, for the reader, the document a `#id` in the reply's body resolves
+	// against: the reply's own scope, which may differ from its ask's.
+	model.NamedDocument
 }
 
 // MyAnswerRow is one row of a person's answer history: an answer or an ask reply, with the issue
@@ -42,6 +45,9 @@ type MyAnswerRow struct {
 	Reply        *MyAnswerReply     `json:"reply,omitempty"`
 	Project      string             `json:"project,omitempty"`
 	Root         string             `json:"root,omitempty"`
+	// NamedDocument names, for the reader, the document a `#id` in the ask's question, its
+	// chosen labels and the answer's text resolves against: the ask's scope.
+	model.NamedDocument
 }
 
 // MyAnswersResponse is a page of the caller's answers and ask replies.
