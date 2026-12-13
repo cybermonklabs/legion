@@ -83,6 +83,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-openapi-document.sh](docs/dispatch-openapi-document.md)
 
+## [markdown-writers-keep-lists.sh](docs/markdown-writers-keep-lists.md)
+
 ## [dispatch-two-builds.sh](docs/dispatch-two-builds.md)
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
@@ -165,6 +167,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [parent-waits.sh](docs/parent-waits.md)
 
+## [held-merge-close.sh](docs/held-merge-close.md)
+
 ## [approved-version-news.sh](docs/approved-version-news.md)
 
 ### [Part one](docs/approved-version-news.md#part-one)
@@ -184,6 +188,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [issue-create-clients.sh](docs/issue-create-clients.md)
 
 ## [step-records.sh](docs/step-records.md)
+
+## [plan-roles.sh](docs/plan-roles.md)
 
 ## [step-records-read.sh](docs/step-records-read.md)
 

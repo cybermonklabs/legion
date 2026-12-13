@@ -836,7 +836,7 @@ func (r *adoptionDeliveryLive) wantImplementersAt(assertion, after string, app a
 // role's App (appauth.AppRoleFor) as the proof's token stand-in mints it (idleRigAppTokens).
 func (r *adoptionDeliveryLive) appIdentity(role claim.Role) appauth.GitIdentity {
 	r.t.Helper()
-	app, err := appauth.AppRoleFor(role, nil)
+	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
 	if err != nil {
 		r.t.Fatal(err)
 	}

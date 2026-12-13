@@ -1308,10 +1308,11 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// Nor is a claim whose every `legion` call this daemon refuses for a stale plugin handed its
 	// task: it waits for the process the refresh lane's relaunch starts (staleRefusesClaim). It is
 	// asked below the three above and below the question of whether there is a task at all,
-	// because it is the costliest of the four — Deps.NoPluginInstall reads the daemon's
-	// configuration — and every send of a claim holding nothing would otherwise pay for it. The
-	// hold is told once per delivery, the first time it keeps that delivery back.
-	if m.staleRefusesClaim() {
+	// because it is the costliest of the four: under Kubernetes, for a claim its cheap terms find
+	// stale, Deps.NoPluginInstall reads the plan of the claim's issue from the daemon's store, and
+	// every send of a claim holding nothing would otherwise pay for it. The hold is told once per
+	// delivery, the first time it keeps that delivery back.
+	if m.staleRefusesClaim(ctx) {
 		if m.staleHeldDelivery != p.ID {
 			m.staleHeldDelivery = p.ID
 			m.log.Info("supervise: the process speaks another plugin contract, so this daemon refuses its every legion call; the task waits for the process the refresh lane's relaunch starts",
