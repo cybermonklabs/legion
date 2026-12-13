@@ -160,10 +160,9 @@ wait_for_port() {
   return 1
 }
 
-# wait_for_line waits up to 180s for a file to hold a line.
 wait_for_line() {
-  local file="$1" line="$2" pid="$3" waited=0
-  while ((waited < 180)); do
+  local file="$1" line="$2" pid="$3" waited=0 limit="${4:-180}"
+  while ((waited < limit)); do
     grep -q "$line" "$file" && return 0
     kill -0 "$pid" 2>/dev/null || break
     sleep 1
@@ -175,19 +174,18 @@ wait_for_line() {
 }
 
 # ───── the bus ─────────────────────────────────────────────────────────────
-# The nats-server is installed, then started as a process of this run's own, so the pid the trap
-# stops is the server's: a `go run` would leave its server running when it is stopped.
+# Dispatch checks the stream but never provisions it; the repository's test bus does both.
 nats_port="$(free_port)"
 nats_url="nats://127.0.0.1:$nats_port"
-if (cd "$workspace/packages/envoy" && GOBIN="$work/bin" GOFLAGS=-p=1 GOMAXPROCS=1 \
-  go install github.com/nats-io/nats-server/v2@v2.15.1) >"$work/nats-install.log" 2>&1; then
-  "$work/bin/nats-server" -js -p "$nats_port" -sd "$work/nats" >"$work/nats.log" 2>&1 &
+if (cd "$workspace/packages/envoy" && GOFLAGS=-p=1 GOMAXPROCS=1 \
+  go build -o "$work/natsd" ./internal/testnats/cmd/natsd) >"$work/nats-build.log" 2>&1; then
+  "$work/natsd" -a 127.0.0.1 -envoy-stream -js -p "$nats_port" -sd "$work/nats" >"$work/nats.log" 2>&1 &
   nats_pid=$!
 fi
-if [[ -n "$nats_pid" ]] && wait_for_port "$nats_port" 120; then
-  pass "a nats-server -js is listening on $nats_url, so the outbox publishes and the census counts what it reached"
+if [[ -n "$nats_pid" ]] && wait_for_line "$work/nats.log" 'natsd: provisioned ENVOY_NOTIFICATIONS' "$nats_pid" 120; then
+  pass "a nats-server -js is listening on $nats_url with ENVOY_NOTIFICATIONS provisioned, so the outbox publishes and the census counts what it reached"
 else
-  fail "no nats-server listened on $nats_url within 120 s: $(tail -5 "$work/nats-install.log" "$work/nats.log" 2>/dev/null)"
+  fail "no nats-server provisioned ENVOY_NOTIFICATIONS on $nats_url within 120 s: $(tail -5 "$work/nats-build.log" "$work/nats.log" 2>/dev/null)"
 fi
 
 # ───── the stand-in Envoy listener ─────────────────────────────────────────
