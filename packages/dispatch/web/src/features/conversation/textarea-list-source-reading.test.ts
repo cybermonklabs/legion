@@ -22,9 +22,9 @@ function alternating(units: number): string {
   return `- a\n${lines.join("\n")}\n- Last ${crypto.randomUUID()}`;
 }
 
-function quotedCascade(units: number): string {
+function quotedCascade(units: number, salt = ""): string {
   const lines = Array.from({ length: units }, () => ">   - -\n>    a");
-  return `> - a\n${lines.join("\n")}\n>* a\n\t- 1.\n>     + a\n>         +`;
+  return `> - a${salt === "" ? "" : ` ${salt}`}\n${lines.join("\n")}\n>* a\n\t- 1.\n>     + a\n>         +`;
 }
 
 function indentedLazyPrefix(units: number): string {
@@ -122,10 +122,10 @@ for (const key of ["Enter", "Tab"] as const) {
     press(alternating(2), "Enter");
     press(alternating(2), "Tab");
     const reads = [10, 20, 40].map((units) => {
-      const text = `${quotedCascade(units)}\n- Last ${crypto.randomUUID()}`;
+      const text = quotedCascade(units, crypto.randomUUID());
       const count = wholeReads(text, key);
       expect(chainLines(text)).toEqual(Array.from({ length: units }, (_, index) => index * 2 + 2));
-      expect(itemReadings(boxBlocks(text)).slice(-3, -1)).toEqual([
+      expect(itemReadings(boxBlocks(text)).slice(-2)).toEqual([
         ["a\n- 1.", null, 1],
         ["a\n+", "a\n- 1.", 2],
       ]);
