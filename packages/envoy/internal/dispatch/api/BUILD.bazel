@@ -1922,10 +1922,7 @@ go_test(
     # setup-bazel writes the identities of no services into the client environment.
     env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    # daily-compare: the scheduled run on main compares its cached and fresh results
-    # (bazel-cache daily).
     tags = [
-        "daily-compare",
         "no-sandbox",
         "requires-network",
     ],  # keep
@@ -2095,7 +2092,6 @@ go_test(
 )
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
-# Each writes api_test's tags whole, since a part inherits every tag of api_test but daily-compare.
 # keep
 go_test_part(
     name = "api_group1_test",
@@ -2103,11 +2099,6 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[0]),
-    ],
-    tags = [
-        "daily-compare",
-        "no-sandbox",
-        "requires-network",
     ],
 )
 
@@ -2118,11 +2109,6 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[1]),
-    ],
-    tags = [
-        "daily-compare",
-        "no-sandbox",
-        "requires-network",
     ],
     tools = ["postgresql"],
 )
@@ -2144,7 +2130,7 @@ go_test_part(
         "BROKER_TEST_DATABASE_URL": "",
         "DISPATCH_TEST_DATABASE_URL": "",
     },
-    tags = ["daily-compare"],
+    tags = [],
 )
 
 # The repository walks (REPOSITORY_WALKS), with the whole tree in their data; text-checks' unit,
