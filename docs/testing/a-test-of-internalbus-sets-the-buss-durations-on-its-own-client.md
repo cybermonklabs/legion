@@ -15,6 +15,16 @@ It witnesses every required grace timer at the fake's current time plus `ConnLoc
 A stored-publish row that drives its acknowledgement deadline before its read grace uses separate fakes for those clocks.
 A test that releases a held read and needs its answer keeps the clock held until the read answers.
 
+A copied-bucket test keeps the operator's raw connection instead of substituting a bus client to control time.
+For a nil-owned handle, each `OpenKeyValue` or `ReadStreamState` operation takes its own `withWaitClock` context.
+This fallback reaches only the request bounds in `wrapKeyValue` and `KeyValue.ReadStreamState`.
+A nonnil owner always keeps its clock, including its default real clock.
+The bound stays `ownBucketReadTimeout()`: ten seconds by default, or the owner's configured value, even when the parent has a later deadline.
+`clock.WithShownTimeout` preserves SDK-visible deadlines and parent cancellation and releases the timeout when the request returns.
+No opening context or clock is retained on the handle, so a later raw state read needs its own clock-carrying context.
+Exported `WrapKeyValue` supplies `context.Background()` and keeps its existing clock selection.
+The handle-open proof uses raw `OpenKeyValue`, lets its legacy lookup answer, then holds its modern one-send request so a retry or outer guard cannot hide the request bound.
+
 `WithClock` also runs `firstStreamSubjectsRead`, the initial two-second subjects read of a client that owns no stream, and the later judgement request made by `startRereadLocked`.
 Both use `readDeployedSubjectsOnClock`; constructor reads include the foreground constructor and the background hook (`readDeployedSubjectsUntilRead`), whose context still cancels the read.
 The judgement's request timeout is `subjectsRereadWait()`, armed only after the worker's `conn.Status()` connection-lock wait returns.
@@ -221,12 +231,14 @@ These are the only rows that set the option:
 
 - `TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish/after_Drain_has_taken_its_last`
 
+- `TestADrainHookWaitingOnAReadOfItsStreamHoldsBackNoOtherHook`
+
 The connection-drain row of `TestADrainsDeadlineRunsOnItsClientsClock` still ends at the outer deadline on its fake clock.
 
 No option sets the flush of a subscription's drain: nats.go's `checkDrained` flushes with its own fixed 10 s (`nc.Flush()`, nats.go v1.55.0 `nats.go:5516` and `:6162-6164`).
 The rows whose verdict needs that flush to end, `TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery` and `TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound`, wait it out through `testwait`, and no verdict reads how long it took.
 
-The fixed final connection-drain flush remains only in these two rows:
+These two watcher-drain rows keep the fixed final connection-drain flush:
 
 - `TestADrainEndsTheKVWatchersBeforeTheConnection/consumer_present`
 
@@ -235,7 +247,7 @@ The fixed final connection-drain flush remains only in these two rows:
 In nats.go v1.55.0, `drainConnection` calls `nc.FlushTimeout(5 * time.Second)` after draining its subscriptions.
 No option reaches that fixed five-second flush.
 
-The fixed watcher-delete wait remains only in these four rows:
+These four rows keep the fixed watcher-delete wait:
 
 - `TestADrainEndsTheKVWatchersBeforeTheConnection/consumer_present`
 
@@ -252,9 +264,22 @@ The bus's `WithRequestWait` does not reach that context.
 These exceptions cover only the specified waits in the named rows.
 They change no log, consumer-state, fake-clock or error assertion, and no verdict reads elapsed time.
 A real-clock read may seed a row's fake clock, but the row still judges its drain on that fake.
-If a fixed bound ends a run, the preserved assertions fail and show what the row read.
+Errors of these five-second operations remain visible to the original assertions and are not suppressed or retried.
 On a nats.go upgrade, re-read these paths.
 These exceptions add no check.
+
+`TestADrainHookWaitingOnAReadOfItsStreamHoldsBackNoOtherHook` separately keeps three fixed nats.go v1.55.0 waits.
+Its watcher deletes follow `watcher.Stop` through `deleteConsumer` to legacy `DeleteConsumer`, whose request waits five seconds because `legacyJetStream` supplies no `MaxWait`.
+Its response-mux subscription drains through `checkDrained`, `nc.Flush()` and `FlushTimeout(10 * time.Second)`.
+Its final connection flush is `drainConnection`'s `FlushTimeout(5 * time.Second)` before Close.
+The response-mux flush discards its error, so expiry of that ten-second wait need not fail the row.
+The watcher-delete and final-flush errors remain visible to the no-WARN/ERROR oracle; a nil `Drain` return alone is insufficient.
+The client's fake stays stationary, including at the shared give-up, and owns the outer Drain deadline.
+The original consumer-disappearance, concurrent-hook, read-release and hook-before-native-drain assertions, end counts and both worker joins stay in place.
+No verdict reads elapsed time, and none of these errors is suppressed or retried to obtain a pass.
+This permission covers only these three waits in this row, not the conditional pending-message poll, SDK liveness/reset, inactive deletion or other setup and retry paths.
+Configurable native limits and watcher and keeper clocks keep their separate ownership and source records.
+Re-read the scenario and SDK paths when the dependency changes.
 
 A client whose requests, start, bucket reads, core subscriptions and stored writes the test needs answered takes its waits through `answered` (`bus.Answered`).
 With a test give-up, `answered` samples the time left once for its request wait, start guard, bucket-read bound and core subscription-confirmation wait.

@@ -466,6 +466,7 @@ func TestARoleReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testi
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
+	CreateCopiedBucketsOn(client.Connection())
 	js := client.JS()
 	t.Cleanup(func() { _ = js.DeleteKeyValue(RoleClaimBucket) })
 	if _, err := EnsureKeyValue(t.Context(), client.Connection(), js, &nats.KeyValueConfig{Bucket: RoleClaimBucket, Storage: nats.MemoryStorage}); err != nil {
@@ -532,6 +533,7 @@ func TestALeaderReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *tes
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
+	CreateCopiedBucketsOn(client.Connection())
 	js := client.JS()
 	t.Cleanup(func() { _ = js.DeleteKeyValue(RoleClaimBucket) })
 	if _, err := EnsureKeyValue(t.Context(), client.Connection(), js, &nats.KeyValueConfig{Bucket: RoleClaimBucket, Storage: nats.MemoryStorage}); err != nil {

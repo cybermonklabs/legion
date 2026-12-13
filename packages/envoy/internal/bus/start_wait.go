@@ -94,15 +94,13 @@ func hangGuard(ctx context.Context, guard time.Duration) (context.Context, conte
 	return waitClockOf(ctx).WithTimeoutCause(ctx, guard, fmt.Errorf("%w after %s: %w", errHangGuard, guard, context.DeadlineExceeded))
 }
 
-// waitClockKey is the context key of the clock a start's own waits on the cluster arm on
-// (withWaitClock): its hang guard (hangGuard) and the limit of each read of its run of reads
-// (withReadLimit, limitedRead).
+// waitClockKey carries a caller's clock across helpers without a Client argument.
 type waitClockKey struct{}
 
-// withWaitClock is ctx carrying c as the clock the waits made under it arm their hang guard and
-// their run of reads on: the clock of the client whose connection they wait on (WithClock), which
-// EnsureKeyValue and SetKeyValueMaxAge find through the connection (clockOwning), and the client's
-// stream ensure and its keeper's passes through the client.
+// withWaitClock carries a start's clock for its hang guard and read limits; EnsureKeyValue and
+// SetKeyValueMaxAge install their connection owner's clock. A raw operator connection has no
+// owner, so its handle-open and state-read request contexts supply the clock without registering a
+// client or retaining that context on the returned handle.
 func withWaitClock(ctx context.Context, c clock.Clock) context.Context {
 	return context.WithValue(ctx, waitClockKey{}, c)
 }
@@ -567,7 +565,7 @@ func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, e
 // Its callers are the reads a start makes: EnsureKeyValue's lookup, its read of a found bucket's
 // stream and its handle open (wrapKeyValue), the stream ensure's read (ensureStreamWithConfig),
 // SetKeyValueMaxAge's read and updateStream's read after an update that drew no answer; and the
-// keeper's first read of the stream (keepStream) and of each bucket it raises (raiseReplicas).
+// keeper's first read of the stream (keepStream) and of each bucket it raises (readBucketStream).
 func readAgain[T any](ctx context.Context, logger *slog.Logger, request string, limit *readLimit, read func() (T, error)) (T, error) {
 	return sentAgain(ctx, logger, request, func() (T, error) {
 		value, wait, answered, err := limitedRead(ctx, limit, read)

@@ -6,6 +6,8 @@ body: |-
   Initial subjects reads and later judgement requests use the same client clock, with the judgement's request budget beginning after its connection-lock wait.
   Fresh session-consumer creates use the same client clock for reservation age and the create context's remaining budget, while preserving parent cancellation and a reported deadline.
   An omitted create-context factory keeps the native real-clock behavior and existing reservation lifetime.
+  Raw copied-bucket handle opens and stream-state reads use the calling operation's clock when no client owns the connection, retaining the default request duration and parent cancellation.
+  An owning client always retains its own clock, and handles retain no caller context.
   Tests can set `WithDrainTimeout` on a client's first and replacement connections, or on `Dial`'s connection, without changing the bus's outer drain deadline.
   Omitted and nonpositive values keep nats.go's 30-second drain timeout.
   Bus test helpers compile together with the `odatrace` forced-order tests.

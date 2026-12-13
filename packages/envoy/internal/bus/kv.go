@@ -213,7 +213,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	// The open is one STREAM.INFO of the bucket's stream, read for the server's refusal as every
 	// request of a start is (refusedBy): the jetstream API has no context to wrap, so the send is.
 	open := func() (jetstream.KeyValue, error) {
-		ctx, cancel := clock.WithShownTimeout(owner.ownClock(), ctx, owner.ownBucketReadTimeout())
+		ctx, cancel := clock.WithShownTimeout(keyValueRequestClock(ctx, owner), ctx, owner.ownBucketReadTimeout())
 		defer cancel()
 		return refusedBy(owner, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, func() (jetstream.KeyValue, error) {
 			return js.KeyValue(ctx, kv.Bucket())
@@ -233,6 +233,14 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), Reconnecting(err))
 	}
 	return KeyValue{legacy: kv, watch: watch, streams: js, owner: owner}, nil
+}
+
+// A caller's clock must not replace the default clock of an owning client.
+func keyValueRequestClock(ctx context.Context, owner *Client) clock.Clock {
+	if owner != nil {
+		return owner.ownClock()
+	}
+	return waitClockOf(ctx)
 }
 
 // NewKeyValue pairs kv with watch, a jetstream handle of the same bucket, and streams, the jetstream
@@ -1532,7 +1540,7 @@ type StreamState struct {
 // own reads, however short, so this read bounds itself. A stream that is gone is
 // nats.ErrStreamNotFound, however the jetstream package names it.
 func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
-	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
+	ctx, cancel := clock.WithShownTimeout(keyValueRequestClock(ctx, kv.owner), ctx, kv.owner.ownBucketReadTimeout())
 	defer cancel()
 	stream, err := refusedOn(kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, func() (jetstream.Stream, error) {
 		return kv.streams.Stream(ctx, "KV_"+kv.Bucket())
