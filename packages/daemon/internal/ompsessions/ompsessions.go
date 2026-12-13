@@ -10,8 +10,10 @@
 // offset order. Legion reads it to hold a resume to a session the table holds (Written, the role
 // launcher's check) and to find the file of a session named by its id alone (FindByID, the same
 // launcher's lookup), seeds it once from the files sessions were kept in before (Import,
-// `legion sessions import`), and keeps a Claude Code session's files in it as Oh My Pi's own writes
-// would (Append and Replace, the role launcher's, which no Oh My Pi runs beside).
+// `legion sessions import`), keeps a Claude Code session's files in it as Oh My Pi's own writes
+// would (Append and Replace, the role launcher's, which no Oh My Pi runs beside), and keeps a
+// Claude Code bridge's journal in it, a row at the journal's path that the bridge writes and the
+// role launcher restores (JournalStore, journal.go).
 //
 // Titles, Describe and DescribeFile read session metadata from the table, content and files.
 //

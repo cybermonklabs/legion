@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -199,6 +200,59 @@ func TestAClaudeResumeRestoresBeforeTheChildStartsAndNeverShortensALongerFile(t 
 				t.Errorf("the child found the transcript %q at its start, want %q", got, tc.want)
 			}
 			c.awaitRow(c.transcript, tc.want)
+			c.stop(uint64(generation + 1))
+		})
+	}
+}
+
+// A Claude Code resume restores the bridge's journal from the row its store keeps before the
+// child starts, as it restores the session's own files: a file the pod's disk lost, or an older
+// copy the row extends, is written, owner-only in an owner-only directory. A file the row is no
+// prefix of holds lines the store has not confirmed, or another rewrite of the journal, which the
+// bridge joins with the row by seq; it is left as it is.
+func TestAClaudeResumeRestoresTheBridgeJournalOverAMissingOrOlderFile(t *testing.T) {
+	t.Parallel()
+	c := newClaudeRig(t, Config{})
+	journal := claudebridge.JournalPath(c.configDir, claudeSession)
+	store, err := ompsessions.OpenJournalStore([]string{ompsessions.StorageVariable + "=" + ompsessions.SQLStorage,
+		ompsessions.DSNFileVariable + "=" + c.dsnFile}, journal)
+	if err != nil || store == nil {
+		t.Fatalf("OpenJournalStore = %v, %v", store, err)
+	}
+	first, second := "{\"seq\":1,\"kind\":\"handover\"}\n", "{\"seq\":2,\"kind\":\"take\"}\n"
+	if err := store.Append(context.Background(), []byte(first+second)); err != nil {
+		t.Fatal(err)
+	}
+	c.seed(c.transcript, "{\"n\":1}\n", time.Now())
+	unconfirmed := first + second + "{\"seq\":3,\"kind\":\"owed\"}\n"
+	for generation, tc := range []struct {
+		name, local, want string
+	}{
+		{"a lost disk", "", first + second},
+		{"an older copy the row extends", first, first + second},
+		{"lines the store has not confirmed", unconfirmed, unconfirmed},
+		{"another rewrite of the journal", second, second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_ = os.RemoveAll(filepath.Dir(journal))
+			if tc.local != "" {
+				write(t, journal, tc.local, time.Now())
+			}
+			told := filepath.Join(t.TempDir(), "seen")
+			c.launch(uint64(generation+1), seeing(journal, told), true)
+			if got := seen(t, told); got != tc.want {
+				t.Errorf("the child found the journal %q at its start, want %q", got, tc.want)
+			}
+			if tc.local == "" {
+				for path, want := range map[string]os.FileMode{journal: 0o600, filepath.Dir(journal): 0o700} {
+					info, err := os.Stat(path)
+					if err != nil {
+						t.Error(err)
+					} else if info.Mode().Perm() != want {
+						t.Errorf("%s restored with mode %v, want %v", path, info.Mode().Perm(), want)
+					}
+				}
+			}
 			c.stop(uint64(generation + 1))
 		})
 	}
