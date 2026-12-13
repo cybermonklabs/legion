@@ -127,9 +127,10 @@ const PLAN_ROLE_BLOCK =
 
 /**
  * Stores `PLAN_ROLE_BLOCK` as CORE's document "Typed blocks". This build reads plan_role and
- * creates it only from block schema version 16 (blocks.json), so the document's write is refused
- * first, 400 INVALID_MARKDOWN. The store then creates plan_role from this build's version
- * (`makeStagedTypeCreatable`), and once the server serves that schema the write is taken.
+ * creates it only from a block schema version later than its own (blocks.json's creatable_since,
+ * `shippedStagedCreatableSince`), so the document's write is refused first, 400 INVALID_MARKDOWN.
+ * The store then creates plan_role from this build's version (`makeStagedTypeCreatable`), and once
+ * the server serves that schema the write is taken.
  */
 async function createPlanRoleDocument(): Promise<void> {
   const refused = await fetch(new URL("/api/v1/projects/CORE/artifacts", baseUrl), {
