@@ -566,9 +566,9 @@ func (s *footnoteSlot) Dump(source []byte, level int) { ast.DumpHelper(s, source
 // document's level, where goldmark puts the list it gathers definitions in when it closes the first
 // one: a list put inside a definition would leave the document with the definition that holds it,
 // and goldmark reads no text in blocks outside the document. That list goes ahead of the blocks
-// written, where no check of the block before another (interruptsOpenBlock) meets it while the
-// document parses: goldmark put it at the document's end, between the blocks written before and
-// after the definition closed.
+// written, where no check of the block before another (interruptsOpenBlock, heldByIndentedCode)
+// meets it while the document parses: goldmark put it at the document's end, between the blocks
+// written before and after the definition closed.
 func (p footnoteDefinitionParser) Close(node ast.Node, reader gmtext.Reader, pc parser.Context) {
 	slot := &footnoteSlot{definition: node}
 	node.Parent().InsertBefore(node.Parent(), node, slot)

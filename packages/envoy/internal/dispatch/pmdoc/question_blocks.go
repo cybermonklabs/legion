@@ -40,9 +40,10 @@ type QuestionBlock struct {
 //     nine digits and `.` or `)`) followed by a space, a tab or the line's end, or a footnote label
 //     (footnoteLabelEnd). Every space and tab after a label belongs to it.
 //   - An empty list item, or one numbered other than 1, opens no list where it would interrupt a
-//     paragraph, or a block that the browser editor's parser holds open (interruptsOpenBlock).
+//     paragraph (interruptsOpenBlock); indented code before it holds none of that rule.
 //   - A list stays open at a line that reaches its empty last item's content column, with no blank
-//     line before it (emptyItemGuard).
+//     line before it, and an outer list past an empty item nested in it and a blank line only where
+//     the empty item's list opened after indented code (emptyItemGuard).
 //   - A fence is three or more backticks or tildes, and a backtick fence's info string holds no
 //     backtick. A run of the same character at least as long closes it, within three columns of its
 //     containers and with only spaces and tabs after it. A container that ends ends the fence in it.
@@ -117,6 +118,9 @@ type blockScan struct {
 	// emptyItemWithBlankLines is goldmark's emptyListItemWithBlankLines, and skipList its
 	// skipListParserKey: a list item closed at a sibling's marker.
 	emptyItemWithBlankLines, skipList bool
+	// emptyItemPastCode is whether the list whose empty item set emptyItemWithBlankLines last is,
+	// or lies inside, a list opened past indented code (emptyItemPastCodeKey).
+	emptyItemPastCode bool
 	// unclosedFrontMatter is that the markdown opens with a front-matter opener that no later line
 	// closes (frontMatterEnd).
 	unclosedFrontMatter bool
@@ -169,6 +173,9 @@ type scanBlock struct {
 	// offset is the columns a list item's content stands past its container's, or a typed block's
 	// opening line, which it takes off its lines.
 	offset int
+	// pastCode is that a list opened where indented code was the open construct
+	// (heldByIndentedCode), as emptyItemGuard marks it (pastCodeAttr).
+	pastCode bool
 }
 
 // scanContinuation is what a block's continuation does with a line, as goldmark's State.
@@ -454,8 +461,8 @@ func (scan *blockScan) openBlock(parent *scanBlock, line *scanLine, width, at in
 
 // openList is the list line opens inside parent, nil where it opens none: goldmark's list parser,
 // held off an empty item, or one numbered other than a lone `1`, that would interrupt a paragraph
-// or an indented code block (emptyItemGuard, stricter than goldmark, which lets `01.`
-// interrupt a paragraph and anything interrupt code). last is the block opened last.
+// (emptyItemGuard, stricter than goldmark, which lets `01.` interrupt a paragraph). last is the
+// block opened last.
 func (scan *blockScan) openList(parent *scanBlock, line *scanLine, last *scanBlock) *scanBlock {
 	if last != nil && last.kind == scanList || scan.skipList {
 		scan.skipList = false
@@ -465,14 +472,17 @@ func (scan *blockScan) openList(parent *scanBlock, line *scanLine, last *scanBlo
 	if !ok || scan.frontMatterHolds(parent) {
 		return nil
 	}
+	pastCode := false
 	if marker.empty || marker.number != "" && marker.number != "1" {
 		if last != nil && last.kind == scanParagraph && last.parent == parent || scan.interruptsOpenBlock(parent) {
 			return nil
 		}
+		pastCode = scan.heldByIndentedCode(parent)
 	}
 	scan.emptyItemWithBlankLines = false
 	list := scan.block(scanList, parent)
 	list.char = marker.char
+	list.pastCode = pastCode
 	return list
 }
 
@@ -565,12 +575,9 @@ func (scan *blockScan) record(attrs BlockValues) {
 }
 
 // interruptsOpenBlock is the package's interruptsOpenBlock for the scan: whether a list opening in
-// parent interrupts a block the browser editor's parser holds open there, other than a paragraph
-// parent holds: a paragraph that ends on the line before, reached across the containers the line
-// opens first and forming no table, or an indented code block with only blank lines after it,
-// unless that code stands right after a list, or right after a quote with no blank line between
-// them. Where the code is parent's own last block, a line of quote markers after it leaves it open
-// too.
+// parent interrupts a paragraph the browser editor's parser holds open there, other than one parent
+// holds: a paragraph that ends on the line before, reached across the containers the line opens
+// first and forming no table.
 func (scan *blockScan) interruptsOpenBlock(parent *scanBlock) bool {
 	previous := parent.last
 	opensContainers := previous == nil
@@ -583,16 +590,41 @@ func (scan *blockScan) interruptsOpenBlock(parent *scanBlock) bool {
 	switch previous.kind {
 	case scanParagraph:
 		return opensContainers && !previous.table && scan.index-previous.lastLine <= 1
-	case scanCode:
-		if before := previous.previous; before != nil && (before.kind == scanList || before.kind == scanQuote && !previous.blankBefore) {
+	}
+	return false
+}
+
+// heldByIndentedCode is the package's heldByIndentedCode for the scan: whether a list opening in
+// parent opens where an indented code block with only blank lines after it is still the open
+// construct, unless that code stands right after a list, or right after a quote with no blank line
+// between them; where the code is parent's own last block, a line of quote markers after it leaves
+// it open too.
+func (scan *blockScan) heldByIndentedCode(parent *scanBlock) bool {
+	previous := parent.last
+	opensContainers := previous == nil
+	for node := parent; previous == nil && node != nil && node.kind != scanDocument; node = node.parent {
+		previous = node.previous
+	}
+	if previous == nil || previous.kind != scanCode {
+		return false
+	}
+	if before := previous.previous; before != nil && (before.kind == scanList || before.kind == scanQuote && !previous.blankBefore) {
+		return false
+	}
+	for _, row := range scan.lines[previous.lastLine+1 : scan.index] {
+		if !blankText(row) && (opensContainers || strings.Trim(row, " \t>") != "") {
 			return false
 		}
-		for _, row := range scan.lines[previous.lastLine+1 : scan.index] {
-			if !blankText(row) && (opensContainers || strings.Trim(row, " \t>") != "") {
-				return false
-			}
+	}
+	return true
+}
+
+// insidePastCodeScan reports whether list is, or lies inside, a list opened past indented code.
+func insidePastCodeScan(list *scanBlock) bool {
+	for block := list; block != nil; block = block.parent {
+		if block.kind == scanList && block.pastCode {
+			return true
 		}
-		return true
 	}
 	return false
 }
@@ -661,6 +693,7 @@ func (scan *blockScan) continueList(list *scanBlock, line *scanLine) scanContinu
 	if line.blank() {
 		if last == nil || last.children == 0 {
 			scan.emptyItemWithBlankLines = true
+			scan.emptyItemPastCode = insidePastCodeScan(list)
 		}
 		return scanChildren
 	}
@@ -703,8 +736,10 @@ func (scan *blockScan) continueListAt(list *scanBlock, line *scanLine, width, at
 	if lastIsEmpty && width < offset {
 		return scanClose
 	}
-	// Content cannot follow an empty item and blank lines in the same list.
-	if scan.emptyItemWithBlankLines {
+	// Content cannot follow an empty item and blank lines in the same list. The flag is the whole
+	// scan's, as goldmark's is, and emptyItemGuard keeps an outer list open past it only where the
+	// empty item's list opened past indented code (emptyItemPastCode).
+	if scan.emptyItemWithBlankLines && (lastIsEmpty || !scan.emptyItemPastCode) {
 		return scanClose
 	}
 	return scanChildren

@@ -76,9 +76,11 @@ export interface AskBlockLines<F extends TypedOpenerFrame> {
  *   nine digits and `.` or `)`) followed by a space, a tab or the line's end, or a footnote label
  *   (footnoteLabelEnd). Every space and tab after a label belongs to it.
  * - An empty list item, or one numbered other than 1, opens no list where it would interrupt a
- *   paragraph, or a block that the browser editor's parser holds open (interruptsOpenBlock).
+ *   paragraph (interruptsOpenBlock); indented code before it holds none of that rule.
  * - A list stays open at a line that reaches its empty last item's content column, where the line
- *   before it holds more than spaces, tabs and `>` (pmdoc's emptyItemGuard, continueList).
+ *   before it holds more than spaces, tabs and `>`, and an outer list past an empty item nested in
+ *   it and a blank line only where the empty item's list opened after indented code (pmdoc's
+ *   emptyItemGuard, continueList).
  * - A fence is three or more backticks or tildes, and a backtick fence's info string holds no
  *   backtick. A run of the same character at least as long closes it, within three columns of its
  *   containers and with only spaces and tabs after it. A container that ends ends the fence in it.
@@ -108,6 +110,7 @@ export function readAskBlocks<F extends TypedOpenerFrame>(
     bodies: reading.bodies,
     asks: [],
     emptyItemWithBlankLines: false,
+    emptyItemPastCode: false,
     skipList: false,
     unclosedFrontMatter: frontMatter.unclosed,
   };
@@ -165,6 +168,9 @@ interface BlockScan<F extends TypedOpenerFrame = TypedOpenerFrame> {
   readonly asks: AskBlockLines<F>[];
   /** goldmark's `emptyListItemWithBlankLines`. */
   emptyItemWithBlankLines: boolean;
+  /** Whether the list whose empty item set emptyItemWithBlankLines last is, or lies inside, a list
+   *  opened past indented code (pmdoc's emptyItemPastCodeKey). */
+  emptyItemPastCode: boolean;
   /** goldmark's `skipListParserKey`: a list item closed at a sibling's marker. */
   skipList: boolean;
   /** A front-matter opener that no later line closes (frontMatterEnd). */
@@ -195,7 +201,13 @@ type ScanBlock =
       lastLine: number;
       readonly blankBefore: boolean;
     })
-  | (ScanBlockBase & { readonly kind: "list"; readonly marker: string })
+  | (ScanBlockBase & {
+      readonly kind: "list";
+      readonly marker: string;
+      /** Whether it opened where indented code was the open construct (heldByIndentedCode), as
+       *  pmdoc's emptyItemGuard marks such a list. */
+      readonly pastCode: boolean;
+    })
   | (ScanBlockBase & {
       readonly kind: "item";
       /** The columns that the item's content stands past its container's. */
@@ -447,14 +459,16 @@ const SCAN_PARSERS: readonly ScanParser[] = [
       const marker = listMarker(line);
       if (marker === undefined || frontMatterHolds(scan, parent)) return undefined;
       // An empty item, or one numbered other than a lone `1`, opens no list where it would
-      // interrupt a paragraph or an indented code block (pmdoc's emptyItemGuard, stricter than
-      // goldmark, which lets `01.` interrupt a paragraph and anything interrupt code).
+      // interrupt a paragraph (pmdoc's emptyItemGuard, stricter than goldmark, which lets `01.`
+      // interrupt a paragraph).
+      let pastCode = false;
       if (marker.empty || (marker.number !== undefined && marker.number !== "1")) {
         if (last?.kind === "paragraph" && last.parent === parent) return undefined;
         if (interruptsOpenBlock(scan, parent)) return undefined;
+        pastCode = heldByIndentedCode(scan, parent);
       }
       scan.emptyItemWithBlankLines = false;
-      return { block: { kind: "list", marker: marker.char, ...under(parent) }, children: true };
+      return { block: { kind: "list", marker: marker.char, pastCode, ...under(parent) }, children: true };
     },
   },
   {
@@ -590,14 +604,9 @@ const SCAN_PARSERS: readonly ScanParser[] = [
 ];
 
 /**
- * pmdoc's interruptsOpenBlock: whether a list opening in `parent` interrupts a block the browser
- * editor's parser holds open there, other than a paragraph `parent` holds: a paragraph that ends on
- * the line before, reached across the containers the line opens first and forming no table, or an
- * indented code block with only blank lines after it, unless that code stands right after a list,
- * or right after a quote with no blank line between them. Where the code is `parent`'s own last
- * block, a line of only `>` after it leaves it open too. Where the list reaches the code only out
- * of the containers its line opens (`opensContainers`), such a line is one that a container was
- * already open on, so the code holds nothing open on the list's line.
+ * pmdoc's interruptsOpenBlock: whether a list opening in `parent` interrupts a paragraph the
+ * browser editor's parser holds open there, other than one `parent` holds: a paragraph that ends on
+ * the line before, reached across the containers the line opens first and forming no table.
  */
 function interruptsOpenBlock(scan: BlockScan, parent: ScanBlock): boolean {
   let previous = parent.last;
@@ -610,12 +619,39 @@ function interruptsOpenBlock(scan: BlockScan, parent: ScanBlock): boolean {
   if (previous?.kind === "paragraph") {
     return opensContainers && !previous.table && scan.index - previous.lastLine <= 1;
   }
+  return false;
+}
+
+/**
+ * pmdoc's heldByIndentedCode: whether a list opening in `parent` opens where an indented code block
+ * with only blank lines after it is still the open construct, unless that code stands right after a
+ * list, or right after a quote with no blank line between them. Where the code is `parent`'s own
+ * last block, a line of only `>` after it leaves it open too. Where the list reaches the code only
+ * out of the containers its line opens (`opensContainers`), such a line is one that a container was
+ * already open on, so the code is no longer open on the list's line.
+ */
+function heldByIndentedCode(scan: BlockScan, parent: ScanBlock): boolean {
+  let previous = parent.last;
+  const opensContainers = previous === undefined;
+  let node: ScanBlock | undefined = parent;
+  while (previous === undefined && node !== undefined && node.kind !== "document") {
+    previous = node.previous;
+    node = node.parent;
+  }
   if (previous?.kind !== "code") return false;
   if (previous.previous?.kind === "list") return false;
   if (previous.previous?.kind === "quote" && !previous.blankBefore) return false;
   return scan.lines
     .slice(previous.lastLine + 1, scan.index)
     .every((row) => /^[ \t]*$/.test(row) || (!opensContainers && /^[ \t>]*$/.test(row)));
+}
+
+/** Whether `list` is, or lies inside, a list opened past indented code. */
+function insidePastCodeList(list: ScanBlock): boolean {
+  for (let block: ScanBlock | undefined = list; block !== undefined; block = block.parent) {
+    if (block.kind === "list" && block.pastCode) return true;
+  }
+  return false;
 }
 
 /**
@@ -693,7 +729,10 @@ function continueList(
 ): Continuation {
   const last = list.last;
   if (line.blank()) {
-    if (last === undefined || last.children === 0) scan.emptyItemWithBlankLines = true;
+    if (last === undefined || last.children === 0) {
+      scan.emptyItemWithBlankLines = true;
+      scan.emptyItemPastCode = insidePastCodeList(list);
+    }
     return "children";
   }
   const { width, at } = line.indent();
@@ -741,8 +780,10 @@ function continueListAt(
     if (!lastIsEmpty) return "close";
   }
   if (lastIsEmpty && width < offset) return "close";
-  // Content cannot follow an empty item and blank lines in the same list.
-  if (scan.emptyItemWithBlankLines) return "close";
+  // Content cannot follow an empty item and blank lines in the same list. The flag is the whole
+  // scan's, as goldmark's is, and pmdoc's emptyItemGuard keeps an outer list open past it only
+  // where the empty item's list opened past indented code (emptyItemPastCode).
+  if (scan.emptyItemWithBlankLines && (lastIsEmpty || !scan.emptyItemPastCode)) return "close";
   return "children";
 }
 

@@ -459,8 +459,8 @@ func (p codeColumns) Close(node ast.Node, reader gmtext.Reader, pc parser.Contex
 
 // heldOpenBy is the list right before indented code, outside it, or the quote right before it with
 // no blank line between them, which the browser editor's parser holds open across the code's first
-// line; nil when neither stands there. Close keeps goldmark's end of such code, interruptsOpenBlock
-// reads such code as holding nothing open, and the refusal of such code holding more than one line
+// line; nil when neither stands there. Close keeps goldmark's end of such code, heldByIndentedCode
+// reads such code as no longer open, and the refusal of such code holding more than one line
 // names what it holds (refuseBlocks), so all three read the one shape.
 func heldOpenBy(code ast.Node) ast.Node {
 	switch previous := code.PreviousSibling().(type) {
