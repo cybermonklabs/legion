@@ -126,8 +126,8 @@ function searchHaystack(agent: Agent, issueKeys: readonly string[]): string {
 /** `words` is `searchWords(filters.search)`, split once by the caller rather than once per agent
  *  (the page's `matches` closure runs this for every row). `group` is the row's own state
  *  (`agent-groups.ts`), which the page has already worked out to place the row. `issueKeys` is
- *  every issue key an open ask by this session names (`sessionIssueKeys`, below), the free-text
- *  search's only field beyond what `Agent` itself carries. */
+ *  every issue key an open ask by this session names (the by-session count read's `issue_keys`,
+ *  `sessionTallies`), the free-text search's only field beyond what `Agent` itself carries. */
 export function matchesFilters(
   agent: Agent,
   group: AgentGroup,
@@ -183,10 +183,8 @@ export function filterOptions(
   return { machines: [...hosts].sort(), roles: [...held].sort() };
 }
 
-/** Every issue key an OPEN ask by each session names, keyed by session id - the search box's
- *  "issue key" field. `rows` is the read of the open asks the page already fetches for its
- *  `needsYou` counts (`GET /api/v1/asks/open`, open asks only), so this costs no network call of
- *  its own, and a session's answered or resolved asks name no issue here. */
+/** The browser-side statement of the by-session read's issue-key rule, held to the server's
+ *  table of cases by `inbox-counts.test.ts`. */
 export function sessionIssueKeys(
   rows: readonly InboxRow[]
 ): ReadonlyMap<string, readonly string[]> {

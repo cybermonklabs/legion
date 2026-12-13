@@ -500,7 +500,9 @@ readonly caller_trees=(packages/dispatch/web/src packages/envoy-client/src packa
 # /api/v1/agents/{session_id}/messages shares with the kept GET; the send stays. The four
 # e2e/__tests__/expert-path-timing-*-cases.ts fixtures are request logs and report rows of
 # production, as a build of the release before logs them, which the expert-path reading must still
-# classify. Each is spared by its exact path.
+# classify. e2e/__tests__/expert-path-timing-record.test.ts holds the steps of records published in
+# earlier report formats (`firstRecordSteps`, `formatThreeSteps`), which the record check must still
+# pass. Each is spared by its exact path.
 readonly callers_spared=(
   'packages/dispatch/e2e/inbox-unchanged.e2e.ts'
   "$self"
@@ -522,6 +524,7 @@ readonly callers_spared=(
   'packages/dispatch/e2e/__tests__/expert-path-timing-delivery-cases.ts'
   'packages/dispatch/e2e/__tests__/expert-path-timing-press-cases.ts'
   'packages/dispatch/e2e/__tests__/expert-path-timing-source-cases.ts'
+  'packages/dispatch/e2e/__tests__/expert-path-timing-record.test.ts'
 )
 # callers_spared parted: the files spared whole, as the pathspecs that leave them out of the
 # search, and the functions spared, each `<path> <function>`.

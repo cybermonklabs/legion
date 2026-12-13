@@ -14,10 +14,11 @@ import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/d
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { statesOf } from "../../__tests__/registry-states";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import { openAsksQuery } from "../../api/queries";
+import { myAsksKey, openAsksQuery } from "../../api/queries";
 import type {
   Agent,
   Anchor,
@@ -1171,6 +1172,7 @@ test("an approval of two documents answers the ask at the revision shown", async
     const expected = [
       ["open-asks"],
       ["me", "inbox"],
+      myAsksKey,
       ["asks", "CORE-1"],
       ["issue", "CORE-1"],
       ["issues"],
@@ -1243,6 +1245,7 @@ test("an Inbox approval refreshes the project document list and reference card",
     const expected = [
       ["open-asks"],
       ["me", "inbox"],
+      myAsksKey,
       ["projects"],
       projectList,
       referenceCard,
@@ -3496,7 +3499,7 @@ function plannerExchange(id: string, reply: string): MessageRead {
 // shows none of it - no draft, no refusal, no pending turn, no Retry that would send it as a reply
 // there - and what that box sends is its own reply, under its own thread's newest message.
 test("the next Agent thread of a session shows nothing of a reply refused in the thread before it", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([planner]));
   const createAgentMessage = spyOn(api, "createAgentMessage")
     .mockRejectedValueOnce(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
@@ -3545,7 +3548,7 @@ test("the next Agent thread of a session shows nothing of a reply refused in the
     ]);
   } finally {
     view.unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     createAgentMessage.mockRestore();
   }
 });

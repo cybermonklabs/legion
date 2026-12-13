@@ -5,11 +5,10 @@ import userEvent from "@testing-library/user-event";
 import { type ComponentProps, createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { api } from "../api/client";
-import { whoAmIQuery } from "../api/queries";
+import { ApiError, api } from "../api/client";
+import { asksWaitingCountQuery, whoAmIQuery } from "../api/queries";
 import type {
   CredentialPendingRow,
-  InboxRow,
   IssueSummary,
   MyReplyRow,
   Priorities,
@@ -106,11 +105,8 @@ function project(overrides: Partial<Project> = {}): Project {
 /** `pending` is the broker's list of credential requests waiting on the viewer; without it this
  *  Dispatch has no broker (the list answers `null`), and `"unreadable"` is a list whose first
  *  read failed. `priorities` is what the rail's summary call answers; by default this
- *  deployment has written none. `threads` are the reader's Reply rows. The reader's asks and
- *  threads reach the Inbox count through the one read, which answers every ask below - one of
- *  them waiting on an agent - so the count is the rail's own narrowing to the asks that wait on
- *  the reader. `countHeld`, where a test gives it, holds the count's own read of the unread
- *  threads (`state=unread`) until it settles. */
+ *  deployment has written none. `waiting` is the waiting-count read's answer, and `threads`
+ *  supplies the one read's unread count. `countHeld` holds that unread count until it settles. */
 function renderSidebar(
   pathname = "/",
   {
@@ -118,150 +114,29 @@ function renderSidebar(
     pending,
     priorities = summary(0, 0, false),
     threads = [],
+    waiting = 2,
   }: {
     countHeld?: Promise<void>;
     pending?: CredentialPendingRow[] | "unreadable";
     priorities?: Priorities;
     threads?: readonly MyReplyRow[];
+    waiting?: number | Error;
   } = {}
 ) {
   const listPriorities = spyOn(api, "listPriorities").mockResolvedValue(priorities);
   railSpies.push(listPriorities);
-  const asks: InboxRow[] = [
-    {
-      anchor: null,
-      answer: null,
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: { id: "alice", kind: "user" },
-      block_id: null,
-      created_at: "2026-09-10T00:00:00Z",
-      edited_at: null,
-      id: "ask-1",
-      // Needs you counts the questions waiting on the reader, which is what the server answers
-      // in `waiting_on_person`: these have no explicit recipients, so it is their issue's assignee.
-      issue: { assignee: "alice", key: "CORE-1", title: "Pinned work" },
-      issue_key: "CORE-1",
-      last_reply: null,
-      waiting_on_person: "alice",
-      priority: null,
-      priority_from: null,
-      resolved_priority: null,
-      snoozed_until: null,
-      kind: "question",
-      multiple: false,
-      opened_event_id: 1,
-      options: [],
-      thread: {
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      },
-      question: "Ship?",
-      state: "open",
-      waiting_on: "human",
-      urgency: "med",
-    },
-    {
-      anchor: null,
-      answer: null,
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: { id: "alice", kind: "user" },
-      block_id: null,
-      created_at: "2026-09-10T00:00:00Z",
-      edited_at: null,
-      id: "ask-2",
-      issue_key: "OPS-1",
-      priority: null,
-      priority_from: null,
-      resolved_priority: null,
-      snoozed_until: null,
-      kind: "question",
-      multiple: false,
-      opened_event_id: 2,
-      options: [],
-      thread: {
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      },
-      question: "Review?",
-      state: "open",
-      waiting_on: "agent",
-      last_reply: { author: { id: "alice", kind: "user" }, created_at: "2026-09-10T01:00:00Z" },
-      urgency: "med",
-    },
-    {
-      anchor: null,
-      answer: null,
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: { id: "agent-2", kind: "session" },
-      block_id: null,
-      created_at: "2026-09-10T00:00:00Z",
-      edited_at: null,
-      id: "ask-3",
-      issue: { assignee: "alice", key: "OPS-2", title: "Operations work" },
-      issue_key: "OPS-2",
-      waiting_on_person: "alice",
-      priority: null,
-      priority_from: null,
-      resolved_priority: null,
-      snoozed_until: null,
-      kind: "question",
-      multiple: false,
-      opened_event_id: 3,
-      options: [],
-      thread: {
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      },
-      question: "Confirm?",
-      state: "open",
-      waiting_on: "human",
-      last_reply: {
-        author: { id: "agent-3", kind: "session" },
-        created_at: "2026-09-10T01:00:00Z",
-      },
-      urgency: "med",
-    },
-  ];
-  // The rail's one Inbox number adds the threads the reader has not read to the work waiting on
-  // them, and draws no number at all until every read it adds up has answered, so the one read
-  // answers each of its reads here for every test; a test about the count's read holds it
-  // (`countHeld`).
-  railSpies.push(
-    spyOn(api, "getMeInboxPage").mockImplementation(async (read) => {
-      if (read.state === "unread" && countHeld !== undefined) await countHeld;
-      return oneReadReply(read, { asks, threads });
-    })
-  );
+  const getMeInboxPage = spyOn(api, "getMeInboxPage").mockImplementation(async (read) => {
+    if (read.state === "unread" && countHeld !== undefined) await countHeld;
+    return oneReadReply(read, { threads });
+  });
+  railSpies.push(getMeInboxPage);
+  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount");
+  railSpies.push(getAsksWaitingCount);
+  if (waiting instanceof Error) {
+    getAsksWaitingCount.mockRejectedValue(waiting);
+  } else {
+    getAsksWaitingCount.mockResolvedValue({ count: waiting });
+  }
   const getCredentialPending = spyOn(api, "getCredentialPending");
   if (pending === "unreadable") {
     getCredentialPending.mockRejectedValue(new Error("the broker is unreachable"));
@@ -297,10 +172,13 @@ function renderSidebar(
   );
   return {
     getCredentialPending,
+    getAsksWaitingCount,
+    getMeInboxPage,
     getIssue,
     listIssues,
     listPriorities,
     listProjects,
+    queryClient,
     view,
   };
 }
@@ -517,14 +395,15 @@ test("the rail draws no Inbox number after the credential list's first read fail
 
 test("sidebar keeps its hide control available while navigation loads", async () => {
   const user = userEvent.setup();
-  const getMeInbox = spyOn(api, "getMeInboxPage").mockImplementation(
-    () => new Promise<never>(() => {})
-  );
   const getCredentialPending = spyOn(api, "getCredentialPending").mockImplementation(
     () => new Promise<never>(() => {})
   );
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
+  const listIssues = spyOn(api, "listIssues").mockImplementation(
+    () => new Promise<never>(() => {})
+  );
+  const listProjects = spyOn(api, "listProjects").mockImplementation(
+    () => new Promise<never>(() => {})
+  );
   let hideCount = 0;
   const view = render(
     createElement(
@@ -549,7 +428,6 @@ test("sidebar keeps its hide control available while navigation loads", async ()
     expect(hideCount).toBe(1);
   } finally {
     view.unmount();
-    getMeInbox.mockRestore();
     getCredentialPending.mockRestore();
     listIssues.mockRestore();
     listProjects.mockRestore();
@@ -583,6 +461,52 @@ test("the rail's Priorities entry carries no number where no priority exists", a
     const entry = await screen.findByRole("link", { name: /^Priorities/ });
     await waitFor(() => expect(sidebar.listPriorities).toHaveBeenCalledWith({ summary: true }));
     expect(entry.textContent).toBe("PrioritiesPriorities and the work under them");
+  } finally {
+    sidebar.view.unmount();
+    sidebar.getCredentialPending.mockRestore();
+    sidebar.getIssue.mockRestore();
+    sidebar.listIssues.mockRestore();
+    sidebar.listProjects.mockRestore();
+  }
+});
+
+test("the rail's Inbox number is the count read's, and the rail reads no Inbox", async () => {
+  const sidebar = renderSidebar("/", { threads: [replyRow("c0")], waiting: 4 });
+
+  try {
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: /^Inbox/ }).textContent).toBe("Inbox5")
+    );
+    expect(sidebar.getAsksWaitingCount).toHaveBeenCalledTimes(1);
+    expect(sidebar.getMeInboxPage).toHaveBeenCalledWith({ limit: 1, state: "unread" });
+    expect(sidebar.getMeInboxPage.mock.calls.every(([read]) => read.state === "unread")).toBe(true);
+  } finally {
+    sidebar.view.unmount();
+    sidebar.getCredentialPending.mockRestore();
+    sidebar.getIssue.mockRestore();
+    sidebar.listIssues.mockRestore();
+    sidebar.listProjects.mockRestore();
+  }
+});
+
+// A server built before the count read answers it `404 no route`: the rail still draws every
+// link, with no Inbox number, since no gate of the navigation waits on a count read.
+test("a count read that fails hides no navigation, and the rail draws the Inbox with no number", async () => {
+  const sidebar = renderSidebar("/", {
+    waiting: new ApiError(404, { code: "NOT_FOUND", error: "no route" }),
+  });
+
+  try {
+    await screen.findByRole("link", { name: /CORE.*Core/ });
+    await waitFor(() => expect(sidebar.getAsksWaitingCount).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(sidebar.queryClient.getQueryState(asksWaitingCountQuery().queryKey)?.status).toBe(
+        "error"
+      )
+    );
+    expect(screen.getByRole("link", { name: "Inbox" }).textContent).toBe("Inbox");
+    expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();
+    expect(screen.queryByText("Could not load navigation.")).not.toBeInTheDocument();
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();

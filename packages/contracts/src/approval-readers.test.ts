@@ -467,6 +467,7 @@ describe("the inventory is complete", () => {
         "POST /api/v1/artifacts/{id}/approval-requests 201",
         "POST /api/v1/artifacts/{id}/edits 200",
         "POST /api/v1/artifacts/{id}/plan-reviews 201",
+        "POST /api/v1/artifacts/{id}/restores 200",
         "POST /api/v1/artifacts/{id}/reviews 201",
         "POST /api/v1/artifacts/{id}/versions 201",
         "POST /api/v1/artifacts/{id}/versions/{number}/reviews 201",
@@ -481,6 +482,7 @@ describe("the inventory is complete", () => {
     expect(answering(V2, V2_SHAPES)).toEqual({
       wrappers: [
         "ApprovalRequestV2",
+        "Artifact",
         "ArtifactReferenceV2",
         "ArtifactUploadV2",
         "ArtifactUploadV2WithDocumentWriteAdvice",
@@ -512,6 +514,7 @@ describe("the inventory is complete", () => {
         "POST /api/v2/artifacts/{id}/approval-requests 201",
         "POST /api/v2/artifacts/{id}/edits 200",
         "POST /api/v2/artifacts/{id}/plan-reviews 201",
+        "POST /api/v2/artifacts/{id}/restores 200",
         "POST /api/v2/artifacts/{id}/reviews 201",
         "POST /api/v2/artifacts/{id}/versions 201",
         "POST /api/v2/issues/{key}/artifacts 201",

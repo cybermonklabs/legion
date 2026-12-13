@@ -64,11 +64,8 @@ type routeShape struct {
 	// a shape of the answer rather than a second answer: OpenAPI keys a response on its status,
 	// and both arms are the same status.
 	Nullable bool
-	// Also are the route's other answers: a second shape at the same status, the second success
-	// of a route that answers 200 or 201 by state, and the 304 of a /api/v1 conditional read.
-	// Overlapping shapes at one status mark routeAnswer.Overlaps.
-	// The emitter declares the 304 of each /api/v2 read the conditional-read layer serves itself
-	// (apiRoute.tagsItsAnswers), so no /api/v2 row names one here.
+	// Also permits alternate shapes at one status, marked Overlaps where both can match.
+	// Conditional reads declare their own 304 only when tagAnswers does not supply it.
 	Also []routeAnswer
 	// Request is a zero value of the request body's Go type, nil for a route that takes none.
 	Request any
@@ -105,18 +102,19 @@ type routeShape struct {
 	// OpaqueRequest is why this route's body carries no schema, for a route that reads the bytes
 	// whole rather than modelling them; empty for every other route, and never beside Request.
 	OpaqueRequest string
-	// RefusesUndeclared is a route that refuses every query key its Params does not declare by
-	// name, the `session` every other operation carries among them (GET /api/v1/me/inbox, which
-	// answers for the credential's own person alone), so the document gives it no `session`.
+	// RefusesUndeclared keeps identity selectors such as session out of the caller-only read.
 	RefusesUndeclared bool
-	// NoETag is why this route's answer carries no ETag, for a /api/v2 GET whose JSON answer the
-	// conditional-read layer would otherwise tag with the hash of its bytes (tagAnswers): an answer
-	// that holds a time moving on every read, which no tag would ever match again, or a read a
-	// decision keeps from conditional reads. Empty for every other route, whose JSON answer at
-	// /api/v2 carries an ETag and answers 304. It stands here rather than in a list of its own so
-	// that the reason is stated once, under the row, and the mount and the OpenAPI document read
-	// the same fact (apiRoute.tagsItsAnswers).
+	// NoETag excludes answers whose moving time or route policy prevents conditional reads.
+	// It applies at /api/v2 and at /api/v1 where TaggedAtV1 opts in.
 	NoETag string
+	// TaggedAtV1 is why this route's /api/v1 mount is a conditional read too, for a GET whose
+	// JSON answer at /api/v1 the conditional-read layer then tags with the hash of its bytes and
+	// answers 304 to that tag, as it does at /api/v2 (tagAnswers): a list that pages read again
+	// and again while it is unchanged. The bytes of the answer stay what they were; the ETag and
+	// the Cache-Control are added beside them. Empty for every other route, whose /api/v1 answer
+	// keeps its own headers. Like NoETag, the mount and the OpenAPI document read it through
+	// apiRoute.tagsItsAnswers, and NoETag wins where a row names both.
+	TaggedAtV1 string
 }
 
 // --- the query-parameter structs -------------------------------------------------------------
@@ -144,6 +142,15 @@ type asOfQuery struct {
 	AsOf string `query:"as_of"`
 }
 
+// issueArtifactsQuery is GET /api/v1/issues/{key}/artifacts's query.
+type issueArtifactsQuery struct {
+	// IncludeDeleted, `true`, lists the issue's deleted documents too, each with its deleted_at
+	// and deleted_by; any value but true or false is 400.
+	IncludeDeleted bool `query:"include_deleted"`
+	// AsOf is the cut the route answers as of (asOfQuery).
+	AsOf string `query:"as_of"`
+}
+
 // issueReadQuery is GET /api/v1/issues/{key}'s query.
 type issueReadQuery struct {
 	// AsOf is the cut the route answers as of (asOfQuery).
@@ -158,6 +165,9 @@ type issueReadQuery struct {
 type projectArtifactsQuery struct {
 	// Unlinked, `true`, lists only the project's documents that belong to no issue.
 	Unlinked bool `query:"unlinked"`
+	// IncludeDeleted, `true`, lists the deleted documents too, each with its deleted_at and
+	// deleted_by; it may be given beside unlinked, and any value but true or false is 400.
+	IncludeDeleted bool `query:"include_deleted"`
 	// AsOf is the cut the route answers as of (asOfQuery).
 	AsOf string `query:"as_of"`
 }
