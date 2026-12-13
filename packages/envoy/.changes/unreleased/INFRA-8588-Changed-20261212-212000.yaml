@@ -20,6 +20,8 @@ body: |-
   acknowledgement in Envoy's own code outside the bus. `scripts/consumer-snapshot.sh` reads and
   checks a production consumer snapshot, and `scripts/wire-capture.sh` compares what each program
   sends to NATS at two commits.
+  Ending the known-session watcher also waits, within the shutdown context, for its running
+  chunk-collection pass, so that pass cannot issue a late stream read after the shutdown returns.
 time: 2026-12-12T21:20:00Z
 custom:
     Issue: INFRA-8588

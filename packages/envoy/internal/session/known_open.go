@@ -57,7 +57,11 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 	} else {
 		s.startWatch(kv)
 	}
-	go s.sweepUntilStopped()
+	s.sweepDone = make(chan struct{})
+	go func() {
+		defer close(s.sweepDone)
+		s.sweepUntilStopped()
+	}()
 	return s, nil
 }
 

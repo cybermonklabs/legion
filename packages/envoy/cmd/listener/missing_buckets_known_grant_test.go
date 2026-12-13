@@ -7,10 +7,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -291,8 +293,16 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	if err != nil {
 		t.Fatalf("read the listener connection's ID: %v", err)
 	}
+	sweepRead := newHeldKnownSweepRead(t)
 	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(3),
-		session.WithKnownSessionLogger(logger.Slog()), session.WithKnownSessionTimers(fake))
+		session.WithKnownSessionLogger(logger.Slog()), session.WithKnownSessionTimers(fake),
+		session.WithKnownSessionTouches(session.KnownSessionTouches{Ready: func(context.Context) error {
+			sweepRead.armed.Store(true)
+			return nil
+		}}),
+		session.WithKnownSessionBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+			return bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), &knownSweepStreams{JetStream: kv.Streams(), held: sweepRead})
+		}))
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
@@ -356,6 +366,22 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	if err != nil || newCID == cid {
 		t.Fatalf("replacement connection ID = %d (%v), want a new ID after %d", newCID, err, cid)
 	}
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		t.Logf("listener connection IDs: initial=%d replacement=%d", cid, newCID)
+		for i, member := range cluster.Servers {
+			for line := range strings.SplitSeq(member.Log(), "\n") {
+				if strings.Contains(line, " - rid:") {
+					continue
+				}
+				if strings.Contains(line, "STREAM.INFO."+stream) || strings.Contains(line, "Reloaded") {
+					t.Logf("server %d: %s", i, line)
+				}
+			}
+		}
+	})
 	if wait := bus.CopiedBucketGrantWait(conn, bus.KnownSessionBucket); wait != backoff-reconnectAt {
 		t.Fatalf("the reconnect left %s of grant backoff, want %s", wait, backoff-reconnectAt)
 	}
@@ -407,8 +433,25 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 		t.Fatal("the granted bucket did not open and clear the backoff")
 	}
 
-	// EndWatch waits for the watcher's read of the stream in flight, so none is refused after the revoke.
-	known.EndWatch(t.Context())
+	testwait.Receive(t, "the known-session sweep to reach its stream request", sweepRead.checked)
+	ended := make(chan struct{})
+	var readReturnedFirst atomic.Bool
+	go func() {
+		known.EndWatch(t.Context())
+		select {
+		case <-sweepRead.returned:
+			readReturnedFirst.Store(true)
+		default:
+		}
+		close(ended)
+	}()
+	testwait.Quiet(t, "EndWatch's return while the known-session sweep's stream request is held", ended, 100*time.Millisecond,
+		"the held read is a real NATS request that ends EndWatch's wait only when released")
+	sweepRead.let()
+	testwait.Receive(t, "EndWatch to finish after the sweep's stream read returned", ended)
+	if !readReturnedFirst.Load() {
+		t.Fatal("EndWatch returned before the known-session sweep's stream request returned")
+	}
 	if err := cluster.ReloadMember(t, 0, config(before)); err != nil {
 		t.Fatalf("revoke the known-session bucket: %v", err)
 	}
@@ -442,6 +485,102 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 		t.Fatalf("refused reads after revocation = %d, want 5", got)
 	}
 	t.Log("30m: grant answered and the store opened; after revocation: 5 refused reads total, 2 async refusal WARNs total")
+}
+
+func TestTheKnownSessionSweepDoesNotHoldAStopOrAnExpiredEnd(t *testing.T) {
+	t.Parallel()
+	for _, end := range []bool{false, true} {
+		name := "StopWatch"
+		if end {
+			name = "EndWatch with an expired deadline"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client := bustest.HeldClient(t, testnats.URL(t))
+			t.Cleanup(func() { bustest.Close(t, client) })
+			conn := bustest.Fixture(client.Conn)
+			sweepRead := newHeldKnownSweepRead(t)
+			logs := &cmdtest.LockedBuffer{}
+			logger := logging.NewWithWriter("test-machine", logs)
+			known, err := session.OpenKnownSessions(t.Context(), conn,
+				session.WithKnownSessionTimers(clocktest.New(time.Now())),
+				session.WithKnownSessionLogger(logger.Slog()),
+				session.WithKnownSessionTouches(session.KnownSessionTouches{Ready: func(context.Context) error {
+					sweepRead.armed.Store(true)
+					return nil
+				}}),
+				session.WithKnownSessionBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+					return bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), &knownSweepStreams{JetStream: kv.Streams(), held: sweepRead})
+				}))
+			if err != nil {
+				t.Fatalf("open the known-session store: %v", err)
+			}
+			t.Cleanup(known.StopWatch)
+			testwait.Receive(t, "the known-session sweep to reach its stream request", sweepRead.checked)
+			stopped := make(chan struct{})
+			go func() {
+				if end {
+					ctx, cancel := context.WithDeadline(t.Context(), time.Time{})
+					defer cancel()
+					known.EndWatch(ctx)
+				} else {
+					known.StopWatch()
+				}
+				close(stopped)
+			}()
+			testwait.Receive(t, name+" to return without waiting for the held sweep request", stopped)
+			sweepRead.let()
+			known.EndWatch(testwait.Context(t))
+		})
+	}
+}
+
+type heldKnownSweepRead struct {
+	armed                      atomic.Bool
+	checked, release, returned chan struct{}
+	once                       sync.Once
+}
+
+func newHeldKnownSweepRead(t *testing.T) *heldKnownSweepRead {
+	h := &heldKnownSweepRead{
+		checked:  make(chan struct{}),
+		release:  make(chan struct{}),
+		returned: make(chan struct{}),
+	}
+	t.Cleanup(h.let)
+	return h
+}
+
+func (h *heldKnownSweepRead) let() { h.once.Do(func() { close(h.release) }) }
+
+type knownSweepStreams struct {
+	jetstream.JetStream
+	held *heldKnownSweepRead
+}
+
+func (s *knownSweepStreams) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	if s.held.armed.CompareAndSwap(true, false) {
+		defer close(s.held.returned)
+		ctx = &knownSweepReadContext{Context: ctx, held: s.held}
+	}
+	return s.JetStream.Stream(ctx, name)
+}
+
+type knownSweepReadContext struct {
+	context.Context
+	held *heldKnownSweepRead
+	once sync.Once
+}
+
+func (c *knownSweepReadContext) Err() error {
+	// A request can be descheduled after checking ctx but before publishing; cancellation
+	// cannot retract the send that already passed that check.
+	err := c.Context.Err()
+	c.once.Do(func() {
+		close(c.held.checked)
+		<-c.held.release
+	})
+	return err
 }
 
 // A start waiting on a required copied bucket whose grant the NATS server refuses asks the server
