@@ -134,7 +134,8 @@ func declineView(issue, pod string, group []supervise.Claim) pods.IdleView {
 // the limits, which have no moment of their own, the moment of the telling (tellLimitHeldWait),
 // and the waits it named, each by its role, slot and task branch (podWaitKey). since is set for the
 // limits alone: the moment the oldest wait they hold back began (waitBegan), a wait of a slot, a
-// role or a task branch the pod lacks (startPodLack), each of which a notice names (waitingRoles).
+// role or a task branch the pod lacks (startPodLack), which a notice names (waitingRoles), or of a
+// review role's recorded review commits, which none names.
 // It decides whether their mark stands (marks). Only the walk reads and writes it, under its turn
 // (podUpdateWalkTurn).
 type podWaitHeld struct {
@@ -291,8 +292,9 @@ type awaitingPodClaim struct {
 // (supervise.Claim.AwaitsPod) because the pod was built without its role or the slot its token
 // names (startPodLack, claimSlot, with no branch: a claim's launch waits for no task branch), in
 // the group's order, with that slot and that lack, each read once of the claim (awaitingPodClaim).
-// waitingRoles and waitBegan both read through it (startPodLack). waitingRoles names each claim
-// with the lack that took it.
+// waitingRoles names each claim with the lack that took it. waitBegan reads the same rule of a
+// claim itself, and also dates a claim that waits only for its review role's recorded review
+// commits, which this selector leaves out: no notice's words name them (podMadeList).
 func awaitingPodClaims(rt runtime.Runtime, issue, pod string, group []supervise.Claim) []awaitingPodClaim {
 	var claims []awaitingPodClaim
 	for _, c := range group {

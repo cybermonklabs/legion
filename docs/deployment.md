@@ -1550,6 +1550,7 @@ A review role can inspect and edit tracked and untracked files, build, run tests
 
 The recorded head is the head of the review role's current task pull request: the pull request of the task whose step the claim's agent runs as that role, a task branch's included.
 A claim whose agent runs a step of another role is given no head.
+A deployment review role whose step comes before its task's implementer step is given no head while that task has no pull request, since the implementer opens it; a built-in reviewer with no pull request is refused.
 When the agent runs no step, including after its review step in accepting, merging or retro, it is given the issue pull request's head and base.
 The daemon takes the pull request's base tip from the same GitHub response that confirms its recorded head.
 Before it starts the review role, the daemon fills missing commits in the issue's object store with the existing read credential.

@@ -11,7 +11,7 @@ import (
 // For the reviewer it is task followed by the daemon's two sentences of the review round
 // (reviewround.Sentences), always its last two, in each phase. In reviewing, which is where a
 // review step of a join stands for this (the start of the reviewer of tester+reviewer on its own
-// view of the step, stepView, and ReviewerTask read it so while the join's review step runs), they
+// view of the step, stepView, and RoundTask read it so while the join's review step runs), they
 // name the commit the daemon last recorded for the reviewer (record.PhaseRow.ReviewedHead), or `none` where the row
 // holds none, as in the first round of a generation, and then the entry the row stands at while
 // the row holds the task of that entry (record.PhaseRow.EntryTask), or `none` where it holds no

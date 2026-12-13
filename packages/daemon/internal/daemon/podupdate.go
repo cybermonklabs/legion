@@ -4705,14 +4705,15 @@ func (l startLack) Any() bool { return l.PodLack.Any() || l.Branch }
 // branch (runtime.IssuePodTaskBranches). Each part is zero where the runtime does not read it,
 // where there is no pod, or where the runtime says the live pod is another than pod. A claim names
 // no branch: only a start waits for one. It is the one rule of what a pod lacks of a start's slot,
-// role and branch. waitReasons reads it, which opens the round and dates the wait (waitBegan);
-// waitingRoles and awaitingPodClaims read it, which name the wait in a notice; and so does the
-// idle release's notice (unownedPodWaiters). So one rule judges the waits that are dated and the
-// waits that are named, but each reader calls it apart: where the pod is replaced between two
-// calls, the waits one call dates and the waits another names can differ. The recorded review
-// commits a review role's start waits for are no part of it: waitReasons reads them beside it
-// (runtime.IssuePodReviewCommits), so they open the round and date the wait, and no notice names
-// them.
+// role and branch. waitReasons reads it of a start, which opens the round and dates the wait
+// (waitBegan), and waitBegan reads it of a claim; waitingRoles and awaitingPodClaims read it,
+// which name the wait in a notice; and so does the idle release's notice (unownedPodWaiters). So
+// one rule judges the waits that are dated and the waits that are named, but each reader calls it
+// apart: where the pod is replaced between two calls, the waits one call dates and the waits
+// another names can differ. The recorded review commits a review role's start or claim waits for
+// are no part of it: waitReasons reads them beside it of a start, so they open the round and date
+// its wait, and waitBegan of a claim, so they date its wait (runtime.IssuePodReviewCommits); no
+// notice names them.
 func startPodLack(rt any, issue, pod string, slot claim.Agent, role claim.Role, branch string) startLack {
 	var lack startLack
 	if pod == "" {
@@ -4735,17 +4736,20 @@ func startPodLack(rt any, issue, pod string, slot claim.Agent, role claim.Role, 
 // the starts of the issue that wait (startsWaitingForPod), that waits on pod (one waitReasons
 // gives a reason: the pod lacks its slot, its role or its task branch, startPodLack, or its review
 // commits), the moment its row records (record.WaitingStart.Since), and of each claim of group
-// that records no process and whose launch waits on pod for a name the pod was built without
-// (awaitingPodClaims), the moment that wait began (AwaitsPodSince). Both dates are the daemon's
-// clock, as the decline the walk reads against it is (podKeepStands): the outbox's retry dates a
-// start's wait (retryAt), and
-// a claim's machine dates its own, publishing the pod its launch waits on and the date of that wait
+// that records no process and whose launch waits on pod (supervise.Claim.AwaitsPod) because the
+// pod was built without its role or the slot its token names (startPodLack, claimSlot) or lacks
+// the recorded review commits of its review role (runtime.IssuePodReviewCommits), the moment that
+// wait began (AwaitsPodSince). A claim that waits for those commits alone is no wait a notice
+// names (awaitingPodClaims), yet it is dated: undated, a decline read before its wait began would
+// hold back the round that ends it. Both dates are the daemon's clock, as the decline the walk
+// reads against it is (podKeepStands): the outbox's retry dates a start's wait (retryAt), and a
+// claim's machine dates its own, publishing the pod its launch waits on and the date of that wait
 // together (supervise.Machine.AwaitsPod). A start's date is its row's, which a restart keeps; a
 // claim's wait is memory only, and a restart begins it again. A launch that waits on the pod for
-// another cause, a pod with no exchange identity, dates nothing, as no notice names it. Nor does it
-// date a decline's hold (podKeepStands): the walk reads a decline only for a round that nothing
-// but a wait on the pod opens. The zero time is the answer only where nothing waits on pod for
-// such a cause, and then there is no wait to hold back.
+// another cause, a pod with no exchange identity, dates nothing. Nor does it date a decline's hold
+// (podKeepStands): the walk reads a decline only for a round that nothing but a wait on the pod
+// opens. The zero time is the answer only where nothing waits on pod for such a cause, and then
+// there is no wait to hold back.
 func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart) time.Time {
 	var oldest time.Time
 	older := func(at time.Time) {
@@ -4758,8 +4762,19 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 			older(start.Since)
 		}
 	}
-	for _, a := range awaitingPodClaims(rt, issue, pod, group) {
-		older(a.claim.AwaitsPodSince)
+	podReviews, reviews := rt.(runtime.IssuePodReviewCommits)
+	for _, c := range group {
+		if c.Locator != nil || podOf(c.AwaitsPod) != pod {
+			continue
+		}
+		waits := startPodLack(rt, issue, pod, claimSlot(c), c.Role, "").Any()
+		if !waits && reviews {
+			live, _, lacks := podReviews.PodLacksReviewCommits(issue, c.Role)
+			waits = lacks && live == pod
+		}
+		if waits {
+			older(c.AwaitsPodSince)
+		}
 	}
 	return oldest
 }
