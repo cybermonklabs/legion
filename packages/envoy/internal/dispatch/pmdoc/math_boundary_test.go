@@ -658,10 +658,18 @@ func TestKeptOnSpaceFollowsTheWritersMarkOrder(t *testing.T) {
 		{"a line feed written as a hard break at a kept part's end", "strong", func() replace {
 			return replace{plainLead(), []*Node{text("line one\n", "strong")}, []*Node{text("said bold", "strong")}, nil, []*Node{text("X")}}
 		}, nil},
+		{"a line feed written as a hard break at a kept part's start", "strong", func() replace {
+			return replace{plainLead(), nil, []*Node{text("said", "strong")}, []*Node{text("\nbold", "strong")}, []*Node{text("X")}}
+		}, nil},
 		{"an empty formula under a link at a kept part's end/beside a formula", "strong", func() replace {
 			empty := linked(&Node{Type: "math_inline", Children: mathText(" "), Marks: []Mark{{Type: "strong"}}}, "v")
 			return replace{formulaLead(), []*Node{text("Sami ", "strong"), empty}, []*Node{text("said", "strong")}, []*Node{text(" bold", "strong")}, []*Node{text("X", "strong")}}
 		}, nil},
+		{"an empty formula without the link a kept part opened outside the span", "strong", func() replace {
+			empty := &Node{Type: "math_inline", Children: mathText(" "), Marks: []Mark{{Type: "strong"}}}
+			lead := append(formulaLead(), linked(text("see "), "u"))
+			return replace{lead, []*Node{linked(text("Sami ", "strong"), "u"), empty}, []*Node{text("said", "strong")}, []*Node{text(" bold", "strong")}, []*Node{text("X", "strong")}}
+		}, []string{"Sami  "}},
 		{"an empty formula under a link at a kept part's end/no other formula", "strong", func() replace {
 			empty := linked(&Node{Type: "math_inline", Children: mathText(" "), Marks: []Mark{{Type: "strong"}}}, "v")
 			return replace{plainLead(), []*Node{text("Sami ", "strong"), empty}, []*Node{text("said", "strong")}, []*Node{text(" bold", "strong")}, []*Node{text("X", "strong")}}

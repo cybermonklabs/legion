@@ -3162,12 +3162,18 @@ func findEditQuote(tree *batchTree, op model.EditOp) (r pmdoc.Range, at pmdoc.Te
 	// naming the formula (formulaReach) before the spans it crosses are weighed: the find a
 	// crossing refusal would name could only cut that formula too. A find that holds a formula's
 	// whole source removes or writes over the whole formula, so its spans are weighed over that
-	// match, the range the write takes (formulaSourceSplice).
+	// match, the range the write takes (formulaSourceSplice). A find inside one formula's source
+	// edits that source alone, which leaves every span and link as it was, so no span is weighed,
+	// unless its list marker selected an item a delete removes whole.
 	match, formula, _, inside := formulaReach(at, r)
 	if formula != nil && !inside {
 		return pmdoc.Range{}, pmdoc.TextblockAt{}, pmdoc.Spelling{}, false, partialFormulaRefusal(op.Find, formula)
 	}
-	if err := refuseCrossing(tree, at, op, match, removedText(at, match, op.Op == "replace", byMarker), spelled, byMarker); err != nil {
+	removed := removedText(at, match, op.Op == "replace", byMarker)
+	if inside && removed == r {
+		return r, at, spelled, byMarker, nil
+	}
+	if err := refuseCrossing(tree, at, op, match, removed, spelled, byMarker); err != nil {
 		return pmdoc.Range{}, pmdoc.TextblockAt{}, pmdoc.Spelling{}, false, err
 	}
 	return r, at, spelled, byMarker, nil
@@ -3374,7 +3380,10 @@ func findKeepingRange(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, qu
 	if byMarker {
 		occurrenceOf = finder.ListItemOccurrenceOf
 	}
-	index, matches, found := occurrenceOf(quote, r)
+	// r holds each formula whose whole source the find holds edge to edge (formulaReach), which the
+	// finder matches only to that source's edges (finderRange).
+	raw := finderRange(at, r)
+	index, matches, found := occurrenceOf(quote, raw)
 	if !found {
 		return NamedFind{}, pmdoc.Span{}, pmdoc.CrossesNoSpan, pmdoc.Written{}
 	}
@@ -3386,7 +3395,7 @@ func findKeepingRange(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, qu
 	// item exactly where the refused find did, so the op removes the same text, removed, the same
 	// item where the delete removes one, and cross no span there under the with op writes over it.
 	resolved, spelled, selects, err := resolveEditQuote(tree, "find", named.Quote, named.Occurrence)
-	if err != nil || resolved != r || selects != byMarker {
+	if err != nil || resolved != raw || selects != byMarker {
 		return NamedFind{}, pmdoc.Span{}, pmdoc.CrossesNoSpan, pmdoc.Written{}
 	}
 	own := op
@@ -4567,6 +4576,31 @@ func formulaReach(at pmdoc.TextblockAt, r pmdoc.Range) (match pmdoc.Range, formu
 		start = end
 	}
 	return match, nil, 0, false
+}
+
+// finderRange is r, a match formulaReach widened over each inline formula whose whole source it
+// holds, as the finder matches it: a formula's source stands after its opening token and before its
+// closing one (pmdoc's buildFlattenedText), so where r starts at such a formula the finder's match
+// starts at the source's first unit, and where r ends at one it ends after the source's last.
+func finderRange(at pmdoc.TextblockAt, r pmdoc.Range) pmdoc.Range {
+	raw := r
+	start := at.Content.From
+	for _, child := range at.Node.Children {
+		end := start + pmdoc.Size(child)
+		if child.Type == "math_inline" && len(child.Children) > 0 && r.From <= start && end <= r.To {
+			if start == r.From {
+				raw.From = start + 1
+			}
+			if end == r.To {
+				raw.To = end - 1
+			}
+		}
+		if end >= r.To {
+			break
+		}
+		start = end
+	}
+	return raw
 }
 
 // withTextblockChild is a copy of the document at.Ancestors ends with, holding replacement in place

@@ -846,10 +846,11 @@ func writtenEdge(runs []*Node, last bool, next []*Node) (rune, *Node) {
 }
 
 // writesText reports whether nodes hold more than whitespace, as writtenLineBreaks reads what
-// follows a line feed: any node that is not text holding only whitespace.
+// follows a line feed once the renderer has dropped each empty formula (asWritten): any node that
+// is not text holding only whitespace, an empty formula aside.
 func writesText(nodes []*Node) bool {
 	return slices.ContainsFunc(nodes, func(node *Node) bool {
-		return node.Type != "text" || strings.TrimSpace(node.Text) != ""
+		return !emptyMathInline(node) && (node.Type != "text" || strings.TrimSpace(node.Text) != "")
 	})
 }
 
