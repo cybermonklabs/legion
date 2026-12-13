@@ -310,9 +310,10 @@ export function projectsOnCommandLine(argv: readonly string[]): string[] {
  *  cost in time, measured by `agent-workspace-timing.e2e.ts` and `agent-workspace-budget.e2e.ts`,
  *  what another reader's typing costs a reader who holds a selection, measured by
  *  `selection-in-view-cost.e2e.ts`, what publishing its block and mark placements costs,
- *  profiled by `block-places.e2e.ts`, and how long the Inbox's Dismissed view takes to draw its
- *  first row, measured by `inbox-dismissed-timing.e2e.ts`, and the task time
- *  `tab-work-task-time.e2e.ts` reads against a page held busy for a wall-clock span.
+ *  profiled by `block-places.e2e.ts`, how long the Inbox's Dismissed view takes to draw its
+ *  first row, measured by `inbox-dismissed-timing.e2e.ts`, how long the deep corpus
+ *  documents take to load, draw and take typing, measured by `deep-documents.e2e.ts`, and the
+ *  task time `tab-work-task-time.e2e.ts` reads against a page held busy for a wall-clock span.
  *  They run one row at a time so that a reading measures the page's own work.
  *  They are named here for the reason `stubProjectNames` above gives: the config selects its
  *  projects with this list, a bun test holds each of them to the fields
@@ -335,6 +336,7 @@ export const clockSpecNames: readonly string[] = [
   "agent-workspace-timing",
   "block-places",
   "conversation-large",
+  "deep-documents",
   "heavy-bodies",
   "inbox-dismissed-timing",
   "nested-directive",

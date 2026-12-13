@@ -1488,7 +1488,8 @@
       "url": "https://github.com/acme/platform/pull/6852",
       "from": null,
       "to": "ACME-1",
-      "source": "branch"
+      "source": "branch",
+      "reason": "the head branch legion/ACME-1"
     }
   },
   {

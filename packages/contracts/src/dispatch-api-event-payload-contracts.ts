@@ -49,12 +49,12 @@ import {
   DeployRecordedEventPayloadSchema,
   IssueClaimEventPayloadSchema,
   IssueDeployedEventPayloadSchema,
-  IssuePullRequestAttributionEventPayloadSchema,
   IssuePullRequestClosedEventPayloadSchema,
   IssueReleasedEventPayloadSchema,
   IssueRoleHoldersChangedEventPayloadSchema,
   WrittenChildStatusEventPayloadSchema,
   WrittenIssueEventPayloadSchema,
+  WrittenIssuePullRequestAttributionEventPayloadSchema,
 } from "./dispatch-api-issues";
 import {
   MessageAcceptedEventPayloadSchema,
@@ -150,7 +150,9 @@ export const EVENT_PAYLOAD_CONTRACTS: { readonly [T in EventType]: EventPayloadC
   "issue.closed": { zod: WrittenIssueEventPayloadSchema },
   "issue.created": { zod: WrittenIssueEventPayloadSchema },
   "issue.deployed": { zod: IssueDeployedEventPayloadSchema },
-  "issue.pull_request_attribution_changed": { zod: IssuePullRequestAttributionEventPayloadSchema },
+  "issue.pull_request_attribution_changed": {
+    zod: WrittenIssuePullRequestAttributionEventPayloadSchema,
+  },
   "issue.pull_request_closed": { zod: IssuePullRequestClosedEventPayloadSchema },
   "issue.released": { zod: IssueReleasedEventPayloadSchema },
   "issue.role_holders_changed": { zod: IssueRoleHoldersChangedEventPayloadSchema },

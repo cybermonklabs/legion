@@ -50,6 +50,7 @@ go_test(
         "variant_test.go",
     ],
     embed = [":runtime"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/ghrepo",

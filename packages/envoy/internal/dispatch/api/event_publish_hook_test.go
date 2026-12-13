@@ -648,6 +648,24 @@ func TestTheEventPublishHook(t *testing.T) {
 					http.StatusBadRequest, "EVENT_PAYLOAD_INPUT", "/payload/"+wrong.member)
 			}
 		}
+		attribution, ok := jsonValue(t, fixtures["issue.pull_request_attribution_changed"]).(map[string]any)
+		if !ok {
+			t.Fatal("the attribution fixture is no object")
+		}
+		delete(attribution, "reason")
+		withoutReason, err := json.Marshal(attribution)
+		if err != nil {
+			t.Fatalf("encode the attribution payload without a reason: %v", err)
+		}
+		for _, path := range publishHookPaths {
+			requireHookRefusal(t, handler, path,
+				publishBody("issue.pull_request_attribution_changed", map[string]string{"issue": issue}, withoutReason),
+				http.StatusBadRequest, "EVENT_PAYLOAD_INPUT", "reason")
+			requireHookRefusal(t, handler, path,
+				publishBody("issue.pull_request_attribution_changed", map[string]string{"issue": issue},
+					withMember(t, fixtures["issue.pull_request_attribution_changed"], "reason", "")),
+				http.StatusBadRequest, "EVENT_PAYLOAD_INPUT", "reason")
+		}
 		// An ask event names the ask its read shows: every read of one reads the ask's first event,
 		// so an ask event but ask.opened naming an ask no event opens is refused, naming the ask,
 		// and an ask id that is no uuid is refused for every ask event, ask.opened among them.
