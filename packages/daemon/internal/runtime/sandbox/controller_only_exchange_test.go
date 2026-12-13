@@ -35,7 +35,6 @@ func exchangeConfigurations() []exchangeConfiguration {
 		{"2", deployment(testExchangeAudience, bearer, false)},
 		{"3", deployment(testExchangeAudience, bearer, true)},
 		{"4", deployment(testExchangeAudience, broker, false)},
-		{"5", deployment(testExchangeAudience, broker, false)},
 	}
 }
 
@@ -85,7 +84,7 @@ func exchangeViewOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) (exchangeV
 	}, pod
 }
 
-func TestTheFiveExchangeConfigurations(t *testing.T) {
+func TestTheExchangeConfigurations(t *testing.T) {
 	t.Parallel()
 	plain := func(account string) exchangeView {
 		return exchangeView{Account: account, Enrolled: true, Dispatch: viaBearer}
@@ -103,7 +102,6 @@ func TestTheFiveExchangeConfigurations(t *testing.T) {
 		{issue, controller},
 		{carrying(issue), carrying(controller)},
 		{issue, brokered(carrying(controller))},
-		{brokered(carrying(issue)), brokered(carrying(controller))},
 		{brokered(carrying(issue)), brokered(carrying(controller))},
 	}
 	pods := make([][2]corev1.PodSpec, len(wants))
@@ -128,8 +126,6 @@ func TestTheFiveExchangeConfigurations(t *testing.T) {
 	}{
 		{"3's issue pod and 1's", pods[2][0], pods[0][0]},
 		{"3's controller pod and 2's", pods[2][1], pods[1][1]},
-		{"5's issue pod and 4's", pods[4][0], pods[3][0]},
-		{"5's controller pod and 4's", pods[4][1], pods[3][1]},
 	} {
 		if !reflect.DeepEqual(same.a, same.b) {
 			t.Errorf("%s differ", same.what)

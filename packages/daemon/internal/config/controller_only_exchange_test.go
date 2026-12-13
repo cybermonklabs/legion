@@ -31,6 +31,10 @@ func TestControllerOnlyExchangeNeedsTheControllersAccountAndTheAudience(t *testi
 		"under tmux": {minimalFile + controllerOnlyOn, []string{"controller_only_exchange", "tmux"}},
 		"without controller_service_account": {daemonLaunched + exchangeAudienceBlock + controllerOnlyOn,
 			[]string{"controller_only_exchange", "runtime.kubernetes.pod.controller_service_account"}},
+		"the issue pods' account": {daemonLaunched + "    pod: {service_account: legion-worker, controller_service_account: legion-worker}\n" + exchangeAudienceBlock + controllerOnlyOn,
+			[]string{"controller_only_exchange", "runtime.kubernetes.pod.controller_service_account", "runtime.kubernetes.pod.service_account"}},
+		"the namespace's default account": {daemonLaunched + "    pod: {controller_service_account: default}\n" + exchangeAudienceBlock + controllerOnlyOn,
+			[]string{"controller_only_exchange", "runtime.kubernetes.pod.controller_service_account", "runtime.kubernetes.pod.service_account"}},
 		"without exchange_audience": {daemonLaunched + controllerAccounts + agentSecretsWithNoAudience + controllerOnlyOn,
 			[]string{"controller_only_exchange", "runtime.kubernetes.agent_secrets.exchange_audience"}},
 		"without agent_secrets": {daemonLaunched + controllerAccounts + controllerOnlyOn,
@@ -53,12 +57,12 @@ func TestControllerOnlyExchangeNeedsTheControllersAccountAndTheAudience(t *testi
 	}
 
 	for name, tc := range map[string]struct {
-		body                string
-		on, applies, broker bool
+		body            string
+		applies, broker bool
 	}{
-		"beside the controller's account and the audience":      {body: base, on: true, applies: true},
-		"beside dispatch_token_broker":                          {body: broker, on: true, broker: true},
-		"beside dispatch_token_broker with no envoy_token_file": {body: without(broker, envoyTokenLine), on: true, broker: true},
+		"beside the controller's account and the audience":      {body: base, applies: true},
+		"beside dispatch_token_broker":                          {body: broker, broker: true},
+		"beside dispatch_token_broker with no envoy_token_file": {body: without(broker, envoyTokenLine), broker: true},
 		"false":            {body: strings.Replace(base, controllerOnlyOn, "controller_only_exchange: false\n", 1)},
 		"left out":         {body: without(base, controllerOnlyOn)},
 		"false under tmux": {body: minimalFile + "controller_only_exchange: false\n"},
@@ -68,9 +72,9 @@ func TestControllerOnlyExchangeNeedsTheControllersAccountAndTheAudience(t *testi
 			if err != nil {
 				t.Fatalf("LoadForValidation: %v", err)
 			}
-			if cfg.ControllerOnlyExchange != tc.on || cfg.ExchangeControllerOnly() != tc.applies || cfg.DispatchTokenBroker != tc.broker {
-				t.Fatalf("ControllerOnlyExchange = %t, ExchangeControllerOnly = %t, DispatchTokenBroker = %t; want %t, %t and %t",
-					cfg.ControllerOnlyExchange, cfg.ExchangeControllerOnly(), cfg.DispatchTokenBroker, tc.on, tc.applies, tc.broker)
+			if cfg.ControllerOnlyExchange != tc.applies || cfg.DispatchTokenBroker != tc.broker {
+				t.Fatalf("ControllerOnlyExchange = %t, DispatchTokenBroker = %t; want %t and %t",
+					cfg.ControllerOnlyExchange, cfg.DispatchTokenBroker, tc.applies, tc.broker)
 			}
 			if tc.applies && cfg.ListenerPresentsBrokerToken() {
 				t.Fatal("controller-only exchange changed the daemon's listener credential")

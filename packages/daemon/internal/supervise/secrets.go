@@ -115,16 +115,14 @@ type Registrar interface {
 // read and arm the same clock, and Bound is the longest one write may take.
 type PodSession struct {
 	PodUID, Session, Thumbprint string
-	// The registrar must distinguish controller sessions without deriving a role from a session id.
-	Role       claim.Role
-	Generation uint64
-	Binding    bool
-	Taken      func()
-	Latest     func() uint64
-	Token      func(ctx context.Context) (string, error)
-	After      func(d time.Duration, f func()) (stop func() bool)
-	Now        func() time.Time
-	Bound      time.Duration
+	Generation                  uint64
+	Binding                     bool
+	Taken                       func()
+	Latest                      func() uint64
+	Token                       func(ctx context.Context) (string, error)
+	After                       func(d time.Duration, f func()) (stop func() bool)
+	Now                         func() time.Time
+	Bound                       time.Duration
 }
 
 // podRegistration is the registration a machine keeps written: the process incarnation and the
@@ -142,6 +140,13 @@ type registrationKey struct{ incarnation, session string }
 // helloKey is the thumbprint the first hello of one incarnation named.
 type helloKey struct {
 	incarnation, thumbprint string
+}
+
+// registers is whether this claim's processes are registered at the secrets broker
+// (ensureRegistered): under Deps.ControllerOnlyExchange only the controller's pod carries the
+// exchange identity, so another claim's machine registers nothing, as one with no Registrar.
+func (m *Machine) registers() bool {
+	return m.deps.Registrar != nil && (!m.deps.ControllerOnlyExchange || m.claim.Role == claim.RoleController)
 }
 
 // pinHelloKey pins the thumbprint a hello of incarnation names, if it is the first of that
@@ -327,11 +332,12 @@ func (m *Machine) revokeUnheld(ctx context.Context, refused error) error {
 
 // ensureRegistered registers the claim's current pod to trade under the claim's session at the
 // broker, bound to the role's own key, and keeps that registration written while the process lives
-// (Deps.Registrar), once the machine holds what the registration names: a process in a pod (the
-// Sandbox locator's pod uid), the session, and the shim's hello for this incarnation, which names
-// the thumbprint of the role's key and whose connection reads the pod's token. Nothing is
-// registered before that hello, nor for a hello that names no thumbprint: a registration without
-// one would leave the session to every role of the pod. The session is the one the claim records —
+// (Deps.Registrar, where the claim's machine registers at all: Machine.registers), once the
+// machine holds what the registration names: a process in a pod (the Sandbox locator's pod uid),
+// the session, and the shim's hello for this incarnation, which names the thumbprint of the role's
+// key and whose connection reads the pod's token. Nothing is registered before that hello, nor for
+// a hello that names no thumbprint: a registration without one would leave the session to every
+// role of the pod. The session is the one the claim records —
 // the agent's registration, or the session a relaunch resumes, so a relaunched pod's uid is
 // registered for the session it resumes at its shim's first hello, with that hello's thumbprint,
 // before the resumed agent registers again — or else the one the runtime chose for this launch
@@ -357,7 +363,7 @@ func (m *Machine) revokeUnheld(ctx context.Context, refused error) error {
 // (Machine.heldNames), so a registration after the agent's own registration costs no store call.
 func (m *Machine) ensureRegistered(ctx context.Context) error {
 	loc := m.claim.Locator
-	if m.deps.Registrar == nil || loc == nil || loc.Runtime != runtime.RuntimeSandbox || loc.Sandbox == nil {
+	if !m.registers() || loc == nil || loc.Runtime != runtime.RuntimeSandbox || loc.Sandbox == nil {
 		return nil
 	}
 	if m.identity == nil || m.identity.incarnation != loc.Incarnation {
@@ -419,7 +425,7 @@ func (m *Machine) ensureRegistered(ctx context.Context) error {
 	}
 	// The renewal belongs to the machine, not the request that brought the session in.
 	stop, err := m.deps.Registrar.KeepPodSession(m.ctx, PodSession{
-		PodUID: loc.Sandbox.PodUID, Session: session, Thumbprint: thumbprint, Role: m.claim.Role, Generation: loc.Sandbox.Generation, Bound: m.deps.Timeouts.RPC,
+		PodUID: loc.Sandbox.PodUID, Session: session, Thumbprint: thumbprint, Generation: loc.Sandbox.Generation, Bound: m.deps.Timeouts.RPC,
 		Binding: binding, Taken: taken, Now: m.deps.Clock.Now,
 		Latest: m.latestGeneration(loc.Sandbox.Generation),
 		Token:  m.podToken(m.identity.PodToken),

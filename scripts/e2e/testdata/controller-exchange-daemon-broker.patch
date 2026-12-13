@@ -2,7 +2,7 @@
 +++ b/packages/daemon/internal/daemon/daemon.go
 @@ -1289,2 +1289,19 @@
  func settleCredentials(ctx context.Context, cfg config.Config, dispatchToken, envoyToken, release string, getenv func(string) string, log *slog.Logger) (credentials, error) {
-+	if cfg.ExchangeControllerOnly() {
++	if cfg.ControllerOnlyExchange {
 +		identity, err := cipherclient.MachineIdentity(func(name string) string {
 +			if name == cipherclient.MachineTokenFileVar { return getenv("CONTROLLER_EXCHANGE_CONTROL_TOKEN_FILE") }
 +			return getenv(name)

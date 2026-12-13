@@ -246,8 +246,8 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.DispatchTokenTransitionFile = v }),
 		},
 		{
-			Name: "controller_only_exchange", Default: "`false`: where `runtime.kubernetes.agent_secrets.exchange_audience` is set every enrolled pod carries its identity, and the controller presents the Dispatch credential every issue pod does", RequiredBy: "no",
-			Description: "Whether only the daemon-launched controller receives the exchange identity of `runtime.kubernetes.agent_secrets.exchange_audience` and trades it for a Dispatch credential of its actual session, including after resume and replacement. Issue pods and the daemon keep their existing credentials, and every pod keeps broker enrollment. Requires `runtime: kubernetes`, `runtime.kubernetes.pod.controller_service_account`, `exchange_audience` and, without `dispatch_token_broker`, `envoy_token_file`. Beside `dispatch_token_broker: true` it changes nothing.",
+			Name: "controller_only_exchange", Default: "`false`: where `runtime.kubernetes.agent_secrets.exchange_audience` is set every enrolled pod carries its identity, and the controller presents the same kind of Dispatch credential as an issue pod", RequiredBy: "no",
+			Description: "Whether only the daemon-launched controller receives the exchange identity of `runtime.kubernetes.agent_secrets.exchange_audience` and trades it for a Dispatch credential of its actual session, including after resume and replacement. Issue pods and the daemon keep their existing credentials, and every pod keeps broker enrollment. Requires `runtime: kubernetes`, `runtime.kubernetes.pod.controller_service_account` naming another account than the issue pods run as, `exchange_audience` and, without `dispatch_token_broker`, `envoy_token_file`. Beside `dispatch_token_broker: true` it changes nothing.",
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.ControllerOnlyExchange = v }),
 		},
 		{

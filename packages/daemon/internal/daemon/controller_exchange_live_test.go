@@ -37,7 +37,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 const (
@@ -105,6 +107,23 @@ type controllerExchangeRun struct {
 	observations                                         []controllerExchangeObservation
 }
 
+// controllerExchangeConfiguration is one row of the proof's table (scripts/e2e/docs/controller-exchange.md):
+// whether the deployment names the exchange audience, sets dispatch_token_broker and sets
+// controller_only_exchange, and whether it resumes the store, claims and pods the row before it
+// kept rather than starting its own.
+type controllerExchangeConfiguration struct {
+	number                                          int
+	audience, globalBroker, controllerOnly, resumes bool
+}
+
+var controllerExchangeConfigurations = []controllerExchangeConfiguration{
+	{number: 1},
+	{number: 2, audience: true},
+	{number: 3, audience: true, controllerOnly: true},
+	{number: 4, audience: true, globalBroker: true},
+	{number: 5, audience: true, globalBroker: true, controllerOnly: true, resumes: true},
+}
+
 func TestControllerOnlyExchangeLive(t *testing.T) {
 	// Not parallel: the proof restores the script's environment and installs its private CA.
 	fixtureenv.Live(t)
@@ -120,14 +139,15 @@ func TestControllerOnlyExchangeLive(t *testing.T) {
 	r := newControllerExchangeRun(t)
 	defer r.report()
 	base := os.Getenv("CONTROLLER_EXCHANGE_ARM") == "base"
+	c := controllerExchangeConfigurations
 	if base {
-		r.observations = append(r.observations, r.leg(t, 2, nil))
+		r.observations = append(r.observations, r.leg(t, c[1], nil))
 		return
 	}
-	r.observations = append(r.observations, r.leg(t, 1, nil))
-	r.observations = append(r.observations, r.leg(t, 2, nil))
-	r.loadRefusals()
-	r.observations = append(r.observations, r.leg(t, 3, nil))
+	r.observations = append(r.observations, r.leg(t, c[0], nil))
+	r.observations = append(r.observations, r.leg(t, c[1], nil))
+	r.loadRefusals(c[2])
+	r.observations = append(r.observations, r.leg(t, c[2], nil))
 	if !reflect.DeepEqual(r.observations[0].Issue, r.observations[2].Issue) {
 		t.Fatal("FAIL issue-identity-preserved: configuration 3 changed an issue role's credential")
 	}
@@ -140,8 +160,8 @@ func TestControllerOnlyExchangeLive(t *testing.T) {
 	}
 	fmt.Println("ok daemon-identity-preserved")
 	var shared *controllerExchangeLeg
-	r.observations = append(r.observations, r.leg(t, 4, &shared))
-	r.observations = append(r.observations, r.leg(t, 5, &shared))
+	r.observations = append(r.observations, r.leg(t, c[3], &shared))
+	r.observations = append(r.observations, r.leg(t, c[4], &shared))
 	four, five := r.observations[3], r.observations[4]
 	four.Configuration, five.Configuration = 0, 0
 	if !reflect.DeepEqual(four, five) {
@@ -332,12 +352,11 @@ func (r *controllerExchangeRun) startBroker() {
 			{Name: "binary", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/controller-exchange-cipherd", Type: new(corev1.HostPathFile)}}},
 		},
 	}}
+	// The pod stays after the test: the script saves its log and description, then deletes the
+	// namespace with it.
 	if _, err := r.kube.CoreV1().Pods(controllerExchangeNamespace).Create(t.Context(), pod, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_ = r.kube.CoreV1().Pods(controllerExchangeNamespace).Delete(context.Background(), pod.Name, metav1.DeleteOptions{GracePeriodSeconds: new(int64(0))})
-	})
 	r.await("broker-health", func() bool {
 		res, err := http.Get(r.broker + "/healthz")
 		if err != nil {
@@ -346,7 +365,34 @@ func (r *controllerExchangeRun) startBroker() {
 		defer res.Body.Close()
 		return res.StatusCode == http.StatusOK
 	})
-	fmt.Printf("   real broker trusts kind issuer %s and its JWKS %s\n", issuer.Issuer, issuer.JWKS)
+	// The broker serves its health while it cannot read the issuer's discovery document or key
+	// set. A token login of the daemon's own enrollment token with no request object answers 503
+	// ISSUER_UNAVAILABLE while the broker cannot check the token, and 400 REQUEST_INVALID only once
+	// the token verified; it writes nothing.
+	enrollment, err := os.ReadFile(r.registrar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	login, _ := json.Marshal(map[string]string{"token": string(enrollment), "request": "no request object"})
+	r.await("broker-verifies-kind-token", func() bool {
+		res, err := http.Post(r.broker+"/v1/launcher-credentials/token", "application/json", bytes.NewReader(login))
+		if err != nil {
+			return false
+		}
+		defer res.Body.Close()
+		var refusal struct {
+			Code string `json:"code"`
+		}
+		_ = json.NewDecoder(res.Body).Decode(&refusal)
+		if res.StatusCode == http.StatusServiceUnavailable {
+			return false
+		}
+		if res.StatusCode != http.StatusBadRequest || refusal.Code != "REQUEST_INVALID" {
+			t.Fatalf("FAIL broker-verifies-kind-token: the broker answered the daemon's kind token %d %s, not the REQUEST_INVALID of a token it verified", res.StatusCode, refusal.Code)
+		}
+		return true
+	})
+	fmt.Printf("   real broker verified a token of kind issuer %s against its JWKS %s\n", issuer.Issuer, issuer.JWKS)
 }
 
 func (r *controllerExchangeRun) observeDaemon(res *http.Response) error {
@@ -408,25 +454,24 @@ type controllerExchangeLeg struct {
 	minController, minWorker uint64
 }
 
-func (r *controllerExchangeRun) leg(t *testing.T, configuration int, keep **controllerExchangeLeg) controllerExchangeObservation {
+func (r *controllerExchangeRun) leg(t *testing.T, c controllerExchangeConfiguration, keep **controllerExchangeLeg) controllerExchangeObservation {
 	t.Helper()
-	fmt.Printf("== configuration-%d\n", configuration)
+	fmt.Printf("== configuration-%d\n", c.number)
 	var l *controllerExchangeLeg
-	if keep != nil {
+	if c.resumes {
 		l = *keep
+	} else {
+		l = &controllerExchangeLeg{dsn: testdb.PlainDatabase(t, fmt.Sprintf("controller_exchange_%d", c.number)), state: filepath.Join(r.work, fmt.Sprintf("state-%d", c.number))}
 	}
-	if l == nil {
-		l = &controllerExchangeLeg{dsn: testdb.PlainDatabase(t, fmt.Sprintf("controller_exchange_%d", configuration)), state: filepath.Join(r.work, fmt.Sprintf("state-%d", configuration))}
-	}
-	l.file = r.file(l, configuration)
-	l.cfg = loadRoleProfileConfig(t, r.write(l.file, fmt.Sprintf("configuration-%d", configuration)))
+	l.file = r.file(l, c)
+	l.cfg = loadRoleProfileConfig(t, r.write(l.file, fmt.Sprintf("configuration-%d", c.number)))
 	project, _ := claim.ProjectToken(controllerExchangeProject)
 	l.controller = claim.ControllerToken(project)
 	if l.issue == "" {
 		var created struct {
 			Key string `json:"key"`
 		}
-		r.call(http.MethodPost, "/api/v1/issues", map[string]any{"project": controllerExchangeProject, "title": fmt.Sprintf("Controller exchange configuration %d", configuration)}, &created)
+		r.call(http.MethodPost, "/api/v1/issues", map[string]any{"project": controllerExchangeProject, "title": fmt.Sprintf("Controller exchange configuration %d", c.number)}, &created)
 		l.issue = created.Key
 		var err error
 		l.worker, err = claim.NewToken(project, l.issue, claim.RoleTester)
@@ -440,17 +485,18 @@ func (r *controllerExchangeRun) leg(t *testing.T, configuration int, keep **cont
 	r.mu.Unlock()
 	environ := append(os.Environ(), "AGENT_SECRETS_URL="+r.broker, "AGENT_SECRETS_MACHINE_IDENTITY=kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE="+r.subject,
 		"CONTROLLER_EXCHANGE_CONTROL_TOKEN_FILE="+r.controlSubject)
-	log := slog.New(slog.NewJSONHandler(evidenceFile(t, filepath.Join(r.evidence, fmt.Sprintf("daemon-%d.log", configuration))), nil))
+	log := slog.New(slog.NewJSONHandler(evidenceFile(t, filepath.Join(r.evidence, fmt.Sprintf("daemon-%d.log", c.number))), nil))
 	l.d = startDaemonLoggingFor(t, t, l.cfg, overrides{listen: upgradeSocketListen(l.apiSocket, l.apiPort), streamListen: upgradeSocketListen(l.streamSocket, l.streamPort), workflowTokens: roleProfileTokens{&workflowTokenRecorder{}},
 		githubAPI: r.origin.serveGitHub(r.evidence), environ: environ, controllerTicks: make(chan time.Time)}, log)
 	defer l.d.stop()
 	l.d.client.Timeout = 15 * time.Minute
-	if configuration == 5 {
+	if c.resumes {
 		r.operator(l, l.controller, "resume", nil)
 		r.operator(l, l.worker, "resume", nil)
 		r.operator(l, l.controller, "deliver", api.DeliverRequest{Task: "Read the unchanged global-broker identity."})
 		r.operator(l, l.worker, "deliver", api.DeliverRequest{Task: "Read the unchanged global-broker identity."})
 	} else {
+		r.openTree(l, project)
 		status, _ := l.d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: l.issue, Issue: l.issue, Role: claim.RoleTester, Task: "Read the Dispatch credential identity."}, true)
 		if status != http.StatusCreated && status != http.StatusOK {
 			t.Fatalf("normal issue-role launch answered %d", status)
@@ -461,7 +507,7 @@ func (r *controllerExchangeRun) leg(t *testing.T, configuration int, keep **cont
 	controller := r.agent(l, l.controller, "controller", l.minController)
 	worker := r.agent(l, l.worker, "tester", l.minWorker)
 	l.minController, l.minWorker = controller.Generation, worker.Generation
-	observation := controllerExchangeObservation{Configuration: configuration, Controller: controller.Identity, Issue: worker.Identity,
+	observation := controllerExchangeObservation{Configuration: c.number, Controller: controller.Identity, Issue: worker.Identity,
 		ControllerSession: controller.Session, IssueSession: worker.Session, ControllerPod: r.pod(l, l.controller), IssuePod: r.pod(l, l.worker)}
 	r.mu.Lock()
 	if r.daemonIdentity != nil {
@@ -471,16 +517,16 @@ func (r *controllerExchangeRun) leg(t *testing.T, configuration int, keep **cont
 	if observation.Daemon.Kind == "" {
 		t.Fatal("FAIL daemon-observation: no credential from an actual daemon request was observed")
 	}
-	r.projections(observation.ControllerPod, true, configuration)
-	r.projections(observation.IssuePod, false, configuration)
-	if configuration <= 2 {
+	r.projections(observation.ControllerPod, true, c)
+	r.projections(observation.IssuePod, false, c)
+	if !c.controllerOnly && !c.globalBroker {
 		for _, who := range []controllerExchangeIdentity{observation.Controller, observation.Issue, observation.Daemon} {
 			if !controllerExchangeShared(who) {
 				t.Fatal("FAIL shared-credential: a flags-off caller does not present the configured shared credential")
 			}
 		}
 	}
-	if configuration == 3 {
+	if c.controllerOnly && !c.globalBroker {
 		r.ownSession("controller-own-session", observation.Controller, controller.Session)
 		if !controllerExchangeShared(observation.Issue) {
 			t.Fatal("FAIL issue-identity-preserved: configuration 3 moved the issue role")
@@ -506,7 +552,7 @@ func (r *controllerExchangeRun) leg(t *testing.T, configuration int, keep **cont
 		r.ownSession("controller-replacement", fresh.Identity, fresh.Session)
 		observation.Replacement = &fresh.Identity
 	}
-	if configuration >= 4 {
+	if c.globalBroker {
 		r.ownSession("global-controller", observation.Controller, controller.Session)
 		r.ownSession("global-issue", observation.Issue, worker.Session)
 		if observation.Daemon.Session == nil || *observation.Daemon.Session != "legion-daemon:"+controllerExchangeProject {
@@ -540,11 +586,26 @@ func (r *controllerExchangeRun) leg(t *testing.T, configuration int, keep **cont
 			})
 		}()
 	}
-	fmt.Printf("ok configuration-%d\n", configuration)
+	fmt.Printf("ok configuration-%d\n", c.number)
 	return observation
 }
 
-func (r *controllerExchangeRun) file(l *controllerExchangeLeg, configuration int) map[string]any {
+// openTree opens the leg's tree under the workflow's authority, as admission opens a root's tree:
+// the operator's spawn opens a lifecycle only for a tree's architect, and binds every other role's
+// work to the lifecycle its tree has. A leg that resumes keeps the one the leg before it opened.
+func (r *controllerExchangeRun) openTree(l *controllerExchangeLeg, project string) {
+	r.t.Helper()
+	st, err := store.Open(context.Background(), l.dsn)
+	if err != nil {
+		r.t.Fatalf("open the configuration's store: %v", err)
+	}
+	defer st.Close()
+	if _, err := st.OpenTreeLifecycle(context.Background(), project, l.issue, treelifecycle.AuthorityWorkflow); err != nil {
+		r.t.Fatalf("open the lifecycle of %s: %v", l.issue, err)
+	}
+}
+
+func (r *controllerExchangeRun) file(l *controllerExchangeLeg, c controllerExchangeConfiguration) map[string]any {
 	t := r.t
 	if l.apiSocket == nil {
 		ports := &upgradeRun{t: t, bind: "0.0.0.0"}
@@ -564,7 +625,7 @@ func (r *controllerExchangeRun) file(l *controllerExchangeLeg, configuration int
 	pod["volume_mounts"] = append(pod["volume_mounts"].([]any), map[string]string{"volume": "controller-exchange-ca", "mount_path": "/etc/controller-exchange-ca"})
 	pod["volumes"] = append(pod["volumes"].([]any), map[string]any{"name": "controller-exchange-ca", "config_map": map[string]any{"name": "controller-exchange-route", "items": []any{map[string]string{"key": "ca.pem", "path": "ca.pem"}}}})
 	secrets := map[string]any{"url": r.broker, "token_file": r.registrar, "audience": controllerExchangeEnrollment}
-	if configuration != 1 {
+	if c.audience {
 		secrets["exchange_audience"] = controllerExchangeAudience
 	}
 	file := map[string]any{
@@ -578,12 +639,12 @@ func (r *controllerExchangeRun) file(l *controllerExchangeLeg, configuration int
 			"storage_class": "standard", "kubeconfig": os.Getenv("LEGION_E2E_KUBECONFIG"), "context": os.Getenv("LEGION_E2E_KUBE_CONTEXT"),
 			"session_store": "postgres", "session_dsn_secret": "SESSION_DSN", "resources": map[string]any{"issue": kindSmallResources, "controller": kindSmallResources}, "pod": pod, "agent_secrets": secrets}},
 	}
-	if configuration >= 4 {
+	if c.globalBroker {
 		file["dispatch_token_broker"] = true
 	} else {
 		file["dispatch_token_file"] = secret("dispatch-token", r.dispatch.token)
 	}
-	if configuration == 3 || configuration == 5 {
+	if c.controllerOnly {
 		file["controller_only_exchange"] = true
 	}
 	return file
@@ -601,9 +662,9 @@ func (r *controllerExchangeRun) write(file map[string]any, name string) string {
 	return path
 }
 
-func (r *controllerExchangeRun) loadRefusals() {
+func (r *controllerExchangeRun) loadRefusals(c controllerExchangeConfiguration) {
 	for _, missing := range []string{"controller_service_account", "exchange_audience"} {
-		file := r.file(&controllerExchangeLeg{dsn: os.Getenv("LEGION_TEST_PG_DSN"), state: filepath.Join(r.work, "invalid")}, 3)
+		file := r.file(&controllerExchangeLeg{dsn: os.Getenv("LEGION_TEST_PG_DSN"), state: filepath.Join(r.work, "invalid")}, c)
 		k := file["runtime"].(map[string]any)["kubernetes"].(map[string]any)
 		if missing == "controller_service_account" {
 			delete(k["pod"].(map[string]any), missing)
@@ -706,7 +767,7 @@ func (r *controllerExchangeRun) pod(l *controllerExchangeLeg, token claim.Token)
 	return result
 }
 
-func (r *controllerExchangeRun) projections(pod controllerExchangePod, controller bool, configuration int) {
+func (r *controllerExchangeRun) projections(pod controllerExchangePod, controller bool, c controllerExchangeConfiguration) {
 	enrollment, exchange := 0, 0
 	for _, p := range pod.Projections {
 		if p.Audience == controllerExchangeEnrollment {
@@ -719,12 +780,12 @@ func (r *controllerExchangeRun) projections(pod controllerExchangePod, controlle
 	if enrollment != 1 {
 		r.t.Fatal("FAIL enrollment-preserved: actual pod lacks its enrollment projection")
 	}
-	want := 1
-	if configuration == 1 || configuration == 3 && !controller {
-		want = 0
+	want := 0
+	if c.audience && (controller || !c.controllerOnly || c.globalBroker) {
+		want = 1
 	}
 	if exchange != want {
-		r.t.Fatalf("FAIL projection-selection: configuration %d controller=%t has %d A projections, want %d", configuration, controller, exchange, want)
+		r.t.Fatalf("FAIL projection-selection: configuration %d controller=%t has %d A projections, want %d", c.number, controller, exchange, want)
 	}
 	account := controllerExchangeIssueAccount
 	if controller {

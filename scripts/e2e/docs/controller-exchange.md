@@ -44,13 +44,19 @@ The driver is `packages/daemon/internal/daemon/controller_exchange_live_test.go`
 It boots the whole daemon through the same `run` path as `legion start`.
 The production Kubernetes runtime, image probe, controller keeper, worker shim, supervisor and pod-session registrar are not replaced.
 An issue tester starts through the normal operator claim route.
+The route opens a tree's lifecycle only for the tree's architect, so the driver first opens the tester's tree on the configuration's store under the workflow's authority, as admission opens a root's tree.
 The controller starts through the daemon's controller keeper.
 Both run real Oh My Pi processes from the selected worker image and call `dispatch api --path /api/v1/whoami` through their actual bash tools.
 The model endpoint scripts that command; it does not implement any credential or identity response.
 GitHub and the scratch repository transport are fixture-local because this proof changes no real repository.
+The GitHub stand-in answers the launch's reads of the repository's role file and the controller's skills, its contents, trees and blobs, from the run's own origin repository.
 
 A real `cipherd` runs in the kind node's network with the cluster's discovery document and JWKS.
 It trusts the actual kind issuer and the cluster CA, not a fixture signing key.
+The broker reads the issuer's discovery document and JWKS with no credential, and Kubernetes serves both only to ServiceAccounts by default.
+So the script binds the ClusterRole `system:service-account-issuer-discovery` to the group `system:unauthenticated` once it creates the cluster, as Kubernetes documents for an issuer whose tokens others verify.
+The driver starts no daemon until the broker has verified a kind token.
+It sends a token login of the daemon's own enrollment token with no request object, which the broker answers `400 REQUEST_INVALID` only once the token verified, and which writes nothing.
 The controller and issue roles present their actual projected ServiceAccount tokens and their shim-created keys.
 The daemon and Dispatch use cluster-issued tokens bound to real fixture identity-holder pods; those pods carry the enrollment projection too.
 The daemon's global-broker entry fixes only its existing daemon session.
@@ -78,6 +84,7 @@ The equal-scope mutation uses the same selected transport for its whoami and sub
 Configurations 1 through 4 use fresh daemon stores and supervised pods.
 The transition from 4 to 5 instead keeps the same store and pods and resumes the same sessions after a daemon restart, so that the comparison does not normalize away a session change.
 The base comparison omits only pod names, pod UIDs and the agents' independently allocated host sessions; their shared credentials prove no session, and all seven credential fields are compared literally.
+The base binary is built from the base revision with this checkout's `controller_exchange_live_test.go` and `automatic_upgrade_world_live_test.go`, so both arms run one driver and one GitHub stand-in.
 
 In configuration 3, suspend/resume must preserve the controller's actual recorded session and its credential must prove that session again.
 Fresh replacement uses suspend, waits for the suspended state, forgets exactly the recorded session and resumes.
@@ -103,14 +110,18 @@ Each control must first pass a real service check and configuration 1, then prod
 The fourth control uses a no-person, no-project exchange entry whose fixed session is `controller-exchange-control`.
 It holds no Dispatch scopes, as the configured shared fixture credential does.
 The check therefore cannot pass it by comparing scopes alone.
+Under it, Dispatch refuses each daemon write with `403 ACTOR_SESSION_MISMATCH`, since the write names the daemon's own session while the token proves another.
+Each such write is an outbox row that nothing in configuration 3 waits on, and every read the daemon makes still succeeds, so the control's first failure is `daemon-identity-preserved`.
 This is a fixture mapping and not a production account declaration.
 
 ## Evidence and verdict
 
-Each arm writes `observations.json`, its daemon/service logs and `proof.log` under the evidence directory.
+Each arm writes `observations.json`, its daemon/service logs, `github.log` and `proof.log` under the evidence directory.
+After the driver exits, whether it passed or failed, and before the namespace is deleted, the script also saves `pods.json` and the broker pod's own log and description as `broker.log` and `broker-describe.txt`.
 `pods.json` contains only names, UIDs, ServiceAccounts and projected-token declarations read from the actual API server.
+The broker pod's spec names its database through a Secret reference alone, so its description holds no credential.
 The default generic kind failure dump is deliberately disabled because full pod specs and launch logs can carry credentials.
-No token file, key, Authorization or DPoP header, DSN, raw broker token response, complete pod spec or Secret is retained in the evidence.
+No token file, key, Authorization or DPoP header, DSN, raw broker token response, role pod spec or Secret is retained in the evidence.
 
 The wrapper requires `TestControllerOnlyExchangeLive`'s own `--- PASS` line for each positive arm.
 For each negative arm it requires that test's `--- FAIL` line and the intended first behavior failure.

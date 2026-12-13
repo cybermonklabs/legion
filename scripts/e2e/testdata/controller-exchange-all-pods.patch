@@ -5,3 +5,8 @@
 -	return controller || !r.controllerOnlyExchange
 +	return controller || r.controllerOnlyExchange || !r.controllerOnlyExchange
  }
+@@ -483,3 +483,3 @@
+ func (r *Runtime) dispatchBrokered(role claim.Role) bool {
+-	return (r.dispatch.Broker || r.controllerOnlyExchange) && r.exchangeIn(podKindFor(role))
++	return r.dispatch.Broker || (r.controllerOnlyExchange && role == claim.RoleController)
+ }

@@ -598,9 +598,10 @@ type PodResources struct {
 
 // DispatchCredential is the Dispatch credential a launch's role holds, in exactly one of two ways.
 //
-// Bearer is the shared Dispatch bearer (dispatch_token_file): every launch carries it as
-// DISPATCH_TOKEN in its start command's Files, which the launcher writes into the generation's
-// private directory, and its role reads it through DISPATCH_TOKEN_FILE.
+// Bearer is the shared Dispatch bearer (dispatch_token_file): every launch but the controller's
+// under Options.ControllerOnlyExchange (dispatchBrokered) carries it as DISPATCH_TOKEN in its start
+// command's Files, which the launcher writes into the generation's private directory, and its role
+// reads it through DISPATCH_TOKEN_FILE.
 //
 // Broker is dispatch_token_broker: a launch into a pod that carries an exchange identity
 // (launch.trades) carries no Dispatch token at all, and its role is told DISPATCH_TOKEN_BROKER=1,

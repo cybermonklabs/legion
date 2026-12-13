@@ -82,7 +82,11 @@ if ! git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null; then
 fi
 mkdir "$work/base"
 git -C "$root" archive "$base" | tar -C "$work/base" -xf -
-cp "$source/packages/daemon/internal/daemon/controller_exchange_live_test.go" "$work/base/packages/daemon/internal/daemon/controller_exchange_live_test.go"
+# The base binary runs this checkout's driver and its GitHub stand-in, which answers the
+# controller's role-file and skill reads from the run's origin.
+for proof in controller_exchange_live_test.go automatic_upgrade_world_live_test.go; do
+  cp "$source/packages/daemon/internal/daemon/$proof" "$work/base/packages/daemon/internal/daemon/$proof"
+done
 
 begin build-services
 CGO_ENABLED=0 go -C "$source/packages/envoy" build -o "$work/bin/cipherd" ./cmd/cipherd
@@ -104,6 +108,11 @@ kind_sandbox_install_gvisor "$work"
 kind_sandbox_load_image "$image"
 kind_sandbox_load_image "$kind_busybox"
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
+# The broker reads the issuer's discovery document and key set with no credential, and Kubernetes
+# serves both only to ServiceAccounts until this binding publishes them, as it documents for an
+# issuer whose tokens another party verifies.
+kind_k create clusterrolebinding controller-exchange-issuer-discovery \
+  --clusterrole=system:service-account-issuer-discovery --group=system:unauthenticated >/dev/null
 docker cp "$work/bin/cipherd" "$kind_node:/controller-exchange-cipherd"
 node_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$kind_node")
 [ -n "$node_ip" ] || fail 'kind has no node address'
@@ -125,6 +134,13 @@ snapshot() {
     .projected.sources[]?.serviceAccountToken? | select(. != null) | {volume: $volume, audience, path, expirationSeconds}]}]}' >"$1/pods.json" || true
 }
 
+# The broker pod's spec names its database through a Secret reference alone, so its description
+# holds no credential.
+broker_evidence() {
+  kind_k -n legion logs controller-exchange-broker >"$1/broker.log" 2>&1 || true
+  kind_k -n legion describe pod controller-exchange-broker >"$1/broker-describe.txt" 2>&1 || true
+}
+
 # Every arm gets a new namespace and broker database. Only configuration 4 -> 5 keeps the
 # daemon's store, sessions and pods, inside one unchanged driver invocation.
 drive() {
@@ -134,7 +150,7 @@ drive() {
   (umask 077 && printf 'LEGION_TEST_PG_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\nLEGION_E2E_SESSION_DSN=postgres://postgres:p@%s:5432/sessions?sslmode=disable\nCONTROLLER_EXCHANGE_BROKER_DSN=postgres://postgres:p@%s:5432/broker_%s?sslmode=disable\n' "$pg_ip" "$pg_ip" "$pg_ip" "$arm" >"$work/driver.env")
   # The worker image has no ip(8); Docker writes the container's kind-network address under its
   # hostname in /etc/hosts, so the driver reads its own address from there.
-  if docker run --rm --name "$driver" --cpus 2 --memory 6g --network kind --user "$(id -u):$(id -g)" \
+  docker run --rm --name "$driver" --cpus 2 --memory 6g --network kind --user "$(id -u):$(id -g)" \
     -v "$work:$work" -v "$evidence:$evidence" -v "$tree:$tree:ro" -w "$tree/packages/daemon/internal/daemon" \
     --env-file "$work/driver.env" -e HOME="$work/driver-$arm-home" -e TMPDIR="$work/tmp" \
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
@@ -144,12 +160,12 @@ drive() {
     -e CONTROLLER_EXCHANGE_NODE_IP="$node_ip" -e CONTROLLER_EXCHANGE_EVIDENCE_DIR="$evidence/$arm" \
     -e CONTROLLER_EXCHANGE_ARM="$arm" --entrypoint /bin/sh "$image" \
     -c 'export LEGION_E2E_HOST=$(awk -v h="$(cat /etc/hostname)" "\$2 == h {print \$1; exit}" /etc/hosts); exec "$0" -test.v -test.count=1 -test.timeout=90m -test.run "^TestControllerOnlyExchangeLive$"' \
-    "$binary" 2>&1 | tee "$evidence/$arm/proof.log"; then
-    missing=$(go_tests_passed "$evidence/$arm/proof.log" "$test_name") || fail "$arm omitted its real PASS line ($missing)"
-  else
-    status=$?
-  fi
+    "$binary" 2>&1 | tee "$evidence/$arm/proof.log" || status=$?
   snapshot "$evidence/$arm"
+  broker_evidence "$evidence/$arm"
+  if [ "$status" -eq 0 ]; then
+    missing=$(go_tests_passed "$evidence/$arm/proof.log" "$test_name") || fail "$arm omitted its real PASS line ($missing)"
+  fi
   kind_k delete namespace legion --wait=true --timeout=180s >/dev/null
   kind_k create namespace legion >/dev/null
   return "$status"

@@ -481,7 +481,7 @@ func (l launch) trades(r *Runtime) bool {
 }
 
 func (r *Runtime) dispatchBrokered(role claim.Role) bool {
-	return r.dispatch.Broker || (r.controllerOnlyExchange && role == claim.RoleController)
+	return (r.dispatch.Broker || r.controllerOnlyExchange) && r.exchangeIn(podKindFor(role))
 }
 
 func (l launch) brokersDispatch(r *Runtime) bool {
@@ -664,8 +664,8 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	for _, name := range r.providersSecrets {
 		delete(secrets, name)
 	}
-	// Brokered launches carry no shared bearer. A kept pod without the exchange identity gets
-	// its fallback in dispatchCredential, after the live pod has been read.
+	// A brokered launch carries no shared bearer: relaunch supplies the transition token instead,
+	// only under dispatch_token_broker to a launch that keeps a pod without an exchange identity.
 	if r.dispatch.Bearer != "" && !r.dispatchBrokered(spec.Role) {
 		secrets[dispatchTokenKey] = r.dispatch.Bearer
 	}
@@ -1464,8 +1464,9 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		add(machineIdentityVariable, kubernetesIdentity)
 		add(machineTokenFileVariable, AgentSecretsExchangeDir+"/"+AgentSecretsExchangeFile)
 	}
-	// Under dispatch_token_broker this role's Dispatch credential is the token its exchange
-	// identity trades for: its launch carries no Dispatch token, so it is told no
+	// A brokered launch's role (dispatchBrokered: every role under dispatch_token_broker, the
+	// controller under controller_only_exchange) holds the token its exchange identity trades for
+	// as its Dispatch credential: its launch carries no Dispatch token, so it is told no
 	// DISPATCH_TOKEN_FILE either.
 	if l.brokersDispatch(r) {
 		add(shimwire.DispatchTokenBrokerVariable, "1")

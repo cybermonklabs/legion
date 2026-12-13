@@ -2,6 +2,6 @@
 +++ b/packages/daemon/internal/runtime/sandbox/manifest.go
 @@ -483,3 +483,3 @@
  func (r *Runtime) dispatchBrokered(role claim.Role) bool {
--	return r.dispatch.Broker || (r.controllerOnlyExchange && role == claim.RoleController)
-+	return r.dispatch.Broker
+-	return (r.dispatch.Broker || r.controllerOnlyExchange) && r.exchangeIn(podKindFor(role))
++	return r.dispatch.Broker && r.exchangeIn(podKindFor(role))
  }
