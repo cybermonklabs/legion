@@ -54,6 +54,7 @@ import {
   type CatchupClosedListName,
   type CatchupField,
   type CatchupFieldType,
+  type CatchupNativePiece,
   type CatchupShape,
 } from "../src/envoy-catchup-shapes";
 
@@ -191,6 +192,7 @@ const SHAPE_KINDS: Record<CatchupShape["kind"], string> = {
   budget_record: "catchupBudgetRecord",
   record_part: "catchupRecordPart",
   recovery_record: "catchupRecoveryRecord",
+  native: "catchupNative",
 };
 
 /** A word's Go name: each part between underscores capitalized, and deadletter as two words. */
@@ -222,7 +224,7 @@ function comment(text: string, indent = ""): string {
 const COMPATIBILITY: Record<CatchupShape["kind"], string> = {
   body: "Compatibility: a field added later is optional, and a decoder ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a client already deployed reads a later service's body.",
   record:
-    "Compatibility: it carries protocol CatchupRecordProtocol, and a decoder refuses another protocol and a field it does not know, as native's presence, position and transfer decoders do; a record that gains a field, which is optional, takes a new protocol version.",
+    "Compatibility: it carries protocol, CatchupRecordProtocol or the protocol its shape names, and a decoder refuses another protocol and a field it does not know, as native's presence, position and transfer decoders do; a record that gains a field, which is optional, takes a new protocol version.",
   context_value:
     "Compatibility: it carries v, CatchupContextValueVersion, first, and a decoder refuses another v and a field it does not know; a value that gains a field, which is optional, takes a new v.",
   budget_record:
@@ -231,7 +233,23 @@ const COMPATIBILITY: Record<CatchupShape["kind"], string> = {
     "Compatibility: that of the record, context value or budget record that holds it, which refuses a field it does not know.",
   recovery_record:
     "Compatibility: unversioned JSON, with unknown fields ignored as the existing recovery reader does. Only the context bucket's record may carry epoch and sync_completed.",
+  native:
+    "Compatibility: that of the native piece it is, whose own codec reads and writes it whole.",
 };
+
+/** The Go type of each piece of native's catch-up codec a native shape is. */
+const NATIVE_GO_TYPES: Record<CatchupNativePiece, string> = {
+  progress_report: "native.ProgressReport",
+  predecessor_mail: "native.PredecessorMail",
+  inherited_request: "native.InheritedReadRequest",
+  inherited_answer: "native.InheritedReadAnswer",
+};
+
+/** The native piece `shape`, a native shape, is. */
+function nativePiece(name: string, shape: CatchupShape): CatchupNativePiece {
+  if (shape.native === undefined) throw new Error(`the native shape ${name} names no piece`);
+  return shape.native;
+}
 
 const shapes = CATCHUP_SHAPES as Record<string, CatchupShape>;
 
@@ -268,13 +286,17 @@ function jsonTag(field: CatchupField): string {
 }
 
 function renderStruct(name: string, shape: CatchupShape): string {
+  const doc = comment(`${name} is ${lowerFirst(shape.doc)} ${COMPATIBILITY[shape.kind]}`);
+  if (shape.kind === "native") {
+    return `${doc}\ntype ${name} ${NATIVE_GO_TYPES[nativePiece(name, shape)]}`;
+  }
   const fields = shape.fields
     .map(
       (field) =>
         `${comment(field.doc, "\t")}\n\t${field.go} ${goType(field.type, field.optional === true || field.nullable === true)} \`json:"${jsonTag(field)}"\``
     )
     .join("\n");
-  return `${comment(`${name} is ${lowerFirst(shape.doc)} ${COMPATIBILITY[shape.kind]}`)}
+  return `${doc}
 type ${name} struct {
 ${fields}
 }`;
@@ -320,6 +342,11 @@ function renderFieldType(type: CatchupFieldType): string {
 
 function renderShapeTable(name: string, shape: CatchupShape): string {
   const head = [`kind: ${SHAPE_KINDS[shape.kind]}`];
+  if (shape.kind === "native") {
+    head.push(`native: ${JSON.stringify(nativePiece(name, shape))}`);
+    return `\t${JSON.stringify(name)}: {${head.join(", ")}},`;
+  }
+  if (shape.protocol !== undefined) head.push(`protocol: ${shape.protocol}`);
   if (shape.answer) head.push("answer: true");
   if (shape.maxBytes !== undefined) head.push(`maxBytes: ${shape.maxBytes}`);
   const fields = shape.fields
@@ -370,8 +397,8 @@ export function renderEnvoyCatchupGo(): string {
   }
   const verbTypes = Object.entries(CATCHUP_VERB_TYPES)
     .map(
-      ([verb, [request, answer]]) =>
-        `\t${generatedList("verb").prefix}${goWord(verb)}: {${JSON.stringify(request)}, ${JSON.stringify(answer)}},`
+      ([verb, types]) =>
+        `\t${generatedList("verb").prefix}${goWord(verb)}: {${types.map((name) => JSON.stringify(name)).join(", ")}},`
     )
     .join("\n");
   const exports = CATCHUP_SESSION_EXPORTS.map(
@@ -527,9 +554,8 @@ var CatchupSessionExports = []CatchupExport{
 ${exports}
 }
 
-// CatchupVerbTypes is the request and answer type of each session verb, by name. Generated from
-// CATCHUP_VERB_TYPES.
-var CatchupVerbTypes = map[CatchupVerb][2]string{
+// CatchupVerbTypes omits the context-change answers that INFRA-8631's native codec owns.
+var CatchupVerbTypes = map[CatchupVerb][]string{
 ${verbTypes}
 }
 
