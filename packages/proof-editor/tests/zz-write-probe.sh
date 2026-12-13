@@ -39,14 +39,18 @@ cp packages/proof-editor/tests/zz-control-micromark@4.0.2.patch patches/micromar
 engine M
 goprobe M ""
 bunprobe M
+client() { PROBE_DIR="$out" PROBE_LABEL="$1" PROBE_TEXTS=packages/proof-editor/tests/zz-write-probe-texts.json PMDOC_ZZ_ACCEPT="$2" bash packages/proof-editor/tests/zz-client-probe.sh; }
+client M ""
 git apply packages/proof-editor/tests/zz-accept.patch; say "A patch apply exit $?: $(git diff --shortstat -- packages/envoy)"
 goprobe A-keep keep
 goprobe A-agree agree
+client A-keep keep
 cp "$out/hunk-micromark.patch" patches/micromark@4.0.2.patch
 engine A1
 goprobe M-hunk ""
 goprobe A1-keep keep
 goprobe A1-agree agree
+client A1-keep keep
 bunprobe A1
 git checkout -- patches packages/envoy
 rm -f "$out/hunk-micromark.patch"

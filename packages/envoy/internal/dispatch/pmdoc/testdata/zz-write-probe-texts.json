@@ -226,5 +226,13 @@
  [
   "blank-nofence-typed-in-quote",
   "> :::callout{kind=\"note\" title=\"T\"}\n> *\n>   *\n>\n>   text\n> :::\n"
+ ],
+ [
+  "code-quote-opened-earlier",
+  "    code\n>\n> - -\n>\n>   text\n"
+ ],
+ [
+  "ordered-item-quote-nocode",
+  "1. a\n\n   > - -\n   >\n   >   text\n"
  ]
 ]
