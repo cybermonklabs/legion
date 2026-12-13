@@ -733,10 +733,12 @@ type Introspection struct {
 	// Active is whether the token is live: one of the broker's access tokens, not revoked, not
 	// expired. Everything else is set only when it is.
 	Active bool `json:"active"`
-	// Subject and Act are optional because older introspection answers carry neither. A delegated
-	// token needs both to prove the subject session and the daemon acting for it.
+	// Subject is RFC 7662's sub, set only for a delegated token: the registered session the token
+	// writes as. An older broker's answer omits it, and a verifier then refuses the delegation.
 	Subject string `json:"sub,omitempty"`
-	Act     *Actor `json:"act,omitempty"`
+	// Act is RFC 8693's actor of a delegated token: the Legion daemon session acting for Subject.
+	// It is absent from every other answer, an older broker's included.
+	Act *Actor `json:"act,omitempty"`
 	// Session is the session the token's writes are recorded as.
 	Session string `json:"session,omitempty"`
 	// Person is the person the session acts for.

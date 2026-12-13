@@ -18,7 +18,10 @@ const (
 // Actor retains RFC 8693's actor chain so a verifier can refuse a nested delegation rather than
 // silently treating it as a single actor. ClientID also preserves ordinary machine-person actors.
 type Actor struct {
-	Subject  string `json:"sub,omitempty"`
+	// Subject is the acting identity: legion-daemon:<PROJECT> for a registered-session delegation.
+	Subject string `json:"sub,omitempty"`
+	// ClientID is the OAuth client an ordinary machine actor was issued to; a delegation has none.
 	ClientID string `json:"client_id,omitempty"`
-	Act      *Actor `json:"act,omitempty"`
+	// Act is a further actor in the chain, which a verifier refuses for a delegation.
+	Act *Actor `json:"act,omitempty"`
 }

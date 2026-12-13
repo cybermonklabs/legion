@@ -19,17 +19,14 @@ import (
 
 // jsonShape is one JSON Schema node of the Dispatch frame schema.
 type jsonShape struct {
-	types        []string
-	properties   map[string]*jsonShape
-	required     []string
-	additional   *jsonShape
-	noAdditional bool
-	items        *jsonShape
-	anyOf        []*jsonShape
-	enum         []any
-	constant     any
-	// const:null must remain distinct from an absent constraint.
-	hasConstant      bool
+	types            []string
+	properties       map[string]*jsonShape
+	required         []string
+	additional       *jsonShape
+	noAdditional     bool
+	items            *jsonShape
+	anyOf            []*jsonShape
+	enum             []any
 	pattern          *regexp.Regexp
 	minimum          *float64
 	maximum          *float64
@@ -122,15 +119,6 @@ func readShape(raw json.RawMessage) (*jsonShape, error) {
 			}
 		case "enum":
 			err = json.Unmarshal(value, &shape.enum)
-		case "const":
-			if err = json.Unmarshal(value, &shape.constant); err == nil {
-				switch shape.constant.(type) {
-				case nil, bool, string, float64:
-					shape.hasConstant = true
-				default:
-					return nil, fmt.Errorf("a non-primitive const, which this reader does not check")
-				}
-			}
 		case "pattern":
 			var expression string
 			if err = json.Unmarshal(value, &expression); err == nil {
@@ -164,9 +152,6 @@ func (shape *jsonShape) holds(value any) bool {
 		return false
 	}
 	if shape.enum != nil && !slices.ContainsFunc(shape.enum, func(allowed any) bool { return jsonEqual(value, allowed) }) {
-		return false
-	}
-	if shape.hasConstant && !jsonEqual(value, shape.constant) {
 		return false
 	}
 	switch typed := value.(type) {
@@ -234,7 +219,8 @@ func jsonKind(value any, kind string) bool {
 	return false
 }
 
-// jsonEqual compares JSON primitives for enum and const using JavaScript's number semantics.
+// jsonEqual reports whether value equals allowed, an enum member, as JavaScript's === does for the
+// strings, numbers, booleans and null an enum holds.
 func jsonEqual(value, allowed any) bool {
 	switch typed := allowed.(type) {
 	case float64:

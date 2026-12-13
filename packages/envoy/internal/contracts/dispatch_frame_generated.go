@@ -183,8 +183,7 @@ const dispatchFrameSchemaJSON = `{
                   "type": "string"
                 },
                 "proven": {
-                  "type": "boolean",
-                  "const": true
+                  "type": "boolean"
                 },
                 "act": {
                   "type": "object",
@@ -193,8 +192,7 @@ const dispatchFrameSchemaJSON = `{
                       "type": "string"
                     },
                     "session_proven": {
-                      "type": "boolean",
-                      "const": true
+                      "type": "boolean"
                     },
                     "token_id": {
                       "type": "string"
@@ -205,13 +203,7 @@ const dispatchFrameSchemaJSON = `{
                     "scopes": {
                       "type": "array",
                       "items": {
-                        "type": "string",
-                        "enum": [
-                          "person",
-                          "approve",
-                          "p0",
-                          "issue-create"
-                        ]
+                        "type": "string"
                       }
                     }
                   }
@@ -237,8 +229,7 @@ const dispatchFrameSchemaJSON = `{
               "type": "string"
             },
             "proven": {
-              "type": "boolean",
-              "const": true
+              "type": "boolean"
             },
             "act": {
               "type": "object",
@@ -247,8 +238,7 @@ const dispatchFrameSchemaJSON = `{
                   "type": "string"
                 },
                 "session_proven": {
-                  "type": "boolean",
-                  "const": true
+                  "type": "boolean"
                 },
                 "token_id": {
                   "type": "string"
@@ -259,13 +249,7 @@ const dispatchFrameSchemaJSON = `{
                 "scopes": {
                   "type": "array",
                   "items": {
-                    "type": "string",
-                    "enum": [
-                      "person",
-                      "approve",
-                      "p0",
-                      "issue-create"
-                    ]
+                    "type": "string"
                   }
                 }
               }
@@ -601,8 +585,7 @@ const dispatchFrameSchemaJSON = `{
               "type": "string"
             },
             "proven": {
-              "type": "boolean",
-              "const": true
+              "type": "boolean"
             },
             "act": {
               "type": "object",
@@ -611,8 +594,7 @@ const dispatchFrameSchemaJSON = `{
                   "type": "string"
                 },
                 "session_proven": {
-                  "type": "boolean",
-                  "const": true
+                  "type": "boolean"
                 },
                 "token_id": {
                   "type": "string"
@@ -623,13 +605,7 @@ const dispatchFrameSchemaJSON = `{
                 "scopes": {
                   "type": "array",
                   "items": {
-                    "type": "string",
-                    "enum": [
-                      "person",
-                      "approve",
-                      "p0",
-                      "issue-create"
-                    ]
+                    "type": "string"
                   }
                 }
               }
@@ -665,8 +641,7 @@ const dispatchFrameSchemaJSON = `{
                   "type": "string"
                 },
                 "proven": {
-                  "type": "boolean",
-                  "const": true
+                  "type": "boolean"
                 },
                 "act": {
                   "type": "object",
@@ -675,8 +650,7 @@ const dispatchFrameSchemaJSON = `{
                       "type": "string"
                     },
                     "session_proven": {
-                      "type": "boolean",
-                      "const": true
+                      "type": "boolean"
                     },
                     "token_id": {
                       "type": "string"
@@ -687,13 +661,7 @@ const dispatchFrameSchemaJSON = `{
                     "scopes": {
                       "type": "array",
                       "items": {
-                        "type": "string",
-                        "enum": [
-                          "person",
-                          "approve",
-                          "p0",
-                          "issue-create"
-                        ]
+                        "type": "string"
                       }
                     }
                   }

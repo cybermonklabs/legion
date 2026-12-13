@@ -133,6 +133,16 @@ export type WrittenActorAct = z.output<typeof ActorActSchema>;
 
 export type WrittenActor = z.output<typeof ActorSchema>;
 
+// The API's Actor/ActorAct shapes use booleans and open scope strings, and write-response readers
+// also use these inbound schemas. Retaining provenance must not reject an API-valid answer.
+const inboundActSchema = z.object({
+  session: z.string().optional(),
+  session_proven: z.boolean().optional(),
+  token_id: z.string().optional(),
+  token_name: z.string().optional(),
+  scopes: z.array(z.string()).optional(),
+});
+
 /**
  * An actor as a bus frame carries it, in the three readings the inbound parsers need.
  *
@@ -145,12 +155,12 @@ export type WrittenActor = z.output<typeof ActorSchema>;
 export const InboundActorSchema = z.object({
   kind: z.string(),
   id: z.string(),
-  proven: z.literal(true).optional(),
-  act: ActorActSchema.unwrap().strip().optional(),
+  proven: z.boolean().optional(),
+  act: inboundActSchema.optional(),
 });
 
 export const InboundWriterSchema = InboundActorSchema.extend({
-  act: ActorActSchema.unwrap().passthrough().optional(),
+  act: inboundActSchema.passthrough().optional(),
 }).passthrough();
 
 export const InboundBySchema = InboundWriterSchema.extend({ id: z.string().optional() });

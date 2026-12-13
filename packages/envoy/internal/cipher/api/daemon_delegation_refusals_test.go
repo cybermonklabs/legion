@@ -364,7 +364,7 @@ func TestDaemonDelegationRefusals(t *testing.T) {
 }
 
 func TestDaemonDelegationPrehandlerRefusals(t *testing.T) {
-	// The pre-provider refusal log uses the process-wide logger.
+	// Not parallel: logtest.SetDefault captures the pre-provider refusal from the process-wide logger.
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	adjust := withOAuth(t, func(context.Context, url.Values, string) error { return nil })

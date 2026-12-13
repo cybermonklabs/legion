@@ -169,7 +169,7 @@ func TestDaemonDelegationTradeCannotEscalate(t *testing.T) {
 }
 
 func TestDaemonDelegationEdgeRefusal(t *testing.T) {
-	// The edge gate's refusal uses the process-wide logger.
+	// Not parallel: logtest.SetDefault captures the edge gate's refusal from the process-wide logger.
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := ciphertest.NewDelegationRig(t, ciphertest.WithEdge())
