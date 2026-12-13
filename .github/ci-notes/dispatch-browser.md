@@ -1418,9 +1418,9 @@ The cut reading is no bound, since its step did not finish.
 
 For the shared steps the sum retains the alone job's cold maxima, including its 355 s image pull, rather than replacing them with these warm readings ([the alone job's budget](#alone-budget)).
 Where a reading above passed one of those maxima, the sum takes the reading: checkout 25 s against 9 s, the binaries' mode 1 s against 0 s, the install 16 s against 9 s and the traces' upload 2 s against 1 s, so the unbudgeted remainder is 408 + 16 + 1 + 7 + 1 = 433 s.
-Bazel's set-up took 8 s, 9 s, 7 s, 22 s and 23 s, and its data build 40 s, 46 s, 52 s, 29 s and 44 s; the sum uses the 23 s set-up and the larger cold data-build maximum of 62 s.
+Bazel's set-up took 8 s, 9 s, 7 s, 22 s and 23 s in those runs, then 25 s in job 150842694625 of run 49039266368 at `c3c6d3c3`; the sum uses 25 s and the larger cold data-build maximum of 62 s.
 The four download attempts retain their two-minute bounds and the remote cache's drain retains its 60 s bound.
-The sum is 420 + 4 × 120 + 433 + 23 + 62 + 60 = 1,478 s, 24 min 38 s, so the job's ceiling is 25 minutes.
+The sum is 420 + 4 × 120 + 433 + 25 + 62 + 60 = 1,480 s, 24 min 40 s, so the job's ceiling is 25 minutes.
 The other jobs' ceilings and the shard browser guard do not change.
 
 ## Multiprocess rows

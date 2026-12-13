@@ -573,10 +573,13 @@ projects of the list run.
 It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
 The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root during the first read and an open Reply displaced to the next page.
 
-`e2e/deep-layout.e2e.ts` draws the seven documents named by `DEEP_DOCUMENTS` on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` draws every other corpus document as a stored version at 1280 by 720 and reads it again on the same page resized to 390 by 844.
+`e2e/deep-layout.e2e.ts` draws the seven documents named by `DEEP_DOCUMENTS` on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` opens every other corpus document as a stored version at each of 1280 by 720 and 390 by 844.
 Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
 They and `e2e/margin-ask-layout.e2e.ts` run in `chromium-layout` alone, which the full lane's layout job runs beside the regular shards (.github/ci-notes/dispatch-browser.md#layout-job), each step or document under a deadline the row holds.
 The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.
+The shape comparisons keep heading levels and container boundaries, so replacing a heading level or merging sibling items changes the verdict.
+The room measurement omits undrawn text, but the stored-tree and block-box comparisons still include it.
+After typing, the caret reading requires editor focus and a collapsed DOM selection at the model's target, as well as a caret inside the visible column.
 `e2e/deep-layout.e2e.ts` also holds two independently selectable ask rows: `an open ask in a 33-deep list keeps twenty characters of room` and `an open ask in 60 nested quotes keeps twenty characters of room`.
 Both take their Markdown and expected parsed shape from the shared fixture table.
 The first reads `ask`, `ask-in-list-nested-8-deep` and `ask-in-list-nested-33-deep`; the second reads `ask-in-quotes-nested-60-deep`.
