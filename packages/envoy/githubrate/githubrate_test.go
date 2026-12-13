@@ -1127,6 +1127,36 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
+// TestACountedCallIsTimedToItsAnswersHeadersOverAReceiptLayer: a client that reads an answer's
+// body between CountingTransport and ReceiptTransport, as githubapp's classifier does, still
+// records the call's Duration to the answer's headers, as Call says, and not through that read.
+func TestACountedCallIsTimedToItsAnswersHeadersOverAReceiptLayer(t *testing.T) {
+	counter := NewCounter()
+	calls := recording(counter)
+	const bodyRead = 300 * time.Millisecond
+	network := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
+	})
+	receipts := counter.ReceiptTransport(network)
+	reading := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		response, err := receipts.RoundTrip(request)
+		time.Sleep(bodyRead) // the body read of the client's classifier
+		return response, err
+	})
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.invalid/repos/acme/widgets", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := counter.CountingTransport(reading).RoundTrip(request); err != nil {
+		t.Fatal(err)
+	}
+	calls.mu.Lock()
+	defer calls.mu.Unlock()
+	if len(calls.calls) != 1 || calls.calls[0].Duration >= bodyRead {
+		t.Fatalf("recorded %+v, want one call timed to its headers, under the %v body read", calls.calls, bodyRead)
+	}
+}
+
 // Every call is counted under the budget GitHub's X-RateLimit-Resource names, search as much as
 // core, and under none where the answer names none; a call with no registered token under
 // installation none; and a call that got no answer under status class error and resource none.
