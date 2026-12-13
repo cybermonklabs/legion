@@ -353,6 +353,10 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib.ts` sets `parserCtx` to that module's `assemblyParse` of its engine with soft breaks `'inline'` in place of its own closure, its `installCreationGate` wraps the parse through the module's `guardedParse`, and its handle's new `markdownAssembly` answers the module's `markdownAssemblyOf` for what `parserCtx` and `serializerCtx` hold: an identity a browser check reads (`packages/dispatch/e2e/one-markdown-engine.e2e.ts`), through which no parse or write is reached.
     It re-exports the module's `MarkdownAssembly`.
 
+91. A record-mark span of a kind the schema carries no mark for reads as raw HTML, through legion's own `./unknown-mark-spans`, whose two steps the parse list (59) runs around the two record-mark readers.
+    `src/dispatch-marks.ts` exports `parseAttributes`, so that module reads a span's kind with that reader's own attribute parse.
+    `src/lib-headless.ts`'s comments on `parseMarkdown` and `parseSyntax` say such a span reads as raw HTML, and that a refusal of the build alone does not reach `parseSyntax`.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

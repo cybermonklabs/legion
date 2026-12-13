@@ -17,6 +17,8 @@
  *   block while it interrupts a paragraph (./html-blocks.ts);
  * - the mark plugins before `remarkHtmlBlockParagraphs`, since a record mark covering whole
  *   blocks is a pair of HTML blocks until they have read it (./html-blocks.ts);
+ * - the two steps of `./unknown-mark-spans.ts` right around the mark plugins, so a span of a kind
+ *   no mark reads stays the raw HTML it is rather than a node no mark builds;
  * - `remarkRawHtmlPolicy` before `remarkHtmlBlockParagraphs`, so an HTML comment that draws as
  *   nothing leaves no empty paragraph where it stood, and before the typed-block step, so raw HTML
  *   inside a typed block reads as raw HTML beside it (./raw-html.ts);
@@ -55,6 +57,10 @@ import {
 } from "./strict-typed-refusals.js";
 import { remarkSyntaxFacts } from "./syntax-facts.js";
 import { type MdastNode, remarkUnfitTypedBlocks } from "./typed-block-drawing.js";
+import {
+  remarkRestoreUnknownMarkSpans,
+  remarkSetAsideUnknownMarkSpans,
+} from "./unknown-mark-spans.js";
 import { remarkKeepAddressesWhole } from "./whole-addresses.js";
 import { remarkWrittenValues } from "./written-values.js";
 
@@ -287,8 +293,10 @@ const STEPS: readonly RemarkStep[] = [
   // The facts of the syntax a caller of `parseSyntax` reads that mdast does not keep. It adds
   // handlers of tokens no other step handles, so its place changes nothing (./syntax-facts.ts).
   { plugin: remarkSyntaxFacts },
+  { plugin: remarkSetAsideUnknownMarkSpans },
   { plugin: remarkProofMarks },
   { plugin: remarkDispatchMarks },
+  { plugin: remarkRestoreUnknownMarkSpans },
   {
     plugin: remarkRawHtmlPolicy,
     fromPolicy: ({ rawHtml, serverChecks, typedBlocks }) => ({

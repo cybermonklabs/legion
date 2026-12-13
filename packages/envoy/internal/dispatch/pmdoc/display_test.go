@@ -187,14 +187,15 @@ func TestReadForDisplayShowsADocumentPastTheElementLimitAsItsText(t *testing.T) 
 	}
 }
 
-// TestReadForDisplayShowsATextTheEngineRefusesAsItsLiteralText holds the fallback that keeps the
-// display read from refusing: a span whose `data-dispatch` names no mark the schema carries is a
-// source the engine's parser has no node for, so the engine refuses the text, and the reader is
-// shown each part between blank lines as one paragraph of its literal characters.
+// A read past the element bound is refused by the engine, so the reader is shown each part
+// between blank lines as one paragraph of its literal characters, with its line breaks kept.
 func TestReadForDisplayShowsATextTheEngineRefusesAsItsLiteralText(t *testing.T) {
 	t.Parallel()
-	span := `see <span data-dispatch="bogus">this</span> now`
+	span := strings.Repeat(")_", MaxDocumentElements)
 	markdown := "Lead **bold**\n\n" + span + "\nnext line\n"
+	if _, err := Parse(markdown); !errors.Is(err, ErrTooManyElements) {
+		t.Fatalf("the fallback fixture is not refused at the element bound: %v", err)
+	}
 	for _, mode := range []DisplayMode{DisplayLatest, DisplayVersion, DisplayBody} {
 		doc := ReadForDisplay(markdown, mode)
 		if err := doc.Validate(); err != nil {
@@ -210,6 +211,32 @@ func TestReadForDisplayShowsATextTheEngineRefusesAsItsLiteralText(t *testing.T) 
 		if len(part) != 3 || part[0].Text != span || part[1].Type != "hardbreak" || part[2].Text != "next line" {
 			t.Errorf("mode %d: the second part reads as %+v, want its two lines with a hard break between", mode, part)
 		}
+	}
+}
+
+// An unknown record-mark kind is raw HTML, not a node the parser has no mark for. Reading it
+// must not make the display fall back to literal text or change the document's root blocks.
+func TestDisplayJSONKeepsUnknownRecordMarkSpansAsHTML(t *testing.T) {
+	t.Parallel()
+	for _, attribute := range []string{"data-dispatch", "data-proof"} {
+		t.Run(attribute, func(t *testing.T) {
+			opening := `<span ` + attribute + `="bogus" data-id="b1" data-by="ai:x">`
+			markdown := opening + "\n\nAfter\n"
+			want := &Node{Type: "doc", Children: []*Node{
+				{Type: "paragraph", Children: []*Node{{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(opening)}}}}},
+				paragraph("After"),
+			}}
+			encoded, err := json.Marshal(want.toDisplayJSON())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, mode := range []DisplayMode{DisplayLatest, DisplayVersion, DisplayBody} {
+				got := DisplayJSON(markdown, mode)
+				if !sameDisplayJSON(t, got, encoded) {
+					t.Errorf("mode %d reads %s, want %s", mode, got, encoded)
+				}
+			}
+		})
 	}
 }
 

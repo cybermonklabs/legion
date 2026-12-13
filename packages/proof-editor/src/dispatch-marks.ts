@@ -264,7 +264,7 @@ function isDispatchHtml(value: string): boolean {
   return value.includes("<span") && value.includes("data-dispatch");
 }
 
-function parseAttributes(input: string): Record<string, string> | null {
+export function parseAttributes(input: string): Record<string, string> | null {
   const attrs: Record<string, string> = {};
   let i = 0;
 

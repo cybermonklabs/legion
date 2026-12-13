@@ -23,6 +23,7 @@ import { remarkWithoutEmptyTexts } from "../src/without-empty-texts.js";
 import { blocks, serverBlockSchema } from "./block-schema-fixture";
 import { type CostShape, measuredRowCeilingMs, parsedWithinCostBounds } from "./cpu-time";
 import { withMarksEditor } from "./marks-editor";
+import { refusalsWhileTextRefused } from "./refused-parser";
 
 // Loaded rather than imported, so this file also runs on a tree that has no shared list yet, and
 // fails there on what the parsers register rather than on the import.
@@ -184,13 +185,14 @@ test("headless serializeProcessor syntax extensions follow the parser plugin ord
   spies.push(parsers, serializers);
   const label = attacherLabels();
 
-  const [serializeProcessor, { parseMarkdown, serializeMarkdown }] = await builtBy(
-    serializers,
-    "createHeadlessProof",
-    () => createHeadlessProof({ blockSchema: serverBlockSchema })
-  );
+  const { parseMarkdown, serializeMarkdown } = await createHeadlessProof({
+    blockSchema: serverBlockSchema,
+  });
   const [parseProcessor, doc] = await builtBy(parsers, "parseMarkdown", () => parseMarkdown("x"));
-  serializeMarkdown(doc);
+  // The writer is built at the first write, and again after a write that threw (./lib-headless.ts).
+  const [serializeProcessor] = await builtBy(serializers, "the first serializeMarkdown", () =>
+    serializeMarkdown(doc)
+  );
   const parser = pluginsOf(parseProcessor, label, [remarkParse, remarkStringify]);
   const serializer = pluginsOf(serializeProcessor, label, [
     remarkStringify,
@@ -228,8 +230,8 @@ const ANSWERED_ASK =
 /** A directive the block schema has no type of. */
 const UNKNOWN_DIRECTIVE = ":::bogus\nbody\n:::\n";
 
-/** A mark span of a kind the schema has no parser for, which every parse refuses. */
-const REFUSED = 'see <span data-dispatch="bogus">this</span> now';
+/** A text the rows' text runner refuses (./refused-parser.ts) once the parser's document is open. */
+const REFUSED = "The host refuses this text.";
 
 /** A run of spaces that no line ending follows, in a text that holds one, so the soft-break step
  *  reads it: `remarkLineBreak`'s `/[\t ]*(?:\r?\n|\r)/g` reads such a run again from each of its
@@ -283,9 +285,13 @@ test(
     ).toEqual(["ask", "high", undefined]);
 
     expect(
-      () => plain.parseMarkdown(REFUSED),
-      "the parse refuses a span it has no parser for"
-    ).toThrow("Cannot match target parser");
+      await refusalsWhileTextRefused(plain.schema, REFUSED, () => {
+        expect(() => plain.parseMarkdown(REFUSED), "the parse refuses the text").toThrow(
+          "The host refused a text runner."
+        );
+      }),
+      "the headless parse reaches the refusing runner"
+    ).toBe(1);
     expect(blocks(plain.parseMarkdown("after")), "the headless parse after a refused one").toEqual([
       ["paragraph", "after"],
     ]);
@@ -325,7 +331,7 @@ test(
 
     await withMarksEditor(
       "",
-      ({ handle, view }) => {
+      async ({ handle, view }) => {
         handle.setMarkdown("alpha\nbeta");
         expect(
           inline(view.state.doc.child(0)),
@@ -352,9 +358,14 @@ test(
           [ask.type.name, ask.attrs.urgency, ask.attrs.state, ask.attrs.answered_by],
           "typedBlocks 'live' keeps a typed block's server attributes"
         ).toEqual(["ask", "high", "answered", "sami"]);
-        expect(() => handle.setMarkdown(REFUSED), "setMarkdown refuses the same span").toThrow(
-          "Cannot match target parser"
-        );
+        expect(
+          await refusalsWhileTextRefused(view.state.schema, REFUSED, () => {
+            expect(() => handle.setMarkdown(REFUSED), "setMarkdown refuses the same text").toThrow(
+              "The host refused a text runner."
+            );
+          }),
+          "setMarkdown reaches the live schema's refusing runner"
+        ).toBe(1);
         handle.setMarkdown("after");
         expect(blocks(view.state.doc), "setMarkdown after a refused one").toEqual([
           ["paragraph", "after"],
