@@ -9,7 +9,7 @@
  *
  *  One more row proves the path a report takes: a script from an origin the policy does not allow
  *  makes the browser send a report to the policy's `report-uri`, and the server counts it on
- *  `/metrics` as `envoy_dispatch_csp_reports_total` (packages/envoy/cmd/dispatch/README.md). It is
+ *  `/metrics` as `envoy_dispatch_csp_reports_total` (packages/envoy/cmd/dispatch/doc.go). It is
  *  also what shows the route rows can fail: such a script on a reviewed page would be a report no
  *  entry covers.
  *

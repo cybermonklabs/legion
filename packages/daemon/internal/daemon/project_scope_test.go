@@ -126,7 +126,7 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 		done <- run(runCtx, cfg, quietLogger(), overrides{
 			listen:  heldListen,
 			runtime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{},
-			githubAPI: github.url,
+			githubAPI: github.url, owedRest: testOwedPassRest,
 		})
 	}()
 	t.Cleanup(func() {

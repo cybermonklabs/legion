@@ -283,7 +283,7 @@ func TestContractAReLoginRetiresTheCredentialItReplaces(t *testing.T) {
 	// is read.
 	before := cr.fireFirstRenew(t)
 	// The session renews its enrollment with its own proof after its login retired. A renew that
-	// fails keeps the lease and waits again on the Server's fake (renewLoop, server.go:1768-1770),
+	// fails keeps the lease and waits again on the Server's fake (renewLoop),
 	// a wait nothing in the row fires, and fails the row at once.
 	awaitOnFake(t, cr.clock, fmt.Sprintf("the session's enrollment %s never renewed after its login retired", reg.EnrollmentID), before, nil, func() (string, bool) {
 		var live bool

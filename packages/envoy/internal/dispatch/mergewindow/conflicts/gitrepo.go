@@ -76,6 +76,23 @@ var repackPause func()
 // each enterBase just before it moves the base to base (moveBase), where it holds no lock.
 var baseMovePause func(base string)
 
+// remergePause is nil in production. A test sets it (export_test.go's PauseRemerge) to stop each
+// re-merge of a forward-merge answer, of the merge commit merge, just before its git merge-tree
+// (forwardMergeOnly), where it holds the store's read lock and the merge's flight in the re-merge
+// memo.
+var remergePause func(merge string)
+
+// gitWaitDelay bounds how long a git command takes to return once its context has ended, which
+// kills git, or once git has exited on its own (exec.Cmd.WaitDelay). A process git started, such
+// as the fetch of a lazy promisor blob read and that fetch's upload-pack, can live on holding
+// git's output pipes, and execute would otherwise wait for it to exit while its caller holds the
+// store's read lock, which keeps a base move and a maintenance pass's third stage, and then every
+// question, waiting. Once the delay has run, os/exec closes those pipes, whether or not that
+// process still runs, and execute returns what it read; a git that had exited with success then
+// answers an error that wraps exec.ErrWaitDelay, since its output may be cut short. A serial test
+// shortens it through export_test.go's SetGitWaitDelay.
+var gitWaitDelay = 10 * time.Second
+
 // fetchedRefs holds a ref for each commit the clone fetched, refs/fetched/<stamp>/<sha>, where
 // <stamp> is the fetch's time in nanoseconds since 1970, in 20 digits. git's fetch offers the
 // server the commits its refs reach, so with them a fetch transfers only what the clone lacks;
@@ -117,7 +134,7 @@ type repository struct {
 	befores          *memoCache[beforeKey, beforeEntry]
 	renames          *memoCache[renameKey, map[string]string]
 	unlabelledHashes *memoCache[string, [32]byte]
-	conflictMerges   *memoCache[string, bool]
+	conflictMerges   *memoCache[string, remergeVerdict]
 	changeDiffs      *memoCache[changeDiffKey, *diffSummary]
 	protMeta         *memoCache[beforeKey, *protSummary]
 	shortCircuits    atomic.Int64
@@ -127,6 +144,16 @@ type repository struct {
 	passes           []MaintenancePass
 	baseMoves        []BaseMove
 }
+
+// remergeVerdict distinguishes a conflict from an edit to a merge whose parents merge cleanly.
+// Both are conflict merges in the worker's original answer; only the former carries an approval.
+type remergeVerdict uint8
+
+const (
+	remergeClean remergeVerdict = iota
+	remergeConflict
+	remergeEdited
+)
 
 // A gitRunner runs git in dir. A shared runner's dir is a comparison repository, whose objects
 // are the clone's.
@@ -330,7 +357,7 @@ func (h *handler) repository(repo string) (*repository, error) {
 		befores:          newMemoCache[beforeKey, beforeEntry](beforeCacheSize),
 		renames:          newMemoCache[renameKey, map[string]string](renameCacheSize),
 		unlabelledHashes: newMemoCache[string, [32]byte](blobHashCacheSize),
-		conflictMerges:   newMemoCache[string, bool](conflictMergeCacheSize),
+		conflictMerges:   newMemoCache[string, remergeVerdict](conflictMergeCacheSize),
 		changeDiffs:      newMemoCache[changeDiffKey, *diffSummary](landingCacheSize),
 		protMeta:         newMemoCache[beforeKey, *protSummary](beforeCacheSize),
 		gitStats:         make(map[string]GitCommandStats),
@@ -667,9 +694,17 @@ func (r *repository) moveBase(recorded, base string) (held time.Duration, moved 
 	r.changeDiffs.clear()
 	r.protMeta.clear()
 	r.base.Store(&base)
-	loose, err := filepath.Glob(filepath.Join(r.dir, "objects", "[0-9a-f][0-9a-f]"))
-	if err != nil || len(loose) == 0 {
-		return 0, true, err
+	objects := filepath.Join(r.dir, "objects")
+	entries, _ := os.ReadDir(objects)
+	var loose []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if ok, _ := filepath.Match("[0-9a-f][0-9a-f]", name); ok {
+			loose = append(loose, name)
+		}
+	}
+	if len(loose) == 0 {
+		return 0, true, nil
 	}
 	trash := ""
 	trashes := filepath.Join(r.dir, maintenanceTrash)
@@ -678,8 +713,9 @@ func (r *repository) moveBase(recorded, base string) (held time.Duration, moved 
 			trash = made
 		}
 	}
-	for _, dir := range loose {
-		if trash != "" && os.Rename(dir, filepath.Join(trash, filepath.Base(dir))) == nil {
+	for _, name := range loose {
+		dir := filepath.Join(objects, name)
+		if trash != "" && os.Rename(dir, filepath.Join(trash, name)) == nil {
 			continue
 		}
 		if err := os.RemoveAll(dir); err != nil {
@@ -925,31 +961,32 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 	return g.judge(ctx, base, q)
 }
 
-// forwardMergeOnly answers whether pair.To only merges base into pair.From without resolving
-// a conflict or adding an edit. From must be an ancestor, and every added commit that base
-// lacks must be a two-parent merge of the base, with the tree a clean re-merge writes.
-// A merge of the base has a parent that base holds, whichever parent it is, so a merge that
-// `git merge` makes (branch first) and one that `jj new main@origin @` makes (base first) are
-// judged alike. It also lists every conflict merge among From..To that base lacks, even when
-// From is not an ancestor or another new commit prevents carry: a merge of the base that has
-// more than two parents or cannot be re-merged cleanly to its recorded tree.
+// forwardMergeOnly returns both carry rules as a ForwardMergeAnswer for pair: only clean base
+// merges, and base merges that may also resolve conflicts. From must be an ancestor, and every
+// added commit that base lacks must have exactly two parents, at least one of which base holds,
+// in either order.
+// A clean re-merge must write the recorded tree; a conflict counts only for the second rule.
+// It also lists every conflict merge among From..To that base lacks, even when From is not an
+// ancestor or another new commit prevents carry: a merge of the base that has more than two
+// parents or cannot be re-merged cleanly to its recorded tree.
 // Re-merges can fetch blobs under token and write loose objects, which the next comparison's
 // base move sets aside (moveBase). The range reads only the requested base, not r's recorded
-// base, and the re-merge memo keeps only a boolean by merge SHA. Moving the recorded base
-// invalidates neither, so forwardAll need not enterBase.
-func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, pair ForwardMergePair) (bool, []string, error) {
+// base, and the memo keeps each re-merge's verdict by merge SHA. Moving the recorded base
+// invalidates neither, so forwardAll need not enterBase. A re-merge whose context ends answers
+// that error (execute), which the memo does not keep, so the next request re-merges it again.
+func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, pair ForwardMergePair) (ForwardMergeAnswer, error) {
 	defer r.worked(ctx)
 	r.objects.RLock()
 	defer r.objects.RUnlock()
 	g := gitRunner{repo: r, dir: r.dir, token: token}
-	only, err := g.isAncestor(ctx, pair.From, pair.To)
+	baseOnly, err := g.isAncestor(ctx, pair.From, pair.To)
 	if err != nil {
-		return false, nil, err
+		return ForwardMergeAnswer{}, err
 	}
 	// Each commit as its SHA, its tree and its parents, one line each.
 	out, err := g.run(ctx, nil, "rev-list", "--no-commit-header", "--format=%H %T %P", "--end-of-options", pair.From+".."+pair.To, "^"+base, "--")
 	if err != nil {
-		return false, nil, fmt.Errorf("read the commits that %s adds: %w", pair.To, err)
+		return ForwardMergeAnswer{}, fmt.Errorf("read the commits that %s adds: %w", pair.To, err)
 	}
 	merges := []string{}
 	// What To adds to base, read at the first commit with a parent to place: every parent of a
@@ -962,7 +999,7 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 			continue
 		}
 		if len(commit) != 4 {
-			only = false
+			baseOnly = false
 		}
 		if len(commit) < 4 {
 			continue
@@ -970,7 +1007,7 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 		if added == nil {
 			list, err := g.run(ctx, nil, "rev-list", "--end-of-options", pair.To, "^"+base, "--")
 			if err != nil {
-				return false, nil, fmt.Errorf("read the commits that %s adds to the base: %w", pair.To, err)
+				return ForwardMergeAnswer{}, fmt.Errorf("read the commits that %s adds to the base: %w", pair.To, err)
 			}
 			shas := strings.Fields(string(list))
 			added = make(map[string]bool, len(shas))
@@ -987,35 +1024,44 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 			}
 		}
 		if !baseMerge {
-			only = false
+			baseOnly = false
 			continue
 		}
-		conflicted, err := r.conflictMerges.get(ctx, commit[0], func() (bool, error) {
-			if len(commit) > 4 {
-				return true, nil
+		if len(commit) > 4 {
+			merges = append(merges, commit[0])
+			continue
+		}
+		verdict, err := r.conflictMerges.get(ctx, commit[0], func() (remergeVerdict, error) {
+			if pause := remergePause; pause != nil {
+				pause(commit[0])
 			}
 			out, err := g.run(ctx, nil, "merge-tree", "--write-tree", "--", commit[2], commit[3])
 			if exitOne(err) {
-				return true, nil
+				return remergeConflict, nil
 			}
 			if err != nil {
-				return false, fmt.Errorf("merge the parents of %s again: %w", commit[0], err)
+				return remergeClean, fmt.Errorf("merge the parents of %s again: %w", commit[0], err)
 			}
 			tree := strings.TrimSpace(string(out))
 			if !shaRule.MatchString(tree) {
-				return false, fmt.Errorf("git merge-tree returned no tree for the parents of %s", commit[0])
+				return remergeClean, fmt.Errorf("git merge-tree returned no tree for the parents of %s", commit[0])
 			}
-			return tree != commit[1], nil
+			if tree != commit[1] {
+				return remergeEdited, nil
+			}
+			return remergeClean, nil
 		})
 		if err != nil {
-			return false, nil, err
+			return ForwardMergeAnswer{}, err
 		}
-		if conflicted {
-			only = false
+		if verdict != remergeClean {
 			merges = append(merges, commit[0])
 		}
+		if verdict == remergeEdited {
+			baseOnly = false
+		}
 	}
-	return only, merges, nil
+	return ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: baseOnly && len(merges) == 0, BaseMergesOnly: baseOnly, ConflictMerges: merges}, nil
 }
 
 // maintain rolls the clone's small promisor packs into one, keeps keepFetchedRefs fetched refs,
@@ -1295,6 +1341,11 @@ func discardPackFile(path, trash string) error {
 // (a GIT_DIR, a HOME, a locale, a proxy) changes what git reads, runs or prints, and Dispatch reads
 // its environment only through cmd/dispatch's settings table (internal/textcheck). git finds its
 // own helpers through its exec path. Remote calls name their origin without storing it.
+// A git whose ctx ends is killed, and execute then answers ctx.Err() whatever git's exit was, so
+// no caller reads a killed git's exit status as git's answer (exitOne). It returns within
+// gitWaitDelay of that end, or of git's own exit, even where a process git started still holds
+// git's output open; a git that exited with success then answers an error that wraps
+// exec.ErrWaitDelay (gitWaitDelay).
 func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, args ...string) ([]byte, error) {
 	config := []string{"-c", "core.hooksPath=/dev/null", "-c", "merge.renormalize=false", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", "-c", "credential.helper=", "-c", "core.attributesFile=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
 	if withRemote {
@@ -1305,6 +1356,7 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 	}
 	cmd := exec.CommandContext(ctx, "git", append(config, args...)...)
 	cmd.Dir = g.dir
+	cmd.WaitDelay = gitWaitDelay
 	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + g.repo.home, "XDG_CONFIG_HOME=" + g.repo.home, "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1", "LC_ALL=C", "GIT_AUTHOR_NAME=CI test", "GIT_AUTHOR_EMAIL=ci-test@example.com", "GIT_COMMITTER_NAME=CI test", "GIT_COMMITTER_EMAIL=ci-test@example.com", "GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z"}
 	if g.shared {
 		env = append(env, "GIT_OBJECT_DIRECTORY="+filepath.Join(g.repo.dir, "objects"))

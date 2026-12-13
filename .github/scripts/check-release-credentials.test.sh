@@ -16,8 +16,8 @@
 # those patterns, on each side of each line.
 #
 # Each case builds a miniature repository under a temporary directory, with the real script and
-# the shell_commands.py module it imports symlinked into it and the five workflows written green,
-# and mutates one file.
+# the shell_commands.py and workflow_conditions.py modules it imports symlinked into it and the five
+# workflows written green, and mutates one file.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.test.sh
 # CI runs it in ci.yaml's test job.
@@ -32,7 +32,7 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree with the script and its module linked in and the five green workflows
+# fixture <name>: a tree with the script and its two modules linked in and the five green workflows
 # written. Echoes its root.
 fixture() {
   local root="$work/$1"
@@ -43,6 +43,7 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/.github/workflows"
   ln -s "$check_script" "$root/.github/scripts/check-release-credentials.sh"
   ln -s "$script_dir/shell_commands.py" "$root/.github/scripts/shell_commands.py"
+  ln -s "$script_dir/workflow_conditions.py" "$root/.github/scripts/workflow_conditions.py"
   write_green "$root/.github/workflows"
   echo "$root"
 }
@@ -951,6 +952,7 @@ check "names the missing job" "$(contains "$out" "^::error::$LISTENER:$(line_of 
 candidate_branch=$'      github.event.workflow_run.head_branch != github.event.repository.default_branch &&\n'
 candidate_events=$'      github.event.workflow_run.event == \'workflow_dispatch\'\n'
 candidate_event_message="job 'listener' runs on workflow_run, so its if: must hold 'github.event.workflow_run.event == 'workflow_dispatch'' as a conjunct of its top level: only a dispatch's run builds the branch head its tag names (a pull request's run builds the merge ref), and no other event's run is a candidate"
+candidate_one_expression_message="job 'listener' runs on workflow_run, but its if: has template text that is not exactly one complete \${{ }} expression with no text outside it"
 
 echo "case: the promoter, which holds packages: write, runs bun"
 # The control that this check reads the promoter at all: a dependency command in its job is caught
@@ -1008,6 +1010,90 @@ mutate "$root/$CANDIDATE" "$candidate_events" $'      github.event.workflow_run.
 mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: >-\n      ${{\n'
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
+
+echo "case: the promoter's if: combines separate template expressions instead of one condition"
+root=$(fixture candidate-split-expressions)
+mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: >-\n      ${{ true }} && ${{\n'
+mutate "$root/$CANDIDATE" "$candidate_events" "${candidate_events%$'\n'}"$' }}\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the one-expression requirement at the if: line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: >-$'): $candidate_one_expression_message")"
+check "reports the refusal without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
+
+# An if: holding a ${{ is one expression only where one ${{ }} spans it from its first raw
+# character to its last: GitHub formats the expression into anything outside it, and the string
+# it makes is true whatever the expression says. The check reads the raw scalar as YAML gives it.
+echo "case: the promoter's if: as one expression in a block scalar that keeps its trailing newline"
+root=$(fixture candidate-block-newline)
+mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: |\n      ${{\n'
+mutate "$root/$CANDIDATE" "$candidate_events" "$candidate_events"$'      }}\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the one-expression requirement at the if: line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: |$'): $candidate_one_expression_message")"
+check "reports the refusal without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
+
+echo "case: the same block scalar stripping its trailing newline"
+root=$(fixture candidate-block-stripped)
+mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: |-\n      ${{\n'
+mutate "$root/$CANDIDATE" "$candidate_events" "$candidate_events"$'      }}\n'
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+
+# quoted_candidate_if <root> <open> <close>: the promoter's if: as one double-quoted YAML scalar,
+# <open> before its terms and <close> after them, its lines folded into spaces.
+quoted_candidate_if() {
+  mutate "$1/$CANDIDATE" $'    if: >-\n' "    if: \"$2"$'\n'
+  mutate "$1/$CANDIDATE" "$candidate_events" "${candidate_events%$'\n'} $3\""$'\n'
+}
+
+echo "case: the promoter's if: as one double-quoted expression"
+root=$(fixture candidate-double-quoted)
+quoted_candidate_if "$root" "\${{" '}}'
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: the promoter's if: as one double-quoted expression with a space before its \${{"
+root=$(fixture candidate-space-before)
+quoted_candidate_if "$root" " \${{" '}}'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the one-expression requirement at the if: line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: "'): $candidate_one_expression_message")"
+
+echo "case: the promoter's if: as one double-quoted expression with a space after its }}"
+root=$(fixture candidate-space-after)
+quoted_candidate_if "$root" "\${{" '}} '
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the one-expression requirement at the if: line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: "'): $candidate_one_expression_message")"
+
+# GitHub finds a template in an if: before it reads any quote, so a quoted ${{ opens one in a
+# condition written whole: the whole becomes a string, true whatever it says, or no expression.
+echo "case: the promoter's if:, written whole, compares a quoted \${{"
+root=$(fixture candidate-quoted-open)
+mutate "$root/$CANDIDATE" "$candidate_events" $'      \'${{\' != \'\' &&\n'"$candidate_events"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the one-expression requirement at the if: line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: >-$'): $candidate_one_expression_message")"
+check "reports the refusal without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
+
+echo "case: the promoter's if:, written whole, compares a quoted }}"
+root=$(fixture candidate-quoted-close)
+mutate "$root/$CANDIDATE" "$candidate_events" $'      \'}}\' != \'\' &&\n'"$candidate_events"
+run_check "$root"
+check "exits 0: with no \${{ in it, GitHub reads the whole as one expression and the }} as quoted text" \
+  "$(is "$status" 0)"
+
+echo "case: the promoter's if: as one expression compares a quoted \${{"
+root=$(fixture candidate-expression-quoted-open)
+mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: >-\n      ${{\n'
+mutate "$root/$CANDIDATE" "$candidate_events" $'      \'${{\' != \'\' &&\n'"${candidate_events%$'\n'}"$' }}\n'
+run_check "$root"
+check "exits 0: inside the one expression, the quoted \${{ is literal text" "$(is "$status" 0)"
 
 envoy_if=$'    if: always() && needs.pi_envoy_build.result == \'success\' && needs.pi_envoy_build.outputs.skip != \'true\'\n'
 legion_if=$'    if: always() && needs.pi_legion_build.result == \'success\' && needs.pi_legion_build.outputs.skip != \'true\' && (needs.pi_envoy_publish.result == \'success\' || needs.pi_envoy_publish.result == \'skipped\')\n'

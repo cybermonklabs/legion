@@ -218,7 +218,7 @@ func (c *senderCharge) forgive() {
 }
 
 // published marks the charge by the stream's answer to the route's publish of the message
-// (bus.Client.PublishAckWithin for the send route and bus.Client.PublishAckOn for the topic
+// (bus.Client.PublishAckWithinKeptFor for the send route and bus.Client.PublishAckOn for the topic
 // publish, through publishPastInProcess), the one rule the send route and the topic publish
 // share. A keep for the role's next holder that failed is charged by it too, through keepFailed:
 // every failed keep of a role-marked send (keepRoleSend), and on the publish route only a keep the

@@ -277,6 +277,37 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 	})
 }
 
+// A stop put off while the shim is behind sends its interrupt only once the bridge has acted on
+// everything Claude Code wrote before the shim caught up. Here the result has reached the bridge
+// only in part, as a line written into a pipe the bridge has stopped reading does: the bridge
+// holds half a line that no channel offers the loop, and the rest of it ends the step, so the stop
+// is nothing and Claude Code reads no interrupt.
+func TestADeferredStopWaitsForTheLineClaudeCodeIsWriting(t *testing.T) {
+	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+	turn := r.beginStopPrompt("stop-split-result")
+	r.logged("Claude Code's output waits")
+	c := r.requestStop("held-stop", turn)
+	r.logged("held-stop waits for Claude Code's output")
+	r.release("stop-result")
+	r.sawInput("out half a result")
+	for range 3 * framesHighWater {
+		if got := r.nextWithSummaries()["type"]; got != "tool_execution_start" {
+			t.Fatalf("while draining backpressure, got %s", got)
+		}
+	}
+	// The loop has taken the shim's request with the shim caught up, so it has judged the stop.
+	if !r.state("judged") {
+		t.Fatal("the turn ended before the rest of its result was written")
+	}
+	r.release("result-end")
+	r.endPrompt("prompt", false)
+	c.stopAnswer("held-stop", "nothing")
+	r.prompt("next", "say next")
+	r.expect("agent_start", nil)
+	r.endPrompt("next", false)
+	r.expectInterrupts(0)
+}
+
 func testEarlyStop(t *testing.T, command bool) {
 	t.Helper()
 	var env []string

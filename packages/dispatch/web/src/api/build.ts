@@ -8,11 +8,13 @@ declare const __DISPATCH_BUILD__: string;
 /**
  * The page's build: the entry chunk its `index.html` loaded, else the build ID Vite defines, which
  * a page served by Vite's dev server (it loads `/src/main.tsx`) names instead, else nothing where
- * neither is defined (bun's test runner defines no build ID). Read anew on each call, since it is
- * a short walk of the page's scripts.
+ * neither is defined (bun's test runner defines no build ID). Read anew on each call, from the
+ * scripts of the page's `<head>` alone, where the built page loads its entry chunk: every request
+ * calls this, and a walk of the whole document would cost a large Conversation seconds of its
+ * draw.
  */
 export function runningBuild(): string {
-  for (const script of document.querySelectorAll<HTMLScriptElement>("script[src]")) {
+  for (const script of document.head.querySelectorAll<HTMLScriptElement>("script[src]")) {
     const source = script.src;
     const path = source.startsWith("/") ? source.split(/[?#]/, 1)[0] : new URL(source).pathname;
     if (path !== undefined && DASHBOARD_ENTRY_CHUNK_PATTERN.test(path)) return path;

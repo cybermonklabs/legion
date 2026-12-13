@@ -140,7 +140,7 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 // repository is resolved in the same statement (refs.IssueRepoTerms), for the open issues after
 // the cursor alone, so a page of issues costs one statement; an issue whose parent chain runs past
 // refs.IssueDepthCap resolves to none.
-func liveCheckIssues(ctx context.Context, q Querier, repo, program, after string, limit int) ([]string, error) {
+func liveCheckIssues(ctx context.Context, q store.Queryer, repo, program, after string, limit int) ([]string, error) {
 	rows, err := q.Query(ctx, `with recursive subjects as (
 			select distinct candidate.issue_key as key
 			from check_results r

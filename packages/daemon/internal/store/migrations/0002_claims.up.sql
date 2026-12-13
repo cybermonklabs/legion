@@ -4,6 +4,8 @@
 -- its process is (the locator, validated when read back), which launch it is on (generation, and
 -- the hash of that launch's boot token the shim's hello is resolved by), which agent session it
 -- must resume, the secret its registration was issued (as a hash), and its budgets.
+--
+-- It carries no way back.
 create table claims (
   token text primary key,
   project text not null,

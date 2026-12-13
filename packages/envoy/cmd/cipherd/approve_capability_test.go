@@ -7,7 +7,6 @@
 package main
 
 import (
-	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -27,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The approve capability's host in these rows, the line the boot names it in, and the route a
@@ -167,10 +167,11 @@ func TestTheBootServesTheApproveCapabilityOfItsDPoPBlock(t *testing.T) {
 	// its line before the refusal's, through the one logger, so once the refusal's line is there
 	// the log holds every mint line the request made.
 	db := connectToBroker(t, databaseURL)
+	ctx := testwait.Context(t)
 	accessTokens := func() int {
 		t.Helper()
 		var n int
-		if err := db.QueryRow(context.Background(), `select count(*) from oauth_access_tokens`).Scan(&n); err != nil {
+		if err := db.QueryRow(ctx, `select count(*) from oauth_access_tokens`).Scan(&n); err != nil {
 			t.Fatalf("count the broker's access tokens: %v", err)
 		}
 		return n

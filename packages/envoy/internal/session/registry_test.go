@@ -273,13 +273,16 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 func TestSessionRegistry_Delete(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
+	// An expiring entry could hide a delete that removed nothing.
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
 
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test"}
-	reg.Put("ses_del", entry)
+	if err := reg.Put("ses_del", entry); err != nil {
+		t.Fatalf("seed ses_del: %v", err)
+	}
 
 	if err := reg.Delete(context.Background(), "ses_del"); err != nil {
 		t.Fatalf("delete failed: %v", err)
@@ -811,7 +814,9 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 }
 
 // useKV rebuilds the registry's watcher over kv, a wrapper of its bucket handle that watches
-// through the handle's own jetstream one, so the registry writes through kv from here on.
+// through the handle's own jetstream one, so the registry writes through kv from here on. A write
+// the registry sends under its caller's context goes through the jetstream handle, so kv's
+// jetstream twin is installed there when kv has one (watchHandleFor).
 //
 // The watcher it replaces is ended rather than stopped before this one takes its place, and the
 // field is written under r.mu: the readers of it on other goroutines - a consume's delivery
@@ -827,7 +832,7 @@ func useKV(t *testing.T, r *SessionRegistry, kv natsgo.KeyValue) {
 	r.mu.RUnlock()
 	base := previous.KV()
 	previous.End(ctx)
-	rebuilt := kvwatch.New("session registry", bus.NewKeyValue(kv, base.WatchHandle(), base.Streams()), sessionCache{r})
+	rebuilt := kvwatch.New("session registry", bus.NewKeyValue(kv, watchHandleFor(kv, base.WatchHandle()), base.Streams()), sessionCache{r})
 	r.mu.Lock()
 	r.watcher = rebuilt
 	r.mu.Unlock()

@@ -4,7 +4,10 @@
 --
 -- Stop every daemon on the database before rollback. Save the list from the first query.
 -- After rollback, set each listed issue whose checks did not all pass to todo in Dispatch.
--- The previous release can see only the newest row of each issue.
+-- The previous release can see only the newest row of each issue. The way back keeps generation
+-- and the retained check's look id, and restores the previous release's bound payload for that
+-- check. The previous release does not refuse an unnamed look report in verifying as
+-- CHECK_LOOK_NOT_SERVED; the request takes the phase path.
 --
 -- begin;
 -- select issue, generation, count(*) from production_checks group by issue, generation having count(*) > 1;

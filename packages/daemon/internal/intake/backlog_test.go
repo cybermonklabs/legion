@@ -34,8 +34,12 @@ func TestABacklogIsDeliveredOnceWhileEachFactTakesItsAcknowledgementWindow(t *te
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
-	// A hang guard, not the subject. The handlings here make no read the window bounds:
-	// consumerSpec sets no PrepareRepository, and a Dispatch issue event names no pull request
+	// The fake Dispatch the backlog's events are read back from.
+	feed := newDispatchFeed()
+	spec.ReadDispatchEvent = feed.read
+	// A hang guard, not the subject. The handlings here make no read the window bounds but the
+	// read-back of each event, which the feed answers at once: consumerSpec sets no
+	// PrepareRepository, and a Dispatch issue event names no pull request
 	// (recordedPullRequest). The read of what the consumer owes is this row's read only while the
 	// hold lasts, so nothing but the row's own stop ends the hold: no timer frees it. A timer let
 	// the machine decide that: at consumerSpec's 200 ms it could free the backlog's first fact
@@ -56,7 +60,7 @@ func TestABacklogIsDeliveredOnceWhileEachFactTakesItsAcknowledgementWindow(t *te
 	const backlog = 12
 	for i := range backlog {
 		key := fmt.Sprintf("CAPTURE-%d", 100+i)
-		publish(t, js, "notifications.dispatch.issue."+key+".issue.updated", envelopeJSON(t, fmt.Sprintf("dispatch-%d", i+1), "dispatch",
+		publish(t, js, "notifications.dispatch.issue."+key+".issue.updated", feed.published(t,
 			fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":1,"notify":true,"type":"issue.updated","actor":{"kind":"user","id":"someone"},`+
 				`"payload":{"key":%q,"status":"backlog","title":"a backlog event","parent":null,"rank":"A","labels":[],"resolved_repo":"sjawhar/legion"}}`, i+1, key, key)))
 	}

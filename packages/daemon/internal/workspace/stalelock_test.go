@@ -933,3 +933,59 @@ func TestPackLeftoversOfRefusesASymlinkedLayout(t *testing.T) {
 		}
 	})
 }
+
+func TestRemoveStaleCacheLocksSweepsLiteralRoots(t *testing.T) {
+	t.Parallel()
+	for _, tc := range literalRootCases {
+		t.Run(tc.name, func(t *testing.T) {
+			root, sibling := literalRootDirs(t, tc.root, tc.sibling)
+			gitDir := filepath.Join(root, "cache.git")
+			pack := filepath.Join(gitDir, "objects", "pack")
+			writeFiles(t, pack, map[string]string{
+				"tmp_pack_left": "partial pack\n", "tmp_idx_left": "partial index\n",
+				"tmp_other": "another temporary\n", "pack-kept.pack": "kept pack\n",
+			})
+			outside := filepath.Join(t.TempDir(), "outside")
+			writeFiles(t, filepath.Dir(outside), map[string]string{filepath.Base(outside): "outside\n"})
+			if err := os.Symlink(outside, filepath.Join(pack, "tmp_link")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(pack, "tmp_directory"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if sibling != "" {
+				writeFiles(t, sibling, map[string]string{"cache.git/objects/pack/tmp_pack_left": "sibling\n"})
+			}
+			var logged []string
+			if err := RemoveStaleCacheLocks(gitDir, time.Now(), func(line string) { logged = append(logged, line) }); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"tmp_idx_left", "tmp_other", "tmp_pack_left"} {
+				if _, err := os.Lstat(filepath.Join(pack, name)); !os.IsNotExist(err) {
+					t.Errorf("%s after cleanup: %v, want it gone", name, err)
+				}
+			}
+			if len(logged) != 3 {
+				t.Fatalf("cleanup logged %q, want three removals", logged)
+			}
+			for i, name := range []string{"tmp_idx_left", "tmp_other", "tmp_pack_left"} {
+				if !strings.HasPrefix(logged[i], "removed the partial pack "+filepath.Join(pack, name)+", last written ") {
+					t.Errorf("removal %d = %q, want %s with its age", i, logged[i], name)
+				}
+			}
+			for _, name := range []string{"pack-kept.pack", "tmp_directory", "tmp_link"} {
+				if _, err := os.Lstat(filepath.Join(pack, name)); err != nil {
+					t.Errorf("%s was not kept: %v", name, err)
+				}
+			}
+			if body, err := os.ReadFile(outside); err != nil || string(body) != "outside\n" {
+				t.Errorf("outside = %q (%v), want it unchanged", body, err)
+			}
+			if sibling != "" {
+				if body, err := os.ReadFile(filepath.Join(sibling, "cache.git/objects/pack/tmp_pack_left")); err != nil || string(body) != "sibling\n" {
+					t.Errorf("sibling = %q (%v), want it unchanged", body, err)
+				}
+			}
+		})
+	}
+}

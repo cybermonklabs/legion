@@ -469,7 +469,7 @@ func (s *specPass) run(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge, co
 			out[f.Path] = specified{src, keep}
 			continue
 		}
-		content, keep, err := s.rewrite(src, cases)
+		content, keep, err := s.rewrite(ctx, src, cases)
 		if err != nil {
 			return nil, err
 		}
@@ -923,13 +923,13 @@ func (s *specPass) values(c *specCase) []string {
 
 // rewrite gives file's content src with each of its specifiers at its text in the moved tree,
 // every other byte kept, and the range of each specifier in the content it gives.
-func (s *specPass) rewrite(src []byte, cases []specCase) ([]byte, []span, error) {
+func (s *specPass) rewrite(ctx context.Context, src []byte, cases []specCase) ([]byte, []span, error) {
 	var out []byte
 	keep := make([]span, 0, len(cases))
 	at, shift := 0, 0
 	for i := range cases {
 		sp := cases[i].sp
-		text, err := s.specifier(src, &cases[i])
+		text, err := s.specifier(ctx, src, &cases[i])
 		if err != nil {
 			return nil, nil, err
 		}
@@ -951,12 +951,12 @@ func (s *specPass) rewrite(src []byte, cases []specCase) ([]byte, []span, error)
 // nor the file moves, or where the old text read from the file's new path names exactly the new
 // paths, it stays; otherwise each target gives the text that names its new path, and two texts are
 // refused. The text names, in the moved tree, exactly the new paths, or it is refused.
-func (s *specPass) specifier(src []byte, c *specCase) (string, error) {
+func (s *specPass) specifier(ctx context.Context, src []byte, c *specCase) (string, error) {
 	sp := c.sp
 	text, value, found := sp.Text, sp.Value, c.found
 	if c.rewritten() {
 		if len(c.values) > 1 {
-			return "", s.refuse(c.file, src, sp, fmt.Sprintf("it names %s, which the move takes to %s, and one specifier cannot name them all: it would be each of %s",
+			return "", s.refuse(ctx, c.file, src, sp, fmt.Sprintf("it names %s, which the move takes to %s, and one specifier cannot name them all: it would be each of %s",
 				refuse.Paths(sortedPaths(c.targets, func(t specTarget) string { return t.path })), refuse.Paths(c.want), refuse.Paths(c.values)))
 		}
 		value = c.values[0]
@@ -967,7 +967,7 @@ func (s *specPass) specifier(src []byte, c *specCase) (string, error) {
 		if len(c.targets) > 0 {
 			named = fmt.Sprintf("it names %s, which the move takes to %s", refuse.Paths(sortedPaths(c.targets, func(t specTarget) string { return t.path })), refuse.Paths(c.want))
 		}
-		return "", s.refuse(c.file, src, sp, fmt.Sprintf("%s, and in the moved tree %s names %s", named, refuse.Path(value), pathsOrNone(found)))
+		return "", s.refuse(ctx, c.file, src, sp, fmt.Sprintf("%s, and in the moved tree %s names %s", named, refuse.Path(value), pathsOrNone(found)))
 	}
 	return text, nil
 }
@@ -994,14 +994,14 @@ func (s *specPass) placeDir(d string) string {
 }
 
 // refuse is the ambiguous-specifier refusal of the specifier sp of file, for the reason why.
-func (s *specPass) refuse(file string, src []byte, sp tsbridge.Specifier, why string) error {
+func (s *specPass) refuse(ctx context.Context, file string, src []byte, sp tsbridge.Specifier, why string) error {
 	line := lineAt(src, sp.Start)
 	return &refuse.Refusal{
 		Kind:    "ambiguous-specifier",
 		Subject: refuse.Path(file),
 		Reason:  fmt.Sprintf("map %s cannot carry the specifier %s at line %d: %s", s.m.ID, refuse.Path(sp.Value), line, why),
-		Next: fmt.Sprintf("in %s, make the specifier %s at line %d name the one file it means, with its ending, or change map %s so that the files it can name stay together; commit, and run legion-carry again",
-			refuse.Path(file), refuse.Path(sp.Value), line, s.m.ID),
+		Next: fmt.Sprintf("in %s, make the specifier %s at line %d name the one file it means, with its ending, or change map %s so that the files it can name stay together; commit, and %s",
+			refuse.Path(file), refuse.Path(sp.Value), line, s.m.ID, refuse.Retry(ctx)),
 	}
 }
 

@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as fsPromises from "node:fs/promises"
 import { readdir, rm } from "node:fs/promises"
@@ -14,8 +14,8 @@ import type {
   RenderInboundResult,
 } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { settled, until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
@@ -50,12 +50,11 @@ import {
 } from "../src/codex/codex-session-record"
 import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import { processStarted } from "../src/session-identity"
+import { recordTakenMessage } from "../src/taken-messages"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { FakeNats, waitFor } from "./channel-session-harness"
-
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS)
+import { recordedTakes } from "./recorded-takes"
+import { collected } from "./row-deadline"
 
 const directory = temporaryDirectory("codex-session")
 
@@ -644,13 +643,17 @@ describe("the Codex router of a person's messages", () => {
       readonly sessionId?: () => string
       /** What the accept throws instead of answering with `body`. */
       readonly acceptThrows?: Error
+      readonly recordTakes?: boolean
+      readonly beforeReply?: () => Promise<void>
+      readonly repliesFail?: Error
+      readonly askThrows?: Error
     } = {},
   ) {
     const stateFile = userTurnStateFile(directory, `router-${Math.random()}`)
+    const takeDirectory = `${stateFile}.takes`
     const delivered: CodexInboxItem[] = []
     const replies: DeliveryReplyArgs[] = []
     const replySessions: (string | undefined)[] = []
-    const expected: string[] = []
     const asked: string[] = []
     const warnings: string[] = []
     /** Settles at the first warning: the last thing a BTW or a `/` reply that failed does. */
@@ -658,6 +661,7 @@ describe("the Codex router of a person's messages", () => {
     const router = createCodexUserTurnRouter({
       ask: async (question) => {
         asked.push(question)
+        if (options.askThrows !== undefined) throw options.askThrows
         return `answer to ${question}`
       },
       deliver: async (item) => {
@@ -670,11 +674,16 @@ describe("the Codex router of a person's messages", () => {
             return { body, delivery: "steer", message_id: id }
           },
         }) as unknown as DispatchClient,
-      expect: (text, id) => expected.push(`${id}:${text}`),
+      taken: (take) => {
+        if (!options.recordTakes) return
+        void recordTakenMessage(takeDirectory, take).catch((error) => warnings.push(String(error)))
+      },
       reply: async (_delivery, result, acceptingSessionId) => {
+        await options.beforeReply?.()
         replies.push(result)
         replySessions.push(acceptingSessionId)
         if (options.repliesLand) throw REPLY_LANDED
+        if (options.repliesFail !== undefined) throw options.repliesFail
       },
       sessionId: options.sessionId ?? (() => "s1"),
       state: userTurnState(stateFile, await readUserTurnState(stateFile)),
@@ -684,9 +693,9 @@ describe("the Codex router of a person's messages", () => {
       },
     })
     return {
+      takeDirectory,
       asked,
       delivered,
-      expected,
       replies,
       replySessions,
       router: {
@@ -708,16 +717,16 @@ describe("the Codex router of a person's messages", () => {
   }
 
   test("a Send puts the body Dispatch stored into the session as the person's message", async () => {
-    const { delivered, expected, router } = await harness("the stored words")
+    const { delivered, router } = await harness("the stored words")
     expect(await router.route(frame("steer", "the frame's words"))).toBe(true)
     expect(delivered).toEqual([
       {
         content: "the stored words",
         dispatchMessageId: "33333333-3333-4333-8333-333333333333",
         eventId: "evt-1",
+        take: { sessionId: "s1", messageId: MESSAGE },
       },
     ])
-    expect(expected).toEqual(["33333333-3333-4333-8333-333333333333:the stored words"])
   })
 
   test("a BTW is answered in a side question and posted back, writing nothing into the session", async () => {
@@ -807,6 +816,55 @@ describe("the Codex router of a person's messages", () => {
       `Dispatch recorded this session's accept of message ${MESSAGE} and gave no copy of its answer (${landed.message}), so no turn follows; it arrives as a card`,
     ])
   })
+
+  for (const mode of ["command", "btw"] as const) {
+    for (const posted of ["success", "landed", "failed"] as const) {
+      test(`the Codex ${mode} records a take only after its final reply (${posted})`, async () => {
+        const reached = Promise.withResolvers<void>()
+        const release = Promise.withResolvers<void>()
+        let live = "s1"
+        const session = await harness(mode === "command" ? "/model gpt-y" : "unused", {
+          recordTakes: true,
+          repliesLand: posted === "landed",
+          sessionId: () => live,
+          ...(posted === "failed" ? { repliesFail: new Error("reply was not posted") } : {}),
+          beforeReply: async () => {
+            reached.resolve()
+            await release.promise
+          },
+        })
+        try {
+          await session.router.route(frame(mode === "command" ? "steer" : "btw", "question"))
+          await reached.promise
+          expect(await recordedTakes(session.takeDirectory, "s1")).toEqual(new Set())
+          live = "s2"
+          release.resolve()
+          if (posted === "failed") {
+            await until("the failed Codex reply", () => session.warnings.length === 1)
+            expect(await recordedTakes(session.takeDirectory, "s1")).toEqual(new Set())
+          } else {
+            await until("the posted Codex reply take", async () =>
+              (await recordedTakes(session.takeDirectory, "s1")).has(MESSAGE),
+            )
+          }
+          expect(await recordedTakes(session.takeDirectory, "s2")).toEqual(new Set())
+          expect(session.replySessions.every((id) => id === "s1")).toBe(true)
+        } finally {
+          release.resolve()
+        }
+      })
+    }
+  }
+
+  test("a failed Codex side question's error reply proves no take", async () => {
+    const session = await harness("unused", {
+      recordTakes: true,
+      askThrows: new Error("side turn failed"),
+    })
+    await session.router.route(frame("btw", "question"))
+    await until("the Codex side-turn error reply", () => session.replies.length === 1)
+    expect(await recordedTakes(session.takeDirectory, "s1")).toEqual(new Set())
+  })
 })
 
 describe("the environment a side question and codex queue run in", () => {
@@ -833,13 +891,60 @@ describe("the environment a side question and codex queue run in", () => {
 
   test("reads a process's environment from /proc on Linux, non-ASCII values intact", async () => {
     if (process.platform !== "linux") return
-    const child = Bun.spawn(["sh", "-c", "sleep 5; :"], { env: { NAME: "José", PATH: "/bin" } })
+    // The shell reports that exec completed, then stays in its own read until cleanup closes stdin.
+    const child = Bun.spawn(["sh", "-c", "echo ready; read line; :"], {
+      env: { NAME: "José", PATH: "/bin" },
+      stdin: "pipe",
+      stdout: "pipe",
+    })
+    const stdout = collected(child.stdout)
+    let stdoutEnded = false
+    let readFailure: { readonly error: unknown } | undefined
+    const drained = stdout.ended.then(
+      () => {
+        stdoutEnded = true
+      },
+      (error: unknown) => {
+        readFailure = { error }
+        stdoutEnded = true
+      },
+    )
+    const state = () =>
+      `exit ${child.exitCode}, signal ${child.signalCode}; stdout ${JSON.stringify(stdout.text())}${
+        readFailure === undefined ? "" : `; stdout read error: ${String(readFailure.error)}`
+      }`
+    let cleanup: PromiseSettledResult<unknown>[]
     try {
-      await Bun.sleep(50)
+      await until("the environment child to print a complete ready line", async () => {
+        if (stdoutEnded || child.exitCode !== null || child.signalCode !== null) {
+          if (readFailure === undefined) {
+            await settled(`the environment child's startup exit (${state()})`, child.exited)
+            await settled("the environment child's stdout to drain after its exit", drained)
+          }
+          throw new Error(`environment child failed before a complete ready line: ${state()}`, {
+            cause: readFailure?.error,
+          })
+        }
+        return stdout.text().startsWith("ready\n")
+      })
       expect(codexProcessEnv(child.pid, {})["NAME"]).toBe("José")
     } finally {
-      child.kill()
+      // Attempt every cleanup even if one rejects, without replacing a startup or assertion failure.
+      cleanup = await Promise.allSettled([
+        Promise.resolve().then(() => child.stdin.end()),
+        Promise.resolve().then(() => {
+          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
+        }),
+        child.exited,
+        drained,
+      ])
     }
+    const errors = cleanup.flatMap((outcome) =>
+      outcome.status === "rejected" ? [outcome.reason] : [],
+    )
+    if (readFailure !== undefined) errors.push(readFailure.error)
+    if (errors.length > 0)
+      throw new AggregateError(errors, `environment child cleanup failed: ${state()}`)
   })
 })
 
@@ -861,11 +966,11 @@ describe("codex queue", () => {
 })
 
 describe("the Codex thread a tool call comes from", () => {
-  test("is the _meta threadId Codex sends, else its turn metadata's thread_id", () => {
+  test("is only the _meta threadId Codex sends, never alternate turn metadata", () => {
     expect(callingThread({ threadId: "t-1", "x-codex-turn-metadata": { thread_id: "t-2" } })).toBe(
       "t-1",
     )
-    expect(callingThread({ "x-codex-turn-metadata": { thread_id: "t-2" } })).toBe("t-2")
+    expect(callingThread({ "x-codex-turn-metadata": { thread_id: "t-2" } })).toBeUndefined()
     expect(callingThread({ progressToken: 1 })).toBeUndefined()
     expect(callingThread(undefined)).toBeUndefined()
     expect(callingThread({ threadId: "" })).toBeUndefined()

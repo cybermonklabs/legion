@@ -244,26 +244,29 @@ test("a reason that holds markdown is drawn by the renderer", async () => {
 test("a changes-requested step's reason is drawn from the tree the issue read sends", async () => {
   const tree = displayTree("Name the **rollback** step, as v1 had it.");
   const parses = countEngineParses();
-  const view = renderSteps([
-    specEntry({
-      latest_version: 2,
-      reason: "Name the **rollback** step.",
-      reason_tree: tree,
-      state: "changes_requested",
-      version: 2,
-    }),
-  ]);
   try {
-    const line = view.container.querySelector('[data-approval-step-reason="spec"]');
-    await waitFor(() =>
-      expect(line?.textContent).toBe(
-        "Spec: Changes requested on v2 · Name the rollback step, as v1 had it."
-      )
-    );
-    expect(line?.querySelector("strong")?.textContent).toBe("rollback");
-    expect(parses.count()).toBe(0);
+    const view = renderSteps([
+      specEntry({
+        latest_version: 2,
+        reason: "Name the **rollback** step.",
+        reason_tree: tree,
+        state: "changes_requested",
+        version: 2,
+      }),
+    ]);
+    try {
+      const line = view.container.querySelector('[data-approval-step-reason="spec"]');
+      await waitFor(() =>
+        expect(line?.textContent).toBe(
+          "Spec: Changes requested on v2 · Name the rollback step, as v1 had it."
+        )
+      );
+      expect(line?.querySelector("strong")?.textContent).toBe("rollback");
+      expect(parses.count()).toBe(0);
+    } finally {
+      view.unmount();
+    }
   } finally {
     parses.restore();
-    view.unmount();
   }
 });

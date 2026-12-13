@@ -12,15 +12,17 @@ A later write of that plan at the same version changes nothing (`PutPlan` in `wo
 That happens when the daemon deploys before Dispatch, and while Dispatch's own rolling deploy still serves the release before beside this one.
 With Dispatch first, the daemon that writes plans during Dispatch's deploy is the release before, which writes no needs, and every plan this release's daemon writes reaches a Dispatch that stores its needs.
 
-At the rollback, with the project's daemon stopped and before the earlier image is pinned, run the statement below once in `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`, with `<PROJECT>` the key of the project whose daemon rolls back.
+At the rollback, with the project's daemon stopped and before the earlier image is pinned, run [plan_needs_way_back.sql](../../../packages/daemon/internal/store/plan_needs_way_back.sql) once, with `<PROJECT>` the key of the project whose daemon rolls back.
 It takes `needs` off each task of each queued `plan_record` row of that project and leaves the rest of the row as it was.
 The outbox is shared by every project's daemon on the database, so the statement takes the rows of the project that rolls back alone (`split_part(issue, '-', 1)` is a row's project, since a project key holds no hyphen).
 A second run changes nothing.
 
-```sql
-update outbox set payload = jsonb_set(payload, '{tasks}',
-    (select jsonb_agg(task - 'needs' order by place) from jsonb_array_elements(payload->'tasks') with ordinality as t(task, place)))
-  where kind = 'plan_record' and split_part(issue, '-', 1) = '<PROJECT>' and jsonb_path_exists(payload, '$.tasks[*].needs');
+From the repository root, print the procedure for inspection with the project's key in place of `LEGION`, then run it through the credential-free URL and `PGPASSFILE` described in [Reaching the daemon's database by hand](../../kubernetes.md#reaching-the-daemons-database-by-hand):
+
+```sh
+sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/plan_needs_way_back.sql
+sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/plan_needs_way_back.sql |
+  PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1
 ```
 
 The statement strips the member rather than deleting the rows because each row is a write of a run's plan to Dispatch, the first one at the start of the run's work, not a copy Dispatch already holds.

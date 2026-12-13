@@ -22,7 +22,10 @@ import (
 )
 
 func main() {
-	os.Exit(execute(os.Args[1:], os.Stdout, os.Stderr))
+	ctx, stop := signalContext()
+	status := executeContext(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(status)
 }
 
 // usageError is a command line that names no command or flag the program has; it exits 2.
@@ -35,10 +38,13 @@ type failed struct{}
 
 func (failed) Error() string { return "failed" }
 
-func execute(args []string, stdout, stderr io.Writer) int {
+func executeContext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	root := newRoot(stdout, stderr)
 	root.SetArgs(args)
-	err := root.Execute()
+	err := root.ExecuteContext(ctx)
+	if err == nil {
+		err = ctx.Err()
+	}
 	var usage usageError
 	code := 1
 	switch {

@@ -201,7 +201,7 @@ func keepAnswer(t *testing.T, p *dispatchProcess, document, block, sum string) h
 // decision node 200. A new document named decisions.md, or slugged decisions-md, is refused 409
 // DECISIONS_ARE_NODES, saying to write a `decision` block in the spec, on the issue whose
 // decisions document is retired and on an issue that holds none, and one of another name is
-// taken. The old members answer from the store: the same two decision nodes in model.Decision's
+// taken. The old members answer from the store: the same two decision nodes in displaymodel.Decision's
 // shape, each `ref` naming a node of `entries`, the linked section's link and the kept decision's
 // Keep, a null `document` and an empty `decisions_artifact_id`. The three checks still admit
 // `decisions`, and no route stored it. A go/parser scan of the api package finds no
@@ -371,7 +371,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if err := database.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, decisions).Scan(&refKey); err != nil {
 		t.Fatalf("read the document's ref_key: %v", err)
 	}
-	if node, stands, err := graphstore.ReadNode(ctx, database, graphstore.KindArtifact, refKey); err != nil || !stands || node.State != graphstore.StateGone {
+	if node, stands, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database, graphstore.KindArtifact, refKey); err != nil || !stands || node.State != graphstore.StateGone {
 		t.Fatalf("after the conversion the document's node is held %t in state %q (%v), want gone", stands, node.State, err)
 	}
 	var listing []struct {

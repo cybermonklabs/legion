@@ -55,7 +55,7 @@ type SignInRule interface {
 	// WriteSignIn records a sign-in under this rule (auth.PeopleStore.SignIn or .SignInSubject),
 	// given the subject this rule's own Subject method already resolved; the store dates it by
 	// the database's clock.
-	WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken string) error
+	WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name string) error
 	// WriteConfirm records a refresh that confirmed email's membership under this rule
 	// (auth.PeopleStore.Confirm or .ConfirmSubject), given the subject this rule's own
 	// ConfirmSubject method already resolved; the store dates it by the database's clock.

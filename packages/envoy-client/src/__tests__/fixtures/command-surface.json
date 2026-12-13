@@ -1,6 +1,6 @@
 {
-  "commands": 61,
-  "refusals": 38,
+  "commands": 63,
+  "refusals": 41,
   "runs": [
     {
       "tool": "dispatch_answer",
@@ -421,7 +421,7 @@
         "dispatch comment was not called: 1 problem",
         "- dispatch comment posts on the issue unless quote anchors it in a document, so document spec would be dropped: add --quote to comment on a passage of it, or name only the issue",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --clear-mentions, --image, --clear-images, --help, --dry-run",
-        "- Example: dispatch comment --issue DSP-1 --body 'Looks good.'"
+        "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
     {
@@ -438,7 +438,7 @@
         "dispatch comment was not called: 1 problem",
         "- issue DSP-2 and ref dispatch://DSP-1 name two owners; --ref dispatch://DSP-1 alone acts on DSP-1, and --issue DSP-2 alone acts on DSP-2",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --clear-mentions, --image, --clear-images, --help, --dry-run",
-        "- Example: dispatch comment --issue DSP-1 --body 'Looks good.'"
+        "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
     {
@@ -455,7 +455,7 @@
         "dispatch comment was not called: 1 problem",
         "- artifact is required when quote is supplied",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --clear-mentions, --image, --clear-images, --help, --dry-run",
-        "- Example: dispatch comment --issue DSP-1 --body 'Looks good.'"
+        "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
     {
@@ -473,7 +473,7 @@
         "dispatch comment was not called: 1 problem",
         "- reply_to and reply_to_ask cannot both be set",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --clear-mentions, --image, --clear-images, --help, --dry-run",
-        "- Example: dispatch comment --issue DSP-1 --body 'Looks good.'"
+        "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
     {
@@ -490,7 +490,7 @@
         "dispatch comment was not called: 1 problem",
         "- reply_to dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001#b-p-1 names a block of an ask, but a comment reply answers a block of a comment (dispatch://KEY/comment/<id>#b-<block id>); answer it with dispatch comment --reply-to-ask 'dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001#b-p-1'",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --clear-mentions, --image, --clear-images, --help, --dry-run",
-        "- Example: dispatch comment --issue DSP-1 --body 'Looks good.'"
+        "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
     {
@@ -507,7 +507,7 @@
         "dispatch comment was not called: 1 problem",
         "- reply_to_ask dispatch://DSP-1/comment/01234567-0000-4000-8000-000000000001#b-p-1 names a block of a comment, but reply_to_ask answers a part of the ask it names (dispatch://KEY/ask/<id>#b-<block id>); answer it with dispatch comment --reply-to 'dispatch://DSP-1/comment/01234567-0000-4000-8000-000000000001#b-p-1'",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --clear-mentions, --image, --clear-images, --help, --dry-run",
-        "- Example: dispatch comment --issue DSP-1 --body 'Looks good.'"
+        "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
     {
@@ -524,14 +524,14 @@
         "dispatch comment was not called: 1 problem",
         "- dispatch comment acts on the live document, so the version ref dispatch://DSP-1/artifact/spec@v2 names would be dropped: drop its @v2",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --clear-mentions, --image, --clear-images, --help, --dry-run",
-        "- Example: dispatch comment --issue DSP-1 --body 'Looks good.'"
+        "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
     {
       "tool": "dispatch_comment",
       "call": "valid",
       "args": {
-        "body": "Looks good.",
+        "body": "Step 3 never stops retrying when the list is empty.",
         "issue": "DSP-1"
       },
       "requests": [
@@ -555,7 +555,7 @@
                 "session_title": "Record the command surface"
               }
             },
-            "body": "Looks good."
+            "body": "Step 3 never stops retrying when the list is empty."
           }
         }
       ],
@@ -698,6 +698,60 @@
       ]
     },
     {
+      "tool": "dispatch_delivery_rank",
+      "call": "valid",
+      "args": {
+        "body": {
+          "holding": [],
+          "returned": [
+            "CORE-1"
+          ],
+          "starting": [
+            "CORE-2"
+          ],
+          "waiting": [
+            "CORE-2"
+          ]
+        },
+        "project": "CORE"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v1/projects/CORE/delivery-rank",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "holding": [],
+            "returned": [
+              "CORE-1"
+            ],
+            "starting": [
+              "CORE-2"
+            ],
+            "waiting": [
+              "CORE-2"
+            ]
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{",
+        "  \"project\": \"CORE\",",
+        "  \"unread\": {",
+        "    \"code\": \"RANK_INPUT_MISSING\",",
+        "    \"reason\": \"A requested issue is missing.\"",
+        "  },",
+        "  \"read_at\": \"2026-01-02T03:04:05Z\"",
+        "}"
+      ]
+    },
+    {
       "tool": "dispatch_deploy",
       "call": "valid",
       "args": {
@@ -820,7 +874,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -923,7 +977,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1228,6 +1282,7 @@
             "Accept": "application/json",
             "Authorization": "Bearer secret",
             "Content-Type": "application/json",
+            "Prefer": "return=representation; include=\"dispatch-recipients\"",
             "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
@@ -1247,6 +1302,75 @@
       "outcome": "result",
       "text": [
         "Following ask 01234567-0000-4000-8000-000000000001: its answer and replies reach this session directly."
+      ]
+    },
+    {
+      "tool": "dispatch_followers",
+      "call": "refusal: both a comment and an issue",
+      "args": {
+        "comment": "<id>",
+        "issue": "DSP-1"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch followers was not called: 1 problem",
+        "- Name exactly one of comment and issue: comment for the sessions that follow a comment thread, issue for the sessions subscribed to an issue.",
+        "- Allowed flags: --comment, --comment-file, --issue, --issue-file, --help, --dry-run",
+        "- Example: dispatch followers --comment 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_followers",
+      "call": "refusal: comment that is not a comment reference",
+      "args": {
+        "comment": "dispatch://DSP-1/ask/<id>"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch followers was not called: 1 problem",
+        "- comment must be a bare comment id - a whole uuid, or a prefix of at least 8 hex characters - or a dispatch://.../comment/<id> reference",
+        "- Allowed flags: --comment, --comment-file, --issue, --issue-file, --help, --dry-run",
+        "- Example: dispatch followers --comment 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_followers",
+      "call": "refusal: neither a comment nor an issue",
+      "args": {},
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch followers was not called: 1 problem",
+        "- issue is required; supply issue or set LEGION_ISSUE",
+        "- Allowed flags: --comment, --comment-file, --issue, --issue-file, --help, --dry-run",
+        "- Example: dispatch followers --comment 01234567-0000-4000-8000-000000000001"
+      ]
+    },
+    {
+      "tool": "dispatch_followers",
+      "call": "valid",
+      "args": {
+        "comment": "<id>"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/followers",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Thread of comment 01234567-0000-4000-8000-000000000001: 2 followers",
+        "session-1 writer Record the command surface",
+        "session-2 explicit -"
       ]
     },
     {
@@ -1418,7 +1542,7 @@
       "text": [
         "Created DSP-216: Native workspace → http://dispatch.test/issues/DSP-216; assigned to person@example.com",
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'Native workspace'",
-        "Project DSP has an architecture model, but this issue is not linked to any of its current components. Review the `dispatch` skill, \"Architecture components\", to attach it to the parts it changes or mark it as non-architectural with a reason."
+        "Project DSP has an architecture model, but this issue is not linked to any of its current components. Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason."
       ]
     },
     {
@@ -1432,7 +1556,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1735,7 +1859,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1745,7 +1869,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2229,7 +2353,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2249,7 +2373,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/references?to=dispatch://DSP-1",
+          "path": "/api/v1/references?kind=child_of,blocked_by&to=dispatch://DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2270,6 +2394,16 @@
         {
           "method": "GET",
           "path": "/api/v1/issues/DSP-1/coverage",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/references?to=dispatch://DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2349,7 +2483,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2515,7 +2649,6 @@
         "commit": "1111111111111111111111111111111111111111",
         "issue": "DSP-1",
         "negative_control": "Removed the guard and the test failed.",
-        "role": "implementer",
         "verdict": "pass"
       },
       "requests": [
@@ -2542,7 +2675,6 @@
             "check": "k1",
             "commit": "1111111111111111111111111111111111111111",
             "negative_control": "Removed the guard and the test failed.",
-            "role": "implementer",
             "verdict": "pass"
           }
         }
@@ -2604,7 +2736,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2792,7 +2924,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2948,7 +3080,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3049,6 +3181,7 @@
             "Accept": "application/json",
             "Authorization": "Bearer secret",
             "Content-Type": "application/json",
+            "Prefer": "return=representation; include=\"dispatch-recipients\"",
             "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {

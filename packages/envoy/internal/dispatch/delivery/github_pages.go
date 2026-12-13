@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 )
 
@@ -17,16 +18,22 @@ import (
 // single slow page from a failed pass into a page that costs a few more seconds.
 const githubPageAttempts = 3
 
-// githubPageRetryWait is how long a retry waits before asking again, multiplied by the attempt
-// just made (1 s, then 2 s), on the clock the read's caller passes (waitBeforeRetry): a test that
-// exercises a retry moves a fake past each wait rather than waiting it out.
+// githubPageRetryWait is how long the first retry of a page waits before asking again, and twice
+// it is how long the second waits (githubPageBackoff): 1 s, then 2 s, the two waits
+// githubPageAttempts leaves room for. A page GitHub keeps timing out on costs its caller those
+// 3 s beside the tries themselves.
 //
 // One attempt's own deadline is githubapp.RequestTimeout, which githubapp.Client.request applies
 // to every call it makes. This file adds none of its own, so a page has one deadline however it
 // is read.
 const githubPageRetryWait = time.Second
 
-// pageClock is the part of a clock a page read waits on between its tries (waitBeforeRetry), a
+// githubPageBackoff is the wait before each retry of a page, read by the attempt just made
+// (Ceiling(attempt)): githubPageRetryWait doubled once per attempt, capped at twice it, so no wait
+// holds a caller more than 2 s. With githubPageAttempts at 3 the cap is the second and last wait.
+var githubPageBackoff = retry.Backoff{Base: githubPageRetryWait, Cap: 2 * githubPageRetryWait}
+
+// pageClock is the part of a clock a page read waits on between its tries (askGitHubPage), a
 // narrowing of clock.Clock: clock.Real in production, and a test's clocktest.Fake, on which a page
 // is asked again only once the test moves the fake past the wait before it. The reconcile passes
 // its own (Reconcile.clock) and the intakes theirs (heldDurable.clock) down through every reader
@@ -79,8 +86,9 @@ func queryGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Cli
 }
 
 // askGitHubPage asks for one page through ask, again while retryGitHubPage says the outcome is
-// worth asking again for, and returns the last try's answer. The wait before each try asked again
-// is on waits, the caller's clock (waitBeforeRetry).
+// worth asking again for, and returns the last try's answer. Before each retry it waits
+// githubPageBackoff on waits, the caller's clock (pageClock); a caller's context that ends during
+// that wait ends the page with the last try's answer.
 //
 // Each try runs in a held scope of the pass's attempt (githubreads.Hold): the failures the client
 // notes on a try asked again are dropped, since the page's outcome is the try it returns, and that
@@ -90,7 +98,7 @@ func askGitHubPage(ctx context.Context, waits pageClock, ask func(context.Contex
 	for attempt := 1; ; attempt++ {
 		asked, held := githubreads.Hold(ctx)
 		body, status, header, err := ask(asked)
-		if retryGitHubPage(ctx, attempt, status, err) && waitBeforeRetry(ctx, waits, attempt) == nil {
+		if retryGitHubPage(ctx, attempt, status, err) && waits.Sleep(ctx, githubPageBackoff.Ceiling(attempt)) == nil {
 			held.Drop()
 			continue
 		}
@@ -111,7 +119,7 @@ func askGitHubPage(ctx context.Context, waits pageClock, ask func(context.Contex
 // intake handler logs the failed fetch and acknowledges it, leaving the event to that pass. Asking
 // again within seconds helps a query GitHub gave up on under load. A 500 or a 503 says GitHub is
 // failing, which seconds rarely mend and the next pass meets minutes later, and each try would
-// hold an intake handler 1 s and then 2 s more (githubPageRetryWait). A 429 is a limit whose wait
+// hold an intake handler 1 s and then 2 s more (githubPageBackoff). A 429 is a limit whose wait
 // the caller keeps (githubapp.RateLimit).
 func retryGitHubPage(ctx context.Context, attempt, status int, err error) bool {
 	if attempt >= githubPageAttempts {
@@ -124,12 +132,6 @@ func retryGitHubPage(ctx context.Context, attempt, status int, err error) bool {
 		return nettimeout.InChain(err)
 	}
 	return status == http.StatusBadGateway || status == http.StatusGatewayTimeout
-}
-
-// waitBeforeRetry sleeps between attempts on waits, attempt times githubPageRetryWait, or returns
-// the caller's context error when it ends first.
-func waitBeforeRetry(ctx context.Context, waits pageClock, attempt int) error {
-	return waits.Sleep(ctx, time.Duration(attempt)*githubPageRetryWait)
 }
 
 // pageAttemptsNote names the retry budget in an error, so a failure that exhausted it reads as

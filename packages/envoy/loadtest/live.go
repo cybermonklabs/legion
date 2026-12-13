@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // liveSub is the one subscription a dashboard socket holds: the events view, the event feed a
@@ -148,12 +150,15 @@ func readLive(conn *websocket.Conn, nonce, since int64, now func() time.Time, on
 }
 
 // liveSocketURL is the ws:// (or wss://) URL of Dispatch's GET /ws/live, from its http(s) base.
+// The load generator authenticates its dashboard viewers through the trusted identity header as
+// signed-in pages do, so its socket names web_build=dev.
 func liveSocketURL(dispatch string) (string, error) {
+	query := "?" + contracts.LiveSocketWebBuildParam + "=dev"
 	if rest, ok := strings.CutPrefix(dispatch, "http://"); ok {
-		return "ws://" + rest + "/ws/live", nil
+		return "ws://" + rest + "/ws/live" + query, nil
 	}
 	if rest, ok := strings.CutPrefix(dispatch, "https://"); ok {
-		return "wss://" + rest + "/ws/live", nil
+		return "wss://" + rest + "/ws/live" + query, nil
 	}
 	return "", fmt.Errorf("the Dispatch URL %s is neither http:// nor https://", redactURL(dispatch))
 }

@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -219,4 +220,65 @@ func WaitForStatementBehind(t testing.TB, database *store.Store, holder pgx.Tx, 
 		}
 		return reading{Running: pids}, false
 	}).Queued
+}
+
+// SessionsBehind returns the sessions of database with exactly application as their
+// application_name and statement as their current statement that queue behind holder's lock,
+// directly or behind an earlier waiter (QueuedBehind). It reads pg_stat_activity through the pool
+// for a fresh view, and the queue through holder's connection. The result has no promised order.
+func SessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, application, statement string) ([]uint32, error) {
+	_, queued, err := sessionsBehind(ctx, database, holder, application, statement)
+	return queued, err
+}
+
+func sessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, application, statement string) (candidates, queued []uint32, err error) {
+	rows, err := database.Pool.Query(ctx, `
+		select pid from pg_stat_activity
+		where datname = current_database() and application_name = $1 and query = $2
+	`, application, statement)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the sessions named %q running %q: %w", application, statement, err)
+	}
+	candidates, err = pgx.CollectRows(rows, pgx.RowTo[uint32])
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the sessions named %q running %q: %w", application, statement, err)
+	}
+	for _, pid := range candidates {
+		behind, err := QueuedBehind(ctx, holder, pid)
+		if err != nil {
+			return nil, nil, err
+		}
+		if behind {
+			queued = append(queued, pid)
+		}
+	}
+	return candidates, queued, nil
+}
+
+// WaitForSessionBehind waits for a session with exactly application as its application_name and
+// statement as its current statement to queue behind holder's lock, excluding every PID in except.
+// It returns a matching PID without relying on row order. Its shared-wait give-up records both the
+// candidate and queued PIDs, including excluded ones, so a wait that finds only those explains why.
+func WaitForSessionBehind(t testing.TB, database *store.Store, holder pgx.Tx, application, statement string, except ...uint32) uint32 {
+	t.Helper()
+	ctx := context.Background()
+	type reading struct {
+		Candidates []uint32
+		Queued     []uint32
+		Selected   uint32
+	}
+	return testwait.Until(t, fmt.Sprintf("a session named %q running %q to queue behind the lock", application, statement), func() (reading, bool) {
+		candidates, queued, err := sessionsBehind(ctx, database, holder, application, statement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := reading{Candidates: candidates, Queued: queued}
+		for _, pid := range queued {
+			if !slices.Contains(except, pid) {
+				last.Selected = pid
+				break
+			}
+		}
+		return last, last.Selected != 0
+	}).Selected
 }

@@ -59,7 +59,7 @@ What this check claims, and all it claims:
   citation as a token, and reword a text that is no citation so that it does not stand beside
   the path. Any other backticked text is read as prose and is not checked, so a citation
   written further from its path, as in "ci.yaml holds, among others, the `x` output", is
-  neither held nor refused. That is the stated limit of this rule, which its test shows.
+  neither held nor refused. That is the stated limit of this rule.
 A path word is a word that is a tracked file's path, or the end of one after a slash that holds
 a slash or a dot, or a capitalised file name such as CODEOWNERS or Dockerfile: browser.Dockerfile,
 ci.yaml and scripts/build.ts are path words when a tracked file's path ends so.
@@ -77,7 +77,7 @@ How the code of a cited file is read, each language by its own scanner:
 - TypeScript, TSX, JavaScript, .mjs and .cjs through the typescript package's parser, in one bun
   run of .github/scripts/ci_citations_code.ts over every such file a token cites: its
   identifiers, and its text with its comments removed and its strings, templates and regular
-  expressions kept. The run starts in the repository's root (the fixture's, in the test), and
+  expressions kept. The run starts in the repository's root, and
   the scanner's import of typescript resolves from the directory the scanner stands in, this
   repository's: in CI from the node_modules that the lint job's bun install --frozen-lockfile
   fills from bun.lock. Where there is no node_modules, as in a fresh checkout, the import does
@@ -85,6 +85,8 @@ How the code of a cited file is read, each language by its own scanner:
   package.json and bun.lock give, and only a local run meets that.
 - Go through go/scanner, in one go run of .github/scripts/ci_citations_code.go over every Go file
   a token cites: its identifiers, and its text with its comments removed and its strings kept.
+  It runs under go_build_tags.go_environment() with GOWORK=off, so a caller's GOOS, GOFLAGS,
+  GOEXPERIMENT, GOTOOLCHAIN or `go env -w` file changes nothing it reads.
 - Shell, YAML, TOML, jq, Dockerfiles, CODEOWNERS, ignore files and an extension-free script that
   starts with #!: a hash comment at a line's start or after whitespace removed, outside '...' and
   "...".
@@ -104,9 +106,9 @@ import subprocess
 import sys
 import tokenize
 
+from go_build_tags import go_environment
+
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-# The scanner programs beside this file. A test links this file into a fixture, which moves ROOT
-# there and leaves the programs, and the typescript package they load, in this repository.
 SCANNERS = os.path.dirname(os.path.realpath(__file__))
 TS_SCANNER = ".github/scripts/ci_citations_code.ts"
 GO_SCANNER = ".github/scripts/ci_citations_code.go"
@@ -253,18 +255,19 @@ def python_code(body):
     return Code("".join(text), {t.string for t in tokens if t.type == tokenize.NAME})
 
 
-def scanned_code(runner, program, paths, **env):
+def scanned_code(runner, program, paths, env=None):
     """The Code of each path from one run of a scanner program over them all, which takes the
     paths on stdin and prints each one's code and then its identifiers, one a line, each followed
     by a NUL byte. program is its path from the repository root, which names it in a refusal; the
-    file run is the one beside this script."""
+    file run is the one beside this script. env replaces the run's whole environment; None
+    inherits this process's environment."""
     if not paths:
         return []
     shown = " ".join([*runner, program])
     try:
         done = subprocess.run([*runner, os.path.join(SCANNERS, os.path.basename(program))], cwd=ROOT,
                               input="".join(p + "\0" for p in paths).encode(), capture_output=True,
-                              env={**os.environ, **env})
+                              env=env)
     except OSError as error:
         raise ScanFailed(f"{BACKTICK}{shown}{BACKTICK} did not start ({error}), so the "
                          f"{len(paths)} files it reads hold no name") from error
@@ -325,7 +328,8 @@ class Repo:
             else:
                 self.code[path] = Code(body)
         self.code.update(zip(scripts, scanned_code(["bun"], TS_SCANNER, scripts)))
-        self.code.update(zip(go, scanned_code(["go", "run"], GO_SCANNER, go, GOWORK="off")))
+        go_env = {**go_environment(), "GOWORK": "off"}
+        self.code.update(zip(go, scanned_code(["go", "run"], GO_SCANNER, go, go_env)))
 
 
 # ---- the citing files -------------------------------------------------------------------------

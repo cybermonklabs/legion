@@ -15,6 +15,8 @@
 -- project's refill mark: the first boot of a project on the release of that migration, and the
 -- first boot after that migration's way back marks the project again, empties that project's
 -- rows and fills them again from its listing.
+--
+-- It carries no way back.
 create table dispatch_issues (
     key text primary key,
     project text not null,

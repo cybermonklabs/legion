@@ -1,0 +1,86 @@
+[
+  {
+    "case": "infra5690",
+    "issue": "INFRA-5690",
+    "owner": "INFRA-1115",
+    "tree": "INFRA-1115",
+    "plans": ["INFRA-5690"],
+    "kind": "root",
+    "set": "twelve",
+    "served": {
+      "commit": "1111111111111111111111111111111111111111",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "appliedAt": "2026-11-20T09:00:00Z"
+    }
+  },
+  {
+    "case": "infra1476b3",
+    "issue": "INFRA-1476",
+    "owner": "INFRA-1476",
+    "tree": "INFRA-3801",
+    "plans": ["INFRA-1476"],
+    "kind": "child",
+    "set": "b3",
+    "served": {
+      "commit": "1111111111111111111111111111111111111111",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "appliedAt": "2026-11-20T09:00:00Z"
+    }
+  },
+  {
+    "case": "infra6579b3",
+    "issue": "INFRA-6579",
+    "owner": "INFRA-884",
+    "tree": "INFRA-3801",
+    "plans": ["INFRA-6579", "INFRA-6580", "INFRA-6582", "INFRA-6587", "INFRA-6590", "INFRA-6591"],
+    "kind": "child",
+    "set": "b3",
+    "served": {
+      "commit": "1111111111111111111111111111111111111111",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "appliedAt": "2026-11-20T09:00:00Z"
+    }
+  },
+  {
+    "case": "infra7271b3",
+    "issue": "INFRA-7271",
+    "owner": "INFRA-6584",
+    "tree": "INFRA-3570",
+    "plans": ["INFRA-7271"],
+    "kind": "child",
+    "set": "b3",
+    "served": {
+      "commit": "1111111111111111111111111111111111111111",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "appliedAt": "2026-11-20T09:00:00Z"
+    }
+  },
+  {
+    "case": "infra7142b3",
+    "issue": "INFRA-7142",
+    "owner": "INFRA-4896",
+    "tree": "INFRA-4896",
+    "plans": ["INFRA-7142"],
+    "kind": "root",
+    "set": "b3",
+    "served": {
+      "commit": "1111111111111111111111111111111111111111",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "appliedAt": "2026-11-20T09:00:00Z"
+    }
+  },
+  {
+    "case": "infra6778b3",
+    "issue": "INFRA-6778",
+    "owner": "INFRA-4948",
+    "tree": "INFRA-1098",
+    "plans": ["INFRA-6778"],
+    "kind": "child",
+    "set": "b3",
+    "served": {
+      "commit": "1111111111111111111111111111111111111111",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "appliedAt": "2026-11-20T09:00:00Z"
+    }
+  }
+]

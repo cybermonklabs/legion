@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -27,17 +28,17 @@ func planTaskServing(id, serves string) string {
 	return ":::plan_task{#" + id + " serves=\"" + serves + "\"}\nDo the work.\n:::\n"
 }
 
-func readCoverage(t *testing.T, handler http.Handler, issueKey string) model.IssueCoverage {
+func readCoverage(t *testing.T, handler http.Handler, issueKey string) displaymodel.IssueCoverage {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/coverage", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the coverage of %s: status=%d body=%s", issueKey, response.Code, response.Body.String())
 	}
-	return decodeBody[model.IssueCoverage](t, response)
+	return decodeBody[displaymodel.IssueCoverage](t, response)
 }
 
 // requirementOf is the coverage read's requirement with that block id.
-func requirementOf(t *testing.T, coverage model.IssueCoverage, blockID string) model.RequirementCoverage {
+func requirementOf(t *testing.T, coverage displaymodel.IssueCoverage, blockID string) displaymodel.RequirementCoverage {
 	t.Helper()
 	for _, requirement := range coverage.Requirements {
 		if requirement.BlockID == blockID {
@@ -45,7 +46,7 @@ func requirementOf(t *testing.T, coverage model.IssueCoverage, blockID string) m
 		}
 	}
 	t.Fatalf("the coverage read holds no requirement %s: %+v", blockID, coverage.Requirements)
-	return model.RequirementCoverage{}
+	return displaymodel.RequirementCoverage{}
 }
 
 // A requirement the spec marks is flagged until some check serves it, and the read names each

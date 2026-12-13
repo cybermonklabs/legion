@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Constructed rules_go-shaped report for the evaluator, not a captured runtime test run. -->
+<testsuites>
+  <testsuite name="github.com/sjawhar/legion/packages/daemon/internal/runtime/sandbox" tests="19" failures="0" errors="0" skipped="0">
+    <testcase name="TestMemoryGuardAKillTheReceiverRefusesTwiceAppliesOnTheThirdAttempt" />
+    <testcase name="TestMemoryGuardAKillTheReceiverRefusesTwiceAppliesOnTheThirdAttempt/issue_pod" />
+    <testcase name="TestMemoryGuardAKillTheReceiverRefusesTwiceAppliesOnTheThirdAttempt/controller_pod" />
+    <testcase name="TestMemoryGuardAReportSentWhileTheOneBeforeItWaitsAppliesAfterIt" />
+    <testcase name="TestMemoryGuardAReportSentWhileTheOneBeforeItWaitsAppliesAfterIt/issue_pod" />
+    <testcase name="TestMemoryGuardAReportSentWhileTheOneBeforeItWaitsAppliesAfterIt/controller_pod" />
+    <testcase name="TestMemoryGuardTheLaunchersOtherFramesAreServedWhileAReportWaits" />
+    <testcase name="TestMemoryGuardTheLaunchersOtherFramesAreServedWhileAReportWaits/issue_pod" />
+    <testcase name="TestMemoryGuardTheLaunchersOtherFramesAreServedWhileAReportWaits/controller_pod" />
+    <testcase name="TestMemoryGuardAReportThatWaitsWhenItsConnectionClosesAppliesBeforeTheNextConnectionsReport" />
+    <testcase name="TestMemoryGuardAReportThatWaitsWhenItsConnectionClosesAppliesBeforeTheNextConnectionsReport/issue_pod" />
+    <testcase name="TestMemoryGuardAReportThatWaitsWhenItsConnectionClosesAppliesBeforeTheNextConnectionsReport/controller_pod" />
+    <testcase name="TestMemoryGuardAReportTheFrameRuleRefusesIsDroppedAndNeverRetried" />
+    <testcase name="TestMemoryGuardServeLauncherDropsAKillNoReceiverCanTake" />
+    <testcase name="TestMemoryGuardServeLauncherDropsAKillNoReceiverCanTake/an_issue_pod's_launcher" />
+    <testcase name="TestMemoryGuardServeLauncherDropsAKillNoReceiverCanTake/the_controller's_launcher" />
+    <testcase name="TestMemoryGuardEachFailedAttemptLogsOneLineNamingTheReportAndTheAttempt" />
+    <testcase name="TestMemoryGuardAReportNotAppliedIn24HoursIsLoggedLostOnceAndTriedNoMore" />
+    <testcase name="TestMemoryGuardADaemonStopWhileAReportWaitsLogsItLostOnceAndTriesNoMore" />
+  </testsuite>
+</testsuites>

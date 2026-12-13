@@ -173,7 +173,9 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 		At: asked, EndsAt: asked.Add(contracts.GoingRunWindow),
 	}
 	nodes, tuples := graphstore.InteractionFacts(later)
-	nodes[0].Attributes[graphstore.AttributeSource] = laterRunSource
+	attributes := nodes[0].Attributes.(graphstore.InteractionAttributes)
+	attributes.Source = laterRunSource
+	nodes[0].Attributes = attributes
 	for index := range tuples {
 		if tuples[index].Kind == graphstore.AttributeSource {
 			tuples[index].ToID = laterRunSource
@@ -215,7 +217,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 
 	// The run asked an hour and a minute ago: gone at every read, its rows removed, its node, its
 	// words, its frames and the changed_by_run into it kept.
-	if node, held, err := graphstore.ReadNode(ctx, pool, graphstore.KindInteraction, gone.ID); err != nil || !held || node.State != graphstore.StateGone {
+	if node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, pool, graphstore.KindInteraction, gone.ID); err != nil || !held || node.State != graphstore.StateGone {
 		t.Errorf("run %s, asked an hour and a minute ago, reads its node row held %t at state %q (%v) after the sweep, want its node row standing at state gone",
 			gone.ID, held, node.State, err)
 	}
@@ -254,7 +256,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	requireRunSource(t, rig.database, gone.ID, "after the sweep")
 
 	// The run asked fifty-nine minutes ago: live, with its rows, read by its author alone.
-	if node, held, err := graphstore.ReadNode(ctx, pool, graphstore.KindInteraction, live.ID); err != nil || !held || node.State != graphstore.StateLive {
+	if node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, pool, graphstore.KindInteraction, live.ID); err != nil || !held || node.State != graphstore.StateLive {
 		t.Errorf("run %s, asked fifty-nine minutes ago, reads its node held %t at state %q (%v) after the sweep, want it live",
 			live.ID, held, node.State, err)
 	}
@@ -279,7 +281,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	requireRunSource(t, rig.database, live.ID, "after the sweep")
 
 	// The run whose rows a process of the release before deleted: its node gone all the same.
-	if node, held, err := graphstore.ReadNode(ctx, pool, graphstore.KindInteraction, rowless.ID); err != nil || !held || node.State != graphstore.StateGone {
+	if node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, pool, graphstore.KindInteraction, rowless.ID); err != nil || !held || node.State != graphstore.StateGone {
 		t.Errorf("run %s, asked an hour and a minute ago and its rows deleted before the sweep, reads its node row held %t at state %q (%v) after the sweep, want its node row standing at state gone",
 			rowless.ID, held, node.State, err)
 	}
@@ -293,7 +295,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	requireRunSource(t, rig.database, rowless.ID, "after the sweep")
 
 	// The later release's node, of another source, is never swept at one hour.
-	if node, held, err := graphstore.ReadNode(ctx, pool, graphstore.KindInteraction, later.ID); err != nil || !held || node.State != graphstore.StateLive {
+	if node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, pool, graphstore.KindInteraction, later.ID); err != nil || !held || node.State != graphstore.StateLive {
 		t.Errorf("the interaction node %s of the source %s, made an hour and a minute ago, reads held %t at state %q (%v) after the sweep, want it live",
 			later.ID, laterRunSource, held, node.State, err)
 	}
