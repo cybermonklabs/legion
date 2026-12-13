@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
@@ -168,6 +169,12 @@ type Sets struct {
 	// the clients and the floors search reads each set with (Snapshot).
 	current, next Key
 	state         atomic.Pointer[State]
+	// moving orders the moves of the process (Move), and guards missing.
+	moving sync.Mutex
+	// missing is the required items of the current set with no row in the next set that the last
+	// move's check found (moveStatement, required), at most missingKept: while one of them is still
+	// missing, the next set is not whole, and Move probes them alone (missingStatement).
+	missing []item
 }
 
 // State is the state the last Register or Reload read.

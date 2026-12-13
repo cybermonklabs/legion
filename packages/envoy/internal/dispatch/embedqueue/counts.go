@@ -302,7 +302,7 @@ func (d CountsDeps) fold(ctx context.Context) error {
 			return nil
 		}
 		var err error
-		moved, err = vectorsets.Move(ctx, tx, d.Sets.State(), d.Sets.CurrentIdentity())
+		moved, err = vectorsets.Move(ctx, tx, d.Sets)
 		return err
 	})
 	if d.Sets == nil {

@@ -222,6 +222,11 @@ var vectorSetReaders = map[string]map[string]string{
 		"droppedSetsHoldingStorage": "every dropped set of the new store, of embedding_set_rows: whether each still holds a row of its own, which the drop reads to take the storage away from those alone and leave every other dropped set as it stands",
 		"embeddingsStoreToEmpty":    "the embeddings store's set alone, of every model: whether the table still holds a row once that set is dropped, which the drop then truncates",
 	},
+	"internal/dispatch/vectorsets/move.go": {
+		"counted":   "the move's current set alone (Move: the process's current set): the embeddings store's, of every model, or one set of the new store, of embedding_set_rows under its id; whether one item is counted, read by its key",
+		"inNext":    "the move's next set alone, a set of the new store, of embedding_set_rows under its id: whether it holds a row of one item, read by its key",
+		"uncovered": "the move's two sets, each under its own name: every key of the current set (the embeddings store's windows, of every model, and search_coverage_issues' issues, or embedding_set_rows under the current set's id) that the next set, embedding_set_rows under its id, holds no row of",
+	},
 	meaningReadersPath + "20261124011834_search_coverage_counts.up.sql": {
 		"search_coverage_issue_refresh":             "the embeddings store's set alone: an issue's row, whose vector, model and dead flag class the issue's coverage state row",
 		"search_coverage_issues_refresh":            "the embeddings store's set alone, through search_coverage_issue_refresh: the issue a write to issues concerns",

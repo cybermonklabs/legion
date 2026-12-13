@@ -5,7 +5,8 @@ body: |-
   (`DISPATCH_NEXT_EMBEDDER=azure` and the other `DISPATCH_NEXT_*` settings). Dispatch then embeds
   every write for both embedders and fills a next vector set in the background while search reads
   the current set. Search moves to the next set by itself once that set has its indexes, lacks no
-  item and has no more failed items than the current set. After the move, set the current embedder
+  item, holds a row of every item of the current set that search still reads, and has no more
+  failed items than the current set. After the move, set the current embedder
   to the next embedder's values and remove the next embedder: search answers from the moved set at
   once, nothing is embedded again, and Dispatch drops the old set. Set a next embedder only after
   every process of the earlier release is gone.

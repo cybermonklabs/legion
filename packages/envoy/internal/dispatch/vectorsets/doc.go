@@ -21,8 +21,11 @@
 // [IndexStatements] declares, and [RecountUncounted] supplies counts after a restore that fired
 // no triggers. [Fold] records a filled set. [Move] checks that the next set is ready, has no
 // lacking item, has at least the current set's items of each kind and no more failed items in
-// total, then records the move and notifies [MovedChannel]. Its statement also rechecks owed
-// windows and index validity, since a later rename or retitle can owe more work after the fill.
+// total, and holds a row of each item the current set counts whose source search still reads,
+// then records the move and notifies [MovedChannel]. Its statement also rechecks owed windows and
+// index validity, since a later rename or retitle can owe more work after the fill. The check of
+// each item reads every key of both sets, so it runs only once the counts hold the move, and
+// while an item it found missing still lacks its row, each fold probes those items alone.
 // [Sets.Follow] and the counts loop's reload make each process read that move.
 //
 // Search then reads the next set with its embedder and floor, but both configured sets continue

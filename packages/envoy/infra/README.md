@@ -2219,6 +2219,7 @@ The next embedder takes the Azure credential below even when the current embedde
 Dispatch fills its vectors while search reads the current set.
 The automatic move requires a recorded fill, valid indexes, no owed windows and no lacking items.
 It also requires at least the current set's items per kind and no more failed items in total.
+Each item that the current set counts and whose source search still reads must also have a row in the next set.
 After the move, give the current embedder's inputs the next embedder's values and remove the next inputs.
 Dispatch reuses the moved set without embedding the corpus again.
 It retains the old set while any live process names it, and for ten minutes after a registration last named it.

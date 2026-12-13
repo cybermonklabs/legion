@@ -6782,6 +6782,12 @@ After each counts fold, it moves search only when:
 
 - The next set has no more failed items in total than the current set.
 
+- The next set holds a row with the same kind and id as each item the current set counts whose source search still reads: an issue, a comment, a message or an ask that exists, or a document that exists and is not deleted.
+  A window's id comes from its blocks, so it is the same at both text versions.
+  The per-kind count alone is not enough, because one owner's extra windows can hide another owner's missing ones.
+  Dispatch checks this only once the conditions above hold, because the check reads every key of both sets while the fold holds the counts lock.
+  Each fold after a check that found items missing probes only those items, and Dispatch checks every key again only once each of them has its row, is no longer counted, or has lost its source.
+
 Dispatch records the move and its counts in `embedding_set_moves`.
 Search then uses the next set's embedder and floor, while both configured sets continue receiving new text.
 The coverage report still counts the configured current set and reports the next set separately.

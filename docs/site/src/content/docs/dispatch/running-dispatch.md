@@ -96,6 +96,7 @@ To prepare a replacement, configure `DISPATCH_NEXT_EMBEDDER=azure` with its endp
 It shares the Azure credentials.
 Search reads the current set while Dispatch fills the next one.
 A move requires a recorded fill, valid indexes, no owed windows, no lacking items, at least the current set's items per kind and no more failed items in total.
+It also requires a row in the next set for each item the current set counts whose source search still reads, so one owner's extra windows cannot hide another owner's missing ones.
 After the move, copy the next embedder's settings to the current embedder and remove the next settings.
 Dispatch reuses the stored vectors and retains the old set while a live process names it or its registration grace period holds.
 `GET /api/v2/search-coverage` counts the configured current set, reports the next set under `next` even after the move, and reports the newest move under `last_move`.

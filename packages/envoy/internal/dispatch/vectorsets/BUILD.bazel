@@ -27,7 +27,10 @@ go_library(
 
 go_test(
     name = "vectorsets_test",
-    srcs = ["vectorsets_test.go"],
+    srcs = [
+        "move_test.go",
+        "vectorsets_test.go",
+    ],
     embed = [":vectorsets"],
     deps = [
         "//packages/envoy/internal/dispatch/itemblocks",

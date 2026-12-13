@@ -960,12 +960,13 @@ func relationsScanned(t *testing.T, database *store.Store, statement string, arg
 	return relations
 }
 
-// RC4's move reads counts and the catalog alone (dispatch://INFRA-5538's plan, "The move"): the
-// move statement's plan, from the embeddings store's set and from a set of the new store to a next
-// set of the new store, reads no row of embeddings or of embedding_set_rows, whatever their size,
-// so the fold that runs it every 10 s costs what the counts cost. The control is a read of one
+// The move's read at each fold (readyStatement) reads counts and the catalog alone
+// (dispatch://INFRA-5538's plan, "The move"): its plan, from the embeddings store's set and from a
+// set of the new store to a next set of the new store, reads no row of embeddings or of
+// embedding_set_rows, whatever their size, so the fold that runs it every 10 s costs what the counts
+// cost; the move's check of each item runs only where it holds (Move). The control is a read of one
 // set's rows, whose plan the same check sees reading embedding_set_rows.
-func TestTheMoveStatementReadsNoRowOfTheSets(t *testing.T) {
+func TestTheMovesReadAtEachFoldReadsNoRowOfTheSets(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	main := register(t, database, Setup{
@@ -977,7 +978,7 @@ func TestTheMoveStatementReadsNoRowOfTheSets(t *testing.T) {
 		Next:    key("vertex:us-west1/gemini-embedding-001", itemblocks.TextTwo, 1536),
 	}).State()
 	for _, state := range []*State{main, moved} {
-		statement, args := moveStatement(*state.Current, *state.Next, "azure:example.services.ai.azure.com/embed-v-4-0")
+		statement, args := readyStatement(*state.Current, *state.Next, "azure:example.services.ai.azure.com/embed-v-4-0")
 		relations := relationsScanned(t, database, statement, args...)
 		if len(relations) == 0 {
 			t.Fatalf("the plan of the move from %s reads no relation at all: the check reads nothing", state.Current)
