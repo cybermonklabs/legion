@@ -158,7 +158,7 @@ export interface HeadlessProofOptions {
 /** The policies of one read: the soft-break one, the raw-HTML one, whether the typed-block step
  *  runs, and the read options, as the key of what is built for them. */
 type ReadPolicy =
-  `${SoftBreaks | "inline"} ${RawHtml} ${"typed" | "untyped"} ${"inline" | "blocks"} ${"stored" | "written"} ${"display" | "live"}`;
+  `${SoftBreaks | "inline"} ${RawHtml} ${"typed" | "untyped"} ${"inline" | "blocks"} ${"stored" | "written"} ${"display" | "live"} ${"displayMisplaced" | "import"}`;
 
 function readPolicy(
   softBreaks: SoftBreaks | "inline",
@@ -166,7 +166,7 @@ function readPolicy(
   typedBlockStep: boolean,
   readOptions: EngineReadOptions
 ): ReadPolicy {
-  return `${softBreaks} ${rawHtml} ${typedBlockStep ? "typed" : "untyped"} ${readOptions.inline === true ? "inline" : "blocks"} ${readOptions.stored === true ? "stored" : "written"} ${readOptions.displayHTML === true ? "display" : "live"}`;
+  return `${softBreaks} ${rawHtml} ${typedBlockStep ? "typed" : "untyped"} ${readOptions.inline === true ? "inline" : "blocks"} ${readOptions.stored === true ? "stored" : "written"} ${readOptions.displayHTML === true ? "display" : "live"} ${readOptions.displayMisplaced === true ? "displayMisplaced" : "import"}`;
 }
 
 /**
@@ -253,6 +253,7 @@ export async function createHeadlessProof(
       rawHtml,
       softBreaks,
       displayHTML: readOptions.displayHTML === true,
+      displayMisplaced: readOptions.displayMisplaced === true,
       serverChecks:
         typedBlockStep && options.serverChecks === true
           ? { stored: readOptions.stored === true }
