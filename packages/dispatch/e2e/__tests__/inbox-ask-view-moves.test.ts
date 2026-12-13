@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { Window } from "happy-dom";
+import ts from "typescript";
+import * as pressRecords from "../inbox-open-press-record";
 import {
   type AskReplySeen,
   askThreadOf,
@@ -448,6 +452,16 @@ for (const kind of ["issue-comment", "agent"] as const) {
             : kind === "agent"
               ? [{ replyIds: ["ask-reply-1", "ask-reply-2"], session: "planner" }]
               : [{ readThrough: row.reply_at, thread: "root" }],
+        readTarget: {
+          id: "ask-reply-335",
+          top: move === "End" ? 0 : 1_000,
+          bottom: move === "End" ? 600 : 1_600,
+          height: 600,
+          clipTop: 0,
+          clipBottom: 800,
+          viewportHeight: 800,
+        },
+        readObservedMs: 1_100,
         seedReplies: ["root", ...replies.map(({ id }) => id)],
         session: kind === "agent" ? "planner" : undefined,
         threadRow:
@@ -578,4 +592,327 @@ test("the serialized page reader sees comment and Agent roots, body words, norma
   } finally {
     await page.happyDOM.abort();
   }
+});
+
+test("response bodies stay unread until the post-mark callback is drained", async () => {
+  expect(typeof pressRecords.deferredResponseBody).toBe("function");
+  const response = new Response('{"id":"selected-thread"}');
+  let retained: unknown;
+  const read = pressRecords.deferredResponseBody(
+    response,
+    (body) => {
+      retained = body;
+    },
+    () => {
+      throw new Error("a valid body was reported unavailable");
+    }
+  );
+  expect(response.bodyUsed).toBe(false);
+  expect(retained).toBeUndefined();
+  await read();
+  expect(response.bodyUsed).toBe(true);
+  expect(retained).toEqual({ id: "selected-thread" });
+});
+
+test("a deferred body that cannot be decoded is recorded and fails the movement proof", async () => {
+  let failure: unknown;
+  await pressRecords.deferredResponseBody(
+    new Response("{"),
+    () => undefined,
+    (error) => {
+      failure = error;
+    }
+  )();
+  expect(failure).toBeInstanceOf(Error);
+  expect(
+    judgeMove(
+      moveRecord("End", {
+        bodyErrors: [{ error: "invalid JSON", url: "http://dispatch.test/api/v1/asks/ask-1" }],
+      })
+    )
+  ).toContain("body proof unavailable: http://dispatch.test/api/v1/asks/ask-1: invalid JSON");
+});
+
+function bodyReadsInResponseListeners(source: string): { listeners: number; reads: string[] } {
+  const file = ts.createSourceFile("collector.ts", source, ts.ScriptTarget.Latest, true);
+  const found: string[] = [];
+  let listeners = 0;
+  const visit = (node: ts.Node, listening: boolean) => {
+    const event = ts.isCallExpression(node) ? node.arguments[0] : undefined;
+    const listener =
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "on" &&
+      event !== undefined &&
+      ts.isStringLiteral(event) &&
+      event.text === "response";
+    if (listener) listeners += 1;
+    if (
+      listening &&
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      ["body", "json", "text"].includes(node.expression.name.text)
+    ) {
+      const { line } = file.getLineAndCharacterOfPosition(node.getStart());
+      found.push(`${line + 1}:${node.expression.getText(file)}`);
+    }
+    ts.forEachChild(node, (child) => visit(child, listening || listener));
+  };
+  visit(file, false);
+  return { listeners, reads: found };
+}
+
+test("no response listener starts a CDP body read while its press or move is armed", () => {
+  for (const file of [
+    "inbox-open-press.multiprocess.e2e.ts",
+    "inbox-ask-view-moves.multiprocess.e2e.ts",
+  ]) {
+    const source = readFileSync(fileURLToPath(new URL(`../${file}`, import.meta.url)), "utf8");
+    const candidate =
+      process.env.INBOX_BODY_READ_CONTROL === "eager"
+        ? `page.on("response", response => response.json());\n${source}`
+        : source;
+    const scanned = bodyReadsInResponseListeners(candidate);
+    expect(scanned.listeners, file).toBeGreaterThan(0);
+    expect(scanned.reads, file).toEqual([]);
+  }
+  expect(
+    bodyReadsInResponseListeners(
+      'page.on("response", (response) => { pending.push(response.json().then(record)); });'
+    )
+  ).toEqual({ listeners: 1, reads: ["1:response.json"] });
+});
+
+test("an intersecting Agent tail below the normal dwell threshold owes no read mark", () => {
+  const record = moveRecord("End", {
+    kind: "agent",
+    session: "planner",
+    readMarks: [],
+    readTarget: {
+      id: "ask-reply-335",
+      top: -300,
+      bottom: 400,
+      height: 700,
+      clipTop: 0,
+      clipBottom: 700,
+      viewportHeight: 700,
+    },
+    readObservedMs: 1_100,
+    threadRow: { ...row, read_through: null, unread_reply_ids: replies.map(({ id }) => id) },
+  });
+  expect(judgeMove(record)).toEqual([]);
+});
+
+test("draining post-mark bodies finishes callbacks added by the drained reads", async () => {
+  expect(typeof pressRecords.drainResponseBodies).toBe("function");
+  const first = new Response('{"id":"first"}');
+  const later = new Response('{"id":"later"}');
+  const retained: unknown[] = [];
+  const reads: (() => Promise<void>)[] = [
+    pressRecords.deferredResponseBody(
+      first,
+      (body) => {
+        retained.push(body);
+        reads.push(
+          pressRecords.deferredResponseBody(
+            later,
+            (next) => {
+              retained.push(next);
+            },
+            () => {
+              throw new Error("a valid later body was reported unavailable");
+            }
+          )
+        );
+      },
+      () => {
+        throw new Error("a valid first body was reported unavailable");
+      }
+    ),
+  ];
+  expect(first.bodyUsed).toBe(false);
+  expect(later.bodyUsed).toBe(false);
+  await pressRecords.drainResponseBodies(reads);
+  expect(retained).toEqual([{ id: "first" }, { id: "later" }]);
+  expect(reads).toEqual([]);
+});
+
+test("the read-target collector retains the watch box and its pane clip, not just intersection", async () => {
+  const page = new Window();
+  try {
+    Object.defineProperty(page, "innerHeight", { value: 900 });
+    page.document.body.innerHTML = `
+      <main id="pane" style="overflow-y: auto">
+        <section style="overflow-y: visible">
+          <div id="watch" style="overflow-y: visible"><article data-inbox-thread-turn="newest">Words</article></div>
+        </section>
+      </main>`;
+    const pane = page.document.getElementById("pane");
+    const watch = page.document.getElementById("watch");
+    const result = page.document.querySelector("section");
+    if (pane === null || watch === null || result === null)
+      throw new Error("missing geometry fixture");
+    Object.defineProperty(pane, "clientHeight", { value: 720 });
+    Object.defineProperty(pane, "getBoundingClientRect", {
+      value: () => ({ top: 0, bottom: 720, height: 720 }),
+    });
+    Object.defineProperty(watch, "getBoundingClientRect", {
+      value: () => ({ top: -300, bottom: 400, height: 700 }),
+    });
+    new Function("window", "document", pressRecords.READ_TARGET_SCRIPT)(page, page.document);
+    const read: unknown = Reflect.get(page, "__readTarget");
+    if (typeof read !== "function") throw new Error("no installed read-target collector");
+    const target = Reflect.apply(read, page, [result, "newest"]);
+    expect(target).toEqual({
+      id: "newest",
+      top: -300,
+      bottom: 400,
+      height: 700,
+      clipTop: 0,
+      clipBottom: 720,
+      viewportHeight: 720,
+    });
+    expect(pressRecords.readTargetIsReadable(target)).toBe(false);
+    expect(pressRecords.readTargetIsReadable({ ...target, top: -175, bottom: 525 })).toBe(true);
+  } finally {
+    await page.happyDOM.abort();
+  }
+});
+
+test("a readable Agent tail still needs its mark and missing dwell evidence cannot pass", () => {
+  const ids = replies.map(({ id }) => id);
+  const record = moveRecord("End", {
+    kind: "agent",
+    session: "planner",
+    readMarks: [{ replyIds: ids, session: "planner" }],
+    readTarget: {
+      id: "ask-reply-335",
+      top: -175,
+      bottom: 525,
+      height: 700,
+      clipTop: 0,
+      clipBottom: 700,
+      viewportHeight: 700,
+    },
+    readObservedMs: 1_100,
+    threadRow: { ...row, read_through: null, unread_reply_ids: ids },
+  });
+  expect(judgeMove(record)).toEqual([]);
+  expect(
+    judgeMove({ ...record, readMarks: [] }).some((problem) =>
+      problem.startsWith("read marks differ from the base")
+    )
+  ).toBe(true);
+  expect(judgeMove({ ...record, readTarget: null })).toContain(
+    "no geometry of the newest turn's read target"
+  );
+  expect(judgeMove({ ...record, readObservedMs: 999 })).toContain(
+    "read marks not observed for the normal one-second dwell"
+  );
+});
+
+test("tall-target container dwell matches useDwell for pane-clipped replies and overflow: clip", async () => {
+  expect(
+    pressRecords.readTargetIsReadable({
+      id: "tall",
+      top: 0,
+      bottom: 1_461,
+      height: 1_461,
+      clipTop: 0,
+      clipBottom: 519,
+      viewportHeight: 519,
+    })
+  ).toBe(true);
+  expect(
+    pressRecords.readTargetIsReadable({
+      id: "tall",
+      top: -1_261,
+      bottom: 200,
+      height: 1_461,
+      clipTop: 0,
+      clipBottom: 519,
+      viewportHeight: 519,
+    })
+  ).toBe(false);
+  const page = new Window();
+  try {
+    Object.defineProperty(page, "innerHeight", { value: 720 });
+    page.document.body.innerHTML = `
+      <main id="pane" style="overflow-y: auto">
+        <div id="clipper" style="overflow-y: clip">
+          <section style="overflow-y: visible">
+            <div id="watch" style="overflow-y: visible"><article data-inbox-thread-turn="newest">Words</article></div>
+          </section>
+        </div>
+      </main>`;
+    const pane = page.document.getElementById("pane");
+    const clipper = page.document.getElementById("clipper");
+    const watch = page.document.getElementById("watch");
+    const result = page.document.querySelector("section");
+    if (pane === null || clipper === null || watch === null || result === null)
+      throw new Error("missing clip fixture");
+    Object.defineProperty(pane, "clientHeight", { value: 519 });
+    Object.defineProperty(pane, "getBoundingClientRect", {
+      value: () => ({ top: 0, bottom: 519, height: 519 }),
+    });
+    Object.defineProperty(clipper, "clientHeight", { value: 300 });
+    Object.defineProperty(clipper, "getBoundingClientRect", {
+      value: () => ({ top: 0, bottom: 300, height: 300 }),
+    });
+    Object.defineProperty(watch, "getBoundingClientRect", {
+      value: () => ({ top: 0, bottom: 1_461, height: 1_461 }),
+    });
+    new Function("window", "document", pressRecords.READ_TARGET_SCRIPT)(page, page.document);
+    const read: unknown = Reflect.get(page, "__readTarget");
+    if (typeof read !== "function") throw new Error("no installed read-target collector");
+    const target = Reflect.apply(read, page, [result, "newest"]);
+    expect(target).toEqual({
+      id: "newest",
+      top: 0,
+      bottom: 1_461,
+      height: 1_461,
+      clipTop: 0,
+      clipBottom: 300,
+      viewportHeight: 519,
+    });
+    expect(pressRecords.readTargetIsReadable(target)).toBe(false);
+  } finally {
+    await page.happyDOM.abort();
+  }
+});
+
+test("Agent read-mark comparison checks exact duplicate-free reply ID sets regardless of order", () => {
+  const ids = replies.map(({ id }) => id);
+  const base = moveRecord("End", {
+    kind: "agent",
+    session: "planner",
+    readMarks: [{ replyIds: [...ids].reverse(), session: "planner" }],
+    readTarget: {
+      id: "ask-reply-335",
+      top: 0,
+      bottom: 200,
+      height: 200,
+      clipTop: 0,
+      clipBottom: 700,
+      viewportHeight: 700,
+    },
+    readObservedMs: 1_100,
+    threadRow: { ...row, read_through: null, unread_reply_ids: ids },
+  });
+  expect(judgeMove(base)).toEqual([]);
+  expect(
+    judgeMove({
+      ...base,
+      readMarks: [{ replyIds: [...ids.slice(0, -1), ids[0] ?? ""], session: "planner" }],
+    }).some((problem) => problem.startsWith("read marks differ from the base"))
+  ).toBe(true);
+});
+
+test("the negative control's End fails when dropping view-flush leaves the pane short of its real end", () => {
+  const control = moveRecord("End", {
+    control: true,
+    dropped: [...VIEW_FLUSH_LISTENERS],
+    settledView: view(335, [120, 121], true, { scrollTop: 45_000, scrollEnd: 90_000 }),
+  });
+  expect(judgeMove(control)).toEqual(["End left the pane short of its end"]);
 });

@@ -465,30 +465,35 @@ that holds the selected thread holds nothing else, before the press too; each pr
 row; and the 90th percentile is at most 200 ms, decided only over the production seed and at least
 20 presses. The script exits 0 when each holds, 1 when one fails or the spec failed, 2 when the
 build failed, and 3 when nothing failed but a percentile was not decided, which is never a pass.
-An answered ask's measured mark is ready only where its thread, read at the mark in the mark's own
-task, is the thread the page's own read gave: the spec keeps the context's latest
-`GET /api/v1/asks/{id}` answer and the reader's row of the ask from the latest
-`GET /api/v1/me/replies` before the press, and `seed.json` the ask's reply IDs as the API read them
-once seeded. The read must hold the seed's replies in the seed's order; the fold must be the base's
-for that row (`baseLayout`: the oldest read replies but the newest two); each reply drawn outside
-the fold must carry the read's ID at its place and begin with the words its display tree renders;
-every reply left undrawn must have a stand-in, which is out of view, with the view above the last
-drawn reply; and no body in view may wait on its Markdown or be drawn as raw Markdown. A press with
-no read, no row, no seed replies or no thread at the mark fails.
+An answered ask, comment thread, issue-message conversation or Agent conversation with deferred
+turns is judged against the page's complete thread read and the reader's Inbox row before the
+press. Supported reads are `/api/v1/asks/{id}`, `/api/v1/comments/{id}`,
+`/api/v1/issues/{key}/messages/{id}` and `/api/v1/agents/{session}/messages`, including its
+`?root=` form. Each drawn turn must carry the read's ID and words at its place in the normal order
+and fold. Every undrawn turn needs a stand-in outside and below the viewport. No intersecting body
+may wait on Markdown or display raw Markdown. Missing read, row, view or required observations
+fail.
+Whole-drawn records retain the strict seed-order and fold judgement when every turn is accounted
+for and every observed stand-in, pending-body and raw-Markdown count is zero. Stored records retain
+their original marks; missing fields are not observations of zero. Required comment-response bodies
+must prove membership: unavailable bodies fail rather than becoming empty ID lists. The collector
+reads queued response bodies after the endpoint and profile stop, and drains them before another
+press. `bun e2e/acceptance/inbox-open-press-report.ts --compare-stored <out>` prints original and
+final judgements without replacing `report.json`; it exits zero only when judgement fields are
+unchanged.
 `cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-open-press-report.test.ts` runs
 the report's gates over made-up runs.
 
-`e2e/inbox-ask-view-moves.multiprocess.e2e.ts` moves through an answered ask of 335 replies, beside
-the Inbox list at 1440 px, at the page's own `dispatch.inbox.open` mark: End and PageDown in the
-pane and one wheel turn over it that brings the first undrawn reply's place to the pane's middle,
-each from a fresh open. From the mark the page's animation frames are held until the move's input
-reaches the page, so the move is made while replies are still undrawn, which the row requires. The
-row reads the thread at the mark, at the input and at every frame until the pane stands still for
-20 frames, and holds each to the read of the ask by the rules above; at every frame the focus stays
-on the pane and the Inbox's row, the text selection and the reply box's draft stay as they were;
-End reaches the pane's end, the wheel brings a reply undrawn at the input into view and PageDown
-moves the pane; and the page writes the ask's read mark once, through the row's newest reply. The
-read mark is answered 204 without reaching the server, so each move opens the same unread thread.
+`e2e/inbox-ask-view-moves.multiprocess.e2e.ts` runs three rows: an answered ask, issue comment
+thread and Agent conversation, each with 335 replies. Each opens beside the Inbox list at 1440 px
+and runs End, PageDown and one wheel turn, each from a fresh context. Frames are held from the
+page's open mark through any batch already rendering, until the input; each move must still have
+deferred work at input.
+Each move checks the completed thread view at the mark, at input and once still, plus every sampled
+movement frame. Focus stays on the pane; the selected row, selection and draft in that thread's own
+composer stay unchanged. Read routes answer 204 without changing the seed. Comment and Agent read
+marks require the normal one-second, 75% readable-target dwell, including the tall-target container
+rule. Positive End moves must exercise a readable newest turn.
 It runs only where `INBOX_ASK_MOVES` is set, in two-process mode, the one stack that serves the
 mark, against a built web app, in a build Job, never in an issue pod:
 
@@ -500,10 +505,10 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_PROCESSES=2 INBOX_AS
   --retries=0 --output <directory> e2e/inbox-ask-view-moves.multiprocess.e2e.ts
 ```
 
-`INBOX_ASK_MOVES=no-view-flush` is its negative control: before the page's own scripts run, it
-drops the listeners a staged thread draws every reply from at a reader's press, touch, wheel, key
-and scroll (`VIEW_FLUSH_LISTENERS`), and the row must fail, End's frames naming `stand-in in view`
-or `undrawn replies in view`. Each move's record is `<move>.json` in the row's output directory.
+`INBOX_ASK_MOVES=no-view-flush` drops the staging input and scroll listeners before application
+scripts run. Every kind must fail: End must stop short of the completed thread's end or expose
+deferred content in view. A fully drawn thread at input invalidates the control rather than proving
+sensitivity. Records are `<move>.json` under each row's output directory.
 `cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-ask-view-moves.test.ts` runs the
 moves' judgement over made-up records.
 

@@ -10,6 +10,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import type { Server, Subprocess } from "bun";
 
 import { type DispatchProcess, responseAttributionHeader } from "../harness-processes";
+import { COMMENT_READ, readProxyBody } from "../inbox-open-press-record";
 import type { ProxiedRequest, ProxiedSocket } from "../round-robin-proxy";
 import { eventually, rowLimit, runBounded } from "./bounded-subprocess";
 
@@ -100,6 +101,22 @@ function startUpstream(name: DispatchProcess) {
             "Content-Encoding": "gzip",
             "Content-Type": "application/json",
             Vary: "Accept-Encoding",
+          },
+        });
+      }
+      if (url.pathname === "/api/v1/issues/CORE-1/comments") {
+        const body = JSON.stringify(
+          compressedComments.map((entry, index) => ({ ...entry, id: `c-${index}` }))
+        );
+        if (!(request.headers.get("accept-encoding") ?? "").includes("gzip")) {
+          return new Response(body, { headers: { "Content-Type": "application/json" } });
+        }
+        const wire = gzipSync(Buffer.from(body));
+        return new Response(wire, {
+          headers: {
+            "Content-Encoding": "gzip",
+            "Content-Length": String(wire.byteLength),
+            "Content-Type": "application/json",
           },
         });
       }
@@ -626,6 +643,117 @@ describe("round-robin proxy", () => {
     expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("b");
     expect(await answeredBy("/who")).toBe("b");
     expect(a.seen).toEqual([]);
+  });
+
+  test("body capture stays disarmed by default and relays byte-identical gzipped bytes when armed", async () => {
+    const wire = async (path: string) => {
+      const response = await Bun.fetch(`${origin}${path}`, {
+        decompress: false,
+        headers: { "Accept-Encoding": "gzip", "X-Dispatch-E2E-Process": "a" },
+      });
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      const attribution = JSON.parse(response.headers.get(responseAttributionHeader) ?? "null") as {
+        id: string;
+      };
+      return {
+        status: response.status,
+        contentType: response.headers.get("content-type"),
+        bytes,
+        encoding: response.headers.get("content-encoding"),
+        id: attribution.id,
+        length: response.headers.get("content-length"),
+      };
+    };
+
+    const disarmed = await wire("/api/v1/issues/CORE-1/comments");
+    expect((await get(`/_proxy/bodies/${disarmed.id}`)).status).toBe(404);
+
+    expect(
+      (
+        await Bun.fetch(`${origin}/_proxy/bodies/arm`, {
+          body: JSON.stringify({ maxBytes: 1024 * 1024, pattern: COMMENT_READ.source }),
+          headers: { "Content-Type": "application/json" },
+          method: "POST",
+        })
+      ).status
+    ).toBe(204);
+
+    const armed = await wire("/api/v1/issues/CORE-1/comments");
+    expect(armed.status).toBe(200);
+    expect(armed.status).toBe(disarmed.status);
+    expect(armed.contentType).toBe("application/json");
+    expect(armed.contentType).toBe(disarmed.contentType);
+    expect(armed.encoding).toBe("gzip");
+    expect(armed.encoding).toBe(disarmed.encoding);
+    expect(armed.length).toBe(disarmed.length);
+    expect(Buffer.compare(Buffer.from(armed.bytes), Buffer.from(disarmed.bytes))).toBe(0);
+
+    const decoded = (await readProxyBody(origin, armed.id)) as { id: string }[];
+    expect(decoded.map(({ id }) => id)).toEqual(compressedComments.map((_, index) => `c-${index}`));
+    expect((await get(`/_proxy/bodies/${armed.id}`)).status).toBe(404);
+
+    const unmatched = await get("/who");
+    await unmatched.text();
+    const unmatchedId = (
+      JSON.parse(unmatched.headers.get(responseAttributionHeader) ?? "null") as { id: string }
+    ).id;
+    expect((await get(`/_proxy/bodies/${unmatchedId}`)).status).toBe(404);
+
+    expect((await Bun.fetch(`${origin}/_proxy/bodies/disarm`, { method: "POST" })).status).toBe(
+      204
+    );
+    const afterDisarm = await wire("/api/v1/issues/CORE-1/comments");
+    expect((await get(`/_proxy/bodies/${afterDisarm.id}`)).status).toBe(404);
+  });
+
+  test("an over-bound or cancelled armed body still reaches the browser whole but fails proxy fetch", async () => {
+    expect(
+      (
+        await Bun.fetch(`${origin}/_proxy/bodies/arm`, {
+          body: JSON.stringify({ maxBytes: 64, pattern: COMMENT_READ.source }),
+          headers: { "Content-Type": "application/json" },
+          method: "POST",
+        })
+      ).status
+    ).toBe(204);
+    const response = await Bun.fetch(`${origin}/api/v1/issues/CORE-1/comments`, {
+      headers: { "Accept-Encoding": "gzip", "X-Dispatch-E2E-Process": "a" },
+    });
+    const comments = (await response.json()) as { id: string }[];
+    expect(comments).toHaveLength(compressedComments.length);
+    const id = (
+      JSON.parse(response.headers.get(responseAttributionHeader) ?? "null") as { id: string }
+    ).id;
+    await expect(readProxyBody(origin, id)).rejects.toThrow(/exceeded 64/);
+    expect((await get(`/_proxy/bodies/${id}`)).status).toBe(404);
+
+    expect(
+      (
+        await Bun.fetch(`${origin}/_proxy/bodies/arm`, {
+          body: JSON.stringify({ maxBytes: 1024 * 1024, pattern: "^/events$" }),
+          headers: { "Content-Type": "application/json" },
+          method: "POST",
+        })
+      ).status
+    ).toBe(204);
+    const events = await Bun.fetch(`${origin}/events`, {
+      headers: { "X-Dispatch-E2E-Process": "a" },
+    });
+    const reader = events.body?.getReader();
+    await reader?.read();
+    await reader?.cancel();
+    const eventsId = (
+      JSON.parse(events.headers.get(responseAttributionHeader) ?? "null") as { id: string }
+    ).id;
+    const unavailable = await get(`/_proxy/bodies/${eventsId}`);
+    expect(unavailable.status).toBe(409);
+    expect(await unavailable.json()).toMatchObject({
+      code: "BODY_UNAVAILABLE",
+      error: expect.stringMatching(
+        /did not reach the end|upstream body failed:.*connection.*closed/i
+      ),
+    });
+    await expect(readProxyBody(origin, eventsId)).rejects.toThrow(/no retained body/);
   });
 });
 

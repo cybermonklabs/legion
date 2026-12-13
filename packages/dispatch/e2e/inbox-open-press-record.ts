@@ -18,6 +18,8 @@
  * to the thread the page's own read answered, laid out by the base's fold rule (`baseLayout`).
  */
 
+import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
+
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import { INBOX_OPEN_LATER_ATTRIBUTE, PRESS_LIMIT_MS } from "../web/src/lib/timing-contract";
 import type { PressKind, PressRow, PressSeed } from "./inbox-open-press-seed";
@@ -103,14 +105,17 @@ export interface ResourceEntry {
   readonly decodedBodySize: number;
 }
 
-/** A response of the page's, as the driver saw it: its timing ID, and for a comment read the ID of
- *  every comment its body holds. */
+export const COMMENT_READ =
+  /\/api\/v[12]\/(?:issues\/[^/]+\/comments|artifacts\/[^/]+\/comments|comments\/[^/]+)$/;
+
+/** A body read error is evidence that the required comment proof was unavailable. */
 export interface ResponseEntry {
   readonly url: string;
   readonly method: string;
   readonly status: number;
   readonly timingId: string | null;
   readonly commentIds?: readonly string[];
+  readonly bodyError?: string;
 }
 
 /** What the selected result showed, read once: at the page's mark, and in profile mode at every
@@ -246,6 +251,57 @@ export interface PressRecord {
 /** The output path of a press record, under the run's directory. */
 export function pressPath(layout: Layout, kind: PressKind, sequence: Sequence, index: number) {
   return `${layout}/${kind}/${sequence}-${index}`;
+}
+
+/** Playwright fetches JSON bytes through Chromium; retain the call rather than starting its Promise. */
+export function deferredResponseBody(
+  response: { json(): Promise<unknown> },
+  record: (body: unknown) => void,
+  failed: (error: unknown) => void
+): () => Promise<void> {
+  return async () => {
+    try {
+      record(await response.json());
+    } catch (error) {
+      failed(error);
+    }
+  };
+}
+
+/** Reads and decodes a wire body retained by `round-robin-proxy.ts`, rejecting on any loss or
+ *  truncation so unavailable comment membership proof fails closed. */
+export async function readProxyBody(origin: string, id: string): Promise<unknown> {
+  const response = await fetch(new URL(`/_proxy/bodies/${encodeURIComponent(id)}`, origin));
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
+    throw new Error(
+      typeof body?.error === "string" ? body.error : `proxy body ${id} answered ${response.status}`
+    );
+  }
+  const raw = Buffer.from(await response.arrayBuffer());
+  const expected = response.headers.get("x-proxy-body-bytes");
+  if (expected !== null && /^\d+$/.test(expected) && Number(expected) !== raw.byteLength) {
+    throw new Error(`proxy body ${id} transferred ${raw.byteLength} of ${expected} bytes`);
+  }
+  const encoding = (response.headers.get("x-proxy-body-encoding") ?? "identity")
+    .trim()
+    .toLowerCase();
+  const decoded =
+    encoding === "" || encoding === "identity"
+      ? raw
+      : encoding === "gzip"
+        ? gunzipSync(raw)
+        : encoding === "br"
+          ? brotliDecompressSync(raw)
+          : encoding === "deflate"
+            ? inflateSync(raw)
+            : null;
+  if (decoded === null) throw new Error(`unsupported proxy body encoding ${encoding}`);
+  return JSON.parse(decoded.toString("utf8")) as unknown;
+}
+
+export async function drainResponseBodies(reads: (() => Promise<void>)[]): Promise<void> {
+  while (reads.length > 0) await Promise.all(reads.splice(0).map((read) => read()));
 }
 
 /** The seed as `seed.json` holds it: beside the seed, the reply IDs of each answered ask's row as
@@ -558,6 +614,14 @@ export function expectedThread(
  */
 export function threadViewProblems(expected: ExpectedThread, view: ThreadView): string[] {
   const problems: string[] = [];
+  if (
+    ![view.drawn, view.standIns, view.standInsInView, view.pendingInView, view.rawInView].every(
+      (count) => Number.isSafeInteger(count) && count >= 0
+    ) ||
+    typeof view.tailInView !== "boolean"
+  ) {
+    problems.push("thread view observations unavailable");
+  }
   const folds = expected.folded === 0 ? [] : [{ count: expected.folded, open: false }];
   if (JSON.stringify(view.folds) !== JSON.stringify(folds)) {
     problems.push(
@@ -624,6 +688,71 @@ export interface ViewFrame {
   readonly state: ViewState;
 }
 
+export interface ReadTarget {
+  readonly id: string;
+  readonly top: number;
+  readonly bottom: number;
+  readonly height: number;
+  readonly clipTop: number;
+  readonly clipBottom: number;
+  readonly viewportHeight: number;
+}
+
+/** The watch is on the turn's parent; measuring only the body would omit its head and actions. */
+export function readTargetOf(result: Element, id: string): ReadTarget | null {
+  const turn = [...result.querySelectorAll("[data-inbox-thread-turn]")].find(
+    (element) => element.getAttribute("data-inbox-thread-turn") === id
+  );
+  const target = turn?.parentElement;
+  if (target === null || target === undefined) return null;
+  const rect = target.getBoundingClientRect();
+  let clipTop = 0;
+  let clipBottom = window.innerHeight;
+  let viewportHeight = window.innerHeight;
+  let nearest = false;
+  for (
+    let parent = target.parentElement;
+    parent !== null && parent !== document.body && parent !== document.documentElement;
+    parent = parent.parentElement
+  ) {
+    const overflow = window.getComputedStyle(parent).overflowY;
+    if (overflow === "visible") continue;
+    const clip = parent.getBoundingClientRect();
+    clipTop = Math.max(clipTop, clip.top);
+    clipBottom = Math.min(clipBottom, clip.bottom);
+    if (!nearest && overflow !== "clip") {
+      viewportHeight =
+        parent.clientHeight > 0
+          ? Math.min(window.innerHeight, parent.clientHeight)
+          : window.innerHeight;
+      nearest = true;
+    }
+  }
+  return {
+    id,
+    top: rect.top,
+    bottom: rect.bottom,
+    height: rect.height,
+    clipTop,
+    clipBottom,
+    viewportHeight,
+  };
+}
+
+export const READ_TARGET_SCRIPT = `window.__readTarget = ${readTargetOf.toString()};`;
+
+export function readTargetIsReadable(target: ReadTarget): boolean {
+  const visible = Math.max(
+    0,
+    Math.min(target.bottom, target.clipBottom) - Math.max(target.top, target.clipTop)
+  );
+  return (
+    target.height > 0 &&
+    target.viewportHeight > 0 &&
+    (visible >= 0.75 * target.height || visible >= 0.75 * target.viewportHeight)
+  );
+}
+
 export interface MoveRecord {
   readonly move: ViewMove;
   /** Whether the page ran with the staging's view-input listeners dropped (the negative control). */
@@ -658,6 +787,8 @@ export interface MoveRecord {
   readonly settled: boolean;
   /** The thread once the view stood still, every drawn reply with it. */
   readonly settledView: ThreadView | null;
+  readonly readTarget?: ReadTarget | null;
+  readonly readObservedMs?: number;
   /** Every thread read mark the page wrote in the context. */
   readonly readMarks: readonly (
     | { readonly readThrough: string | null; readonly thread: string }
@@ -665,6 +796,8 @@ export interface MoveRecord {
   )[];
   /** The staging's listeners the control dropped, by event. */
   readonly dropped: readonly string[];
+  /** A failed body read leaves required thread or row proof unavailable. */
+  readonly bodyErrors?: readonly { readonly url: string; readonly error: string }[];
 }
 
 /** Whether the move went where it was made to go, from the thread at the input to the thread once
@@ -704,6 +837,8 @@ function moveReached(record: MoveRecord): string[] {
  */
 export function judgeMove(record: MoveRecord): string[] {
   const problems: string[] = [];
+  for (const { url, error } of record.bodyErrors ?? [])
+    problems.push(`body proof unavailable: ${url}: ${error}`);
   const dropped = new Set(record.dropped);
   const kept = VIEW_FLUSH_LISTENERS.filter((type) => !dropped.has(type));
   if (record.control && kept.length > 0) {
@@ -770,19 +905,57 @@ export function judgeMove(record: MoveRecord): string[] {
   if (!record.settled) problems.push(`not still after ${record.frames.length} frames`);
   problems.push(...moveReached(record));
   const newest = expected.shown.at(-1)?.id;
-  // An ask watches its whole card; comment and Agent threads watch only the newest turn.
+  const watchesTurn = record.kind !== undefined && record.kind !== "answered-ask";
+  if (watchesTurn) {
+    const target = record.readTarget;
+    if (target == null || target.id !== newest) {
+      problems.push("no geometry of the newest turn's read target");
+    } else if (
+      ![
+        target.top,
+        target.bottom,
+        target.height,
+        target.clipTop,
+        target.clipBottom,
+        target.viewportHeight,
+      ].every(Number.isFinite) ||
+      target.height <= 0 ||
+      target.viewportHeight <= 0
+    ) {
+      problems.push("invalid geometry of the newest turn's read target");
+    }
+    if (
+      record.readObservedMs === undefined ||
+      !Number.isFinite(record.readObservedMs) ||
+      record.readObservedMs < 1_000
+    )
+      problems.push("read marks not observed for the normal one-second dwell");
+  }
+  // An ask watches its whole card; a comment or Agent tail must meet the normal 75% dwell rule.
   const owesMark =
     record.threadRow?.unread === true &&
-    (record.kind === undefined ||
-      record.kind === "answered-ask" ||
-      record.settledView?.replies.some((reply) => reply.id === newest && reply.inView) === true);
-  const marks =
+    (!watchesTurn || (record.readTarget != null && readTargetIsReadable(record.readTarget)));
+  const unreadSet = new Set(record.threadRow?.unread_reply_ids ?? []);
+  const expectedAgentIds = (record.askRead?.replies ?? [])
+    .filter((reply) => unreadSet.has(reply.id))
+    .map(({ id }) => id);
+  const normalizeMark = (mark: MoveRecord["readMarks"][number]) =>
+    "replyIds" in mark
+      ? {
+          duplicate: new Set(mark.replyIds).size !== mark.replyIds.length,
+          replyIds: [...mark.replyIds].sort(),
+          session: mark.session,
+        }
+      : mark;
+  const marks: MoveRecord["readMarks"][number][] =
     !owesMark || record.threadRow == null
       ? []
       : record.kind === "agent"
-        ? [{ replyIds: record.threadRow.unread_reply_ids, session: record.session }]
+        ? [{ replyIds: expectedAgentIds, session: record.session ?? "" }]
         : [{ readThrough: record.threadRow.reply_at, thread: record.ask }];
-  if (JSON.stringify(record.readMarks) !== JSON.stringify(marks)) {
+  if (
+    JSON.stringify(record.readMarks.map(normalizeMark)) !== JSON.stringify(marks.map(normalizeMark))
+  ) {
     problems.push(
       `read marks differ from the base: ${JSON.stringify(record.readMarks)} where the base writes ${JSON.stringify(marks)}`
     );

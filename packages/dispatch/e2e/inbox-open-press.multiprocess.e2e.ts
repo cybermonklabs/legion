@@ -57,11 +57,15 @@ import type {
 } from "@playwright/test";
 
 import { baseUrl, createArtifactComment, createComment, createMessage, getAsk } from "./api";
+import { responseAttributionHeader } from "./harness-processes";
 import {
   type AskThreadSeen,
   BOUND_MS,
   type BoundEvidence,
+  COMMENT_READ,
   DRAWN_THREAD_SCRIPT,
+  deferredResponseBody,
+  drainResponseBodies,
   LAYOUT_NAMES,
   LAYOUTS,
   type Layout,
@@ -75,6 +79,7 @@ import {
   type ResponseEntry,
   type ResultSnapshot,
   type RunShape,
+  readProxyBody,
   type SeedSize,
   type Sequence,
   type ThreadRowSeen,
@@ -136,9 +141,6 @@ const MARK = "dispatch.inbox.open";
 const QUIET_MS = 1_500;
 /** How long past the bound the driver waits for the page's own mark of a press. */
 const MARK_GRACE_MS = 3_000;
-/** Comment reads, whose answers the driver keeps the comment IDs of. */
-const COMMENT_READ =
-  /\/api\/v[12]\/(?:issues\/[^/]+\/comments|artifacts\/[^/]+\/comments|comments\/[^/]+)$/;
 
 /** What the page records from its first script on (`instrument`). */
 interface PageState {
@@ -440,7 +442,7 @@ interface Session {
   readonly userAgent: string;
   readonly layout: Layout;
   readonly responses: ResponseEntry[];
-  readonly pending: Promise<void>[];
+  readonly pending: (() => Promise<void>)[];
   /** Where each kept list starts for the next press. */
   readonly from: {
     resources: number;
@@ -491,7 +493,7 @@ async function openSession(
     const url = response.url();
     if (!url.includes("/api/")) return;
     const request = response.request();
-    const entry: ResponseEntry & { commentIds?: string[] } = {
+    const entry: ResponseEntry & { commentIds?: string[]; bodyError?: string } = {
       method: request.method(),
       status: response.status(),
       timingId: response.headers()["dispatch-timing-id"] ?? null,
@@ -507,8 +509,25 @@ async function openSession(
         path
       )
     ) {
+      const source = commentRead
+        ? {
+            json: () => {
+              const header = response.headers()[responseAttributionHeader.toLowerCase()];
+              let id: unknown;
+              try {
+                id = header === undefined ? undefined : (JSON.parse(header) as { id?: unknown }).id;
+              } catch {
+                id = undefined;
+              }
+              return typeof id === "string"
+                ? readProxyBody(baseUrl, id)
+                : Promise.reject(new Error(`missing proxy attribution id for ${url}`));
+            },
+          }
+        : response;
       session.pending.push(
-        response.json().then(
+        deferredResponseBody(
+          source,
           (body: unknown) => {
             if (commentRead) entry.commentIds = commentIdsOf(body);
             const timing = request.timing();
@@ -519,21 +538,26 @@ async function openSession(
               session.threads.set(id, reads);
             }
           },
-          () => undefined
+          (error) => {
+            entry.bodyError = error instanceof Error ? error.message : String(error);
+          }
         )
       );
     }
     if (path === "/api/v1/me/replies") {
       const at = Date.now();
       session.pending.push(
-        response.json().then(
+        deferredResponseBody(
+          response,
           (body: unknown) => {
             for (const [thread, reads] of session.rows) {
               const row = threadRowOf(body, thread);
               if (row !== null) reads.push({ at, row });
             }
           },
-          () => undefined
+          (error) => {
+            entry.bodyError = error instanceof Error ? error.message : String(error);
+          }
         )
       );
     }
@@ -559,6 +583,7 @@ async function openSession(
 /** Sends the page's RUM batch as the page going would, waits until the proxy's receiver holds
  *  each mark the page made, and closes the context. */
 async function closeSession(session: Session): Promise<void> {
+  await drainResponseBodies(session.pending);
   // The count is read once, at the pagehide that ends this session's marks, by design.
   const made = await session.page.evaluate(() => {
     dispatchEvent(new PageTransitionEvent("pagehide"));
@@ -649,6 +674,8 @@ async function press(
   base: string
 ): Promise<PressRecord> {
   const { page } = session;
+  // Bodies from the page load or the move between presses are read before this press is armed.
+  await drainResponseBodies(session.pending);
   await page.evaluate((selector: string) => {
     window.__press.target = selector;
   }, row.drawn);
@@ -797,7 +824,8 @@ async function press(
             timeline: seen.timeline,
           };
   }
-  await Promise.all(session.pending.splice(0));
+  // CDP response-body reads must run after the mark or bound and after profile capture has stopped.
+  await drainResponseBodies(session.pending);
   const inputAt =
     found?.inputAt ??
     state.inputs
@@ -905,6 +933,12 @@ test("the Inbox open press of each kind of row, recorded", async ({ browser }) =
   );
   await probe.close();
 
+  const armed = await fetch(new URL("/_proxy/bodies/arm", baseUrl), {
+    body: JSON.stringify({ maxBytes: 128 * 1024 * 1024, pattern: COMMENT_READ.source }),
+    headers: { "Content-Type": "application/json" },
+    method: "POST",
+  });
+  if (!armed.ok) throw new Error(`proxy body capture arm failed: ${armed.status}`);
   try {
     for (const layout of layouts) {
       for (const kind of kinds) {
@@ -966,6 +1000,9 @@ test("the Inbox open press of each kind of row, recorded", async ({ browser }) =
       }
     }
   } finally {
+    await fetch(new URL("/_proxy/bodies/disarm", baseUrl), { method: "POST" }).catch(
+      () => undefined
+    );
     const taken = await (await fetch(new URL("/_proxy/rum", baseUrl))).json();
     writeFileSync(join(out, "rum.json"), JSON.stringify(taken));
   }

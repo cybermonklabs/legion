@@ -61,6 +61,7 @@ import {
 import { RENDER_SOURCE, TIMING_MARK } from "../../web/src/lib/timing-contract";
 import {
   BOUND_MS,
+  COMMENT_READ,
   expectedThread,
   GATE_P90_MS,
   LAYOUT_NAMES,
@@ -115,8 +116,12 @@ export interface PressJudgement {
     readonly drawn: number;
     readonly folded: number;
   } | null;
-  /** Each comment read that held the selected thread beside `foreign` other comments. */
-  readonly membership: readonly { readonly url: string; readonly foreign: number }[];
+  /** A null foreign count with an error means the required body proof was unavailable. */
+  readonly membership: readonly {
+    readonly url: string;
+    readonly foreign: number | null;
+    readonly error?: string;
+  }[];
 }
 
 export interface SequenceJudgement {
@@ -284,8 +289,8 @@ function readinessOf(
   return complete ? "ready" : "mark before the complete result";
 }
 
-/** Old base captures have strict turn/fold evidence but no thread view. Only their all-drawn
- *  result can use it; an omitted turn or any observed stand-in requires read-based evidence. */
+/** A whole view keeps the original seed-order path only if it observed no deferred or incomplete
+ *  content; stored base records predate those observations and keep their strict turn/fold proof. */
 function threadAtMark(
   press: PressRecord,
   seed: RunInput["seed"]
@@ -299,14 +304,41 @@ function threadAtMark(
     press.kind !== "agent"
   )
     return { completeness: [], thread: null };
-  if (
-    press.kind !== "answered-ask" &&
+  const unavailable = press.responses.flatMap(({ url, bodyError }) =>
+    bodyError === undefined ? [] : [`body proof unavailable: ${url}: ${bodyError}`]
+  );
+  if (unavailable.length > 0) return { completeness: unavailable, thread: null };
+  const atMark = press.atMark;
+  const accounted =
     members !== undefined &&
-    view == null &&
-    (press.atMark?.standIns === undefined || press.atMark.standIns === 0) &&
-    press.atMark?.turns.every((turn) => members.includes(turn)) &&
-    press.atMark.turns.length + press.atMark.folded === members.length
-  ) {
+    atMark !== null &&
+    atMark.turns.length + atMark.folded === members.length &&
+    atMark.turns.every((turn) => members.includes(turn));
+  const observedComplete =
+    view == null
+      ? atMark?.standIns === undefined || atMark.standIns === 0
+      : atMark !== null &&
+        members !== undefined &&
+        atMark.turns.every(
+          (turn, index) =>
+            index === 0 || members.indexOf(atMark.turns[index - 1] ?? "") < members.indexOf(turn)
+        ) &&
+        atMark.standIns === 0 &&
+        view.drawn === atMark.turns.length &&
+        view.replies.length === view.drawn &&
+        view.replies.every(
+          (reply, index) => reply.index === index && reply.id === atMark.turns[index]
+        ) &&
+        view.folds.every(
+          ({ count, open }) => !open && count !== null && Number.isSafeInteger(count) && count >= 0
+        ) &&
+        view.folds.reduce((sum, fold) => sum + (fold.count ?? 0), 0) === atMark.folded &&
+        view.standIns === 0 &&
+        view.standInsInView === 0 &&
+        view.pendingInView === 0 &&
+        view.rawInView === 0 &&
+        typeof view.tailInView === "boolean";
+  if (press.kind !== "answered-ask" && accounted && observedComplete) {
     return { completeness: [], thread: null };
   }
   const { expected, problems } = expectedThread(
@@ -338,10 +370,21 @@ function membershipOf(
     throw new Error(`The seed names no members of the ${press.kind} row ${press.row.row}.`);
   }
   const own = new Set(thread);
-  return press.responses.flatMap(({ url, commentIds = [] }) => {
-    const foreign = commentIds.filter((id) => !own.has(id)).length;
-    return foreign > 0 && foreign < commentIds.length ? [{ foreign, url }] : [];
-  });
+  return press.responses.flatMap<PressJudgement["membership"][number]>(
+    ({ url, method, status, commentIds, bodyError }) => {
+      const required =
+        method === "GET" &&
+        status >= 200 &&
+        status < 300 &&
+        COMMENT_READ.test(new URL(url).pathname);
+      if (required && (bodyError !== undefined || commentIds === undefined)) {
+        return [{ error: bodyError ?? "comment membership body unavailable", foreign: null, url }];
+      }
+      if (commentIds === undefined) return [];
+      const foreign = commentIds.filter((id) => !own.has(id)).length;
+      return foreign > 0 && foreign < commentIds.length ? [{ foreign, url }] : [];
+    }
+  );
 }
 
 function judgePress(
@@ -410,9 +453,11 @@ function judgeSequence(
       press.mark === "undelivered" || press.outcome === "no mark" ? [[press, press.mark]] : []
     ),
     membership: counted.flatMap((press) =>
-      press.membership.map(({ url, foreign }): [PressJudgement, string] => [
+      press.membership.map(({ url, foreign, error }): [PressJudgement, string] => [
         press,
-        `${url} held ${foreign} comments of other threads`,
+        error === undefined
+          ? `${url} held ${foreign} comments of other threads`
+          : `${url}: ${error}`,
       ])
     ),
     native: counted.flatMap((press) =>

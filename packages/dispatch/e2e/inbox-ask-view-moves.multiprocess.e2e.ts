@@ -2,7 +2,7 @@
  *  threads at the page's own open mark in the built web app against the real server, whose RUM
  *  mark only a two-process stack serves */
 /*
- * An answered ask of 335 replies, a comment thread of 85 replies and an Agent exchange of 92 turns,
+ * An answered ask, a comment thread and an Agent conversation, each with 335 replies,
  * beside the Inbox list at 1440 px, moved at the page's own `dispatch.inbox.open` mark by End
  * and PageDown in the pane and one wheel turn over it, each from a fresh open in a context of its
  * own. A staged thread draws its first replies and the rest in the frames after; each move is made
@@ -20,9 +20,9 @@
  *
  * It runs only where `INBOX_ASK_MOVES` says how: `on` runs the page as built, and `no-view-flush`,
  * the negative control, drops the listeners a staged thread draws every reply from at a reader's
- * view input (`VIEW_FLUSH_LISTENERS`) before the page's own scripts run, and must fail the row: End
- * then shows the stand-in, or the place of undrawn replies, in a frame. Each move's record is
- * `<move>.json` under the row's output directory.
+ * view input (`VIEW_FLUSH_LISTENERS`) before the page's own scripts run. The control must break
+ * the completed thread's navigation or show deferred content in view; merely missing the staged
+ * interval proves neither. Each move's record is `<move>.json` under the row's output directory.
  */
 
 import { writeFileSync } from "node:fs";
@@ -45,9 +45,14 @@ import {
   type AskThreadSeen,
   BOUND_MS,
   DRAWN_THREAD_SCRIPT,
+  deferredResponseBody,
+  drainResponseBodies,
   judgeMove,
   LAYOUTS,
   type MoveRecord,
+  READ_TARGET_SCRIPT,
+  type ReadTarget,
+  readTargetIsReadable,
   type ThreadRowSeen,
   type ThreadView,
   threadReadsOf,
@@ -103,14 +108,17 @@ interface MovesState {
   done: boolean;
   settled: boolean;
   settledView: ThreadView | null;
+  readTarget: ReadTarget | null;
   dropped: string[];
   lastRequest: number;
   readState: () => ViewState;
+  whenHeld: () => Promise<void>;
 }
 declare global {
   interface Window {
     __moves: MovesState;
     __drawnThread: (result: Element, every: boolean) => ThreadView | null;
+    __readTarget: (result: Element, id: string) => ReadTarget | null;
     DD_RUM?: DatadogRum;
   }
 }
@@ -120,11 +128,13 @@ function instrument({
   control,
   composer,
   mostFrames,
+  newest,
   stillFrames,
 }: {
   composer: string;
   control: boolean;
   mostFrames: number;
+  newest: string;
   stillFrames: number;
 }): void {
   const addListener = EventTarget.prototype.addEventListener;
@@ -159,7 +169,24 @@ function instrument({
     }),
     settled: false,
     settledView: null,
+    readTarget: null,
     target: null,
+    whenHeld: () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      let same = 0;
+      let last = -1;
+      let frames = 0;
+      const tick = () => {
+        frames += 1;
+        const drawn = thread(false)?.drawn ?? -1;
+        same = drawn === last ? same + 1 : 1;
+        last = drawn;
+        if (same >= stillFrames || frames >= mostFrames) resolve();
+        else nativeFrame(tick);
+      };
+      nativeFrame(tick);
+      return promise;
+    },
   };
   window.__moves = state;
 
@@ -246,6 +273,8 @@ function instrument({
     if (still || state.frames.length >= mostFrames) {
       state.settled = still;
       state.settledView = thread(true);
+      const result = target();
+      state.readTarget = result === null ? null : window.__readTarget(result, newest);
       state.done = true;
       return;
     }
@@ -355,21 +384,27 @@ async function seedLongThread(kind: MoveKind): Promise<LongThread> {
     body = await getAsk(thread);
     count = 335;
   } else if (kind === "issue-comment") {
+    // The input must precede deferred completion, including React work queued before the mark.
     thread = await seedCommentThread(issue.key, replyBody(0), replyBody(1));
-    await tenAtATime(84, (index) =>
+    await tenAtATime(334, (index) =>
       createComment(issue.key, { body: replyBody(index + 2), reply_to: thread }, asSession())
     );
     address = `/api/v1/comments/${thread}`;
     body = await getComment(thread);
-    count = 86;
+    count = 336;
   } else {
     thread = await seedAgentThread({
       body: replyBody(0),
-      replies: Array.from({ length: 91 }, (_, index) => replyBody(index + 1)),
+      // A short final reply fits whole above the tall Agent composer, so End proves a live dwell mark.
+      replies: Array.from({ length: 335 }, (_, index) =>
+        index === 334
+          ? "Reply 335 of the long thread: short enough to dwell above the Agent composer."
+          : replyBody(index + 1)
+      ),
     });
     address = `/api/v1/agents/${encodeURIComponent(THREAD_SESSION.session_id)}/messages`;
     body = await listAgentMessages(THREAD_SESSION.session_id);
-    count = 92;
+    count = 336;
   }
   const read = threadReadsOf(`http://seed.test${address}`, body).find(
     ({ id }) => id === thread
@@ -415,19 +450,30 @@ async function seedLongThread(kind: MoveKind): Promise<LongThread> {
 }
 
 async function moveAtMark(browser: Browser, seed: LongThread, move: ViewMove): Promise<MoveRecord> {
+  const newest = seed.replies.at(-1);
+  if (newest === undefined) throw new Error("the seed has no newest turn");
   const context = await browser.newContext({ viewport: LAYOUTS.desktop });
   await signIn(context, "alice");
   await context.addInitScript({ content: DRAWN_THREAD_SCRIPT });
+  await context.addInitScript({ content: READ_TARGET_SCRIPT });
   await context.addInitScript(instrument, {
     control,
     composer: seed.composer,
     mostFrames: MOST_FRAMES,
+    newest,
     stillFrames: STILL_FRAMES,
   });
   const page = await context.newPage();
-  const reads: Promise<void>[] = [];
+  const reads: (() => Promise<void>)[] = [];
   const threads: { at: number; read: AskThreadSeen }[] = [];
   const rows: { at: number; row: ThreadRowSeen }[] = [];
+  const bodyErrors: { url: string; error: string }[] = [];
+  const failed = (url: URL) => (error: unknown) => {
+    bodyErrors.push({
+      error: error instanceof Error ? error.message : String(error),
+      url: url.href,
+    });
+  };
   page.on("response", (response: PlaywrightResponse) => {
     if (response.request().method() !== "GET" || !response.ok()) return;
     const url = new URL(response.url());
@@ -440,24 +486,26 @@ async function moveAtMark(browser: Browser, seed: LongThread, move: ViewMove): P
       )
     ) {
       reads.push(
-        response.json().then(
+        deferredResponseBody(
+          response,
           (body: unknown) => {
             const timing = response.request().timing();
             const read = threadReadsOf(url.href, body).find(({ id }) => id === seed.thread)?.read;
             if (read !== undefined)
               threads.push({ at: timing.startTime + timing.responseEnd, read });
           },
-          () => undefined
+          failed(url)
         )
       );
     } else if (path === "/api/v1/me/replies") {
       reads.push(
-        response.json().then(
+        deferredResponseBody(
+          response,
           (body: unknown) => {
             const row = threadRowOf(body, seed.thread);
             if (row !== null) rows.push({ at, row });
           },
-          () => undefined
+          failed(url)
         )
       );
     }
@@ -515,6 +563,8 @@ async function moveAtMark(browser: Browser, seed: LongThread, move: ViewMove): P
         () => false
       );
     if (marked) {
+      // One staged batch React was already rendering at the mark still lands; the move follows it.
+      await page.evaluate(() => window.__moves.whenHeld());
       // The draft is written as the box's own input event writes it, with no key: a key reaches
       // the staging's listener, and typing scrolls the box into view, either of which would draw
       // the rest of the thread before the move.
@@ -568,12 +618,22 @@ async function moveAtMark(browser: Browser, seed: LongThread, move: ViewMove): P
         .waitForFunction(() => window.__moves.done, undefined, { polling: 100, timeout: 30_000 })
         .catch(() => undefined);
     }
-    await Promise.all(reads);
+    await drainResponseBodies(reads);
     const threadRow = rows.filter((read) => read.at < clickedAt).at(-1)?.row ?? null;
     // The sampler has finished or missed its bound; this read preserves either outcome unchanged.
     const seen = await page.evaluate(() => {
-      const { atInput, atMark, before, dropped, frames, input, mark, settled, settledView } =
-        window.__moves;
+      const {
+        atInput,
+        atMark,
+        before,
+        dropped,
+        frames,
+        input,
+        mark,
+        readTarget,
+        settled,
+        settledView,
+      } = window.__moves;
       return {
         atInput,
         atMark,
@@ -582,22 +642,28 @@ async function moveAtMark(browser: Browser, seed: LongThread, move: ViewMove): P
         frames,
         input,
         mark,
+        readTarget,
         settled,
         settledView,
         timeOrigin: performance.timeOrigin,
       };
     });
-    const newest = seed.replies.at(-1);
     const owesMark =
       seed.kind === "answered-ask" ||
-      seen.settledView?.replies.some((reply) => reply.id === newest && reply.inView) === true;
-    // Only the newest turn's dwell marks a comment or Agent thread, unlike the ask's whole card.
-    const deadline = Date.now() + DWELL_MS + 5_000;
-    while (marked && owesMark && threadRow?.unread === true && readMarks.length === 0) {
-      if (Date.now() > deadline) break;
+      (seen.readTarget !== null && readTargetIsReadable(seen.readTarget));
+    const readStarted = performance.now();
+    const minimum = seed.kind === "answered-ask" ? 0 : DWELL_MS + 50;
+    const deadline = readStarted + DWELL_MS + 5_000;
+    while (
+      marked &&
+      threadRow?.unread === true &&
+      (performance.now() - readStarted < minimum ||
+        (owesMark && readMarks.length === 0 && performance.now() < deadline))
+    ) {
+      // An absence must be observed through the same full second as the page's dwell.
       await pause(100);
     }
-    await Promise.all(reads);
+    await drainResponseBodies(reads);
     return {
       ...seen,
       ask: seed.thread,
@@ -610,10 +676,12 @@ async function moveAtMark(browser: Browser, seed: LongThread, move: ViewMove): P
           )
           .at(-1)?.read ?? null,
       control,
+      bodyErrors,
       kind: seed.kind,
       session: seed.kind === "agent" ? THREAD_SESSION.session_id : undefined,
       move,
       readMarks,
+      readObservedMs: performance.now() - readStarted,
       seedReplies: seed.replies,
       threadRow,
     };
@@ -637,6 +705,27 @@ for (const kind of ["answered-ask", "issue-comment", "agent"] as const) {
       writeFileSync(path, JSON.stringify(record, null, 1));
       await testInfo.attach(move, { contentType: "application/json", path });
       problems[move] = judgeMove(record);
+      expect(
+        problems[move],
+        `${kind} ${move} must reach input before deferred work finishes, including in the control`
+      ).not.toContain("nothing left to draw at the input");
+      if (!control && kind !== "answered-ask" && move === "End") {
+        expect(
+          record.readTarget != null && readTargetIsReadable(record.readTarget),
+          `${kind} End must exercise a live >=75% readable newest turn`
+        ).toBe(true);
+      }
+    }
+    if (control) {
+      expect(
+        problems.End?.some(
+          (problem) =>
+            problem === "End left the pane short of its end" ||
+            problem.includes("stand-in in view") ||
+            problem.includes("undrawn replies in view")
+        ),
+        `${kind} control must break End navigation or expose deferred content`
+      ).toBe(true);
     }
     expect(problems, `each move's problems (judgeMove), control ${control}`).toEqual({
       End: [],

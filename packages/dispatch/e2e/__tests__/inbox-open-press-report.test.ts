@@ -4,10 +4,12 @@ import {
   type AskReplySeen,
   BOUND_MS,
   type BoundEvidence,
+  deferredResponseBody,
   type Layout,
   type PressRecord,
   REQUIRED_PRESSES,
   type RecordedSeed,
+  type ResponseEntry,
   type RumActionEvent,
   SEQUENCES,
   type SeedSize,
@@ -232,6 +234,7 @@ function judge(
     kinds?: readonly PressKind[];
     lists?: PressSeed["lists"];
     askThreads?: RecordedSeed["askThreads"];
+    members?: PressSeed["members"];
   } = {}
 ): Judgement {
   const presses = opens.map(({ press }) => press);
@@ -245,7 +248,7 @@ function judge(
     seed: {
       askThreads: options.askThreads ?? askThreads,
       lists: options.lists ?? grownLists,
-      members,
+      members: options.members ?? members,
       size: options.size ?? "production",
     },
   });
@@ -974,3 +977,174 @@ test("an open question's card does not need a selected conversation read", () =>
   });
   expect(judge([entry]).presses[0]?.native).toBe("ready");
 });
+
+test("a required selected comment body read failure is unavailable proof, not empty membership", async () => {
+  const response: ResponseEntry & { bodyError?: string; commentIds?: readonly string[] } = {
+    ...threadRead(rows["issue-comment"].row),
+    commentIds: undefined,
+  };
+  await deferredResponseBody(
+    {
+      json: () => Promise.reject(new Error("CDP response body evicted")),
+    },
+    () => {
+      throw new Error("the failed selected body was accepted");
+    },
+    (error) => {
+      response.bodyError = error instanceof Error ? error.message : String(error);
+    }
+  )();
+  const judgement = judge(
+    replace(caseOf("desktop", "issue-comment"), stagedComment({ responses: [response] }))
+  );
+  const press = pressOf(judgement, "desktop", "issue-comment", "first", 0);
+  expect(press.native).toBe("mark before the complete result");
+  expect(press.completeness).toContain(
+    `body proof unavailable: ${response.url}: CDP response body evicted`
+  );
+  expect(press.membership).toEqual([
+    {
+      url: response.url,
+      foreign: null,
+      error: "CDP response body evicted",
+    },
+  ]);
+  expect(judgement.exitCode).toBe(1);
+});
+
+test("an old whole-drawn record cannot turn an absent comment body into empty membership", () => {
+  const response = { ...threadRead(rows["issue-comment"].row), commentIds: undefined };
+  const missing = open("desktop", "issue-comment", "first", 0, native(120), {
+    responses: [response],
+  });
+  const judgement = judge(replace(caseOf("desktop", "issue-comment"), missing));
+  const press = pressOf(judgement, "desktop", "issue-comment", "first", 0);
+  expect(press.native).toBe("ready");
+  expect(press.membership).toEqual([
+    {
+      url: response.url,
+      foreign: null,
+      error: "comment membership body unavailable",
+    },
+  ]);
+  expect(judgement.exitCode).toBe(1);
+});
+
+test("a fresh whole ThreadView retains the strict seed-order path across a normal closed fold", () => {
+  const ids = ["root-1", "r1", "r2", "r3", "r4", "r5", "r6"];
+  const shown = ["root-1", "r5", "r6"].map((id) => ({
+    id,
+    created_at: "2026-01-02T00:00:00Z",
+    words: `Words of ${id}`,
+  }));
+  const view = drawnThread(3, { folds: [{ count: 4, open: false }] }, shown);
+  const entry = open("desktop", "issue-comment", "first", 0, native(120), {
+    atMark: {
+      at: 1_120,
+      folded: 4,
+      standIns: 0,
+      thread: view,
+      turns: ["root-1", "r5", "r6"],
+      visible: true,
+    },
+    responses: [
+      {
+        ...threadRead(rows["issue-comment"].row),
+        commentIds: ids,
+        url: "http://press.example.test/api/v1/issues/CORE-1/comments",
+      },
+    ],
+  });
+  const judgement = judge([entry], { members: { ...members, "issue-comment-row": ids } });
+  expect(judgement.presses[0]).toMatchObject({ native: "ready", completeness: [], thread: null });
+});
+
+for (const field of [
+  "drawn",
+  "standIns",
+  "standInsInView",
+  "pendingInView",
+  "rawInView",
+  "tailInView",
+] as const) {
+  test(`a staged view without ${field} cannot claim the missing observation is zero`, () => {
+    const view = drawnThread(2, {}, commentTurns);
+    Reflect.deleteProperty(view, field);
+    const judgement = judge(replace(caseOf("desktop", "issue-comment"), stagedComment({}, view)));
+    expect(pressOf(judgement, "desktop", "issue-comment", "first", 0).native).toBe(
+      "mark before the complete result"
+    );
+    expect(judgement.exitCode).toBe(1);
+  });
+}
+
+for (const [what, changes] of [
+  [
+    "wrong turn order in a fresh whole ThreadView",
+    {
+      atMark: {
+        at: 1_120,
+        folded: 0,
+        standIns: 0,
+        turns: ["reply-1", "root-1", "reply-2"],
+        visible: true,
+        thread: drawnThread(3, {}, [
+          ...commentTurns.slice(1, 2),
+          ...commentTurns.slice(0, 1),
+          ...commentTurns.slice(2),
+        ]),
+      },
+    },
+  ],
+  [
+    "a pending body in view in a fresh whole ThreadView",
+    {
+      atMark: {
+        at: 1_120,
+        folded: 0,
+        standIns: 0,
+        turns: ["root-1", "reply-1", "reply-2"],
+        visible: true,
+        thread: drawnThread(3, { pendingInView: 1 }, commentTurns),
+      },
+    },
+  ],
+  [
+    "raw Markdown in view in a fresh whole ThreadView",
+    {
+      atMark: {
+        at: 1_120,
+        folded: 0,
+        standIns: 0,
+        turns: ["root-1", "reply-1", "reply-2"],
+        visible: true,
+        thread: drawnThread(3, { rawInView: 1 }, commentTurns),
+      },
+    },
+  ],
+  [
+    "a stand-in in a fresh whole ThreadView",
+    {
+      atMark: {
+        at: 1_120,
+        folded: 0,
+        standIns: 0,
+        turns: ["root-1", "reply-1", "reply-2"],
+        visible: true,
+        thread: drawnThread(3, { standIns: 1 }, commentTurns),
+      },
+    },
+  ],
+] as const) {
+  test(`${what} forbids the whole-drawn shortcut and fails without read evidence`, () => {
+    const entry = open("desktop", "issue-comment", "first", 0, native(120), {
+      responses: [threadRead(rows["issue-comment"].row)],
+      ...changes,
+    });
+    const judgement = judge(replace(caseOf("desktop", "issue-comment"), entry));
+    expect(pressOf(judgement, "desktop", "issue-comment", "first", 0).native).toBe(
+      "mark before the complete result"
+    );
+    expect(judgement.exitCode).toBe(1);
+  });
+}
