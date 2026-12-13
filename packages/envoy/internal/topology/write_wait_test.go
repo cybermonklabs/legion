@@ -15,10 +15,9 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// lateAnswer is 6 seconds, past the 5 seconds that bound each of Apply's reads (requestTimeout):
-// a three-copy group whose first vote is lost elects 4 to 9 seconds later, and nats-server
-// answers the store's create or update only then.
-const lateAnswer = 6 * time.Second
+// lateAnswer is a second past the bound of each of Apply's reads (requestTimeout), so a write
+// bounded as a read fails on it.
+const lateAnswer = reconcile.RequestTimeout + time.Second
 
 // lateAnswers forwards every request to the hub through Requester. A request whose subject starts
 // with prefix and whose body holds contains, when contains is set, the hub answers at once, but its
@@ -51,12 +50,11 @@ func (l *lateAnswers) RequestWithContext(ctx context.Context, subject string, da
 }
 
 // Apply waits for the answer to each create and update as long as its context lasts, past the
-// 5-second bound of its reads, because nats-server answers the write of a three-copy store only
-// once the store's group has a leader. Each row holds one write's answer for lateAnswer: the
+// bound of its reads (requestTimeout). Each row holds one write's answer for lateAnswer: the
 // stream's create, its durable's create, the stream's update that raises its byte limit, and the
-// durable's update of its ack wait. Each Apply within a 30-second deadline succeeds, waited at least
-// lateAnswer, and leaves the declared store. A create whose answer never comes ends at the
-// context's 2-second deadline, naming the stream.
+// durable's update of its ack wait. Each Apply succeeds, waited at least lateAnswer, and leaves the
+// declared store. A create whose answer never comes ends at the context's 2-second deadline,
+// naming the stream.
 func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 	t.Parallel()
 	row := revisionsRow(t)
@@ -82,10 +80,9 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 				tc.prepare(t, h)
 			}
 			late := &lateAnswers{Requester: h.api, prefix: tc.prefix, contains: tc.contains, delay: lateAnswer}
-			ctx, cancel := context.WithTimeout(testwait.Context(t), 30*time.Second)
-			defer cancel()
+			h.api = late
 			began := time.Now()
-			changes, err := reconcile.Apply(ctx, late, stores, reconcile.FixedNames)
+			changes, err := h.apply(t, stores)
 			elapsed := time.Since(began)
 			if err != nil {
 				t.Fatalf("Apply with the %s answered after %s returned %v (changes %v), want it to wait for the answer", tc.name, lateAnswer, err, changes)
@@ -112,8 +109,8 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 		began := time.Now()
 		changes, err := reconcile.Apply(ctx, late, stores, reconcile.FixedNames)
 		elapsed := time.Since(began)
-		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), row.Name()) || len(changes) > 0 {
-			t.Fatalf("Apply with the create never answered returned %v and changes %v, want the context's deadline naming %s and no change", err, changes, row.Name())
+		if late.held.Load() != 1 || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), row.Name()) || len(changes) > 0 {
+			t.Fatalf("Apply held %d answers and returned %v and changes %v, want the create's answer held and the context's deadline naming %s and no change", late.held.Load(), err, changes, row.Name())
 		}
 		if elapsed < deadline || elapsed > deadline+lateAnswer {
 			t.Fatalf("Apply with the create never answered ended after %s, want its context's %s deadline", elapsed, deadline)
