@@ -6493,8 +6493,18 @@ The graph census's two batch writers each take their rows' owners first:
   paired with the actual protected SELECT of the same invocation and backend session (PID and
   `backend_start`). The baseline requires shared virtualtransactions as well as its long-age/R3
   control. At the head they must differ, and the read transaction may not write. The parent
-  status fix writes each step in a later transaction. Both issue-read sites wait for their new
-  issue's documents to settle first, so settlement does not wait on the owner too.
+  status fix writes each step in a later transaction. Both issue-read sites wait until their
+  held issue's documents are settled, indexed and windowed (`quiet-owner`, at most 900 s, its
+  duration recorded in the setup), so neither the settlement nor the block-index tick waits on
+  the owner beside the site's work. Under the load the tick's ten-minute object pass windows no
+  document for minutes (`linux2878-drives5-wit-head-9dvg9`: due 07:34:00, ended 07:39:15), which
+  outlasted the earlier 300 s bound for `existing-external-issue`; and with settlement alone
+  awaited, `parent-status-fix`'s first waiter was the second boot's tick windowing the parent's
+  document, while the fix came 26 s after the release, on another backend, so neither read
+  witness tied it. Each attempt of `parent-status-fix` first empties `parent_status_fix`
+  (staged, `parent-fix-unrecorded`): a boot runs the fix only where no record of it stands, so a
+  retry after a boot that ran it would boot no fix to wait on the owner, and its proof could not
+  be found (that run's second and third attempts).
   The drive takes no lock on the read table: an `ACCESS EXCLUSIVE` trap queued there stopped
   the load's version inserts behind it (head-v24: one waited 21.2 s on `Lock:relation`).
   If the waiting transaction already holds the read table's lock, `read_witness` records that

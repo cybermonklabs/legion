@@ -45,6 +45,7 @@ import {
   type ReadWitness,
   type RecoverySnapshot,
   type RestartAdmission,
+  readRollbackRows,
   readWitnessMissing,
   reconcileEvidence,
   reconcileProblems,
@@ -3989,6 +3990,71 @@ test("rollback table: lines, rows and rows committed later by phase and path; on
   const fewer = rollbackLines(log.filter((_, n) => n !== 1).join("\n"), "logs/measured.log");
   const dropped = rollbackTable(fewer, rows, phases).cold?.find((entry) => entry.path === "commit");
   expect(dropped?.lines).toBe(2);
+});
+
+test("rollback rows: each key list is bound as text cast to json and read by key; one line fewer reads one key fewer", async () => {
+  const at = (s: number) => new Date(1_800_000_000_000 + s * 1000).toISOString();
+  const queue = "dispatch embedqueue: a statement passed its server bound and rolled back";
+  const windows = "dispatch: block index: a statement passed its server bound and rolled back";
+  const log = [
+    `time=${at(1)} level=WARN msg="${queue}" path=commit kind=document_block id=doc-a#b1`,
+    `time=${at(1)} level=WARN msg="${queue}" path=commit kind=document_block id=doc-b#b1`,
+    `time=${at(1)} level=WARN msg="${windows}" path=window-prewrite kind=document_block id=doc-c#w1`,
+    `time=${at(1)} level=WARN msg="${windows}" path=window-final kind=document_block id=doc-d`,
+    `time=${at(1)} level=WARN msg="${queue}" path=claim kind="" id=""`,
+  ];
+  const line = (s: number) => 1_800_000_000_000_000 + s * 1_000_000;
+  const table: Record<string, Record<string, unknown>> = {
+    "document_block doc-a#b1": { matched: true, embedded_at_us: line(60) },
+    "document_block doc-b#b1": { matched: false, embedded_at_us: null },
+    "document_block doc-c#w1": { matched: true, embedded_at_us: line(-60) },
+    "document_block doc-d": { written_at_us: line(60) },
+  };
+  const bound: unknown[][] = [];
+  const sql = async (strings: TemplateStringsArray, ...args: unknown[]) => {
+    expect(strings[0]).toEndWith("json_to_recordset(");
+    expect(strings[1]).toStartWith("::text::json)");
+    const keys = JSON.parse(String(args[0])) as Record<string, string>[];
+    bound.push(keys);
+    return keys.flatMap((key) => {
+      const id = key.id ?? key.owner_key ?? "";
+      const row = table[`${key.kind} ${id}`];
+      if (row === undefined) return [];
+      if (key.id === undefined) return [{ ...row, kind: key.kind, owner_key: id }];
+      return [{ ...row, ...key }];
+    });
+  };
+  const read = (text: string[]) =>
+    readRollbackRows(
+      sql as unknown as Parameters<typeof readRollbackRows>[0],
+      rollbackLines(text.join("\n"), "logs/measured.log")
+    );
+  const whole = await read(log);
+  expect(bound).toEqual([
+    [
+      { kind: "document_block", id: "doc-a#b1" },
+      { kind: "document_block", id: "doc-b#b1" },
+      { kind: "document_block", id: "doc-c#w1" },
+    ],
+    [{ kind: "document_block", owner_key: "doc-d" }],
+  ]);
+  expect(whole).toMatchObject({ embeddingKeys: 3, ownerKeys: 1 });
+  const phases = [{ name: "measured", from_us: line(0), to_us: line(120) }];
+  const counts = rollbackTable(
+    rollbackLines(log.join("\n"), "logs/measured.log"),
+    whole.rows,
+    phases
+  ).measured;
+  expect(counts?.filter((entry) => entry.lines > 0)).toEqual([
+    { path: "claim", lines: 1, rows: null, committed: null },
+    { path: "commit", lines: 2, rows: 2, committed: 1 },
+    { path: "window-prewrite", lines: 1, rows: 1, committed: 0 },
+    { path: "window-final", lines: 1, rows: 1, committed: 1 },
+  ]);
+  bound.length = 0;
+  const fewer = await read(log.filter((_, n) => n !== 2));
+  expect(fewer.embeddingKeys).toBe(2);
+  expect(bound[0]).toHaveLength(2);
 });
 
 test("a head whose waiting request and protected writes share a virtualtransaction fails", () => {

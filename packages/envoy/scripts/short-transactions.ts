@@ -4240,6 +4240,7 @@ type SetupName =
   | "decisions"
   | "premortem-document"
   | "not-started-parent"
+  | "parent-fix-unrecorded"
   | "listener-session"
   | "mention"
   | "block-ask"
@@ -6205,7 +6206,10 @@ export const SITES: Site[] = [
     site: "api.planParentStatusFixUnderLocks (R25's fix, which a boot with DISPATCH_PARENT_STATUS_RULE=on runs)",
     lock: "owner",
     key: issueKey,
-    setup: ["issue", "not-started-parent", "settled-documents"],
+    // The parent's settlement and windowing finish first (quiet-owner): otherwise the second
+    // boot's block-index tick, windowing the parent's document under its owner, would be the first
+    // waiter the drive sees, and the fix would come only after the release.
+    setup: ["parent-fix-unrecorded", "issue", "not-started-parent", "quiet-owner"],
     reach: "boot",
     eventual: true,
     request: () => ({
@@ -10123,17 +10127,17 @@ export interface RollbackRows {
 }
 
 /**
- * runRollbackRows reads, once no server writes any more, the rows the run's rollback lines name,
- * each by its key (a lateral lookup on the primary key, never a scan of the table): the embeddings
- * row of each line but claim's and window-final's, and the owner's embedding_window_states rows of
- * each window-final line, of its kind or, where the line names another kind, of each window kind.
+ * readRollbackRows reads on sql, each by its key (a lateral lookup on the primary key, never a scan
+ * of the table), the rows lines name: the embeddings row of each line but claim's and
+ * window-final's, and the owner's embedding_window_states rows of each window-final line, of its
+ * kind or, where the line names another kind, of each window kind. Each list of keys is a JSON
+ * array of objects bound as text and cast to json: Bun sends a string bound straight to a json
+ * parameter as a JSON string, which json_to_recordset refuses as a scalar.
  */
-async function runRollbackRows(flags: Flags): Promise<number> {
-  refuseUnknown(flags, ["--database-env", "--run", "--out"]);
-  const conninfo = parseConninfo(secretFrom(flags, "--database-env"));
-  const dir = required(flags, "--run");
-  const out = required(flags, "--out");
-  const lines = serverLogs(dir).flatMap(({ name, text }) => rollbackLines(text, name));
+export async function readRollbackRows(
+  sql: SQL,
+  lines: RollbackLine[]
+): Promise<{ rows: RollbackRows; embeddingKeys: number; ownerKeys: number }> {
   const embeddings = new Map<string, { kind: string; id: string }>();
   const owners = new Map<string, { kind: string; owner_key: string }>();
   for (const line of lines) {
@@ -10147,43 +10151,54 @@ async function runRollbackRows(flags: Flags): Promise<number> {
   }
   const embeddingKeys = [...embeddings.values()];
   const ownerKeys = [...owners.values()];
-  const sql = connect(conninfo);
   const rows: RollbackRows = { read_us: nowMicros(), embeddings: [], window_states: [] };
+  for (let n = 0; n < embeddingKeys.length; n += 500) {
+    const keys = JSON.stringify(embeddingKeys.slice(n, n + 500));
+    rows.embeddings.push(
+      ...(await sql`
+        select e.kind, e.id, e.embedded_hash is not distinct from e.content_hash as matched,
+          (extract(epoch from e.embedded_at) * 1000000)::float8 as embedded_at_us
+        from json_to_recordset(${keys}::text::json) k(kind text, id text)
+        cross join lateral (
+          select kind, id, embedded_hash, content_hash, embedded_at from embeddings
+          where kind = k.kind and id = k.id
+        ) e`)
+    );
+  }
+  for (let n = 0; n < ownerKeys.length; n += 500) {
+    const keys = JSON.stringify(ownerKeys.slice(n, n + 500));
+    rows.window_states.push(
+      ...(await sql`
+        select w.kind, w.owner_key,
+          (extract(epoch from w.written_at) * 1000000)::float8 as written_at_us
+        from json_to_recordset(${keys}::text::json) k(kind text, owner_key text)
+        cross join lateral (
+          select kind, owner_key, written_at from embedding_window_states
+          where kind = k.kind and owner_key = k.owner_key
+        ) w`)
+    );
+  }
+  return { rows, embeddingKeys: embeddingKeys.length, ownerKeys: ownerKeys.length };
+}
+
+/** runRollbackRows reads, once no server writes, the rows the run's rollback lines name. */
+async function runRollbackRows(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--database-env", "--run", "--out"]);
+  const conninfo = parseConninfo(secretFrom(flags, "--database-env"));
+  const dir = required(flags, "--run");
+  const out = required(flags, "--out");
+  const lines = serverLogs(dir).flatMap(({ name, text }) => rollbackLines(text, name));
+  const sql = connect(conninfo);
   try {
     await nameSession(sql, "stage", "short-transactions-rollback-rows");
-    for (let n = 0; n < embeddingKeys.length; n += 500) {
-      const keys = JSON.stringify(embeddingKeys.slice(n, n + 500));
-      rows.embeddings.push(
-        ...(await sql`
-          select e.kind, e.id, e.embedded_hash is not distinct from e.content_hash as matched,
-            (extract(epoch from e.embedded_at) * 1000000)::float8 as embedded_at_us
-          from json_to_recordset(${keys}::json) k(kind text, id text)
-          cross join lateral (
-            select kind, id, embedded_hash, content_hash, embedded_at from embeddings
-            where kind = k.kind and id = k.id
-          ) e`)
-      );
-    }
-    for (let n = 0; n < ownerKeys.length; n += 500) {
-      const keys = JSON.stringify(ownerKeys.slice(n, n + 500));
-      rows.window_states.push(
-        ...(await sql`
-          select w.kind, w.owner_key,
-            (extract(epoch from w.written_at) * 1000000)::float8 as written_at_us
-          from json_to_recordset(${keys}::json) k(kind text, owner_key text)
-          cross join lateral (
-            select kind, owner_key, written_at from embedding_window_states
-            where kind = k.kind and owner_key = k.owner_key
-          ) w`)
-      );
-    }
+    const { rows, embeddingKeys, ownerKeys } = await readRollbackRows(sql, lines);
+    writeFileSync(out, canonical(rows));
+    console.log(
+      `rollback rows: ${lines.length} lines; ${rows.embeddings.length} of ${embeddingKeys} embeddings rows and ${rows.window_states.length} window states of ${ownerKeys} keys read`
+    );
   } finally {
     await sql.close();
   }
-  writeFileSync(out, canonical(rows));
-  console.log(
-    `rollback rows: ${lines.length} lines; ${rows.embeddings.length} of ${embeddings.size} embeddings rows and ${rows.window_states.length} window states of ${owners.size} keys read`
-  );
   return 0;
 }
 
@@ -11819,30 +11834,51 @@ interface SiteResources {
   cleanups: (() => void | Promise<void>)[];
 }
 
-/** Waits until an issue's ordinary document settlement, indexing and windowing are finished. */
+/**
+ * How long a site waits for its issue's ordinary document work to finish before its hold
+ * (awaitQuietOwner): under the measured load the running server's block-index tick spends minutes
+ * at a time in its ten-minute object pass, which windows no document meanwhile.
+ */
+const QUIET_OWNER_LIMIT_S = 900;
+
+/**
+ * Waits until an issue's ordinary document settlement, indexing and windowing are finished, so
+ * none of that work waits on the issue's owner beside the site's own, and records how long it
+ * waited; it names what the documents still owe where QUIET_OWNER_LIMIT_S runs out first.
+ */
 async function awaitQuietOwner(
   phase: Phase,
   key: string,
   record: Pick<WaitRecord, "setup">
 ): Promise<void> {
-  const by = performance.now() + phase.plan.boot_reach_limit_s * 1000;
+  const started = performance.now();
+  const by = started + QUIET_OWNER_LIMIT_S * 1000;
   while (true) {
-    const rows: { ready: boolean }[] = await phase.watch`
-      select not exists(
-        select 1 from artifacts a join document_block_versions b on b.artifact_id=a.id
-        where a.issue_key=${key} and (b.version is null or b.windows_owed_at is not null))
-      and not exists(
-        select 1 from doc_settlements_pending p join artifacts a on a.id=p.artifact_id
-        where a.issue_key=${key}) as ready`;
-    if (rows[0]?.ready === true) break;
-    if (performance.now() >= by)
-      throw new Error("the owner's ordinary creation work did not settle before staging");
+    const rows: { indexing: boolean; windowing: boolean; settling: boolean }[] = await phase.watch`
+      select exists(select 1 from artifacts a join document_block_versions b on b.artifact_id=a.id
+                    where a.issue_key=${key} and b.version is null) as indexing,
+             exists(select 1 from artifacts a join document_block_versions b on b.artifact_id=a.id
+                    where a.issue_key=${key} and b.windows_owed_at is not null) as windowing,
+             exists(select 1 from doc_settlements_pending p join artifacts a on a.id=p.artifact_id
+                    where a.issue_key=${key}) as settling`;
+    const owed = rows[0];
+    if (owed !== undefined && !owed.indexing && !owed.windowing && !owed.settling) break;
+    if (performance.now() >= by) {
+      const left = [
+        owed?.indexing ? "a block index" : "",
+        owed?.windowing ? "windows" : "",
+        owed?.settling ? "a settlement" : "",
+      ].filter((what) => what !== "");
+      throw new Error(
+        `the owner's ordinary creation work did not settle before staging within ${QUIET_OWNER_LIMIT_S} s: its documents still owed ${left.join(", ")}`
+      );
+    }
     await Bun.sleep(phase.plan.poll_ms);
   }
   record.setup.push({
     name: "quiet-owner",
     status: 200,
-    detail: "the owner's document creation, settlement and windowing finished before its hold",
+    detail: `the owner's document creation, settlement and windowing finished before its hold, ${Math.round(performance.now() - started)} ms after the wait began`,
   });
 }
 
@@ -13094,6 +13130,17 @@ export async function setupSite(
         status: 200,
         detail: `staged: ask ${c.o.ask}, which the parked close withdrew, open again in its row under the holder, because no route reopens one ask between a close's commit and its final sweep; the sweep must write its block from the row`,
       });
+    } else if (name === "parent-fix-unrecorded") {
+      // A boot runs the parent status fix only where no record of it stands
+      // (api.fixParentStatuses), so an attempt after one whose boot ran it would boot no fix to
+      // wait on the owner.
+      const removed: { rows: number }[] = await phase.stage`
+        with gone as (delete from parent_status_fix returning 1) select count(*)::int as rows from gone`;
+      record.setup.push({
+        name,
+        status: 200,
+        detail: `staged: parent_status_fix emptied (${removed[0]?.rows ?? 0} rows), as a database the fix has not run on, because the fix runs at a boot only where no record of it stands, and an earlier attempt's boot may have written one`,
+      });
     } else if (name === "settled-documents") {
       // The issue's documents settled before the hold, so the only work that waits on its owner is
       // the site's request, not the settlement its creation armed.
@@ -13653,11 +13700,10 @@ export async function setupSite(
       });
     } else if (name === "restored-update") {
       // Staged: the browser's deletion of its paragraph in doc_updates, and the document owing its
-      // settlement a minute and more (doc_settlements_pending), as the browser's room would have
-      // left them had it taken the deletion with the issue closed, which a closed issue's room
-      // does not (linux2878-drives5-reopen-head2-9rplp), and had the close's own settlement not
-      // saved a deletion sent before it while the issue was open, which it does
-      // (linux2878-drives5-reopen-head3-p74sp). The server's settlement resumption
+      // settlement a minute and more (doc_settlements_pending), as the browser's room would leave
+      // them had it taken the deletion with the issue closed: a closed issue's room takes no
+      // browser update, and a deletion sent before the close is saved, and the approval carried,
+      // while the issue is still open. The server's settlement resumption
       // (docs.resumeOwedSettlements, rows a minute old) arms that settlement, which saves the
       // approved text again on the closed issue, carrying nothing (versionWrite.closedIssue), as
       // api/held_carry_openers_test.go's newCarriedRestore leaves its spec.
