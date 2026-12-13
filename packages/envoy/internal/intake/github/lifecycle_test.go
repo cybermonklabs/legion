@@ -290,8 +290,8 @@ func TestUnusableGrantsKeepTheRetryAndRefusalLatch(t *testing.T) {
 	if n := wire.Count("POST /v1/requests"); n != 9 {
 		t.Errorf("sent %d requests, want two refusals and seven unusable served answers", n)
 	}
-	if n := counted(t, registry, github.GrantRefusalsMetric)[`{entry="`+appEntry+`"}`]; n != 2 {
-		t.Errorf("counted %d refusals, want both actual refusals", n)
+	if n := counted(t, registry, github.GrantRefusalsMetric)[`{entry="`+appEntry+`"}`]; n != 9 {
+		t.Errorf("counted %d refused or unserved answers, want the two refusals and the seven unusable grants", n)
 	}
 	if lines := log.Lines(t, grantRefusedLine, ""); len(lines) != 1 || lines[0]["level"] != "ERROR" {
 		t.Fatalf("unusable grants reset the first-refusal ERROR latch: %v", lines)
@@ -325,7 +325,8 @@ func TestAnUnusableRenewalKeepsThePreviousGrantUntilItsEnd(t *testing.T) {
 		}
 		return response, err
 	})
-	keeper := keeperOn(t, cipher, nil, readEntry, github.Target{Account: "acme", Repositories: []string{"acme/proofs"}}, clk, log, nil, env.uncovered)
+	registry := metrics.New()
+	keeper := keeperOn(t, cipher, nil, readEntry, github.Target{Account: "acme", Repositories: []string{"acme/proofs"}}, clk, log, github.NewMetrics(registry), env.uncovered)
 	waitServed(t, keeper)
 	end := servedEnd(t, log)
 	clk.AwaitArmedAt(t, "the grant's renewal", end.Add(-renewLead))
@@ -333,6 +334,9 @@ func TestAnUnusableRenewalKeepsThePreviousGrantUntilItsEnd(t *testing.T) {
 	clk.AwaitArmedAt(t, "the unusable renewal's retry", clk.Now().Add(5*time.Second))
 	if !keeper.Covered() || len(env.Reasons()) != 0 {
 		t.Fatal("the unusable renewal discarded the previous valid grant")
+	}
+	if n := counted(t, registry, github.GrantRefusalsMetric)[`{entry="`+readEntry+`"}`]; n != 1 || refusedAtError(t, log) != 1 {
+		t.Fatalf("the unusable renewal was counted %d times and logged at ERROR %d times; want once each", n, refusedAtError(t, log))
 	}
 	recorder := github.NewRecorder(github.RecorderConfig{Installations: rigInstallations})
 	client := grantClient(t, recorder, keeper, github.CallRead, github.AuthInstallationToken)

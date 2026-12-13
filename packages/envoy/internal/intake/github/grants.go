@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -220,9 +221,9 @@ func (k *Keeper) Served(ctx context.Context) error {
 	}
 }
 
-// Covered reports whether a grant is live: its repositories are covered while one is. A held grant
-// whose stated end has passed is dropped here, so coverage ends at that end even while Run waits
-// for Cipher's answer to the next request.
+// Covered reports whether a grant is live: its repositories are covered while one is. Run drops a
+// held grant at its stated end; a lookup between that end and the moment Run's timer fires drops it
+// here too.
 func (k *Keeper) Covered() bool {
 	k.dropEnded()
 	return k.current() != nil
@@ -262,7 +263,9 @@ var errEnded = errors.New("the served grant's stated end has passed")
 // revoked; the grant is asked again at once where it ended, was refused by the proxy or was named
 // ended early. Cipher's decision refusing a renewal (decided) drops the held grant as refused at
 // that answer. An answer that is no decision (an unreachable broker, a cut-off answer, a 5xx) or
-// an unusable grant leaves the held grant in use until its end, and so does a successor Cipher
+// an unusable grant (counted and logged as an unserved answer, never as Cipher's decision) leaves
+// the held grant in use until its end, which drops it also while a request waits for Cipher's
+// answer, and so does a successor Cipher
 // answers SUCCESSOR_NOT_LATER, which is asked again after the same wait, each ending before the
 // replaced grant's end; after GRANT_NEVER_ENDS no successor of it is asked. A successor whose bound
 // fell below the held grant's lifetime is asked again at once as a request of the Keeper's own,
@@ -293,7 +296,9 @@ func (k *Keeper) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		k.dropEnded()
 		ask, replaced := k.next()
+		disarm := k.endWhileAsking()
 		answer, err := k.ask(ctx, ask)
+		disarm()
 		if ctx.Err() != nil {
 			return
 		}
@@ -340,7 +345,10 @@ func (k *Keeper) Run(ctx context.Context) {
 			continue
 		}
 		if err := k.serve(answer); err != nil {
+			// Cipher served it, but it cannot be used: counted as unserved, not as Cipher's
+			// decision, and the held grant stays in use until its end.
 			k.config.Logger.Warn("intake grant: the served grant cannot be used; asked again", "entry", k.config.Entry, "grant_id", answer.GrantID, "error", err.Error())
+			k.unserved(fmt.Errorf("the served grant %s cannot be used: %w", answer.GrantID, err), &logged)
 			if k.waitRetry(ctx, retry) {
 				return
 			}
@@ -351,14 +359,6 @@ func (k *Keeper) Run(ctx context.Context) {
 		if k.waitHeld(ctx) {
 			return
 		}
-	}
-}
-
-// dropEnded drops the held grant where its stated end has passed on the Keeper's clock.
-func (k *Keeper) dropEnded() {
-	held := k.current()
-	if held != nil && !held.expiresAt.IsZero() && !k.config.Clock.Now().Before(held.expiresAt) {
-		k.drop(held.grantID, ReasonEnded)
 	}
 }
 
@@ -417,9 +417,18 @@ func (k *Keeper) ask(ctx context.Context, ask cipherclient.GrantAsk) (cipherclie
 	return answer, err
 }
 
-// refused counts a refused or unserved answer, logs the first since the last usable grant was
-// served at ERROR, and tells the repositories' reader they are uncovered where no grant is live.
+// refused is unserved for an answer that served no grant, and tells the repositories' reader they
+// are uncovered where no grant is live.
 func (k *Keeper) refused(err error, logged *bool) {
+	k.unserved(err, logged)
+	if k.current() == nil && k.config.Uncovered != nil {
+		k.config.Uncovered(ReasonRefused)
+	}
+}
+
+// unserved counts a refused or unusable answer and logs the first since the last usable grant was
+// served at ERROR.
+func (k *Keeper) unserved(err error, logged *bool) {
 	if k.config.Metrics != nil {
 		k.config.Metrics.grantRefusals.Inc([2]string{"entry", k.config.Entry})
 	}
@@ -427,9 +436,18 @@ func (k *Keeper) refused(err error, logged *bool) {
 		k.config.Logger.Error("intake grant refused; the loops that need it wait, and it is asked again", "entry", k.config.Entry, "target", k.config.Target.key(), "error", err.Error())
 		*logged = true
 	}
-	if k.current() == nil && k.config.Uncovered != nil {
-		k.config.Uncovered(ReasonRefused)
+}
+
+// endWhileAsking drops the held grant at its stated end while a request waits for Cipher's answer,
+// which can stay pending past that end, so the end is told when it comes rather than at a later
+// lookup or serve. It returns the function that disarms it.
+func (k *Keeper) endWhileAsking() (disarm func()) {
+	held := k.current()
+	if held == nil || held.expiresAt.IsZero() {
+		return func() {}
 	}
+	timer := k.config.Clock.AfterFunc(max(held.expiresAt.Sub(k.config.Clock.Now()), 0), k.dropEnded)
+	return func() { timer.Stop() }
 }
 
 // waitRetry waits wait, or until the live grant ends or is dropped, whichever comes first, and
@@ -541,16 +559,28 @@ func (k *Keeper) waitHeld(ctx context.Context) bool {
 // it was: no call starts through it from now, its repositories are uncovered, and the event is
 // told with its reason. Calls in flight on it complete.
 func (k *Keeper) drop(grantID, reason string) bool {
+	return k.dropWhere(reason, func(held *heldGrant) bool { return held.grantID == grantID })
+}
+
+// dropEnded drops the held grant where its stated end has passed on the Keeper's clock. The end is
+// read under the lock that guards the held grant, so a grant served again with a later end is kept.
+func (k *Keeper) dropEnded() {
+	now := k.config.Clock.Now()
+	k.dropWhere(ReasonEnded, func(held *heldGrant) bool { return !held.expiresAt.IsZero() && !now.Before(held.expiresAt) })
+}
+
+// dropWhere is drop of the held grant where match holds for it.
+func (k *Keeper) dropWhere(reason string, match func(*heldGrant) bool) bool {
 	k.mu.Lock()
 	held := k.held
-	if held == nil || held.grantID != grantID {
+	if held == nil || !match(held) {
 		k.mu.Unlock()
 		return false
 	}
 	k.held = nil
 	k.mu.Unlock()
 	retire(held.transport)
-	k.config.Logger.Warn("intake grant: no live grant; its repositories are uncovered and a new grant is asked for", "entry", k.config.Entry, "target", k.config.Target.key(), "grant_id", grantID, "reason", reason)
+	k.config.Logger.Warn("intake grant: no live grant; its repositories are uncovered and a new grant is asked for", "entry", k.config.Entry, "target", k.config.Target.key(), "grant_id", held.grantID, "reason", reason)
 	if k.config.Uncovered != nil {
 		k.config.Uncovered(reason)
 	}

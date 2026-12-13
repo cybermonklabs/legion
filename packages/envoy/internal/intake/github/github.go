@@ -8,8 +8,9 @@
 //
 // A Keeper is the grant one loop waits on: it asks for the grant through the public cipherclient
 // package, starts the loop's calls only once the grant is served, and until then, and after a
-// refusal, logs the refusal at ERROR once, counts each in envoy_intake_grant_refusals_total{entry}
-// and asks again with a backoff of at most 5 minutes; a refusal naming a lifetime bound below the
+// refusal or an unusable served grant, logs the first at ERROR once, counts each in
+// envoy_intake_grant_refusals_total{entry} and asks again with a backoff of at most 5 minutes; a
+// refusal naming a lifetime bound below the
 // one asked for is counted and asked again at once within it. It asks again before the grant's
 // end, which it takes from Cipher's answer, as the grant's successor (`replaces`) at the grant's
 // lifetime, swaps the transport with no call failing for the swap and revokes no grant it replaced,

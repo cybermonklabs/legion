@@ -413,7 +413,7 @@ A failed listing removes no labels, so labels can accumulate during an outage; t
 |`intake github: the App's backoff does not read; read as none`|WARN|`key`, `error`|
 |`intake github: the processor's Dispatch credential renewal stopped`|ERROR|`error`|
 
-Each grant that Cipher refused or has not served counts in `envoy_intake_grant_refusals_total{entry}`, each lifetime-bound refusal and each successor that would not end later among them.
+Each grant that Cipher refused or has not served counts in `envoy_intake_grant_refusals_total{entry}`, each lifetime-bound refusal, each successor that would not end later and each unusable grant it served among them.
 Each event that leaves a repository without a live read grant counts in `envoy_intake_github_grant_refusals_total{reason}`: `refused` (Cipher refused the request, a renewal among them), `ended` (a grant ended with no new one served), `revoked` (a call failed on a grant Cipher ended before its stated end, or Cipher answered a successor of it `404 NOT_FOUND`), `ended_early` (a read of the live grants no longer lists a grant before its stated end) or `no_installation` (a covered repository of an account the hook list's installations do not name).
 Dispatch reconciles and answers each repository the processor does not cover.
 

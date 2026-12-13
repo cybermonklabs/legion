@@ -339,7 +339,7 @@ func TestTheProcessorsGrantStateTable(t *testing.T) {
 			}
 			env.clk.Set(end.Add(-time.Minute))
 			testwait.Until(t, "the renewal's request", func() (int, bool) { return env.requests(), env.requests() >= 2 })
-			env.clk.AwaitArmed(t, "the wait after the refused renewal", 1)
+			armedWhere(t, env.clk, "the wait after the refused renewal", func(at time.Time) bool { return at.Before(end) })
 			if n := counted(t, env.counts, github.GrantRefusalsMetric)[`{entry="`+readEntry+`"}`]; keeper.Covered() || !slices.Equal(env.Reasons(), []string{github.ReasonRefused}) || n != 1 {
 				t.Fatalf("a renewal Cipher refused left covered %v, uncovered %v, counted %d; want uncovered at that answer, refused, counted once", keeper.Covered(), env.Reasons(), n)
 			}
@@ -364,9 +364,9 @@ func TestTheProcessorsGrantStateTable(t *testing.T) {
 			unavailable.Store(true)
 			env.clk.Set(end.Add(-time.Minute))
 			testwait.Until(t, "the renewal's request", func() (int, bool) { return env.requests(), env.requests() >= 2 })
-			armed := env.clk.AwaitArmed(t, "the wait after the undecided renewal", 1)
-			if n := counted(t, env.counts, github.GrantRefusalsMetric)[`{entry="`+readEntry+`"}`]; !keeper.Covered() || len(env.Reasons()) != 0 || n != 1 || !armed[0].Before(end) {
-				t.Fatalf("an undecided renewal left covered %v, uncovered %v, counted %d, asking again at %s; want the grant in use, counted once, asked again before its end %s", keeper.Covered(), env.Reasons(), n, armed[0], end)
+			retry := armedWhere(t, env.clk, "the wait after the undecided renewal, before the grant's end", func(at time.Time) bool { return at.Before(end) })
+			if n := counted(t, env.counts, github.GrantRefusalsMetric)[`{entry="`+readEntry+`"}`]; !keeper.Covered() || len(env.Reasons()) != 0 || n != 1 {
+				t.Fatalf("an undecided renewal left covered %v, uncovered %v, counted %d, asking again at %s; want the grant in use, counted once", keeper.Covered(), env.Reasons(), n, retry)
 			}
 		}},
 		{name: "a renewal still unanswered at the grant's end", secret: true, run: func(t *testing.T, env *grantEnv) {
@@ -378,8 +378,12 @@ func TestTheProcessorsGrantStateTable(t *testing.T) {
 			env.clk.Set(end.Add(-renewLead))
 			testwait.Receive(t, "the renewal held on its way to Cipher", held)
 			env.clk.Set(end)
-			if keeper.Covered() || !slices.Equal(env.Reasons(), []string{github.ReasonEnded}) {
-				t.Fatalf("at its end, with its renewal unanswered, the grant left covered %v, uncovered %v; want uncovered, ended", keeper.Covered(), env.Reasons())
+			// Read before any lookup: Covered and a call would drop the ended grant themselves.
+			if reasons := env.Reasons(); !slices.Equal(reasons, []string{github.ReasonEnded}) {
+				t.Fatalf("at its end, with its renewal unanswered, the grant told uncovered %v before any lookup; want ended", reasons)
+			}
+			if keeper.Covered() {
+				t.Fatal("at its end, with its renewal unanswered, the grant left covered")
 			}
 			request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, rigAPI+"/repos/acme/proofs", nil)
 			if err != nil {
@@ -570,12 +574,11 @@ func TestTheProcessorsGrantStateTable(t *testing.T) {
 			if _, err := env.rig.Store.Pool.Exec(t.Context(), "update grants set expires_at = expires_at + interval '1 hour' where id = $1", first); err != nil {
 				t.Fatal(err)
 			}
-			replacedEnd := grantExpiry(t, env.rig, first)
 			env.clk.Set(end.Add(-renewLead))
 			for i, backoff := range []time.Duration{5 * time.Second, 10 * time.Second} {
-				armed := env.clk.AwaitArmed(t, "the wait after a successor that would not end later", 1)
-				if gap := armed[0].Sub(env.clk.Now()); gap != backoff || !armed[0].Before(replacedEnd) || !armed[0].Before(end) {
-					t.Fatalf("the successor %d waits %s, until %s; want %s, before the replaced grant's end %s", i+1, gap, armed[0], backoff, replacedEnd)
+				retry := armedWhere(t, env.clk, "the wait after a successor that would not end later, before the replaced grant's end", func(at time.Time) bool { return at.Before(end) })
+				if gap := retry.Sub(env.clk.Now()); gap != backoff {
+					t.Fatalf("the successor %d waits %s, until %s; want %s", i+1, gap, retry, backoff)
 				}
 				if i == 0 {
 					env.clk.Advance(backoff)
@@ -596,7 +599,8 @@ func TestTheProcessorsGrantStateTable(t *testing.T) {
 			first := servedGrant(t, env.log)
 			stated := answersAfter(t, env.log, 1)[0]["grant_lifetime_seconds"]
 			putApp(t, env.rig, time.Hour)
-			env.clk.Set(servedEnd(t, env.log).Add(-renewLead))
+			firstEnd := servedEnd(t, env.log)
+			env.clk.Set(firstEnd.Add(-renewLead))
 			bounded := answersAfter(t, env.log, 2)[1]
 			if stated == nil || bounded["replaces"] != first || bounded["lifetime_seconds"] != stated || bounded["code"] != cipherclient.GrantRequiresLifetimeCode || bounded["max_lifetime_seconds"] != float64(3600) {
 				t.Fatalf("the successor's answer line is %v; want %s naming %s at its lifetime %v and the bound of 3600 seconds", bounded, cipherclient.GrantRequiresLifetimeCode, first, stated)
@@ -606,11 +610,11 @@ func TestTheProcessorsGrantStateTable(t *testing.T) {
 			if own["replaces"] != nil || own["lifetime_seconds"] != float64(3600) || own["code"] != "granted" || own["grant_lifetime_seconds"] != float64(3600) || second == "" || second == first {
 				t.Fatalf("the request after the lowered cap answered %v; want a grant of the Keeper's own of 3600 seconds, asked at once", own)
 			}
-			renewal := env.clk.AwaitArmed(t, "the renewal of the grant within the cap", 1)
+			renewal := armedWhere(t, env.clk, "the renewal of the grant within the cap", func(at time.Time) bool { return !at.Equal(firstEnd) })
 			if !keeper.Covered() || len(env.Reasons()) != 0 || counted(t, env.counts, github.GrantRefusalsMetric)[`{entry="`+readEntry+`"}`] != 1 {
 				t.Fatalf("the lowered cap left covered %v, uncovered %v; want the held grant in use until the new one was served, and the bounded successor counted once", keeper.Covered(), env.Reasons())
 			}
-			env.clk.Set(renewal[0])
+			env.clk.Set(renewal)
 			successor := answersAfter(t, env.log, 4)[3]
 			if successor["replaces"] != second || successor["lifetime_seconds"] != float64(3600) || successor["code"] != "granted" {
 				t.Fatalf("the renewal of the grant within the cap answered %v; want a successor of %s at its 3600 seconds", successor, second)
@@ -686,6 +690,15 @@ func holdRenewal(t *testing.T, env *grantEnv) (*atomic.Bool, <-chan struct{}) {
 		return nil, request.Context().Err()
 	})
 	return hold, held
+}
+
+// armedWhere waits until a timer whose deadline holds is armed on clk and returns the earliest such
+// deadline. While a request waits for Cipher's answer the Keeper also arms a timer at the held
+// grant's end, so a row reads its wait by its deadline rather than by the count armed.
+func armedWhere(t *testing.T, clk *clocktest.Fake, what string, holds func(time.Time) bool) time.Time {
+	t.Helper()
+	armed := clk.AwaitArmedWhere(t, what, func(armed []time.Time) bool { return slices.ContainsFunc(armed, holds) })
+	return armed[slices.IndexFunc(armed, holds)]
 }
 
 // renewLead is how long before a grant's end of 12 hours the Keeper asks again.
