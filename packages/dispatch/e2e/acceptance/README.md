@@ -410,6 +410,55 @@ the unpaged `GET /api/v1/issues?advances=<id>&open=true`, with the fixture's hea
 `cd packages/dispatch && bun test e2e/__tests__/priority-page-production.test.ts` runs it against
 stand-ins of `curl`, `gh`, `gcloud` and `sleep` that reach nothing past the host.
 
+`e2e/acceptance/inbox-open-press.sh` is the driver of the check `c-open`: it presses each kind of
+Inbox row (`e2e/inbox-open-press-seed.ts` lists the ten: comment threads on an issue, anchored to
+its spec, anchored to a project document and on a project document with no anchor, an answered
+ask's thread, an issue message, an agent message, an open question, an approval request and a
+decision block) over owners as large as production's largest, and judges the press by the page's
+own `dispatch.inbox.open` mark. It runs where Go, Bun, Playwright's Chromium and PostgreSQL 18 are
+installed, a build Job, never an issue pod, from `packages/dispatch`:
+
+```bash
+OUT=<directory> [MODE=gate|profile] [SAMPLES=20] [KINDS=<kind>,<kind>] \
+  [LAYOUTS=desktop,intermediate,phone] [SEED=production|small] \
+  [RUNNER_CLASS=<class>] [RUNNER_IMAGE=<image>] bash e2e/acceptance/inbox-open-press.sh
+OUT=<directory> MODE=production bash e2e/acceptance/inbox-open-press.sh -- <reader arguments>
+```
+
+It builds the web app and runs `e2e/inbox-open-press.multiprocess.e2e.ts` on one worker against a
+stack of two Dispatch processes of its own, the one stack that serves browser RUM: the page's marks
+reach the round-robin proxy's receiver through Dispatch's forward (`GET /_proxy/rum` lists them).
+For each layout (1440, 1024 and 390 px wide) and kind it takes `SAMPLES` first presses, each in a
+fresh context once the list has settled, with alice's read marks as the seed left them, and as many
+repeated presses in one context with the cache the earlier ones left, clicks and `j`, `k` and
+Enter in turn. The modes:
+
+- `gate` adds nothing to the page but what each press's evidence needs at little cost: its inputs'
+  times, its `/api/` Resource Timing entries and long tasks, its marks with what the result showed
+  at each, the comment IDs each comment read answered, and at the bound the pane's state and a
+  screenshot.
+- `profile` adds a CPU profile and a Chromium trace of each press, an Element Timing probe of the
+  result, which tags its elements and so decides no gate, a timeline of what the result showed at
+  each frame, and each JSON body's read and parse.
+- `production` runs the expert-path reader with the arguments after `--`, as
+  `packages/dispatch/README.md` ("Expert-path timing report") runs it, keeps its record in
+  `$OUT/production.md` and prints its Inbox open rows.
+
+`SEED=small` writes small owners for a loop run. `RUNNER_CLASS` and `RUNNER_IMAGE` only name the
+runner in the report's head. `e2e/acceptance/inbox-open-press-report.ts` reads the run
+(`e2e/inbox-open-press-record.ts` holds its shapes) and writes `$OUT/report.md` and
+`$OUT/report.json`; given the web build it also attributes a profile run's CPU time to the source.
+For each case, a layout and a kind, and each sequence, it holds: every press made a mark that
+reached the receiver; each measured mark is the paint of an element of the result (`render_source`
+`element`), at which the result was visible and held each turn of its thread; each run past the
+bound is explained by its evidence as late content or a missing paint observation; a comment read
+that holds the selected thread holds nothing else, before the press too; each press landed on its
+row; and the 90th percentile is at most 200 ms, decided only over the production seed and at least
+20 presses. The script exits 0 when each holds, 1 when one fails or the spec failed, 2 when the
+build failed, and 3 when nothing failed but a percentile was not decided, which is never a pass.
+`cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-open-press-report.test.ts` runs
+the report's gates over made-up runs.
+
 `e2e/acceptance/priorities-production.sh` is the driver of the check `c-both-forms-production`: it
 measures how long production's server takes to answer the priorities read in each of its two
 forms, as the p90 of the access log's `elapsed_ms`: for the full read over three hours of people's
