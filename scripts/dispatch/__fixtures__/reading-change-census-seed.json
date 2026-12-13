@@ -256,5 +256,13 @@
   },
   "expected_bounds": {
     "live document": 2
+  },
+  "expected_readers": {
+    "go display": 16,
+    "go parse": 16,
+    "go write": 4,
+    "engine": 16,
+    "engine read-only": 16,
+    "contracts asks": 2
   }
 }

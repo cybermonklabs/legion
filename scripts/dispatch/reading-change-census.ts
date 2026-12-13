@@ -577,6 +577,39 @@ function treePairs(base: Reading, corrected: Reading): [PmNode | null, PmNode | 
   ];
 }
 
+/** The readers whose readings the census compares, in treePairs' order, then contracts'. */
+export const READERS = [
+  "go display",
+  "go parse",
+  "go write",
+  "engine",
+  "engine read-only",
+  "contracts asks",
+] as const;
+
+export type ReaderName = (typeof READERS)[number];
+
+/** The readers whose reading of one text differs between the two trees, in any way. */
+export function changedReaders(base: Reading, corrected: Reading): ReaderName[] {
+  const tree = (node: PmNode | null) => (node === null ? "null" : canonicalTree(node));
+  const changed: ReaderName[] = treePairs(base, corrected).flatMap(([left, right], index) =>
+    tree(left) === tree(right) ? [] : [READERS[index]]
+  );
+  if (!same(base.askOpeners, corrected.askOpeners)) changed.push("contracts asks");
+  return changed;
+}
+
+/** Whether a browser run left a reading of the text out in either tree: a reader that gave no line
+ *  for it, which an engine's throw is not (it is a reading, `{error}`). */
+function browserMissing(base: Reading, corrected: Reading): boolean {
+  return [base, corrected].some(
+    (reading) =>
+      reading.engine === undefined ||
+      reading.engineReadOnly === undefined ||
+      reading.askOpeners === undefined
+  );
+}
+
 function same(left: unknown, right: unknown): boolean {
   return JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
 }
@@ -738,6 +771,8 @@ export interface CensusReport {
   readonly route: string;
   readonly snapshot: Snapshot;
   readonly read: Readonly<Partial<Record<Source, number>>>;
+  /** How many texts each reader reads otherwise in the change's tree. */
+  readonly readerChanges: Readonly<Partial<Record<ReaderName, number>>>;
   readonly classes: readonly ClassCount[];
   readonly bounds: readonly Bound[];
   readonly unknown: readonly Unknown[];
@@ -753,6 +788,8 @@ export class Tally {
   liveBound = 0;
   readonly panics: Partial<Record<Source, number>> = {};
   readonly unreadable: Partial<Record<Source, number>> = {};
+  readonly browserMissing: Partial<Record<Source, number>> = {};
+  readonly readers: Partial<Record<ReaderName, number>> = {};
 
   add(text: StoredText, key: string, classes: readonly ReadingClass[]): void {
     for (const name of classes) {
@@ -799,6 +836,13 @@ export function censusReport(snapshot: Snapshot, tally: Tally, browser: boolean)
       items: count,
     });
   }
+  for (const [source, count] of Object.entries(tally.browserMissing)) {
+    unknown.push({
+      what: `${source} texts a browser reader gave no reading of`,
+      why: "the engine or contracts' ask reader wrote no line for them in one of the trees",
+      items: count,
+    });
+  }
   for (const [source, count] of Object.entries(tally.unreadable)) {
     unknown.push({
       what: `${source} whose stored state does not load`,
@@ -823,12 +867,14 @@ export function censusReport(snapshot: Snapshot, tally: Tally, browser: boolean)
     route: "one SELECT in one read-only transaction (censusSql)",
     snapshot,
     read: tally.read,
+    readerChanges: tally.readers,
     classes: tally.counts(),
     bounds,
     unknown,
     complete:
       browser &&
       Object.keys(tally.panics).length === 0 &&
+      Object.keys(tally.browserMissing).length === 0 &&
       Object.keys(tally.unreadable).length === 0,
   };
 }
@@ -840,6 +886,8 @@ function printReport(report: CensusReport): void {
   );
   console.log("Read");
   console.table(report.read);
+  console.log("Texts each reader reads otherwise");
+  console.table(report.readerChanges);
   console.log("Classes: actual counts");
   console.table(
     report.classes.map((row) => ({
@@ -961,6 +1009,12 @@ export async function census(options: RunOptions): Promise<CensusReport> {
         list.push({ base: left, corrected: right });
         versions.set(text.artifact, list);
       }
+      if (options.browser && browserMissing(left, right)) {
+        tally.browserMissing[text.source] = (tally.browserMissing[text.source] ?? 0) + 1;
+      }
+      for (const reader of changedReaders(left, right)) {
+        tally.readers[reader] = (tally.readers[reader] ?? 0) + 1;
+      }
       const classes = textClasses(text, left, right, false);
       if (text.repliesTo !== undefined) {
         replies.push({ text, key: keys.get(text.id) ?? text.id, node: text.repliesTo, classes });
@@ -996,6 +1050,8 @@ export async function census(options: RunOptions): Promise<CensusReport> {
 interface SeedExpectations {
   readonly expected: Readonly<Partial<Record<ReadingClass, Partial<Record<Source, number>>>>>;
   readonly expected_bounds: Readonly<Partial<Record<ReadingClass, number>>>;
+  /** Texts each reader reads otherwise, for a run of every reader. */
+  readonly expected_readers: Readonly<Partial<Record<ReaderName, number>>>;
 }
 
 /** Every way report differs from the seed's expectations, one line each. */
@@ -1014,6 +1070,13 @@ export function seedMismatches(report: CensusReport, seed: SeedExpectations): st
     const got = report.bounds.find((bound) => bound.class === name)?.bound ?? 0;
     const want = seed.expected_bounds[name] ?? 0;
     if (got !== want) mismatches.push(`${name}: bounded ${got}, seeded ${want}`);
+  }
+  const browser = report.unknown.every((unknown) => unknown.what !== "the browser's readers");
+  for (const reader of READERS) {
+    if (!browser && !reader.startsWith("go ")) continue;
+    const got = report.readerChanges[reader] ?? 0;
+    const want = seed.expected_readers[reader] ?? 0;
+    if (got !== want) mismatches.push(`${reader}: reads ${got} texts otherwise, seeded ${want}`);
   }
   return mismatches;
 }
