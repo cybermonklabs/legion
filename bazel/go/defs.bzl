@@ -336,7 +336,9 @@ def _test(name, data, tags, tools, cacheable, services = [], job_services = [], 
         env = env | given,
         args = kwargs.get("args", []),
         env_inherit = env_inherit,
-        tags = service_test_tags(tags, job_services),
+        # test_tags first: a target that leaves the sandbox stays external unless it is cacheable,
+        # and service_test_tags then drops only the tags that leave the sandbox.
+        tags = service_test_tags(test_tags(tags, cacheable = cacheable), job_services),
         visibility = kwargs.get("visibility"),
         **{attr: kwargs[attr] for attr in _SERVICE_RUN_ATTRS if attr in kwargs}
     )

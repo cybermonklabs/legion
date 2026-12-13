@@ -133,7 +133,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
         env = env | given,
         data = data,
         args = runner_args + args,
-        tags = without(tags, SANDBOX_EXITS + ["block-network"]) + ["block-network"],
+        tags = without(test_tags(tags, cacheable = cacheable), SANDBOX_EXITS + ["block-network"]) + ["block-network"],
         **{attr: kwargs[attr] for attr in _RUN_ATTRS if attr in kwargs}
     )
 
