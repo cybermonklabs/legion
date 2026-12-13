@@ -102,7 +102,7 @@ Each job sum is the sum its own section writes, with the browser step's bound re
 The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts` and `deep-documents.e2e.ts`: its 293 s in job 150594178574 of run 48960447382, after `deep-documents` joined `chromium-alone` ([the alone job's budget](#alone-budget)); the other legs' bound stays 3 minutes, from 141 s.
 Its set-up is 26 s, the most "Set up Bazel" took over the four alone legs of run 49032894800 (chromium-bus, job 150825430124), above the 10 s of run 48960447382 and the 5 s of the cold run the other maxima are read from; its data build keeps that cold run's 62 s, above the 31 to 42 s the legs of run 49032894800 took.
 Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long` timeout, 900 s, above the browser step's 6 minutes, so the step's bound fires first: the target's attempt in run 48960447382 took 273.68 s, and 274 x 1.15 = 315 s passes `moderate`'s 300 s, which the other three alone targets keep ([the alone job's budget](#alone-budget)).
-The layout job's longest completed browser step is 500 s, so its bound is 10 minutes ([its budget](#layout-budget)).
+The layout job's longest completed browser step is 518 s, so its bound is 10 minutes ([its budget](#layout-budget)).
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
 The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test`).
 The multiprocess and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
@@ -1398,8 +1398,14 @@ A failure or cancellation of this job also fails the called workflow, and ci-ok 
 The job carries no `continue-on-error`; only each first artifact download does, and its second attempt runs, without one, whenever the first did not succeed.
 
 Every full-lane caller runs it: a merge group, the nightly, an ordinary `workflow_dispatch` and a direct call with no ci-ok-changes.
-On a pull request, the configured plan admits it when Bazel reaches its target, as it admits the alone job: `.github/ci/pull-request-held-back.json` holds it only once its measured pull-request 90th percentile passes 10 minutes.
-Its pull-request jobs took 326 s, 418 s, 369 s and 472 s, and one more was cut at 417 s by its browser step's bound.
+The complete measured PR population puts this job above the ten-minute p90 threshold, so `.github/ci/pull-request-held-back.json` holds `dispatch-browser/layout` on pull requests through the existing configured-plan projection.
+The complete census read at 2026-12-13T14:42:47Z covers all 26 CI pull-request runs of this new job's branch and all 2,991 job records, not only runs that uploaded a blob.
+The live seven-day interval ending at that capture contains 19 completed success/failure jobs with no pending layout producer: nearest-rank p90 is rank 18, 664 s, so the caller-qualified producer guard excludes layout on pull requests while retaining every full-lane event.
+The report-default settled cohort, 2026-12-06 through 2026-12-12, separately has seven jobs at 326, 369, 395, 417, 418, 438 and 472 s and p90 472 s.
+That settled-report endpoint does not require a live API placement decision to exclude today's already-completed jobs; neither percentile predicts its next value.
+Two started jobs cancelled by newer pushes and one cancelled before any step are excluded; skipped companion jobs ran nothing.
+The census pages `actions/workflows/ci.yaml/runs?branch=<url-encoded-branch>&event=pull_request&created=%3E%3D2026-12-06&per_page=100`, then every run's `actions/runs/<run>/jobs?filter=all&per_page=100`, retaining every page.
+The planner removes a held layout unit from the PR's admitted `bazel_units`, so the aggregate does not read it as selected; an admitted full-lane layout job must still succeed.
 
 ## Layout budget
 
@@ -1409,8 +1415,10 @@ Each reading is the browser step of `dispatch-browser / layout` on `ubuntu-24.04
   48986818911  150681838284  2dcdf1ac  192 s                           173.6 s, 29 passed   completed
   48997287007  150711525583  7eb8b222  cut at 238.3 s by its 4 minutes  218.2 s, 29 passed   cut: the Bazel action and the evidence after the rows did not finish
   49009358023  150747023467  8196caf2  261 s                           240.8 s, 31 passed   completed
+  49011821507  150754501843  6e73bf71  299 s                           275.2 s, 31 passed   completed
   49032894800  150825430054  42e9ba7e  225 s                           205.1 s, 39 passed   completed
   49036906227  150835168270  1a947fc8  327 s                           305.8 s, 39 passed   completed
+  49039266368  150842694625  c3c6d3c3  250 s                           230.5 s, 39 passed   completed
   49050104436  150879840317  8e5ed320  cut at 420 s by its 7 minutes   no blob report       cut: the expanded 45-row target did not finish
   49053790462  150890134163  6076ae48  352 s                           5.5 min, 44 passed / 1 failed   completed
   49057308741  150902071121  3996f721  389 s                           6.1 min, 44 passed / 1 failed   completed
@@ -1419,21 +1427,70 @@ Each reading is the browser step of `dispatch-browser / layout` on `ubuntu-24.04
   49072159653  150950283885  8522a02d  405 s                           389.1 s, 46 passed   completed
   49080214116  150974354769  f449d00e  420 s                           395.5 s, 46 passed   completed
   49082269482  150981866849  1bce9cc7  500 s                           480.6 s, 46 passed   completed
+  49084816804  150990969367  8b6d221f  372 s                           354.6 s, 46 passed   completed
   49094990714  151022180512  78f4eeb3  443 s                           417.4 s, 47 passed   completed
+  49098036074  151031633336  4349052c  455 s                           438.1 s, 47 passed   completed
+  49115373119  151086112702  57dbc45c  518 s                           494.1 s, 47 passed   completed
 
 Readings 49032894800 and 49036906227 run the expanded target: the six deep-heading rows, the second ask row and the margin regression took it from 31 to 39 rows.
 The 45-row target adds the shape, caret, boxless, task-line and load controls, and opens each shallow document at each window; the 46-row target adds the drawn-visibility control.
 The 47-row target adds the real outliner-fold control and extends the visibility, caret and room controls to content skipping and hidden line blockers.
 The cut attempt is a lower bound only.
 Readings 49053790462 and 49057308741 ended with a failed caret-control assertion, not a timeout, and ran every row; their durations include the Bazel action and evidence writing, not only Playwright.
-The longest completed action used for this bound is 500 s: 500 × 1.15 = 575 s, rounded up to 10 minutes, so both browser steps carry that bound.
+The longest completed action used for this bound is 518 s: 518 × 1.15 = 595.7 s, rounded up to 10 minutes, so both browser steps carry that bound.
 Readings 49080214116 and 49082269482 used the catalogued browser image `06d9a460...`; earlier readings used `07fa0af1...`.
 
-For the shared steps the sum retains the alone job's cold maxima, including its 355 s image pull, rather than replacing them with these warm readings ([the alone job's budget](#alone-budget)).
-Where a reading above passed one of those maxima, the sum takes the reading: checkout 26 s against 9 s, the binaries' mode 1 s against 0 s, the install 16 s against 9 s and the traces' upload 76 s against 1 s, so the unbudgeted remainder is 408 + 17 + 1 + 7 + 75 = 508 s.
-Bazel's set-up took 8 s, 9 s, 7 s, 22 s, 23 s and 25 s in earlier runs, then 27 s in job 150879840317 of run 49050104436 at `8e5ed320`; the sum uses 27 s and the larger cold data-build maximum of 62 s.
-The four download attempts retain their two-minute bounds and the remote cache's drain retains its 60 s bound.
-The sum is 600 + 4 × 120 + 508 + 27 + 62 + 60 = 1,737 s, 28 min 57 s, so the job's ceiling is 29 minutes.
+The job sum retains the shared steps' measured cold maxima rather than replacing them with the layout jobs' warm readings ([the alone job's budget](#alone-budget)).
+It also counts steps absent from the inherited alone table: binary placement, the contracts build and the Bazel post step.
+The layout census includes all completed steps of 21 started jobs: 17 completed browser actions, two browser-timeout attempts and two browser-cancelled attempts.
+The cancelled or cut browser actions supply no completed maximum, but their completed setup, uploads and post steps remain in the comparison.
+The skipped `dispatch-browser-pr / layout` jobs and the cancelled layout job with no steps supply no timings.
+Each source below is `run/job`, readable at `https://github.com/cybermonklabs/legion/actions/runs/<run>/job/<job>`; the jobs API (`gh api repos/cybermonklabs/legion/actions/jobs/<job>`) supplies the ordered step timestamps.
+The three uploads have identical action names in that API, so their order and artifact names distinguish them.
+
+  step                                                 counted s   source run/job or bound
+  Set up job                                                   2   42481269619/128733889054
+  Initialize containers                                      355   44213916667/134516331073
+  actions/checkout                                            26   49094990714/151022180512
+  Download binaries, first attempt                           120   workflow step bound; measured 5 s in 49080214116/150974354769
+  Download binaries, second attempt                          120   workflow step bound; not exercised in these layout jobs
+  Place the binaries of the attempt that completed              1   49032894800/150825430054
+  Make the downloaded binaries executable                       1   49053790462/150890134163
+  ./.github/actions/setup-bun                                  20   42483357068/128740246891
+  bun install --frozen-lockfile --ignore-scripts                18   48960447382/150594178582
+  Build contracts for dispatch e2e                              2   44495468251/135462529348
+  Download dashboard, first attempt                          120   workflow step bound; measured 3 s in 49032894800/150825430054
+  Download dashboard, second attempt                         120   workflow step bound; not exercised in these layout jobs
+  Place the dashboard of the attempt that completed              1   49061227136/150915361249
+  Set up Bazel                                                27   49050104436/150879840317
+  Build the legs' data with Bazel                              62   47006401693/143920240461
+  Read the lanes' PostgreSQL and time its provider             10   44495468251/135462529348 (four copies)
+  Browser-test the complete nesting-layout specs              600   either browser step, not both; 49115373119/151086112702 gives 518 × 1.15 = 595.7 s -> 10 min
+  upload-artifact, blob-layout                                  2   49032894800/150825430054
+  What the run left behind                                     1   49050104436/150879840317
+  upload-artifact, record-layout                                2   49115373119/151086112702
+  upload-artifact, test-results-layout                         76   49050104436/150879840317
+  Post Set up Bazel                                            1   48986818911/150681838284; queue wait counted separately below
+  Post Run ./.github/actions/setup-bun                          1   42481269619/128733889053
+  Post Run actions/checkout                                    1   42483357068/128740246905
+  Stop containers                                              2   49050104436/150879840317
+  Complete job                                                 1   42483357068/128740246905
+  Remote cache queue wait                                     60   `.github/actions/setup-bazel/remote-cache.sh#drain`, BAZEL_REMOTE_DRAIN_SECONDS default
+
+The shared install retains the alone job's 18 s, above the layout jobs' 16 s.
+The contracts build retains the shard census's 2 s, above the layout jobs' 1 s in 49039266368/150842694625 and the browser-cancelled 49070890950/150945284911.
+The PostgreSQL reading uses that census's four-copy 10 s, not the alone job's one-copy 3 s.
+The 355 s image pull and 62 s cold data build remain above the layout jobs' maxima of 47 s and 56 s, from 49050104436/150879840317 and 49011821507/150754501843, respectively.
+The setup maximum remains 27 s, reached in both 49050104436/150879840317 and 49094990714/151022180512.
+The cache's 60 s bounds only its queue wait; the sum also keeps the measured 1 s post step for its other work, including hit counting ([the remote cache](ci-caches.md#the-remote-cache)).
+
+Excluding the two Bazel setup/build steps and that queue wait, the unbudgeted remainder is 2 + 355 + 26 + 1 + 1 + 20 + 18 + 2 + 1 + 10 + 2 + 1 + 2 + 76 + 1 + 1 + 1 + 2 + 1 = 523 s.
+The inherited 408 s already includes dashboard placement's 1 s; it is counted once, not added again.
+That remainder becomes 408 + 17 + 1 + 9 + 75 + 7 + 1 + 2 + 1 + 1 + 1 = 523 s: checkout, executable bits, install, traces, four-copy PostgreSQL, binary placement, contracts, record collection, container teardown and the Bazel post step, respectively.
+The four sequential download attempts contribute 4 × 120 s even though their second attempts have not run in these layout jobs.
+Only one browser step runs because their `ci-ok-changes` conditions are mutually exclusive.
+The dashboard build belongs to its producer, and this job has no file-store steps, so none belongs in this sum.
+The sum is 600 + 4 × 120 + 523 + 27 + 62 + 60 = 1,752 s, 29 min 12 s, so the job's ceiling and catalog deadline are 30 minutes, leaving 48 s.
 The other jobs' ceilings and the shard browser guard do not change.
 
 ## Multiprocess rows
