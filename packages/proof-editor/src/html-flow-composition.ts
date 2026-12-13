@@ -4,6 +4,7 @@ import {
   EditorState,
   Plugin,
   PluginKey,
+  type Selection,
   TextSelection,
   type Transaction,
 } from "@milkdown/kit/prose/state";
@@ -50,9 +51,8 @@ interface PreparationIdentity {
   readonly id: string;
   readonly source: Node;
   readonly storedMarks: readonly Mark[] | null;
-  /** The stored marks after the reader's last local input in the preparation or explicit choice
-   *  of stored marks anywhere, undefined before either: settlement reads them, since a peer's
-   *  redraw resets the live stored marks to null. */
+  /** Retain the last local input's or outside selection's marks: a peer redraw resets live
+   *  stored marks to null. Undefined means no local input, outside selection or explicit choice. */
   inputMarks?: readonly Mark[] | null;
   element?: Y.XmlElement;
   current?: { readonly doc: Node; readonly pos: number };
@@ -237,6 +237,10 @@ function preparationOf(
   return html && found.pos < html.pos ? found : undefined;
 }
 
+function holdsSelection(selection: Selection, at: { node: Node; pos: number }): boolean {
+  return selection.from > at.pos && selection.to < at.pos + at.node.nodeSize;
+}
+
 function mapPreparation(
   tr: Transaction,
   before: EditorState,
@@ -375,8 +379,9 @@ export function flowHtmlCompositionPlugin(context: HtmlReadingContext): Plugin<C
       const preparation = witness && preparationOf(view.state.doc, witness);
       if (witness) {
         if (preparation?.node.content.size === 0) {
+          const keepCaret = !holdsSelection(view.state.selection, preparation);
           witness.dependency.needed = dependencyNeeded(view.state.doc, witness, context);
-          if (current.capture) current.capture.cancelEmpty(witness.dependency.needed);
+          if (current.capture) current.capture.cancelEmpty(witness.dependency.needed, keepCaret);
           const stillEmpty = preparationOf(view.state.doc, witness);
           if (stillEmpty?.node.content.size === 0) {
             const tr = view.state.tr.delete(
@@ -388,7 +393,9 @@ export function flowHtmlCompositionPlugin(context: HtmlReadingContext): Plugin<C
             if (html && separator && !separator.retired && !witness.dependency.needed) {
               tr.setNodeAttribute(tr.doc.resolve(html.pos).before(), "spread", separator.prior);
             }
-            if (html) tr.setSelection(TextSelection.create(tr.doc, html.pos + 1));
+            if (html && holdsSelection(view.state.selection, stillEmpty)) {
+              tr.setSelection(TextSelection.create(tr.doc, html.pos + 1));
+            }
             view.dispatch(tr.setMeta("composition", current.id).setMeta(compositionKey, witness));
           }
         } else current.capture?.release();
@@ -616,7 +623,12 @@ export function flowHtmlCompositionPlugin(context: HtmlReadingContext): Plugin<C
           root.getMeta(ySyncPluginKey) === undefined
         ) {
           const preparation = preparationOf(after.doc, active);
-          if (preparation && (preparation.node.content.size > 0 || tr.storedMarksSet)) {
+          if (
+            preparation &&
+            (preparation.node.content.size > 0 ||
+              tr.storedMarksSet ||
+              (tr.selectionSet && !holdsSelection(after.selection, preparation)))
+          ) {
             active.preparation.inputMarks = after.storedMarks;
           }
         }
@@ -805,11 +817,7 @@ export function flowHtmlCompositionPlugin(context: HtmlReadingContext): Plugin<C
               separator.prior
             );
           }
-          if (
-            current &&
-            state.selection.from > preparation.pos &&
-            state.selection.to < preparation.pos + preparation.node.nodeSize
-          ) {
+          if (current && holdsSelection(state.selection, preparation)) {
             repair.setSelection(TextSelection.create(repair.doc, current.pos + 1));
           }
         } else if (

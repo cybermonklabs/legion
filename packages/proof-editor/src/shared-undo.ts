@@ -444,7 +444,7 @@ const { destroy: destroyUndoListeners } = Object.getPrototypeOf(Y.UndoManager.pr
 
 export interface CompositionCapture {
   release(): void;
-  cancelEmpty(keepSpread: boolean): void;
+  cancelEmpty(keepSpread: boolean, keepCaret: boolean): void;
 }
 
 interface SpreadRevision {
@@ -604,9 +604,9 @@ export class EditorUndoManager extends Y.UndoManager {
         this.captureTimeout = capture.timeout;
         this.closeStep();
       },
-      cancelEmpty: (keepSpread) => {
+      cancelEmpty: (keepSpread, keepCaret) => {
         if (this.capture !== capture) return;
-        this.cancelComposition(capture, keepSpread);
+        this.cancelComposition(capture, keepSpread, keepCaret);
       },
     };
     this.capture = capture;
@@ -648,7 +648,7 @@ export class EditorUndoManager extends Y.UndoManager {
     this.spreadSources.set(notice.stackItem, proved && owner ? { owner } : null);
   }
 
-  private cancelComposition(capture: HeldCapture, keepSpread: boolean): void {
+  private cancelComposition(capture: HeldCapture, keepSpread: boolean, keepCaret: boolean): void {
     const owned = capture.item;
     if (!owned || !this.undoStack.includes(owned)) {
       capture.release();
@@ -690,6 +690,12 @@ export class EditorUndoManager extends Y.UndoManager {
       if (retains) {
         owned.insertions = withoutRevision(insertions, revision.inserted);
         owned.deletions = withoutRevision(deletions, revision.displaced);
+      }
+      if (keepCaret) {
+        const binding = ySyncPluginKey.getState(this.view.state)?.binding;
+        // The owned step saved the caret from before the preparation; a later local caret
+        // outside the preparation replaces it, so this cancellation keeps that caret.
+        if (binding) owned.meta.set(binding, getRelativeSelection(binding, this.view.state));
       }
       runWithSavedCaret(this.view, this, "undo", () => {
         super.undo();

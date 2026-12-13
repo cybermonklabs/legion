@@ -1297,8 +1297,8 @@ for (const mode of [SHARED_UNDO, LOCAL_UNDO]) {
     });
   }
 
-  for (const later of ["emphasis", "no marks"] as const) {
-    test(`a later local stored-mark choice outside an emptied preparation survives settling now (${mode.undo}, ${later})`, async () => {
+  for (const later of ["emphasis", "no marks", "plain selection"] as const) {
+    test(`a later local caret and stored-mark choice outside an emptied preparation survive settling now (${mode.undo}, ${later})`, async () => {
       await withTwoEditors(
         COMPOSITION_SEED,
         async (room) => {
@@ -1315,13 +1315,12 @@ for (const mode of [SHARED_UNDO, LOCAL_UNDO]) {
           expect(alice.state.storedMarks?.map((mark) => mark.type.name)).toEqual(["strong"]);
 
           const chosen = later === "emphasis" ? [emphasis!.create()] : null;
-          alice.dispatch(
-            alice.state.tr
-              .setSelection(
-                TextSelection.create(alice.state.doc, endOfText(alice.state.doc, "Other"))
-              )
-              .setStoredMarks(chosen)
+          const choice = alice.state.tr.setSelection(
+            TextSelection.create(alice.state.doc, endOfText(alice.state.doc, "Other"))
           );
+          if (later !== "plain selection") choice.setStoredMarks(chosen);
+          alice.dispatch(choice);
+          const otherBlock = alice.state.selection.$from.parent.attrs.blockId;
           readingTheDom(() => aliceHandle.settleCompositionNow());
 
           expect(aliceHandle.whenCompositionEnds()).toBeUndefined();
@@ -1332,6 +1331,11 @@ for (const mode of [SHARED_UNDO, LOCAL_UNDO]) {
           expect(alice.state.storedMarks?.map((mark) => mark.toJSON()) ?? null).toEqual(
             chosen?.map((mark) => mark.toJSON()) ?? null
           );
+          const { selection } = alice.state;
+          expect(selection.empty).toBe(true);
+          expect(selection.from).toBe(endOfText(alice.state.doc, "Other"));
+          expect(selection.$from.parent.attrs.blockId).toBe(otherBlock);
+          expect(selection.$from.parentOffset).toBe("Other".length);
         },
         { ...mode, proofMarks: false }
       );
