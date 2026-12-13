@@ -98,7 +98,6 @@ func TestTheReleaseBeforeBootsOnBothSupersededHistories(t *testing.T) {
 		// which the base's reader may refuse after a permitted edit or rename. The fixture histories
 		// keep the base's program.
 		drivers := scenario.drivers
-		drivers.candidatePrefix = true
 		run, err := prepareSupersedeRun(t, f, pgmigratetest.SupersedeBeforeL, kind, drivers, url, conn)
 		if err != nil {
 			t.Fatal(err)

@@ -1,3 +1,5 @@
+-- replaces: 20261206125702_merge_window_passes_mint_retry.up.sql sha256:782b8777b2aa213674f2d3b671aa2e74f58eea358366263cca51d11342c36342
+-- A comment-only edit exercises release-reader compatibility.
 -- When the merge window's evaluator may mint a repository's check token again, and the unread gap
 -- whose one give-way mint was already tried: every replica reads both, so a refused mint holds the
 -- repository's next fresh mint on every replica, and the give-way bound lets exactly one mint
