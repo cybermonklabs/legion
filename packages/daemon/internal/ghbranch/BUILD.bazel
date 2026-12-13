@@ -27,6 +27,7 @@ go_test(
         "reset_test.go",
     ],
     embed = [":ghbranch"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/ghrepo",

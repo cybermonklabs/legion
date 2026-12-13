@@ -1,0 +1,43 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "base_sha": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "left_out": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotLeftOutV2"
+      },
+      "type": "array"
+    },
+    "members": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotMemberV2"
+      },
+      "type": "array"
+    },
+    "mode": {
+      "type": "string"
+    },
+    "pass_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "size": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "id",
+    "pass_at",
+    "base_sha",
+    "members",
+    "size",
+    "left_out",
+    "mode"
+  ],
+  "type": "object"
+}
