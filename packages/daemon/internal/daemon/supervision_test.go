@@ -1268,7 +1268,7 @@ func readyClaimReporting(t *testing.T, d *daemon, rt *fake.Runtime, token claim.
 		t.Fatalf("decode the registration: %v", err)
 	}
 	if status, body := d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: token, SessionID: "ses_" + string(token), Secret: registered.Secret, Generation: 1,
+		ClaimToken: token, SessionID: "ses_" + string(token), Secret: registered.Secret, Generation: registered.Generation,
 		Capabilities: report,
 	}, false); status != http.StatusNoContent {
 		t.Fatalf("ready %s = %d; body %s", token, status, body)

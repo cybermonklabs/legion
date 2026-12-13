@@ -198,6 +198,15 @@ func (r *bootIntakeRig) unmarkLaunches(c supervise.Claim, generations int) {
 	}
 }
 
+// dropLeftoverStarts deletes the start rows the first boot queued for key and stopped before
+// running, such as the phase task its terminal replay gives a ready worker (readyWorkerTask): run
+// after the restart, such a row resumes a released claim by rule, and the test could not tell that
+// launch from the effect of the event it delivers.
+func (r *bootIntakeRig) dropLeftoverStarts(key string) {
+	r.t.Helper()
+	r.execSQL(`delete from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, key)
+}
+
 func (r *bootIntakeRig) publishWake(id string, payload map[string]any) uint64 {
 	r.t.Helper()
 	raw, err := json.Marshal(payload)
@@ -281,6 +290,7 @@ func TestAFactForAClaimWhoseReplayIsHeldTakesEffectOnceAcrossASecondStop(t *test
 	c, _ := r.seedLiveClaim(key, claim.RoleImplementer, 3)
 	r.boot()
 	r.stopForRestart()
+	r.dropLeftoverStarts(key)
 	r.unmarkLaunches(c, 3)
 	r.markRelease(c)
 	r.bootHeld()
@@ -444,6 +454,7 @@ func TestAReplayedLaunchLeavesTheNewerFactOfItsClaimStanding(t *testing.T) {
 			}
 			r.boot()
 			r.stopForRestart()
+			r.dropLeftoverStarts(key)
 			r.unmarkLaunches(c, 3)
 			r.execSQL(`update claim_launches set role_profile = case when generation < 2 then 'profile-a' else 'profile-b' end where claim = $1`, string(c.Token))
 			if variant == "resume" {
@@ -606,6 +617,7 @@ func TestAWakeInAReleaseIsAcknowledgedDuringTheSettleAndTakesEffectOnceAfterAnot
 			c, _ := r.seedLiveClaim(key, claim.RoleImplementer, 3)
 			r.boot()
 			r.stopForRestart()
+			r.dropLeftoverStarts(key)
 			r.unmarkLaunches(c, 3)
 			r.markRelease(c)
 			var finishFailed atomic.Bool
