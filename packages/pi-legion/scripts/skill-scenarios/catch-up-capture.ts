@@ -491,10 +491,7 @@ async function unchangedDocuments(
     if (!unregistered && artifact !== undefined)
       name(artifact, `the ${step} step's document ${artifact}`);
     if (basis !== undefined)
-      name(
-        basis.artifact,
-        `${basis.issue}'s document ${basis.artifact}, the basis of the ${step} step`
-      );
+      name(basis.artifact, `the ${step} step's basis document ${basis.artifact} on ${basis.issue}`);
   }
   for (const [id, what] of gated) {
     const was = then.approvals.get(id);

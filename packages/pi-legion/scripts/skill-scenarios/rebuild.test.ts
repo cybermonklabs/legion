@@ -3179,8 +3179,8 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
     },
     "a change of the criteria step's document art-tree between the owner's last catch-up and the moment: stale, version 1 approved, latest version 2 at 2026-11-30T23:00:00.000Z; stale, version 1 approved, latest version 3 at 2026-12-01T00:00:00Z",
   ],
-  // Control: replace `if (was === undefined || is === undefined)` with `if (was === undefined)` in
-  // catch-up-capture.ts unchangedDocuments.
+  // Control: replace `const is = now.approvals.get(id);` with
+  // `const is = now.approvals.get(id) ?? null;` in catch-up-capture.ts unchangedDocuments.
   [
     "a gated document in no documents list at the moment",
     "DEMO-1",
@@ -3196,7 +3196,7 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
       session: rootSession(basisGates(false)),
       approvals: { [CATCH_UP_AT]: { "art-0": approval("changes_requested", 2, 2) } },
     },
-    "a change of DEMO-0's document art-0, the basis of the spec step, between the owner's last catch-up and the moment: approved, version 2 approved, latest version 2 at 2026-11-30T23:00:00.000Z; changes_requested, version 2 approved, latest version 2 at 2026-12-01T00:00:00Z",
+    "a change of the spec step's basis document art-0 on DEMO-0 between the owner's last catch-up and the moment: approved, version 2 approved, latest version 2 at 2026-11-30T23:00:00.000Z; changes_requested, version 2 approved, latest version 2 at 2026-12-01T00:00:00Z",
   ],
   // Control: replace `approved: approval.version ?? null,` with `approved: null,` in
   // catch-up-capture.ts documentsAt.
@@ -3210,7 +3210,7 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
         [CATCH_UP_AT]: { "art-0": approval("stale", 3, 2) },
       },
     },
-    "a change of DEMO-0's document art-0, the basis of the spec step, between the owner's last catch-up and the moment: stale, version 1 approved, latest version 3 at 2026-11-30T23:00:00.000Z; stale, version 2 approved, latest version 3 at 2026-12-01T00:00:00Z",
+    "a change of the spec step's basis document art-0 on DEMO-0 between the owner's last catch-up and the moment: stale, version 1 approved, latest version 3 at 2026-11-30T23:00:00.000Z; stale, version 2 approved, latest version 3 at 2026-12-01T00:00:00Z",
   ],
   // Control: replace
   // `const bases = gates.flatMap(({ basis }) => (basis === undefined ? [] : [basis.issue]));`
@@ -3225,7 +3225,7 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
         [CATCH_UP_AT]: { "art-0": approval("stale", 4, 2) },
       },
     },
-    "a change of DEMO-0's document art-0, the basis of the spec step, between the owner's last catch-up and the moment: stale, version 2 approved, latest version 3 at 2026-11-30T23:00:00.000Z; stale, version 2 approved, latest version 4 at 2026-12-01T00:00:00Z",
+    "a change of the spec step's basis document art-0 on DEMO-0 between the owner's last catch-up and the moment: stale, version 2 approved, latest version 3 at 2026-11-30T23:00:00.000Z; stale, version 2 approved, latest version 4 at 2026-12-01T00:00:00Z",
   ],
   [
     "a gate in a form the stage does not read",
@@ -3262,7 +3262,7 @@ test.each(CATCH_UP_REFUSALS)(
 // Catches: a gated document compared by identity rather than by its approval, so that a root
 // whose documents stand as they stood at its last catch-up is refused; or a write to xd://legion
 // or eval code that calls another op of the legion tool read as a register_gate call. Controls,
-// each alone, in catch-up-capture.ts: replace `isDeepStrictEqual(was, is)` with `was === is`;
+// each alone, in catch-up-capture.ts: replace `!isDeepStrictEqual(was, is)` with `was !== is`;
 // replace `RegisterGateCall.safeParse(parsedJson(write.data.content)).success` with `true`; or
 // replace `code.data.code.includes("register_gate")` with `true`.
 test("rebuild stages a root catch-up whose gated documents stand as at its last catch-up, though its session calls another legion op by device and in eval code", async () => {
