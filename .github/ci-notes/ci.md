@@ -123,16 +123,16 @@ different push ref; its merge base with main covers every staged member. Its che
 `ci-ok (staging)` and `pr-title (staging)`, not names a pull request or merge group requires.
 The public-rules `private-names` job is not present on this tree.
 
-Each non-empty leg records its run, attempt, head and check-run identity. On a failed group-route
-ordinary run, the failed-inputs writer reads the kept build events and the graph; on a staging
-push, the executed-targets writer reads the kept build events and compact execution log. Their
-separate artifacts use the check-run ID, and writer failures leave the leg verdict unchanged.
+Every leg records its run, attempt, head and check-run identity, including an empty leg. On a
+failed group-route ordinary run, the failed-inputs writer reads the kept build events and the
+graph; on a staging push, the executed-targets writer reads the kept build events and compact
+execution log. Their separate artifacts use the check-run ID. A writer failure does not directly
+change the leg verdict, but its time counts against the job limit and can time the job out.
 No second test run or verdict cache is used.
 
 The tree-check dispatch names a lowercase UUIDv7 intent, a migration base and a merge-group ref.
 Its run name carries the intent and its concurrency group carries the run ID, so recovery can
-find an accepted dispatch without another dispatch cancelling it. One group in flight permits
-about 56 staging runs a day at the planning rate, excluding retry runs.
+find an accepted dispatch without another dispatch cancelling it.
 
 ## The routes, and the condition every job carries
 
