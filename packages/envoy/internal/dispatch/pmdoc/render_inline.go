@@ -280,15 +280,14 @@ func (r *renderer) wwwMayFollow() bool {
 // reads each segment the writing fused nothing in back on its own, and except a spelling of
 // finalResorts (flankingFused), which is kept fused, so the writing is finished.
 //
-// In a trial (runTrial), each fence is written at its trial length as it is written, and once the
-// run is written every backtick run is rewritten at the trial length of its true length
-// (runTrial.finish).
+// In a trial (runTrial), each fence is written at most 4 backticks long as it is written, and once
+// the run is written every backtick run is rewritten at its trial length (runTrial.finish).
 func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	from := r.b.Len()
 	if r.trial == nil {
 		return r.writeInlineRunAt(from, nodes, prefix, context, spelling)
 	}
-	r.trial.fences = r.trial.fences[:0]
+	r.trial.begin()
 	fused = r.writeInlineRunAt(from, nodes, prefix, context, spelling)
 	if r.err == nil {
 		r.trial.finish(r, from)
@@ -318,7 +317,7 @@ func (r *renderer) writeInlineRunAt(from int, nodes []*Node, prefix string, cont
 	}
 	r.b.Truncate(from)
 	if r.trial != nil {
-		r.trial.fences = r.trial.fences[:0]
+		r.trial.begin()
 	}
 	r.escapedOpeners = escaped
 	r.markRuns = r.markRuns[:0]
@@ -636,13 +635,21 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			active = nil
 			image := attrsOf[ImageAttrs](n.Attrs.Core)
 			src, alt, title := image.Src.Value(), image.Alt.Value(), image.Title.Value()
-			r.writeSyntax("![" + imageAlt(alt, context) + "](" + escapeImageSource(src, escapePipes) + titleSuffix(title, escapePipes) + ")")
+			alt = imageAlt(alt, context)
+			if r.trial != nil {
+				r.trial.opener(r.b.Len()+len("!["), r.b.Len()+len("![")+len(alt))
+			}
+			r.writeSyntax("![" + alt + "](" + escapeImageSource(src, escapePipes) + titleSuffix(title, escapePipes) + ")")
 			position.atLineStart, position.atTextStart = false, false
 		case "html":
 			r.closeMarks(active, escapePipes)
 			active = nil
 			value := attrsOf[HTMLAttrs](n.Attrs.Core).Value.Value()
+			from := r.b.Len()
 			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n])
+			if r.trial != nil {
+				r.trial.opener(from, r.b.Len())
+			}
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
 			r.closeMarks(active, escapePipes)

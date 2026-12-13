@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -150,7 +151,7 @@ func TestATrialSearchKeepsTheWritingTheTrueSearchKeeps(t *testing.T) {
 	var searched, shortened, missed, respelled int
 	trialSearched = func(trial *runTrial, kept keptWriting) {
 		searched++
-		if !slices.Equal(trial.lengths, trial.trial) {
+		if trial.shortened > 0 || !slices.Equal(trial.lengths, trial.trial) {
 			shortened++
 			if kept.spelling != (runSpelling{}) || kept.segments != nil {
 				respelled++
@@ -184,36 +185,74 @@ func TestATrialSearchKeepsTheWritingTheTrueSearchKeeps(t *testing.T) {
 	}
 }
 
-// N code spans before one of B backticks, whose writings at true lengths size every fence by the
-// last span and are about N·B bytes, is written as the search at true lengths writes it, with and
-// without the leading span of spaces that makes a later writing the one kept, and no trial the
-// search reads back is longer than the run's text plus 64 bytes a span. The search at true lengths,
-// the control, reads back a writing longer than that.
+// denseCodeTree is spans code spans of one letter, alternately bold, before a code text holding a
+// backtick run of every length 1 to k.
+func denseCodeTree(spans, k int) *Node {
+	doc := codeSpanWorkTree(spans+1, 1, false, false)
+	paragraph := doc.Children[0]
+	var last strings.Builder
+	for length := 1; length <= k; length++ {
+		last.WriteString("x" + strings.Repeat("`", length))
+	}
+	last.WriteString("x")
+	paragraph.Children[len(paragraph.Children)-1].Text = last.String()
+	return doc
+}
+
+// Two families whose writings at true lengths size every fence by the last span and so are about
+// N times its runs long are written as the search at true lengths writes them, and no trial the
+// search reads back is longer than the run's text plus 64 bytes a span: N code spans before one
+// of B backticks, with and without the leading span of spaces that makes a later writing the one
+// kept, and N code spans before a code text holding a run of every length 1 to k, whose runs
+// stand inside that text and constrain only its own fence. The search at true lengths, the
+// control, reads back a writing longer than that.
 func TestTheCodeSpanFamilyIsWrittenAsTheTrueSearchWritesIt(t *testing.T) {
 	// Not parallel: it switches the package's search mode and reads its writings.
 	var longest int
 	readBackObserver = func(markdown string, _ inlineReader) { longest = max(longest, len(markdown)) }
 	defer func() { readBackObserver = nil }()
+	type shape struct {
+		name          string
+		doc           *Node
+		bound         int
+		checksControl bool
+	}
+	var shapes []shape
 	for _, spans := range []int{5, 20, 40} {
 		for _, tail := range []int{100, 2_000} {
 			for _, leading := range []bool{false, true} {
-				doc := codeSpanWorkTree(spans, tail, true, leading)
-				bound := tail + 64*spans
-				longest = 0
-				want, wantErr := renderIn(trialsNever, doc)
-				control := longest
-				longest = 0
-				got, err := renderIn(trialsAsNeeded, doc)
-				if got != want || (err == nil) != (wantErr == nil) {
-					t.Fatalf("%d spans before %d backticks, leading spaces %t: wrote %d bytes (%v), the search at true lengths %d (%v)", spans, tail, leading, len(got), err, len(want), wantErr)
-				}
-				if longest > bound {
-					t.Errorf("%d spans before %d backticks, leading spaces %t: a trial read back is %d bytes, want at most %d", spans, tail, leading, longest, bound)
-				}
-				if spans == 40 && tail == 2_000 && control <= bound {
-					t.Errorf("%d spans before %d backticks, leading spaces %t: the control read back at most %d bytes, within the bound %d", spans, tail, leading, control, bound)
-				}
+				shapes = append(shapes, shape{
+					name:          fmt.Sprintf("%d spans before %d backticks, leading spaces %t", spans, tail, leading),
+					doc:           codeSpanWorkTree(spans, tail, true, leading),
+					bound:         tail + 64*spans,
+					checksControl: spans == 40 && tail == 2_000,
+				})
 			}
+		}
+	}
+	for _, spans := range []int{20, 100, 400} {
+		k := spans / 4
+		shapes = append(shapes, shape{
+			name:          fmt.Sprintf("%d spans before a code text of every run 1 to %d", spans, k),
+			doc:           denseCodeTree(spans, k),
+			bound:         k*(k+3)/2 + 64*spans,
+			checksControl: spans == 400,
+		})
+	}
+	for _, shape := range shapes {
+		longest = 0
+		want, wantErr := renderIn(trialsNever, shape.doc)
+		control := longest
+		longest = 0
+		got, err := renderIn(trialsAsNeeded, shape.doc)
+		if got != want || (err == nil) != (wantErr == nil) {
+			t.Fatalf("%s: wrote %d bytes (%v), the search at true lengths %d (%v)", shape.name, len(got), err, len(want), wantErr)
+		}
+		if longest > shape.bound {
+			t.Errorf("%s: a trial read back is %d bytes, want at most %d", shape.name, longest, shape.bound)
+		}
+		if shape.checksControl && control <= shape.bound {
+			t.Errorf("%s: the control read back at most %d bytes, within the bound %d", shape.name, control, shape.bound)
 		}
 	}
 }

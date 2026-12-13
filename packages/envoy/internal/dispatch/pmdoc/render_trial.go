@@ -17,15 +17,17 @@ import (
 // fenced code block, which closes at a run at least as long, and no other construct either reader
 // reads counts backticks. So a run that writes a fence longer than trialFenceFloor is searched in
 // trials (runTrial): writings in which each maximal backtick run, as the bytes hold it, takes a
-// short length by one map that keeps those relations. The writing the search keeps is then written
-// once at its true lengths (renderer.writeKept).
+// short length that keeps those relations. The writing the search keeps is then written once at
+// its true lengths (renderer.writeKept).
 //
-// The map keeps lengths 1 to 3 and takes each greater length a writing can hold to the next trial
-// length: one more than the last where the two true lengths differ by one, two more where they
-// differ by more. A length one more than another so stays one more, and one with no length one
-// below it stays clear of every other's successor. That keeps an escaped backtick beside a run:
-// goldmark reads `\` before a run of n+1 backticks as a literal backtick and an opener of n, while
-// its closer search counts all n+1.
+// Runs other than a code span's fences take the run's map: it keeps lengths 1 to 3 and takes each
+// greater length a writing can hold to the next trial length, one more than the last where the two
+// true lengths differ by one and two more where they differ by more. A length one more than another
+// so stays one more, and one with no length one below it stays clear of every other's successor.
+// That keeps an escaped backtick beside a run: goldmark reads `\` before a run of n+1 backticks as
+// a literal backtick and an opener of n, while its closer search counts all n+1. A span's fences
+// take the shortest length their own relations allow (runTrial.finish), so that runs of code text,
+// which only the fence of their own span is read against, lengthen no other fence.
 const trialFenceFloor = 16
 
 // runTrialAttempts is how many maps a run is searched under before it is searched at its true
@@ -38,8 +40,8 @@ const runTrialAttempts = 3
 var errWantsTrial = errors.New("pmdoc: the run is searched in trials")
 
 // trialMode is when a run is searched in trials: where it writes a fence longer than
-// trialFenceFloor (trialsAsNeeded), always, under the identity map where no length needs another
-// (trialsAlways), or never (trialsNever). Only tests change runTrials.
+// trialFenceFloor (trialsAsNeeded), always (trialsAlways), or never (trialsNever). Only tests
+// change runTrials.
 type trialMode int
 
 const (
@@ -60,28 +62,34 @@ type runTrial struct {
 	// lengths are the true lengths above 3 that a writing of the run can hold, ascending, and trial
 	// the length the map takes each to.
 	lengths, trial []int
-	// fences is where the writing being made wrote each code span fence, how many bytes, and its
-	// true length.
-	fences []trialFence
+	// fences is where the writing being made wrote each code span fence, how many bytes, its true
+	// length and whether it opens its span; inSpan is whether a span is open. openers is where it
+	// wrote an image's alt or inline HTML (opener), and runs is finish's reading of it.
+	fences  []trialFence
+	inSpan  bool
+	openers []trialRange
+	runs    []trialRun
 	// missed is each true length a writing held that lengths lacks.
 	missed []int
 	// escapePipes is whether the run is in a table cell, where a link whose text holds a pipe is
 	// not written as an autolink (isAngleURLLink).
 	escapePipes bool
 	scratch     []byte
+	// shortened counts the spans whose fences a writing wrote shorter than they are, for tests.
+	shortened int
 }
 
 type trialFence struct {
 	at, written, length int
+	open                bool
 }
 
-// newRunTrial is the map of the run nodes, written in a table cell where escapePipes says so, or
-// nil where the map would keep every length. Its lengths are each maximal backtick run the writer
-// can write from the run's values as they are (an autolink's text, inline HTML, an image's alt,
-// source and title, a footnote label, a link's destination and title), the runs of the code text
-// of each stretch of code nodes one span writes, every fence the writer sizes (the suffix of each
-// code node and the node alone), each with the length one more for an escaped backtick before it,
-// and extra.
+// newRunTrial is the map of the run nodes, written in a table cell where escapePipes says so. Its
+// lengths are each maximal backtick run the writer can write from the run's values as they are
+// (an autolink's text, inline HTML, an image's alt, source and title, a footnote label, a link's
+// destination and title), the runs of the code text of each stretch of code nodes one span writes,
+// every fence the writer sizes (the suffix of each code node and the node alone), each with the
+// length one more for an escaped backtick before it, and extra.
 func newRunTrial(nodes []*Node, escapePipes bool, extra []int) *runTrial {
 	held := map[int]bool{}
 	add := func(length int) {
@@ -154,7 +162,6 @@ func newRunTrial(nodes []*Node, escapePipes bool, extra []int) *runTrial {
 		add(length)
 	}
 	t := &runTrial{escapePipes: escapePipes}
-	identity := true
 	last, mapped := 3, 3
 	for length := range held {
 		t.lengths = append(t.lengths, length)
@@ -164,10 +171,6 @@ func newRunTrial(nodes []*Node, escapePipes bool, extra []int) *runTrial {
 		mapped += min(length-last, 2)
 		last = length
 		t.trial = append(t.trial, mapped)
-		identity = identity && mapped == length
-	}
-	if identity && runTrials != trialsAlways {
-		return nil
 	}
 	return t
 }
@@ -312,57 +315,114 @@ func (t *runTrial) signatureOf(nodes []*Node, text func(*Node) string, value fun
 	return signature
 }
 
-// fence writes a code span fence of length backticks at its trial length, recording it for finish.
+// fence writes a code span fence of length backticks, recording it for finish, which writes its
+// trial length: here it takes at most 4 bytes, which keeps a run of 3 or more in its class for what
+// the writer reads of the markdown as it writes.
 func (t *runTrial) fence(r *renderer, length int) {
 	at := r.b.Len()
-	written := t.lengthOf(length)
+	written := min(length, 4)
 	writeBackticks(r, written)
-	t.fences = append(t.fences, trialFence{at: at, written: written, length: length})
+	t.fences = append(t.fences, trialFence{at: at, written: written, length: length, open: !t.inSpan})
+	t.inSpan = !t.inSpan
 }
 
-// finish rewrites the writing of the run from from to the markdown's end as a trial: each maximal
-// backtick run takes the trial length of its true length, which sums the true lengths of the fences
-// in it and one for every other backtick, so runs the writing joined are measured as the parser
-// reads them. The writing's offsets read after it (its delimiter runs beside text and its cuts) move
-// with the bytes before them.
+// opener records that the writing being made wrote from from to to the bytes of an image's alt or
+// of inline HTML, whose backtick runs can open a code span that closes at any later run.
+func (t *runTrial) opener(from, to int) {
+	t.openers = append(t.openers, trialRange{from: from, to: to})
+}
+
+// begin readies t for a writing.
+func (t *runTrial) begin() {
+	t.fences, t.openers, t.inSpan = t.fences[:0], t.openers[:0], false
+}
+
+// trialRun is one maximal backtick run of a writing: where it starts and ends, its true length,
+// the fence it is (fences), -1 for one that holds none, whether it is an escaped backtick and an
+// opening fence, whether it holds a fence and any other backtick (joined), and whether it stands in
+// an alt or inline HTML (opener).
+type trialRun struct {
+	start, end, length, fence int
+	escaped, joined, opener   bool
+}
+
+// finish rewrites the writing of the run from from to the markdown's end as a trial. Each maximal
+// backtick run, measured as the parser reads it (the true lengths of the fences in it and one for
+// every other backtick), takes the map's length, except the fences of a span whose fences stand
+// alone (or the opening one after an escaped backtick): goldmark reads a code span's fence against
+// its own text, up to its closing fence, and against every earlier run that can open a span and
+// still be unpaired (one in an image's alt or in inline HTML, or a run holding a fence that does
+// not stand alone), so such a span's fences take the shortest length that keeps each of those
+// relations (spanLength). A run of code text is never an opener while its span holds, and where a
+// span does not hold the writing reads back in neither its trial nor its true writing. The writing's
+// offsets read after it (its delimiter runs beside text and its cuts) move with the bytes before
+// them.
 func (t *runTrial) finish(r *renderer, from int) {
 	written := r.b.Bytes()[from:]
-	out := t.scratch[:0]
-	// moves is, for each run whose length changed, where it ends in written and how many bytes the
-	// rewriting has moved what follows it by.
-	var moves []trialMove
-	fence, moved := 0, 0
+	runs := t.runs[:0]
+	fence, opener := 0, 0
 	for at := 0; at < len(written); {
 		next := bytes.IndexByte(written[at:], '`')
 		if next < 0 {
-			out = append(out, written[at:]...)
 			break
 		}
-		out = append(out, written[at:at+next]...)
 		at += next
-		start, length := at, 0
+		run := trialRun{start: at, fence: -1}
+		fences, others, escapedAt := 0, 0, -1
 		for at < len(written) && written[at] == '`' {
 			for fence < len(t.fences) && t.fences[fence].at < from+at {
 				fence++
 			}
 			if fence < len(t.fences) && t.fences[fence].at == from+at {
-				length += t.fences[fence].length
+				run.length += t.fences[fence].length
 				at += t.fences[fence].written
+				run.fence = fence
 				fence++
+				fences++
 				continue
 			}
-			length++
+			if others == 0 && fences == 0 && escapedByBackslashes(written, at) {
+				escapedAt = at
+			}
+			run.length++
+			others++
 			at++
 		}
-		mapped := t.lengthOf(length)
-		out = appendBackticks(out, mapped)
-		if mapped != at-start {
-			moved += mapped - (at - start)
-			moves = append(moves, trialMove{end: from + at, by: moved})
+		run.end = at
+		switch {
+		case fences == 0:
+			run.fence = -1
+		case fences == 1 && others == 0:
+		case fences == 1 && others == 1 && escapedAt == run.start && t.fences[run.fence].open:
+			run.escaped = true
+		default:
+			run.fence, run.joined = -1, true
+		}
+		for opener < len(t.openers) && t.openers[opener].to <= from+run.start {
+			opener++
+		}
+		run.opener = opener < len(t.openers) && t.openers[opener].from <= from+run.start
+		runs = append(runs, run)
+	}
+	t.runs = runs
+	lengths := t.spanLengths(runs)
+	out := t.scratch[:0]
+	// moves is, for each run whose length changed, where it ends in written and how many bytes the
+	// rewriting has moved what follows it by.
+	var moves []trialMove
+	last, moved := 0, 0
+	for index, run := range runs {
+		out = append(out, written[last:run.start]...)
+		out = appendBackticks(out, lengths[index])
+		last = run.end
+		if lengths[index] != run.end-run.start {
+			moved += lengths[index] - (run.end - run.start)
+			moves = append(moves, trialMove{end: from + run.end, by: moved})
 		}
 	}
+	out = append(out, written[last:]...)
 	t.scratch = out
-	t.fences = t.fences[:0]
+	t.begin()
 	if len(moves) == 0 {
 		return
 	}
@@ -386,16 +446,120 @@ func (t *runTrial) finish(r *renderer, from int) {
 	}
 }
 
+// spanLengths is the trial length of each of runs: the map's for each run but the fences of a span
+// that stands alone (spanLength). earlier holds each run before the one being given its length that
+// can open a code span and still be unpaired, by its true length.
+func (t *runTrial) spanLengths(runs []trialRun) []int {
+	lengths := make([]int, len(runs))
+	fenceRun := map[int]int{}
+	for index, run := range runs {
+		if run.fence >= 0 {
+			fenceRun[run.fence] = index
+		}
+	}
+	earlier := map[int]int{}
+	given := make([]bool, len(runs))
+	for index, run := range runs {
+		if given[index] {
+			continue
+		}
+		if run.fence >= 0 && t.fences[run.fence].open {
+			if closing, found := fenceRun[run.fence+1]; found && closing > index {
+				fence := t.fences[run.fence].length
+				if length, ok := t.spanLength(fence, run.escaped, runs[index+1:closing], earlier); ok {
+					lengths[index], lengths[closing], given[closing] = length, length, true
+					if run.escaped {
+						lengths[index]++
+					}
+					if length < fence {
+						t.shortened++
+					}
+					continue
+				}
+			}
+		}
+		lengths[index] = t.lengthOf(run.length)
+		if run.opener || run.joined || run.fence >= 0 {
+			earlier[run.length] = lengths[index]
+		}
+	}
+	return lengths
+}
+
+// spanLength is the trial length of the fences of a span whose fences stand alone, length long,
+// the opening one after an escaped backtick where escaped says so, whose text holds text and after
+// earlier: the shortest at or above 4 (or length itself, up to 3) that equals the map's length of
+// each run among them as long as it, and of each earlier run one longer where escaped (which reads
+// as an opener of length and a run of length+1), and no other. It reports false where no length
+// keeps all of those.
+func (t *runTrial) spanLength(length int, escaped bool, text []trialRun, earlier map[int]int) (int, bool) {
+	forced := 0
+	force := func(trial int) bool {
+		if forced != 0 && forced != trial {
+			return false
+		}
+		forced = trial
+		return true
+	}
+	avoid := map[int]bool{}
+	for _, run := range text {
+		if trial := t.lengthOf(run.length); run.length == length {
+			if !force(trial) {
+				return 0, false
+			}
+		} else {
+			avoid[trial] = true
+		}
+	}
+	for earlierLength, trial := range earlier {
+		if earlierLength == length && !force(trial) {
+			return 0, false
+		}
+		if earlierLength != length {
+			avoid[trial] = true
+		}
+		if escaped && earlierLength == length+1 && !force(trial-1) {
+			return 0, false
+		}
+		if escaped && earlierLength != length+1 {
+			avoid[trial-1] = true
+		}
+	}
+	switch {
+	case length <= 3:
+		return length, (forced == 0 || forced == length) && !avoid[length]
+	case forced != 0:
+		return forced, forced >= 4 && !avoid[forced]
+	}
+	trial := 4
+	for avoid[trial] {
+		trial++
+	}
+	return trial, true
+}
+
 // trialMove is where a run a trial rewrote ends in the writing as it was written, and how far the
 // rewriting moves what follows it.
 type trialMove struct {
 	end, by int
 }
 
-// shiftFences moves the fences written after after by by bytes (renderer.shiftOffsets).
+// trialRange is where a writing wrote an image's alt or inline HTML.
+type trialRange struct {
+	from, to int
+}
+
+// shiftFences moves the fences and the alt and inline HTML written after after by by bytes
+// (renderer.shiftOffsets).
 func (t *runTrial) shiftFences(after, by int) {
 	for index := len(t.fences) - 1; index >= 0 && t.fences[index].at > after; index-- {
 		t.fences[index].at += by
+	}
+	for index := len(t.openers) - 1; index >= 0 && t.openers[index].to > after; index-- {
+		if t.openers[index].from > after {
+			t.openers[index].from += by
+		}
+		t.openers[index].to += by
 	}
 }
 
