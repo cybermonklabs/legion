@@ -419,15 +419,18 @@ const controls = [
       form: fixture(entry.name.replace("noblank", "blank")),
     })),
 ];
-// Two controls to a row: one control's time straddles the slow-row band across runners
-// (1.2 s to 5.8 s), and two together stay over it on the fastest runner measured.
+// Four controls to a row: one control's step takes 593 to 695 ms on the fastest runner measured and
+// 1,981 to 3,980 ms on the slowest, so a row of one straddles the slow-row band across runners, and
+// four is the fewest k for which k times the fastest step reaches 1,800 ms. A short last row joins
+// the row before it.
+const CONTROLS_PER_ROW = 4;
 const controlRows: (typeof controls)[] = [];
 for (const control of controls) {
   const last = controlRows.at(-1);
-  if (last === undefined || last.length === 2) controlRows.push([control]);
+  if (last === undefined || last.length === CONTROLS_PER_ROW) controlRows.push([control]);
   else last.push(control);
 }
-if (controlRows.at(-1)?.length === 1 && controlRows.length > 1) {
+if ((controlRows.at(-1)?.length ?? 0) < CONTROLS_PER_ROW && controlRows.length > 1) {
   controlRows.at(-2)?.push(...(controlRows.pop() ?? []));
 }
 for (const row of controlRows) {

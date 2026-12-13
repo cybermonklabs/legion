@@ -38,6 +38,8 @@ import {
   userHeaders,
 } from "../api";
 import { blockId } from "../editor";
+import { sql } from "../psql";
+import { sqlLiteral } from "../seed";
 import { expect, type Locator } from "../test";
 import { processHook } from "../witness/surfaces";
 import {
@@ -108,12 +110,73 @@ export interface ExcerptTarget {
 }
 
 /** A project document whose blocks each cite a target and hold a cut the hook stored: the word
- *  its text holds, which the picker finds it by, and its excerpts, each with its block's id. */
+ *  its text holds, which the picker finds it by, and its excerpts, each with its block's id and
+ *  the cut the hook stored for it. */
 export interface CitingDocument {
   readonly id: string;
   readonly slug: string;
   readonly word: string;
-  readonly excerpts: readonly (SeededExcerpt & { readonly blockId: string })[];
+  readonly excerpts: readonly (SeededExcerpt & {
+    readonly blockId: string;
+    readonly cut: string;
+  })[];
+}
+
+/**
+ * Waits until no block-index pass will index `artifactId` again by itself: its
+ * document_block_versions row holds a version, the store stated the document at that version
+ * (store_version), and no mark stands (store_owed_at). A block-index tick marks owed only a
+ * document whose store_version is not its version (docs' markVersionedDocuments), and the
+ * reconciliation indexes only a document that a null version or a mark leaves owed; a pass that
+ * indexes the document writes each block's excerpt anew, over a cut the hook stored.
+ */
+async function awaitBlockIndexSettled(artifactId: string, what: string): Promise<void> {
+  let seen = "no read";
+  try {
+    await expect
+      .poll(
+        async () => {
+          seen = await sql(
+            `select json_build_object('version', version, 'store_version', store_version,
+               'store_owed_at', store_owed_at)::text
+             from document_block_versions where artifact_id = ${sqlLiteral(artifactId)}::uuid`
+          );
+          if (seen === "") return false;
+          const row = JSON.parse(seen) as {
+            version: number | null;
+            store_version: number | null;
+            store_owed_at: string | null;
+          };
+          return (
+            row.version !== null && row.store_version === row.version && row.store_owed_at === null
+          );
+        },
+        { timeout: 120_000 }
+      )
+      .toBe(true);
+  } catch (error) {
+    throw new Error(`${what}: the block index did not settle; the last read was ${seen}`, {
+      cause: error,
+    });
+  }
+}
+
+/** Requires each hooked cut of `citing` to stand in its block's row of document_blocks, holding
+ *  the comment, right before `reader` reads it: a pass that indexed the document again would have
+ *  written the block's own words over it, and a read of those words compares no stored cut. The
+ *  row is read as JSON, since `sql` trims its output and a cut can end in a line feed. */
+export async function expectCutsHeld(citing: CitingDocument, reader: string): Promise<void> {
+  for (const excerpt of citing.excerpts) {
+    const raw = await sql(
+      `select to_json(excerpt)::text from document_blocks
+       where artifact_id = ${sqlLiteral(citing.id)}::uuid and block_id = ${sqlLiteral(excerpt.blockId)}`
+    );
+    const what = `${excerpt.name}: the hooked cut stands before ${reader} reads it`;
+    expect(raw, `${what}: the block's row is read`).not.toBe("");
+    const stored: unknown = JSON.parse(raw);
+    expect(stored, what).toBe(excerpt.cut);
+    expect(stored, `${what}, holding the comment`).toContain(COMMENT);
+  }
 }
 
 /** One cut the hook stores for a block of a citing document. */
@@ -167,7 +230,8 @@ async function seedTarget(name: string): Promise<ExcerptTarget> {
 }
 
 /** A project document of one paragraph for each cut, each citing `target` and holding `word`,
- *  and each paragraph's block given its cut by the hook. */
+ *  and each paragraph's block given its cut by the hook, once no block-index pass will index the
+ *  document again by itself (awaitBlockIndexSettled). */
 async function seedCitingDocument(
   word: string,
   target: ExcerptTarget,
@@ -178,7 +242,8 @@ async function seedCitingDocument(
     content: `${paragraphs.join("\n\n")}\n`,
     name: `${word}.md`,
   });
-  const excerpts: (SeededExcerpt & { readonly blockId: string })[] = [];
+  await awaitBlockIndexSettled(artifact.id, `${word}.md`);
+  const excerpts: (SeededExcerpt & { readonly blockId: string; readonly cut: string })[] = [];
   for (const [index, cut] of cuts.entries()) {
     const block = await blockId(artifact.id, paragraphs[index] ?? "");
     const answer = await processHook(
@@ -197,6 +262,7 @@ async function seedCitingDocument(
     expect(answer.status, `the block-cut hook: ${JSON.stringify(answer.body)}`).toBe(200);
     excerpts.push({
       blockId: block,
+      cut: cut.excerpt,
       cause: cut.cause,
       clamped: cut.clamped,
       fixture: cut.fixture,

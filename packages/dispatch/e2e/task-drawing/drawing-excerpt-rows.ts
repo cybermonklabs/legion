@@ -4,7 +4,7 @@
  *  attaches the reads in the row's evidence. */
 
 import { type Browser, expect, type TestInfo } from "../test";
-import { seedKeptExcerpts, seedReferencedExcerpts } from "./excerpt-seeds";
+import { expectCutsHeld, seedKeptExcerpts, seedReferencedExcerpts } from "./excerpt-seeds";
 import {
   answerHead,
   answerPreview,
@@ -47,6 +47,7 @@ export async function referencedByRow(browser: Browser, testInfo: TestInfo): Pro
   try {
     const page = await alice.newPage();
     const answers = watchAnswers(page, (path) => path.startsWith("/api/v1/"));
+    await expectCutsHeld(seeded.citing, "the head");
     await page.goto(seeded.target.path);
     const panel = referencedByPanel(page);
     const carried: Carried[] = [];
@@ -112,6 +113,7 @@ export async function pickerBlockRow(browser: Browser, testInfo: TestInfo): Prom
     await page.goto(`/issues/${seeded.host}/conversation`);
     const carried: Carried[] = [];
     for (const holder of [documentParts(seeded.citing), commentParts(seeded.comment)]) {
+      await expectCutsHeld(seeded.citing, "the head");
       for (const { excerpt, label, row } of await pickerParts(page, holder, "the head")) {
         expect(markerAbsence(label, excerpt.form), `${excerpt.name}'s label`).toEqual([]);
         expect(markerAbsence(row, excerpt.form), `${excerpt.name}'s row`).toEqual([]);
@@ -147,6 +149,7 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
   try {
     const listed = await alice.newPage();
     const listedAnswers = watchAnswers(listed, (path) => path.startsWith("/api/v1/"));
+    await expectCutsHeld(seeded.citing, "the head");
     await listed.goto(seeded.target.path);
     const read: GraphReadOf = { kind: null, of: `/${seeded.target.slug}` };
     // The trees of the excerpts the list draws whole, which its body draws (`paintBlock`), and of
@@ -237,6 +240,7 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
     await picked.goto(`/issues/${seeded.host}/conversation`);
     const holder = documentParts(seeded.citing);
     const pickedTrees: Carried[] = [];
+    await expectCutsHeld(seeded.citing, "the head");
     for (const { excerpt, label } of await pickerParts(picked, holder, "the head")) {
       const found = await foundExcerpts(pickedAnswers, excerpt, holder.read);
       for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);

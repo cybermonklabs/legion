@@ -175,8 +175,8 @@ records (`GITHUB_SHA` supplies the commit where it is set).
 `DISPATCH_TASK_FORM_CONTROL` labels a control build's records; unset, it is `head`.
 The `task-form control:near:` controls require the form assertion to reject their actual live
 readings.
-Each row runs two of them, each in a step named for its fixture, on a page and document of its own,
-because one control's time straddles the slow-row band across runners.
+Each row runs four of them, each in a step named for its fixture, on a page and document of its own,
+because one control's time spans the slow-row band across runners.
 The paste's complete tree is compared with the live-policy tree after only the changes recorded
 for that fixture in `task-form-paste.json`; only minted block ids are ignored.
 The result names each recorded change and its paste stage, and independent assertions retain
