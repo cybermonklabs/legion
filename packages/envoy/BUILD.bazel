@@ -910,6 +910,8 @@ exports_files(
 # Files the step targets of //.github/ci/jobs read: docker/Dockerfile, whose base images
 # envoy-smoke's steps read (envoy-smoke_steps), and the compose files and docker/Dockerfile that
 # .github/scripts/check-ci-images.sh reads image references out of (check_ci_images).
+# listener_test also reads single-node.compose.yml to check that its one-shot creates the buckets
+# the listener copies before the listener starts.
 # keep
 exports_files(
     [
@@ -917,7 +919,10 @@ exports_files(
         "deploy/compose/single-node.compose.yml",
         "docker/Dockerfile",
     ],
-    visibility = ["//.github/ci/jobs:__pkg__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
+    ],
 )
 
 # Job merge-window-image: its step "Build the merge window worker's image"
