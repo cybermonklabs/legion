@@ -110,7 +110,7 @@ type planOptions struct {
 	root, base, head, event, mode string
 	noBase, quality               bool
 	only                          string
-	deep                          bool
+	deep, prototype               bool
 	reached                       map[string]bool
 	changedWorkflows              map[string]bool
 }
@@ -186,7 +186,7 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 	if d.query == nil {
 		d.query = func(expression string) ([]target, error) { return bazelQuery(*bazel, *root, scratch, expression) }
 	}
-	opts := planOptions{root: *root, base: resolvedBase, head: head, event: *event, mode: *mode, noBase: *noBase, quality: *quality, only: only, deep: deep}
+	opts := planOptions{root: *root, base: resolvedBase, head: head, event: *event, mode: *mode, noBase: *noBase, quality: *quality, only: only, deep: deep, prototype: prototype}
 	// Only pull requests use graph reach. Groups and workflow_dispatch trains request the full
 	// required eligible population; their actual comparison base still reaches history readers.
 	if (*event == "pull_request" || *quality) && !*noBase {
@@ -301,6 +301,9 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 		}
 		caller, unit, _ := strings.Cut(c.PatternSets[0].From, "/")
 		eligible := !(c.Profile == "pull-request" && p.Profile != "pull-request" && opts.event != "schedule" || c.Profile == "full" && p.Profile == "pull-request") && (opts.only == "" || caller == opts.only)
+		if opts.prototype && os.Getenv("GITHUB_REF") == namespaceHostPrefix+c.Name {
+			eligible = true
+		}
 		expression := c.Expression()
 		targets, ok := queried[expression]
 		if !ok {

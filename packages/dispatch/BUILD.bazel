@@ -348,6 +348,7 @@ _BROWSER_PREPARED_ENV = [
 _BROWSER_DATA = [
     ":e2e_data",
     "//:dispatch_browser_runtime_inputs",
+    "//.github/scripts:pi_netns_protocol.py",
 ]
 
 # The alone job's legs (the full lane): one Playwright project each, one worker, one stack.

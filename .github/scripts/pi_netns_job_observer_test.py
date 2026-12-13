@@ -126,7 +126,7 @@ class ObserverControls(unittest.TestCase):
         path = self.directory / "calls.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
-    def observe(self, timeout=5):
+    def observe(self, timeout=5, source=None, leg=1):
         self.save()
 
         def spawn(*args, **kwargs):
@@ -136,7 +136,7 @@ class ObserverControls(unittest.TestCase):
 
         with mock.patch.dict(os.environ, self.environment, clear=True), \
                 mock.patch.object(observer.subprocess, "Popen", side_effect=spawn):
-            receipt = observer.observe(991, HEAD, 1, timeout)
+            receipt = observer.observe(991, HEAD, 1, timeout, source, leg)
         for child in self.children:
             self.assertIsNotNone(child.returncode, "owned child not reaped")
             with self.assertRaises(ChildProcessError):
@@ -343,6 +343,27 @@ class ObserverControls(unittest.TestCase):
                         if child.poll() is None:
                             child.kill()
                             child.wait(timeout=5)
+
+
+    def test_host_job_wakes_only_for_its_bound_source_and_artifact(self):
+        self.config["chunks"] = [("JOBS\n✓ pi-envoy / pi-envoy-share (ID 726)\n"
+                                  "✓ sessions-script / sessions-script (ID 725)\n").encode().hex()]
+        self.config["job"].update(name="sessions-script / sessions-script",
+                                   head_branch="scratch/infra-8856-own-servers-sessions-script")
+        result = self.observe(source="sessions-script")
+        self.assertEqual(result["observation"], "completed")
+        self.assertEqual(result["expected"]["ref"], "refs/heads/scratch/infra-8856-own-servers-sessions-script")
+        self.assertEqual(result["artifact"]["name"], "namespace-prototype-sessions-script-sessions-script-1")
+        self.assertFalse(result["stage_pass"])
+        self.config["job"]["head_branch"] = "scratch/infra-8856-own-servers-pi-envoy"
+        self.unavailable(self.observe(source="sessions-script"), "ref-mismatch")
+
+    def test_unknown_source_and_wrong_matrix_leg_start_no_child(self):
+        for source, leg in (("dispatch-browser-alone", 1), ("sessions-script", 2), ("daemon-go-legs", 4)):
+            with self.subTest(source=source, leg=leg):
+                result = observer.observe(991, HEAD, 1, source=source, leg=leg)
+                self.assertEqual(result["error"], "invalid-host-source-or-leg")
+                self.assertIsNone(result["hint"])
 
 
 if __name__ == "__main__":

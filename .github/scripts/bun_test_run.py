@@ -141,48 +141,40 @@ def block_errors(buffer: bytes | bytearray, end: int, trimmed: bool):
     return NULL if trimmed else NOT_A_BLOCK
 
 
-def main(argv: list) -> int:
-    if len(argv) < 3 or not NAME.fullmatch(argv[0]) or argv[1] != "bun" or argv[2] not in ("test", "run"):
-        return refuse("give a report name, then the command, which is `bun test …` or `bun run <script> …`; "
-                      f"got {shlex.join(argv)!r}")
-    name, command = argv[0], argv[1:]
+def record_run(command: list, report: Path, *, enforce_completeness: bool = True,
+               allow_resolved_bun: bool = False, env=None):
+    if len(command) < 2 or (command[0] != "bun" and not (allow_resolved_bun and Path(command[0]).name == "bun")) or command[1] not in ("test", "run"):
+        return refuse(f"command must be `bun test …` or `bun run <script> …`; got {shlex.join(command)!r}"), None
     words, fault = bun_words(command)
     if fault:
-        return refuse(fault)
+        return refuse(fault), None
     shown = shlex.join(words) + (f" (`{shlex.join(command)}`)" if command[1] == "run" else "")
     if any(word.startswith("--reporter") for word in words):
-        return refuse(f"the command names a reporter of its own, and this one adds bun's JUnit reporter: {shown}")
+        return refuse(f"the command names a reporter of its own, and this one adds bun's JUnit reporter: {shown}"), None
     patterns = patterns_of(words)
     if len(patterns) > 1:
-        return refuse(f"the command gives {len(patterns)} -t patterns, and its report keeps one: {shown}")
+        return refuse(f"the command gives {len(patterns)} -t patterns, and its report keeps one: {shown}"), None
     if patterns:
         fault = literal_fault(patterns[0])
         if fault:
-            return refuse(f"the -t pattern {patterns[0]!r} is not a literal name: {fault}")
-    temp, workspace = os.environ.get("RUNNER_TEMP"), os.environ.get("GITHUB_WORKSPACE")
-    if not temp or not workspace:
-        return refuse("RUNNER_TEMP and GITHUB_WORKSPACE name where the report goes; this runs under a runner")
-    where = os.path.relpath(os.path.realpath(os.getcwd()), os.path.realpath(workspace))
-    if where == ".." or where.startswith("../"):
-        return refuse(f"the working directory {os.getcwd()} is outside GITHUB_WORKSPACE {workspace}")
-    directory = Path(temp) / REPORTS_DIR / ("" if where == "." else where)
-    report = report_of(directory, name)
+            return refuse(f"the -t pattern {patterns[0]!r} is not a literal name: {fault}"), None
     marker, ended, selection = (beside(report, suffix) for suffix in (MARKER, EXIT, PATTERN))
-    directory.mkdir(parents=True, exist_ok=True)
+    report.parent.mkdir(parents=True, exist_ok=True)
     try:
         with marker.open("x") as file:
             file.write(shlex.join(command) + "\n")
     except FileExistsError:
-        return refuse(f"another run of this job already wrote {marker}: give this run a name of its own")
+        return refuse(f"another run of this job already wrote {marker}: give this run a name of its own"), None
     if patterns:
         selection.write_text(patterns[0])
 
+    executed = [*command, "--reporter=junit", f"--reporter-outfile={report}"]
     try:
-        bun = subprocess.Popen([*command, "--reporter=junit", f"--reporter-outfile={report}"], stderr=subprocess.PIPE)
+        bun = subprocess.Popen(executed, stderr=subprocess.PIPE, env=env)
     except OSError as error:
         write_exit(ended, 127, None, start=str(error))
         print(f"::error::bun_test_run.py: bun could not start: {error}", file=sys.stderr)
-        return 127
+        return 127, executed
     last_errors = None
 
     def copy() -> None:
@@ -219,12 +211,28 @@ def main(argv: list) -> int:
     copier.join(DRAIN_SECONDS)
     status = 128 - status if status < 0 else status
     write_exit(ended, status, 0 if status == 0 else last_errors)
-    if status == 0:
+    if status == 0 and enforce_completeness:
         _, reasons = read_run(report, report.name)
         for reason in reasons:
             print(f"::error::bun exited 0 and its run {report} breaks {reason}", file=sys.stderr)
         if reasons:
-            return 1
+            return 1, executed
+    return status, executed
+
+
+def main(argv: list) -> int:
+    if len(argv) < 3 or not NAME.fullmatch(argv[0]) or argv[1] != "bun" or argv[2] not in ("test", "run"):
+        return refuse("give a report name, then the command, which is `bun test …` or `bun run <script> …`; "
+                      f"got {shlex.join(argv)!r}")
+    name, command = argv[0], argv[1:]
+    temp, workspace = os.environ.get("RUNNER_TEMP"), os.environ.get("GITHUB_WORKSPACE")
+    if not temp or not workspace:
+        return refuse("RUNNER_TEMP and GITHUB_WORKSPACE name where the report goes; this runs under a runner")
+    where = os.path.relpath(os.path.realpath(os.getcwd()), os.path.realpath(workspace))
+    if where == ".." or where.startswith("../"):
+        return refuse(f"the working directory {os.getcwd()} is outside GITHUB_WORKSPACE {workspace}")
+    directory = Path(temp) / REPORTS_DIR / ("" if where == "." else where)
+    status, _ = record_run(command, report_of(directory, name))
     return status
 
 

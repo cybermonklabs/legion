@@ -103,6 +103,7 @@ func TestNamespacePrototypeConflictsWriteNothing(t *testing.T) {
 
 func namespacePlan(t *testing.T) (*shardPlan, *configurations.File) {
 	t.Helper()
+	t.Setenv("GITHUB_REF", namespacePrototypeRef)
 	t.Setenv("GITHUB_SHA", testHead)
 	t.Setenv("GITHUB_RUN_ID", "123")
 	t.Setenv("GITHUB_RUN_ATTEMPT", "1")
@@ -228,5 +229,73 @@ func TestNamespacePrototypeRefusesNativeDrift(t *testing.T) {
 				t.Fatal("refused admission mutated the plan")
 			}
 		})
+	}
+}
+
+func TestHostNamespacePreservesConfiguredInvocation(t *testing.T) {
+	for _, name := range []string{"docs-site", "envoy-go-skips", "envoy-go-natslive-plain", "daemon-go-legs", "sessions-script", "envoy-client", "envoy-session-stall", "pi-envoy", "pi-legion", "dispatch-browser-multiprocess", "dispatch-browser-embedder", "dispatch-browser-pr-ask-card"} {
+		t.Run(name, func(t *testing.T) {
+			source, ok := namespaceHostSource(name)
+			if !ok {
+				t.Fatal("missing host source")
+			}
+			t.Setenv("GITHUB_REF", namespaceHostPrefix+name)
+			t.Setenv("GITHUB_SHA", testHead)
+			t.Setenv("GITHUB_RUN_ID", "123")
+			t.Setenv("GITHUB_RUN_ATTEMPT", "1")
+			file := &configurations.File{Configurations: []configurations.Configuration{source}}
+			p, err := plan(file, planOptions{head: testHead, base: testBase, event: "workflow_dispatch", mode: "head", prototype: true}, dependencies{query: func(string) ([]target, error) {
+				var labels []target
+				for _, label := range source.PatternSets[0].Patterns {
+					if strings.HasPrefix(label, "-") || strings.HasSuffix(label, "/...") {
+						continue
+					}
+					labels = append(labels, target{Label: label})
+				}
+				return labels, nil
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var original entry
+			for _, e := range p.Entries {
+				if e.Selected {
+					original = e
+				}
+			}
+			original.Groups = slices.Clone(original.Groups)
+			if err := prepareNamespacePrototype(p, file); err != nil {
+				t.Fatal(err)
+			}
+			r := p.NamespacePrototype
+			if r.Ref != namespaceHostPrefix+name || !reflect.DeepEqual(r.Original, original) {
+				t.Fatal("lost configured source executor")
+			}
+			e, ok := p.entry(original.Entry)
+			if !ok || e.Workflow != source.Executor.Workflow || e.Job != source.Executor.Job || e.DeadlineMinutes != source.Executor.DeadlineMinutes || !reflect.DeepEqual(e.Matrix, original.Matrix) {
+				t.Fatal("changed source executor")
+			}
+			want := append(slices.Clone(source.Flags), namespacePrototypeControls...)
+			if name == "sessions-script" || name == "envoy-client" {
+				want = append(want, "--test_strategy=linux-sandbox", "--spawn_strategy=linux-sandbox")
+			}
+			if !slices.Equal(e.Groups[0].Flags, want) || e.Groups[0].RunUnder != source.RunUnder {
+				t.Fatalf("changed invocation: %+v", e.Groups[0])
+			}
+			if p.Outputs[callerOutput(original.Caller)] != "true" || len(p.Requested) != 1 {
+				t.Fatal("selected another caller")
+			}
+		})
+	}
+}
+
+func TestHostNamespaceRefusesUnknownSourceAndExecutorDrift(t *testing.T) {
+	t.Setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+	t.Setenv("LEGION_NAMESPACE_PROTOTYPE_MODE", "true")
+	for _, ref := range []string{namespaceHostPrefix + "dispatch-browser-alone", namespaceHostPrefix + "sessions-script-extra", namespaceHostPrefix + "Sessions-script"} {
+		t.Setenv("GITHUB_REF", ref)
+		if requested, err := namespacePrototypeRequested("workflow_dispatch", namespaceEvent(t, map[string]any{"namespace-prototype": true})); requested || err == nil {
+			t.Fatal("admitted an unapproved source")
+		}
 	}
 }

@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -2391,6 +2392,15 @@ class LifecycleControls(unittest.TestCase):
         p.keeper = mock.Mock()
         p.keeper.close.side_effect = lambda: self.calls.append("keeper-close")
         child, p.server = mock.Mock(), mock.Mock()
+        child.identity = {"pid": 10, "parent": 1, "start_ticks": 100, "netns": 44}
+        p.server.identity = {"pid": 11, "parent": 1, "start_ticks": 101, "netns": 44}
+        p.keeper.identity = {"pid": 900, "parent": 1, "start_ticks": 102, "netns": 44}
+        p.client = None
+        p.root, p.selection_sha256, p.labels = p.directory, "1" * 64, [protocol.LABEL]
+        p.env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": protocol.REF,
+                 "GITHUB_SHA": "1" * 40, "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"}
+        p.host_rehearsal = False
+        p.binding = protocol.preparation_binding(p.env, p.root, p.selection_sha256)
         child.stop.side_effect = lambda: self.calls.append("test-stop")
         p.server.stop.side_effect = lambda: self.calls.append("server-stop")
         p.owned = {10: child, 11: p.server}
@@ -2418,6 +2428,7 @@ class LifecycleControls(unittest.TestCase):
     def perform(self):
         with mock.patch.object(supervisor.os, "write", side_effect=lambda *a: self.calls.append("keeper-release")), \
                 mock.patch.object(supervisor.os, "close"), mock.patch.object(supervisor.os, "waitpid"), \
+                mock.patch.object(supervisor, "live", return_value=False), \
                 mock.patch.object(Path, "iterdir", return_value=iter([])):
             self.p.cleanup()
 
@@ -2434,6 +2445,45 @@ class LifecycleControls(unittest.TestCase):
         before = self.calls.copy()
         self.p.cleanup()
         self.assertEqual(self.calls, before)
+
+    def test_cleanup_keeps_preflight_binding_when_payload_environment_has_no_ci_identity(self):
+        binding = self.p.binding.copy()
+        self.p.env = {"PATH": os.defpath, "LC_ALL": "C"}
+        self.perform()
+        observation, = [row for row in self.p.events if row["kind"] == "owned-process-cleanup"]
+        self.assertEqual(observation["binding"], binding)
+        self.assertEqual(self.p.env, {"PATH": os.defpath, "LC_ALL": "C"})
+        self.assertEqual({row["pid"] for row in observation["rows"]}, {10, 11})
+        self.assertTrue(all(row["pidfd_observed_exited"] for row in observation["rows"]))
+
+    def test_host_classifier_capture_failure_cannot_mask_original_restoration_difference(self):
+        self.p.host_rehearsal = True
+        self.p.env["GITHUB_REF"] = protocol.HOST_PREFIX + "pi-envoy"
+        self.p.binding = protocol.preparation_binding(self.p.env, self.p.root, self.p.selection_sha256)
+        self.p.before["host"] = host_snapshot(FIREWALL_DUMP, FIREWALL_DUMP)
+        after = copy.deepcopy(self.p.before)
+        after["store"] = "private-changed-store"
+        self.p.snapshot = lambda: after
+        with self.assertRaisesRegex(protocol.Unsupported, "^restoration-failed$"):
+            self.perform()
+        self.assertEqual(self.p.report["restoration_difference"]["category"], "store")
+        self.assertEqual(self.p.report["restoration"], "failed-or-unknown")
+        self.assertEqual(self.p.report["keeper_release"], "retained-restoration-unproven")
+        self.assertNotIn("restoration_classifier_input_sha256", self.p.report)
+        self.assertNotIn("keeper-release", self.calls)
+
+    def test_host_missing_classifier_inputs_fail_after_unchanged_restoration_checks(self):
+        self.p.host_rehearsal = True
+        self.p.env["GITHUB_REF"] = protocol.HOST_PREFIX + "pi-envoy"
+        self.p.binding = protocol.preparation_binding(self.p.env, self.p.root, self.p.selection_sha256)
+        self.p.before["host"] = host_snapshot(FIREWALL_DUMP, FIREWALL_DUMP)
+        with self.assertRaisesRegex(protocol.Unsupported, "^restoration-failed$"):
+            self.perform()
+        self.assertIn("exact-restoration", self.calls)
+        self.assertNotIn("restoration_difference", self.p.report)
+        self.assertEqual(self.p.report["restoration"], "failed-or-unknown")
+        self.assertEqual(self.p.report["keeper_release"], "retained-restoration-unproven")
+        self.assertNotIn("keeper-release", self.calls)
 
     def test_failed_restore_never_releases_keeper_or_claims_success(self):
         self.p.snapshot = lambda: dict(self.p.before, store="different")
@@ -3001,6 +3051,7 @@ class LifecycleControls(unittest.TestCase):
     def preload_input(self, resource):
         p = self.p
         p.root, p.env, p.words = p.directory, {"GITHUB_OUTPUT": "original-output"}, authority()[1]
+        p.labels = [protocol.LABEL]
         expected = {"images": {"judge": "source@sha256:" + "1" * 64}, "settings": {}}
         image = {"Id": "sha256:source", "Config": {"Env": ["PUBLIC=value"]}}
         graph = {"artifacts": [{"id": 1, "pathFragmentId": 1}],
@@ -5270,16 +5321,6 @@ class CanaryDiagnosticControls(unittest.TestCase):
 
 class EntryWitnessControls(unittest.TestCase):
     def test_owned_dropin_selects_only_matching_inode_and_keeper_path(self):
-        source = (ROOT / "bazel/bun/runner.sh").read_text()
-        function = source.split("prototype_namespace_matches() {\n", 1)[1].split("\n}\n", 1)[0]
-        # Root-owned fixture creation would require privilege; only that stat result is supplied.
-        script = ("prototype_namespace_matches() {\n" + function + "\n}\n"
-                  "stat() {\n"
-                  "  [ \"$#\" = 4 ] && [ \"$1\" = -c ] && [ \"$2\" = %u ] && [ \"$3\" = -- ] && "
-                  "[ \"$4\" = \"$WITNESS_PATH\" ] || return 2\n"
-                  "  printf '%s\\n' \"$WITNESS_OWNER\"\n"
-                  "}\n"
-                  "prototype_namespace_matches \"$1\" \"$2\"\n")
         namespace = Path("/proc/self/ns/net").stat().st_ino
         with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR")) as temporary:
             directory = Path(temporary)
@@ -5302,22 +5343,16 @@ class EntryWitnessControls(unittest.TestCase):
                 with self.subTest(name=name, body=body, inode=inode, owner=owner):
                     path = directory / name
                     path.write_text(body)
-                    done = subprocess.run(["bash", "-euo", "pipefail", "-c", script, "witness", str(path), str(inode)],
-                                          env={"PATH": os.environ["PATH"], "WITNESS_OWNER": owner,
-                                               "WITNESS_PATH": str(path)},
-                                          capture_output=True)
-                    self.assertEqual(done.returncode, 0 if selected else 1, done.stderr)
-                    self.assertEqual(done.stdout, b"")
+                    values = list(path.stat())
+                    values[4] = int(owner)
+                    with mock.patch.object(Path, "stat", return_value=os.stat_result(values)):
+                        self.assertEqual(protocol.namespace_dropin(path, inode), selected)
             link = directory / valid_name
             target = directory / "owned-target"
             target.write_text(valid_body)
             link.unlink()
             link.symlink_to(target)
-            done = subprocess.run(["bash", "-euo", "pipefail", "-c", script, "witness", str(link), str(namespace)],
-                                  env={"PATH": os.environ["PATH"], "WITNESS_OWNER": "0", "WITNESS_PATH": str(link)},
-                                  capture_output=True)
-            self.assertEqual(done.returncode, 1, done.stderr)
-            self.assertEqual(done.stdout, b"")
+            self.assertFalse(protocol.namespace_dropin(link, namespace))
 
 
 class NativeEvidenceControls(unittest.TestCase):
@@ -5428,6 +5463,438 @@ class RoutingControls(unittest.TestCase):
                     self.assertEqual(done.returncode == 0, passes, done.stderr)
                     if not passes:
                         self.assertFalse(output.exists(), "refusal published scope outputs")
+
+
+class HostInvocationControls(unittest.TestCase):
+    def authority(self, source="envoy-go-skips"):
+        label = "//packages/envoy/scripts:database_skips_test"
+        original = {"entry": "envoy-go-skips-1", "caller": "envoy-go", "unit": "skips", "leg": 1,
+                    "architecture": "arm64", "workflow": ".github/workflows/ci-job-envoy-go.yaml",
+                    "job": "envoy-go-skips", "matrix": {}, "deadline_minutes": 45, "selected": True,
+                    "groups": [{"configuration": source, "startup_flags": [], "flags": ["--test_timeout=900"],
+                                "run_under": ".github/scripts/go-cpu-exec.py", "command": "test",
+                                "execution": "bazel", "count": 1}]}
+        selected = copy.deepcopy(original)
+        selected["groups"][0]["flags"] += protocol.CONTROLS
+        plan = {"namespace_prototype": {"prototype_only": True, "ownership_proven": False,
+                    "ref": "refs/heads/scratch/infra-8856-own-servers-envoy-go-skips",
+                    "original_configured_unit": original, "original_labels": [label],
+                    "prototype_labels": [label], "execution_controls": protocol.CONTROLS.copy()},
+                "scope": "namespace-prototype", "event": "workflow_dispatch", "selection_complete": True,
+                "outputs": {"planner_failed": "false", "namespace_prototype": "true"}, "entries": [selected]}
+        words = ["test", "--config=ci", "--test_timeout=900", *protocol.CONTROLS,
+                 "--run_under=/checkout/.github/scripts/go-cpu-exec.py --bazel",
+                 "--test_env=GO_CPU_DIR=/runner/go-test-events/cpu", "--test_env=GITHUB_JOB",
+                 "--test_env=GITHUB_ACTION", "--sandbox_writable_path=/runner/go-test-events/cpu",
+                 "--nozip_undeclared_test_outputs", "--build_event_json_file=/private/bep.json",
+                 "--nobuild_event_json_file_path_conversion", "--execution_log_compact_file=/private/log",
+                 "--target_pattern_file=/private/targets"]
+        return plan, words, {"selected": True, "entry": original["entry"], "labels": [label]}
+
+    def test_cpu_wrapper_and_configured_flags_survive_exact_host_admission(self):
+        plan, words, selection = self.authority()
+        admitted = protocol.native_command(words, plan, selection, root="/checkout", runner_temp="/runner")
+        self.assertEqual(admitted["run_under"], ".github/scripts/go-cpu-exec.py")
+        for mutation in (lambda row: row.insert(2, "--test_filter=one"),
+                         lambda row: row.pop(2), lambda row: row.__setitem__(7, "--run_under=/other --bazel")):
+            changed = words.copy()
+            mutation(changed)
+            with self.assertRaises(protocol.Unsupported):
+                protocol.native_command(changed, plan, selection, root="/checkout", runner_temp="/runner")
+
+    def test_changed_executor_scope_ref_or_original_flags_refuses(self):
+        for mutation in (
+                lambda row: row["entries"][0].update(deadline_minutes=46),
+                lambda row: row["namespace_prototype"].update(ref="refs/heads/main"),
+                lambda row: row["namespace_prototype"].update(prototype_labels=["//packages/pi-envoy:bun_test"]),
+                lambda row: row["namespace_prototype"]["original_configured_unit"]["groups"][0].update(flags=[])):
+            plan, words, selection = self.authority()
+            mutation(plan)
+            with self.assertRaises(protocol.Unsupported):
+                protocol.native_command(words, plan, selection, root="/checkout", runner_temp="/runner")
+
+    def test_source_binding_admits_only_named_host_refs(self):
+        env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/scratch/infra-8856-own-servers-sessions-script",
+               "GITHUB_SHA": "1" * 40, "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"}
+        self.assertEqual(protocol.preparation_binding(env, Path("/checkout"), "2" * 64)["ref"], env["GITHUB_REF"])
+        for reference in ("refs/heads/main", env["GITHUB_REF"] + "-extra",
+                          "refs/heads/scratch/infra-8856-own-servers-dispatch-browser-alone"):
+            with self.assertRaises(protocol.Unsupported):
+                protocol.preparation_binding(env | {"GITHUB_REF": reference}, Path("/checkout"), "2" * 64)
+
+
+class HostPreparationControls(unittest.TestCase):
+    def fixture(self, revision, path):
+        if path.endswith("configurations.json"):
+            return json.dumps({"about": "fixture", "configurations": [{
+                "name": "sessions-script", "flags": [], "pattern_sets": [{
+                    "from": "sessions-script/sessions-script", "patterns": ["//scripts/sessions:bun_test"]}],
+                "executor": {"workflow": ".github/workflows/ci-job-sessions-script.yaml", "job": "sessions-script",
+                             "matrix": [{}], "runner": "ubuntu-24.04-arm", "deadline_minutes": 10}}]})
+        if path.endswith("ci-job-sessions-script.yaml"):
+            return """name: sessions
+on: {workflow_call: {}}
+jobs:
+  sessions-script:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    services: {postgres: {image: original-image}}
+    env: {CI: 'true', GITHUB_ACTIONS: 'true', LEGION_TEST_PG_DSN: private-coordinate}
+    steps:
+      - {name: native-setup, run: original-native-command, timeout-minutes: 2}
+      - {run: '.github/scripts/postgres-service-settings.sh postgres'}
+      - uses: ./.github/actions/bazel-test
+        with: {job: sessions-script, unit: sessions-script}
+      - uses: ./.github/actions/ci-ok-report
+"""
+        return """name: CI
+on: {workflow_dispatch: {inputs: {namespace-prototype: {type: boolean, default: false}}}}
+jobs:
+  changes:
+    if: '${{ !github.event.pull_request.draft }}'
+    outputs:
+      bazel_units: '${{ steps.select.outputs.bazel_units }}'
+      sessions_script: '${{ steps.select.outputs.sessions_script }}'
+      unrelated: '${{ steps.select.outputs.unrelated }}'
+    steps:
+      - {id: scope, run: 'test refs/heads/scratch/infra-8856-netns-prototype-85b8b356'}
+  sessions-script:
+    needs: changes
+    if: needs.changes.outputs.sessions_script == 'true'
+    uses: ./.github/workflows/ci-job-sessions-script.yaml
+    with: {ci-ok-changes: '${{ toJSON(needs.changes) }}'}
+  unrelated:
+    uses: other-workflow
+"""
+
+    def test_materializer_keeps_native_executor_and_ci_identity_but_removes_job_service(self):
+        spec = importlib.util.spec_from_file_location("host_prepare", HERE / "pi-netns-prepare-host.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for base_control in (False, True):
+            with self.subTest(base_control=base_control), tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR")) as temporary:
+                root = Path(temporary)
+                (root / ".github/workflows").mkdir(parents=True)
+                (root / ".github/ci").mkdir()
+                with mock.patch.object(module, "original", side_effect=lambda _root, revision, path: self.fixture(revision, path)):
+                    receipt = module.prepare(root, "sessions-script", base_control=base_control)
+                workflow = yaml.safe_load((root / ".github/workflows/ci-job-sessions-script.yaml").read_text())
+                job = workflow["jobs"]["sessions-script"]
+                self.assertEqual((job["runs-on"], job["timeout-minutes"]), ("ubuntu-24.04-arm", 10))
+                self.assertNotIn("services", job)
+                self.assertEqual(job["env"], {"CI": "true", "GITHUB_ACTIONS": "true",
+                                             "CONFIGURED_GROUP": "sessions-script/sessions-script"})
+                self.assertEqual(job["steps"][0], {"name": "native-setup", "run": "original-native-command", "timeout-minutes": 2})
+                self.assertEqual(len(job["steps"]), 2)
+                router = yaml.safe_load((root / ".github/workflows/ci.yaml").read_text())
+                self.assertEqual(set(router["jobs"]), {"changes", "sessions-script"})
+                self.assertEqual(set(router["jobs"]["changes"]["outputs"]), {"bazel_units", "sessions_script"})
+                self.assertEqual(receipt["dispatch_inputs"], {"namespace-prototype": not base_control})
+                flags = json.loads((root / ".github/ci/configurations.json").read_text())["configurations"][0]["flags"]
+                self.assertEqual(flags, ["--nocache_test_results", "--noremote_accept_cached",
+                                         "--noremote_upload_local_results", "--remote_download_outputs=all"] if base_control else [])
+                self.assertFalse(receipt["runtime_exercised"])
+
+
+class HostSpawnControls(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR"))
+        self.addCleanup(self.temporary.cleanup)
+        self.directory = Path(self.temporary.name)
+        self.p = supervisor.Prototype.__new__(supervisor.Prototype)
+        self.p.namespace, self.p.host_ns, self.p.host_mount = 44, 89, (1, 2)
+        self.p.uid, self.p.gid, self.p.groups = 1000, 1000, [1000]
+        self.p.observed, self.p.sample_gaps, self.facts = {}, 0, []
+        self.p.root, self.p.selection_sha256 = self.directory, "5" * 64
+        self.p.env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": protocol.HOST_PREFIX + "daemon-go-legs",
+                      "GITHUB_SHA": "1" * 40, "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"}
+        self.p.fact = lambda kind, **fields: self.facts.append({"kind": kind, **fields})
+        self.p.baselines = {("local", family): {"family": family, "netns": 89,
+            "outcome": "connected" if family == 4 else "rejected", "errno": 0 if family == 4 else errno.ENETUNREACH}
+            for family in (4, 6)}
+        self.p.sandbox_baseline = {"canaries": [self.p.baselines[("local", family)] for family in (4, 6)]}
+        (self.directory / "test.xml").write_text('<testsuites tests="1"><testsuite name="fixture.test.ts" file="fixture.test.ts"><testcase name="case" file="fixture.test.ts" line="1" time="0.1"/></testsuite></testsuites>')
+
+    def evidence(self, label="//scripts:stage1_skeleton_test"):
+        self.p.labels = [label]
+        self.entry = {"prototype_only": True, "ownership_proven": False, "label": label,
+            "pid": 22, "start_ticks": 100, "netns": 44, "uid": 1000, "gid": 1000, "groups": [1000],
+            "argv_sha256": "1" * 64, "env_sha256": "2" * 64, "cwd_sha256": "3" * 64,
+            "mount_namespace_sha256": "7" * 64 if label == "//scripts/sessions:bun_test" else protocol.hashed([1, 2]),
+            "canaries": [{"family": family, "netns": 44, "outcome": "rejected", "errno": errno.ENETUNREACH} for family in (4, 6)]}
+        return [{"id": {"testResult": {"label": label, "run": 1, "shard": 1, "attempt": 1}},
+                 "testResult": {"cachedLocally": False, "executionInfo": {"cachedRemotely": False},
+                                "testActionOutput": [{"name": "test.log", "uri": (self.directory / "test.log").as_uri()}]}}]
+
+    def collect(self, events):
+        (self.directory / "netns-test-entry.json").write_text(json.dumps(self.entry))
+        self.p.host_native_evidence(events)
+
+    def test_actual_local_spawn_requires_positive_before_and_refused_during(self):
+        events = self.evidence()
+        self.collect(events)
+        coverage = [row["coverage"] for row in self.facts if row["kind"] == "outside-control-coverage"]
+        self.assertEqual(coverage, ["positive-before-refused-during", "unproven-ipv6-baseline-unreachable"])
+        self.entry["canaries"][0].update(outcome="connected", errno=0)
+        with self.assertRaisesRegex(protocol.Unsupported, "spawn-canary-not-refused"):
+            self.collect(events)
+
+    def test_linux_sandbox_needs_a_distinct_mount_and_private_network_witness(self):
+        events = self.evidence("//scripts/sessions:bun_test")
+        self.collect(events)
+        self.entry["mount_namespace_sha256"] = protocol.hashed([1, 2])
+        with self.assertRaisesRegex(protocol.Unsupported, "changed-test-spawn-placement"):
+            self.collect(events)
+        self.entry["mount_namespace_sha256"], self.entry["netns"] = "7" * 64, 89
+        with self.assertRaisesRegex(protocol.Unsupported, "changed-test-entry-identity"):
+            self.collect(events)
+
+    def test_cached_missing_and_foreign_target_evidence_refuses(self):
+        events = self.evidence()
+        events[0]["testResult"]["cachedLocally"] = True
+        with self.assertRaisesRegex(protocol.Unsupported, "native-target-not-executed"):
+            self.collect(events)
+        with self.assertRaisesRegex(protocol.Unsupported, "native-target-not-executed"):
+            self.collect([])
+        events[0]["testResult"]["cachedLocally"] = False
+        self.entry["private-extra"] = "/private/value"
+        with self.assertRaises(protocol.Unsupported):
+            self.collect(events)
+        self.assertNotIn("/private/value", json.dumps(self.facts))
+
+    def test_service_projection_keeps_typed_identity_without_private_values(self):
+        row = {"label": "//scripts:stage1_skeleton_test", "service": "postgres", "part": "launch",
+               "pid": 123, "start_ticks": "456", "sha256": "1" * 64, "readiness": "pending",
+               "executable": "/private/postgres", "state_root": "/private/state", "incarnation": "123:456",
+               "endpoint": "127.0.0.1:12345"}
+        projected = protocol.service_receipt_projection(row, row["label"])
+        self.assertEqual((projected["pid"], projected["start_ticks"]), (123, 456))
+        self.assertNotIn("/private/", json.dumps(projected))
+        for key, value in (("pid", True), ("service", "/private/name"), ("sha256", "/private/digest")):
+            with self.subTest(key=key), self.assertRaises(protocol.Unsupported):
+                protocol.service_receipt_projection(row | {key: value}, row["label"])
+
+
+class BrowserLifecycleControls(unittest.TestCase):
+    def test_provider_binding_requires_the_exact_label_source_head_run_and_attempt(self):
+        label = "//packages/dispatch:e2e_embedder"
+        environment = {"TEST_TARGET": label, "GITHUB_SHA": "1" * 40, "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"}
+        entry = {"label": label, "binding": {"head": "1" * 40, "run_id": "123", "run_attempt": "1",
+                 "ref": "refs/heads/scratch/infra-8856-own-servers-dispatch-browser-embedder",
+                 "cwd_sha256": "2" * 64, "selection_sha256": "3" * 64}}
+        self.assertEqual(protocol.validate_provider_binding(entry, environment), entry["binding"])
+        for key, value in (("head", "4" * 40), ("run_id", "124"), ("run_attempt", "2"),
+                           ("ref", "refs/heads/main")):
+            changed = copy.deepcopy(entry)
+            changed["binding"][key] = value
+            with self.subTest(key=key), self.assertRaises(protocol.Unsupported):
+                protocol.validate_provider_binding(changed, environment)
+        with self.assertRaises(protocol.Unsupported):
+            protocol.validate_provider_binding(entry, environment | {"TEST_TARGET": "//packages/dispatch:e2e_chromium_alone"})
+
+    def test_stop_records_require_real_matching_die_and_destroy_events_and_exit_code(self):
+        cid = "a" * 64
+        rows = [{"Type": "container", "Action": action, "Actor": {"ID": cid, "Attributes": attributes}, "timeNano": stamp}
+                for action, attributes, stamp in (("die", {"exitCode": "137"}, 100), ("destroy", {}, 101))]
+        encoded = b"".join(json.dumps(row).encode() + b"\n" for row in rows)
+        self.assertEqual(protocol.container_terminal_events(encoded, cid), (137, 100, 101))
+        for changed in (rows[:1], rows[1:], rows + rows[:1],
+                        [rows[0] | {"Actor": {"ID": "b" * 64, "Attributes": {"exitCode": "137"}}}, rows[1]],
+                        [rows[0] | {"Actor": {"ID": cid, "Attributes": {"exitCode": "/private/value"}}}, rows[1]]):
+            with self.subTest(changed=changed), self.assertRaises(protocol.Unsupported):
+                protocol.container_terminal_events(b"".join(json.dumps(row).encode() + b"\n" for row in changed), cid)
+
+
+    def test_container_recorder_retains_typed_lifecycle_and_hashes_private_configuration(self):
+        cid, image_id = "a" * 64, "sha256:" + "b" * 64
+        image = "example/postgres@sha256:" + "c" * 64
+        binding = {"head": "1" * 40, "run_id": "123", "run_attempt": "1",
+                   "ref": protocol.HOST_PREFIX + "dispatch-browser-embedder",
+                   "cwd_sha256": "2" * 64, "selection_sha256": "3" * 64}
+        entry = {"label": "//packages/dispatch:e2e_embedder", "binding": binding, "netns": 44}
+        inspection = [{"Id": cid, "Name": "/native-container", "Image": image_id,
+                       "Config": {"Image": image, "Env": ["private-configuration-value"]},
+                       "HostConfig": {"NetworkMode": "default"}, "Mounts": [],
+                       "Created": "2026-12-13T01:00:00.000000000Z",
+                       "State": {"Running": True, "Pid": os.getpid(), "StartedAt": "2026-12-13T01:00:01.000000000Z"}}]
+        events = [{"Type": "container", "Action": action, "Actor": {"ID": cid, "Attributes": attributes}, "timeNano": stamp}
+                  for action, attributes, stamp in (("die", {"exitCode": "137"}, 100), ("destroy", {}, 101))]
+
+        def docker(arguments):
+            if arguments[0] == "inspect":
+                return json.dumps(inspection).encode()
+            if arguments[0] == "events":
+                return b"".join(json.dumps(row).encode() + b"\n" for row in events)
+            if arguments[2:] == ["readlink", "/proc/self/ns/net"]:
+                return b"net:[45]\n"
+            return ("d" * 64 + "  /usr/bin/postgres\n").encode()
+
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR")) as temporary:
+            root = Path(temporary)
+            listener = socket.socket(socket.AF_UNIX)
+            self.addCleanup(listener.close)
+            listener.bind(str(root / ".s.PGSQL.5432"))
+            with mock.patch.dict(os.environ, {"TEST_UNDECLARED_OUTPUTS_DIR": str(root)}), \
+                    mock.patch.object(protocol, "provider_context", return_value=entry), \
+                    mock.patch.object(protocol, "local_docker", side_effect=docker):
+                protocol.postgres_lifecycle("launch", "native-container", image, str(root), '["fsync=off"]')
+                protocol.postgres_lifecycle("healthy", "native-container", image, str(root), '["fsync=off"]')
+                with mock.patch.object(protocol, "kernel_start_ticks", return_value=0):
+                    protocol.postgres_lifecycle("remove", "native-container", image, str(root), '["fsync=off"]')
+            paths = list(root.glob("services-lifecycle-postgres-*.jsonl"))
+            self.assertEqual(len(paths), 1)
+            rows = [json.loads(line) for line in paths[0].read_text().splitlines()]
+            self.assertEqual([row["event"] for row in rows], ["create", "start", "readiness", "stop", "remove"])
+            self.assertEqual([row["part"] for row in rows], ["launch", "launch", "healthy", "stop", "stop"])
+            self.assertEqual([row["exit_code"] for row in rows], [None, None, None, 137, 137])
+            self.assertTrue(all(row["binding"] == binding and row["container_id"] == cid for row in rows))
+            self.assertTrue(rows[-1]["original_process_exited"])
+            self.assertTrue(rows[-1]["removed"])
+            self.assertNotIn("private-configuration-value", json.dumps(rows))
+            self.assertTrue(all("ownership_proven" not in row for row in rows))
+
+
+class HostProducerAndClassifierControls(unittest.TestCase):
+    def test_host_capture_refuses_baseline_and_legacy_refs_and_writes_honest_producer_metadata(self):
+        spec = importlib.util.spec_from_file_location("host_capture", HERE / "pi_netns_capture.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for bad_ref in ("refs/heads/scratch/infra-8856-baseline-b1", protocol.REF, "refs/heads/main"):
+            with self.subTest(bad_ref=bad_ref), self.assertRaisesRegex(protocol.Unsupported, "unauthorized-host-capture-ref"):
+                module.require_host_ownership_ref({"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": bad_ref})
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR")) as temporary:
+            temp = Path(temporary)
+            root = temp / "checkout"
+            for rel in (".github/workflows/ci-job-sessions-script.yaml", ".github/ci-images.yaml",
+                        ".github/ci-tools.yaml", ".bazelrc", ".github/workflows/ci.yaml",
+                        ".github/scripts/own-servers-capture.py", ".github/scripts/pi_netns_capture.py",
+                        ".github/scripts/pi_netns_protocol.py", ".github/scripts/pi-netns-prototype.py",
+                        ".github/scripts/bun_test_run.py", ".github/scripts/bun_test_record.py",
+                        "bazel/bun/runner.sh", "scripts/e2e/stage1-skeleton.sh",
+                        "packages/dispatch/e2e/playwright.config.ts"):
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes((HERE / "own-servers-capture.py").read_bytes() if rel.endswith("own-servers-capture.py") else b"fixture\n")
+            event_path = temp / "event.json"
+            event_path.write_text(json.dumps({"inputs": {"namespace-prototype": True}}))
+            out = temp / "pre-test"
+            env = {
+                "PATH": os.environ["PATH"], "GITHUB_EVENT_NAME": "workflow_dispatch",
+                "GITHUB_REF": protocol.HOST_PREFIX + "sessions-script",
+                "GITHUB_SHA": "a" * 40, "GITHUB_RUN_ID": "999", "GITHUB_RUN_ATTEMPT": "1",
+                "GITHUB_JOB": "sessions-script", "GITHUB_ACTION": "run", "GITHUB_WORKSPACE": str(root),
+                "RUNNER_TEMP": str(temp), "RUNNER_OS": "Linux", "RUNNER_ARCH": "ARM64",
+                "GITHUB_EVENT_PATH": str(event_path), "LEGION_TEST_RUNTIME_ID": "rt-id",
+                "SECRET_VALUE": "private-must-not-appear",
+            }
+            fake_checkout = mock.Mock()
+            fake_checkout.expand.return_value = ["--test_env=SECRET_VALUE", "--test_strategy=linux-sandbox"]
+            fake_reader = mock.Mock(Checkout=mock.Mock(return_value=fake_checkout))
+            capture, _ = module.load_frozen_capture()
+            args = mock.Mock(expected=str(HERE / "own-servers-targets.json"), root=str(root), out=str(out),
+                             workflow=".github/workflows/ci-job-sessions-script.yaml", targets=None,
+                             bazel="bazel", bazel_command="test", startup_flag=[], skip_aquery=True,
+                             flags=["--", "--test_strategy=linux-sandbox"])
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(module, "load_frozen_capture", return_value=(capture, module.FROZEN_CAPTURE_SHA256)), \
+                    mock.patch.object(capture, "coverage", return_value=fake_reader), \
+                    mock.patch.object(capture, "git_fact", return_value={"exit": 0}), \
+                    mock.patch.object(module.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=b"ok", stderr=b"")):
+                self.assertEqual(module.write_metadata(args), 0)
+            metadata_path = out / "metadata.json"
+            self.assertEqual(metadata_path.stat().st_mode & 0o777, 0o600)
+            receipt = json.loads(metadata_path.read_text())
+            self.assertEqual(receipt["schema"], 2)
+            self.assertEqual(receipt["evidence_scope"], "ownership-rehearsal")
+            self.assertIs(receipt["capture_metadata_invoked"], False)
+            self.assertEqual(receipt["preparation_base"], "a" * 40)
+            self.assertEqual(receipt["encoder_library_basis"], "449fbfe9a056ab3d513a3bc5388ada8561d7f325")
+            self.assertEqual(receipt["producer"]["name"], "infra-8856-host-ownership")
+            self.assertEqual(receipt["producer"]["version"], 1)
+            self.assertEqual(receipt["producer"]["frozen_library_sha256"], module.FROZEN_CAPTURE_SHA256)
+            self.assertNotIn("private-must-not-appear", metadata_path.read_text())
+
+    def test_recorded_bun_writes_raw_sidecars_and_schema1_ownership_marker(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR")) as temporary:
+            temp = Path(temporary)
+            fake_bun = temp / "bun"
+            fake_bun.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "out = [a.split('=', 1)[1] for a in sys.argv[1:] if a.startswith('--reporter-outfile=')][0]\n"
+                "open(out, 'w').write('<testsuites tests=\"1\"><testsuite name=\"s.test.ts\" file=\"s.test.ts\">"
+                "<testcase name=\"ok\" file=\"s.test.ts\" line=\"1\" time=\"0.01\"/></testsuite></testsuites>\\n')\n"
+            )
+            fake_bun.chmod(0o700)
+            outputs = temp / "outputs"
+            outputs.mkdir()
+            xml_out = temp / "bazel-test.xml"
+            env = {"PATH": os.environ["PATH"], "TEST_UNDECLARED_OUTPUTS_DIR": str(outputs),
+                   "XML_OUTPUT_FILE": str(xml_out), "TEST_RUN_NUMBER": "1", "TEST_ATTEMPT": "1"}
+            witness = {"netns": 44}
+            status = protocol.run_recorded_bun(
+                [str(fake_bun), "test", "s.test.ts"], "scripts/sessions", "//scripts/sessions:bun_test",
+                witness, "9" * 64, env)
+            self.assertEqual(status, 0)
+            report = outputs / "bun/scripts/sessions/test.xml"
+            ownership = outputs / "bun/scripts/sessions/test.xml.ownership.json"
+            self.assertTrue(report.is_file() and xml_out.is_file())
+            self.assertEqual(ownership.stat().st_mode & 0o777, 0o600)
+            self.assertIn("test s.test.ts", (outputs / "bun/scripts/sessions/test.xml.run").read_text())
+            marker = json.loads(ownership.read_text())
+            self.assertEqual(set(marker), {
+                "schema", "producer", "label", "test_entry_sha256", "netns", "coordinates",
+                "started_ns", "ended_ns", "native_argv", "executed_argv", "report_sha256",
+                "raw_marker_sha256", "exit_sha256", "pattern_sha256", "recorder_sha256", "helper_sha256"})
+            self.assertEqual(marker["schema"], 1)
+            self.assertEqual(marker["producer"]["name"], "infra-8856-host-ownership")
+            self.assertEqual(marker["coordinates"], {"run_number": "1", "shard_index": None,
+                                                     "total_shards": None, "test_attempt": "1"})
+            self.assertIsNone(marker["pattern_sha256"])
+            self.assertEqual(marker["report_sha256"], hashlib.sha256(report.read_bytes()).hexdigest())
+            with self.assertRaisesRegex(protocol.Unsupported, "invalid-bazel-coordinate"):
+                protocol.observed_coordinate({"TEST_SHARD_INDEX": "bad"}, "TEST_SHARD_INDEX")
+            with self.assertRaisesRegex(protocol.Unsupported, "unsafe-bun-report-directory"):
+                protocol.run_recorded_bun([str(fake_bun), "test"], "../escape", "//scripts/sessions:bun_test",
+                                          witness, "9" * 64, env)
+
+    def test_restoration_classifier_inputs_stay_private_0600_with_hashed_report_pointer(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR") or os.environ.get("TMPDIR")) as temporary:
+            temp = Path(temporary)
+            p = supervisor.Prototype.__new__(supervisor.Prototype)
+            p.directory, p.out = temp / "private", temp / "public"
+            p.directory.mkdir(mode=0o700)
+            p.out.mkdir()
+            p.root, p.selection_sha256, p.mutated, p.canary_activity_started = temp, "5" * 64, True, True
+            p.env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": protocol.HOST_PREFIX + "sessions-script",
+                     "GITHUB_SHA": "1" * 40, "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"}
+            p.report = {}
+            links = [{"ifindex": 1, "ifname": "lo", "flags": ["UP"], "mtu": 65536, "master": None,
+                      "address": None, "addresses": []}]
+            routes = [{"dst": "127.0.0.0/8", "dev": "lo", "table": "local"}]
+            obj_summary = {"containers": [], "container_config": {}, "networks": [], "volumes": [],
+                           "network_config": "a" * 64, "volume_config": "b" * 64}
+            obj_raw = {"container": [], "network": [], "volume": [], "container_inventory": [],
+                       "network_inventory": [], "volume_inventory": []}
+            p.interface_snapshots = {protocol.hashed(links): links}
+            p.route_snapshots = {protocol.hashed(routes): routes}
+            p.object_snapshots = {protocol.hashed(obj_summary): obj_raw}
+            snapshot = {"host": {"interfaces": protocol.hashed(links), "routes4": protocol.hashed(routes),
+                                 "routes6": protocol.hashed(routes)}, "objects": obj_summary}
+            p.before = snapshot
+            p.retain_restoration_classifier_inputs(snapshot)
+            private = p.directory / "restoration-classifier-inputs.json"
+            self.assertTrue(private.is_file())
+            self.assertFalse((p.out / "restoration-classifier-inputs.json").exists())
+            self.assertEqual(private.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(p.report["restoration_classifier_input_sha256"], protocol.hashed(private.read_bytes()))
+            self.assertNotIn("restoration-classifier-inputs.json", json.dumps(p.report))
+            data = json.loads(private.read_text())
+            self.assertEqual((data["schema"], data["before"]["host"]["interfaces"]), (1, links))
+            p.object_snapshots = {}
+            with self.assertRaisesRegex(protocol.Unsupported, "missing-restoration-classifier-inputs"):
+                p.retain_restoration_classifier_inputs(snapshot)
 
 
 if __name__ == "__main__":

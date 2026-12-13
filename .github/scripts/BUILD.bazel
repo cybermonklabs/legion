@@ -1390,15 +1390,39 @@ exports_files(
         "//bazel:__pkg__",
     ],
 )
+exports_files(
+    [
+        "own-servers-capture.py",
+        "own-servers-targets.json",
+        "pi_netns_capture.py",
+        "pi_netns_protocol.py",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+harness_test(
+    name = "pi_netns_spawn_canary",
+    src = "pi-netns-spawn-canary.sh",
+    data = ["pi_netns_protocol.py"],
+    tags = ["requires-network"],
+)
+
 filegroup(
     name = "pi_netns_prototype_sources",
     srcs = [
         "bun_test_record.py",
         "bun_test_run.py",
         "check-private-names.sh",
+        "own-servers-capture.py",
+        "own-servers-targets.json",
+        "pi_netns_capture.py",
+        "pi-netns-prepare-host.py",
+        "pi-netns-spawn-canary.sh",
         "pi-netns-prototype.py",
         "pi_netns_protocol.py",
+        "pi_netns_prototype_test.py",
         "pi_netns_systemd.py",
+        "workflow_paths.py",
     ],
     visibility = ["//.github/ci/jobs:__pkg__"],
 )

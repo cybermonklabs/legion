@@ -1813,3 +1813,16 @@ and builds no `web/dist` to serve. `stub.declared` is that answer, and `holdsStu
 in `webServer` (`e2e/playwright.config.ts`) is built on the same one, so a server can never start for a project this list leaves
 out, nor a project be declared with no server to answer it.
 Both visual projects (`visualProjects`) are declared in every run, as the paragraph of `visualProjects` says.
+
+## Scratch host PostgreSQL receipts
+
+The namespace rehearsal can record the existing image provider's lifecycle for the multiprocess, embedder and ask-card Bazel labels.
+The hook is off without that label's source/run-bound namespace entry receipt.
+It changes no Docker argument, image, user, server setting, readiness query or native timeout.
+Its recorder inspects the actual container and reads its namespace and PostgreSQL executable bytes from inside it.
+Create and start observations follow the existing compound `docker run` and retain the daemon's actual creation and start timestamps.
+Readiness follows the provider's existing SQL and extension checks.
+Stop and removal observations require matching Docker `die` and `destroy` events, their real exit code, and the original process incarnation's exit.
+The private `services-lifecycle-postgres-<container-name-hash>.jsonl` files retain typed identities and hashes of endpoints, state, settings and configuration.
+The namespace report exports those typed records and their original-row hashes; native logs and execution records remain private.
+These receipts are observations, not an ownership or native-case verdict.

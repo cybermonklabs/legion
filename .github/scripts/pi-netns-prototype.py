@@ -34,17 +34,18 @@ from urllib.parse import unquote, urlparse
 
 sys.dont_write_bytecode = True
 from pi_netns_protocol import (CANARY_COMMAND, CANARY_ENTRYPOINT, CANARY_IDENTITY_FIELDS, CANARY_OWNER_LABEL,
-                               CONTROLS, ENDPOINTS, LABEL, REF, HeldProcess, Unsupported,
-                               baseline_state, bazel_client_identity, bazel_preparation_comparison, bazel_server_state,
+                               CONTROLS, ENDPOINTS, LABEL, REF, SANDBOX_FLAGS, SANDBOX_LABELS, HeldProcess, Unsupported,
+                               authorized_ref, baseline_state, bazel_client_identity, bazel_preparation_comparison, bazel_server_state,
                                canary_component_hashes, canary_configuration, canary_identity,
                                canary_runtime_changes, canary_start_error, canary_state,
                                check_links, check_routes, control_coverage,
-                               docker_bridge_interfaces, firewall_configuration_bytes, firewall_rules,
+                               docker_bridge_interfaces, evidence_directory, firewall_configuration_bytes, firewall_rules,
                                firewall_state, hashed, hashed_leaves, changed_hash_leaves,
                                interface_changes, interface_projection, lifecycle_rows, live, loopback,
                                native_command, object_changes, predefined_bridge_replacement, preparation_binding,
-                               process, process_namespaces, read_bazel_preparation, require, route_changes, tcp,
-                               tiny_contract, validate_bazel_preparation)
+                               original_environment, process, process_namespaces, read_bazel_preparation, require, route_changes,
+                               service_receipt_projection, tcp,
+                               tiny_contract, validate_bazel_preparation, validate_spawn_witness)
 from pi_netns_systemd import (SERVICES, configuration_comparison, file_evidence, file_identity,
                               native_unit, service_projection)
 
@@ -144,7 +145,7 @@ def file_hash(path):
             size += len(block)
 
 
-def preload_files(graph, execution_root, report, *, configuration_checksum=None):
+def preload_files(graph, execution_root, report, *, configuration_checksum=None, labels=(LABEL,)):
     """Hash Bazel 8's public TestRunner input mapping without traversing compile outputs.
 
     A Middleman's SymlinkTree and SourceSymlinkManifest declare its runfiles mapping.
@@ -167,11 +168,12 @@ def preload_files(graph, execution_root, report, *, configuration_checksum=None)
             require(number not in producers, "ambiguous-configured-input-producer")
             producers[number] = action
     selected = [action for action in graph["actions"] if action["mnemonic"] == "TestRunner"
-                and targets[action["targetId"]]["label"] == LABEL
+                and targets[action["targetId"]]["label"] in labels
                 and not configurations[action["configurationId"]].get("isTool", False)
                 and (configuration_checksum is None or
                      configurations[action["configurationId"]]["checksum"] == configuration_checksum)]
-    require(bool(selected) and len({action["configurationId"] for action in selected}) == 1,
+    require(bool(selected) and len({action["configurationId"] for action in selected}) == 1 and
+            {targets[action["targetId"]]["label"] for action in selected} == set(labels),
             "ambiguous-configured-test-actions")
     require(not any(action.get("discoversInputs", False) for action in selected),
             "discovering-configured-test-inputs")
@@ -400,20 +402,10 @@ def syscall(name, *args):
     require(getattr(LIBC, name)(*args) == 0, "namespace-syscall-unavailable")
 
 
-def original_environment():
-    # Python can coerce the C locale in os.environ. Preserve the kernel's
-    # pre-interpreter environment instead, including byte-valued strings.
-    result = {}
-    for value in Path("/proc/self/environ").read_bytes().split(b"\0"):
-        if value:
-            key, content = os.fsdecode(value).split("=", 1)
-            require(key not in result, "duplicate-native-environment-name")
-            result[key] = content
-    return result
 
 
 def launch(words):
-    require(os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and os.environ.get("GITHUB_REF") == REF,
+    require(os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and authorized_ref(os.environ.get("GITHUB_REF")),
             "unauthorized-prototype-ref")
     require(not any(name in os.environ for name in ("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL")),
             "credential-carrier-present")
@@ -423,8 +415,11 @@ def launch(words):
                "cwd": str(Path.cwd()), "bazel": shutil.which("bazel"), "argv": words,
                "launcher": process(os.getpid())}
     bep = [word.partition("=")[2] for word in words if word.startswith("--build_event_json_file=")]
-    require(len(bep) == 1 and Path(bep[0]).parent ==
-            Path(os.environ["RUNNER_TEMP"]) / "bazel-test/pi-envoy-pi-envoy-1", "unsafe-native-evidence")
+    require(len(bep) == 1 and Path(bep[0]).is_absolute(), "unsafe-native-evidence")
+    out = Path(bep[0]).parent
+    plan = json.loads((Path(os.environ["RUNNER_TEMP"]) / "configured-plan/configured-plan.json").read_text())
+    selected = json.loads((out / "selection.json").read_text())
+    require(out == evidence_directory(os.environ, plan, selected), "unsafe-native-evidence")
     receipt = Path(bep[0]).parent / ".host-bazel-preparation.json"
     context["host_bazel_preparation"] = read_bazel_preparation(receipt, os.getuid())
     scratch = Path(tempfile.mkdtemp(prefix="pi-netns-private-", dir=os.environ["RUNNER_TEMP"]))
@@ -460,6 +455,8 @@ class Prototype:
         self.words = self.context["argv"]
         self.bazel = self.context["bazel"]
         require(self.bazel is not None and Path(self.bazel).is_absolute(), "missing-native-bazel")
+        self.host_rehearsal = False
+        self.binding = None
         self.cancelled = None
         self.restoring = False
         self.restored = False
@@ -545,10 +542,11 @@ class Prototype:
             os.chown(temporary, self.uid, self.gid)
             os.replace(temporary, path)
 
-    def retain_firewall(self, raw, family, snapshot):
-        phase = "cleanup" if self.restoring else {
-            "preflight": "baseline", "untouched-comparison": "untouched",
-            "service-transition": "pre-transition", "confined-verification": "confined"}[self.report["phase"]]
+    def retain_firewall(self, raw, family, snapshot, *, phase=None):
+        if phase is None:
+            phase = "cleanup" if self.restoring else {
+                "preflight": "baseline", "untouched-comparison": "untouched",
+                "service-transition": "pre-transition", "confined-verification": "confined"}[self.report["phase"]]
         parsed = firewall_state(raw)
         metadata = {"snapshot": snapshot, "phase": phase, "family": family,
                     "bytes": len(raw), "sha256": hashed(raw)}
@@ -977,7 +975,7 @@ class Prototype:
         return found
 
     def preflight(self):
-        require(self.env.get("GITHUB_REF") == REF and self.env.get("GITHUB_EVENT_NAME") == "workflow_dispatch", "unauthorized-prototype-ref")
+        require(authorized_ref(self.env.get("GITHUB_REF")) and self.env.get("GITHUB_EVENT_NAME") == "workflow_dispatch", "unauthorized-prototype-ref")
         bep = [word.partition("=")[2] for word in self.words if word.startswith("--build_event_json_file=")]
         require(len(bep) == 1 and Path(bep[0]).is_absolute(), "missing-native-evidence")
         self.out = Path(bep[0]).parent
@@ -986,23 +984,34 @@ class Prototype:
         plan = json.loads(plan_path.read_text())
         selection = json.loads((self.out / "selection.json").read_text())
         invocation = json.loads((self.out / "invocation.json").read_text())
-        group = native_command(self.words, plan, selection)
+        group = native_command(self.words, plan, selection, root=str(self.root), runner_temp=self.env["RUNNER_TEMP"])
+        require(plan["namespace_prototype"]["ref"] == self.env["GITHUB_REF"] and
+                self.out == evidence_directory(self.env, plan, selection), "wrong-native-source")
+        self.labels = selection["labels"]
+        self.native_group = group
+        self.host_rehearsal = self.env["GITHUB_REF"] != REF
+        self.workflow_path = invocation["workflow"]
         require(selection["selection"] == file_hash(plan_path)[0] == invocation["plan_sha256"] and
                 plan["head"] == invocation["head"] == self.env["GITHUB_SHA"] and
                 plan["run_id"] == invocation["run_id"] == self.env["GITHUB_RUN_ID"] and
                 plan["run_attempt"] == invocation["run_attempt"] == self.env["GITHUB_RUN_ATTEMPT"], "wrong-run-identity")
         labels = Path(self.words[-1].partition("=")[2])
-        require(labels.read_text() == LABEL + "\n" and file_hash(labels)[0] == group["labels_sha256"], "changed-native-labels")
+        require(labels.read_text() == "".join(label + "\n" for label in self.labels) and
+                file_hash(labels)[0] == group["labels_sha256"], "changed-native-labels")
         self.selection_sha256 = selection["selection"]
+        self.binding = preparation_binding(self.env, self.root, self.selection_sha256)
         self.host_ns = Path("/proc/self/ns/net").stat().st_ino
         mount = Path("/proc/self/ns/mnt").stat()
         self.host_mount = (mount.st_dev, mount.st_ino)
         self.runner_before = self.runner()
-        self.fact("source", head=self.env["GITHUB_SHA"], ref=REF, run_id=int(self.env["GITHUB_RUN_ID"]),
+        self.fact("runner-control", phase="before", processes=self.runner_before)
+        self.fact("source", head=self.env["GITHUB_SHA"], ref=self.env["GITHUB_REF"], run_id=int(self.env["GITHUB_RUN_ID"]),
                   attempt=int(self.env["GITHUB_RUN_ATTEMPT"]), selection_sha256=selection["selection"],
                   argv_sha256=hashed(self.words), env_sha256=hashed(self.env), cwd_sha256=hashed(str(self.root)),
                   uid=self.uid, gid=self.gid, groups=self.groups, controls=CONTROLS,
-                  source_resolution="numeric-loopback-fixtures-no-demonstrated-localhost-lookup",
+                  host_mount_namespace_sha256=hashed(list(self.host_mount)),
+                  source_resolution=("native-case-and-resolver-reader-required" if self.host_rehearsal else
+                                     "numeric-loopback-fixtures-no-demonstrated-localhost-lookup"),
                   fake_fixture_names_are_not_allowlisted=True)
         require(not self.env.get("DOCKER_HOST") and not self.env.get("DOCKER_CONTEXT"), "nondefault-existing-engine")
         endpoint = self.document(["docker", "context", "inspect"])[0]["Endpoints"]["docker"]["Host"]
@@ -1092,6 +1101,9 @@ class Prototype:
         self.fact("preload-operation", operation="image-helper", state="started")
         image, settings = self.prepare_image()
         self.fact("preload-operation", operation="image-helper", state="completed")
+        if getattr(self, "host_rehearsal", False):
+            with self.operation("pretest-metadata"):
+                self.capture_pretest_metadata()
         build = ["build", *self.words[1:]]
         for i, word in enumerate(build):
             for name in ("--build_event_json_file", "--execution_log_compact_file"):
@@ -1102,15 +1114,18 @@ class Prototype:
         self.fact("preload-operation", operation="root-build", state="completed")
         execution_root = Path(self.text([self.bazel, "info", "execution_root"], user=True))
         self.fact("preload-operation", operation="configured-input-query", state="started")
-        graph = self.document([self.bazel, "aquery", *self.words[1:7], "--include_file_write_contents",
+        graph = self.document([self.bazel, "aquery", *self.words[1:-4], "--include_file_write_contents",
                                "--include_artifacts", "--include_pruned_inputs=false", "--output=jsonproto",
-                               "deps(" + LABEL + ")"], user=True, seconds=120)
+                               "deps(set(" + " ".join(self.labels) + "))"], user=True, seconds=120)
+        (self.directory / "configured-inputs.json").write_text(json.dumps(graph, sort_keys=True) + "\n")
         self.fact("preload-operation", operation="configured-input-query", state="completed")
         self.fact("preload-operation", operation="input-hash", state="started")
-        inventory = preload_files(graph, execution_root, self.report)
+        inventory = preload_files(graph, execution_root, self.report, labels=self.labels)
         self.fact("preload-operation", operation="input-hash", state="completed")
         self.fact("preloaded", **inventory,
                   image_id_sha256=hashed(self.image_id), image_sha256=hashed(image), settings_sha256=hashed(settings))
+        if SANDBOX_LABELS.intersection(self.labels):
+            self.sandbox_before()
         self.old_server = HeldProcess(int(self.text([self.bazel, "info", "server_pid"], user=True)))
         self.fact("preload-operation", operation="bazel-shutdown", state="started")
         self.run([self.bazel, "shutdown"], user=True, seconds=30)
@@ -1119,6 +1134,152 @@ class Prototype:
         self.fact("preload-operation", operation="bazel-shutdown", state="completed")
         self.outside_controls("before")
         self.dns("before")
+
+    def capture_pretest_metadata(self):
+        pretest = self.out / "pre-test"
+        command = [sys.executable, "-B", str(HERE / "pi_netns_capture.py"),
+                   "--expected", str(HERE / "own-servers-targets.json"),
+                   "--root", str(self.root), "--out", str(pretest),
+                   "--workflow", self.workflow_path, "--targets", str(self.out / "targets.txt"),
+                   "--bazel", self.bazel]
+        for flag in self.native_group.get("startup_flags", []):
+            command.extend(["--startup-flag", flag])
+        command.append("--")
+        command.extend(self.native_group["flags"])
+        self.run(command, user=True, seconds=120)
+        metadata_path, aquery_path = pretest / "metadata.json", pretest / "aquery.json"
+        require(metadata_path.is_file() and aquery_path.is_file(), "missing-pretest-metadata")
+        self.fact("pretest-metadata", metadata_sha256=file_hash(metadata_path)[0],
+                  aquery_sha256=file_hash(aquery_path)[0])
+
+    def retain_restoration_classifier_inputs(self, after):
+        before_host, after_host = self.before.get("host", {}), after.get("host", {})
+        before_objects, after_objects = self.before.get("objects", {}), after.get("objects", {})
+        require(all(key in before_host and key in after_host for key in ("interfaces", "routes4", "routes6")),
+                "missing-restoration-classifier-inputs")
+        before_raw = {
+            "host": {
+                "interfaces": self.interface_snapshots.get(before_host["interfaces"]),
+                "routes4": self.route_snapshots.get(before_host["routes4"]),
+                "routes6": self.route_snapshots.get(before_host["routes6"]),
+            },
+            "objects_projection": before_objects,
+            "objects_raw": self.object_snapshots.get(hashed(before_objects)),
+        }
+        after_raw = {
+            "host": {
+                "interfaces": self.interface_snapshots.get(after_host["interfaces"]),
+                "routes4": self.route_snapshots.get(after_host["routes4"]),
+                "routes6": self.route_snapshots.get(after_host["routes6"]),
+            },
+            "objects_projection": after_objects,
+            "objects_raw": self.object_snapshots.get(hashed(after_objects)),
+        }
+        require(all(value is not None for side in (before_raw, after_raw)
+                    for value in (*side["host"].values(), side["objects_raw"])),
+                "missing-restoration-classifier-inputs")
+        document = {
+            "schema": 1,
+            "binding": preparation_binding(self.env, self.root, self.selection_sha256),
+            "classifier_provenance": {
+                "protocol_sha256": file_hash(Path(require.__code__.co_filename))[0],
+                "systemd_sha256": file_hash(Path(native_unit.__code__.co_filename))[0],
+                "supervisor_sha256": file_hash(Path(__file__))[0],
+            },
+            "strict_host_context": {
+                "mutated": self.mutated,
+                "canary_activity_started": self.canary_activity_started,
+            },
+            "before": before_raw,
+            "after": after_raw,
+        }
+        encoded = (json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+        require(len(encoded) <= 16 * 1024 * 1024, "oversized-restoration-classifier-inputs")
+        path = self.directory / "restoration-classifier-inputs.json"
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, "wb") as output:
+            output.write(encoded)
+        if os.geteuid() == 0 and getattr(self, "uid", None) is not None:
+            os.chown(path, self.uid, self.gid)
+        self.report["restoration_classifier_input_sha256"] = hashed(encoded)
+
+    def sandbox_before(self):
+        directory = self.directory / "sandbox-baseline"
+        directory.mkdir()
+        self.run([self.bazel, "test", "--config=ci", *CONTROLS, *SANDBOX_FLAGS,
+                  "--nozip_undeclared_test_outputs", "--build_event_json_file=" + str(directory / "bep.json"),
+                  "--nobuild_event_json_file_path_conversion", "//.github/scripts:pi_netns_spawn_canary"],
+                 user=True, seconds=120)
+        events = [json.loads(line) for line in (directory / "bep.json").read_text().splitlines()]
+        require(events and events[-1].get("lastMessage") is True and
+                not any("aborted" in row for row in events), "incomplete-sandbox-baseline")
+        results = [row["testResult"] for row in events if
+                   row.get("id", {}).get("testResult", {}).get("label") == "//.github/scripts:pi_netns_spawn_canary"]
+        require(len(results) == 1 and not results[0].get("cachedLocally", False) and
+                not results[0].get("executionInfo", {}).get("cachedRemotely", False), "sandbox-baseline-not-executed")
+        logs = [row["uri"] for row in results[0]["testActionOutput"] if row["name"] == "test.log"]
+        require(len(logs) == 1 and urlparse(logs[0]).scheme == "file", "missing-sandbox-baseline")
+        outputs = list(Path(unquote(urlparse(logs[0]).path)).parent.rglob("netns-spawn-canary.json"))
+        require(len(outputs) == 1, "missing-sandbox-baseline")
+        witness = json.loads(outputs[0].read_text())
+        validate_spawn_witness(witness)
+        require(witness["netns"] == self.host_ns and witness["mount_namespace_sha256"] != hashed(list(self.host_mount)) and
+                witness["uid"] == self.uid and witness["gid"] == self.gid and
+                sorted(witness["groups"]) == sorted(self.groups), "sandbox-baseline-wrong-placement")
+        require([row["family"] for row in witness["canaries"]] == [4, 6] and
+                baseline_state(witness["canaries"][0]) == "connected" and
+                baseline_state(witness["canaries"][1]) in ("connected", "ipv6-unreachable-enetunreach") and
+                all(row["netns"] == self.host_ns for row in witness["canaries"]), "sandbox-baseline-unknown")
+        self.sandbox_baseline = witness
+        self.fact("sandbox-baseline", **witness)
+
+    def host_native_evidence(self, events):
+        results = [(row["id"]["testResult"], row["testResult"]) for row in events
+                   if "testResult" in row.get("id", {})]
+        require(sorted(identity["label"] for identity, _ in results) == sorted(self.labels),
+                "native-target-not-executed")
+        for identity, result in results:
+            label = identity["label"]
+            require(not result.get("cachedLocally", False) and
+                    not result.get("executionInfo", {}).get("cachedRemotely", False), "native-target-not-executed")
+            logs = [row["uri"] for row in result["testActionOutput"] if row["name"] == "test.log"]
+            require(len(logs) == 1 and urlparse(logs[0]).scheme == "file", "missing-native-log")
+            directory = Path(unquote(urlparse(logs[0]).path)).parent
+            paths = list(directory.rglob("netns-test-entry.json"))
+            require(len(paths) == 1, "missing-actual-test-entry")
+            entry = json.loads(paths[0].read_text())
+            require(entry.get("label") == label and entry.get("prototype_only") is True and
+                    entry.get("ownership_proven") is False and entry.get("netns") == self.namespace and
+                    entry.get("uid") == self.uid and entry.get("gid") == self.gid and
+                    sorted(entry.get("groups", [])) == sorted(self.groups), "changed-test-entry-identity")
+            validate_spawn_witness(entry, native=True)
+            sandbox = label in SANDBOX_LABELS
+            require((entry["mount_namespace_sha256"] != hashed(list(self.host_mount))) == sandbox,
+                    "changed-test-spawn-placement")
+            before = self.sandbox_baseline["canaries"] if sandbox else [
+                self.baselines[("local", family)] for family in (4, 6)]
+            require([row["family"] for row in entry["canaries"]] == [4, 6], "missing-spawn-canary")
+            for old, current in zip(before, entry["canaries"]):
+                coverage = control_coverage(old, current)
+                require(current.get("netns") == self.namespace and coverage != "unknown", "spawn-canary-not-refused")
+                self.fact("outside-control-coverage", mode="linux-sandbox" if sandbox else "local-test",
+                          label=label, family=current["family"], coverage=coverage,
+                          positive_before_refused_during=coverage == "positive-before-refused-during")
+            self.fact("actual-test-entry", **entry)
+            records = []
+            for path in directory.rglob("services-lifecycle*.jsonl"):
+                for line in path.read_text().splitlines():
+                    records.append(service_receipt_projection(json.loads(line), label))
+            self.fact("native-services", label=label, records=records,
+                      binding=preparation_binding(self.env, self.root, self.selection_sha256),
+                      validation="existing-ownership-reader-required")
+            self.fact("native-output-evidence", label=label, identity=identity,
+                      test_xml_sha256=file_hash(directory / "test.xml")[0],
+                      native_case_validation="existing-native-readers-required")
+            if ":bun_test" in label:
+                self.record_native_cases(directory, label)
+        self.fact("native-descendant-samples", processes=list(self.observed.values()), every_process_observed=False,
+                  observed_read_gaps=self.sample_gaps, unobserved_short_lived_processes="unknown")
 
     def quiesce_prepared_bazel(self):
         receipt = self.context["host_bazel_preparation"]
@@ -1249,6 +1410,9 @@ class Prototype:
         require(self.bridge == "docker0", "unsupported-existing-bridge")
         self.subnets = [r["Subnet"] for r in bridge["IPAM"]["Config"] if r.get("Subnet")]
         require(bool(self.subnets), "missing-private-bridge")
+        self.fact("private-service-networks", bridge=self.bridge,
+                  subnet_sha256s=[hashed(subnet) for subnet in self.subnets],
+                  network_id_sha256=hashed(bridge["Id"]), configuration_sha256=hashed(bridge))
         for family, binary in ((4, "iptables"), (6, "ip6tables")):
             for hook, rules in firewall_rules(family, self.bridge, self.subnets).items():
                 chain = "PI_NETNS_" + hook
@@ -1300,7 +1464,13 @@ class Prototype:
                 self.fact("supplementary-counters", family=4 if binary == "iptables" else 6, hook=hook,
                           counters=[[int(v) for v in r] for r in rows], zero_does_not_prove_blocking=True)
         for family, binary in ((4, "iptables-save"), (6, "ip6tables-save")):
-            parsed = firewall_state(self.run([binary, "-c"])[1])
+            raw = self.run([binary, "-c"])[1]
+            phase = self.report.get("phase")
+            capture = phase == "native-command" or (
+                phase == "service-transition" and not any(
+                    row["phase"] == "confined" and row["family"] == family for row in self.firewall_snapshots))
+            parsed = (self.retain_firewall(raw, family, len(self.firewall_snapshots), phase="confined")
+                      if capture else firewall_state(raw))
             self.fact("enforcement-counters", family=family, configuration_sha256=hashed(parsed["configuration"]),
                       counters=parsed["counters"], zero_does_not_prove_blocking=True)
 
@@ -1644,6 +1814,9 @@ class Prototype:
         self.report["native_evidence_read"] = True
         events = [json.loads(line) for line in (self.out / "bep.json").read_text().splitlines()]
         require(events and events[-1].get("lastMessage") is True and not any("aborted" in e for e in events), "incomplete-native-bep")
+        if getattr(self, "host_rehearsal", False):
+            self.host_native_evidence(events)
+            return
         results = [e["testResult"] for e in events if e.get("id", {}).get("testResult", {}).get("label") == LABEL]
         require(len(results) == 1 and results[0].get("cachedLocally", False) is False and
                 results[0].get("executionInfo", {}).get("cachedRemotely", False) is False, "native-target-not-executed")
@@ -1655,9 +1828,12 @@ class Prototype:
         entry = json.loads(entries[0].read_text())
         require(entry["netns"] == self.namespace and entry["uid"] == self.uid and entry["gid"] == self.gid and
                 sorted(entry["groups"]) == sorted(self.groups), "changed-test-entry-identity")
-        require(set(entry) == {"prototype_only", "ownership_proven", "pid", "start_ticks", "netns", "uid", "gid", "groups",
-                               "argv_sha256", "env_sha256", "cwd_sha256"} and entry["prototype_only"] is True and
-                entry["ownership_proven"] is False and
+        require(set(entry) in (
+                    {"prototype_only", "ownership_proven", "pid", "start_ticks", "netns", "uid", "gid", "groups",
+                     "argv_sha256", "env_sha256", "cwd_sha256"},
+                    {"prototype_only", "ownership_proven", "pid", "start_ticks", "netns", "uid", "gid", "groups",
+                     "argv_sha256", "env_sha256", "cwd_sha256", "label", "mount_namespace_sha256", "canaries"}) and
+                entry["prototype_only"] is True and entry["ownership_proven"] is False and
                 all(type(entry[k]) is int for k in ("pid", "start_ticks", "netns", "uid", "gid")) and
                 all(type(g) is int for g in entry["groups"]) and
                 all(re.fullmatch("[0-9a-f]{64}", entry[k]) for k in ("argv_sha256", "env_sha256", "cwd_sha256")),
@@ -1667,18 +1843,23 @@ class Prototype:
         for path in directory.rglob("services-lifecycle.jsonl"):
             rows.extend(json.loads(line) for line in path.read_text().splitlines())
         self.fact("native-services", services=lifecycle_rows(rows, self.observed, self.namespace))
+        self.record_native_cases(directory)
+        self.fact("native-descendant-samples", processes=list(self.observed.values()), every_process_observed=False,
+                  observed_read_gaps=self.sample_gaps, unobserved_short_lived_processes="unknown")
+
+    def record_native_cases(self, directory, label=LABEL):
         from bun_test_record import read_report
-        cases, failures, reason = read_report(directory / "test.xml", "packages/pi-envoy/test.xml")
+        package = label.removeprefix("//").split(":", 1)[0]
+        cases, failures, reason = read_report(directory / "test.xml", package + "/test.xml")
         require(reason is None and bool(cases), "missing-native-cases")
         require(all(row["status"] in ("pass", "fail", "skip", "todo") for row in cases), "filtered-native-case")
         safe_cases = [{"ordinal": i, "case_sha256": hashed([row["file"], row["name"], row["line"]]),
                        "status": row["status"], "seconds": row["seconds"]} for i, row in enumerate(cases)]
-        self.fact("native-cases", count=len(cases), passed=sum(r["status"] == "pass" for r in cases),
+        fields = {"label": label} if label != LABEL else {}
+        self.fact("native-cases", **fields, count=len(cases), passed=sum(r["status"] == "pass" for r in cases),
                   failed=sum(r["status"] == "fail" for r in cases), skipped=sum(r["status"] == "skip" for r in cases),
                   todo=sum(r["status"] == "todo" for r in cases), cases=safe_cases,
                   hook_failures=len(failures), cases_sha256=hashed(cases), report_sha256=file_hash(directory / "test.xml")[0])
-        self.fact("native-descendant-samples", processes=list(self.observed.values()), every_process_observed=False,
-                  observed_read_gaps=self.sample_gaps, unobserved_short_lived_processes="unknown")
 
     def untouched_service_incarnations(self, after):
         for name, old in self.before["services"].items():
@@ -1780,14 +1961,25 @@ class Prototype:
                 self.report.setdefault("cleanup_failures", []).append(failure_site(error))
                 with (self.directory / "restoration-diagnostics").open("a") as private:
                     traceback.print_exc(file=private)
+        cleanup_rows = []
+        def stop_owned(held, role):
+            held.stop()
+            require(held.fd is not None and not live(held.fd), "owned-exit-observation-unavailable")
+            require(len(cleanup_rows) < 8192, "too-many-owned-cleanup-observations")
+            cleanup_rows.append({**held.identity, "role": role, "pidfd_observed_exited": True,
+                                 "observation_ns": time.monotonic_ns()})
         # Engine confinement is retained until all owned clients/tests/canaries end.
         for held in reversed(list(self.owned.values())):
             if held is not self.server:
-                attempt(held.stop)
+                role = "native-client" if self.client is not None and held.identity["pid"] == self.client.pid else "descriptor-bound-descendant"
+                attempt(lambda held=held, role=role: stop_owned(held, role))
         if self.nsfd is not None and self.bazel_private_started:
             attempt(lambda: self.run([self.bazel, "shutdown"], user=True, seconds=30))
             if self.server is not None:
-                attempt(self.server.stop)
+                attempt(lambda: stop_owned(self.server, "bazel-server"))
+        if cleanup_rows:
+            self.fact("owned-process-cleanup", rows=cleanup_rows, limit=8192, labels=self.labels,
+                      binding=self.binding)
         for name, intent in list(self.canary_intents.items()):
             def recover(name=name, intent=intent):
                 status, raw = self.run(["docker", "container", "inspect", name], check=False)
@@ -1854,7 +2046,9 @@ class Prototype:
                         require(self.image_id is None or identity == self.image_id, "preloaded-image-identity-changed")
                         self.docker("image", "rm", self.image)
             attempt(restore_image, "image-cleanup")
+            after = None
             def verify():
+                nonlocal after
                 after = self.snapshot()
                 self.after = after
                 for category, pairs in self.restoration_comparisons(after):
@@ -1862,20 +2056,36 @@ class Prototype:
                         require(self.restoration_matches(category, old, actual), code)
                     if category == "services":
                         self.services_restored = True
+                for name, service in after["services"].items():
+                    self.fact("restored-service-placement", service=name,
+                              before=self.before["services"][name]["identity"], after=service["identity"])
+                self.fact("runner-control", phase="after", processes=self.runner())
                 self.fact("exact-restoration", matched=True, host=after["host"], store_sha256=hashed(after["store"]),
                           images_sha256=hashed(after["images"]), objects_sha256=hashed(after["objects"]), runner=self.runner_before)
             attempt(verify, "restoration-verification")
+            if self.host_rehearsal and after is not None:
+                attempt(lambda: self.retain_restoration_classifier_inputs(after), "restoration-classifier-inputs")
         release = owned_cleanup_proven and (not self.mutated or self.services_restored)
         keeper_created = self.keeper_pid is not None
         if release and self.nsfd is not None:
             def no_leftovers():
-                for path in Path("/proc").iterdir():
-                    if path.name.isdecimal() and int(path.name) != self.keeper_pid:
-                        try:
-                            namespace = (path / "ns/net").stat().st_ino
-                        except (FileNotFoundError, ProcessLookupError):
-                            continue
-                        require(namespace != self.namespace, "private-process-remains")
+                checked, gone, private = 0, 0, []
+                try:
+                    for path in Path("/proc").iterdir():
+                        if path.name.isdecimal() and int(path.name) != self.keeper_pid:
+                            try:
+                                namespace = (path / "ns/net").stat().st_ino
+                            except (FileNotFoundError, ProcessLookupError):
+                                gone += 1
+                                continue
+                            checked += 1
+                            if namespace == self.namespace:
+                                private.append({"pid": int(path.name), "netns": namespace})
+                            require(namespace != self.namespace, "private-process-remains")
+                finally:
+                    self.fact("namespace-membership-scan", namespace=self.namespace, checked_pid_count=checked,
+                              disappeared_during_read=gone, private_processes=private,
+                              keeper=self.keeper.identity if self.keeper is not None else None)
             attempt(no_leftovers)
             release = not errors
         if release:
