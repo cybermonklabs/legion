@@ -204,25 +204,6 @@ func (h *holder) runesBefore(at int) int {
 	return h.marks[mark].runes + utf8.RuneCountInString(h.text[h.marks[mark].bytes:at])
 }
 
-// blockTextsAsMainKey is the context key WriteBlockTextsAsMain stores its switch under.
-type blockTextsAsMainKey struct{}
-
-// WriteBlockTextsAsMain is ctx under which a block index plans its texts as main's build writes
-// them (PlanBlocks): each into document_block_texts by main's own statement, at the version it is
-// recorded at (textVersions), no row of document_block_spans and no read of a version's other rows.
-// Only a test sets it, to time the writer against main's (docs'
-// TestTheInRequestBlockIndexKeepsItsBudget): no code of Dispatch does, so every index a deployment
-// writes stores its texts by the rule.
-func WriteBlockTextsAsMain(ctx context.Context) context.Context {
-	return context.WithValue(ctx, blockTextsAsMainKey{}, true)
-}
-
-// writesBlockTextsAsMain reports whether ctx carries WriteBlockTextsAsMain.
-func writesBlockTextsAsMain(ctx context.Context) bool {
-	asMain, _ := ctx.Value(blockTextsAsMainKey{}).(bool)
-	return asMain
-}
-
 // versionRow is one row of a version a pass records texts at that the document's history already
 // holds with a text (readVersionRows): its block id and its text as document_block_history reads
 // it, and how document_block_spans stores the key, where it does (stored): its own text

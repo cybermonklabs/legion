@@ -12,11 +12,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord"
 )
 
+// testWriteOracle and testClassCensus are a test binary's commit oracle and statement census,
+// which only storetest installs.
+var (
+	testWriteOracle txrecord.Oracle
+	testClassCensus *txrecord.Census
+)
+
 // SetWriteOracleForTest installs the commit oracle. Only storetest's TestMain setup may call it.
-func SetWriteOracleForTest(oracle txrecord.Oracle) { writeOracle = oracle }
+func SetWriteOracleForTest(oracle txrecord.Oracle) { testWriteOracle = oracle }
 
 // SetClassCensusForTest installs the statement census for the lifetime of a test binary.
-func SetClassCensusForTest(c *txrecord.Census) { classCensus = c }
+func SetClassCensusForTest(c *txrecord.Census) { testClassCensus = c }
+
+// writeOracle is the commit oracle storetest installed, or nil.
+func writeOracle() txrecord.Oracle { return testWriteOracle }
+
+// classCensus is the statement census storetest installed, or nil.
+func classCensus() *txrecord.Census { return testClassCensus }
 
 // InnerConnForTest gives a test fixture the connection hidden by the transaction type.
 // Only tests and test helpers may call it. It deliberately does not unwrap a cut.

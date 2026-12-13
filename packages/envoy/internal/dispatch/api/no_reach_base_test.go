@@ -508,7 +508,7 @@ func baselineOpenAPIAt(t *testing.T, root, commit, path string) ([]byte, bool) {
 		return []byte(testbaseline.Git(t, root, "show", commit+":"+path)), true
 	}
 	directory := openapifiles.Directory(path)
-	if gitOutput(t, root, "ls-tree", "--name-only", commit, "--", directory+"/metadata.json") == "" {
+	if testbaseline.Git(t, root, "ls-tree", "--name-only", commit, "--", directory+"/metadata.json") == "" {
 		return nil, false
 	}
 	archive := tar.NewReader(strings.NewReader(testbaseline.Git(t, root, "archive", commit, "--", directory)))

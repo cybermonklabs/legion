@@ -226,8 +226,8 @@ func (t *classedTx) Commit(ctx context.Context) error {
 	for child := s.active; child != nil; child = child.parent {
 		wrote = wrote || child.wrote
 	}
-	if writeOracle != nil {
-		if err := writeOracle(ctx, t.inner, wrote, s.history); err != nil {
+	if oracle := writeOracle(); oracle != nil {
+		if err := oracle(ctx, t.inner, wrote, s.history); err != nil {
 			endRead(ctx, t.inner)
 			return err
 		}
@@ -306,7 +306,7 @@ func (s *transactionState) record(statement RanStatement) {
 	if writes(statement.Class) {
 		s.active.wrote = true
 	}
-	if writeOracle != nil {
+	if writeOracle() != nil {
 		s.history = append(s.history, statement)
 	}
 	if s.observer != nil {
@@ -413,7 +413,7 @@ func (t *classedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns 
 		return 0, &SnapshotStatementError{Class: Copy}
 	}
 	statement := RanStatement{Class: Copy}
-	if writeOracle != nil || classCensus != nil || t.state.observer != nil || t.state.attempt != nil {
+	if writeOracle() != nil || classCensus() != nil || t.state.observer != nil || t.state.attempt != nil {
 		statement = namedCopyStatement(table, columns)
 	}
 	if fault := t.fault(statement.SQL, Copy); fault != "" {

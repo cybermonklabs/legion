@@ -1319,7 +1319,7 @@ func (p *Pool) CopyFrom(
 	attempt := AttemptFrom(ctx)
 	attempt.recordDurable("bare copy")
 	var statement RanStatement
-	if classCensus != nil || attempt.hasFault() {
+	if classCensus() != nil || attempt.hasFault() {
 		statement = namedCopyStatement(table, columns)
 		recordClassedText(statement)
 		if state := attempt.takeFault(BeforeStatement, 0, statement.SQL); state != "" {
@@ -1356,7 +1356,7 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 		attempt.recordDurable("bare writing batch")
 	}
 	batch = guardCallbacks(batch, attempt)
-	if classCensus != nil || attempt.hasFault() {
+	if classCensus() != nil || attempt.hasFault() {
 		for i, item := range batch.QueuedQueries {
 			if state := attempt.takeFault(BeforeStatement, 0, item.SQL); state != "" {
 				replaceWithConflict(batch, i, state)
@@ -1369,7 +1369,7 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 		return guardedBatch{p.sendBatchAtCut(ctx, cut, batch), attempt}
 	}
 	if observingCensus() {
-		return guardedBatch{p.sampleBareBatch(ctx, classCensus, batch), attempt}
+		return guardedBatch{p.sampleBareBatch(ctx, classCensus(), batch), attempt}
 	}
 	return guardedBatch{p.pool.SendBatch(ctx, batch), attempt}
 }

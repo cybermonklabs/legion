@@ -131,6 +131,8 @@ func TestResultsReadsSendNoGitHubRequest(t *testing.T) {
 	leases := holdResultsReadsLeases(t, database)
 
 	env := githubAppEnv(t, github.url)
+	// The negative control's prebuilt base predates testhooks and needs this switch;
+	// dispatchd-test, the default binary, takes and ignores it.
 	env["DISPATCH_TEST_HOOKS"] = "1"
 	env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "2s"
 	binary := os.Getenv(resultsReadsBinEnv)
