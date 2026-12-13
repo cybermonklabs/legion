@@ -91,7 +91,7 @@ func (a *deleteConfirmationRelease) DeleteConsumer(stream, consumer string, opts
 	err := a.JetStreamContext.DeleteConsumer(stream, consumer, opts...)
 	if a.deletes == 1 {
 		subject := "$JS.API.CONSUMER.DELETE." + stream + "." + consumer
-		if !(errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded)) || a.trace.pending() != subject {
+		if !errors.Is(err, nats.ErrTimeout) && !errors.Is(err, context.DeadlineExceeded) || a.trace.pending() != subject {
 			a.t.Fatalf("first delete returned %v with unanswered request %q, want no answer to %s", err, a.trace.pending(), subject)
 		}
 		a.t.Logf("first delete %s drew no answer within its bounded wait: %v", subject, err)
