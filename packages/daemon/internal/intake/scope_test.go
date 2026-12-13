@@ -33,8 +33,8 @@ const (
 // claim's tree; every other type runs exclusive.
 func wantScopes() map[string][]scopeCase {
 	pr := treelock.ForPullRequests(treelock.PullRequestRef{Repo: scopeRepo, Number: 7})
-	// A synchronize, a close and a dequeue take their pull request's tree where it is recorded and
-	// no tree where it is not, which their handlers read again in their transactions.
+	// A synchronize takes its pull request's tree where it is recorded and no tree where it is
+	// not, which its handler reads again in its transaction.
 	ifRecorded := treelock.ForPullRequestIfRecorded(treelock.PullRequestRef{Repo: scopeRepo, Number: 7})
 	issue := treelock.ForIssues(scopeIssue)
 	issueIfRecordedWithKey := treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{scopeIssue}, IssueKeys: []string{scopeIssue}}
@@ -58,9 +58,12 @@ func wantScopes() map[string][]scopeCase {
 		"PullRequestMergeStateUnread": one(PullRequestMergeStateUnread{Repo: scopeRepo, Number: 7}, pr),
 		"PullRequestReviewRequests":   one(PullRequestReviewRequests{Repo: scopeRepo, Number: 7}, pr),
 		// A merge tells the open pull requests based on its branch, of any tree (exclusive).
-		"PullRequestMerged":   one(PullRequestMerged{Repo: scopeRepo, Number: 7}, exclusive),
-		"PullRequestClosed":   one(PullRequestClosed{Repo: scopeRepo, Number: 7}, ifRecorded),
-		"PullRequestDequeued": one(PullRequestDequeued{Repo: scopeRepo, Number: 7}, ifRecorded),
+		"PullRequestMerged": one(PullRequestMerged{Repo: scopeRepo, Number: 7}, exclusive),
+		// A close and a dequeue take their pull request's tree; an unrecorded one raises LGT03 and
+		// runs exclusive (INFRA-6726's architect, until the replay of an unrecorded pull request's
+		// facts lands).
+		"PullRequestClosed":   one(PullRequestClosed{Repo: scopeRepo, Number: 7}, pr),
+		"PullRequestDequeued": one(PullRequestDequeued{Repo: scopeRepo, Number: 7}, pr),
 		// A push to an issue's branch takes that issue's tree where it is recorded; a push to any
 		// other branch is a linked head's, which takes every tree with a pull request on it and
 		// allows the read of the open pull requests based on it.

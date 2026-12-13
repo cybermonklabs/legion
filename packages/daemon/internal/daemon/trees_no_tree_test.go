@@ -178,16 +178,17 @@ func (h *recordWhenTaken) take(_ context.Context, scope treelock.Scope, roots []
 // recorded pull request based on the branch, the push's read in its transaction finds it, the
 // attempt ends with no write (its fallback names the condition, not the write fence), and the push
 // runs again exclusive, holding legion.apply_fact, and sets base_moved on that pull request. The
-// synchronize, the close and the dequeue of a pull request run the same two cases: with the pull
-// request not recorded, the fact holds the shared barrier and no tree key and writes nothing; with
-// the pull request recorded after the fact's take resolved it as unrecorded and before its
-// handlers read it, the read finds it, and the fact runs again exclusive and writes its change. The
-// opened fact of a pull request the daemon does not record holds legion.apply_fact in the attempt
-// that commits.
+// synchronize of a pull request runs the same two cases: with the pull request not recorded, it
+// holds the shared barrier and no tree key and writes nothing; with the pull request recorded after
+// the fact's take resolved it as unrecorded and before its handlers read it, the read finds it, and
+// the synchronize runs again exclusive and writes the new head. The opened fact of a pull request
+// the daemon does not record holds legion.apply_fact in the attempt that commits. (A close and a
+// dequeue of an unrecorded pull request run exclusive in C3:
+// TestACloseAndADequeueOfAnUnrecordedPullRequestRunExclusive.)
 //
 // Controls (c-no-tree-order): let a fact whose read finds its condition false commit with no write
 // in place of running again, and the based pull request has no base_moved and the recorded one no
-// change; let the opened fact of an unrecorded pull request run shared, and it holds no
+// new head; let the opened fact of an unrecorded pull request run shared, and it holds no
 // legion.apply_fact.
 func TestAFactWithNoTreeReadsItsConditionInItsTransaction(t *testing.T) {
 	// Not parallel: treelock.UseHooks and a daemon's boot set the process's state.
@@ -229,105 +230,53 @@ func TestAFactWithNoTreeReadsItsConditionInItsTransaction(t *testing.T) {
 		}
 	})
 
-	for _, tc := range []struct {
-		action string
-		// event is the fact's event at its n-th delivery, of a's pull request recorded at head.
-		event func(a treesRoot, head string, n int) pullEvent
-		// match matches the fact.
-		match func(number int) func(intake.Fact) bool
-		// wrote says what the fact's exclusive run wrote, "" where it is there.
-		wrote func(r *treesRig, a treesRoot, event pullEvent) string
-	}{
-		{"synchronize",
-			func(a treesRoot, head string, n int) pullEvent {
-				return pullEvent{action: "synchronize", number: a.number, branch: claim.IssueBranch(a.key), base: "main", before: head,
-					head: strings.Repeat(strconv.Itoa(n), 40), updated: time.Now()}
-			},
-			func(number int) func(intake.Fact) bool {
-				return func(fact intake.Fact) bool {
-					f, ok := fact.(intake.PullRequestSynchronized)
-					return ok && f.Number == number
-				}
-			},
-			func(r *treesRig, a treesRoot, event pullEvent) string {
-				if got := r.pullRequestRow(a.number); got != event.head+" open" {
-					return fmt.Sprintf("#%d records %q; want it open at %s", a.number, got, event.head)
-				}
-				return ""
-			}},
-		{"close",
-			func(a treesRoot, head string, n int) pullEvent {
-				return pullEvent{action: "closed", number: a.number, branch: claim.IssueBranch(a.key), base: "main", head: head, updated: time.Now()}
-			},
-			func(number int) func(intake.Fact) bool {
-				return func(fact intake.Fact) bool { f, ok := fact.(intake.PullRequestClosed); return ok && f.Number == number }
-			},
-			func(r *treesRig, a treesRoot, event pullEvent) string {
-				if got := r.pullRequestRow(a.number); got != event.head+" closed" {
-					return fmt.Sprintf("#%d records %q; want it closed at %s", a.number, got, event.head)
-				}
-				return ""
-			}},
-		{"dequeue",
-			func(a treesRoot, head string, n int) pullEvent {
-				return pullEvent{action: "dequeued", number: a.number, branch: claim.IssueBranch(a.key), base: "main", head: head,
-					updated: time.Now().Add(time.Duration(n) * time.Second)}
-			},
-			func(number int) func(intake.Fact) bool {
-				return func(fact intake.Fact) bool {
-					f, ok := fact.(intake.PullRequestDequeued)
-					return ok && f.Number == number
-				}
-			},
-			func(r *treesRig, a treesRoot, event pullEvent) string {
-				if got := r.outboxKinds(a); !slices.Contains(got, "merge_queue_read") {
-					return fmt.Sprintf("%s's outbox holds %v; want the merge-queue read the dequeue writes", a.key, got)
-				}
-				return ""
-			}},
-	} {
-		t.Run(tc.action, func(t *testing.T) {
-			// The issue stands in merging at its pull request's head, where a dequeue writes its read.
-			r := newTreesRig(t, 1, phase.Merging)
-			a := r.roots[0]
-			hook := &recordWhenTaken{r: r, root: a, head: a.head}
-			useTakeHolds(t, hook.take)
-			unrecorded := newTreesFactHold(tc.match(a.number))
-			r.boot(func(o *overrides) { o.afterFactHandlers = afterFactHolds(t, unrecorded) })
-			r.forgetPullRequest(a)
+	t.Run("synchronize", func(t *testing.T) {
+		r := newTreesRig(t, 1, phase.Implementing)
+		a := r.roots[0]
+		hook := &recordWhenTaken{r: r, root: a, head: a.head}
+		useTakeHolds(t, hook.take)
+		synchronized := func(fact intake.Fact) bool {
+			f, ok := fact.(intake.PullRequestSynchronized)
+			return ok && f.Number == a.number
+		}
+		unrecorded := newTreesFactHold(synchronized)
+		r.boot(func(o *overrides) { o.afterFactHandlers = afterFactHolds(t, unrecorded) })
+		r.forgetPullRequest(a)
+		synchronize := func(head string) pullEvent {
+			return pullEvent{action: "synchronize", number: a.number, branch: claim.IssueBranch(a.key), base: "main", before: a.head,
+				head: head, updated: time.Now()}
+		}
 
-			mark := r.markTree(a)
-			first := tc.event(a, a.head, 1)
-			id := r.publishPull(first)
-			unrecorded.await(t, "the "+tc.action+" of the unrecorded pull request")
-			if got := r.heldLocks(r.heldBy()); got != "barrier [ShareLock granted], legion.apply_fact false, tree keys []" {
-				t.Fatalf("the %s of a pull request the daemon does not record holds %s; want the barrier shared, no tree key and no legion.apply_fact", tc.action, got)
-			}
-			unrecorded.let()
-			r.awaitApplied("github", id)
-			if wrote := r.wroteSince(a, mark); wrote != "" {
-				t.Fatalf("the %s of the unrecorded pull request wrote %s", tc.action, wrote)
-			}
-			if got := r.fallbacks(); len(got) != 0 {
-				t.Fatalf("the %s of the unrecorded pull request ran again: %v", tc.action, got)
-			}
+		mark := r.markTree(a)
+		id := r.publishPull(synchronize(strings.Repeat("1", 40)))
+		unrecorded.await(t, "the synchronize of the unrecorded pull request")
+		if got := r.heldLocks(r.heldBy()); got != "barrier [ShareLock granted], legion.apply_fact false, tree keys []" {
+			t.Fatalf("the synchronize of a pull request the daemon does not record holds %s; want the barrier shared, no tree key and no legion.apply_fact", got)
+		}
+		unrecorded.let()
+		r.awaitApplied("github", id)
+		if wrote := r.wroteSince(a, mark); wrote != "" {
+			t.Fatalf("the synchronize of the unrecorded pull request wrote %s", wrote)
+		}
+		if got := r.fallbacks(); len(got) != 0 {
+			t.Fatalf("the synchronize of the unrecorded pull request ran again: %v", got)
+		}
 
-			hook.armed.Store(true)
-			second := tc.event(a, a.head, 2)
-			id = r.publishPull(second)
-			r.awaitApplied("github", id)
-			if hook.armed.Load() {
-				t.Fatalf("the %s took no shared take with no tree key, so nothing recorded #%d during its transaction; fallbacks %v", tc.action, a.number, r.fallbacks())
-			}
-			if problem := tc.wrote(r, a, second); problem != "" {
-				t.Fatalf("after the %s of #%d, recorded during its transaction, %s; fallbacks %v", tc.action, a.number, problem, r.fallbacks())
-			}
-			want := "intake.PullRequest" + map[string]string{"synchronize": "Synchronized", "close": "Closed", "dequeue": "Dequeued"}[tc.action] + " (condition)"
-			if got := r.fallbacks(); !slices.Equal(got, []string{want}) {
-				t.Fatalf("fallbacks %v; want %s, the %s's read finding #%d recorded", got, want, tc.action, a.number)
-			}
-		})
-	}
+		hook.armed.Store(true)
+		head := strings.Repeat("2", 40)
+		id = r.publishPull(synchronize(head))
+		r.awaitApplied("github", id)
+		if hook.armed.Load() {
+			t.Fatalf("the synchronize took no shared take with no tree key, so nothing recorded #%d during its transaction; fallbacks %v", a.number, r.fallbacks())
+		}
+		if got := r.pullRequestRow(a.number); got != head+" open" {
+			t.Fatalf("after the synchronize of #%d, recorded during its transaction, #%d records %q; want it open at %s; fallbacks %v",
+				a.number, a.number, got, head, r.fallbacks())
+		}
+		if got := r.fallbacks(); !slices.Equal(got, []string{"intake.PullRequestSynchronized (condition)"}) {
+			t.Fatalf("fallbacks %v; want the synchronize's one, its read finding #%d recorded", got, a.number)
+		}
+	})
 
 	t.Run("opened", func(t *testing.T) {
 		r := newTreesRig(t, 1, phase.Implementing)
@@ -350,4 +299,54 @@ func TestAFactWithNoTreeReadsItsConditionInItsTransaction(t *testing.T) {
 			t.Fatalf("#%d records %q after its opened; want it open at %s", a.number, got, a.head)
 		}
 	})
+}
+
+// A close and a dequeue of a pull request the daemon does not record run exclusive in C3, as on
+// main (INFRA-6726's architect, dispatch://INFRA-9065/comment/7729ed1a-fda5-4d61-a398-bf0a93b7b31b):
+// with no record, the take of the pull request's tree raises LGT03, and the attempt that commits
+// holds the barrier exclusive and legion.apply_fact, and writes nothing. The issue stands in
+// merging at its pull request's head, where a dequeue of a recorded pull request writes its read.
+//
+// Control: give them the scope a synchronize has (treelock.ForPullRequestIfRecorded), and the
+// attempt that commits holds the barrier shared and no legion.apply_fact.
+func TestACloseAndADequeueOfAnUnrecordedPullRequestRunExclusive(t *testing.T) {
+	// Not parallel: a daemon's boot sets the process's state.
+	for _, tc := range []struct {
+		action, fact string
+		match        func(number int) func(intake.Fact) bool
+	}{
+		{"closed", "intake.PullRequestClosed", func(number int) func(intake.Fact) bool {
+			return func(fact intake.Fact) bool { f, ok := fact.(intake.PullRequestClosed); return ok && f.Number == number }
+		}},
+		{"dequeued", "intake.PullRequestDequeued", func(number int) func(intake.Fact) bool {
+			return func(fact intake.Fact) bool {
+				f, ok := fact.(intake.PullRequestDequeued)
+				return ok && f.Number == number
+			}
+		}},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			r := newTreesRig(t, 1, phase.Merging)
+			a := r.roots[0]
+			held := newTreesFactHold(tc.match(a.number))
+			r.boot(func(o *overrides) { o.afterFactHandlers = afterFactHolds(t, held) })
+			r.forgetPullRequest(a)
+
+			mark := r.markTree(a)
+			id := r.publishPull(pullEvent{action: tc.action, number: a.number, branch: claim.IssueBranch(a.key), base: "main", head: a.head,
+				updated: time.Now()})
+			held.await(t, "the "+tc.action+" of the unrecorded pull request")
+			if got := r.heldLocks(r.heldBy()); got != "barrier [ExclusiveLock granted], legion.apply_fact true, tree keys []" {
+				t.Fatalf("the attempt of the %s of an unrecorded pull request that commits holds %s; want the barrier exclusive and legion.apply_fact", tc.action, got)
+			}
+			held.let()
+			r.awaitApplied("github", id)
+			if got := r.fallbacks(); !slices.Equal(got, []string{tc.fact + " (unrecorded)"}) {
+				t.Fatalf("fallbacks %v; want the %s's one, for its unrecorded pull request", got, tc.action)
+			}
+			if wrote := r.wroteSince(a, mark); wrote != "" {
+				t.Fatalf("the %s of the unrecorded pull request wrote %s", tc.action, wrote)
+			}
+		})
+	}
 }

@@ -402,12 +402,14 @@ type overrides struct {
 	// through (pause_rig_test.go). A daemon with no workflow hands nothing. nil, in production, is
 	// nothing.
 	supervising func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
-	// workflowHandlers hands a whole-daemon test the workflow's own handlers (workflowRuntime's
-	// handlers, with no consumer seam around them) once run has built them, beside supervising, so
-	// the test applies a fact with them on a pool of its own: such a fact meets the daemon's facts
-	// at the database's barrier alone, not at the daemon's fact gate, and the reads its commit asks
-	// for are the daemon's (trees_no_tree_test.go). nil, in production, is nothing.
-	workflowHandlers func(handlers []intake.Handler)
+	// applyOn hands a whole-daemon test, beside supervising, a function that applies one fact with
+	// the workflow's own handlers (no consumer seam around them) on a pool the test names, once run
+	// has built them, so the test applies a fact on a pool of its own: such a fact meets the
+	// daemon's facts at the database's barrier alone, not at the daemon's fact gate, and the reads
+	// its commit asks for are the daemon's (trees_no_tree_order_test.go). It hands a function, as
+	// supervising does, and not the handlers, so no handler value leaves run for code the record
+	// walks cannot read. nil, in production, is nothing.
+	applyOn func(apply func(ctx context.Context, pool store.TxPool, source, eventID string, fact intake.Fact) (intake.Result, error))
 	// streamWaitBegan runs, naming the claim, once an agent's request has queued its mark on the
 	// worker stream and begins to wait for the claim's machine to handle what the stream read
 	// before it (supervision.awaitStreamWithin); nil, in production, is nothing. It is the seam a
@@ -1030,8 +1032,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact, workflow.handlers...)
 			})
 		}
-		if o.workflowHandlers != nil {
-			o.workflowHandlers(workflow.handlers)
+		if o.applyOn != nil {
+			o.applyOn(func(ctx context.Context, pool store.TxPool, source, eventID string, fact intake.Fact) (intake.Result, error) {
+				return intake.ApplyFact(ctx, pool, source, eventID, fact, workflow.handlers...)
+			})
 		}
 		// Both waited out whatever they waited out on ctx, which the boot budget does not bound:
 		// what follows gets a budget of its own, as the App mint and the image probe's callers
