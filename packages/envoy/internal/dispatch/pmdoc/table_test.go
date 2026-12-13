@@ -142,10 +142,10 @@ func TestEveryTableReadsAsWideAsItsHeader(t *testing.T) {
 	t.Logf("%d inputs: %d tables read, %d refused for a wide row", len(inputs), tables, wide)
 }
 
-// A table whose short rows would be padded past the padding limit is refused within a bounded
-// allocation, however it is written: body rows narrower than the delimiter row, a setext underline
-// under the table, and rows of `=` under it.
-func TestParseChargesEveryTableGoldmarkReads(t *testing.T) {
+// Short rows can exceed the padding budget even when they contain no pipes: `=` lines under
+// a table still need its columns. Refuse that padding within a bounded allocation, including
+// when a setext underline follows the table.
+func TestParseRefusesExcessivePaddingAcrossTableShapes(t *testing.T) {
 	const maximumAllocation = 8 << 20
 	for _, shape := range []struct {
 		name, markdown string

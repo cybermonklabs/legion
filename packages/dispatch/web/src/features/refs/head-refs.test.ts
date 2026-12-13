@@ -36,15 +36,10 @@ const HEAD_ROWS: readonly HeadRow[] = JSON.parse(
   )
 );
 
-/** The rows of the server's table whose head is not the one the one parser and the one
- *  serializer give, with that head, by the row's name. Three rows held goldmark's link reading
- *  (`pmdoc`'s link parser): the engine reads `[x](https://example.com/a,[y](… "T")` as no link at
- *  `[x]`, whose `(` never closes, and `[y](…)` as a link of its own, and reads
- *  `[x](a (T [y](…))` as one link to `a` whose title runs to the first `)`. Three rows held the
- *  closing a hand writer wrote: the serializer writes a cut code span with the fewest backticks
- *  its content allows, so `#q` fits where the source's two-backtick run left no room, and it
- *  escapes a bracket the cut words leave open, so a link whose words lose their `]` closes as a
- *  link rather than falling back to the cut by length. */
+/** Expected heads where the shared table differs from the engine's link reading or writing.
+ *  An unclosed outer address leaves its inner link independent. A parenthesized title ends at
+ *  its first `)`. The serializer uses the fewest backticks a cut code span needs and escapes an
+ *  unmatched bracket in cut link words, which can leave more room for the head's content. */
 const ENGINE_HEADS: Readonly<Record<string, string>> = {
   "a cut in the words of a bracket an unbalanced address holds":
     "see [x](https://example.com/a,[y…",

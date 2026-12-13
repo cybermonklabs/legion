@@ -971,13 +971,13 @@ const BLANK_TOO_MANY_ELEMENTS = {
   code: "CAP_EXCEEDED",
   error: TOO_MANY_ELEMENTS.error.replace("line 9362", "line 32769"),
 };
-/** Markdown whose rendering no reader reads back, and Dispatch's refusal of it, its upload's and
- *  its round trip's alike, in the words markdown_round_trip_test.go measured. */
+/** A round-trip input and a current schema refusal used to check the CLI's refusal rendering.
+ *  This stub checks the answer's rendering, not the server's reason for refusing this input. */
 const UNREADABLE_RENDERING = "2. [^N]:\n       12. *\n       --\n";
 const UNREADABLE_RENDERING_REFUSED = {
   code: "INVALID_MARKDOWN",
   error:
-    "markdown is not a Proof document: the markdown the document would be stored as cannot be read back: outside Proof schema: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not",
+    'markdown is not a Proof document: outside Proof schema: typed block "callout" is unclosed at document level',
 };
 /** The round trip's refusal of a text, as Dispatch answers it: `answer` at `status`, marked as a
  *  refusal of the text (TEXT_REFUSAL_HEADER, which Dispatch values `text`). */

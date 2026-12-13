@@ -49,15 +49,9 @@ type memoryShape struct {
 // to answer, by the shape's name.
 var capShapeAnswersWithin = map[string]time.Duration{"link reference definitions": 10 * time.Second}
 
-// capShapes are the shapes LEGION-481 names, each exactly at the 1 MiB cap: the ones LEGION-465's
-// pull requests (#1670, #1669) found quadratic or deep, a table of a mebibyte of cells, and the
-// node-heavy tables and links #1669's review measured. 1 MiB of bare `>` nests a quote per byte:
-// main's parse ran 14 minutes into a stack overflow that took the server down, and #1669's depth
-// bound refuses it as soon as it nests past 100. Flat list items, empty or not, are where the
-// guard has to close a list to stop, and hard breaks weigh as blocks. A paragraph of link
-// reference definitions cost goldmark time quadratic in its lines: a mebibyte of them took a
-// minute to refuse, so it answers within ten seconds. Escaped syntax weighed four elements a
-// mebibyte, and its upload held 265 to 323 MiB before its rendering was refused by its bytes.
+// capShapes exercises delimiter runs, deep containers, tables, links, hard breaks and escaped
+// syntax at the 1 MiB cap. The depth and element bounds must stop these uploads before their
+// trees exceed the memory budget. Link reference definitions must answer within ten seconds.
 func capShapes() []memoryShape {
 	repeated := func(unit string) func() string { return func() string { return fill(unit) } }
 	return []memoryShape{

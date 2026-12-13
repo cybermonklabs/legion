@@ -1714,11 +1714,10 @@ func TestDocumentEditsChargeAConditionalBatchItsPaddingOnce(t *testing.T) {
 	}
 }
 
-// Goldmark pads every row short of its table's width with the rest of the table, so an insert of a
-// 500-cell header over a 500-column delimiter row and 500 one-cell body rows, 12,000 bytes adding
-// 249,500 cells, is refused before those cells are built, and the document is left as it was. A
-// header narrower than its delimiter row opens no table at all, as the browser editor's parser
-// reads it (pmdoc, findTableRows), so the table that charges the budget is one both parsers read.
+// Reading a short table row adds empty cells up to the header's width, so a small insert can
+// exceed the write's padding budget. A 500-cell header over 500 one-cell body rows would add
+// 249,500 cells; the request must refuse it before building those cells and leave the document
+// unchanged.
 func TestDocumentEditsRefuseAPaddedTableBeforeItsCells(t *testing.T) {
 	// Not parallel: it reads the whole process's heap statistics (runtime.ReadMemStats, TotalAlloc)
 	// around its request, which every goroutine's allocations move.

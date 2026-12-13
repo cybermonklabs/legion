@@ -133,9 +133,8 @@ describe("an ask block's text is its body, read past its containers", () => {
     ).toEqual(["window"]);
   });
 
-  // An empty item takes its content from the next line where that line reaches the item's
-  // content column and no blank line stands between them. So the list stays open, though goldmark
-  // closes it at a marker of another bullet character (pmdoc's emptyItemGuard.Continue).
+  // An empty item takes its content from the next line at its content column when no blank
+  // line separates them. The nested bullet and ask therefore stay inside the list.
   test("a block opens where a list stays open at its empty last item's content column", () => {
     expect(askBlocks("-\n   *\n\t:::ask{#q1}\n\tWhich?\n\t:::")).toEqual([
       { kind: "block", id: "q1", text: "Which?", opening: "Which?" },

@@ -1180,10 +1180,8 @@ func TestCreateIssueRejectsSpecOutsideProofSchema(t *testing.T) {
 	}
 }
 
-// A quoted closing tag a tab ends opens a block of HTML in the browser editor's parser and none
-// in goldmark, and that block swallows the line under it, so nothing the document could be
-// stored as reads back as written and the create is refused, naming the line as written
-// (pmdoc's htmlFlowRefusal).
+// A quoted closing tag ending in a tab opens a block of HTML that absorbs the following line.
+// The document schema holds no block HTML, so creation refuses it and names the source line.
 func TestCreateIssueRejectsASpecLineTheBrowserReadsAsBlockHTML(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

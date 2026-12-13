@@ -407,7 +407,7 @@ func TestParsePairsARunByTheLengthsItHasLeft(t *testing.T) {
 	}
 	for _, line := range got {
 		if line == `" see below" [emphasis]` {
-			t.Errorf("ParseInline still reads %s, goldmark's pairing of the closer's last delimiter", line)
+			t.Errorf("ParseInline reads %s without the closer's remaining ** text", line)
 		}
 	}
 }

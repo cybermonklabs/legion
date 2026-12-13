@@ -1,56 +1,34 @@
 /**
- * Go's readings of a paragraph's lines. The document service reads a paragraph line up to three
- * ways, in the order below, and refuses it at the first reading that refuses it; the strict
- * reader judges a paragraph line by these readings alone. The reader `paragraphLineReader` makes
- * for a document judges a paragraph's lines in document order and gives the first that Go
- * refuses. It judges a paragraph's first line by `firstLineReason`, and its later lines by
- * `laterLineJudge`: each line after its first, and in a task item's first paragraph the line
- * under a checkbox that ends its line, since Go reads that paragraph's first line from the
- * checkbox.
+ * The strict reader's checks of a paragraph's source lines, in refusal order. A directive-like
+ * line can be text in the syntax tree while still violating the document service's write rules.
+ * `paragraphLineReader` checks a paragraph's first line with `firstLineReason` and its later
+ * lines with `laterLineJudge`. In a task item's first paragraph, a line under a checkbox that
+ * ends its line is also a later line.
  *
- * Its block parser (pmdoc `unsupportedDirectiveParser`) is offered each line where a block can
- * open, a paragraph's first line included, past the prefixes of the containers that match it, in
- * order: a quote's marker and optional spacing, a list item's content indentation, a footnote
- * definition's four columns, and up to a typed block's opening indentation. A missing prefix stops
- * the stripping for a lazy continuation. Only spaces and tabs count as indentation; four columns
- * make indented code, which that parser leaves alone. Under four, it judges the rest of the line
- * up to its LF, trailing whitespace included, so it refuses `:::` then spaces on any line; a typed
- * block's opening that spaces or tabs end is that opening to it (`ParseTypedDirectiveOpen`), as it
- * is to the browser's tokenizer (./directive-container), so inside `maxDirectiveNesting` typed
- * blocks it refuses that opening as it refuses the opening that nothing follows. A paragraph's
- * first line starts in the tree where its text does, past its containers' prefixes and its
- * indentation, so the parser reads that line from there.
+ * The first check strips the prefixes of enclosing containers and indentation, then asks
+ * `lineReason` at the paragraph's directive depth. A missing prefix stops the stripping on a
+ * lazy continuation. Only spaces and tabs count as indentation. Four columns skip this check.
+ * Below four, it reads to the LF, including trailing whitespace, so `:::` followed by spaces
+ * remains a refused closing line. Trailing spaces or tabs after a typed opener are removed
+ * before the check, as the directive tokenizer removes them (./directive-container).
  *
- * Its paragraph reading (pmdoc `paragraphDirectiveReason`) refuses a typed block's opening that
- * continues the paragraph, at any indentation: a later line's text past its containers' prefixes
- * and its indentation, up to the line's end in the paragraph. On a paragraph's first line such an
- * opening is the typed block itself, so this reading leaves that line alone.
+ * On later lines, `typedOpeningReason` next refuses a typed opener that continues a paragraph,
+ * at any indentation. Finally, the depth-zero `lineReason` check reads from the line's start,
+ * without stripping container prefixes, past its leading whitespace (`trimStart`, including a
+ * no-break space). A quote marker therefore keeps that line from matching an opener.
+ * The first line has no continuation check: a valid opening there is the typed block itself.
  *
- * Its browser reading (pmdoc `browserLineReason`, which `paragraphDirectiveReason` asks) reads the
- * line as the browser's parser does, past the whitespace it opens with (`trimStart`, which takes a
- * no-break space too): a later line from its start, its containers' prefixes included, so a
- * quote's marker opening the line keeps it text, and the first line from where the paragraph's
- * text starts. It reads up to the line's end in the paragraph. It reads a typed block's opening
- * as text however many typed blocks stand around the line, where the block parser refuses one
- * that opens inside `maxDirectiveNesting` typed blocks (./directive-container).
+ * The continuation and depth-zero checks omit trailing spaces and tabs on the paragraph's last
+ * line (`paragraphLineEnd`). Earlier lines keep them. The first check reads to the LF instead.
  *
- * A line's end in the paragraph is its LF, but on the paragraph's last line, at any indentation,
- * it stands before the spaces and tabs that end the line: goldmark trims those of the paragraph's
- * last line and of no other, while mdast's paragraph ends past them. The paragraph and browser
- * readings read to that end (`paragraphLineEnd`); the block parser reads to the LF.
+ * The checks use the source's LF view (./line-feeds), as the server's write path does. Tree
+ * positions count into remark's source, so the reader converts them with the view's `at`.
+ * It reads each judged line and each enclosing container's opening prefix once per document,
+ * rather than reading a document prefix for every paragraph.
  *
- * The judges read the source's LF view (./line-feeds), as the server's write path reads the text,
- * so an LF alone ends a line. The tree's offsets count into the source remark parsed: the reader
- * converts the paragraph's offsets with the view's `at`, the containers are built from the
- * ancestors' offsets converted the same way, and the line offsets the judges take, and the offset
- * the reader gives, count into the view's text. They read the judged lines, and the enclosing
- * containers' prefixes on their opening lines, with all of a list marker's spacing, once per
- * document, not a document prefix and not the rest of an opening line.
- *
- * `firstRefusedParagraphLine` walks a tree remark parsed and asks that reader of each of its
- * paragraphs. It is the strict reader's paragraph-line pass (`rejectUnsupportedDirectiveSyntax` in
- * ./block-schema.ts) and its search for a typed block's opening past the typed nesting bound
- * (`typedNestingBoundRefusal` in ./strict-typed-refusals.ts).
+ * `firstRefusedParagraphLine` serves the strict reader's paragraph-line pass
+ * (`rejectUnsupportedDirectiveSyntax` in ./block-schema.ts) and its search for an opening past
+ * the typed nesting bound (`typedNestingBoundRefusal` in ./strict-typed-refusals.ts).
  */
 
 import { type LineFeedText, lineFeedText, lineNumber } from "./line-feeds.js";
@@ -167,12 +145,8 @@ function lineEnd(text: string, offset: number): number {
   return offset;
 }
 
-/** Where a paragraph line whose text runs from `from` to its LF at `lineFeed` ends in Go's
- *  paragraph, which ends at `paragraphEnd`: at the LF, but on the paragraph's last line before the
- *  spaces and tabs that end it, at any indentation and never before `from`. goldmark trims those
- *  of the paragraph's last line and of no other, while mdast's paragraph ends past them. Go's
- *  paragraph reading (`paragraphDirectiveReason`) and its browser reading (`browserLineReason`)
- *  both read a line to this end. */
+/** The continuation and depth-zero checks ignore trailing spaces and tabs on a paragraph's last
+ *  line, but keep them on earlier lines. Never trim before the checked text's start, `from`. */
 function paragraphLineEnd(
   text: string,
   from: number,
