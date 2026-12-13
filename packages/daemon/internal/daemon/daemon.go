@@ -1109,9 +1109,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 	}
 	var intakeRun *workflowIntake
-	if workflow != nil {
-		intakeRun = startWorkflowIntake(preVerdict, workflow, log, endPreVerdict)
-	}
 	// Only a boundary control sets this: it builds the machines before the verdict, with their
 	// watches held, so the control can show that each later gate still holds its effect.
 	var restoredEarly *restoration
@@ -1137,6 +1134,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return nil
 		}
 		return context.Cause(preVerdict)
+	}
+	if workflow != nil {
+		intakeRun = startWorkflowIntake(preVerdict, workflow, log, endPreVerdict)
 	}
 	if plan.probe != nil {
 		s.observation.Store(&probeObservation{report: imageReport, passed: true})
