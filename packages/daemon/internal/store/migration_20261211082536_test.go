@@ -54,6 +54,8 @@ func TestPlanTaskGrammarStartsUnknownAndReturnsAfterTheOwnersPlanWayBack(t *test
 	if _, err := migrations.WayBack(planTaskGrammarVersion); !errors.Is(err, migrations.ErrNoWayBack) {
 		t.Fatalf("grammar way back = %v, want columns retained", err)
 	}
+	// plan_roles holds a foreign key on issue_plans, so its way back runs before issue_plans drops.
+	runPlanRolesWayBack(t, st)
 	exec(strings.ReplaceAll(wayBackOf(t, ownerStepsVersion, ownerStepsRelease), "<PROJECT>", "LEGION"))
 	if got := rowsAsText(t, st, `select version::text from schema_version where version = 20261211082536`); len(got) != 0 {
 		t.Fatalf("owner's-plan way back left grammar migration recorded: %v", got)
