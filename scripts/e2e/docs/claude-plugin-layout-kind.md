@@ -42,6 +42,8 @@ This check starts no daemon or cluster and gives no plugin, hook or argv verdict
 The script uses the pinned kind, node image, Agent Sandbox v1.0.3 and gVisor of [`lib/kind-sandbox.sh`](lib/kind-sandbox.md).
 A static Go test driver and the real Envoy listener run on the kind network beside a private Postgres.
 The driver starts its own NATS and uses the existing model, GitHub, Dispatch, token and leak-check stand-ins.
+The script builds a static `fixturebuckets` beside the listener and passes their directory through `LEGION_E2E_PREBUILT_ENVOY`, so the driver compiles no Envoy command in its container.
+Before starting the listener, the shared fixture provisions its own NATS through the same server's loopback address and port.
 Clones reach the public `octocat/Hello-World` repository without a real credential.
 No model service, deployment secret or operator kubeconfig is used.
 Every cluster operation names the run's own kubeconfig and context.
