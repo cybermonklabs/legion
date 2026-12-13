@@ -110,9 +110,9 @@ Its table shows each delivery's GUID, event and action as `githubapp.ShownBody` 
 
 It reads the same App credentials and NATS configuration as the server, and opens the database `DATABASE_URL` names for the rate limits every process shares;
 it migrates nothing, so it runs against a database the server of its release has already migrated.
-It owns nothing on the bus: unlike the server it neither creates nor updates `ENVOY_NOTIFICATIONS`, and it refuses a NATS server that is not the machine it runs on, naming the URL by its position in `NATS_URLS`.
+Like the server, it neither creates nor updates `ENVOY_NOTIFICATIONS`.
+It refuses a NATS server that is not the machine it runs on unless `ENVOY_ALLOW_REMOTE_NATS=1`, naming the URL by its position in `NATS_URLS`.
 The [`redeliverWebhooks` comment](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/redeliver.go) says how it opens the redelivery bucket, `--dry-run` included: any replica setting that open reads, the value to give it and the values it accepts, and what the command prints when the open fails.
-The [`dispatchStreamOptions` comment](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/startup_message_bus.go) says how often the server's keeper raises the bucket back and what it logs when a raise fails.
 Run inside the Dispatch container it reaches that deployment's NATS with `ENVOY_ALLOW_REMOTE_NATS=1 envoy-dispatch redeliver-webhooks …`.
 It connects as the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names and runs no `!` command, so it never reads `envoy.natsSeed`:
 a run against a NATS that requires a user needs `NATS_NKEY_SEED_FILE`.

@@ -7,7 +7,9 @@
 -- answers with (api's display_trees.go), and until now every one of those trees was read from the
 -- markdown on the request, kept only in the 64 MiB byte-LRU one process holds
 -- (pmdoc.DisplayCacheBytes), which a restart loses. A tree stored here outlives the process: the
--- write that stores a text stores its tree beside it, and a read copies these bytes.
+-- write that stores a text hands the store of its tree to background work after commit
+-- (`api.storeTreesDetached`), so it answers without waiting for that derived insert. A read
+-- before the tree lands reads the markdown and answers the same bytes.
 --
 --   sum         the SHA-256 of the text, exactly as pmdoc keys its own cache of the trees it reads
 --               (displayCacheKey). Keying on the text rather than on the row that holds it means a

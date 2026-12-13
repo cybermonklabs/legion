@@ -16,8 +16,12 @@
 -- Its own migration, so the transaction holds ask_block_refs' lock alone (0153's precedent).
 --
 -- If the question's references were reconciled first, `refs.PlanAskParts` is queued with
--- `refs.ItemIndexing.SettlingForms`. An answer, resolution or owed ask-block index can instead
--- queue the parts alone; it then reconciles the question after the parts and settles there.
+-- `refs.ItemIndexing.SettlingForms`. An answer, resolution, restoration or owed ask-block index
+-- can instead queue the parts alone. It then reconciles the question after the parts and settles
+-- there, unless the question still cites exactly what the transaction's read of the ask found:
+-- `docs.planAskPartsCounted` queues no unchanged reconciliation, and the parts index's last
+-- statement settles the forms and whole-grammar queues (`SettlingForms`, `SettlingGrammar`).
+-- The relayed queues are settled in the following statement, after the forms delete relays them.
 --
 -- Other settlement and drain ordering:
 -- `20261117025907_block_refs_refs_forms_delete_trigger.up.sql`.

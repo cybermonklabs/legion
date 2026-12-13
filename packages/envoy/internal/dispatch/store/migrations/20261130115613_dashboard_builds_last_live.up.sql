@@ -47,3 +47,4 @@ $$;
 create trigger server_processes_last_live after delete on server_processes
   referencing old table as gone
   for each statement execute function dashboard_builds_last_live();
+

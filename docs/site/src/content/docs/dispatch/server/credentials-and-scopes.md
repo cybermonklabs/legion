@@ -49,8 +49,8 @@ the upgrade's proof authenticated it and cannot be presented a second time.
 Without `DISPATCH_AGENT_SECRETS_URL` there is no such credential, and a `DPoP` presentation is the `401 UNAUTHORIZED` `invalid bearer token` any Authorization header that is not a bearer has always been.
 
 A broker-issued token acting for its person holds `person`, plus `approve` for a confirmed box sign-in (`brokerTokenActor`).
-A Dispatch sign-in holds the scopes its person approved: `person` and `p0`, each where its person ticked it, possibly neither.
-Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0`.
+A Dispatch sign-in holds the scopes its person approved: `person`, `p0` and `issue-create`, each only if requested and approved, possibly none.
+Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0` or `issue-create`; either can be requested without `person`.
 A [Legion daemon token](#legion-status-scope) holds `legion-status` alone.
 See [read-only tokens](#read-only-tokens), [results tokens](#results-tokens) and [approve-only tokens](#approve-only-tokens) for credentials limited to specific operations.
 
@@ -103,12 +103,17 @@ If no exception applies, Dispatch refuses a credential without `p0` with `403 OA
 This refusal precedes the refusals that read the stored issue, such as `409 ISSUE_CLOSED`, and changes no issue field or event.
 A close whose priorities move between the `PATCH`'s first read and its owner's lock can settle the issue's documents and is then refused (`PATCH /api/v1/issues/{key}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 A person's browser sign-in holds `person`, `approve`, `p0` and `issue-create`, every scope of `model.Scopes`.
-`issue-create` lets a credential create an issue where `DISPATCH_ISSUE_CREATE_SCOPE` is on, as `person` does: with the setting on, both versions' issue create refuses a credential that holds neither `403 ISSUE_CREATE_SCOPE_REQUIRED` (`refuseIssueCreateWithoutScope`).
-A personal token holds `p0` only where its maker gave it, at the mint or at a later change of its scopes, and may hold it alone.
-A mint that names no scopes gives every scope its maker holds except `p0` and `issue-create`, for a browser and for a token alike (`defaultTokenScopes`).
-The token routes take only `person`, `approve`, `p0` and `read` (`tokenWords`), so no mint or change of a token's scopes gives `issue-create`: one that names it is `400 TOKEN_SCOPES_INPUT`.
+A personal token holds `p0` or `issue-create` only where its maker gave it, at the mint or at a later change of its scopes, and may hold either alone.
+A mint that names no scopes gives every scope its maker holds except `p0` and `issue-create`, for a browser and for a token alike; a browser's default remains `["person", "approve"]` (`defaultTokenScopes`).
+A caller can grant only scopes it holds, even when editing a token that already holds them.
 A Dispatch sign-in's broker-issued token holds `p0` only where its person ticked it on the machine-login page, which starts it unticked.
-No other broker-issued token, and no shared token or service-account token, holds `p0`.
+The machine-login page starts a requested `issue-create` ticked.
+Dispatch sign-ins and personal tokens can receive `issue-create` with `DISPATCH_ISSUE_CREATE_SCOPE` on or off.
+That setting controls enforcement, not grants, and is off by default.
+With it on, issue creation requires `person` or `issue-create` within existing project access; with it off, existing create behavior remains (`refuseIssueCreateWithoutScope`).
+Neither scope bypasses P0 or parent rules.
+No other broker-issued token, and no shared token or service-account token, holds `p0` or `issue-create`.
+Personal tokens cannot combine `read` with `approve`, `p0` or `issue-create`; both token API versions refuse those combinations with `400 TOKEN_SCOPES_INPUT` before storage.
 
 ## Read-only tokens
 
@@ -135,7 +140,10 @@ Both refusals come before the route's scopes, the sign-in check, the `Idempotenc
 It keeps no answer after its request: it reads the writer's claims and settles of a commit's pull requests, the unseen holds and the default-branch cache without writing any of them, and each of its reads of the stored heads runs the writer's own statement over the stored rows with that request's own answers laid on.
 What it changes in the process is what a writer's read changes there the same way: the GitHub client's installation and token caches fill (`githubapp.Client.RepositoryToken`), a lapsed unseen hold is deleted when it is read (`delivery.Branches.unseenHeld`), and a rate limit GitHub answers is recorded in `github_rate_limits` for every process (`githubapp.Client.request`).
 So every read at the present time asks GitHub what a writer's read at that moment asks.
-For each result commit that no stored head and no writer's claim or settle covers when the read plans, it makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`), and for each pull request that read names whose title, body, branch and links name no issue Dispatch holds, it reads the commit messages, one to five pages of 100 (`GET /repos/{owner}/{repo}/pulls/{number}/commits`, `delivery.fetchCommitMessagesWithToken`); a pulls read planned before an earlier application of the same read learns a head at that commit is discarded when applied and still counts.
+For each result commit that no stored head and no writer's claim or settle covers when the read plans, it makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`).
+For each pull request that read names, it reads commit messages when the head is in the pull request's own repository and no link, eligible cited GitHub issue, branch or body `Dispatch:` trailer names an issue Dispatch holds, whatever its title or body mentions (`delivery.attributeHead`).
+[`fetchCommitMessagesWithToken`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/intake.go) defines the paging bounds.
+A pulls read planned before an earlier application of the same read learns a head at that commit is discarded when applied and still counts.
 It makes one compare read for each step of an `after_merge` or `default_branch` walk that no fresh stored branch row and no unseen hold answers, the check-runs read of a check CI proves at the issue's newest pull request head (one page of 100, and the next while a page comes full) on every read, and the repository's default-branch read wherever the process's cache entry is older than five minutes.
 A read of results [at a cut](/legion/dispatch/server/reads-at-a-past-time/) asks GitHub nothing.
 It answers the results as they stood at the cut and refuses `?at=` with `400 AS_OF_NOT_SERVED`.
@@ -182,6 +190,7 @@ That person stays inside Dispatch: the result such a token writes names the run'
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesResults` set too, so Dispatch accepts such a token and marks its credential results-only with the run (`model.Credential.ResultsOnly`, `model.Credential.CI`), with no OAuth scope.
 Dispatch serves it on the routes whose declaration states `ResultsScope` (`routeDecl.ResultsScope`, `internal/dispatch/api/routes_table.go`), so a route added later stays closed to it until its declaration admits it.
 No `routeRow`, the declaration of a `/api/v2` route, states it: of the two kinds of declaration only `routeDecl` has the field, which `v1Route` copies to the mounted route (`apiRoute.ResultsScope`, `internal/dispatch/api/routes_versions.go`).
+[`resultsOnlyRefusal` and `refuseLimitedToken`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/server.go) read that permission from the mounted declarations; it does not follow an assumed successor.
 It may also call the [caller-introspection routes](#caller-introspection).
 Every other route of the table, every other `/api/v2` route among them, and `GET /ws/live`, answers it `403 RESULTS_ONLY_TOKEN` with no `WWW-Authenticate` challenge (`refuseLimitedToken`), before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler.
 The refusal's message names the routes of the results list and the caller-introspection routes the server mounts, one text on every route that gives it, `/api/v1` and `GET /ws/live` included.
@@ -298,11 +307,20 @@ A project key that is empty or is not a project key keeps its `400`, and a crede
 A credential that names one project may ask of any project, and of every project at once.
 Such a credential gets `404 PROJECT_NOT_FOUND` for a private project that it does not name and for a project that does not exist, with one body for both.
 A credential that names no project is answered as before: its question of a project that does not exist is recorded.
-A `blocked_by` target and a parent may each be an issue of any project.
-The issue create and `PATCH /api/v1/issues/{key}` make the same check for the parent and for each `blocked_by` target, before any lock is taken (`foreignDependencyTargets`) and again under the locks (`writeBlockedBy` for a target, and `validateIssueParent` or the create's own read of its parent for the parent).
+A dependency target (`needs` or `blocked_by`) and a parent may each be an issue of any project.
+The issue create and `PATCH /api/v1/issues/{key}` make the same check for the parent and for each dependency target, before any lock is taken (`foreignDependencyTargets`) and again under the locks (`writeBlockedBy` for a target, and `validateIssueParent` or the create's own read of its parent for the parent).
 For a credential that names one project, the first check reads every key in one statement and refuses the first key that no issue holds or that is of a private project the credential does not name, in the order that the reads under the locks ask: the parent, then the targets in key order.
-Such a parent is `400 PARENT_INPUT` and such a target `400 BLOCKED_BY_INPUT`, each with the message of a key that does not exist.
+Such a parent is `400 PARENT_INPUT` and such a target uses the selected dependency member's refusal, each with the message of a key that does not exist.
 The check comes before a create's near-copy gate and its other checks of the body, and before a `PATCH` settles the documents of an issue it closes, so a key that does not exist and a private key get one answer whatever else the body holds.
+Issue creates and patches accept `needs` and `blocked_by` as names for the same dependency list.
+A non-null `needs` takes precedence unless both members carry identical JSON bytes.
+Identical bytes select `blocked_by`, retaining its input and JSON-decoder refusals; equal decoded lists with different whitespace or escape bytes select `needs`.
+The `dispatch` command sends identical bytes under both names, so its writes keep the `blocked_by` refusals.
+A null under either name is absent: a null `needs` leaves `blocked_by` to decide, and a patch with both null or absent leaves the dependencies unchanged.
+Either null is allowed beside the status-change options of a v2 issue patch; `[]` under either name clears the list.
+[`issue_relations.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/issue_relations.go) owns the member selection and refusals.
+Answers and state events carry both members with equal arrays over current `issue_links` storage, retaining `blocked_by` in the event index and as the graph edge kind.
+This write path adds no `graph_tuples` rows or projection columns.
 A result and its retraction are appended to the check's issue, which a parent of another project can put in another project, and which the path does not name.
 The two results routes, `POST /api/v1/issues/{key}/results` and its dry run (`POST /api/v1/issues/{key}/results/dry-run`), leave out each check of a private project that the credential does not name when they resolve the body's `check`.
 So such a check alone is `400 UNKNOWN_CHECK`, the answer for a check that does not exist, and a `409 CHECK_AMBIGUOUS` names no issue of that project.

@@ -15,7 +15,10 @@
 -- Migrations `0064`–`0066` let an approval request follow its document's versions.
 -- `queueCommentRow`, which the comment route and an issue write's own comment take, and
 -- `replyComment` read `clock_timestamp()` under the owner lock before the insert, plan their writes
--- on it and write it explicitly, so their comments take the same order.
+-- on it and write it explicitly, so their comments take the same order. `queueCommentRow` takes
+-- the clock from the batch of the comment's reads (`api.readNewComment`); the batch runs after
+-- the owner lock, not beside its acquisition, so a wait for an older build's row cannot leave
+-- the comment stamped before the write that held that row.
 --
 -- `0053`'s check guarantees every approval ask a `version` to backfill from; the other two
 -- migrations in `0064`–`0066` change no row.

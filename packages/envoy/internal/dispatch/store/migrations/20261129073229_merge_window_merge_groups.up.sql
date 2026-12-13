@@ -10,7 +10,11 @@
 --   base_sha      the default branch's commit the group was made on, as its checks_requested
 --                 event names it; a group the reconcile recorded from a queue entry holds the
 --                 default branch's head at that read instead, since the read does not ask for
---                 the entry's own base. Nothing reads it yet.
+--                 the entry's own base. `mergebotstore.Store.TestedBases` reads only GitHub's
+--                 event metadata, identified by a nonempty head_ref, never this queue fallback.
+--                 An event replaces a queue fallback, but neither a later queue read nor a
+--                 second event replaces already recorded GitHub metadata
+--                 (`delivery.recordWindowMergeGroup`).
 --   received_at   when Dispatch first recorded it.
 --   destroyed_at  when GitHub's destroyed event reached Dispatch, or when the reconcile found no
 --                 queue entry heading the group an hour after it was recorded; null while the

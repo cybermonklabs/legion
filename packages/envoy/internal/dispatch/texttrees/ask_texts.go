@@ -113,9 +113,10 @@ func AppendAskTexts(texts []string, content AskContent) []string {
 
 // AskWrittenTexts appends to texts every stored text a write of an ask writes: its question, and
 // the label and description of each of its answer options. The ask's answer and the reason it was
-// resolved with are not among them - they are written by the transitions, which store their own
-// (api's closeAsk) - and a rewording's replaced question and labels are this same list over what
-// the edit carried away (api's askEditReads).
+// resolved with are not among them - they are written by the transitions, whose published event
+// carries them and stores their trees (api's closeAsk, storeEventDisplayTrees) - and a rewording's
+// replaced question and labels are this same list over what the edit carried away (api's
+// askEditReads).
 func AskWrittenTexts(texts []string, question string, options []model.AskOption) []string {
 	return AppendAskTexts(texts, AskContent{Question: question, Options: options})
 }

@@ -13,7 +13,7 @@
 --   state              'open', 'closed' (closed unmerged) or 'merged'.
 --   issue_key          the issue Dispatch's pull request attribution picks for it
 --                      (delivery/attribution.go), null when none is named.
---   attribution_source which of the attribution's five sources named that issue, or 'none'.
+--   attribution_source the persisted source category of the deciding rank, or 'none'.
 --   title, url         what the event or the App read said, for a reader.
 --   event_at           the pull request's updated_at as the event reported it; an older event
 --                      arriving after a newer one leaves the row as it is.
@@ -31,24 +31,28 @@
 -- (`20261105075455_repo_projects_renamed_to`), so one repository stored under two names keeps one
 -- row and one attribution. Read-throughs can also create head rows without a `pull_request` event.
 --
--- The first of five sources that names an issue Dispatch holds supplies the candidates
--- (`attributionCandidates` in `delivery/attribution.go`). Of those candidates, attribution picks
--- the first whose issue resolves to the pull request's repository (`firstHeldCandidate`,
--- `attributionHeld`). A key naming no stored issue does not stop the walk. Within the title and
--- body, and within commits, `Dispatch:` trailer keys rank ahead of keys the text only mentions
--- (`dispatchTrailer`). A trailer naming an issue stops the walk before a mention: a body's
--- trailer naming another repository's issue does not attribute the pull request to an issue of
--- its own repository that its prose mentions. A commit trailer must be below the subject line
--- (`commitTrailerKeys`): `dispatch: keep the rows` as the subject declares no issue, and keys in
--- a subject are mentions.
+-- The first of the ranks declared in `delivery/attribution.go` that names an issue Dispatch holds
+-- supplies the candidates (`attributionCandidates`). Of those candidates, attribution picks the
+-- first whose issue resolves to the pull request's repository (`firstHeldCandidate`,
+-- `attributionHeld`). A key naming no stored issue does not stop the walk. Rule 14 distinguishes
+-- trailers from mentions: a body's `Dispatch:` trailer ranks above commit trailers, and commit
+-- trailers above title/body mentions. The rank constants are the one statement of the order;
+-- they keep the five persisted source categories, with both body ranks stored as `title_body`
+-- and both commit ranks as `commit_message`. A trailer naming an issue stops the walk before a
+-- mention: a body's trailer naming another repository's issue does not attribute the pull request
+-- to an issue of its own repository that its prose mentions. A commit trailer must be below the
+-- subject line (`commitTrailerKeys`): `dispatch: keep the rows` as the subject declares no issue,
+-- and keys in a subject are mentions.
 --
 -- A pull request with no trailer and a title naming another repository's issue before its own
--- can still take its own since both are in one source. If the first naming source names no issue
--- of the pull request's repository, the pull request is attributed to nobody (`none`), not to an
--- issue a later source mentions. The App fetches commit messages only if earlier sources name no
--- issue. A body citation of a GitHub issue is not a candidate if its linking issue resolves to
--- another repository or to none (`attributionCitedHeld`): a bare `#N` names whoever links that
--- number. The walk goes on to the branch and trailers instead of clearing the attribution:
+-- can still take its own when no higher rank names an issue, since both title keys are in one
+-- rank. If the first naming rank names no issue of the pull request's repository, the pull
+-- request is attributed to nobody (`none`), not to an issue a later rank mentions. The App fetches
+-- commit messages when no rank above commit trailers names an issue, even when title/body
+-- mentions already do (`attributeHead`); `fetchCommitMessagesWithToken` owns the paging bounds.
+-- A body citation of a GitHub issue is not a candidate if its linking issue resolves to another
+-- repository or to none (`attributionCitedHeld`): a bare `#N` names whoever links that number.
+-- The walk goes on to the branch and trailers instead of clearing the attribution:
 -- `delivery.TestACitationWhoseLinkingIssueFailsTheHoldDoesNotStopTheWalk` covers that edit.
 -- A head branch in another repository also attributes to nobody (`headInOwnRepository`).
 -- `attributionCandidatesQuery` uses `refs.IssueRepoTerms`, the same repository-resolution rule as

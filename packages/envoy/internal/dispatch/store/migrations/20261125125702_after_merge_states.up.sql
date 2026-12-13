@@ -83,10 +83,14 @@
 -- The release that shipped this migration raised `delivery.AttributionRuleVersion` to 6. Rule 8
 -- broke ties between candidates by issue key in byte order. Rule 10 stopped at the first source
 -- naming an issue, so a merged row that a later source had credited was judged again.
--- `delivery.AttributionRuleVersion` is now 12. It excludes a cited GitHub issue whose linking issue
--- resolves to another repository or none. A row that rule 10 credited to nobody for such a citation
--- is judged again, from the branch and trailers. The rule clause offers at most
--- `delivery.RejudgedHeadsPerPass` rows per pass.
+-- Rule 12 excludes a cited GitHub issue whose linking issue resolves to another repository or
+-- none. A row that rule 10 credited to nobody for such a citation is judged again, from the
+-- branch and trailers. `delivery.AttributionRuleVersion` is now 14, which ranks commit trailers
+-- above title/body mentions. After unread rows, the rule clause offers at most
+-- `delivery.RejudgedHeadsPerPass` older-rule rows, open before merged. Each refresh reads the
+-- pull request's merge commit and merge time too, and reads commit pages where no rank above
+-- commit trailers names an issue (`delivery.attributeHead`), even when title/body mentions do.
+-- The bound is rows per pass, not API calls per pass.
 --
 -- The key of `pull_request_heads_merged_head_ref` is `(lower(repo), head_ref)`. `commit_holds` keys
 -- the answer by lowercased `repo` and `(commit_sha, merge_sha)`. Each deploy row names the
