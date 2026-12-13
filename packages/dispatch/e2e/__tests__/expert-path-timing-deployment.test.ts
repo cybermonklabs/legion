@@ -329,6 +329,37 @@ test(
 );
 
 test(
+  "a deployment enclosing a one-hour rollout still covers the full UTC day",
+  async () => {
+    const directory = dirs();
+    const { flags, env, preload } = await postRollFixture(directory, stubDirs(), servers);
+    const deployments = join(directory, "deployments.json");
+    const [first, second] = twoDeployments.deployments;
+    await Bun.write(
+      deployments,
+      JSON.stringify({
+        ...twoDeployments,
+        deployments: [
+          { ...first, until: stamp(window.to + DAY / 2) },
+          { ...second, since: stamp(switchAt), until: stamp(switchAt + 3_600_000) },
+        ],
+      })
+    );
+    const run = await cli([...flags, "--deployments", deployments], env, preload);
+    expect(run.status).toBe(0);
+    expect(run.stderr).toBe("");
+    for (const part of ["Whole step", `Server GET ${ROUTES.ask}`]) {
+      expect(count(run.stdout, "Inbox open row", part, `${build}, ${otherBuild}`)).toBe("40");
+      expect(count(run.stdout, "Inbox open row", part, firstBuild)).toBe("20");
+      expect(count(run.stdout, "Inbox open row", part, secondBuild)).toBe("20");
+      expect(count(run.stdout, "Inbox open row", part, UNATTRIBUTED_BUILD)).toBe("0");
+    }
+    checkRecord(run.stdout);
+  },
+  rowLimit("short")
+);
+
+test(
   "two server deployments sharing an asset leave RUM unattributed and split server parts by pod",
   async () => {
     const directory = dirs();
