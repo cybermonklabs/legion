@@ -1,0 +1,5 @@
+kind: Added
+body: Added `LegionReviewAssignRequest`, the body of the Go daemon's `POST /legion/v1/reviews/assign` (an architect's `assign_review`, entry 20261213110235, review-assignment), whose answer is `LegionEmptyResponse`.
+time: 2026-12-13T11:10:06.879587630Z
+custom:
+    Issue: INFRA-9133

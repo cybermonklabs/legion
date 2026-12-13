@@ -118,6 +118,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "withdraw_defect",
     "close_root",
     "rerun_child",
+    "assign_review",
     "read_record",
     "read_release_records",
     "handoff_complete",
@@ -164,6 +165,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   withdraw_defect: ["issue", "defect", "reason"],
   close_root: ["issue", "reason"],
   rerun_child: ["issue"],
+  assign_review: ["issue", "repo", "pull_request", "head"],
   read_build: [],
   read_state: ["issue", "issues", "phase", "settings"],
   set_status: ["issue", "status", "sequence"],
@@ -739,6 +741,20 @@ function toolSchema(pi: PiApi): unknown {
         "confirm_pod_release's reference to the person's answer, such as dispatch://<KEY>/ask/<id>"
       )
       .optional(),
+    // assign_review's repository and pull request, each required and checked before its grant is
+    // minted, beside `head`, the phase ops' own field.
+    repo: z
+      .string()
+      .describe(
+        "assign_review's repository: the reviewer's issue's own repository, as owner/name, which holds the pull request"
+      )
+      .optional(),
+    pull_request: z
+      .number()
+      .describe(
+        "assign_review's pull request: its number in repo. head is its full 40-character lower-case head commit"
+      )
+      .optional(),
   });
 }
 
@@ -1162,6 +1178,15 @@ export function createLegionTool(deps: {
         "moved in Dispatch after the daemon read it: read the child again and call rerun_child again. When Dispatch shows a " +
         "status the daemon has not taken yet (the refusal names both statuses): call rerun_child again once the daemon has " +
         "taken that move; the same call is refused this way while Dispatch's status and the daemon's record differ. " +
+        "assign_review (issue, repo, pull_request, head) records the pull request the reviewer of an issue of your tree " +
+        "reviews: pull request pull_request of repo, the issue's own repository, at head, its full 40-character lower-case " +
+        "head commit as GitHub answers it. Record it before you ask that reviewer for the review. While the issue records no " +
+        "pull request of its own, its reviewer launches on that pull request at that head, and a reviewer that runs at another " +
+        "head is started again at this one when its turn ends or before the daemon hands it a task. A later assign_review of " +
+        "the issue replaces it, and a next change of the issue drops it. The daemon refuses, recording nothing, a pull request " +
+        "an issue records or links (PULL_REQUEST_RECORDED), one GitHub does not know (PULL_REQUEST_NOT_FOUND) or answers at " +
+        "another head (HEAD_NOT_CURRENT: assign the head GitHub answers), another repository (REVIEW_REPOSITORY_MISMATCH), an " +
+        "issue outside your tree (ISSUE_OUTSIDE_TREE), and a GitHub read that fails (GITHUB_UNREAD: assign it again). " +
         "The controller's read_state with no field returns a summary of the daemon's whole state — the project, the pause " +
         "that stands or the last one ended, admission, how many wakes the daemon's pacing holds and when the next is due, how " +
         "many give-ups each intake consumer has open and the newest stream sequence among them, each " +
@@ -1747,6 +1772,30 @@ export function createLegionTool(deps: {
             await client.childRerun({
               grantId,
               issue: requiredString(parameters, operation, "issue"),
+            });
+            return jsonSuccess({});
+          }
+          case "assign_review": {
+            const issue = requiredString(parameters, operation, "issue");
+            const repo = requiredString(parameters, operation, "repo");
+            const pullRequest = parameters.pull_request;
+            if (!isWholeFromOne(pullRequest)) {
+              throw new Error(
+                `${operation}'s pull_request is the pull request's number, a whole number from 1`
+              );
+            }
+            const head = requiredString(parameters, operation, "head");
+            if (!/^[0-9a-f]{40}$/.test(head)) {
+              throw new Error(
+                `${operation}'s head is the pull request's full 40-character lower-case head commit`
+              );
+            }
+            await client.reviewAssign({
+              grantId: await mintClaimGrant(client, active),
+              issue,
+              repo,
+              pullRequest,
+              head,
             });
             return jsonSuccess({});
           }

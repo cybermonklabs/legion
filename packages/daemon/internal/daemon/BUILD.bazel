@@ -853,6 +853,7 @@ go_test(
         "review_reads_test.go",
         "review_round_delivery_test.go",
         "review_round_news_test.go",
+        "reviewer_assignment_test.go",
         "reviewer_head_test.go",
         "reviewer_pod_test.go",
         "rig_daemon_case_repository_test.go",

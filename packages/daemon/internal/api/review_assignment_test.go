@@ -1,0 +1,163 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+// reviewAssignRoute is the route an architect assigns its tree's reviewer a pull request on.
+const reviewAssignRoute = "/legion/v1/reviews/assign"
+
+// The heads GitHub's stand-in answers, pull request 42 at sideHead and 43 at nextSideHead, and a
+// head it answers for neither.
+const (
+	sideHead     = "51de000000000000000000000000000000000042"
+	nextSideHead = "51de000000000000000000000000000000000043"
+	movedOnHead  = "51de0000000000000000000000000000000000ff"
+)
+
+// reviewAssignGitHub answers acme/widgets' pull requests 42 and 43 at their heads, each to the
+// review App's token for acme alone (handoffTokens' lease), and every other request with a 404.
+func reviewAssignGitHub(t *testing.T) string {
+	t.Helper()
+	heads := map[string]string{"/repos/acme/widgets/pulls/42": sideHead, "/repos/acme/widgets/pulls/43": nextSideHead}
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		head, known := heads[r.URL.Path]
+		token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if r.Method != http.MethodGet || !known || !bearer || token != string(appauth.Review)+"-token-for-acme" {
+			http.NotFound(w, r)
+			return
+		}
+		number := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		fmt.Fprintf(w, `{"number":%s,"state":"open","head":{"sha":%q},"base":{"ref":"main"}}`, number, head)
+	}))
+	t.Cleanup(github.Close)
+	return github.URL
+}
+
+// newReviewAssignHarness is a server over the tree LEGION-208 with its child LEGION-209, whose
+// root records its own pull request 50 of acme/widgets and whose child links pull request 51 of
+// it, and whose GitHub is reviewAssignGitHub.
+func newReviewAssignHarness(t *testing.T) *harness {
+	t.Helper()
+	h := newHarness(t)
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
+		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(),
+		Record: record.NewStore(), Tokens: handoffTokens{}, GitHubAPI: reviewAssignGitHub(t),
+		Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
+	}).Handler
+	seedTree(t, h, "LEGION-208", "LEGION-209")
+	records := record.NewStore()
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
+			Number: 50, Branch: "legion/LEGION-208", HeadSHA: strings.Repeat("5", 40), Failing: []string{}, Generation: 1}); err != nil {
+			return err
+		}
+		return records.ReplacePullRequestLinks(ctx, tx, "LEGION-209", []record.PullRequestLink{{Repo: "acme/widgets", Number: 51}})
+	}); err != nil {
+		t.Fatalf("record the tree's pull requests: %v", err)
+	}
+	return h
+}
+
+// reviewAssignmentOf is issue's assignment as the record holds it, nil where it holds none.
+func reviewAssignmentOf(t *testing.T, h *harness, issue string) *record.ReviewAssignment {
+	t.Helper()
+	var assigned *record.ReviewAssignment
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		assigned, err = record.NewStore().ReviewAssignmentOf(ctx, tx, issue)
+		return err
+	}); err != nil {
+		t.Fatalf("read the review assignment of %s: %v", issue, err)
+	}
+	return assigned
+}
+
+// An architect of the reviewer's tree assigns the reviewer a pull request of the issue's
+// repository at a head GitHub answers for it, and a second assignment replaces the first. The
+// reviewer's own grant and an architect of another tree are refused, and so is a pull request a
+// record names, a head that is no full commit ID or that GitHub does not answer, a pull request
+// GitHub does not know, another repository, and a request that names no pull request: each refusal
+// records nothing, so the assignment standing is the last one taken.
+func TestAnArchitectOfTheTreeAssignsItsReviewerAPullRequest(t *testing.T) {
+	h := newReviewAssignHarness(t)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	assign := func(grant string, body map[string]any) *httptest.ResponseRecorder {
+		request := map[string]any{"grantId": grant, "issue": "LEGION-209", "repo": "acme/widgets", "pullRequest": 42, "head": sideHead}
+		for key, value := range body {
+			if value == nil {
+				delete(request, key)
+			} else {
+				request[key] = value
+			}
+		}
+		return h.request(http.MethodPost, reviewAssignRoute, request, nil)
+	}
+	if got := reviewAssignmentOf(t, h, "LEGION-209"); got != nil {
+		t.Fatalf("LEGION-209's assignment before any = %+v, want none", got)
+	}
+
+	recorder := assign(architect.grant(t), nil)
+	if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "{}" {
+		t.Fatalf("the tree architect's assignment = %d %s, want 200 {}", recorder.Code, recorder.Body)
+	}
+	got := reviewAssignmentOf(t, h, "LEGION-209")
+	if got == nil || got.Repo != "acme/widgets" || got.Number != 42 || got.Head != sideHead || got.AssignedBy != string(architect.token) || got.AssignedAt.IsZero() {
+		t.Fatalf("LEGION-209's assignment = %+v, want acme/widgets#42 at %s by %s", got, sideHead, architect.token)
+	}
+	recorder = assign(architect.grant(t), map[string]any{"pullRequest": 43, "head": nextSideHead})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("the second assignment = %d %s, want 200", recorder.Code, recorder.Body)
+	}
+	standing := reviewAssignmentOf(t, h, "LEGION-209")
+	if standing == nil || standing.Number != 43 || standing.Head != nextSideHead {
+		t.Fatalf("LEGION-209's assignment after the second = %+v, want acme/widgets#43 at %s", standing, nextSideHead)
+	}
+
+	reviewer := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleReviewer)
+	foreign := newLiveClaim(t, h, "LEGION-999", claim.RoleArchitect)
+	for _, tc := range []struct {
+		name   string
+		grant  func() string
+		body   map[string]any
+		status int
+		code   string
+	}{
+		{name: "the reviewer's own grant", grant: func() string { return reviewer.grant(t) }, status: http.StatusForbidden, code: "ARCHITECT_REQUIRED"},
+		{name: "an architect of another tree", grant: func() string { return foreign.grant(t) }, status: http.StatusForbidden, code: "ISSUE_OUTSIDE_TREE"},
+		{name: "a pull request an issue records", body: map[string]any{"pullRequest": 50}, status: http.StatusConflict, code: "PULL_REQUEST_RECORDED"},
+		{name: "a pull request an issue links", body: map[string]any{"pullRequest": 51}, status: http.StatusConflict, code: "PULL_REQUEST_RECORDED"},
+		{name: "a short head", body: map[string]any{"head": sideHead[:12]}, status: http.StatusBadRequest, code: "INVALID_HEAD"},
+		{name: "a head GitHub does not answer", body: map[string]any{"head": movedOnHead}, status: http.StatusConflict, code: "HEAD_NOT_CURRENT"},
+		{name: "a pull request GitHub does not know", body: map[string]any{"pullRequest": 77}, status: http.StatusNotFound, code: "PULL_REQUEST_NOT_FOUND"},
+		{name: "another repository", body: map[string]any{"repo": "acme/gadgets"}, status: http.StatusConflict, code: "REVIEW_REPOSITORY_MISMATCH"},
+		{name: "no pull request", body: map[string]any{"pullRequest": 0}, status: http.StatusBadRequest, code: "INVALID_PULL_REQUEST"},
+		{name: "no head", body: map[string]any{"head": nil}, status: http.StatusBadRequest, code: "MISSING_FIELD"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			grant := architect.grant(t)
+			if tc.grant != nil {
+				grant = tc.grant()
+			}
+			refused(t, assign(grant, tc.body), tc.status, tc.code)
+			if got := reviewAssignmentOf(t, h, "LEGION-209"); !reflect.DeepEqual(got, standing) {
+				t.Fatalf("LEGION-209's assignment after the refusal of %s = %+v, want the one standing, %+v", tc.name, got, standing)
+			}
+		})
+	}
+}

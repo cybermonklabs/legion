@@ -12,7 +12,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -235,6 +238,137 @@ func TestReviewerUsesTheBaseFromTheMatchingPullRequest(t *testing.T) {
 			}
 			if waits := errors.Is(err, supervise.ErrLaunchWaits); waits != tc.waits {
 				t.Fatalf("review base read %v waits = %t, want %t", err, waits, tc.waits)
+			}
+		})
+	}
+}
+
+// The heads of the assigned-review cases: the head the architect assigns, the head GitHub answers
+// once that pull request moved on, the head of the issue's own pull request, and the base tips
+// GitHub answers for each.
+const (
+	assignedHead      = "a5519e0d0000000000000000000000000000a5ed"
+	assignedMovedHead = "a5519e0d0000000000000000000000000000b0ed"
+	ownHead           = "0b0e000000000000000000000000000000000001"
+	assignedBase      = "ba5e000000000000000000000000000000000042"
+	ownPullRequest    = 86
+	ownBase           = "ba5e000000000000000000000000000000000086"
+)
+
+// assignedReviewGitHub answers acme/widgets' pull request 42 at head, on assignedBase, and the
+// issue's own pull request 86 at ownHead, on ownBase; every other request is a 404.
+func assignedReviewGitHub(t *testing.T, head string) string {
+	t.Helper()
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls/42":
+			fmt.Fprintf(w, `{"number":42,"head":{"sha":%q},"base":{"sha":%q}}`, head, assignedBase)
+		case r.Method == http.MethodGet && r.URL.Path == fmt.Sprintf("/repos/acme/widgets/pulls/%d", ownPullRequest):
+			fmt.Fprintf(w, `{"number":%d,"head":{"sha":%q},"base":{"sha":%q}}`, ownPullRequest, ownHead, ownBase)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(github.Close)
+	return github.URL
+}
+
+// recordWrite is one write of a test's record, run with the record store.
+type recordWrite func(ctx context.Context, tx pgx.Tx, records record.Store) error
+
+// seedAssignedReview records CAPTURE-1 and CAPTURE-2 on acme/widgets at generation 1, then runs
+// each of writes, all in one transaction.
+func seedAssignedReview(t *testing.T, pool *store.Pool, writes ...recordWrite) {
+	t.Helper()
+	issues := func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		for _, key := range []string{"CAPTURE-1", "CAPTURE-2"} {
+			if err := records.PutIssue(ctx, tx, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: key, Project: "CAPTURE", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "in_progress", Rank: "U"}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	writeRecords(t, pool, append([]recordWrite{issues}, writes...)...)
+}
+
+// writeRecords runs each of writes in one transaction.
+func writeRecords(t *testing.T, pool *store.Pool, writes ...recordWrite) {
+	t.Helper()
+	records := record.NewStore()
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		for _, write := range writes {
+			if err := write(ctx, tx, records); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("write the record: %v", err)
+	}
+}
+
+// assignReview is the write of an assignment of acme/widgets' pull request number at head to the
+// reviewer of issue.
+func assignReview(issue string, number int, head string) recordWrite {
+	return func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		return records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: issue, Repo: "acme/widgets", Number: number,
+			Head: head, AssignedBy: "legion-CAPTURE-1-architect", AssignedAt: time.Date(2026, 12, 13, 11, 0, 0, 0, time.UTC)})
+	}
+}
+
+// A reviewer whose issue records no pull request of its own launches on the pull request and head
+// its tree's architect assigned it: its head, read with no call to GitHub, fences delivery, and its
+// launch reads the base from GitHub's answer for that pull request at that head. With neither, the
+// launch is refused as before. An assignment of another issue assigns nothing here. A head GitHub
+// no longer answers is a wait, never the head GitHub names. The issue's own pull request comes
+// first, and a next change's clear takes the assignment away.
+func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
+	t.Parallel()
+	ownOpen := func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets",
+			Number: ownPullRequest, Branch: "legion/CAPTURE-1", HeadSHA: ownHead, Failing: []string{}, Generation: 1})
+	}
+	nextChange := func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		return records.ClearChangeGeneration(ctx, tx, "CAPTURE-1", 1)
+	}
+	assigned := assignReview("CAPTURE-1", 42, assignedHead)
+	for _, tc := range []struct {
+		name       string
+		writes     []recordWrite
+		github     string
+		head, base string
+		waits      bool
+	}{
+		{name: "control: no pull request and no assignment", github: assignedHead},
+		{name: "an assignment", writes: []recordWrite{assigned}, github: assignedHead, head: assignedHead, base: assignedBase},
+		{name: "an assignment of another issue", writes: []recordWrite{assignReview("CAPTURE-2", 42, assignedHead)}, github: assignedHead},
+		{name: "an assignment whose pull request GitHub answers at another head", writes: []recordWrite{assigned},
+			github: assignedMovedHead, head: assignedHead, waits: true},
+		{name: "an assignment beside the issue's own pull request", writes: []recordWrite{ownOpen, assigned},
+			github: assignedHead, head: ownHead, base: ownBase},
+		{name: "an assignment a next change cleared", writes: []recordWrite{assigned, nextChange}, github: assignedHead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			seedAssignedReview(t, pool, tc.writes...)
+			w := readRuntime(pool, assignedReviewGitHub(t, tc.github), quietLogger())
+			if head, err := w.reviewHead(t.Context(), "CAPTURE-1"); err != nil || head != tc.head {
+				t.Fatalf("the head that fences delivery to CAPTURE-1's reviewer = %q, %v; want %q", head, err, tc.head)
+			}
+			head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1")
+			switch {
+			case tc.head == "":
+				if err == nil || errors.Is(err, supervise.ErrLaunchWaits) || head != "" || base != "" {
+					t.Fatalf("the reviewer's launch = %q..%q, %v; want a refusal that is no wait", base, head, err)
+				}
+			case tc.waits:
+				if !errors.Is(err, supervise.ErrLaunchWaits) || base != "" || head == assignedMovedHead {
+					t.Fatalf("the reviewer's launch = %q..%q, %v; want a wait, never at GitHub's head %s", base, head, err, assignedMovedHead)
+				}
+			case err != nil || head != tc.head || base != tc.base:
+				t.Fatalf("the reviewer's launch = %q..%q, %v; want %s..%s", base, head, err, tc.base, tc.head)
 			}
 		})
 	}

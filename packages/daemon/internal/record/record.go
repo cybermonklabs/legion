@@ -4044,6 +4044,10 @@ type Store interface {
 	// ClearChangeGeneration), and a link written anew, or moved to another issue, carries none
 	// (ReplacePullRequestLinks).
 	MarkPullRequestLinkClearedRead(ctx context.Context, tx pgx.Tx, repo string, number int) error
+	// PutReviewAssignment records assigned as its issue's assignment, replacing the one it held
+	// (ReviewAssignment), and ReviewAssignmentOf reads issue's, nil where it holds none.
+	PutReviewAssignment(ctx context.Context, tx pgx.Tx, assigned ReviewAssignment) error
+	ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue string) (*ReviewAssignment, error)
 	// SetStackedCheckWait records on issue's pull request on branch, the table's key, the next base
 	// branch its close waits for, and the merge time that branch must follow, so the pull request of
 	// each other task of the issue is left as it was: the wait is the merged row's alone, which
