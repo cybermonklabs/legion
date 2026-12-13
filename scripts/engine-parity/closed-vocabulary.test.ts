@@ -99,10 +99,19 @@ describe("the closed vocabulary", () => {
 });
 
 describe("the U+0085 boundary class", () => {
-  test("a long text node does not use one function argument per code point", () => {
-    expect(nelBoundaryRanges(paragraph(text("x".repeat(200_000))))).toEqual([]);
+  // The engine's display read of pmdoc/nesting_test.go's 1 MiB of `>`: 100 quotes, then one text
+  // node of the 1,048,476 markers past the block bound, more code points than Bun takes as one
+  // call's arguments.
+  const pastTheBlockBound = (content: JSONNode[]): JSONNode => {
+    let node: JSONNode = { type: "paragraph", content };
+    for (let depth = 0; depth < 100; depth++) node = { type: "blockquote", content: [node] };
+    return { type: "doc", content: [node] };
+  };
+  test("the text past the block bound of a mebibyte of quote markers is read whole", () => {
+    const markers = ">".repeat(1_048_476);
+    expect(nelBoundaryRanges(pastTheBlockBound([text(markers)]))).toEqual([]);
     expect(
-      nelBoundaryRanges(paragraph(text(`${"x".repeat(200_000)}\u0085`), text("!Zed", "strong")))
+      nelBoundaryRanges(pastTheBlockBound([text(`${markers}\u0085`), text("!Zed", "strong")]))
     ).toEqual([{ mark: "strong", isolation: "isolated" }]);
   });
   // x, U+0085, then strong over `!Zed`: U+0085 right outside the strong's opening edge and `!`
