@@ -120,6 +120,10 @@ Go extraction builds one whitespace-end map per call directly from compressed ru
 The Go rows `TestContentRunsFindEveryLogicalStart`, `TestContentRunsMoveEveryLogicalPlace` and `TestContainerRunColumnsMatchDenseRecords` check lookup boundaries, non-affine remapping and coincident whitespace ends.
 `TestTypedBlockColumnCutsDoNotMultiplyDisjointContainersAndLines` grows both disjoint containers and the final typed block's lines, so a per-line scan of every container fails its cost check.
 
+`src/block-nesting.ts` and `src/container-content-starts.ts` reuse a container continuation's success callback for the same tokenizer context, container state (where captured) and caller callback.
+Deep containers revisit those identities on every blank line; the weakly keyed callbacks keep their captured state and call order without retaining a completed parse.
+The existing `tests/heavy-bodies.test.ts` deep-list and marker-chain rows and `tests/syntax-facts.test.ts` container-line rows cover the unchanged trees and source facts.
+
 Run a patch's rows without it in a copy of the repository: remove its key from the copy's root `package.json`, run `bun install` there, and run the rows by name (`bun test <file> -t '<row name>'`).
 A row of `packages/dispatch/e2e/` runs with Playwright, in `packages/dispatch`: `bun run e2e -- e2e/unread-caret-keys.e2e.ts --project=chromium -g '\(case A\)'`.
 Without the `prosemirror-tables` patch, `src/table-editing.ts` finds no `__fixTable` to import (the exports and declarations), so every row that loads the editor fails.
