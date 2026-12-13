@@ -408,6 +408,8 @@ var projectReadAllowed = map[string]string{
 		"which the classifier does not read as a key predicate",
 	"internal/treelock withSessionClaims": "the claims of the sessions a scope names, by the key of claim_sessions, " +
 		"which the classifier does not read as a key predicate",
+	"internal/treelock withNewsTrees":     "the claims of the standing deliveries that carry news of the scope's trees, read before the take",
+	"internal/treelock ProjectReadOfNews": "the news guard's own read: the claims of the standing deliveries that carry news of one tree",
 	"internal/treelock ProjectReadOfAncestors": "the ancestor guard's own read: the issue rows of the ancestors it is given, by key from " +
 		"an array (key = an element of unnest($1)), which the classifier does not read as a key predicate",
 }
@@ -838,6 +840,9 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 		}
 		if guardedByAncestors[key] {
 			guard = "ProjectReadOfAncestors"
+		}
+		if key == "internal/record Postgres.TreeTold" {
+			guard = "ProjectReadOfNews"
 		}
 		if !guardedRead(function, guard) {
 			t.Errorf("%s reads tree state project-wide (%q), and the first statement of the code that reads, under the context it reads under, is not `if err := treelock.%s(ctx…); err != nil { return …, err }`. Give it the guard, or, where the statement binds one key's rows by a column keyColumns lacks (%v), add the column there", key, fenced[key], guard, keyColumns)
