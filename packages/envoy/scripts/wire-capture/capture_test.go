@@ -116,9 +116,22 @@ func TestWireCapture(t *testing.T) {
 	x0 := first.snapshot(t)
 	baseCapture := baseRun.stop(t)
 
+	copy := first.copy(t, "S1b", fixture)
+	reference := startStack(t, "base-restart", base, copy, fixture, out)
+	reference.startPoint(t)
+	referenceCapture := reference.capture(t)
+	xb := copy.snapshot(t)
+	writeFile(t, out, "base-restart.raw.json", referenceCapture)
+	writeFile(t, out, "base-restart.json", wirerecord.Normalize(referenceCapture))
+	reference.stop(t)
+
 	restart := startStack(t, "head-restart", head, first, fixture, out)
+	restart.startPoint(t)
+	restartCapture := restart.capture(t)
 	x1 := first.snapshot(t)
-	writeFile(t, out, "restart.json", wirerecord.Normalize(restart.stop(t)))
+	writeFile(t, out, "restart.raw.json", restartCapture)
+	writeFile(t, out, "restart.json", wirerecord.Normalize(restartCapture))
+	restart.stop(t)
 
 	second := newStore(t, "S2", fixture, base.catchup != "")
 	headRun := startStack(t, "head", head, second, fixture, out)
@@ -126,8 +139,9 @@ func TestWireCapture(t *testing.T) {
 	headCapture := headRun.stop(t)
 
 	writeFile(t, out, "x0.json", x0)
+	writeFile(t, out, "xb.json", xb)
 	writeFile(t, out, "x1.json", x1)
-	verdict(t, out, baseCapture, headCapture, &storeReads{before: x0, after: x1}, deltas)
+	verdict(t, out, baseCapture, headCapture, &storeReads{before: x0, reference: xb, after: x1, start: restartCapture}, deltas)
 }
 
 // The capture's comparison fails where no base program ran: the head's programs start and stop on
@@ -206,6 +220,8 @@ type store struct {
 	databaseURL  string
 	conn         *natsgo.Conn
 	catchup      *testnats.CatchupCluster
+	server       *testnats.Server
+	config       string
 }
 
 // newStore makes a fresh store, with a session stand-in on its server and a catch-up cluster where
@@ -217,7 +233,10 @@ func newStore(t *testing.T, name string, fixture inputs, withCatchup bool) *stor
 		t.Fatalf("%s names no PostgreSQL server for envoy-dispatch's database", postgresVariable)
 	}
 	seed, public := testnats.User(t)
-	url := testnats.StartNkeyDenied(t, public, fixture.stepOf(t, "publish_denied").Topic)
+	_, adminUser := testnats.User(t)
+	config := fmt.Sprintf("jetstream {}\nauthorization {\n users = [{nkey: %q, permissions: {publish: {deny: [%q]}}}, {nkey: %q}]\n}\nno_auth_user: %q\n",
+		public, fixture.stepOf(t, "publish_denied").Topic, adminUser, adminUser)
+	server, url := testnats.StartConfig(t, config, []string{"-js"}, true)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	s := &store{
@@ -226,6 +245,8 @@ func newStore(t *testing.T, name string, fixture inputs, withCatchup bool) *stor
 		listenerSeed: seed,
 		databaseURL:  testdb.DatabaseOn(t, admin, "", "wire_capture"),
 		conn:         conn,
+		server:       server,
+		config:       config,
 	}
 	s.standIn(t)
 	if withCatchup {
@@ -262,10 +283,10 @@ func (s *store) standIn(t *testing.T) {
 	}
 }
 
-// storeReads are the two reads of S1, before the base programs stopped and after the head programs
-// started.
+// storeReads holds the original store and its two restarts from the same stopped-store state.
 type storeReads struct {
-	before, after storeRead
+	before, reference, after storeRead
+	start                    wirerecord.Capture
 }
 
 // storeRead is one read of a store: the programs' server, and the catch-up cluster's store account
@@ -322,6 +343,7 @@ type process struct {
 func startStack(t *testing.T, label string, bins programs, s *store, fixture inputs, out string) *stack {
 	t.Helper()
 	recorder := wirerecord.NewRecorder()
+	recorder.Step("startup")
 	st := &stack{
 		label:         label,
 		bins:          bins,
@@ -564,6 +586,7 @@ func freePort(t *testing.T) int {
 // exit, killing one that outlives stopBound; it returns what the stack's proxies recorded.
 func (st *stack) stop(t *testing.T) wirerecord.Capture {
 	t.Helper()
+	st.recorder.Step("shutdown")
 	for _, p := range slices.Backward(st.processes) {
 		if p.exited() {
 			t.Logf("%s: %s had exited before the stop", st.label, p.name)
@@ -579,7 +602,7 @@ func (st *stack) stop(t *testing.T) wirerecord.Capture {
 		}
 	}
 	st.writeLogs()
-	return st.recorder.Capture()
+	return st.capture(t)
 }
 
 // writeLogs writes each program's output to its log, at the stop and again when the test ends, so
@@ -597,7 +620,9 @@ func (st *stack) run(t *testing.T) {
 	t.Helper()
 	for i, step := range st.fixture.Steps {
 		t.Run(fmt.Sprintf("%s_on_%s_step_%02d_%s", st.label, st.store.name, i+1, step.Kind), func(t *testing.T) {
+			st.recorder.Step(fmt.Sprintf("step %02d %s", i+1, step.Kind))
 			st.step(t, i, step)
+			st.settle(t)
 		})
 	}
 }
@@ -1139,16 +1164,16 @@ func differencesOf(base, head wirerecord.Capture, reads *storeReads, deltas wire
 	}
 	differences = append(differences, wirerecord.Compare(base, head, deltas)...)
 	if reads != nil {
-		for _, d := range wirerecord.CompareSnapshots(reads.before.Envoy, reads.after.Envoy) {
+		for _, d := range wirerecord.CompareStore(reads.before.Envoy, reads.reference.Envoy, reads.after.Envoy, reads.start) {
 			differences = append(differences, wirerecord.Difference{Where: "S1 " + d.Where, What: d.What})
 		}
-		switch before, after := reads.before.Catchup, reads.after.Catchup; {
-		case before != nil && after != nil:
-			for _, d := range wirerecord.CompareSnapshots(*before, *after) {
+		switch before, reference, after := reads.before.Catchup, reads.reference.Catchup, reads.after.Catchup; {
+		case before != nil && reference != nil && after != nil:
+			for _, d := range wirerecord.CompareStore(*before, *reference, *after, reads.start) {
 				differences = append(differences, wirerecord.Difference{Where: "S1 catch-up " + d.Where, What: d.What})
 			}
-		case before != nil || after != nil:
-			differences = append(differences, wirerecord.Difference{Where: "S1 catch-up", What: "only one of the two reads holds the catch-up cluster"})
+		case before != nil || reference != nil || after != nil:
+			differences = append(differences, wirerecord.Difference{Where: "S1 catch-up", What: "one of the three reads lacks the catch-up cluster"})
 		}
 	}
 	return differences
@@ -1158,6 +1183,11 @@ func differencesOf(base, head wirerecord.Capture, reads *storeReads, deltas wire
 // differences.json, and fails t on each difference differencesOf answers, logging it.
 func verdict(t *testing.T, out string, base, head wirerecord.Capture, reads *storeReads, deltas wirerecord.Deltas) {
 	t.Helper()
+	writeFile(t, out, "base.raw.json", base)
+	writeFile(t, out, "head.raw.json", head)
+	writeFile(t, out, "base.timers.json", wirerecord.TimerTraffic(base))
+	writeFile(t, out, "head.timers.json", wirerecord.TimerTraffic(head))
+	writeFile(t, out, "snapshot-omitted-paths.json", wirerecord.ProjectionPaths())
 	writeFile(t, out, "base.json", wirerecord.Normalize(base))
 	writeFile(t, out, "head.json", wirerecord.Normalize(head))
 	differences := differencesOf(base, head, reads, deltas)
