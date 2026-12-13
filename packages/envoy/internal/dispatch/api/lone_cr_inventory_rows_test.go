@@ -19,8 +19,8 @@ func TestEveryInventoryRefusalHasARow(t *testing.T) {
 	inventory := readIdentifierInventory(t)
 	coverage := declaredLoneCRFieldCoverage()
 
-	refusals := map[string]identifierInventoryEntry{}
-	unreachable := map[string]identifierInventoryEntry{}
+	refusals := map[string]identifierEntry{}
+	unreachable := map[string]identifierEntry{}
 	for _, entry := range inventory.Entries {
 		switch {
 		case entry.Class != "refuses":
@@ -37,11 +37,11 @@ func TestEveryInventoryRefusalHasARow(t *testing.T) {
 		}
 		declared[id] = true
 		if entry, held := unreachable[id]; held {
-			t.Errorf("the refusal tables reach %s, which %s says no credential of its branch reaches: %s", entry.named(), identifierInventoryFile, entry.NoControl)
+			t.Errorf("the refusal tables reach %s, which %s says no credential of its branch reaches: %s", entry.named(), identifierInventoryPath, entry.NoControl)
 			continue
 		}
 		if _, refuses := refusals[id]; !refuses {
-			t.Errorf("the refusal tables name entry %s, which is no refuses entry of %s", id, identifierInventoryFile)
+			t.Errorf("the refusal tables name entry %s, which is no refuses entry of %s", id, identifierInventoryPath)
 		}
 	}
 	for _, id := range slices.Sorted(mapsKeys(refusals)) {
@@ -52,7 +52,7 @@ func TestEveryInventoryRefusalHasARow(t *testing.T) {
 
 	symbols, known := loneCRRowSymbols(t, inventory, refusals)
 
-	branches := map[[2]string]identifierInventoryEntry{}
+	branches := map[[2]string]identifierEntry{}
 	for _, id := range slices.Sorted(mapsKeys(refusals)) {
 		entry := refusals[id]
 		if entry.Row > 2 {
@@ -77,7 +77,7 @@ func TestEveryInventoryRefusalHasARow(t *testing.T) {
 			continue
 		}
 		if !known[triple[1]] {
-			t.Errorf("the refusal tables declare %v, whose entry function is no shared boundary %s names", triple, identifierInventoryFile)
+			t.Errorf("the refusal tables declare %v, whose entry function is no shared boundary %s names", triple, identifierInventoryPath)
 		}
 		if _, refuses := branches[[2]string{triple[0], triple[2]}]; !refuses {
 			t.Errorf("the refusal tables declare %v, whose branch is no branch of a row %d refusal any credential reaches", triple, row)
@@ -107,11 +107,11 @@ func TestEveryInventoryRefusalHasARow(t *testing.T) {
 // proven by their own cases, so it is not required. An entry with no via fails, and its own
 // boundary stands in for it, so the rest of the check still runs. known is every function and
 // direct caller the boundaries name, which a via or a declared triple may name.
-func loneCRRowSymbols(t *testing.T, inventory identifierInventoryDocument, refusals map[string]identifierInventoryEntry) (map[int]map[string]bool, map[string]bool) {
+func loneCRRowSymbols(t *testing.T, inventory identifierInventory, refusals map[string]identifierEntry) (map[int]map[string]bool, map[string]bool) {
 	t.Helper()
 	var direct []string
 	if raw, listed := inventory.Boundaries["directBearerSessionActorCallers"]; !listed || json.Unmarshal(raw, &direct) != nil || len(direct) == 0 {
-		t.Errorf("%s lists no directBearerSessionActorCallers", identifierInventoryFile)
+		t.Errorf("%s lists no directBearerSessionActorCallers", identifierInventoryPath)
 	}
 	known := map[string]bool{}
 	for name := range inventory.Boundaries {
@@ -129,7 +129,7 @@ func loneCRRowSymbols(t *testing.T, inventory identifierInventoryDocument, refus
 		if entry.Via != nil {
 			for _, name := range entry.Via {
 				if !known[name] {
-					t.Errorf("%s passes through %s, which is no shared boundary %s names", entry.named(), name, identifierInventoryFile)
+					t.Errorf("%s passes through %s, which is no shared boundary %s names", entry.named(), name, identifierInventoryPath)
 					continue
 				}
 				required[entry.Row][name] = true
@@ -152,7 +152,7 @@ func loneCRRowSymbols(t *testing.T, inventory identifierInventoryDocument, refus
 	}
 	for _, row := range []int{1, 2} {
 		if len(required[row]) == 0 {
-			t.Errorf("no reachable refuses entry of row %d passes through a shared boundary of %s", row, identifierInventoryFile)
+			t.Errorf("no reachable refuses entry of row %d passes through a shared boundary of %s", row, identifierInventoryPath)
 		}
 	}
 	return required, known
@@ -161,9 +161,9 @@ func loneCRRowSymbols(t *testing.T, inventory identifierInventoryDocument, refus
 // exampleEntryOf is a refusal of row reached through name: one whose via names it, or whose
 // boundary names it or its file for a direct caller written file:line, and else the row's first
 // refusal.
-func exampleEntryOf(refusals map[string]identifierInventoryEntry, row int, name string) identifierInventoryEntry {
+func exampleEntryOf(refusals map[string]identifierEntry, row int, name string) identifierEntry {
 	file, _, _ := strings.Cut(name, ":")
-	var first identifierInventoryEntry
+	var first identifierEntry
 	for _, id := range slices.Sorted(mapsKeys(refusals)) {
 		entry := refusals[id]
 		if entry.Row != row {

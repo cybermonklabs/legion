@@ -50,73 +50,6 @@ func TestALoneCRIdentifierRefusalClaimsNoKey(t *testing.T) {
 	t.Run("body-limits", func(t *testing.T) { rig.bodyLimits(t) })
 }
 
-// identifierInventoryFile is the one list of every route, method, version, field and branch that
-// reads an identifier, which the api tests and the process test each read.
-const identifierInventoryFile = "testdata/identifier-inventory.json"
-
-// identifierInventoryDocument is the part of identifierInventoryFile these tests read.
-type identifierInventoryDocument struct {
-	Entries    []identifierInventoryEntry `json:"entries"`
-	Boundaries map[string]json.RawMessage `json:"boundaries"`
-}
-
-// identifierInventoryEntry is one entry of identifierInventoryFile.
-type identifierInventoryEntry struct {
-	ID       string   `json:"id"`
-	Row      int      `json:"row"`
-	Method   string   `json:"method"`
-	Pattern  string   `json:"pattern"`
-	Version  int      `json:"version"`
-	Field    string   `json:"field"`
-	Branch   string   `json:"branch"`
-	Class    string   `json:"class"`
-	Code     string   `json:"code"`
-	Status   int      `json:"status"`
-	Keyed    bool     `json:"keyed"`
-	TestHook bool     `json:"testHook"`
-	Effects  []string `json:"effects"`
-	Control  *struct {
-		Form          string   `json:"form"`
-		Forms         []string `json:"forms"`
-		WarningStatus int      `json:"warningStatus"`
-	} `json:"control"`
-	NoControl string `json:"noControl"`
-	// AnsweredBy maps a lone-CR form to the entry on the same route whose refusal answers that form
-	// first.
-	AnsweredBy map[string]string `json:"answeredBy"`
-	Ordinary   struct {
-		Status int `json:"status"`
-	} `json:"ordinary"`
-	Boundary string `json:"boundary"`
-	// Unreachable is whether no credential of the entry's branch reaches its field's read on the
-	// mounted route; NoControl names the evidence.
-	Unreachable bool `json:"unreachable"`
-	// Via is, for an entry of row 1 or 2, the shared boundary functions its request passes through
-	// on its branch, in call order; nil where the inventory names none.
-	Via []string `json:"via"`
-}
-
-// named is how a failure names the entry: its route, field and branch.
-func (entry identifierInventoryEntry) named() string {
-	return fmt.Sprintf("%s %s field %s branch %s (%s)", entry.Method, entry.Pattern, entry.Field, entry.Branch, entry.ID)
-}
-
-func readIdentifierInventory(t *testing.T) identifierInventoryDocument {
-	t.Helper()
-	data, err := os.ReadFile(identifierInventoryFile)
-	if err != nil {
-		t.Fatalf("read %s: %v", identifierInventoryFile, err)
-	}
-	var inventory identifierInventoryDocument
-	if err := json.Unmarshal(data, &inventory); err != nil {
-		t.Fatalf("decode %s: %v", identifierInventoryFile, err)
-	}
-	if len(inventory.Entries) == 0 {
-		t.Fatalf("%s holds no entry", identifierInventoryFile)
-	}
-	return inventory
-}
-
 const (
 	// keyedRefusalBrokerToken is a broker-issued token of a confirmed box sign-in, acting for
 	// alice under brokerTestSession with person and approve, whose own session a request's act may
@@ -444,8 +377,8 @@ func (rig *keyedRefusalRig) digestOf(t *testing.T, route apiRoute, request tourR
 
 // freshKeys sends each keyed refusal of the inventory under a key of its own (freshKey). An entry
 // no credential of its branch can reach sends no request, and the run names it.
-func (rig *keyedRefusalRig) freshKeys(t *testing.T, inventory identifierInventoryDocument) {
-	byID := map[string]identifierInventoryEntry{}
+func (rig *keyedRefusalRig) freshKeys(t *testing.T, inventory identifierInventory) {
+	byID := map[string]identifierEntry{}
 	for _, entry := range inventory.Entries {
 		byID[entry.ID] = entry
 	}
@@ -472,12 +405,12 @@ func (rig *keyedRefusalRig) freshKeys(t *testing.T, inventory identifierInventor
 // expectedRefusal is the entry whose refusal a request of entry's lone-CR form is answered: the
 // entry the inventory's answeredBy names for that form, whose guard answers the same request
 // first, and else entry itself, which then must have a control that reaches its branch.
-func expectedRefusal(t *testing.T, entry identifierInventoryEntry, byID map[string]identifierInventoryEntry) identifierInventoryEntry {
+func expectedRefusal(t *testing.T, entry identifierEntry, byID map[string]identifierEntry) identifierEntry {
 	t.Helper()
 	if id, answered := entry.AnsweredBy[loneCRFormName(entry)]; answered {
 		named, held := byID[id]
 		if !held || named.Class != "refuses" {
-			t.Fatalf("%s is answered by %s, which is no refusal of %s", entry.named(), id, identifierInventoryFile)
+			t.Fatalf("%s is answered by %s, which is no refusal of %s", entry.named(), id, identifierInventoryPath)
 		}
 		return named
 	}
@@ -490,7 +423,7 @@ func expectedRefusal(t *testing.T, entry identifierInventoryEntry, byID map[stri
 // freshKey sends entry's lone-CR form under a fresh key and holds its answer to the refusal before
 // the claim, and then sends the route's clean request, on objects of its own, under the same key,
 // which runs.
-func (rig *keyedRefusalRig) freshKey(t *testing.T, entry, refusal identifierInventoryEntry, base keyedRefusalBase) {
+func (rig *keyedRefusalRig) freshKey(t *testing.T, entry, refusal identifierEntry, base keyedRefusalBase) {
 	t.Helper()
 	route := rig.route(t, entry.Method, entry.Pattern)
 	key := rig.key()
@@ -510,7 +443,7 @@ func (rig *keyedRefusalRig) freshKey(t *testing.T, entry, refusal identifierInve
 // prepared is made with value in entry's field and, where another entry's refusal answers that
 // form first, in that entry's field too, which the request must carry to reach entry's branch. The
 // object a session writes as its own is made that session's own first (keyedRefusalOwners).
-func (rig *keyedRefusalRig) prepared(t *testing.T, entry, refusal identifierInventoryEntry, made tourRequest, value string) tourRequest {
+func (rig *keyedRefusalRig) prepared(t *testing.T, entry, refusal identifierEntry, made tourRequest, value string) tourRequest {
 	t.Helper()
 	request := rig.placed(t, entry, made, value)
 	if refusal.ID != entry.ID && refusal.Field != entry.Field {
@@ -523,7 +456,7 @@ func (rig *keyedRefusalRig) prepared(t *testing.T, entry, refusal identifierInve
 }
 
 // loneCRFormName is the lone-CR form entry's control sends, and interior for an entry with none.
-func loneCRFormName(entry identifierInventoryEntry) string {
+func loneCRFormName(entry identifierEntry) string {
 	if entry.Control != nil && entry.Control.Form != "" {
 		return entry.Control.Form
 	}
@@ -532,7 +465,7 @@ func loneCRFormName(entry identifierInventoryEntry) string {
 
 // loneCRFormOf is clean with a lone CR where entry's control puts one: inside, before or after
 // the value, or after a reference.
-func loneCRFormOf(entry identifierInventoryEntry, clean string) string {
+func loneCRFormOf(entry identifierEntry, clean string) string {
 	switch loneCRFormName(entry) {
 	case "trailing", "after-ref":
 		return clean + "\r"
@@ -547,7 +480,7 @@ func loneCRFormOf(entry identifierInventoryEntry, clean string) string {
 
 // sideTokensOf is the text on each side of the lone CR loneCRFormOf puts in clean, which no
 // refusal may echo.
-func sideTokensOf(entry identifierInventoryEntry, clean string) []string {
+func sideTokensOf(entry identifierEntry, clean string) []string {
 	sides := []string{clean}
 	if loneCRFormName(entry) == "interior" {
 		middle := len(clean) / 2

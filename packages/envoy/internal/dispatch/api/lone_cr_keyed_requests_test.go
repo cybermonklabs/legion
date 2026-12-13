@@ -16,12 +16,12 @@ import (
 
 // keyedRefusalBase makes afresh the objects an entry's route writes, and answers the route's
 // ordinary request for the entry's branch, before the entry's field is placed in it.
-type keyedRefusalBase func(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntry) tourRequest
+type keyedRefusalBase func(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest
 
 // keyedRefusalBaseOf is the base of entry's request: a request of the route's own where its route
 // takes one, and else the route tour's step of the route, or of the /api/v2 route that takes the
 // same write (keyedRefusalTwins). It answers false for a route this test builds no request for.
-func keyedRefusalBaseOf(entry identifierInventoryEntry) (keyedRefusalBase, bool) {
+func keyedRefusalBaseOf(entry identifierEntry) (keyedRefusalBase, bool) {
 	if own, held := keyedRefusalOwnBases[entry.Method+" "+entry.Pattern]; held {
 		return own, true
 	}
@@ -29,9 +29,9 @@ func keyedRefusalBaseOf(entry identifierInventoryEntry) (keyedRefusalBase, bool)
 }
 
 // keyedRefusalStepBase is the base of entry's request that a step of the route tour sends.
-func keyedRefusalStepBase(entry identifierInventoryEntry) (keyedRefusalBase, bool) {
+func keyedRefusalStepBase(entry identifierEntry) (keyedRefusalBase, bool) {
 	if pattern, v2 := strings.CutPrefix(entry.Pattern, "/api/v2"); v2 {
-		return func(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntry) tourRequest {
+		return func(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 			return rig.step(t, entry.Method, pattern, keyedRefusalStepName(entry.Method, pattern, entry))
 		}, true
 	}
@@ -43,7 +43,7 @@ func keyedRefusalStepBase(entry identifierInventoryEntry) (keyedRefusalBase, boo
 	if !held {
 		twin = keyedRefusalTwin{method: entry.Method, pattern: pattern}
 	}
-	return func(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntry) tourRequest {
+	return func(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 		name := twin.name
 		if name == "" {
 			name = keyedRefusalStepName(twin.method, twin.pattern, entry)
@@ -58,7 +58,7 @@ func keyedRefusalStepBase(entry identifierInventoryEntry) (keyedRefusalBase, boo
 
 // keyedRefusalOrdinary is the base keyedRefusalStepBase builds for entry, for an own base whose
 // special case entry is not.
-func keyedRefusalOrdinary(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntry) tourRequest {
+func keyedRefusalOrdinary(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 	t.Helper()
 	base, built := keyedRefusalStepBase(entry)
 	if !built {
@@ -70,7 +70,7 @@ func keyedRefusalOrdinary(t *testing.T, rig *keyedRefusalRig, entry identifierIn
 // keyedRefusalStepName is the name of the route tour's step of method and version-free pattern
 // that sends entry's branch: the step of the union arm the branch names (state:answered,
 // kind:issue), or the step of a route whose steps write different members.
-func keyedRefusalStepName(method, pattern string, entry identifierInventoryEntry) string {
+func keyedRefusalStepName(method, pattern string, entry identifierEntry) string {
 	arm, _, _ := strings.Cut(entry.Branch, "/")
 	switch method + " " + pattern {
 	case "POST /issues/{key}/artifacts":
@@ -300,7 +300,7 @@ func (rig *keyedRefusalRig) subscribes(session, base string) {
 	rig.listener.interests[session] = []string{base + ".>"}
 }
 
-func keepDecisionBase(t *testing.T, rig *keyedRefusalRig, _ identifierInventoryEntry) tourRequest {
+func keepDecisionBase(t *testing.T, rig *keyedRefusalRig, _ identifierEntry) tourRequest {
 	t.Helper()
 	issue := rig.issue(t)
 	block, sum := rig.decision(t, issue)
@@ -322,7 +322,7 @@ func versionBody() map[string]any {
 // slugBase is a write to a document of an issue's or a project's own, which the path names by its
 // owner's key and its slug.
 func slugBase(owner string, body func() map[string]any) keyedRefusalBase {
-	return func(t *testing.T, rig *keyedRefusalRig, _ identifierInventoryEntry) tourRequest {
+	return func(t *testing.T, rig *keyedRefusalRig, _ identifierEntry) tourRequest {
 		t.Helper()
 		var key, slug string
 		if owner == "issues" {
@@ -338,7 +338,7 @@ func slugBase(owner string, body func() map[string]any) keyedRefusalBase {
 	}
 }
 
-func premortemConvertBase(t *testing.T, rig *keyedRefusalRig, _ identifierInventoryEntry) tourRequest {
+func premortemConvertBase(t *testing.T, rig *keyedRefusalRig, _ identifierEntry) tourRequest {
 	t.Helper()
 	issue := rig.issue(t)
 	capture := readPremortemCapture(t)
@@ -353,7 +353,7 @@ func premortemConvertBase(t *testing.T, rig *keyedRefusalRig, _ identifierInvent
 	}
 }
 
-func constraintBase(t *testing.T, rig *keyedRefusalRig, _ identifierInventoryEntry) tourRequest {
+func constraintBase(t *testing.T, rig *keyedRefusalRig, _ identifierEntry) tourRequest {
 	t.Helper()
 	return tourRequest{
 		Path: map[string]string{"key": rig.issue(t).Key},
@@ -373,7 +373,7 @@ func (rig *keyedRefusalRig) lens(t *testing.T, issue tourIssue, kind string) len
 	return decodeBody[lensInvoked](t, invoked)
 }
 
-func riskBase(t *testing.T, rig *keyedRefusalRig, _ identifierInventoryEntry) tourRequest {
+func riskBase(t *testing.T, rig *keyedRefusalRig, _ identifierEntry) tourRequest {
 	t.Helper()
 	issue := rig.issue(t)
 	premortem := rig.lens(t, issue, "pre-mortem")
@@ -389,7 +389,7 @@ func riskBase(t *testing.T, rig *keyedRefusalRig, _ identifierInventoryEntry) to
 
 // lensNodeBase is a write of body to a trade-off lens of a new issue's spec, as alice.
 func lensNodeBase(body map[string]any) keyedRefusalBase {
-	return func(t *testing.T, rig *keyedRefusalRig, _ identifierInventoryEntry) tourRequest {
+	return func(t *testing.T, rig *keyedRefusalRig, _ identifierEntry) tourRequest {
 		t.Helper()
 		issue := rig.issue(t)
 		lens := rig.lens(t, issue, "trade-off")
@@ -401,7 +401,7 @@ func lensNodeBase(body map[string]any) keyedRefusalBase {
 // state a node is settled from. A caller with no person scope settles only a proposal of the
 // author its credential proves, which the shared agent token proves for nobody, so row 1 sends
 // alice's personal token that holds no scope, which proves her.
-func settleBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntry) tourRequest {
+func settleBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 	t.Helper()
 	request := lensNodeBase(map[string]any{})(t, rig, entry)
 	proposed := dispatchRequest(t, rig.handler, http.MethodPost,
@@ -415,14 +415,14 @@ func settleBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEnt
 	return request
 }
 
-func statusChangeBase(t *testing.T, rig *keyedRefusalRig, _ identifierInventoryEntry) tourRequest {
+func statusChangeBase(t *testing.T, rig *keyedRefusalRig, _ identifierEntry) tourRequest {
 	t.Helper()
 	return tourRequest{Path: map[string]string{"key": rig.issue(t).Key}, Body: map[string]any{"status": "in_progress"}, As: tourPerson("alice")}
 }
 
 // inboxBase is a write of the Inbox through now named mark, narrowed to types where any are named.
 func inboxBase(mark string, types []string) keyedRefusalBase {
-	return func(t *testing.T, rig *keyedRefusalRig, _ identifierInventoryEntry) tourRequest {
+	return func(t *testing.T, rig *keyedRefusalRig, _ identifierEntry) tourRequest {
 		t.Helper()
 		rig.comment(t, rig.issue(t))
 		body := map[string]any{mark: time.Now().UTC().Format(time.RFC3339Nano)}
@@ -433,14 +433,14 @@ func inboxBase(mark string, types []string) keyedRefusalBase {
 	}
 }
 
-func inboxDismissBase(t *testing.T, rig *keyedRefusalRig, _ identifierInventoryEntry) tourRequest {
+func inboxDismissBase(t *testing.T, rig *keyedRefusalRig, _ identifierEntry) tourRequest {
 	t.Helper()
 	row := inboxDismissReplyPrefix + rig.comment(t, rig.issue(t))
 	return tourRequest{Body: dismissBody(t, rig.database, "alice", []string{row}), As: tourPerson("alice")}
 }
 
 // streamPublishBase is a frame replayed to a session of its own: the hook takes a session uuid.
-func streamPublishBase(*testing.T, *keyedRefusalRig, identifierInventoryEntry) tourRequest {
+func streamPublishBase(*testing.T, *keyedRefusalRig, identifierEntry) tourRequest {
 	return tourRequest{
 		Path: map[string]string{"session_id": uuid.NewString()}, Query: url.Values{"as": {"replay"}},
 		Body: map[string]any{"v": 1, "events": []any{}}, As: tourPerson("alice"),
@@ -449,7 +449,7 @@ func streamPublishBase(*testing.T, *keyedRefusalRig, identifierInventoryEntry) t
 
 // projectCreateBase is the route tour's project create, naming the person the project's unowned
 // work lands on where the shared agent token, which acts for no person, creates it.
-func projectCreateBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntry) tourRequest {
+func projectCreateBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 	t.Helper()
 	request := keyedRefusalOrdinary(t, rig, entry)
 	if entry.Row == 1 {
@@ -462,7 +462,7 @@ func projectCreateBase(t *testing.T, rig *keyedRefusalRig, entry identifierInven
 
 // marksBase is the route tour's mark write, its agent mark on the broker token's own session where
 // that token writes it: a broker token acting for a session of its own marks no other session.
-func marksBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntry) tourRequest {
+func marksBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 	t.Helper()
 	request := keyedRefusalOrdinary(t, rig, entry)
 	if !strings.HasSuffix(entry.Branch, "broker-own-session") {
@@ -488,7 +488,7 @@ func marksBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntr
 // rewordBase is the route tour's reword of an ask. A personal token's reword names its session in
 // the body as well (rewordAsk resolves the body's actor first), so a `?session` sent by that token
 // is paired with a body session, which placed writes as the query's value without its CR.
-func rewordBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntry) tourRequest {
+func rewordBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 	t.Helper()
 	request := keyedRefusalOrdinary(t, rig, entry)
 	if entry.Field == "?session" && strings.HasPrefix(entry.Branch, "reword/") && strings.HasSuffix(entry.Branch, "person-token") {
@@ -502,7 +502,7 @@ func rewordBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEnt
 // askStateBase is the route tour's state write of an ask. On an unchanged branch the ask already
 // stands in that state by alice's own same write, so the request is the equal write that changes
 // nothing (putAskStateV2's no-op answer).
-func askStateBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntry) tourRequest {
+func askStateBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 	t.Helper()
 	request := keyedRefusalOrdinary(t, rig, entry)
 	if !strings.Contains(entry.Branch, "/unchanged/") {
@@ -516,7 +516,7 @@ func askStateBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryE
 	return request
 }
 
-func projectUploadBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntry) tourRequest {
+func projectUploadBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 	t.Helper()
 	if !strings.HasPrefix(entry.Branch, "multipart") {
 		return keyedRefusalOrdinary(t, rig, entry)
@@ -531,7 +531,7 @@ func projectUploadBase(t *testing.T, rig *keyedRefusalRig, entry identifierInven
 	}
 }
 
-func screenshotResultBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntry) tourRequest {
+func screenshotResultBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 	t.Helper()
 	if entry.Field != "screenshots[]" {
 		return keyedRefusalOrdinary(t, rig, entry)
@@ -545,7 +545,7 @@ func screenshotResultBase(t *testing.T, rig *keyedRefusalRig, entry identifierIn
 	}
 }
 
-func groupMemberBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntry) tourRequest {
+func groupMemberBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 	t.Helper()
 	if entry.Field != "remove[]" {
 		return keyedRefusalOrdinary(t, rig, entry)
@@ -564,7 +564,7 @@ func groupMemberBase(t *testing.T, rig *keyedRefusalRig, entry identifierInvento
 	return tourRequest{Path: map[string]string{"id": group.ID}, Body: map[string]any{"remove": []string{member}}, As: tourPerson("alice")}
 }
 
-func controllerBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventoryEntry) tourRequest {
+func controllerBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) tourRequest {
 	t.Helper()
 	if entry.Branch != "daemon" {
 		return keyedRefusalOrdinary(t, rig, entry)
@@ -580,7 +580,7 @@ func controllerBase(t *testing.T, rig *keyedRefusalRig, entry identifierInventor
 // cleanValueOf is the clean value of entry's field in request: the broker's own session for a
 // branch whose act names it, the value the route's ordinary request already holds there, or one of
 // the rig's own: for an actor of row 1, the session the tour's fixtures write as.
-func (rig *keyedRefusalRig) cleanValueOf(entry identifierInventoryEntry, request tourRequest) string {
+func (rig *keyedRefusalRig) cleanValueOf(entry identifierEntry, request tourRequest) string {
 	if strings.HasSuffix(entry.Branch, "broker-own-session") {
 		return brokerTestSession
 	}
@@ -661,7 +661,7 @@ func heldValueOf(field string, request tourRequest) string {
 // alice's personal token holding person and approve, on row 1 the bearer token the route's
 // request chose or else the shared agent token a body names its session under, and the route's
 // own otherwise.
-func (rig *keyedRefusalRig) callerOf(entry identifierInventoryEntry, own tourCaller) tourCaller {
+func (rig *keyedRefusalRig) callerOf(entry identifierEntry, own tourCaller) tourCaller {
 	switch {
 	case strings.HasSuffix(entry.Branch, "broker-own-session"), strings.HasSuffix(entry.Branch, "broker-other-session"):
 		if rig.createsCredential(entry) {
@@ -678,7 +678,7 @@ func (rig *keyedRefusalRig) callerOf(entry identifierInventoryEntry, own tourCal
 
 // createsCredential is whether entry's route, or the state its branch writes, creates or approves
 // a credential (apiRoute.CreatesCredential, CreatesCredentialStates).
-func (rig *keyedRefusalRig) createsCredential(entry identifierInventoryEntry) bool {
+func (rig *keyedRefusalRig) createsCredential(entry identifierEntry) bool {
 	route := rig.mounted[entry.Method+" "+entry.Pattern]
 	arm, _, _ := strings.Cut(entry.Branch, "/")
 	state, isState := strings.CutPrefix(arm, "state:")
@@ -702,7 +702,7 @@ func actorText(t *testing.T, id string) string {
 }
 
 // placed is made with value in entry's field, under the credential entry's branch sends it.
-func (rig *keyedRefusalRig) placed(t *testing.T, entry identifierInventoryEntry, made tourRequest, value string) tourRequest {
+func (rig *keyedRefusalRig) placed(t *testing.T, entry identifierEntry, made tourRequest, value string) tourRequest {
 	t.Helper()
 	request := cloneTourRequest(t, made)
 	request.As = rig.callerOf(entry, request.As)
@@ -710,7 +710,7 @@ func (rig *keyedRefusalRig) placed(t *testing.T, entry identifierInventoryEntry,
 }
 
 // placeField is request, a copy of its own, with value in entry's field.
-func placeField(t *testing.T, entry identifierInventoryEntry, request tourRequest, value string) tourRequest {
+func placeField(t *testing.T, entry identifierEntry, request tourRequest, value string) tourRequest {
 	t.Helper()
 	if upload, multipartBody := request.Body.(tourUpload); multipartBody {
 		switch entry.Field {

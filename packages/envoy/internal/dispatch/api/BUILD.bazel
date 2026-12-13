@@ -1372,6 +1372,7 @@ go_test(
         "lone_cr_identifier_inventory_test.go",
         "lone_cr_identifier_writes_test.go",
         "lone_cr_inventory_rows_test.go",
+        "lone_cr_inventory_test.go",
         "lone_cr_keyed_refusal_test.go",
         "lone_cr_keyed_requests_test.go",
         "lone_cr_logs_test.go",

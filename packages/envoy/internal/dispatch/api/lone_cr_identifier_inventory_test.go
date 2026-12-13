@@ -6,7 +6,6 @@
 package api
 
 import (
-	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/constant"
@@ -14,7 +13,6 @@ import (
 	"go/types"
 	"maps"
 	"net/http"
-	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -26,8 +24,7 @@ import (
 )
 
 const (
-	identifierGuardPkg      = "api"
-	identifierInventoryPath = "testdata/identifier-inventory.json"
+	identifierGuardPkg = "api"
 
 	identifierWarning = "api.warnOfALoneCR"
 	unboundBodyActor  = "api.bearerSessionActor"
@@ -92,41 +89,6 @@ var identifierHTTPMethods = map[string]bool{
 	http.MethodDelete: true,
 }
 
-type identifierInventory struct {
-	Entries          []identifierEntry  `json:"entries"`
-	UnconsumedInputs []identifierRoute  `json:"unconsumedInputs"`
-	UnchangedReaders []identifierReader `json:"unchangedReaders"`
-	NotInventoried   []identifierRoute  `json:"notInventoried"`
-}
-
-type identifierEntry struct {
-	ID       string `json:"id"`
-	Row      int    `json:"row"`
-	Method   string `json:"method"`
-	Pattern  string `json:"pattern"`
-	Version  int    `json:"version"`
-	Field    string `json:"field"`
-	Branch   string `json:"branch"`
-	Class    string `json:"class"`
-	Code     string `json:"code"`
-	Keyed    bool   `json:"keyed"`
-	TestHook bool   `json:"testHook"`
-}
-
-type identifierRoute struct {
-	Method  string `json:"method"`
-	Pattern string `json:"pattern"`
-	Field   string `json:"field"`
-	Branch  string `json:"branch"`
-	Reason  string `json:"reason"`
-}
-
-type identifierReader struct {
-	Kind    string `json:"kind"`
-	Method  string `json:"method"`
-	Pattern string `json:"pattern"`
-}
-
 // TestEveryRouteThatReadsAnIdentifierIsInTheInventory holds testdata/identifier-inventory.json to
 // the server's mounted routes (with test hooks on, both versions) through an independent call-graph
 // walk over package api. It names (a) each reached route, field or union arm missing from the
@@ -186,22 +148,6 @@ func TestEveryRouteThatReadsAnIdentifierIsInTheInventory(t *testing.T) {
 		t.Errorf("refuses entries whose write path does not reach their loneCR<Field>Refusal helper (%d):\n\t%s",
 			len(unrefused), strings.Join(unrefused, "\n\t"))
 	}
-}
-
-func readIdentifierInventory(t *testing.T) identifierInventory {
-	t.Helper()
-	raw, err := os.ReadFile(identifierInventoryPath)
-	if err != nil {
-		t.Fatalf("read %s: %v", identifierInventoryPath, err)
-	}
-	var inventory identifierInventory
-	if err := json.Unmarshal(raw, &inventory); err != nil {
-		t.Fatalf("parse %s: %v", identifierInventoryPath, err)
-	}
-	if len(inventory.Entries) == 0 {
-		t.Fatalf("%s holds no entries", identifierInventoryPath)
-	}
-	return inventory
 }
 
 type identifierRouteFacts struct {
