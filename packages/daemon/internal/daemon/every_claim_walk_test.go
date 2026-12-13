@@ -327,7 +327,7 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	removals := 0
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		trees: outboxTreeStore(t, pool, root), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil }}
+		acts: outboxActs{remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil }}}
 	payload := record.WorkspaceRemove{Linger: 4, Tree: root}
 	err = runner.removeWorkspace(ctx, mustOutboxRow(t, child, payload, now), payload)
 	if !errors.Is(err, wait.ErrWaiting) {
