@@ -50,6 +50,17 @@ export interface ConversationStage {
     turns: ConversationTurn[];
   };
 }
+
+export function aliasConversationDrawn(
+  drawn: ConversationStage["drawn"],
+  aliases: Record<string, string>
+): ConversationStage["drawn"] {
+  return {
+    ...drawn,
+    root: drawn.root === null ? null : (aliases[drawn.root] ?? drawn.root),
+    turns: drawn.turns.map((turn) => ({ ...turn, id: aliases[turn.id] ?? turn.id })),
+  };
+}
 export interface SelectedAgentCorrection {
   kind: "selected-agent-current";
   reader: string;

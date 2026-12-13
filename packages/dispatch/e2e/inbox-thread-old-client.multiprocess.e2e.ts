@@ -1,6 +1,6 @@
 /** @stack real the base web bundle must open every Inbox thread kind against the candidate server, including its live socket and authenticated reads. */
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { DatadogRum } from "@datadog/browser-rum-slim";
 import {
@@ -657,6 +657,8 @@ async function currentStage(
 }
 
 async function applyWithoutInteraction(
+  info: TestInfo,
+  key: string,
   page: Page,
   thread: ParityThread,
   aliases: Record<string, string>,
@@ -665,22 +667,72 @@ async function applyWithoutInteraction(
   title?: string
 ): Promise<ConversationObservation> {
   let applied: ConversationObservation | undefined;
-  await expect
-    .poll(async () => {
-      applied = (await conversationObservations(page)).find(
-        (observation) =>
-          observation.frame === true &&
-          observation.at >= since &&
-          (title === undefined || observation.title === title) &&
-          conversationStageDifferences(
-            { key: "update", authoritative: expected, drawn: observation.drawn },
-            "alice",
-            aliases[thread.id] ?? thread.id
-          ).length === 0
-      );
-      return applied !== undefined;
-    })
-    .toBe(true);
+  let observed: ConversationObservation[] = [];
+  let failures: string[] = [];
+  try {
+    await expect
+      .poll(
+        async () => {
+          observed = await conversationObservations(page);
+          applied = observed.find(
+            (observation) =>
+              observation.frame === true &&
+              observation.at >= since &&
+              (title === undefined || observation.title === title) &&
+              conversationStageDifferences(
+                { key, authoritative: expected, drawn: observation.drawn },
+                "alice",
+                aliases[thread.id] ?? thread.id
+              ).length === 0
+          );
+          if (applied !== undefined) return [];
+          const last = observed.at(-1);
+          failures =
+            last === undefined
+              ? ["No conversation observation was recorded."]
+              : conversationStageDifferences(
+                  { key, authoritative: expected, drawn: last.drawn },
+                  "alice",
+                  aliases[thread.id] ?? thread.id
+                );
+          if (last !== undefined) {
+            if (last.at < since) failures.push(`${key}: no observation after ${since}`);
+            if (last.frame !== true) failures.push(`${key}: the last observation is not a frame`);
+            if (title !== undefined && last.title !== title)
+              failures.push(
+                `${key}.title: ${JSON.stringify(last.title)} -> expected ${JSON.stringify(title)}`
+              );
+          }
+          return failures;
+        },
+        { message: `${key}: waiting for the frozen same-reader result without interaction` }
+      )
+      .toEqual([]);
+  } catch (error) {
+    const name = `selected-update-${key.replaceAll("/", "-")}`;
+    const path = info.outputPath(`${name}.json`);
+    await writeFile(
+      path,
+      JSON.stringify(
+        normalizedJson(
+          {
+            key,
+            since,
+            expectedTitle: title,
+            expected,
+            lastObserved: observed.at(-1),
+            observations: observed,
+            failures,
+          },
+          aliases
+        ),
+        null,
+        2
+      )
+    );
+    await info.attach(name, { path, contentType: "application/json" });
+    throw error;
+  }
   if (applied === undefined) throw new Error("the selected update has no observed application");
   return applied;
 }
@@ -920,8 +972,19 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         BASE
       );
       const [selected, appliedControl] = await Promise.all([
-        applyWithoutInteraction(page, thread, seed.aliases, expected, startedAt, title),
         applyWithoutInteraction(
+          info,
+          `retention/${kind}/selected`,
+          page,
+          thread,
+          seed.aliases,
+          expected,
+          startedAt,
+          title
+        ),
+        applyWithoutInteraction(
+          info,
+          `retention/${kind}/base-control`,
           control.page,
           control.thread,
           seed.aliases,
@@ -1135,7 +1198,15 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
         BASE
       );
       windows.push(await frozenConversationWindow(context, seed.aliases));
-      const applied = await applyWithoutInteraction(page, thread, seed.aliases, current, changedAt);
+      const applied = await applyWithoutInteraction(
+        info,
+        `${kind}/newer-before-release`,
+        page,
+        thread,
+        seed.aliases,
+        current,
+        changedAt
+      );
       const draft = "Draft kept through the late computed response.";
       await keepDraft(page, draft);
       const before = await conversationInteraction(page);
@@ -1156,7 +1227,15 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
         events.release();
         await expect.poll(async () => (await agentRootWindow(thread.id, "b")).position).toBe(-1);
       }
-      await applyWithoutInteraction(page, thread, seed.aliases, current, deliveredAt);
+      await applyWithoutInteraction(
+        info,
+        `${kind}/after-late-response`,
+        page,
+        thread,
+        seed.aliases,
+        current,
+        deliveredAt
+      );
       const after = await conversationInteraction(page);
       const finishedAt = Date.now();
       const observations = await conversationObservations(page);
@@ -1168,7 +1247,15 @@ for (const kind of ["stale-selected", "stale-list"] as const) {
         seed.aliases,
         BASE
       );
-      await applyWithoutInteraction(page, thread, seed.aliases, sentState, finishedAt);
+      await applyWithoutInteraction(
+        info,
+        `${kind}/own-send`,
+        page,
+        thread,
+        seed.aliases,
+        sentState,
+        finishedAt
+      );
       windows.push(await frozenConversationWindow(context, seed.aliases));
       const final = {
         key: kind,

@@ -24,6 +24,7 @@ import type {
   Surface,
 } from "./acceptance/inbox-thread-parity-compare";
 import {
+  aliasConversationDrawn,
   CONVERSATION_TEXT_BLOCKS,
   conversationStageDifferences,
   conversationTreeText,
@@ -669,7 +670,7 @@ export async function readDrawnConversation(
     thread.row
   );
   if (!installed) await watchConversation(page, thread, aliases);
-  return (await conversationObservation(page)).drawn;
+  return aliasConversationDrawn((await conversationObservation(page)).drawn, aliases);
 }
 
 /**

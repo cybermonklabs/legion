@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  aliasConversationDrawn,
   type ConversationStage,
   compareFrozenParity,
   compareParity,
@@ -485,6 +486,30 @@ describe("the candidate client against the base server", () => {
     expect(reversePinDifferences(reverseStage("a", null, "held"), "agent/root")).toEqual([
       "new-client:withdrawal.drawn.turns.0.withdrawn: true -> false",
     ]);
+  });
+
+  test("uses the current alias map for a reply written after the observer was installed", () => {
+    const entry = reverseStage("b", holding, "current");
+    const id = "a-reply-created-after-open";
+    const body = `The reply may quote its own identifier ${id}.`;
+    entry.stage.authoritative.turns.push(message("reverse-pin/reply", body));
+    entry.stage.drawn.turns.push(message(id, body));
+    expect(reversePinDifferences(entry, "agent/root")).toContain(
+      `new-client:withdrawal.drawn.turns.2.id: "reverse-pin/reply" -> "${id}"`
+    );
+    const drawn = aliasConversationDrawn(entry.stage.drawn, { [id]: "reverse-pin/reply" });
+    expect(
+      reversePinDifferences({ ...entry, stage: { ...entry.stage, drawn } }, "agent/root")
+    ).toEqual([]);
+    expect(drawn.turns[2].body).toBe(body);
+    expect(entry.stage.drawn.turns[2].id).toBe(id);
+    const wrong = aliasConversationDrawn(entry.stage.drawn, {
+      "a-different-reply": "reverse-pin/reply",
+    });
+    expect(
+      reversePinDifferences({ ...entry, stage: { ...entry.stage, drawn: wrong } }, "agent/root")
+        .length
+    ).toBeGreaterThan(0);
   });
 });
 
