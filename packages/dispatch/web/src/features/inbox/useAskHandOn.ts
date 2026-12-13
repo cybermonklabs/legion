@@ -134,7 +134,7 @@ function handOnWrite(
     made: HAND_ON_STOPPED_WORDS.made,
     onMutate: async (press) => {
       await cancelInboxAsks(queryClient);
-      const previous = inboxAsksSnapshot(queryClient);
+      const previous = inboxAsksSnapshot(queryClient, press.ask.id);
       const by = queryClient.getQueryData(whoAmIQuery().queryKey)?.login ?? null;
       const at = new Date().toISOString();
       const handedOn = (row: InboxRow): InboxRow =>

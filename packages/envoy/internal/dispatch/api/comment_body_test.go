@@ -767,3 +767,98 @@ func TestCommentBodyPutKeepsTheEditsAuthorAndDeleteRules(t *testing.T) {
 		t.Fatalf("after the refused PUT the deleted comment reads %q, deleted at %v, want it deleted with no body", stored.Body, stored.DeletedAt)
 	}
 }
+
+func TestCommentBodyPutAtItsETagPersistsLinksMentionsAndParticipation(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "TEST", "A body save's graph facts", "before")
+	oldTarget := createInteractionIssue(t, handler, "OLD", "The link before the save", "before")
+	newTarget := createInteractionIssue(t, handler, "NEW", "The link after the save", "before")
+	comment := createThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "See dispatch://" + oldTarget.Key + ".",
+	}, "alice")
+	blockID := "comment/" + comment.ID + "#b1"
+	created := writeEventOf(t, database, "comment.created", comment.ID)
+	for _, from := range []struct{ kind, id string }{
+		{graphstore.KindComment, comment.ID},
+		{refs.BlockNodeKind, blockID},
+	} {
+		requireNewestRelation(t, database, "before the PUT", true, created,
+			from.kind, from.id, graphstore.TupleMentions, graphstore.KindIssue, oldTarget.Key)
+	}
+	requireNewestRelation(t, database, "before the PUT names the person", false, graphstore.NoEvent,
+		graphstore.KindComment, comment.ID, graphstore.TupleMentions, graphstore.KindPerson, mentionedPerson)
+	requireNewestRelation(t, database, "before the person takes part", false, graphstore.NoEvent,
+		graphstore.KindPerson, mentionedPerson, graphstore.TupleParticipatesIn, graphstore.KindComment, comment.ID)
+	_, etag := commentBodyRead(t, handler, comment.ID)
+	var firstEdit int64
+	for _, save := range []struct {
+		name, body string
+		mentions   bool
+	}{
+		{"replace the link and newly mention a person",
+			"See dispatch://" + newTarget.Key + " with dispatch://person/" + mentionedPerson + " for the review.", true},
+		{"remove the link and the person's mention", "The review is complete.", false},
+	} {
+		written, writtenETag, _ := commentBodyWriteAnswer(t, save.name,
+			putCommentBody(t, handler, comment.ID, []string{etag}, map[string]any{
+				"body": save.body, "blocks": carriedBlocks("b1", 0),
+			}))
+		if written.Body != save.body || writtenETag == etag || len(written.Blocks) != 1 || written.Blocks[0].ID != "b1" {
+			t.Fatalf("%s: PUT answers %q under %s with blocks %s, want %q under a new ETag with b1",
+				save.name, written.Body, writtenETag, describeBodyBlocks(written.Blocks), save.body)
+		}
+		persisted, persistedETag := commentBodyRead(t, handler, comment.ID)
+		if persisted.Body != save.body || persistedETag != writtenETag {
+			t.Fatalf("%s: GET answers %q under %s, want the saved %q under %s",
+				save.name, persisted.Body, persistedETag, save.body, writtenETag)
+		}
+		etag = writtenETag
+		edited := writeEventOf(t, database, "comment.edited", comment.ID)
+		if firstEdit == 0 {
+			firstEdit = edited
+		}
+		for _, from := range []struct{ kind, id string }{
+			{graphstore.KindComment, comment.ID},
+			{refs.BlockNodeKind, blockID},
+		} {
+			requireNewestRelation(t, database, save.name+": the old link stays retracted", false, firstEdit,
+				from.kind, from.id, graphstore.TupleMentions, graphstore.KindIssue, oldTarget.Key)
+			requireNewestRelation(t, database, save.name+": the new link follows the body", save.mentions, edited,
+				from.kind, from.id, graphstore.TupleMentions, graphstore.KindIssue, newTarget.Key)
+		}
+		requireNewestRelation(t, database, save.name+": the person's mention follows the body", save.mentions, edited,
+			graphstore.KindComment, comment.ID, graphstore.TupleMentions, graphstore.KindPerson, mentionedPerson)
+		requireNewestRelation(t, database, save.name+": the person's participation survives the mention", true, firstEdit,
+			graphstore.KindPerson, mentionedPerson, graphstore.TupleParticipatesIn, graphstore.KindComment, comment.ID)
+
+		for _, target := range []struct {
+			key  string
+			want bool
+		}{{oldTarget.Key, false}, {newTarget.Key, save.mentions}} {
+			backlinks := graphEdges(t, handler, url.Values{"to": {"dispatch://" + target.key}})
+			found := slices.ContainsFunc(backlinks.Edges, func(edge model.GraphEdge) bool {
+				return edge.Kind == graphstore.TupleMentions && edge.Node.Kind == refs.BlockNodeKind && edge.Node.ID == blockID
+			})
+			if found != target.want {
+				t.Errorf("%s: References into %s lists comment block %s: %t, want %t; edges %+v",
+					save.name, target.key, blockID, found, target.want, backlinks.Edges)
+			}
+		}
+		answer := awaitHorizonRead(t, database, save.name+": the mentioned person's inbox", func() meInboxResponse {
+			return readMeInboxAs(t, handler, mentionedPerson, nil)
+		}, func(answer meInboxResponse) bool {
+			return answer.Horizon >= edited
+		}, func(answer meInboxResponse) string {
+			return fmt.Sprintf("horizon %d, want at least edit %d; entries %v", answer.Horizon, edited, meInboxNodes(answer))
+		})
+		entry, found := meInboxEntryOfNode(answer, graphstore.KindComment, comment.ID)
+		kinds := meInboxKinds(entry)
+		if !found || !slices.Contains(kinds, graphstore.TupleParticipatesIn+"/"+meInboxOutbound) ||
+			slices.Contains(kinds, graphstore.TupleMentions+"/"+meInboxInbound) != save.mentions ||
+			slices.Contains(kinds, graphstore.TupleDeliveredTo+"/"+meInboxInbound) {
+			t.Errorf("%s: the person's inbox holds comment %s: %t, relations %v; want participation, mentions %t and no delivery",
+				save.name, comment.ID, found, kinds, save.mentions)
+		}
+	}
+}

@@ -988,6 +988,12 @@ var indexPasses = map[string]string{
 	"graphcensus/backfill_inbox_threads.go#writeUserThreads": "each user_threads row that carries no marked_seq, the event of its last reply, and whether its person's participates_in and dismissed into its thread stand, so it states what the row says and retracts a dismissal the row no longer holds",
 	"graphcensus/backfill_inbox_threads.go#writeMarks":       "each read-state row whose tuples_stored_at is null",
 	"inboxwrite/older.go#RecordOlder":                        "the write an older build made and the event that recorded it, the person an ask it created waits on, who wrote in its thread before it - the store's authored_by and head pointer tuples, the log's ask.answered events and the rows the marker test passes - and the dismissals into the thread the store holds",
+	// The block-index tick's retraction of a mark whose row a build of the release before deleted:
+	// it reads the delete that build made, which the trigger of migration 20261212230738 queued with
+	// the seq of the mark it ended, and only holds that write to the store and the table as they
+	// stand under the row's writers' locks, so a mark written again since is left as it is.
+	// kept for one release: inbox-roll-catch-up
+	"graphcensus/backfill_read_state_deletes.go#retractDeletedMark": "each delete of a read-state row an older build made that read_state_deletes_owed queued, with the seq of the mark it ended, held to that mark still being its relation's newest tuple and asserting, and to no row of it standing again",
 	// The index of an item's body, planned in its write's read phase and queued on its batch
 	// (refs.ItemIndexing.Queue): its blocks' nodes, their part_of and links, and the item's
 	// citations, read off the item's text and compared with what the store holds of its blocks'

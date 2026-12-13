@@ -123,7 +123,7 @@ func routeEnd(route string) (kind, id string) {
 // every relation such a node states now under the tuple
 // kinds kinds selects (over t), read as a current relation is (graphstore.CurrentTupleRead), as
 // (from_kind, from_id, kind, to_kind, to_id), to_id rendered by render (over held). extra narrows
-// the relations (over n and held).
+// the relations (over n and held, whose seq is the relation's newest tuple's).
 func notGoneHeld(holders, kinds, render, extra string) string {
 	if extra == "" {
 		extra = "true"
@@ -132,7 +132,7 @@ func notGoneHeld(holders, kinds, render, extra string) string {
 		select n.kind, n.id, held.kind, held.to_kind, ` + render + `
 		from graph_nodes n
 		cross join lateral (
-			` + graphstore.CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, `t.kind, t.to_kind, t.to_id, t.at, t.source_event, t.asserted`,
+			` + graphstore.CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, `t.seq, t.kind, t.to_kind, t.to_id, t.at, t.source_event, t.asserted`,
 		`t.from_kind = n.kind and t.from_id = n.id and t.to_kind <> '`+graphstore.KindValue+`' and `+kinds) + `
 		) held
 		where ` + holders + ` and n.state <> '` + graphstore.StateGone + `' and held.asserted and ` + extra
@@ -950,11 +950,10 @@ var userThreadsVersionProjection = projection{
 
 // readStateKind is one of the five read-state tables other than user_threads (migration
 // 20261116170000): the mark its row stands for as a tuple from its person (api/read_marks.go) - the
-// tuple's kind, its far end's kind and the column naming it, and the moment the tuple carries - the
-// event type the route of the release before that deletes such a row appends, empty for a table no
-// route deletes from, and a predicate over held narrowing the far ends the table projects.
+// tuple's kind, its far end's kind and the column naming it, and the moment the tuple carries - and
+// a predicate over held narrowing the far ends the table projects.
 type readStateKind struct {
-	table, kind, toKind, toID, moment, deleter, toFilter, note string
+	table, kind, toKind, toID, moment, toFilter, note string
 }
 
 var readStateKinds = []readStateKind{
@@ -965,17 +964,13 @@ var readStateKinds = []readStateKind{
 	// A reply read by its id stores no moment of its own: its marker records the moment of the
 	// reading, which is its tuple's.
 	{table: "user_agent_reply_read", kind: graphstore.TupleReplyRead, toKind: graphstore.KindMessage, toID: `r.reply_id::text`,
-		moment: `r.tuples_stored_at`, deleter: "user_agent_state.updated", note: "a session's reply a person read by its id"},
-	// The release before's "Move to Inbox" of an Agent row deletes the row and appends the
-	// user_agent_state.updated every write of a person's Agent state appends
-	// (dismissInboxAgentThreads at 99e9da45abf1), the type this release's dismissal and restore of
-	// one state their marks under too.
+		moment: `r.tuples_stored_at`, note: "a session's reply a person read by its id"},
 	{table: "user_agent_thread_dismissed", kind: graphstore.TupleDismissed, toKind: graphstore.KindMessage, toID: `r.message_id::text`,
-		moment: `r.dismissed_at`, deleter: "user_agent_state.updated", note: "a person's dismissal of an Agent thread's root",
+		moment: `r.dismissed_at`, note: "a person's dismissal of an Agent thread's root",
 		toFilter: agentThreadRoot},
 	// A snooze's tuple carries its snoozed_until.
 	{table: "user_ask_snooze", kind: graphstore.TupleSnoozed, toKind: graphstore.KindAsk, toID: `r.ask_id::text`,
-		moment: `r.snoozed_until`, deleter: "user_state.updated", note: "a person's snooze of an ask"},
+		moment: `r.snoozed_until`, note: "a person's snooze of an ask"},
 }
 
 // readStateProjections are the five tables' kinds.
@@ -992,42 +987,12 @@ func (table readStateKind) keyed() string {
 	return graphstore.AddressFitsSQL(`user_threads_login(r.login)`) + ` and ` + graphstore.AddressFitsSQL(table.toID)
 }
 
-// rowOf is true where the person n.id holds a row of the table naming held's far end, with more
-// predicates over that row r. The table keys some rows on a login not yet canonical
-// (user_agent_state keys a Clear on the raw actor id), so the row's login is canonicalised as the
-// person's node is.
-func (table readStateKind) rowOf(more string) string {
-	return `exists (select 1 from ` + table.table + ` r
-		where user_threads_login(r.login) = n.id and ` + table.toID + ` = held.to_id` + more + `)`
-}
-
-// leftByAnOlderDelete is true of a mark whose row is gone that a build of the release before
-// deleted, which leaves the tuple standing, while this release retracts the mark under the event
-// of the write that deletes its row: the person's log holds an event of the type that release's
-// deleting route appends, appended after the event that stated the mark, under which the store
-// holds no tuple from the person at all, so no writer of this release appended it. This is the
-// evidence the census reads, as the node store's backfill tells a document an older build
-// re-indexed by two versions and by no row (markStaleDocuments): a mark with no row and no such
-// event stays a difference, a tuple no row projects. No writer can clear such a mark - a writer
-// that read the store's mark to retract it would be a reconcile, which R9 rules out - so it is a
-// figure of its own, and not a difference that would refuse every census after a roll for good.
-// The CASE reads the log only for a mark of a person who holds no row of it.
-func (table readStateKind) leftByAnOlderDelete() string {
-	if table.deleter == "" {
-		return "false"
-	}
-	return `(case when ` + table.rowOf("") + ` then false else exists (
-		select 1 from events e
-		where e.type = '` + table.deleter + `' and user_threads_login(e.actor->>'id') = n.id and e.id > held.source_event
-		  and not exists (select 1 from graph_tuples written
-		                  where written.from_kind = '` + graphstore.KindPerson + `' and written.from_id = n.id
-		                    and written.to_kind <> '` + graphstore.KindValue + `' and written.source_event = e.id)) end)`
-}
-
-// held is the table's store side before its narrowing: every mark of the table's kind a person
-// node not gone states now into a far end of the table's kind, read as a current relation is, at its own
-// moment; less the mark of a row a writer of the release before wrote, which the unmarked class
-// counts.
+// held is the table's store side: every mark of the table's kind a person node not gone states
+// now into a far end of the table's kind, read as a current relation is, at its own moment; less
+// the mark of a row a writer of the release before wrote, which the unmarked class counts. The
+// table keys some rows on a login not yet canonical (user_agent_state keys a Clear on the raw
+// actor id), so the row's login is canonicalised as the person's node is. extra narrows the marks
+// (over n and held).
 func (table readStateKind) held(extra string) string {
 	filter := table.toFilter
 	if filter == "" {
@@ -1036,8 +1001,17 @@ func (table readStateKind) held(extra string) string {
 	return notGoneHeld(`n.kind = '`+graphstore.KindPerson+`'`,
 		`t.kind = '`+table.kind+`' and t.to_kind = '`+table.toKind+`'`,
 		`held.to_id || ' at ' || `+moment(`held.at`), filter+`
-		  and not `+table.rowOf(` and r.tuples_stored_at is null`)+`
+		  and not exists (select 1 from `+table.table+` r
+		                  where user_threads_login(r.login) = n.id and `+table.toID+` = held.to_id
+		                    and r.tuples_stored_at is null)
 		  and `+extra)
+}
+
+// kept for one release: inbox-roll-catch-up
+func (table readStateKind) deleteOwed() string {
+	return `not exists (select 1 from ` + table.table + ` r
+		                  where user_threads_login(r.login) = n.id and ` + table.toID + ` = held.to_id)
+		  and exists (select 1 ` + readStateDeletesQueued + ` where q.mark_seq = held.seq)`
 }
 
 func (table readStateKind) projection() projection {
@@ -1051,7 +1025,7 @@ func (table readStateKind) projection() projection {
 		       '` + table.kind + `', '` + table.toKind + `', ` + table.toID + ` || ' at ' || ` + moment(table.moment) + `
 		from ` + table.table + ` r
 		where r.tuples_stored_at is not null and ` + table.keyed(),
-		tuples:    table.held(`not ` + table.leftByAnOlderDelete()),
+		tuples:    table.held("true"),
 		pastBound: `select count(*) from ` + table.table + ` r where not (` + table.keyed() + `)`,
 		unmarked:  `select count(*) from ` + table.table + ` r where r.tuples_stored_at is null and ` + table.keyed(),
 		// The backfill states a row's mark at the sentinel, and every route of this release under
@@ -1069,12 +1043,14 @@ func (table readStateKind) projection() projection {
 		where r.tuples_stored_at is not null and ` + table.keyed(),
 		emptyAgrees: true,
 	}
-	if table.deleter != "" {
+	// kept for one release: inbox-roll-catch-up
+	if _, queued := deletedMarkColumns[table.table]; queued {
+		kind.tuples = table.held(`not (` + table.deleteOwed() + `)`)
 		kind.narrowings = []narrowing{{
-			name: "left_by_an_older_delete",
-			note: "marks whose row a build of the release before deleted, by the " + table.deleter + " it appended after" +
-				" the mark with no tuple of this release under it, which this release would have retracted under its event",
-			count: `select count(*) from (` + table.held(table.leftByAnOlderDelete()) + `) narrowed`,
+			name: "delete_owed",
+			note: "marks whose row a build of the release before deleted, whose retraction the block-index tick's catch-up owes" +
+				" (read_state_deletes_owed)",
+			count: `select count(*) from (` + table.held(table.deleteOwed()) + `) narrowed`,
 		}}
 	}
 	return kind

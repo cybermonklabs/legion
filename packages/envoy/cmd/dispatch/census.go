@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
 // census is `envoy-dispatch census --store`, reading DATABASE_URL and writing nothing:
@@ -29,9 +31,9 @@ import (
 //     adds one line for each citation the counter counted. It reads the store's read-only
 //     repeatable-read snapshot bounded by `--deadline` (graphcensus.DefaultStoreCensusDeadline
 //     unless given), on its context and as the snapshot's statement_timeout, and the decisions
-//     census's snapshot on the same context. `--both-releases` says the database holds rows a
-//     build of the release before wrote as well as rows this one wrote, as c-census's corpus
-//     does, so a kind of the one inbox whose rows of either release number none refuses: a
+//     and keyword censuses' own snapshots on the same context. `--both-releases` says the database
+//     holds rows a build of the release before wrote as well as rows this one wrote, as c-census's
+//     corpus does, so a kind of the one inbox whose rows of either release number none refuses: a
 //     deployment this release was first deployed on holds none of the release before, and a gate
 //     that refused it for that would refuse it for good, so the flag is the caller's to give.
 //   - `--store --sizing`, that census and the growth pass after it: what the database is
@@ -102,10 +104,12 @@ type storeCensusOptions struct {
 // read-only snapshot of its own within options.deadline. options.verbose prints each citation the
 // dangling-citation counter counted, whose returning set holds the returns the restore makes,
 // judged by the restore's own test of a person's removal (docs.ReturnDeclined), which graphcensus
-// cannot read itself. Beside the store's lines it prints what the decisions step's third phase
-// still owes (graphcensus.DecisionsCensus), which docs reads in a read-only snapshot of its own
-// within the same deadline, since only docs reads a decisions document's sections; it refuses
-// nothing.
+// cannot read itself. The keyword table's reader counts its cut first bodies in a separate
+// read-only snapshot under the same deadline and statement_timeout, so graphcensus need not
+// depend on the keyword fill. Beside the store's lines it prints what the decisions step's third
+// phase still owes (graphcensus.DecisionsCensus), which docs reads in a read-only snapshot of its
+// own within the same deadline, since only docs reads a decisions document's sections; neither
+// count refuses.
 func storeCensus(ctx context.Context, databaseURL string, options storeCensusOptions, out, errOut io.Writer) int {
 	ctx, cancel := context.WithTimeout(ctx, options.deadline)
 	defer cancel()
@@ -114,8 +118,12 @@ func storeCensus(ctx context.Context, databaseURL string, options storeCensusOpt
 		writeCensusFailure(errOut, err)
 		return 2
 	}
-	// kept for one release: decisions-documents-fn
 	if !report.Absent {
+		if report.KeywordCutFirstBodies, err = readKeywordCutFirstBodiesCensus(ctx, databaseURL); err != nil {
+			writeCensusFailure(errOut, err)
+			return 2
+		}
+		// kept for one release: decisions-documents-fn
 		decisions, err := readDecisionsCensus(ctx, databaseURL)
 		if err != nil {
 			writeCensusFailure(errOut, err)
@@ -157,6 +165,27 @@ func versions(ctx context.Context, databaseURL string, out, errOut io.Writer) in
 		return 1
 	}
 	return 0
+}
+
+// readKeywordCutFirstBodiesCensus uses the keyword fill's reader outside graphcensus's dependency
+// boundary, with the context and server-side statement bound the store census uses.
+func readKeywordCutFirstBodiesCensus(ctx context.Context, databaseURL string) (int64, error) {
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		return 0, fmt.Errorf("connect for the keyword census: %w", err)
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return 0, fmt.Errorf("open the keyword census snapshot: %w", err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	deadline, _ := ctx.Deadline()
+	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true), set_config('jit', 'off', true)`,
+		strconv.FormatInt(max(time.Until(deadline).Milliseconds(), 1), 10)+"ms"); err != nil {
+		return 0, fmt.Errorf("bound the keyword census snapshot's statements: %w", err)
+	}
+	return textversions.CountProvenCutFirstBodies(ctx, tx)
 }
 
 // readDecisionsCensus reads what the decisions step's third phase still owes

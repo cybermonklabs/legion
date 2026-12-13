@@ -26,6 +26,7 @@ import {
   legionDaemonQuery,
   meInboxKey,
   meInboxOwnerQuery,
+  openAsksQuery,
   projectArchitectureSourcesQuery,
   projectIssuesQuery,
   referenceTargetsQuery,
@@ -298,7 +299,7 @@ const projectReaders = (project: string): QueryKey[] => [
   ["components", project],
   projectArchitectureSourcesQuery(project).queryKey,
   legionDaemonQuery(project).queryKey,
-  ["inbox", project],
+  openAsksQuery(project).queryKey,
 ];
 // Keyed by their project, but each reads issues or documents in it, which a project id alone does
 // not name: a document summary, the related-items search, a board's missing parents, a board.
@@ -310,6 +311,7 @@ const projectWideReaders = (project: string): QueryKey[] => [
 ];
 const projectOthers = [
   ...projectReaders("OPS"),
+  openAsksQuery().queryKey,
   ...projectWideReaders("CORE"),
   ...issueReaders("CORE-1"),
   ...documentReaders(DOCUMENT),
@@ -332,7 +334,10 @@ for (const [owner, raw, own, others] of [
   ["payload's project", { payload: { project: "CORE" } }, projectReaders("CORE"), projectOthers],
 ] as const) {
   test(`unknown ${owner} event refreshes every reader keyed by it, and none of another`, () => {
-    const entries = [...own, ...others].map((key) => ({ key, data: {} }));
+    const entries = [...own, ...others].map((key) => ({
+      key,
+      data: key[0] === "open-asks" ? [] : {},
+    }));
     const refreshed = refreshedBy(raw, entries);
     const reached = (key: QueryKey) => refreshed.includes(key);
     expect({

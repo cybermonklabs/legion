@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Comment-body PUTs commit their graph links, mentions and participation with the edited body.
+  Dismissed relation filters keep their early page bounds, and paging translates cursors when a
+  rolling release switches between the Inbox and Replies routes. A refused answer or hand-on
+  restores only its ask, preserving a concurrent thread dismissal and unread count. Project-only
+  events refresh that project's open asks without refreshing another project's answers.
+
+  Each pending graph-view migration preserves the previous build's store and lens edges.
+  An older build's delete queues the exact mark generation it removes. Catch-up retracts only
+  while that generation is current and its projection row is absent. Newer marks remain intact,
+  and unexplained projection drift still refuses the census.
+time: 2026-12-12T23:49:12.744269Z
+custom:
+    Issue: pr4182

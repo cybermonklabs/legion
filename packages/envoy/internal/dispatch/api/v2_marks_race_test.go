@@ -18,7 +18,7 @@ import (
 
 // TestV2BulkMarksOfTwoPeopleAtOnceBothLand: two people's writes of their marks under PATCH
 // /api/v2/me/marks, lined up so that each could hold a lock the other waits for, both land. Two
-// people's writes share no mark row and take no marks lock of each other's (lockPersonMarks), so
+// people's writes share no mark row and take no marks lock of each other's (store.LockPersonMarks), so
 // what orders them is the owners of their threads and the projects their writes and events name,
 // which writeMarksIn takes before the first item write, each set in one sorted order. Each row is
 // one way two such writes could cross where those locks were taken as each item reached them:
@@ -307,7 +307,7 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 // TestAV1SnoozeAndAV2AskMarkOfOnePersonAtOnceBothLand: one person's snooze of an ask under PUT
 // /api/v1/me/asks/{id}/snooze and the same person's mark of that ask under PATCH /api/v2/me/marks,
 // lined up so that each could hold a lock the other waits for, both land. The snooze writes one
-// mark row and takes no marks lock (lockPersonMarks), so that lock does not order the two. Each
+// mark row and takes no marks lock (store.LockPersonMarks), so that lock does not order the two. Each
 // writes the person's user_ask_snooze row of the ask and appends its event to the ask's project:
 // the mark takes the project before its item writes (lockMarkProjects), and the snooze takes it
 // before its row (snoozeAskIn). A snooze that wrote its row first and took the project only with
@@ -394,7 +394,7 @@ func serveRequest(t *testing.T, handler http.Handler, method, target string, bod
 // awaitMarksWrite waits for login's write of their marks to queue behind a lock holder's
 // transaction owns, or to answer, and answers the write's answer where that came first and nil
 // where the write queued. The write is the backend that holds login's marks lock, which such a
-// write takes first (lockPersonMarks), and it has queued once it waits on the holder directly or
+// write takes first (store.LockPersonMarks), and it has queued once it waits on the holder directly or
 // behind an earlier waiter (storetest.QueuedBehind). Watching that backend tells the write apart
 // from any other session queued on the same owners. It reads pg_locks through holder's own
 // connection, as storetest's waits do.
@@ -414,7 +414,7 @@ func awaitMarksWrite(t *testing.T, holder pgx.Tx, login string, answered <-chan 
 			  and database = (select oid from pg_database where datname = current_database())
 			  and classid = ($1::bigint & 4294967295)::oid
 			  and objid = (hashtext($2)::bigint & 4294967295)::oid
-		`, int64(personMarksLockNamespace), login).Scan(&pid)
+		`, int64(store.PersonMarksLockNamespace), login).Scan(&pid)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, false
 		}

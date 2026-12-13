@@ -1,6 +1,6 @@
 -- 20261126045005_graph_edges_identity_and_tuple_arm_filter.up.sql
 --
--- `graph_edges` restated once more, last, with every arm and every test of the two restatements a
+-- `graph_edges` restated once more, with every arm and every test of the two restatements a
 -- database could otherwise end on. A database runs each version once, in version order, and each
 -- `create or replace view` replaces the whole view, so the view it ends with is the last
 -- restatement's alone. Two restatements were each written from an arm list without the other's
@@ -22,18 +22,18 @@
 --   the six `when` arms that arm list has, and the outer test of it is gone.
 --
 -- Here the view is 20261126045004's, and the tuple arm's sub-select carries 20261120122700's filter
--- spelled over all ten `when` arms of its `projects` case, in the case's order: the three of
--- 20261109215947, the two of a comment's pointers (20261126045002), the three of an ask
--- (20261125163553), the message's reply (20261126045001) and the citation of an item
--- (20261126045003). The outer `edge.projects is not null` is gone. The kind filter and the ranges
--- are both tests of the sub-select, and each does what the other cannot. The kind filter leaves
--- out, as a read keyed out of a node reads them, the kinds the arm never renders - a comment's
--- authored_by, a block's part_of its parent - but it binds nothing an index search into a person
--- can take, so alone it would leave a read of a person's list reading every delivered_to of their
--- mail and refusing it. The ranges bound that search and leave a read out of a node as it was.
--- Every column either reads - from_kind, from_id, kind and to_kind - is a column of the
--- `distinct on` key, so each keeps or drops whole groups of one edge's tuples and never changes
--- which tuple of a group is the newest: neither changes a row the view answers.
+-- spelled over all eleven `when` arms of its `projects` case, in the case's order: the class
+-- `store` (20261126050002), the three of 20261109215947, the two of a comment's pointers
+-- (20261126045002), the three of an ask (20261125163553), the message's reply (20261126045001) and
+-- the citation of an item (20261126045003). The outer `edge.projects is not null` is gone. The kind
+-- filter and the ranges are both tests of the sub-select, and each does what the other cannot. The
+-- kind filter leaves out, as a read keyed out of a node reads them, the kinds the arm never renders
+-- - a comment's authored_by, a block's part_of its parent - but it binds nothing an index search
+-- into a person can take, so alone it would leave a read of a person's list reading every
+-- delivered_to of their mail and refusing it. The ranges bound that search and leave a read out of
+-- a node as it was. Every column either reads - from_kind, from_id, kind and to_kind - is a column
+-- of the `distinct on` key, so each keeps or drops whole groups of one edge's tuples and never
+-- changes which tuple of a group is the newest: neither changes a row the view answers.
 --
 -- The three arms over asks and ask_followers, and the tuple arm's three joins to those rows, stay
 -- for one release, as 20261125163553 keeps them: the root's own pull request deletes them.
@@ -41,12 +41,22 @@
 --
 -- Every probe ends in `offset 0`, as the ones before it do, for the reason 20261109215947 gives.
 -- This is a new migration rather than an edit of either restatement, because a database that ran
--- one of them keeps the definition it wrote until a later version restates it; it must stay the
--- last migration that restates the view, which docs'
--- TestGraphEdgesAnswersEveryRowEachRestatementOfItAnswered holds.
+-- one of them keeps the definition it wrote until a later version restates it.
 --
 -- Re-stating the view holds `graph_edges` ACCESS EXCLUSIVE for the migration's short transaction,
 -- so a reference read waits behind it. Nothing here reads, refuses or rewrites a row.
+--
+-- The tuple arm's class `store`, its kind filter's test of that class, the ranges' test of the
+-- class's authored_by and the `lens_block` arm stay here as 20261126050007 and 20261126050008
+-- state them, because a database that ran 20261126050007 runs this one after it while the release
+-- before still reads the view.
+-- replaces: 20261126045005_graph_edges_identity_and_tuple_arm_filter.up.sql sha256:b0c724deae7879ead971f8f78bcd115e6dd123364ffe33774acf65745f2487c1
+-- replaces: 20261126045005_graph_edges_20261126045005.up.sql sha256:aba45ad589bfc24fd630815ef4fa4d67630e2342a730e5650fbb88daae76d97e
+-- replaces: 20261126045005_graph_edges_20261126045005.up.sql sha256:9f963f822d1b127e61de4d80dc133c9632139a0cf2369282584c48721af10f01
+-- replaces: 20261126045005_graph_edges_20261126045005.up.sql sha256:c198742d5f77f6b6cbefb157aee416d339351d6bf60fe5698830429560b0b704
+-- replaces: 20261126045005_graph_edges_20261126045005.up.sql sha256:3ff5c88f12d344f3d53d51135561c3d9f6a91e3299654ebf92e1b7cdc02aea0a
+-- replaces: 20261126045005_graph_edges_20261126045005.up.sql sha256:f4265652a07e0d5f544de47e63edd5581c6451916c643782f89f2c00f48b5658
+-- replaces: 20261126045005_graph_edges_identity_and_tuple_arm_filter.up.sql sha256:8282c01c8573fb92e86236f762f7a0625de76eb2839396d80cb1cd8432f61324
 
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as
   select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
@@ -185,6 +195,10 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
            tuple.kind as stated,
            tuple.asserted,
            case
+             when not (tuple.from_kind = 'block' and tuple.from_id like 'lens/%')
+               and (tuple.kind in ('changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')
+                    or (tuple.kind in ('part_of', 'authored_by')
+                        and tuple.from_kind in ('interaction', 'lens', 'risk', 'constraint'))) then 'store'
              when tuple.from_kind = 'block' and tuple.kind = 'in_document' then 'block'
              when tuple.from_kind = 'block' and tuple.kind <> 'part_of' then 'block_ref'
              when tuple.from_kind = 'comment' and tuple.kind in ('anchored_to', 'owned_by') then 'comment'
@@ -199,7 +213,11 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
     from graph_tuples tuple
     where tuple.to_kind <> 'value'
       -- The kinds the arm renders: each `when` of the `projects` case above, in its order.
-      and ((tuple.from_kind = 'block' and tuple.kind = 'in_document')
+      and ((not (tuple.from_kind = 'block' and tuple.from_id like 'lens/%')
+            and (tuple.kind in ('changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')
+                 or (tuple.kind in ('part_of', 'authored_by')
+                     and tuple.from_kind in ('interaction', 'lens', 'risk', 'constraint'))))
+           or (tuple.from_kind = 'block' and tuple.kind = 'in_document')
            or (tuple.from_kind = 'block' and tuple.kind <> 'part_of')
            or (tuple.from_kind = 'comment' and tuple.kind in ('anchored_to', 'owned_by'))
            or (tuple.from_kind = 'comment' and tuple.kind = 'replies_to' and tuple.to_kind in ('comment', 'ask'))
@@ -210,10 +228,12 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
            or (tuple.from_kind = 'message' and tuple.kind = 'replies_to' and tuple.to_kind = 'message')
            or (tuple.from_kind in ('comment', 'message', 'ask') and tuple.kind = 'mentions'))
       -- No far end the identity arm answers, nor any other person, session or role but a
-      -- decided_by's or a followed_by's: ranges a search into one binds.
+      -- decided_by's, a followed_by's or the class `store`'s authored_by: ranges a search into one
+      -- binds.
       and (tuple.to_kind < 'person' or (tuple.to_kind > 'person' and tuple.to_kind < 'role')
            or (tuple.to_kind > 'role' and tuple.to_kind < 'session') or tuple.to_kind > 'session'
-           or tuple.kind in ('decided_by', 'followed_by'))
+           or tuple.kind in ('decided_by', 'followed_by')
+           or (tuple.kind = 'authored_by' and tuple.from_kind in ('interaction', 'lens', 'risk', 'constraint')))
       and not (tuple.from_kind = 'block'
                and (tuple.from_id like 'comment/%' or tuple.from_id like 'message/%' or tuple.from_id like 'ask/%'))
     order by tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id, tuple.seq desc
@@ -223,6 +243,7 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
     and (edge.projects <> 'block_ref' or edge.stated = 'mentions'
          or block_ref_listed(block_pointer_targets(edge.from_id, edge.stated), edge.to_id))
     and case edge.projects
+          when 'store' then true
           when 'block' then exists (
             select 1 from document_blocks projected
             where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
@@ -266,6 +287,26 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
               and projected.kind = edge.stated
             offset 0)
         end
+  union all
+  select 'lens_block', finding.from_id, finding.kind, finding.to_kind, finding.to_id, finding.created_at, finding.source_seq
+  from (
+    select distinct on (tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id)
+           tuple.from_kind,
+           tuple.from_id,
+           tuple.kind,
+           tuple.to_kind,
+           tuple.to_id,
+           tuple.at as created_at,
+           tuple.legacy_source_seq as source_seq,
+           tuple.asserted
+    from graph_tuples tuple
+    where tuple.from_kind = 'block' and tuple.from_id like 'lens/%'
+      and tuple.kind in ('part_of', 'authored_by', 'changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')
+      and tuple.to_kind <> 'value'
+    order by tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id, tuple.seq desc
+  ) finding
+  join graph_nodes node on node.kind = finding.from_kind and node.id = finding.from_id
+  where finding.asserted and node.state <> 'gone'
   union all
   select edge.from_kind, edge.from_id, 'mentions'::text, edge.to_kind, edge.to_id, edge.created_at, edge.source_seq
   from (

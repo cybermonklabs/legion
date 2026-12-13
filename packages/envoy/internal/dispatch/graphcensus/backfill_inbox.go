@@ -849,8 +849,8 @@ var threadItemsStored = `not exists (
 var backfillRan = `exists (select 1 from graph_backfill_horizon where marking_rule >= ` + strconv.Itoa(refs.BlockIndexMarkingRule) + `)`
 
 // RollRows is what the block-index tick's catch-up of the rows another build left unmarked did
-// (CatchUpOwedRows): how many rows it marked, and whether a pass read a full batch, so that rows
-// may still be owed.
+// (CatchUpOwedRows): how many rows it marked and queued deletes it took, and whether a pass read a
+// full batch or the queue of deletes still holds a row, so that rows may still be owed.
 // kept for one release: inbox-roll-catch-up
 type RollRows struct {
 	Rows int64
@@ -930,8 +930,10 @@ func rollPasses() []inboxPass {
 // It runs each pass's own write over one batch of the rows that pass owes, from its first, each
 // batch in a transaction of its own under the locks the backfill's batch takes, outside the tick's
 // other transactions, so each class reaches zero one batch a tick after that build stops writing.
-// Until a run of the backfill of this build's marking rule or a later one has recorded its horizon
-// (backfillRan) it reads nothing more: every such row is the backfill's then.
+// It then retracts the marks that build deleted the rows of (catchUpReadStateDeletes), one queued
+// delete a transaction, and holds no transaction or lock of its own across the passes or the
+// queued deletes. Until a run of the backfill of this build's marking rule or a later one has
+// recorded its horizon (backfillRan) it reads nothing more: every such row is the backfill's then.
 // kept for one release: inbox-roll-catch-up
 func CatchUpOwedRows(ctx context.Context, database *store.Store) (RollRows, error) {
 	var done RollRows
@@ -963,6 +965,12 @@ func CatchUpOwedRows(ctx context.Context, database *store.Store) (RollRows, erro
 			continue
 		}
 		done.Rows += wrote.rows
+	}
+	retracted, more, err := catchUpReadStateDeletes(ctx, database)
+	done.Rows += retracted
+	done.More = done.More || more
+	if err != nil {
+		failed = append(failed, err)
 	}
 	return done, errors.Join(failed...)
 }
@@ -1022,7 +1030,9 @@ const catchUpEventTypes = `('ask.follower_added', 'ask.opened', 'comment.deliver
 
 // InboxRowsOwed is, by the kind of each pass the block-index tick catches up (rollPasses) and of the
 // decline pass, how many rows that pass still owes: the backfill's own count of what it has left
-// (KindBackfill.Remaining), which reads zero once every row a build before this one left is marked.
+// (KindBackfill.Remaining), which reads zero once every row a build before this one left is marked;
+// and, under readStateDeletesKind, how many deletes of a mark of this release that build made the
+// queue still holds (catchUpReadStateDeletes), which reads zero once the tick has taken them.
 // kept for one release: inbox-roll-catch-up
 func InboxRowsOwed(ctx context.Context, q store.Queryer) (map[string]int64, error) {
 	owed := map[string]int64{}
@@ -1033,6 +1043,11 @@ func InboxRowsOwed(ctx context.Context, q store.Queryer) (map[string]int64, erro
 		}
 		owed[pass.kind] = count
 	}
+	var deletes int64
+	if err := q.QueryRow(ctx, `select count(*) `+readStateDeletesQueued).Scan(&deletes); err != nil {
+		return nil, fmt.Errorf("count the %s rows still owed: %w", readStateDeletesKind, err)
+	}
+	owed[readStateDeletesKind] = deletes
 	return owed, nil
 }
 

@@ -1256,6 +1256,7 @@ func (args *meInboxArgs) bind(value any) string {
 func meInboxStatement(caller model.Actor, horizon int64, request meInboxRequest, trees, readsRoster bool, known *time.Time) (string, []any, error) {
 	shape := meInboxShape{
 		state: request.state, issue: request.issue != "", artifact: request.artifact != nil,
+		kinds: request.state == myRepliesStateDismissed && len(request.kinds) > 0,
 		trees: trees, readsRoster: readsRoster,
 	}
 	text := meInboxTextOf(shape)
@@ -1266,15 +1267,20 @@ func meInboxStatement(caller model.Actor, horizon int64, request meInboxRequest,
 }
 
 // meInboxShape is what the text of the read's statement depends on, and nothing a request carries
-// but this: its state, which owner narrows it - an issue, a document or neither - whether the page
-// asks for display trees and whether the listener's stored roster is read. Every other value of a
-// request is an argument, so a shape is one text, built once a process (meInboxTextOf) and prepared
-// once on each connection, whose plan Postgres plans once there, on its first execution, and runs
-// from then on (meInboxGenericPlan): the text is tens of kilobytes and takes tens of milliseconds to
-// plan and to build, which a request pays only where it is new.
+// but this: its state, which owner narrows it - an issue, a document or neither - whether a
+// Dismissed request names a relation kind, whether the page asks for display trees and whether the
+// listener's stored roster is read. Every other value of a request is an argument, so a shape is
+// one text, built once a process (meInboxTextOf) and prepared once on each connection, whose plan
+// Postgres plans once there, on its first execution, and runs from then on (meInboxGenericPlan):
+// the text is tens of kilobytes and takes tens of milliseconds to plan and to build, which a
+// request pays only where it is new.
 type meInboxShape struct {
-	state              string
-	issue, artifact    bool
+	state           string
+	issue, artifact bool
+	// kinds writes the relation membership a ?kind= asks for above each Dismissed arm's cut
+	// (meInboxDismissedMatches), and only into the text of a request that names a kind, as an
+	// owner's test is (meInboxPageRows), so the page without one keeps the plan it had.
+	kinds              bool
 	trees, readsRoster bool
 }
 
@@ -1419,13 +1425,14 @@ func meInboxTextOf(shape meInboxShape) *meInboxText {
 //
 // Under state=dismissed the page's rows are read from their keys (page_keys,
 // meInboxDismissedKeys): the first offset + limit + 1 of the state's rows, in the order the page
-// answers in, which are the rows the page and its next_cursor are taken from, or every row where
-// ?kind= narrows the entries by their relations, and the entries are those rows. That state is the
-// person's whole pile, so its page is cut before any relation is read: in the dismissed scale test
-// the dismissals and Mark all read runs it times append some 35,000 dismissed and read_through
-// tuples to the person, and a walk of every tuple then read 11,830 tuples for each of three kinds
-// for a page of 200. state=inbox and state=unread answer every row of their state, whose count is
-// the live rows' and not the history's, so their relations are read for every row of the state.
+// answers in, which are the rows the page and its next_cursor are taken from, and where ?kind=
+// narrows the entries, of the rows holding one of its relation kinds, and the entries are those
+// rows. That state is the person's whole pile, so its page is cut before its rows' relations are
+// aggregated: in the dismissed scale test the dismissals and Mark all read runs it times append
+// some 35,000 dismissed and read_through tuples to the person, and a walk of every tuple then read
+// 11,830 tuples for each of three kinds for a page of 200. state=inbox and state=unread answer
+// every row of their state, whose count is the live rows' and not the history's, so their
+// relations are read for every row of the state.
 //
 // The visibility predicate is over the node's own row of graph_nodes, read by its key for each
 // node, in this statement and bound once; a project narrows every entry by its node's own project,
@@ -1446,7 +1453,7 @@ func meInboxBuild(shape meInboxShape) (string, []any, error) {
 	pageKeys := ``
 	if shape.state == myRepliesStateDismissed {
 		pageKeys = `
-	page_keys(node_kind, node_id, page, moment) as materialized (` + meInboxDismissedKeys(shape) + `
+	page_keys(node_kind, node_id, page, moment) as materialized (` + meInboxDismissedKeys(shape, atHorizon) + `
 	),`
 	}
 
@@ -1480,7 +1487,7 @@ func meInboxBuild(shape meInboxShape) (string, []any, error) {
 		statement.WriteString(meInboxPageEntries(atHorizon, readKind))
 	}
 	// Under state=dismissed the total is the page the read answers, and not the whole pile, which
-	// nothing counts: the page's keys are cut to the page before any relation is read
+	// nothing counts: the page's keys are cut to the page before their relations are aggregated
 	// (meInboxDismissedKeys), so the entries hold the page and no row past it but the one the cut
 	// reads to learn whether another page follows (remaining).
 	total := `(select c.total from counted c limit 1)`
@@ -1843,10 +1850,11 @@ func meInboxOwnerArgs(shape meInboxShape) (issue, artifact string) {
 // meInboxDismissedKeys selects the keys of the rows the Dismissed view's page is taken from
 // (page_keys): each of the two arms cut to the page (meInboxDismissedCut) - the Reply rows off
 // user_threads_dismissed, and the Agent roots off their dismissal marks
-// (myAgentDismissedRootsSelect) - then the two merged and cut again to the same offset + limit + 1,
-// or not at all where ?kind= narrows the entries (meInboxDismissedLimit), in the order the page
-// answers in (meInboxOrder). A key is the row's node, its id as the uuid both indexes hold, the kind
-// of row, and its dismissal.
+// (myAgentDismissedRootsSelect) - then the two merged and cut again to the same offset + limit + 1
+// (meInboxDismissedLimit), in the order the page answers in (meInboxOrder). Where ?kind= narrows
+// the entries, each arm keeps only the rows holding one of its relation kinds before its cut
+// (meInboxDismissedMatches). A key is the row's node, its id as the uuid both indexes hold, the
+// kind of row, and its dismissal.
 //
 // Every test a row of the page passes is passed above its own arm's cut, so the keys the merged cut
 // keeps are the rows the page answers, in its order and with its tie-break, and the one past it.
@@ -1861,20 +1869,29 @@ func meInboxOwnerArgs(shape meInboxShape) (issue, artifact string) {
 // and the Agent arm walked the thread of every root it kept, however many of the Reply rows newer
 // than those roots filled the page. A shape narrowed to an owner has no Agent arm
 // (meInboxRequest.owned).
-func meInboxDismissedKeys(shape meInboxShape) string {
+func meInboxDismissedKeys(shape meInboxShape, atHorizon string) string {
 	issue, artifact := meInboxOwnerArgs(shape)
+	related := func(kind, id string) string {
+		if !shape.kinds {
+			return ``
+		}
+		return `
+		  and (` + kind + `, ` + id + `) not in (select kind, id from person_nodes)
+		  and ` + meInboxDismissedMatches(kind, id, atHorizon)
+	}
 	arms := []string{`
 			select u.kind, u.thread_id, '` + meInboxPageThread + `', u.dismissed_at
 			from (
 				select u.kind, u.thread_id, u.dismissed_at
 				` + bindFragment(myRepliesDismissed, "$1", issue, artifact) +
-		meInboxDismissedCut("u.kind", "u.thread_id", "u.dismissed_at") + `
+		meInboxDismissedCut("u.kind", "u.thread_id", "u.dismissed_at", related("u.kind", "u.thread_id::text")) + `
 			) u`}
 	if !shape.owned() {
+		message := `'` + graphstore.KindMessage + `'`
 		arms = append(arms, `
-			select '`+graphstore.KindMessage+`', a.root_id, '`+meInboxPageAgent+`', a.dismissed_at
+			select `+message+`, a.root_id, '`+meInboxPageAgent+`', a.dismissed_at
 			from (`+myAgentDismissedRootsSelect+
-			meInboxDismissedCut(`'`+graphstore.KindMessage+`'`, "d.message_id", "d.dismissed_at")+`
+			meInboxDismissedCut(message, "d.message_id", "d.dismissed_at", related(message, "d.message_id::text"))+`
 			) a`)
 	}
 	return `
@@ -1887,18 +1904,40 @@ func meInboxDismissedKeys(shape meInboxShape) string {
 }
 
 // meInboxDismissedLimit is how many of the Dismissed view's rows a page is taken from: the first
-// offset + limit + 1, the one past the page saying whether another page follows, or every row
-// where ?kind= narrows the entries by their relations (meInboxDismissedCut).
-const meInboxDismissedLimit = `case when ` + meInboxKindsParam + `::text[] is null
-		  then ` + meInboxOffset + `::bigint + ` + meInboxLimit + `::bigint + 1 end`
+// offset + limit + 1, the one past the page saying whether another page follows.
+const meInboxDismissedLimit = meInboxOffset + `::bigint + ` + meInboxLimit + `::bigint + 1`
 
-// meInboxDismissedCut cuts one arm of the Dismissed view to the page before any relation is read,
-// as GET /api/v1/me/replies cuts its own (myRepliesDismissedCut, myAgentDismissedPageCut): the
-// arm's rows past the cursor, in the order of the state's own index - the dismissal's moment, then
-// the root's id (user_threads_dismissed, user_agent_thread_dismissed_login_dismissed_at;
-// meInboxOrder) - and of those the first offset + limit + 1, the one past the page saying whether
-// another page follows (remaining, next_cursor). kind, id and moment name the arm's node kind, its
-// root's uuid and its dismissal. The two arms' cuts are merged and cut to that many again
+// meInboxDismissedMatches is whether an arm's row, its node named by kind and id, holds a current
+// relation of one of the request's kinds at the horizon, read as meInboxPageEntries reads the
+// row's relations and stopped at the first. It is tested before each arm's cut, so the cut counts
+// only rows the entries keep and a newer row that holds none hides no older one that does; a
+// sparse selector may probe many keys before the cut fills.
+func meInboxDismissedMatches(kind, id, atHorizon string) string {
+	inbound := `t.from_kind = ` + kind + ` and t.from_id = ` + id + ` and t.kind = k.kind
+				and t.to_kind = k.node_kind and t.to_id = k.node_id and ` + atHorizon
+	readKind := `k.kind <> '` + graphstore.TupleAliasOf + `' and k.kind = any(` + meInboxKindsParam + `::text[])`
+	return `exists (
+			select 1
+			from kinds_in k
+			cross join lateral (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind`, `t.asserted`, inbound) + `) stated
+			where ` + readKind + ` and stated.asserted
+			union all
+			select 1
+			from kinds_out k
+			cross join lateral (` + graphstore.CurrentRelationRead(`k.node_kind`, `k.node_id`, `k.kind`, kind, id, `t.asserted`, atHorizon) + `) stated
+			where ` + readKind + ` and stated.asserted
+		)`
+}
+
+// meInboxDismissedCut cuts one arm of the Dismissed view to the page before any relation is read
+// but the membership related tests, as GET /api/v1/me/replies cuts its own (myRepliesDismissedCut,
+// myAgentDismissedPageCut): the arm's rows past the cursor, in the order of the state's own index -
+// the dismissal's moment, then the root's id (user_threads_dismissed,
+// user_agent_thread_dismissed_login_dismissed_at; meInboxOrder) - and of those the first offset +
+// limit + 1, the one past the page saying whether another page follows (remaining, next_cursor).
+// kind, id and moment name the arm's node kind, its root's uuid and its dismissal, and related is
+// the relation membership of a shape narrowed by ?kind=, empty for any other
+// (meInboxDismissedKeys). The two arms' cuts are merged and cut to that many again
 // (meInboxDismissedKeys), so the relations, the count and the sort meet at most that many rows,
 // where they met the whole pile: at the dismissed scale test's seed a page of 200 read a p50 of
 // 3,610 ms at 110,000 dismissed threads against 46 ms at 200, and with each arm cut, 86 ms at
@@ -1910,19 +1949,17 @@ const meInboxDismissedLimit = `case when ` + meInboxKindsParam + `::text[] is nu
 // whether a request carries a cursor: the first page compares against a key past every dismissal.
 // Every test an entry of the page passes is passed above the cut - the visibility predicate and the
 // project (meInboxVisible) here, the owner in the fragment the cut ends - so no row the page would
-// answer lies past a row the cut took and the page dropped. And a request narrowed by relation
-// kind keeps the whole arm, since whether a row holds one of those kinds is its relations' to say,
-// which are read after the cut; no caller sends one to this state. Every request of this state
-// carries a limit, an absent one read as one page (parseMeInboxRequest), so with no ?kind= the cut
-// stops at a page. That the generic plan reads the cut off the index in its order and stops at it,
-// rather than reading the whole arm and sorting it, rests on the arm's other tests as well: an
-// owner's test is in the text only where the request names that owner
-// (meInboxPageRows).
-func meInboxDismissedCut(kind, id, moment string) string {
+// answer lies past a row the cut took and the page dropped. A request narrowed by relation kind
+// tests each row for one of its kinds above the cut too (related). Every request of this state
+// carries a limit, an absent one read as one page (parseMeInboxRequest), so the cut stops at a
+// page. That the generic plan reads the cut off the index in its order and stops at it, rather than
+// reading the whole arm and sorting it, rests on the arm's other tests as well: an owner's test is
+// in the text only where the request names that owner (meInboxPageRows).
+func meInboxDismissedCut(kind, id, moment, related string) string {
 	return `
 		  and (` + moment + `, ` + id + `) < (coalesce(` + meInboxCursorMoment + `::timestamptz, 'infinity'),
 		      coalesce(` + meInboxCursorID + `::text::uuid, 'ffffffff-ffff-ffff-ffff-ffffffffffff'))
-		  and ` + meInboxVisible(kind, id+`::text`) + `
+		  and ` + meInboxVisible(kind, id+`::text`) + related + `
 		order by ` + moment + ` desc, ` + id + ` desc
 		limit ` + meInboxDismissedLimit
 }
