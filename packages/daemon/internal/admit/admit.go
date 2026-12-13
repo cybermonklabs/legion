@@ -722,6 +722,14 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		}
 		return a.issuePass(ctx, tx, reparents)
 	}
+	// An unrecorded issue's event at or below the newest issue fact of it the daemon applied
+	// (intake.DispatchIssue.OutdatedBy) shows the issue as Dispatch held it before that fact, so
+	// nothing below runs for it, as nothing of a recorded issue's record moves for its older event
+	// (applyObservation): it records no root, queues no handover, wakes nobody and refreshes no held
+	// summary. Its pass follows the pass rule as any observation's does.
+	if observation.OutdatedBy != 0 {
+		return a.issuePass(ctx, tx, reparents)
+	}
 	handed := observation.HandedOver
 	// A root in triage handed to Legion is queued by the daemon when a person set the label
 	// (observation.LabelSetter, read from the issue's event log when the fact was prepared): a
@@ -1193,7 +1201,7 @@ func (a *Admission) slotsReading(ctx context.Context, tx pgx.Tx, in blockers.Slo
 	if err != nil {
 		return record.SlotsReading{}, err
 	}
-	if in.Claims, err = a.store.HolderClaims(ctx, tx, project); err != nil {
+	if in.Claims, err = a.store.HolderClaims(ctx, tx, project, a.project); err != nil {
 		return record.SlotsReading{}, err
 	}
 	if in.Stranded, err = a.strandedClaims(ctx, tx, project, in.Claims); err != nil {
@@ -1532,16 +1540,17 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 // Reconcile applies the Dispatch boot listing and retires the previous boot's rank decision
 // before the first pass. It performs no Dispatch I/O itself.
 //
-// The read is a snapshot with no actor on it: in it, a session's own status write during a restart
-// looks exactly like a human's move. Dispatch says how far each issue's event log has run, so a
-// key the listing shows behind that log (record.Issue.Behind) — recorded or not, whatever its
-// listed status — is held back rather than decided on now: the stream still holds those events
-// (or the outbox that would still publish one), and a stale one can still redeliver after this
-// read, unless the Dispatch consumer's position had already Reached target when the caller
-// measured it. Then nothing more is coming for any of it, ever, so every summary applies now
-// instead of holding a key nothing will later release. target and position are the caller's own
-// single measurement of the stream and the Dispatch consumer, taken once for the whole call, not
-// per issue.
+// The read is a snapshot with no actor on it: in the snapshot alone, a session's own status write
+// during a restart looks exactly like a human's move, though the caller can recover who made the
+// status change a summary shows from its issue's event history (internal/daemon's listedWrite).
+// Dispatch says how far each issue's event log has run, so a key the listing shows behind that
+// log (record.Issue.Behind) — recorded or not, whatever its listed status — is held back rather
+// than decided on now: the stream still holds those events (or the outbox that would still
+// publish one), and a stale one can still redeliver after this read, unless the Dispatch
+// consumer's position had already Reached target when the caller measured it. Then nothing more
+// is coming for any of it, ever, so every summary applies now instead of holding a key nothing
+// will later release. target and position are the caller's own single measurement of the stream
+// and the Dispatch consumer, taken once for the whole call, not per issue.
 //
 // The listing reaches admission outside intake.ApplyFact, so each summary takes the store's own
 // rule here as a fact takes it there (storetext.Strings), before anything compares it with a
@@ -1912,7 +1921,9 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved,
 		Status: status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: seq,
 	}
-	if summary.Status == "todo" && handed && stored.Readmittable() {
+	// An equal-sequence listing can refresh observations, but cannot authorize re-admission.
+	// The event fence still permits an unsequenced listing.
+	if summary.Status == "todo" && handed && stored.Readmittable() && !stored.Outdates(record.EventSeq, summary.Seq) {
 		return a.readmitRequest(ctx, tx, *stored, o, workflow.RequestOf(summary))
 	}
 	// A todo echo of an issue the record shows running is the boot listing catching a status the
@@ -1950,20 +1961,20 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 //
 // Compare the applied sequence, not dispatch_seq: blockers.Mirror raises it only for an issue fact
 // (an event or a view intake accepted), in the fact's own transaction. Listings and tick reads do
-// not move it. Both callers of applySummary hold the fact lock; intake.settleObserved uses the
-// same sequence for views. A summary without a sequence cannot be ordered.
+// not move it. Both callers of applySummary hold the fact lock; intake.settleObserved holds events
+// of an unrecorded issue to the same sequence by the same rule (record.Outdated), under which a
+// summary is a read: older only below the sequence. A view's zero case differs, as settleObserved
+// says: a summary with no sequence is never outdated (record.Outdated's zero clause), unlike a view
+// in intake.settleObserved, which applies nothing once any issue fact applied.
 //
 // Reconcile returns stale keys so recovery retains them for a later listing. A child's event can
 // record nothing because its parent is not yet recorded, without leaving a recovery note.
 func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue) (bool, error) {
-	if summary.Seq <= 0 {
-		return false, nil
-	}
 	applied, err := a.store.DispatchIssueApplied(ctx, tx, summary.Key)
 	if err != nil {
 		return false, fmt.Errorf("read how far the daemon has applied the issue facts of %s: %w", summary.Key, err)
 	}
-	if applied <= summary.Seq {
+	if !record.Outdated(record.ReadSeq, applied, summary.Seq) {
 		return false, nil
 	}
 	a.log.Debug("admission: the listing is older than an issue fact of the issue the daemon applied; it records nothing",

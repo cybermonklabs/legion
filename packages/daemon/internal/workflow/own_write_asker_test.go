@@ -12,7 +12,7 @@ import (
 // The echo of a route's own status write, once it takes the asker the route recorded before the
 // write (intake's takeOwnWriteAsker), is the route's own fact as the engine reads it, whichever of
 // the two applies first: its status is a move even where the record already shows Dispatch at that
-// status (intake.DispatchIssue.StatusMove). The controller's request on a closed child waits for
+// status (intake.DispatchIssue.StatusMoveSeq). The controller's request on a closed child waits for
 // its merge read, so the record shows Dispatch at todo; the operator's set_status of todo at the
 // child's sequence 2 records its row, and its write's event, at 3, then takes over the pending
 // request as the operator's grant's own fact does, and the read starts one change carrying it. The

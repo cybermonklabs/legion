@@ -212,7 +212,7 @@ func TestAnAskerStandingAtTheReadingHoldsASecondRoutesWrite(t *testing.T) {
 			t.Fatalf("the askers of %s after the two refused writes = %q, want the standing one as it was, %q", statusChild, after, before)
 		}
 		echo := applyEcho(t, h, "standing-echo", statusEcho(5, "icebox"))
-		if echo.Requester != claim.RoleArchitect || echo.PersonActor != "" || !echo.StatusMove {
+		if echo.Requester != claim.RoleArchitect || echo.PersonActor != "" || echo.StatusMoveSeq != echo.Seq {
 			t.Fatalf("the standing write's late event reached the handlers as %+v, want the architect's request and its move", echo)
 		}
 		if left := askerRows(t, h, statusChild); len(left) != 0 {
@@ -227,7 +227,7 @@ func TestAnAskerStandingAtTheReadingHoldsASecondRoutesWrite(t *testing.T) {
 		if len(statuses.writes) != 0 || len(statuses.statusKeys) != 0 {
 			t.Fatalf("Dispatch was sent %v and took %+v, want nothing", statuses.statusKeys, statuses.writes)
 		}
-		if echo := applyEcho(t, h, "outbox-echo", statusEcho(5, "backlog")); echo.Requester != "" || echo.StatusMove {
+		if echo := applyEcho(t, h, "outbox-echo", statusEcho(5, "backlog")); echo.Requester != "" || echo.StatusMoveSeq != 0 {
 			t.Fatalf("the daemon's own write's event reached the handlers as %+v, want no asker", echo)
 		}
 		if left := askerRows(t, h, statusChild); len(left) != 0 {
@@ -263,7 +263,7 @@ func TestADelayedEchoAfterALostAnswerKeepsItsAsker(t *testing.T) {
 		t.Fatalf("the askers of %s after the stale requests = %q, want the controller's as it stood, %q", statusChild, after, before)
 	}
 	echo := applyEcho(t, h, "late-echo", statusEcho(5, "todo"))
-	if echo.Requester != claim.RoleController || echo.PersonActor != "" || !echo.StatusMove {
+	if echo.Requester != claim.RoleController || echo.PersonActor != "" || echo.StatusMoveSeq != echo.Seq {
 		t.Fatalf("the late event reached the handlers as %+v, want the controller's request and its move", echo)
 	}
 	if left := askerRows(t, h, statusChild); len(left) != 0 {
@@ -524,7 +524,7 @@ func TestARefusedRouteRetriesAFailedFenceWithoutLosingTheHeldAsker(t *testing.T)
 	if requests != 0 {
 		t.Fatalf("the refused calls recorded %d requests, want none", requests)
 	}
-	if echo := applyEcho(t, h, "held-echo-after-retried-fence", statusEcho(5, "icebox")); echo.Requester != claim.RoleArchitect || !echo.StatusMove {
+	if echo := applyEcho(t, h, "held-echo-after-retried-fence", statusEcho(5, "icebox")); echo.Requester != claim.RoleArchitect || echo.StatusMoveSeq != echo.Seq {
 		t.Fatalf("the held write's late event = %+v, want the original architect's asker and move", echo)
 	}
 }

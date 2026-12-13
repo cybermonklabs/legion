@@ -5,7 +5,6 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
-	"sync"
 	"testing"
 	"time"
 
@@ -275,10 +274,9 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 	sup, rt := newOutboxSupervisor(t, mnwToken, t.TempDir())
 	sup.deps.Store = trees
 	r.runner.supervisor, r.runner.trees = sup, trees
-	r.runner.provision = func(context.Context, workspace.Request) (workspace.Workspace, error) {
+	r.runner.acts = outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 		return workspace.Workspace{Dir: t.TempDir(), Bookmark: claim.IssueBranch(mnwRoot)}, nil
-	}
-	r.runner.remove = func(context.Context, workspace.Workspace, sync.Locker) error { return nil }
+	}}
 	architect, err := claim.NewToken(mnwToken, mnwRoot, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)

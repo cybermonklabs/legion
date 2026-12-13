@@ -459,7 +459,7 @@ func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil || !refreshed {
 		return err
 	}
-	moved := fact.StatusMove || fact.Status != issue.DispatchStatus
+	moved := statusMoved(&issue, fact) || fact.Status != issue.DispatchStatus
 	if fact.Status != "todo" || !moved || fact.PersonActor == "" {
 		return nil
 	}

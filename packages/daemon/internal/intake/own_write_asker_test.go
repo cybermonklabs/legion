@@ -106,7 +106,7 @@ func echoOf(seq int64, status string) DispatchIssue {
 // only where the event is that write's: the daemon's own, written by no person and no session, at
 // the row's status, carrying no asker of its own, and the row names a caller who asked. It then
 // takes that asker as the route's own fact names it (OwnStatusWrite): Requester, PersonActor where
-// a person asked, and StatusMove. Each row is the rule's case:
+// a person asked, and StatusMoveSeq at the event's own sequence. Each row is the rule's case:
 //
 //   - the echo of a route's write, applied before the route's own fact, at the sequence after its
 //     reading, and at a sequence a reopen's restored asks pushed further, takes the route's asker;
@@ -197,8 +197,9 @@ func TestAnEventTakesTheAskerOfTheWriteItIsTheEventOf(t *testing.T) {
 				}
 			}
 			got := rig.apply(tc.fact)
-			if got.Requester != tc.want.requester || got.PersonActor != tc.want.person || got.StatusMove != tc.want.move {
-				t.Fatalf("the handlers were given %+v, want the asker %q, the person %q and StatusMove %t", got, tc.want.requester, tc.want.person, tc.want.move)
+			moved := got.StatusMoveSeq != 0
+			if got.Requester != tc.want.requester || got.PersonActor != tc.want.person || moved != tc.want.move || moved && got.StatusMoveSeq != got.Seq {
+				t.Fatalf("the handlers were given %+v, want the asker %q, the person %q and a move proved at its own sequence %t", got, tc.want.requester, tc.want.person, tc.want.move)
 			}
 			if left := rig.rows(); len(left) != 0 {
 				t.Fatalf("the rows of %s after the event at %d = %q, want none: every row below it goes", ownWriteIssue, tc.fact.Seq, left)
@@ -208,7 +209,7 @@ func TestAnEventTakesTheAskerOfTheWriteItIsTheEventOf(t *testing.T) {
 }
 
 // An echo that takes its route's asker is the route's own fact as the handlers read it: the asker,
-// the person, StatusMove and the daemon's own actor of OwnStatusWrite for the same write, so its
+// the person, StatusMoveSeq and the daemon's own actor of OwnStatusWrite for the same write, so its
 // status is a move even where the record already shows Dispatch at that status. Applied first, the
 // route's own fact takes the row, and the echo after it, at the same sequence, takes nothing.
 func TestAnEchoThatTakesItsAskerIsTheRoutesOwnFact(t *testing.T) {
@@ -219,7 +220,7 @@ func TestAnEchoThatTakesItsAskerIsTheRoutesOwnFact(t *testing.T) {
 	rig := newOwnWriteRig(t)
 	rig.record(routeWrite(4, "todo", record.RequesterPerson, "operator"))
 	echo := rig.apply(echoOf(5, "todo"))
-	if echo.Requester != own.Requester || echo.PersonActor != own.PersonActor || echo.StatusMove != own.StatusMove || echo.DaemonActor != own.DaemonActor ||
+	if echo.Requester != own.Requester || echo.PersonActor != own.PersonActor || echo.StatusMoveSeq != own.StatusMoveSeq || echo.DaemonActor != own.DaemonActor ||
 		echo.Seq != own.Seq || echo.Status != own.Status {
 		t.Fatalf("the echo reached the handlers as %+v, want the asker, person, move, actor, sequence and status of the route's own fact %+v", echo, own)
 	}
@@ -232,7 +233,7 @@ func TestAnEchoThatTakesItsAskerIsTheRoutesOwnFact(t *testing.T) {
 	if left := rig.rows(); len(left) != 0 {
 		t.Fatalf("the rows after the route's own fact = %q, want none: it took its write's row", left)
 	}
-	if got := rig.apply(echoOf(5, "todo")); got.Requester != "" || got.StatusMove {
+	if got := rig.apply(echoOf(5, "todo")); got.Requester != "" || got.StatusMoveSeq != 0 {
 		t.Fatalf("the echo after the route's own fact reached the handlers as %+v, want no asker of a row it no longer finds", got)
 	}
 }
@@ -270,7 +271,7 @@ func TestAnEventOfAWriteInFlightWaitsForItsAnswer(t *testing.T) {
 		t.Fatalf("keep the landed sequence of the write: %v", err)
 	}
 	done()
-	if got := rig.apply(echoOf(5, "todo")); got.Requester != claim.RoleController || !got.StatusMove {
+	if got := rig.apply(echoOf(5, "todo")); got.Requester != claim.RoleController || got.StatusMoveSeq != got.Seq {
 		t.Fatalf("the event once its write landed reached the handlers as %+v, want the controller's asker and its move", got)
 	}
 
@@ -288,10 +289,10 @@ func TestAnEventOfAWriteInFlightWaitsForItsAnswer(t *testing.T) {
 	if !errors.As(err, &later) || !later.Waiting {
 		t.Fatalf("the daemon's event past the write's landed sequence, before the write's own event = %v, want a RetryLater that is Waiting", err)
 	}
-	if got := rig.apply(echoOf(5, "todo")); got.Requester != claim.RoleController || !got.StatusMove {
+	if got := rig.apply(echoOf(5, "todo")); got.Requester != claim.RoleController || got.StatusMoveSeq != got.Seq {
 		t.Fatalf("the write's own event reached the handlers as %+v, want the controller's asker and its move", got)
 	}
-	if got := rig.apply(echoOf(6, "todo")); got.Requester != "" || got.StatusMove {
+	if got := rig.apply(echoOf(6, "todo")); got.Requester != "" || got.StatusMoveSeq != 0 {
 		t.Fatalf("the daemon's event past the write's landed sequence reached the handlers as %+v, want no asker", got)
 	}
 	if left := rig.rows(); len(left) != 0 {
@@ -324,7 +325,7 @@ func TestAnInFlightWriteBelongsOnlyToItsDaemonPool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pool B's event was blocked by pool A's in-flight write: %v", err)
 	}
-	if got == nil || got.Requester != second.Requester || got.PersonActor != second.Person || !got.StatusMove || !got.DaemonActor {
+	if got == nil || got.Requester != second.Requester || got.PersonActor != second.Person || got.StatusMoveSeq != got.Seq || !got.DaemonActor {
 		t.Fatalf("pool B's event = %+v, want its operator requester and status move, not pool A's controller", got)
 	}
 	if rows := b.rows(); len(rows) != 0 {
@@ -345,7 +346,7 @@ func TestAnInFlightWriteBelongsOnlyToItsDaemonPool(t *testing.T) {
 		t.Fatalf("pool A's held row = %q, want unchanged %q", rows, before)
 	}
 	done()
-	if got := a.apply(echoOf(5, "todo")); got.Requester != first.Requester || got.PersonActor != "" || !got.StatusMove {
+	if got := a.apply(echoOf(5, "todo")); got.Requester != first.Requester || got.PersonActor != "" || got.StatusMoveSeq != got.Seq {
 		t.Fatalf("pool A's released event = %+v, want its own controller requester and status move", got)
 	}
 }
@@ -434,7 +435,7 @@ func TestAViewTakesNoAskerAndLeavesItToTheEcho(t *testing.T) {
 		if got, want := rig.rows(), []string{`(4,todo,controller,"")`}; !slices.Equal(got, want) {
 			t.Fatalf("the rows after the view = %q, want the route's as it stood, %q", got, want)
 		}
-		if got := rig.apply(echoOf(5, "todo")); got.Requester != claim.RoleController || !got.StatusMove {
+		if got := rig.apply(echoOf(5, "todo")); got.Requester != claim.RoleController || got.StatusMoveSeq != got.Seq {
 			t.Fatalf("the echo after the view reached the handlers as %+v, want the controller's asker", got)
 		}
 	})
@@ -450,7 +451,7 @@ func TestAViewTakesNoAskerAndLeavesItToTheEcho(t *testing.T) {
 		rig.record(routeWrite(4, "todo", claim.RoleController, ""))
 		echo := echoOf(5, "todo")
 		got := rig.apply(DispatchIssue{Key: ownWriteIssue, Seq: 6, Status: "todo", ResolvedRepo: "acme/widgets", Observed: true, Delivered: &echo})
-		if got.Seq != 5 || got.Requester != claim.RoleController || !got.StatusMove {
+		if got.Seq != 5 || got.Requester != claim.RoleController || got.StatusMoveSeq != got.Seq {
 			t.Fatalf("the view in place of the echo reached the handlers as %+v, want the echo at 5 with the controller's asker", got)
 		}
 		if left := rig.rows(); len(left) != 0 {
@@ -510,13 +511,13 @@ func TestAListingAtAWritesOwnReadingIsNotHeldByThatWrite(t *testing.T) {
 		rig := newOwnWriteRig(t)
 		rig.record(controller)
 		view := rig.apply(DispatchIssue{Key: ownWriteIssue, Seq: 6, Status: "in_progress", ResolvedRepo: "acme/widgets", Observed: true})
-		if view.Requester != "" || view.StatusMove {
+		if view.Requester != "" || view.StatusMoveSeq != 0 {
 			t.Fatalf("the listing's view reached the handlers as %+v, want no asker", view)
 		}
 		if got, want := rig.rows(), []string{`(6,todo,controller,"")`}; !slices.Equal(got, want) {
 			t.Fatalf("the rows after the listing's view = %q, want the controller's as it stood, %q", got, want)
 		}
-		if echo := rig.apply(echoOf(7, "todo")); echo.Requester != claim.RoleController || !echo.StatusMove {
+		if echo := rig.apply(echoOf(7, "todo")); echo.Requester != claim.RoleController || echo.StatusMoveSeq != echo.Seq {
 			t.Fatalf("the write's event after the listing reached the handlers as %+v, want the controller's asker and its move", echo)
 		}
 		if left := rig.rows(); len(left) != 0 {

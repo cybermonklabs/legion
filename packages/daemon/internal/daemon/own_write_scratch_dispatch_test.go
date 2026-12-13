@@ -210,7 +210,7 @@ func TestARouteWritesEventTakesItsAskerAgainstScratchDispatch(t *testing.T) {
 			took = append(took, issue)
 		}
 	}
-	if len(took) != 1 || took[0].Requester != claim.RoleController || !took[0].StatusMove || took[0].Seq != written.LastSeq {
+	if len(took) != 1 || took[0].Requester != claim.RoleController || took[0].StatusMoveSeq != took[0].Seq || took[0].Seq != written.LastSeq {
 		t.Fatalf("the issue facts the handlers were given = %+v, want the write's event with the controller's asker and its move", took)
 	}
 	if left := ownWriteRowsIn(t, pool, issue); len(left) != 0 {
@@ -322,7 +322,7 @@ func TestAHandOverAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *testin
 	}
 	applyOwnWriteFact(t, pool, "hand-over", handOver, mirror, seen)
 	got := seen.facts[len(seen.facts)-1].(intake.DispatchIssue)
-	if got.Requester != "" || got.PersonActor != "" || got.StatusMove {
+	if got.Requester != "" || got.PersonActor != "" || got.StatusMoveSeq != 0 {
 		t.Fatalf("the hand-over's event reached the handlers as %+v, want no asker of the stale controller's write", got)
 	}
 	if left := ownWriteRowsIn(t, pool, issue); len(left) != 0 {

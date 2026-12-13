@@ -49,11 +49,11 @@ func todoBy(who string, seq int64) intake.DispatchIssue {
 		Rank: "V", ResolvedRepo: waitRepo, ClaimKnown: true}
 	switch who {
 	case "controller":
-		fact.DaemonActor, fact.StatusMove, fact.Requester = true, true, claim.RoleController
+		fact.DaemonActor, fact.StatusMoveSeq, fact.Requester = true, seq, claim.RoleController
 	case "architect":
-		fact.DaemonActor, fact.StatusMove, fact.Requester = true, true, claim.RoleArchitect
+		fact.DaemonActor, fact.StatusMoveSeq, fact.Requester = true, seq, claim.RoleArchitect
 	case "operator":
-		fact.DaemonActor, fact.StatusMove, fact.Requester, fact.PersonActor = true, true, record.RequesterPerson, "operator"
+		fact.DaemonActor, fact.StatusMoveSeq, fact.Requester, fact.PersonActor = true, seq, record.RequesterPerson, "operator"
 	case "person":
 		fact.PersonActor = "a-person"
 	case "session":

@@ -340,11 +340,11 @@ func mnwMove(key, parent, status string, seq int64, who string) intake.DispatchI
 	case "person":
 		fact.PersonActor = "a-person"
 	case "operator":
-		fact.DaemonActor, fact.StatusMove, fact.Requester, fact.PersonActor = true, true, record.RequesterPerson, "operator"
+		fact.DaemonActor, fact.StatusMoveSeq, fact.Requester, fact.PersonActor = true, seq, record.RequesterPerson, "operator"
 	case "controller":
-		fact.DaemonActor, fact.StatusMove, fact.Requester = true, true, claim.RoleController
+		fact.DaemonActor, fact.StatusMoveSeq, fact.Requester = true, seq, claim.RoleController
 	case "architect":
-		fact.DaemonActor, fact.StatusMove, fact.Requester = true, true, claim.RoleArchitect
+		fact.DaemonActor, fact.StatusMoveSeq, fact.Requester = true, seq, claim.RoleArchitect
 	case "session":
 		fact.ActorSession = "ses-elsewhere"
 	}
@@ -826,7 +826,7 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		mnwGate(t, pool, mnwChild)
 		rerun := mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "architect")
 		echo := rerun
-		echo.StatusMove, echo.Requester = false, ""
+		echo.StatusMoveSeq, echo.Requester = 0, ""
 		mnwMoves(t, pool, admission, rerun)
 		apply(t, pool, admission, "mnw-rerun-echo", echo, admission.engine)
 		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleArchitect)
