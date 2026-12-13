@@ -40,8 +40,9 @@ import (
 //   - A listener's report of a role message takes the tree of the claim it names, or no tree where
 //     no claim of that token is recorded; an agent's message and a followed topic take the tree of
 //     the claim that holds their session (treelock.ForSessions).
-//   - A listener's ready report and a foreign issue's rank input write no tree's row (the
-//     project's listener_reports row; admission's rank journal), so they take no tree (None()).
+//   - A listener's ready report, a foreign issue's rank input and a kill of one of the controller's
+//     programs write no tree's row (the project's listener_reports row; admission's rank journal;
+//     the project's controller notice of the kill), so they take no tree (None()).
 //   - A fact that names its issue (IssueOf) takes that issue's tree; an unrecorded issue raises
 //     LGT03 and the fact runs exclusive. A Dispatch update that shows its issue leaving (ShowsLeave)
 //     runs exclusive, and so does a review that approves.
@@ -126,6 +127,10 @@ func typeScope(fact Fact) treelock.Scope {
 			return treelock.None()
 		}
 		return treelock.Exclusive()
+	case ControllerMemoryGuardKill:
+		// Its one write is the project's own controller notice of the kill, a row of no tree that
+		// the write fence passes under a shared scope, since no fact folds it into another.
+		return treelock.None()
 	case ForeignIssue:
 		// A rank input of another project's issue, which no tree of this daemon's holds: only
 		// admission observes it, for its rank (the rank journal and admission_rank, of record's
