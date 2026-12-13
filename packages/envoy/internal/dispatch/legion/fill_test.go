@@ -9,9 +9,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
+	natsserver "github.com/nats-io/nats-server/v2/server"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -1099,34 +1101,272 @@ func TestAFailedStoreReadKeepsItsReasonAndItsCursorOnRetry(t *testing.T) {
 	}
 }
 
-// TestALegacyCursorWithNoRetainedRunAnchorRecordsNoSnapshot: retained messages of the same
-// store but only another run cannot prove where a restored cursor belongs in that timeline.
 func TestALegacyCursorWithNoRetainedRunAnchorRecordsNoSnapshot(t *testing.T) {
 	t.Parallel()
-	rig, _, want := busProjectAt11(t, 41)
-	letRunner := rig.holdRunner("INFRA")
-	rig.publishMoves(12, 41)
-	rig.awaitPastTheCap()
-	if _, err := rig.database.Pool.Exec(t.Context(), `update legion_event_cursors set run = $1,
-		stream_seq = null, stream_subject = null where project = 'INFRA'`, otherRun); err != nil {
+	rig := newIntakeRig(t)
+	state := strings.Replace(daemonState("INFRA", 50, planning("INFRA")), rigRun, otherRun, 1)
+	daemon := newFakeDaemon(t, state)
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+	rig.stop()
+	want := storedRows(t, rig.database, "INFRA")
+	rig.publishMoves(51, 80)
+	if _, err := rig.database.Pool.Exec(t.Context(), `update legion_event_cursors
+		set stream_seq = null, stream_subject = null, read_reasons = '{gap}' where project = 'INFRA'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rig.intake.fill(t.Context(), nil, "INFRA", infraLane, 0); err == nil ||
-		!strings.Contains(err.Error(), "no retained replay anchor") {
-		t.Fatalf("unproven timeline fill = %v, want a retryable missing-anchor error", err)
+	daemon.serves(strings.Replace(state, `"stateId":"`+rigStateID+`",`, "", 1))
+	rig.clock.advance(ReadRetryAfter + time.Second)
+	rig.start()
+	rig.awaitWholeReadsOf("INFRA", 2)
+	rig.settledHolding(1)
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Fatalf("a failed authority wrote %v, want unchanged %v", got, want)
+	}
+	if c := cursorOf(t, rig.database, "INFRA"); c.lastSeq == nil || *c.lastSeq != 50 ||
+		c.run == nil || *c.run != otherRun || !c.readOwed {
+		t.Fatalf("a failed authority moved the legacy baseline: %s", c)
+	}
+	letRunner := rig.holdRunner("INFRA")
+	sequence, stateID, run := int64(60), rigStateID, rigRun
+	ambiguous := &wholeRead{source: daemon.URL, stateSeq: &sequence, stateID: &stateID, stateRun: &run}
+	if err := rig.intake.replaySnapshot(t.Context(), readOf(ReadSource{Project: "INFRA", StateURL: daemon.URL}, ReadReasonGap), ambiguous); err == nil {
+		t.Fatal("a different snapshot run ordered the legacy baseline without a retained anchor")
 	}
 	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
-		t.Errorf("an unproven timeline wrote rows %v, want unchanged %v", got, want)
-	}
-	if reads := wholeReadsOf(t, rig.database, "INFRA"); len(reads) != 1 {
-		t.Errorf("an unproven timeline made reads %v, want only the starting read", reads)
-	}
-	// Restore the fixture's recorded run so its queued deliveries can drain normally.
-	if _, err := rig.database.Pool.Exec(t.Context(), `update legion_event_cursors set run = $1 where project = 'INFRA'`, rigRun); err != nil {
-		t.Fatal(err)
+		t.Fatalf("an ambiguous authority wrote %v, want unchanged %v", got, want)
 	}
 	letRunner()
-	if !rig.runUntil(rig.acknowledgedAll, 2*ReadRetryAfter, 30*time.Second) {
-		t.Fatal("queued messages did not drain after restoring the fixture's anchor")
+	daemon.serves(strings.Replace(daemonState("INFRA", 55, inPhase("verified baseline")), rigRun, otherRun, 1))
+	if !rig.runUntil(func() bool {
+		return lastSeqOf(t, rig, "INFRA") == 55 && rig.acknowledgedAll()
+	}, 2*ReadRetryAfter, 30*time.Second) {
+		t.Fatalf("the verified current run never established its baseline: %s", cursorOf(t, rig.database, "INFRA"))
 	}
+	want = append(want, `INFRA-1/phase="verified baseline"`)
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("verified legacy history = %v, want %v", got, want)
+	}
+	requireCaughtUp(t, rig.database, 55)
+}
+
+func TestARestoredSnapshotPreservesBothRunsAcrossAMissingSequence(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 200, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+	want := storedRows(t, rig.database, "INFRA")
+	daemon.serves(strings.Replace(daemonState("INFRA", 50, inPhase("restored baseline")), rigRun, otherRun, 1))
+	release := daemon.holds(t)
+	rig.clock.advance(ReadRetryAfter + time.Second)
+	want = append(want, rig.publishMoves(202, 202)...)
+	daemon.awaitServed(t, "the restored run's gap read", 2)
+	want = append(want, rig.publishMoves(203, 210)...)
+	for seq := 48; seq <= 50; seq++ {
+		phase := fmt.Sprintf("restored %d", seq)
+		rig.publishIn("INFRA", otherRun, rigStateID, time.Now().UTC(), false,
+			change(seq, "INFRA-1", moved("phase", phase)))
+		want = append(want, fmt.Sprintf("INFRA-1/phase=%q", phase))
+	}
+	release()
+	rig.settled()
+	want = append(want, `INFRA-1/phase="restored baseline"`)
+	rig.publishIn("INFRA", otherRun, rigStateID, time.Now().UTC(), false,
+		change(51, "INFRA-1", moved("phase", "live restored 51")))
+	rig.settled()
+	want = append(want, `INFRA-1/phase="live restored 51"`)
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("rollover history =\n%v\nwant\n%v", got, want)
+	}
+	requireCaughtUp(t, rig.database, 51)
+	if c := cursorOf(t, rig.database, "INFRA"); c.run == nil || *c.run != otherRun {
+		t.Errorf("rollover cursor = %s, want the restored run", c)
+	}
+}
+
+func TestAChangedStoreSnapshotPreservesRetainedMovesArrivingDuringFetch(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+	want := storedRows(t, rig.database, "INFRA")
+	daemon.serves(strings.ReplaceAll(strings.ReplaceAll(
+		daemonState("INFRA", 8, inPhase("new store baseline")), rigStateID, otherStateID), rigRun, otherRun))
+	release := daemon.holds(t)
+	rig.clock.advance(ReadRetryAfter + time.Second)
+	letRunner := rig.holdRunner("INFRA")
+	want = append(want, rig.publishMoves(11, 11)...)
+	rig.publishIn("INFRA", otherRun, otherStateID, time.Now().UTC(), false,
+		change(5, "INFRA-1", moved("phase", "new store 5")))
+	want = append(want, `INFRA-1/phase="new store 5"`)
+	awaitWaiting(t, rig, "INFRA", 2)
+	letRunner()
+	daemon.awaitServed(t, "the new store's snapshot", 2)
+	for seq := 6; seq <= 8; seq++ {
+		phase := fmt.Sprintf("new store %d", seq)
+		rig.publishIn("INFRA", otherRun, otherStateID, time.Now().UTC(), false,
+			change(seq, "INFRA-1", moved("phase", phase)))
+		want = append(want, fmt.Sprintf("INFRA-1/phase=%q", phase))
+	}
+	rig.publishIn("INFRA", otherRun, otherStateID, time.Now().UTC(), false,
+		change(9, "INFRA-1", moved("phase", "live new store 9")))
+	want = append(want, rig.publishMoves(13, 14)...)
+	daemon.serves(strings.ReplaceAll(strings.ReplaceAll(
+		daemonState("INFRA", 9, inPhase("live new store 9")), rigStateID, otherStateID), rigRun, otherRun))
+	release()
+	if !rig.runUntil(rig.acknowledgedAll, 2*ReadRetryAfter, 30*time.Second) {
+		t.Fatalf("old-store deliveries did not settle after replacement: %s", cursorOf(t, rig.database, "INFRA"))
+	}
+	want = append(want, `INFRA-1/phase="new store baseline"`)
+	want = append(want, `INFRA-1/phase="live new store 9"`)
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("store replacement history =\n%v\nwant\n%v", got, want)
+	}
+	requireCaughtUp(t, rig.database, 9)
+	if c := cursorOf(t, rig.database, "INFRA"); c.stateID == nil || *c.stateID != otherStateID {
+		t.Errorf("store replacement cursor = %s, want the verified new store", c)
+	}
+}
+
+func TestALongSnapshotReplayKeepsItsActualNATSDeliveryInProgress(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+	rig.stop()
+	want := append(storedRows(t, rig.database, "INFRA"), rig.publishMoves(12, 18)...)
+	var retained []bus.StoredMessage
+	for next := uint64(1); ; {
+		message, err := rig.publisher.NextStoredMessage(t.Context(), infraLane, next)
+		if errors.Is(err, natsgo.ErrMsgNotFound) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		retained = append(retained, message)
+		next = message.Sequence + 1
+	}
+	directory := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		server, err := natsserver.NewServer(&natsserver.Options{
+			DontListen: true, NoSigs: true, NoLog: true, JetStream: true, StoreDir: directory,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		server.Start()
+		defer server.Shutdown()
+		conn, err := natsgo.Connect(natsgo.DefaultURL, natsgo.InProcessServer(server), natsgo.NoReconnect())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		js, err := conn.JetStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := js.AddStream(&natsgo.StreamConfig{Name: "REPLAY", Subjects: []string{infraLane}, Storage: natsgo.MemoryStorage}, natsgo.Context(ctx)); err != nil {
+			t.Fatal(err)
+		}
+		sub, err := js.SubscribeSync(infraLane, natsgo.Durable("held"), natsgo.ManualAck(), natsgo.AckWait(stateAckWait), natsgo.Context(ctx))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sub.Unsubscribe()
+		if _, err := js.Publish(infraLane, []byte("held delivery"), natsgo.Context(ctx)); err != nil {
+			t.Fatal(err)
+		}
+		held, err := sub.NextMsgWithContext(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		intake := newIntake(rig.database.Pool, nil)
+		intake.log = rig.logger
+		intake.stored = interceptedStoredMessages{
+			next: func(_ context.Context, _ string, seq uint64) (bus.StoredMessage, error) {
+				// Virtual time runs the real server's ack timer without wall-clock scheduling.
+				synctest.Sleep(applyLastRetry + time.Second)
+				for _, message := range retained {
+					if message.Sequence >= seq {
+						return message, nil
+					}
+				}
+				return bus.StoredMessage{}, natsgo.ErrMsgNotFound
+			}}
+		sequence, stateID, run := int64(18), rigStateID, rigRun
+		attempt := &messageAttempt{msg: held, pending: &wholeRead{
+			source: daemon.URL, stateSeq: &sequence, stateID: &stateID, stateRun: &run,
+			started: time.Now(), at: time.Now(),
+		}}
+		started := time.Now()
+		if _, err := intake.makeRead(ctx, attempt, readOf(ReadSource{Project: "INFRA", StateURL: daemon.URL}, ReadReasonGap)); err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(started); elapsed <= stateAckWait {
+			t.Fatalf("replay lasted %s, want longer than the held delivery's ack wait", elapsed)
+		}
+		flush, cancel := context.WithTimeout(ctx, stateAckWait)
+		defer cancel()
+		if err := conn.FlushWithContext(flush); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		info, err := js.ConsumerInfo("REPLAY", "held", natsgo.Context(ctx))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pending, _, err := sub.Pending(); err != nil || pending != 0 || info.NumRedelivered != 0 || info.NumAckPending != 1 {
+			t.Errorf("held delivery expired during replay: pending=%d, consumer=%+v, error=%v", pending, info, err)
+		}
+		if err := held.AckSync(natsgo.Context(ctx)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("long replay history = %v, want %v", got, want)
+	}
+	requireCaughtUp(t, rig.database, 18)
+}
+
+func TestASchemaReadThatFindsARestoredRunPreservesBothRetainedPrefixes(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	daemon := newFakeDaemon(t, daemonState("INFRA", 200, planning("INFRA")))
+	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+	rig.start()
+	rig.awaitStartingRead("INFRA")
+	want := storedRows(t, rig.database, "INFRA")
+	letRunner := rig.holdRunner("INFRA")
+	want = append(want, rig.publishMoves(202, 203)...)
+	for seq := 48; seq <= 50; seq++ {
+		phase := fmt.Sprintf("restored %d", seq)
+		rig.publishIn("INFRA", otherRun, rigStateID, time.Now().UTC(), false,
+			change(seq, "INFRA-1", moved("phase", phase)))
+		want = append(want, fmt.Sprintf("INFRA-1/phase=%q", phase))
+	}
+	awaitWaiting(t, rig, "INFRA", 5)
+	daemon.serves(strings.Replace(daemonState("INFRA", 50, inPhase("restored baseline")), rigRun, otherRun, 1))
+	rig.clock.advance(ReadRetryAfter + time.Second)
+	var pending *wholeRead
+	read, err := rig.intake.readWhole(t.Context(),
+		readOf(ReadSource{Project: "INFRA", StateURL: daemon.URL}, ReadReasonSchema), &pending)
+	if err != nil || read == nil || read.failure != nil {
+		t.Fatalf("schema read of the restored run = %+v, %v", read, err)
+	}
+	want = append(want, `INFRA-1/phase="restored baseline"`)
+	if got := storedRows(t, rig.database, "INFRA"); !slices.Equal(got, want) {
+		t.Errorf("schema rollover history = %v, want %v", got, want)
+	}
+	letRunner()
+	rig.settled()
+	requireCaughtUp(t, rig.database, 50)
 }

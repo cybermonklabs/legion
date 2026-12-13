@@ -44,10 +44,15 @@ body: |-
   a message past the cursor's next sequence goes to the read rule, when a message past the cap of 16
   has been acknowledged unapplied, and before any read other than an address/schema-only read.
   A legacy cursor with no stream position scans retained messages for its store and run first,
-  rather than discarding its backlog; a missing run anchor or failed stream request retries
-  without recording a snapshot. A good gap snapshot authorizes replay across missing intervals:
-  retained moves after them and moves committed during the fetch are recorded individually before
-  snapshot observations. A refused message advances the cursor without its own events, while later
+  rather than discarding its backlog. If no retained run anchor remains, a good snapshot of the
+  cursor's current run can verify the baseline; failed or ambiguous answers record no unverified
+  state. Stream failures retry without treating retained messages as absent. A good snapshot
+  authorizes replay across missing intervals, including a restored run's lower counter or a
+  replaced store: the old cursor's retained suffix and the snapshot's verified prefix, including
+  fetch-time arrivals, are recorded separately in stored order before snapshot observations.
+  The old baseline remains identifiable until the snapshot commits, and long replays keep the
+  actual NATS delivery in progress.
+  A refused message advances the cursor without its own events, while later
   retained moves remain separate. A boot past the cap above the cursor owes the gap read.
   A message past the cap of the cursor's store at or below the cursor owes nothing only while no
   whole read is in flight and it holds no read. A person's setting write restarts the baseline.

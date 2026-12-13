@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -73,11 +74,12 @@ const stateMaxHolds = 10
 // among them: a good read that finds the cursor's store unchanged marks it as no daemon of the
 // project (cursor.afterRead, foreign_state_ids).
 type owedRead struct {
-	source ReadSource
-	reason string
-	joined []string
-	clears []string
-	store  string
+	source  ReadSource
+	reason  string
+	joined  []string
+	clears  []string
+	store   string
+	message *natsgo.Msg
 }
 
 // readOf is the whole read of source's daemon made for reason alone, decided while the cursor owed
@@ -1148,7 +1150,8 @@ func (c cursor) afterRead(owed owedRead, read *wholeRead) cursor {
 // still stands below every message past the cursor (afterRead).
 func (c cursor) keeps(owed owedRead, read *wholeRead) bool {
 	return read.failure == nil && owed.keepsCursor() && c.follows(read.source) && c.lastSeq != nil &&
-		read.stateID != nil && c.holdsStore(*read.stateID) && read.stateSeq != nil && *read.stateSeq > *c.lastSeq
+		read.stateID != nil && c.holdsStore(*read.stateID) && read.stateSeq != nil && *read.stateSeq > *c.lastSeq &&
+		(read.stateRun == nil || c.run == nil || *read.stateRun == *c.run)
 }
 
 // noGapReason reports whether reason calls for a read where no sequence gap stands, so that the

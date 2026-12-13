@@ -457,6 +457,9 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		return outcomeDone, nil, err
 	}
 	result, reason := judge(current, held, source, message, attempt.readMade, attempt.readGood)
+	if current.streamSeq == nil && current.run != nil && message.Run != *current.run && current.holdsStore(message.StateID) {
+		result, reason = outcomeUnfollowed, ownRead(ReadReasonGap, attempt.readMade)
+	}
 	attempt.cursor, attempt.reason = current, reason
 	if finishes, _ := current.finishesUnapplied(message, source.Identity(), attempt.seq); finishes {
 		in.callRead(project, current)
@@ -476,7 +479,7 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 	// The batch commits from here: a read it recorded owed is part of it, and so is the holder it
 	// recorded or released, so the message's answer is set once the commit succeeds.
 	if result == outcomeDone {
-		if _, err := takeMessage(ctx, tx, project, message, attempt.bytes, current, held, attempt.msg.Subject, attempt.seq); err != nil {
+		if _, err := takeMessage(ctx, tx, project, message, attempt.bytes, current, held, attempt.msg.Subject, attempt.seq, nil); err != nil {
 			return outcomeDone, nil, err
 		}
 	}
@@ -511,7 +514,7 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 // (recordObservations), which writes only the values the events did not carry, and deletes it
 // (takePending); one the cursor stood at or past already is deleted unrecorded.
 func takeMessage(ctx context.Context, tx pgx.Tx, project string, message stateMessage, bytes int, current cursor, held []part,
-	subject string, streamSeq int64) (bool, error) {
+	subject string, streamSeq int64, keep *cursor) (bool, error) {
 	// A message judge takes that has parts held before it continues them (unfollowed), or is one
 	// of them delivered again.
 	if n := len(held); n > 0 && message.Seq <= held[n-1].lastSeq {
@@ -585,6 +588,12 @@ func takeMessage(ctx context.Context, tx pgx.Tx, project string, message stateMe
 	if streamSeq != 0 {
 		stream, lane = &streamSeq, &subject
 	}
+	sequence := message.Seq
+	if keep != nil {
+		// The snapshot's prefix may interleave with the old store's suffix. Only its final
+		// record changes the baseline; stream progress still makes each retained message once.
+		sequence, run, schemaVersion = *keep.lastSeq, keep.run, keep.schemaVersion
+	}
 	// The cursor keeps its store: judge takes only a message of the cursor's own store, and no
 	// message at all while the cursor holds none. A message cannot give the cursor a store, since
 	// it cannot show it is of the daemon the setting names: after a setting names another daemon,
@@ -596,7 +605,7 @@ func takeMessage(ctx context.Context, tx pgx.Tx, project string, message stateMe
 		set last_seq = $2, run = $3, schema_version = coalesce($4, schema_version),
 			stream_seq = greatest(stream_seq, $5::bigint), stream_subject = coalesce($6::text, stream_subject)
 		where project = $1
-	`, project, message.Seq, run, schemaVersion, stream, lane); err != nil {
+	`, project, sequence, run, schemaVersion, stream, lane); err != nil {
 		return false, fmt.Errorf("move where the Legion events of %s stand: %w", project, err)
 	}
 	if len(held) > 0 {

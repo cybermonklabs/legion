@@ -1692,11 +1692,14 @@ func TestAGapTheStreamNoLongerHoldsMakesOneWholeRead(t *testing.T) {
 	if served := daemon.served(); served != 2 {
 		t.Fatalf("the daemon served %d reads, want the starting one and one for the gap", served)
 	}
-	reads := readRecords(t, rig.database, "INFRA")
+	reads := wholeReadsOf(t, rig.database, "INFRA")
 	if len(reads) != 2 {
-		t.Fatalf("legion_reads = %v, want the starting read and the gap's, and no batch: the message is at or below the read's sequence", reads)
+		t.Fatalf("whole reads = %v, want the starting read and the gap's read", reads)
 	}
 	requireWholeRead(t, reads[1], ReadReasonGap, true)
+	if got := history(t, rig.database, "INFRA", "INFRA-1", FieldPhase); !slices.Equal(got, []string{`"planning"`, `"reviewing"`}) {
+		t.Errorf("phase history = %v, want the starting value and the retained transaction's last value", got)
+	}
 	requireLastSeq(t, rig.database, "INFRA", 15)
 	lines := rig.requireWholeReadLines("INFRA", ReadReasonStart, ReadReasonGap)
 	if lines[1]["stateSeq"] != float64(15) {
@@ -1775,24 +1778,19 @@ func TestAWholeReadAfterEventsAheadOfDispatchsClockIsTheNewestState(t *testing.T
 		t.Errorf("the phase's history is %v, want the starting read's, the event's, then the gap's read's", got)
 	}
 
-	// The read wrote three rows - the phase, the planner's claim it no longer carries and the
-	// architect's claim - and every one of them is 1 µs after message 12's, the project's newest
-	// row, though the phase's and the planner's own newest rows were a second older.
 	written := map[string]time.Time{}
 	for _, row := range observedRows(t, rig.database, "INFRA") {
 		if row.at.After(latest) {
 			written[row.issue+"/"+row.field] = row.at
 		}
 	}
-	moment := latest.Add(time.Microsecond)
 	if len(written) != 3 {
-		t.Errorf("the gap's read wrote %v after the events, want the phase and the two claims", written)
+		t.Errorf("the recovery wrote %v after the earlier events, want the retained phase and both snapshot corrections", written)
 	}
-	for field, at := range written {
-		if !at.Equal(moment) {
-			t.Errorf("the gap's read wrote %s at %s, want every row of the read at %s, 1 µs after the project's newest row",
-				field, at.Format(time.RFC3339Nano), moment.Format(time.RFC3339Nano))
-		}
+	phaseAt := written["INFRA-1/phase"]
+	plannerAt, architectAt := written["INFRA-1/claim.planner"], written["INFRA-1/claim.architect"]
+	if !phaseAt.After(latest) || !plannerAt.After(phaseAt) || !architectAt.Equal(plannerAt) {
+		t.Errorf("recovery times = %v, want the retained phase after earlier events and both snapshot corrections together after it", written)
 	}
 }
 
@@ -1969,7 +1967,7 @@ func TestABootOfAnotherRunAtOrBelowTheStartingReadMakesOneRead(t *testing.T) {
 	rig.publishIn("INFRA", restoredRun, rigStateID, time.Now().UTC().Truncate(time.Microsecond), false, booted(10, stateSchema, 2))
 	rig.settled()
 
-	reads := readRecords(t, rig.database, "INFRA")
+	reads := wholeReadsOf(t, rig.database, "INFRA")
 	if served := daemon.served(); served != 2 || len(reads) != 2 {
 		t.Fatalf("the daemon served %d reads and legion_reads holds %v, want the starting read and one for the boot", served, reads)
 	}
@@ -3029,10 +3027,8 @@ func TestASplitTransactionIsAppliedOnlyWhole(t *testing.T) {
 	}
 }
 
-// TestAPartOfASplitTransactionThatIsNotCompletedWritesNothing: the parts of a split transaction
-// the intake holds are a transaction it cannot complete once a message does not continue them: a
-// gap after them, or a part of another run. Either makes one whole read (ReadReasonGap), which
-// deletes the parts, and no row ever holds a value of the parts.
+// The good snapshot supplies authority to record the committed parts even when their continuation
+// is absent; their values must precede the snapshot's corrections.
 func TestAPartOfASplitTransactionThatIsNotCompletedWritesNothing(t *testing.T) {
 	t.Parallel()
 	const otherRun = "e4b8a2d6-0c7f-4a1e-8d35-9f6b2c1a7e04"
@@ -3041,6 +3037,7 @@ func TestAPartOfASplitTransactionThatIsNotCompletedWritesNothing(t *testing.T) {
 		// next is the message after the part, and stateSeq what the daemon serves at its read.
 		next     func(rig *intakeRig, at time.Time)
 		stateSeq int
+		run      string
 	}{
 		{
 			name: "a gap after the part",
@@ -3048,6 +3045,7 @@ func TestAPartOfASplitTransactionThatIsNotCompletedWritesNothing(t *testing.T) {
 				rig.publishIn("INFRA", rig.run, rigStateID, at, false, change(14, "INFRA-1", moved("phase", "testing")))
 			},
 			stateSeq: 14,
+			run:      rigRun,
 		},
 		{
 			name: "a part of another run",
@@ -3055,6 +3053,7 @@ func TestAPartOfASplitTransactionThatIsNotCompletedWritesNothing(t *testing.T) {
 				rig.publishIn("INFRA", otherRun, rigStateID, at, false, change(13, "INFRA-1", moved("phase", "testing")))
 			},
 			stateSeq: 13,
+			run:      otherRun,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3069,27 +3068,29 @@ func TestAPartOfASplitTransactionThatIsNotCompletedWritesNothing(t *testing.T) {
 			rig.publishIn("INFRA", rig.run, rigStateID, at, true,
 				change(11, "INFRA-1", moved("phase", "merging")), change(12, "INFRA-1", claimMoved("implementer", "launching")))
 			rig.settled()
-			daemon.serves(daemonState("INFRA", tc.stateSeq, strings.Replace(planning("INFRA"), `"planning"`, `"testing"`, 1)))
+			daemon.serves(strings.Replace(daemonState("INFRA", tc.stateSeq,
+				strings.Replace(planning("INFRA"), `"planning"`, `"testing"`, 1)), rigRun, tc.run, 1))
 			tc.next(rig, at.Add(time.Second))
 			rig.settled()
 
-			for _, value := range history(t, rig.database, "INFRA", "INFRA-1", FieldPhase) {
-				if value == `"merging"` {
-					t.Errorf("the phase's history %v holds the part's merging", history(t, rig.database, "INFRA", "INFRA-1", FieldPhase))
-				}
+			if got := history(t, rig.database, "INFRA", "INFRA-1", FieldPhase); !slices.Equal(got, []string{`"planning"`, `"merging"`, `"testing"`}) {
+				t.Errorf("phase history = %v, want the starting value, surviving part and later testing", got)
 			}
-			if claim, held := currentValues(t, rig.database, "INFRA")["INFRA-1/claim.implementer"]; held {
-				t.Errorf("the implementer's claim is %s, want none: only the part named it", claim)
+			if got := history(t, rig.database, "INFRA", "INFRA-1", "claim.implementer"); !slices.Equal(got, []string{`"launching"`, `null`}) {
+				t.Errorf("implementer history = %v, want the committed claim and the snapshot's removal", got)
 			}
 			if phase := currentValues(t, rig.database, "INFRA")["INFRA-1/phase"]; phase != `"testing"` {
 				t.Errorf("the phase is %s, want the read's testing", phase)
 			}
-			reads := readRecords(t, rig.database, "INFRA")
+			reads := wholeReadsOf(t, rig.database, "INFRA")
 			if len(reads) != 2 {
 				t.Fatalf("legion_reads = %v, want the starting read and the gap's", reads)
 			}
 			requireWholeRead(t, reads[1], ReadReasonGap, true)
 			rig.requireWholeReadLines("INFRA", ReadReasonStart, ReadReasonGap)
+			if served := daemon.served(); served != 2 {
+				t.Errorf("the daemon served %d reads, want the starting read and one recovery read", served)
+			}
 			requireLastSeq(t, rig.database, "INFRA", int64(tc.stateSeq))
 			if held := heldPartCount(t, rig.database, "INFRA"); held != 0 {
 				t.Errorf("%d parts held after the gap's read, want none", held)

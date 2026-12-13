@@ -3295,7 +3295,9 @@ A trigger of the table (`legion_event_cursors_stream_seq_stale`) clears both whe
 A fill reads the stream from the sequence after the position to its end, with a stored-message read (STREAM.MSG.GET with `next_by_subj`), a grant Dispatch's NATS user holds already, which takes no message of the durable's window.
 With no stream position, the fill starts at sequence 1, the first retained message where earlier ones expired, and seeks a message matching both the cursor's store and run before taking higher sequences.
 Older retained runs, including higher counters left before a same-store restore, are not replayed as the restored daemon's new moves.
-If same-store messages remain but no matching run can be found, the runner retries with an explicit missing-anchor warning and records no snapshot over that unproven timeline.
+If same-store messages remain but no matching run can be found, the fill leaves the baseline unchanged and permits the read rule to request a snapshot.
+A good snapshot naming the cursor's own store and run can establish the missing stream position without reapplying predecessor runs.
+A failed answer records no unverified observations on that legacy baseline; an answer naming another run still needs a retained anchor for the cursor's run.
 Stream-get failures are also retried in place, with the message kept in hand and the existing retry backoff; they never prove that messages are missing.
 It skips each message that is no state message of the project, another key's, one that does not decode and a snapshot answer's part, which shares the lane, and judges each of the project's on the cursor as its delivery would be judged, in a transaction of its own, taking it as that delivery would take it.
 It skips a message of a store the cursor drops or of another store, whose own delivery calls for what it calls for; it stops at missing sequences, a boot that does not follow, or a part that does not continue the held parts.
@@ -3308,6 +3310,11 @@ The read rule decides again on the cursor the fill left, so a read that the gap 
 A remaining gap requires a good snapshot to authorize crossing the missing interval, not merging later retained moves.
 Before recording that snapshot, the intake replays retained messages in its verified store/run prefix up to `stateSeq`, each separately, then records only snapshot values that still differ (`Intake.replaySnapshot`).
 This includes moves committed after the pre-read fill while the daemon fetched the snapshot.
+When the snapshot changes the run or store, the cursor still identifies its own retained suffix, including counters above a restored snapshot's lower counter.
+The intake records that suffix and the verified snapshot's retained prefix in stored order before the snapshot's remaining observations.
+It keeps the old store/run baseline until the snapshot commits, so interleaved old-store messages remain identifiable through retries.
+The stream position includes replayed fetch-time arrivals but does not pass the snapshot store's live suffix.
+Long replays periodically tell NATS that the actual triggering delivery remains in hand, using the fill's progress interval.
 Surviving committed parts of a split transaction are recorded before later transactions even if another part is missing.
 A starting read establishes the initial baseline where no daemon/store is recorded.
 A person's write of the setting explicitly restarts that baseline, including a write of the same address; it does not replay history before the reset.
