@@ -402,8 +402,13 @@ interface Checkpoint {
 /** What the run is: a resume refuses a checkpoint whose identity differs in any part. The worker
  *  count is no part of it: the counts are the same at every count. */
 function identity(): Record<string, string> {
-  const hashFiles = (paths: string[]) =>
-    sha256(paths.map((path) => `${path}\0${readFileSync(path, "utf8")}`).join("\0"));
+  // Each file is named by its place in the tool or by its option, never by its absolute path: the
+  // replacement answers live in the scratch directory, and a checkpoint copied to another one is
+  // the same run.
+  const hashFiles = (files: [string, string][]) =>
+    sha256(files.map(([name, path]) => `${name}\0${readFileSync(path, "utf8")}`).join("\0"));
+  const tooled = (names: string[]) =>
+    names.map((name): [string, string] => [name, join(tool, name)]);
   const builds = [
     values["base-test"],
     values["head-test"],
@@ -420,24 +425,29 @@ function identity(): Record<string, string> {
   )
     .stdout.toString()
     .trim();
-  const api = readdirSync(join(tool, "api")).map((name) => join(tool, "api", name));
+  const api = readdirSync(join(tool, "api")).map((name) => join("api", name));
   return {
     stage: String(stage),
     build: sha256([...builds, browserRevision, values.engine].join("\0")),
     policy: hashFiles([
-      join(tool, "engine-dump.ts"),
-      join(tool, "engine.ts"),
-      join(tool, "dump_test.go"),
-      join(tool, "ops/docs_dump_test.go"),
-      join(tool, "fixtures/html-replacement.jsonl"),
-      ...[values["replacement-reference"], values["replacement-candidate"]].filter(
-        (path): path is string => path !== undefined
+      ...tooled([
+        "engine-dump.ts",
+        "engine.ts",
+        "dump_test.go",
+        "ops/docs_dump_test.go",
+        "fixtures/html-replacement.jsonl",
+      ]),
+      ...(["replacement-reference", "replacement-candidate"] as const).flatMap(
+        (option): [string, string][] => {
+          const path = values[option];
+          return path === undefined ? [] : [[option, path]];
+        }
       ),
-      ...api.sort(),
+      ...tooled(api.sort()),
     ]),
-    callerContext: hashFiles([join(tool, "reuse.ts"), join(tool, "block-cuts.ts")]),
+    callerContext: hashFiles(tooled(["reuse.ts", "block-cuts.ts"])),
     classifier: hashFiles(
-      [
+      tooled([
         "compare.ts",
         "counts.ts",
         "closed.ts",
@@ -448,7 +458,7 @@ function identity(): Record<string, string> {
         "table-row-line.ts",
         "autolink-ends.ts",
         "block-cuts.ts",
-      ].map((name) => join(tool, name))
+      ])
     ),
     limits: `${CHUNK_BYTES}/${PAGE_BYTES}/${TEXT_ROWS}`,
   };

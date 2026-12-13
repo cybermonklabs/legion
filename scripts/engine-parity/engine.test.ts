@@ -19,3 +19,15 @@ test("a host refusal reaches the comparison as its message", async () => {
   const read = engine.read("A paragraph.\n", strict);
   expect("doc" in read).toBe(true);
 });
+
+test("ids the host mints take the run's counter, and a written id stays", async () => {
+  const engine = await createParityEngine(resolve(import.meta.dir, "../.."), "host");
+  const markdown = "First.\n\nSecond.\n\n:::callout{#written-id}\nInside.\n:::\n";
+  const ids = [0, 1].map(() => {
+    const read = engine.read(markdown, strict);
+    if (!("doc" in read)) throw Error("the host refused a plain document");
+    return (read.doc.content ?? []).map((block) => block.attrs?.blockId);
+  });
+  expect(ids[0]).toEqual(["engine-minted-000001", "engine-minted-000002", "written-id"]);
+  expect(ids[1]).toEqual(ids[0]);
+});
