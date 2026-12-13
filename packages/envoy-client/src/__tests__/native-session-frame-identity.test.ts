@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   buildRoleCopyHeader,
   buildServiceFrame,
@@ -13,8 +13,9 @@ import {
   sessionMailboxSubject,
 } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import type { NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
 import {
   msgHeaders,
@@ -40,7 +41,7 @@ import {
   startSession,
   storeCopy,
 } from "../../test/native/session-harness";
-import { startStallProxy } from "../../test/stall-proxy";
+import { type StallProxy, startStallProxy } from "../../test/stall-proxy";
 import { type NativePeriods, nativePeriods } from "../native/clock";
 import { randomId128 } from "../native/ids";
 import type { NativeRoleReads, RoleCatchupRequest } from "../native/roles";
@@ -75,14 +76,17 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
   });
   const periods = nativePeriods();
   const sessions: NativeSession[] = [];
+  const connections: NatsConnection[] = [];
+  const proxies: StallProxy[] = [];
   let harness: NatsConnection;
+  let catchupConnection: NatsConnection;
   let catchup: CatchupStandIn;
   let roles: RoleStandIn;
 
   const open = clusterHooks(cluster, {
     async ready(store) {
       harness = await store("harness");
-      catchup = await catchupStandIn({ connection: await store("catchup") });
+      catchupConnection = await store("catchup");
       roles = await roleStandIn({
         connection: await store("roles"),
         project: PROJECT,
@@ -91,14 +95,30 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
       });
     },
     async close() {
-      await Promise.all(sessions.splice(0).map((session) => session.close()));
-      await Promise.all([catchup?.close(), roles?.close()]).catch(() => {});
+      await closeClients();
+      await roles?.close().catch(() => {});
     },
   });
 
-  afterEach(async () => {
-    await Promise.all(sessions.splice(0).map((session) => session.close()));
+  beforeEach(async () => {
+    catchup = await catchupStandIn({ connection: catchupConnection });
   });
+
+  afterEach(async () => {
+    try {
+      await closeClients();
+    } finally {
+      await catchup?.close();
+    }
+  });
+
+  async function closeClients() {
+    await Promise.all([
+      ...sessions.splice(0).map((session) => session.close()),
+      ...connections.splice(0).map((connection) => connection.close()),
+      ...proxies.splice(0).map((proxy) => proxy.close()),
+    ]);
+  }
 
   async function begin(
     user: NativeSessionUser,
@@ -111,16 +131,24 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
   ) {
     const clock = drivenClock(START_MS);
     const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
-    const session = await startSession({
-      cluster,
-      user,
-      clock,
-      host,
-      periods: options.periods ?? periods,
-      ...(options.controls === undefined ? {} : { controls: options.controls }),
-      ...(options.servers === undefined ? {} : { servers: options.servers }),
-      ...(options.roleReads === undefined ? {} : { roleReads: options.roleReads }),
-    });
+    const session = await settled(
+      "the native session's start",
+      startSession({
+        cluster,
+        user,
+        clock,
+        host,
+        periods: options.periods ?? periods,
+        connect: async (options) => {
+          const connection = await connect(options);
+          connections.push(connection);
+          return connection;
+        },
+        ...(options.controls === undefined ? {} : { controls: options.controls }),
+        ...(options.servers === undefined ? {} : { servers: options.servers }),
+        ...(options.roleReads === undefined ? {} : { roleReads: options.roleReads }),
+      })
+    );
     sessions.push(session);
     return { clock, host, session };
   }
@@ -153,6 +181,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
     // The session dials server 0 through a proxy whose close cuts its connection, and then moves
     // to server 1: a reconnect that leaves the cluster itself untouched.
     const proxy = await startStallProxy((urls[0] as string).replace(/^nats:\/\//, ""));
+    proxies.push(proxy);
     // No heartbeat within R, so only the lost answer's own wait asks the tail again.
     const answerWaitMs = periods.catchupAnswerWaitMs;
     const slow = nativePeriods({ heartbeatMs: 2 * answerWaitMs });

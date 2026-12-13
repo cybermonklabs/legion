@@ -194,7 +194,8 @@ export interface NativeCluster {
    * monitor's /healthz, and creates ENVOY_MAILBOXES (R3, a new identity), ENVOY_NOTIFICATIONS
    * and the position and presence buckets in the store account. It returns once each of them
    * serves: a leader elected, every replica current, and the position bucket answering a direct
-   * get. A start that fails leaves what it got to for `stop`.
+   * get through the session account's import on every server. A start that fails leaves what it
+   * got to for `stop`.
    */
   start(deadline: number): Promise<void>;
   /**
@@ -920,23 +921,45 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
     });
   }
 
-  /** Waits until the position bucket answers a direct get from the store account: a key it holds
-   *  no entry for answers 404, where a bucket no server serves yet answers no responder. */
+  /** A STORE read alone does not confirm that a session on another server can read through its
+   *  import; its first unavailable answer would park a session whose injected clock is held. */
   async function positionsServing(deadline: number): Promise<void> {
     const connection = admin;
     if (connection === undefined) throw new Error(`NATS cluster ${name} has not started`);
-    const subject = kvDirectGetSubject(ENVOY_POSITIONS_BUCKET, "readiness");
-    await poll(
-      `the position bucket of NATS cluster ${name} answering a read`,
-      deadline,
-      async () => {
+    async function answersRead(connection: NatsConnection, subject: string, what: string) {
+      await poll(what, deadline, async () => {
         const answer = await connection.request(subject, "", { timeout: remaining(deadline) });
         if (answer.headers?.code === 404) return true;
         throw new Error(
           `a read of a key it does not hold answered ${answer.headers?.code ?? "a value"}`
         );
-      }
+      });
+    }
+    await answersRead(
+      connection,
+      kvDirectGetSubject(ENVOY_POSITIONS_BUCKET, "readiness"),
+      `the position bucket of NATS cluster ${name} answering a read`
     );
+    const user = options.sessions[0];
+    if (user === undefined) return;
+    for (const index of SERVER_INDEXES) {
+      const session = await connect({
+        ...sessionOptions(user.sid, user.ctx),
+        servers: [urls()[index] as string],
+        noRandomize: true,
+        name: "native-position-readiness",
+        timeout: remaining(deadline),
+      });
+      try {
+        await answersRead(
+          session,
+          nativePositionDirectGetSubject(user.sid, user.ctx),
+          `${label(index)} answering an imported SESSION position read`
+        );
+      } finally {
+        await session.close();
+      }
+    }
   }
 
   /** Creates the position bucket and waits until it serves. */

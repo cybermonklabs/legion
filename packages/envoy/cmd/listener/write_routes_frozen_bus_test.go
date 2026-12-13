@@ -291,15 +291,8 @@ func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.
 	})
 }
 
-// POST /v1/roles/set's claim (store.Registry.SetRoleWithPrevious) and a soft claim's read of the
-// role's holder are role-bucket calls the claimant's registration write does not reach, so each
-// is frozen on its own here: the relay passes everything up to the first protocol line naming the
-// role bucket and swallows that line and every one after it. The hard claim's read goes to the
-// stream's leader; the claim's write is the hard claim's conditional publish to its own subject,
-// sent after the read and the claimant's interest write have answered, so the write itself meets the
-// silent bus, and the rollback that follows a write that did not answer must not take the request
-// past its budget either. The negative control is a hard claim of another role
-// (role-store-control) by the same claimant on the same rig before the freeze: it is served.
+// Freeze role-bucket work separately so a stalled claimant registration cannot mask an
+// unbounded claim read or write. A failed write's rollback must share the route budget.
 func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.T) {
 	t.Parallel()
 	const (
