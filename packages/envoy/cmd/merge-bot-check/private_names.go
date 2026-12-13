@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -102,7 +103,7 @@ func collectPrivateNames(ctx context.Context, c *apiClient, o options, r *privat
 			readBase(member.Number)
 		}
 		for _, row := range group.LeftOut {
-			if row.Reason != "check_not_passed" || row.Check != "private-names" {
+			if row.Reason != string(mergebot.LeftOutCheckNotPassed) || row.Check != mergebot.PrivateNamesCheck {
 				continue
 			}
 			readBase(row.Number)
@@ -115,7 +116,7 @@ func collectPrivateNames(ctx context.Context, c *apiClient, o options, r *privat
 			if _, ok := r.CheckRunErrors[row.Head]; ok {
 				continue
 			}
-			path := "/repos/" + o.repo + "/commits/" + url.PathEscape(row.Head) + "/check-runs?check_name=private-names&filter=all"
+			path := "/repos/" + o.repo + "/commits/" + url.PathEscape(row.Head) + "/check-runs?check_name=" + url.QueryEscape(mergebot.PrivateNamesCheck) + "&filter=all"
 			runs, err := pageList[privateNamesCheckRun](ctx, c, path, "check_runs")
 			if err != nil {
 				r.CheckRunErrors[row.Head] = err.Error()
@@ -241,7 +242,7 @@ func privateNamesWrong(runs []privateNamesCheckRun, head string, pass time.Time)
 	if deciding.CompletedAt == nil || deciding.CompletedAt.IsZero() {
 		return false, fmt.Errorf("successful check run %d has no completion time", deciding.ID)
 	}
-	return !deciding.CompletedAt.Add(time.Second).After(pass.Add(-5 * time.Minute)), nil
+	return !deciding.CompletedAt.Add(time.Second).After(pass.Add(-delivery.WindowReconcileInterval)), nil
 }
 
 func checkPrivateNames(r *privateNamesRecord, _ options) result {
@@ -284,7 +285,7 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 			}
 		}
 		for _, row := range group.LeftOut {
-			if row.Reason != "check_not_passed" {
+			if row.Reason != string(mergebot.LeftOutCheckNotPassed) {
 				continue
 			}
 			if row.Check == "" {
@@ -292,7 +293,7 @@ func checkPrivateNames(r *privateNamesRecord, _ options) result {
 				out.unread("group %s left-out #%d: check is unreadable", group.ID, row.Number)
 				continue
 			}
-			if row.Check != "private-names" {
+			if row.Check != mergebot.PrivateNamesCheck {
 				continue
 			}
 			base, err := baseAt(group, row.Number, row.Head)
