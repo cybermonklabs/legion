@@ -127,3 +127,29 @@ func TestIncomingPrefetchRespectsCountAndByteBoundsWithoutStarvingLargeDeliverie
 		return rem, rem[0] == 0 && rem[1] == 0
 	})
 }
+
+func TestIncomingPrefetchDrainsMultiBatchBacklogWithoutBatchCompleted(t *testing.T) {
+	t.Parallel()
+	rig := proctest.NewRig(t)
+	const total = 5 * processor.GitHubPrefetchLimit
+	for i := range total {
+		d := intaketest.Delivery(delivery.GitHub, fmt.Sprintf("backlog-gh-%04d", i), []byte(`{"action":"opened"}`))
+		d.Event = "ping"
+		msg, err := d.Message()
+		require.NoError(t, err)
+		_, err = rig.JS.PublishMsg(msg)
+		require.NoError(t, err)
+	}
+
+	p := rig.StartProcessor(t, proctest.ProcessorSetup{})
+	testwait.Until(t, "multi-batch GitHub backlog to drain completely", func() (uint64, bool) {
+		info, err := rig.JS.ConsumerInfo(bus.IntakeDeliveriesStream, delivery.Durable(delivery.GitHub))
+		if err != nil {
+			return 0, false
+		}
+		rem := info.NumPending + uint64(info.NumAckPending)
+		return rem, rem == 0
+	})
+	require.Equal(t, int64(total), intaketest.Count(p.Metrics, processor.ProcessedMetric, map[string]string{"route": string(delivery.GitHub), "outcome": processor.Processed}))
+	require.Empty(t, intaketest.LinesOf(t, rig.Logs, "intake pull failed"), "continuous full batches must not fail with 409 Batch Completed")
+}

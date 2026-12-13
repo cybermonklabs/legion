@@ -159,11 +159,15 @@ var errMalformed = errors.New("malformed")
 func (p *Processor) pull(ctx, work context.Context, route delivery.Route, ci CIRecorder, handling *sync.WaitGroup) {
 	maxMsgs, maxBytes := routePrefetchBounds(route)
 	budget := newPrefetchBudget(maxMsgs, maxBytes)
-	for failures := 1; ctx.Err() == nil; failures++ {
-		err := p.pullFrom(ctx, work, route, ci, handling, budget)
+	for failures := 0; ctx.Err() == nil; {
+		progressed, err := p.pullFrom(ctx, work, route, ci, handling, budget)
 		if ctx.Err() != nil {
 			return
 		}
+		if progressed {
+			failures = 0
+		}
+		failures++
 		wait := retryBackoff(failures)
 		p.config.Logger.Warn("intake pull failed",
 			slog.String("route", string(route)), slog.String("durable", delivery.Durable(route)),
@@ -178,18 +182,13 @@ func (p *Processor) pull(ctx, work context.Context, route delivery.Route, ci CIR
 // many deliveries as it has room to hold, up to the durable's bound of unacknowledged deliveries
 // and the shared per-route local prefetch budget that persists across rebinds while prior handlers
 // finish on work.
-func (p *Processor) pullFrom(ctx, work context.Context, route delivery.Route, ci CIRecorder, handling *sync.WaitGroup, budget *prefetchBudget) error {
+func (p *Processor) pullFrom(ctx, work context.Context, route delivery.Route, ci CIRecorder, handling *sync.WaitGroup, budget *prefetchBudget) (bool, error) {
 	js := p.config.Bus.JS()
 	durable := delivery.Durable(route)
 	info, err := js.ConsumerInfo(bus.IntakeDeliveriesStream, durable, nats.Context(ctx))
 	if err != nil {
-		return fmt.Errorf("read the durable %s: %w", durable, err)
+		return false, fmt.Errorf("read the durable %s: %w", durable, err)
 	}
-	sub, err := js.PullSubscribe(delivery.Filter(route), durable, nats.Bind(bus.IntakeDeliveriesStream, durable))
-	if err != nil {
-		return fmt.Errorf("bind the durable %s: %w", durable, err)
-	}
-	defer func() { _ = sub.Unsubscribe() }()
 	ackWait := info.Config.AckWait
 	if ackWait <= 0 {
 		ackWait = stores.AckWait
@@ -201,15 +200,19 @@ func (p *Processor) pullFrom(ctx, work context.Context, route delivery.Route, ci
 	p.routeBounds[route] = limit
 	p.routeByteBounds[route] = maxBytes
 	p.fullMu.Unlock()
+	progressed := false
 	for {
 		asked, byteBudget, err := budget.reserve(ctx)
 		if err != nil {
-			return err
+			return progressed, err
 		}
 		waiting, cancel := context.WithTimeout(ctx, pullWait)
-		msgs, err := sub.Fetch(asked, nats.PullMaxBytes(byteBudget), nats.Context(waiting))
+		msgs, err := stores.FetchPull(waiting, p.config.Bus.Connection(), bus.IntakeDeliveriesStream, durable, asked, byteBudget)
 		cancel()
 		sizes := budget.settle(asked, byteBudget, msgs)
+		if len(msgs) > 0 {
+			progressed = true
+		}
 		for i, msg := range msgs {
 			size := sizes[i]
 			handling.Add(1)
@@ -221,10 +224,11 @@ func (p *Processor) pullFrom(ctx, work context.Context, route delivery.Route, ci
 		}
 		switch {
 		case ctx.Err() != nil:
-			return ctx.Err()
+			return progressed, ctx.Err()
 		case err == nil, errors.Is(err, context.DeadlineExceeded), errors.Is(err, nats.ErrTimeout):
+			progressed = true
 		default:
-			return fmt.Errorf("pull from the durable %s: %w", durable, err)
+			return progressed, fmt.Errorf("pull from the durable %s: %w", durable, err)
 		}
 	}
 }

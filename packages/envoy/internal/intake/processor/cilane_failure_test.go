@@ -1197,3 +1197,44 @@ func TestPendingDrainFailureMidBatchKeepsOrderAndProbePace(t *testing.T) {
 		return n, n >= 1
 	})
 }
+
+// TestDrainExitsPromptlyWhileCILaneIsFailed proves Drain does not hang for DrainLimit when
+// ENVOY_CI_EVENTS is unavailable and the pending probe is paced on ProbeInterval: the draining
+// processor stops promptly and leaves the pending copy in ENVOY_INTAKE_CI_PENDING for its
+// successor.
+func TestDrainExitsPromptlyWhileCILaneIsFailed(t *testing.T) {
+	t.Parallel()
+	rig := stateRig(t)
+	repair := fillCIEvents(t, rig)
+	clk := clocktest.New(time.Now())
+	tries := &ciTries{clock: clk}
+	proc := rig.NewProcessor(t, proctest.ProcessorSetup{Clock: clk, CIPublisher: tries.wrap})
+	ran := make(chan error, 1)
+	go func() { ran <- proc.Run(context.Background()) }()
+	testwait.Receive(t, "processor start", proc.Started())
+
+	at := rig.StartReceiver(t, intaketest.ReceiverSetup{})
+	first := ciDelivery(t, "ci-lane-drain-failed-1")
+	second := ciDelivery(t, "ci-lane-drain-failed-2")
+	sendAndAwait(t, rig, at, first)
+	sendAndAwait(t, rig, at, second)
+	firstTry, _ := tries.try(0)
+	clk.AwaitArmedAt(t, "failed CI lane probe sleep", firstTry.Add(pending.ProbeInterval))
+	awaitCopies(t, rig, 2)
+
+	// Drain while ENVOY_CI_EVENTS is still full and the fake clock never advances ProbeInterval.
+	drainCtx, cancelDrain := context.WithTimeout(testwait.Context(t), 5*time.Second)
+	defer cancelDrain()
+	require.NoError(t, proc.Drain(drainCtx), "Drain must not hang waiting on failed CI lane probe retries")
+	require.NoError(t, testwait.Receive(t, "processor Run exit after Drain", ran))
+	require.Len(t, pendingCopies(t, rig), 2, "unacknowledged pending copies must stay in ENVOY_INTAKE_CI_PENDING")
+
+	// Repair ENVOY_CI_EVENTS and verify a successor processor drains both copies in order.
+	repair()
+	successor := rig.StartProcessor(t, proctest.ProcessorSetup{})
+	awaitCopies(t, rig, 0)
+	awaitCount(t, successor.Metrics, pending.PublishedMetric, map[string]string{"kind": first.event}, 2)
+	counts, order := ciPublicationSnapshot(t, rig, []string{first.id, second.id})
+	require.Equal(t, map[string]int{first.id: 1, second.id: 1}, counts)
+	require.Equal(t, []string{first.id, second.id}, order)
+}

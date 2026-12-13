@@ -26,11 +26,15 @@ const maxPullBackoff = time.Minute
 // (take), so copies taken before ctx ended finish unless work ends too. A pull that finds the
 // durable gone marks it absent, so no more copies are made, and binds it again after a backoff.
 func (l *Lane) Run(ctx, work context.Context) {
-	for failures := 1; ctx.Err() == nil; failures++ {
-		err := l.pull(ctx, work)
+	for failures := 0; ctx.Err() == nil; {
+		progressed, err := l.pull(ctx, work)
 		if ctx.Err() != nil {
 			return
 		}
+		if progressed {
+			failures = 0
+		}
+		failures++
 		if errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, nats.ErrConsumerDeleted) {
 			l.absent()
 			l.expireFailure()
@@ -53,17 +57,12 @@ func (l *Lane) absent() {
 
 // pull binds the pending durable and takes its copies until ctx ends or a pull fails. It finishes
 // every batch already in hand under work and joins its progress acknowledgements before returning.
-func (l *Lane) pull(ctx, work context.Context) error {
+func (l *Lane) pull(ctx, work context.Context) (bool, error) {
 	js := l.config.Bus.JS()
 	info, err := js.ConsumerInfo(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable, nats.Context(ctx))
 	if err != nil {
-		return fmt.Errorf("read the durable %s: %w", bus.IntakeCIPendingDurable, err)
+		return false, fmt.Errorf("read the durable %s: %w", bus.IntakeCIPendingDurable, err)
 	}
-	sub, err := js.PullSubscribe(stores.PendingFilter, bus.IntakeCIPendingDurable, nats.Bind(bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable))
-	if err != nil {
-		return fmt.Errorf("bind the durable %s: %w", bus.IntakeCIPendingDurable, err)
-	}
-	defer func() { _ = sub.Unsubscribe() }()
 	l.durableAbsent.Store(false)
 	ackWait := info.Config.AckWait
 	if ackWait <= 0 {
@@ -74,6 +73,7 @@ func (l *Lane) pull(ctx, work context.Context) error {
 	// Round a zero quotient up to one nanosecond so every positive AckWait yields a positive
 	// window, while the production pull bound remains five seconds.
 	fetchWait := min(pullWait, max(ackWait/3, time.Nanosecond))
+	progressed := false
 	for {
 		l.mu.Lock()
 		batch := DrainBatch
@@ -82,21 +82,25 @@ func (l *Lane) pull(ctx, work context.Context) error {
 		}
 		l.mu.Unlock()
 		waiting, cancel := context.WithTimeout(ctx, fetchWait)
-		msgs, err := sub.Fetch(batch, nats.Context(waiting), nats.PullMaxBytes(DrainBytes))
+		msgs, err := stores.FetchPull(waiting, l.config.Bus.Connection(), bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable, batch, DrainBytes)
 		cancel()
-		if err := l.takeBatch(work, msgs, ackWait); err != nil {
-			return err
+		if len(msgs) > 0 {
+			progressed = true
+		}
+		if err := l.takeBatch(ctx, work, msgs, ackWait); err != nil {
+			return progressed, err
 		}
 		switch {
 		case ctx.Err() != nil:
-			return ctx.Err()
+			return progressed, ctx.Err()
 		case len(msgs) > 0:
 		case err == nil, errors.Is(err, context.DeadlineExceeded), errors.Is(err, nats.ErrTimeout):
+			progressed = true
 			if err := l.drained(ctx); err != nil {
-				return err
+				return progressed, err
 			}
 		default:
-			return fmt.Errorf("pull from the durable %s: %w", bus.IntakeCIPendingDurable, err)
+			return progressed, fmt.Errorf("pull from the durable %s: %w", bus.IntakeCIPendingDurable, err)
 		}
 	}
 }
@@ -105,14 +109,29 @@ func (l *Lane) pull(ctx, work context.Context) error {
 // publication in place at the probe's pace, so later copies remain protected behind it and never
 // publish first. An error leaves the unacknowledged suffix to the durable. Progress is sent in
 // stored order, so the suffix's acknowledgement waits also expire in that order after release.
-func (l *Lane) takeBatch(ctx context.Context, msgs []*nats.Msg, ackWait time.Duration) error {
+func (l *Lane) takeBatch(ctx, work context.Context, msgs []*nats.Msg, ackWait time.Duration) error {
 	if len(msgs) == 0 {
 		return nil
 	}
 	progress := startProgress(msgs, ackWait)
 	defer progress.stop()
-	for _, msg := range msgs {
-		if err := l.take(ctx, msg); err != nil {
+	for i, msg := range msgs {
+		// On Drain while the lane is failed, release the unacknowledged suffix in stored order
+		// via Nak so a replacement processor preserves order without waiting out AckWait.
+		if ctx.Err() != nil && l.copying() {
+			if work.Err() == nil {
+				for _, tail := range msgs[i:] {
+					_ = tail.Nak()
+				}
+			}
+			return ctx.Err()
+		}
+		if err := l.take(ctx, work, msg); err != nil {
+			if ctx.Err() != nil && work.Err() == nil {
+				for _, tail := range msgs[i:] {
+					_ = tail.Nak()
+				}
+			}
 			return err
 		}
 		progress.complete()
@@ -160,7 +179,7 @@ func (l *Lane) expireFailure() {
 // try waits for the probe's pace (awaitProbe); a try that fails is made again at the next. It
 // returns an error once ctx has ended or the acknowledgement failed, leaving the copy to the
 // durable.
-func (l *Lane) take(ctx context.Context, msg *nats.Msg) error {
+func (l *Lane) take(ctx, work context.Context, msg *nats.Msg) error {
 	var (
 		d    delivery.Delivery
 		body string
@@ -169,16 +188,16 @@ func (l *Lane) take(ctx context.Context, msg *nats.Msg) error {
 	for read := false; ; {
 		if !read {
 			var err error
-			d, body, err = readCopy(ctx, msg, l.config.Bodies.Objects())
+			d, body, err = readCopy(work, msg, l.config.Bodies.Objects())
 			switch {
-			case ctx.Err() != nil:
-				return ctx.Err()
+			case work.Err() != nil:
+				return work.Err()
 			case errors.Is(err, nats.ErrObjectNotFound):
 				l.gap(d, BodyAbsent, err, slog.LevelError)
-				return l.acknowledge(ctx, msg, d, "")
+				return l.acknowledge(work, msg, d, "")
 			case errors.Is(err, delivery.ErrUnreadable), errors.Is(err, errNotACopy):
 				l.gap(d, ProjectionRefused, err, slog.LevelError)
-				return l.acknowledge(ctx, msg, d, body)
+				return l.acknowledge(work, msg, d, body)
 			case err != nil:
 				l.config.Logger.Warn("intake ci pending copy read failed", slog.String("subject", msg.Subject), slog.String("error", err.Error()))
 				if err := l.config.Clock.Sleep(ctx, time.Second); err != nil {
@@ -188,27 +207,32 @@ func (l *Lane) take(ctx context.Context, msg *nats.Msg) error {
 			}
 			if item, err = cilane.Envelope(d.Event, d.SenderID, d.Body); err != nil {
 				l.gap(d, ProjectionRefused, err, slog.LevelError)
-				return l.acknowledge(ctx, msg, d, body)
+				return l.acknowledge(work, msg, d, body)
 			}
 			// The projected envelope carries everything publish needs; drop the raw body before
 			// waiting on probe intervals or retries so an object-backed payload is not pinned.
 			d.Body = nil
 			read = true
 		}
+		// Probe pacing waits on ctx (pulling) so Drain releases a failed-lane copy promptly
+		// instead of waiting out ProbeInterval loops past DrainLimit.
 		if err := l.awaitProbe(ctx); err != nil {
 			return err
 		}
-		switch tried, err := l.publish(ctx, d, item); {
+		switch tried, err := l.publish(work, d, item); {
 		case err == nil:
 			l.probed()
-			return l.acknowledge(ctx, msg, d, body)
-		case ctx.Err() != nil:
-			return ctx.Err()
+			return l.acknowledge(work, msg, d, body)
+		case work.Err() != nil:
+			return work.Err()
 		case refused(err):
 			l.gap(d, refusalReason(err), err, slog.LevelError)
-			return l.acknowledge(ctx, msg, d, body)
+			return l.acknowledge(work, msg, d, body)
 		default:
 			l.fail(tried, d, err)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 		}
 	}
 }

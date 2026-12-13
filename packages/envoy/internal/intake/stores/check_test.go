@@ -59,6 +59,7 @@ func declaredNames() []string {
 
 // account is a NATS account of a test's own that holds the stores of the declaration.
 type account struct {
+	conn   *natsgo.Conn
 	js     natsgo.JetStreamContext
 	bodies natsgo.ObjectStore
 }
@@ -74,7 +75,7 @@ func newAccount(t *testing.T, options ...intaketest.Option) account {
 	require.NoError(t, err)
 	bodies, err := js.ObjectStore(bus.IntakeBodiesBucket)
 	require.NoError(t, err)
-	return account{js: js, bodies: bodies}
+	return account{conn: conn, js: js, bodies: bodies}
 }
 
 // streamOf is the stream store keeps its messages in: a stream's own, a bucket's or an object
