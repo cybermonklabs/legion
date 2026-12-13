@@ -52,8 +52,10 @@ export function deploymentExamples(
 ) {
   return Array.from({ length: 40 }, (_, i) => {
     const n = i + 1;
+    // A test may give a press's request line to a pod other than these two.
+    const pod: string = pods[second(n) ? 1 : 0];
     return pressExamples(n, ROUTES.ask, asset?.(n) ?? (second(n) ? otherBuild : build)).map(
-      (example) => ({ ...example, pod: pods[second(n) ? 1 : 0] })
+      (example) => ({ ...example, pod })
     );
   }).flat();
 }
