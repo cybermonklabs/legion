@@ -281,18 +281,24 @@ type walkError struct {
 const direntBuffer = 8192
 
 // walk is one removal's walk. Every directory it walks reads its names into buf, the one buffer of
-// the whole walk, made at the first directory it walks. Reading each directory through an os.File,
-// as os.RemoveAll does, takes a buffer per directory from a pool and holds it while the walk goes
-// down from a directory it has not read to its end, and a -race build drops one return to that pool
-// in four: removing a chain 20,000 deep allocated 40 MB of those buffers under -race
-// (TestRemoveTreeOfADeepTreeHoldsItsMemoryBound).
+// the whole walk, made at the first directory it walks. On Linux, reading each directory through an
+// os.File, as os.RemoveAll does, takes a buffer per directory from a pool and holds it while the
+// walk goes down from a directory it has not read to its end, and a -race build drops one return to
+// that pool in four: removing a chain 20,000 deep allocated 40 MB of those buffers under -race
+// (TestRemoveTreeOfADeepTreeHoldsItsMemoryBound). That cost is Linux's alone: on darwin os reads a
+// directory through one DIR stream with no pool, while x/sys's ReadDirent, which this walk calls,
+// reopens the directory at each read and skips the entries it returned before (Getdirentries in
+// x/sys's syscall_darwin.go), reads that grow with the square of a directory's size. Of the callers
+// the macOS `legion` CLI reaches, none removes a large tree: they remove a leak check's scratch copy
+// of a few files. A daemon run on darwin would remove its clones this way; no documented setup runs
+// one there.
 type walk struct {
 	buf []byte
 }
 
 // names reads the next batch of the names of the directory fd: whole reads of its entries into
 // w.buf, until it holds a batch or more, or the directory has no entry left to read (end). It
-// leaves no read part parsed, since the walk of a directory below overwrites w.buf before this
+// leaves no read part unparsed, since the walk of a directory below overwrites w.buf before this
 // directory's next batch is read.
 func (w *walk) names(fd, batch int) (names []string, end bool, err error) {
 	if w.buf == nil {
