@@ -78,8 +78,16 @@ test("capture a picked filename through the real upload control", async ({ page,
   }
   expect(wrongInputRefused).toBe(true);
   expect(uploads).toBe(0);
+  await input.evaluate((element) => {
+    element.addEventListener("change", () => {
+      (globalThis as typeof globalThis & { capturePickedName?: string }).capturePickedName =
+        (element as HTMLInputElement).files?.[0]?.name ?? "";
+    }, { capture: true, once: true });
+  });
   await input.setInputFiles(path);
-  const pickedName = await input.evaluate((element) => (element as HTMLInputElement).files?.[0]?.name ?? "");
+  const pickedName = await page.evaluate(() =>
+    (globalThis as typeof globalThis & { capturePickedName?: string }).capturePickedName ?? ""
+  );
   expect(digest(pickedName)).toBe(digest(filename));
   await page.getByRole("button", { exact: true, name: "Upload" }).click();
   const { body, type, shape } = await captured.promise;
