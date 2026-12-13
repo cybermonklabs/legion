@@ -20,13 +20,15 @@
  * in each font in a probe on the page's body, outside the editor's DOM, and taken out again in
  * the same frame.
  *
- * The reading waits for the next animation frame after a change of the document or of the view's
- * props, and reads each element's font again then, since a node view can keep an element while
- * its attributes or the host's styles change. A face that loads also reads every width again, and
- * a change of the editor's width, where a media query can set another font, every font. A change
- * of the selection reads nothing, and the reading waits out a composition. The transaction
- * that carries the decorations changes no document, and the decorations change no font and no
- * width of the editor, so they start no reading of their own.
+ * Text and inline changes inside text blocks schedule nothing. Element changes can affect fonts
+ * outside their subtree through contextual CSS selectors, so the next frame refreshes the drawing
+ * after an element is added, removed, moved or changes attributes, including retained node views
+ * and decorations.
+ * The observer stays connected during decoration writes: it ignores only style changes confined
+ * to the room this plugin last assigned, not other changes made in the same update. A missing
+ * room is read again because document replacement can drop decorations while retaining DOM.
+ * New host props, loaded faces and editor width changes also refresh the drawing. Reads wait
+ * out composition, and late decoration writes first synchronize the caret with the page.
  */
 import { type EditorState, Plugin, PluginKey, type PluginView } from "@milkdown/kit/prose/state";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
@@ -159,10 +161,10 @@ function roomsOf(decorations: readonly Decoration[]): string {
 }
 
 class NestingRoom implements PluginView {
-  /** Each element's font, as the JSON of its `FONT_PROPERTIES`. */
-  private fonts = new WeakMap<Element, string>();
-  /** The width of twenty zeros in each font. */
   private readonly widths = new Map<string, number>();
+  private given = new WeakMap<Element, string>();
+  private readonly scratch: CSSStyleDeclaration;
+  private readonly mutations: MutationObserver | undefined;
   private readonly sizes: ResizeObserver | undefined;
   private readonly faces: FontFaceSet | undefined;
   private frame: number | undefined;
@@ -171,21 +173,26 @@ class NestingRoom implements PluginView {
   private destroyed = false;
 
   constructor(private readonly view: EditorView) {
+    const document = view.dom.ownerDocument;
     const Sizes = resizeObserverOf(view);
     this.sizes = Sizes === undefined ? undefined : new Sizes(() => this.resized());
     this.sizes?.observe(view.dom);
-    this.faces = view.dom.ownerDocument.fonts;
+    this.scratch = document.createElement("span").style;
+    const Mutations = document.defaultView?.MutationObserver;
+    this.mutations = Mutations === undefined ? undefined : new Mutations(this.changed);
+    this.mutations?.observe(view.dom, {
+      attributeOldValue: true,
+      attributes: true,
+      childList: true,
+      subtree: true,
+    });
+    this.faces = document.fonts;
     this.faces?.addEventListener("loadingdone", this.fontsLoaded);
     this.schedule();
   }
 
-  /** A new document, or new props, which can draw the same document anew (a host's node views). */
   update(view: EditorView, previous: EditorState): void {
-    if (view.state.doc !== previous.doc || view.state === previous) {
-      // Node views can retain their elements while attributes or host styles change the font.
-      this.fonts = new WeakMap();
-      this.schedule();
-    }
+    if (view.state === previous) this.schedule();
   }
 
   destroy(): void {
@@ -193,22 +200,67 @@ class NestingRoom implements PluginView {
     if (this.frame !== undefined) {
       this.view.dom.ownerDocument.defaultView?.cancelAnimationFrame(this.frame);
     }
+    this.mutations?.disconnect();
     this.sizes?.disconnect();
     this.faces?.removeEventListener("loadingdone", this.fontsLoaded);
   }
 
   private readonly fontsLoaded = (): void => {
-    this.fonts = new WeakMap();
     this.widths.clear();
     this.schedule();
   };
+
+  private readonly changed = (records: readonly MutationRecord[]): void => {
+    for (const record of records) {
+      if (record.target.nodeType !== 1) continue;
+      const target = record.target as Element;
+      if (record.type === "attributes") {
+        const name = record.attributeName ?? "";
+        if (record.oldValue === target.getAttribute(name)) continue;
+        if (name === "style" && this.ownStyle(record, target)) continue;
+      } else {
+        let elements = false;
+        for (const node of record.addedNodes) {
+          if (node.nodeType === 1) elements = true;
+        }
+        if (!elements) {
+          for (const node of record.removedNodes) {
+            if (node.nodeType === 1) elements = true;
+          }
+        }
+        if (!elements) continue;
+      }
+      // readLevels reads neither inside text blocks (a typed mark wraps inline content there) nor
+      // in slots and widgets. Attributes start at the parent so the target's own changes count.
+      let at = record.type === "attributes" ? target.parentElement : target;
+      while (at !== null && at !== this.view.dom) {
+        if (TEXT_BLOCKS[at.tagName] === true || at.getAttribute("contenteditable") === "false") {
+          break;
+        }
+        at = at.parentElement;
+      }
+      if (target !== this.view.dom && at !== this.view.dom) continue;
+      this.schedule();
+      return;
+    }
+  };
+
+  private ownStyle(record: MutationRecord, element: Element): boolean {
+    const { scratch } = this;
+    scratch.cssText = record.oldValue ?? "";
+    scratch.removeProperty(ROOM);
+    const before = scratch.cssText;
+    scratch.cssText = element.getAttribute("style") ?? "";
+    const room = scratch.getPropertyValue(ROOM).trim();
+    scratch.removeProperty(ROOM);
+    return scratch.cssText === before && room === (this.given.get(element) ?? "");
+  }
 
   /** A change of the editor's width, not of its height, which the rooms themselves change. */
   private resized(): void {
     const width = this.view.dom.clientWidth;
     if (width === this.width) return;
     this.width = width;
-    this.fonts = new WeakMap();
     this.schedule();
   }
 
@@ -240,12 +292,10 @@ class NestingRoom implements PluginView {
     }
     const used = new Set<string>();
     const fontOf = (element: Element): string => {
-      let font = this.fonts.get(element);
-      if (font === undefined) {
-        const style = win.getComputedStyle(element);
-        font = JSON.stringify(FONT_PROPERTIES.map((property) => style.getPropertyValue(property)));
-        this.fonts.set(element, font);
-      }
+      const style = win.getComputedStyle(element);
+      const font = JSON.stringify(
+        FONT_PROPERTIES.map((property) => style.getPropertyValue(property))
+      );
       used.add(font);
       return font;
     };
@@ -275,13 +325,23 @@ class NestingRoom implements PluginView {
       if (decoration !== undefined) decorations.push(decoration);
     }
     const current = key.getState(view.state) ?? DecorationSet.empty;
-    if (roomsOf(current.find()) === roomsOf(decorations)) return;
-    // The dispatch has ProseMirror write the editor's selection over the page's, so it first reads
-    // a caret move the page holds unread, as the editor's other late decorations do. A change it
-    // reads moves the positions above and schedules a reading of its own.
+    const same = roomsOf(current.find()) === roomsOf(decorations);
     const { doc } = view.state;
-    if (canReadTheCaret(view)) readThePage(view);
-    if (view.state.doc !== doc) return;
+    if (!same) {
+      // The dispatch writes the editor's selection over the page's, so first read any caret move
+      // the page holds unread. A flushed edit invalidates the positions measured above.
+      if (canReadTheCaret(view)) readThePage(view);
+      if (view.state.doc !== doc) {
+        this.schedule();
+        return;
+      }
+    }
+    this.given = new WeakMap();
+    for (const decoration of decorations) {
+      const element = view.nodeDOM(decoration.from);
+      if (element?.nodeType === 1) this.given.set(element as Element, decoration.spec.room);
+    }
+    if (same) return;
     view.dispatch(
       view.state.tr
         .setMeta(key, DecorationSet.create(doc, decorations))
@@ -292,17 +352,18 @@ class NestingRoom implements PluginView {
 
 /** Gives each list item, quote and typed block the room its widest text needs, for the gates of
  *  `./nesting-room.css` and the host's own. */
-export const nestingRoomPlugin = $prose(
-  () =>
-    new Plugin<DecorationSet>({
-      key,
-      state: {
-        init: () => DecorationSet.empty,
-        apply: (transaction, rooms) =>
-          (transaction.getMeta(key) as DecorationSet | undefined) ??
-          rooms.map(transaction.mapping, transaction.doc),
-      },
-      props: { decorations: (state) => key.getState(state) },
-      view: (view) => new NestingRoom(view),
-    })
-);
+export function nestingRoom(): Plugin<DecorationSet> {
+  return new Plugin<DecorationSet>({
+    key,
+    state: {
+      init: () => DecorationSet.empty,
+      apply: (transaction, rooms) =>
+        (transaction.getMeta(key) as DecorationSet | undefined) ??
+        rooms.map(transaction.mapping, transaction.doc),
+    },
+    props: { decorations: (state) => key.getState(state) },
+    view: (view) => new NestingRoom(view),
+  });
+}
+
+export const nestingRoomPlugin = $prose(nestingRoom);
