@@ -476,50 +476,64 @@ func TestRemoveTreeOfADeepTreeHoldsItsMemoryBound(t *testing.T) {
 
 // A directory of more names than a batch, and than one read of its entries holds, is removed
 // across passes, each of which opens it afresh once it removed a batch: each batch is whole reads
-// into the walk's one buffer (walk.names). A directory none of whose entries can go is read once
-// to its end, past each full batch, and answered with its first entry's refusal, as os.RemoveAll
-// answers it, with every entry left in place. The opens of the directory are counted through the
-// seam its walk opens it by (directoryOpen).
+// into the walk's one buffer (walk.names). Every tenth entry is a directory holding a file, whose
+// own walk reads its names into that buffer between two batches of its parent's. A directory none
+// of whose entries can go is read once to its end, past each full batch: every entry is visited
+// once, each directory among them emptied, and the walk answers its first entry's refusal, as
+// os.RemoveAll answers it, with every entry left in place. A walk that kept the rest of a read in
+// the buffer for its directory's next batch would lose it to the walk of a directory below, and
+// pass those entries over. The opens are counted through the seam the walk opens each directory,
+// and each entry it may not unlink, by (directoryOpen).
 func TestRemoveTreeReadsAWideDirectoryInBatches(t *testing.T) {
 	const wide = 3000
-	// 100 bytes of each name make each entry 128 bytes of a read, so 64 fill one walk buffer.
-	prefix := strings.Repeat("n", 100)
-	tree := func(t *testing.T) (string, *int) {
+	// 116 bytes of each name make each entry 136 bytes of a read, so 60 fill one walk buffer and a
+	// batch of 1,024 names ends inside a read.
+	prefix := strings.Repeat("n", 111)
+	tree := func(t *testing.T) (dir string, names, subdirectories []string, opened map[string]int) {
 		t.Helper()
-		dir := filepath.Join(t.TempDir(), "tree")
+		dir = filepath.Join(t.TempDir(), "tree")
 		if err := os.Mkdir(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		for i := range wide {
-			write(t, filepath.Join(dir, prefix+strconv.Itoa(10000+i)), nil)
-		}
-		opens := 0
-		directoryOpen = func(dirfd int, name string, flag int, perm uint32) (int, error) {
-			if name == "tree" {
-				opens++
+			name := prefix + strconv.Itoa(10000+i)
+			names = append(names, name)
+			path := filepath.Join(dir, name)
+			if i%10 != 0 {
+				write(t, path, nil)
+				continue
 			}
+			if err := os.Mkdir(path, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(path, "file"), nil)
+			subdirectories = append(subdirectories, path)
+		}
+		opened = map[string]int{}
+		directoryOpen = func(dirfd int, name string, flag int, perm uint32) (int, error) {
+			opened[name]++
 			return Openat(dirfd, name, flag, perm)
 		}
 		t.Cleanup(func() { directoryOpen = Openat })
-		return dir, &opens
+		return dir, names, subdirectories, opened
 	}
 	t.Run("every entry can go", func(t *testing.T) {
-		dir, opens := tree(t)
+		dir, _, _, opened := tree(t)
 		if err := RemoveTree(dir); err != nil {
 			t.Fatalf("RemoveTree(%s) = %v", dir, err)
 		}
 		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("%s is still there (%v)", dir, err)
 		}
-		if *opens < 2 {
-			t.Errorf("the walk opened %s %d times, want once for each batch of its %d entries, more than once", dir, *opens, wide)
+		if opened["tree"] < 2 {
+			t.Errorf("the walk opened %s %d times, want once for each batch of its %d entries, more than once", dir, opened["tree"], wide)
 		}
 	})
 	t.Run("no entry can go", func(t *testing.T) {
 		if os.Geteuid() == 0 {
 			t.Skip("as root a 0555 directory does not stop the unlinks")
 		}
-		dir, opens := tree(t)
+		dir, names, subdirectories, opened := tree(t)
 		if err := os.Chmod(dir, 0o555); err != nil {
 			t.Fatal(err)
 		}
@@ -532,10 +546,35 @@ func TestRemoveTreeReadsAWideDirectoryInBatches(t *testing.T) {
 		if entries, err := os.ReadDir(dir); err != nil || len(entries) != wide {
 			t.Errorf("%s holds %d entries (%v), want all %d left", dir, len(entries), err, wide)
 		}
-		if *opens != 1 {
-			t.Errorf("the walk opened %s %d times, want once, read on past each batch none of which went", dir, *opens)
+		if opened["tree"] != 1 {
+			t.Errorf("the walk opened %s %d times, want once, read on past each batch none of which went", dir, opened["tree"])
+		}
+		var unvisited, again []string
+		for _, name := range names {
+			switch opened[name] {
+			case 1:
+			case 0:
+				unvisited = append(unvisited, name)
+			default:
+				again = append(again, name)
+			}
+		}
+		if len(unvisited) != 0 || len(again) != 0 {
+			t.Errorf("the walk passed over %d of the %d entries and opened %d more than once, want each opened once; passed over %v, opened again %v",
+				len(unvisited), wide, len(again), firstOf(unvisited), firstOf(again))
+		}
+		for _, path := range subdirectories {
+			if entries, err := os.ReadDir(path); err != nil || len(entries) != 0 {
+				t.Errorf("%s holds %d entries (%v), want the walk below to have emptied it", path, len(entries), err)
+				break
+			}
 		}
 	})
+}
+
+// firstOf is at most the first three of names, the start of a long list a failure prints.
+func firstOf(names []string) []string {
+	return names[:min(len(names), 3)]
 }
 
 // RemoveTree reads path's last element before any cleaning: a path ending in "." or ".." answers
