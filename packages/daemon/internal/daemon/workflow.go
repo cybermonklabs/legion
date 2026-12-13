@@ -1692,8 +1692,7 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 // composeWorkflow is the workflow engine over records from engineCfg, its admission from cfg on
 // the daemon's one clock (workflowAdmission), and the chain every fact applies through
 // (admit.Handlers): the composition openWorkflow boots with. The runtime rig of the kept-facts
-// tests composes its handlers with it too, so it runs the daemon's own chain
-// (TestTheRuntimeRigRunsTheDaemonsOwnHandlers).
+// tests composes its handlers with it too, so it runs the daemon's own chain.
 func composeWorkflow(records record.Store, cfg config.Config, engineCfg workflow.Config, clock func() time.Time, log *slog.Logger) (*workflow.Engine, *admit.Admission, []intake.Handler) {
 	engine := workflow.New(records, engineCfg, log)
 	admission := workflowAdmission(records, engine, cfg, clock, log)
