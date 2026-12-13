@@ -31,18 +31,23 @@ Use `images-main` to run only download-retry-images, with its existing setup, En
 gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true -f download-retry-scope=images-main
 ```
 
-Use `omp-payload` to run only the existing `recover-omp-github` and `recover-omp-assets`
-start/action/report groups and the six worker-image legs, `worker` through `worker-6`:
+Use `omp-payload` to run only the existing `recover-omp-github`, `recover-omp-assets`,
+`recover-go-index` and `recover-go-zips` start/action/report groups and the three image jobs that
+`images` runs: download-retry-images, download-retry-images-apk and download-retry-images-worker:
 
 ```sh
 gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true -f download-retry-scope=omp-payload
 ```
 
-This scope excludes the stall and other sites arms, main-image/APK jobs and ordinary CI jobs.
+This scope excludes the stall and other sites arms and ordinary CI jobs.
 Both OMP actions still validate the checksum, extract the archive and execute its version command.
+Both Go module arms still run `go -C packages/envoy mod download` with no module cache restored,
+and still empty the module cache between them, so the fault meets modules the runner lacks.
+Setup-go runs for both scopes, because both run the Go module arms.
+The image jobs run whole, with their existing builds, host lists, probes, 60 s faults, controls,
+bounds, reports and cleanup.
 The six workers still run the existing full, uncached builds through their final stage with the
 current OMP payload and leak-check tag.
-Their host lists, probes, 60 s faults, controls, bounds, reports and cleanup are unchanged.
 The scope refuses `every-job`, `two-builds-previous` and `formal-models-deep` alongside the enabling flag.
 
 Scope alone starts no proof lane, even beside `every-job=true`, and does not suppress ordinary CI.
@@ -85,7 +90,7 @@ It also covers pull requests, merge groups, schedules, dispatches without the fl
 false, and scope alone.
 The harness checks ci-ok's selected, unselected and proof-only verdicts.
 `.github/scripts/workflow-expressions.test.sh` executes the real scope step, evaluates every root
-job's admission and checks the exact two OMP groups and six worker legs.
+job's admission and checks the exact two OMP groups, two Go module groups and three image jobs.
 It also checks that the scoped verdict cannot replace ordinary ci-ok.
 `TestDispatchScopeAndNativeDeepPlan` tests the planner's OMP-only scope, empty ordinary requests
 and immutable-plan round trip, alongside the existing dispatch scopes.
@@ -100,7 +105,8 @@ the fault proxy and rig (`.github/scripts/ci-fault-proxy.py` and
 whose downloads the lane proves: `install-changie`, `install-omp`, `install-claude-code` and
 `setup-bun`, the last unfaulted beneath the others.
 It selects nothing from Bazel graph reach and is true only with `download-retry=true` and scope
-`all` or `omp-payload`; `omp-payload` admits only the two recovering OMP groups within that job.
+`all` or `omp-payload`; `omp-payload` admits only the two recovering OMP groups and the two
+recovering Go module groups within that job.
 
 ## download_retry_images: The four Dockerfiles whose network RUN lines carry the inline retry
 
@@ -108,8 +114,8 @@ This policy-only output covers the image steps, proxy and rig, and the four Dock
 network RUN lines carry the inline retry: the worker (`packages/daemon/docker/worker.Dockerfile`),
 Envoy (`packages/envoy/docker/Dockerfile`), held-port (`packages/envoy/infra/host/heldportwrapper/Dockerfile`)
 and browser (`.github/docker/browser.Dockerfile`) images.
-It requires `download-retry=true`; `all` and `images` admit all three image jobs, while
-`images-main` admits only download-retry-images, and `omp-payload` admits only the six worker legs.
+It requires `download-retry=true`; `all`, `images` and `omp-payload` admit all three image jobs,
+while `images-main` admits only download-retry-images.
 It selects nothing from Bazel graph reach.
 
 ## download_retry: Both lanes' policy outputs, on ci.yaml's one download-retry job

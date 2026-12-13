@@ -436,15 +436,20 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         passed = workflow_inputs(child, CI_DOC["jobs"]["download-retry"]["with"], ctx)
         evaluator = Evaluator({"inputs": passed})
         self.assertEqual({name for name, job in child["jobs"].items() if runs(job, evaluator, name)},
-                         {"download-retry", "download-retry-images-worker"})
+                         {"download-retry", "download-retry-images", "download-retry-images-apk",
+                          "download-retry-images-worker"})
         sites = child["jobs"]["download-retry"]["steps"]
         selected = [step for step in sites if runs(step, evaluator, "sites step")]
         self.assertEqual([step["id"] for step in selected if "id" in step],
                          ["recover-omp-github-proxy", "recover-omp-github", "report-recover-omp-github",
-                          "recover-omp-assets-proxy", "recover-omp-assets", "report-recover-omp-assets"])
+                          "recover-omp-assets-proxy", "recover-omp-assets", "report-recover-omp-assets",
+                          "recover-go-index-proxy", "recover-go-index", "report-recover-go-index",
+                          "recover-go-zips-proxy", "recover-go-zips", "report-recover-go-zips"])
         self.assertEqual([step.get("name", step.get("uses")) for step in selected if "id" not in step],
                          ["Clear the proxy bypass this runner image may carry",
                           next(step["uses"] for step in sites if str(step.get("uses", "")).startswith("actions/checkout@")),
+                          next(step["uses"] for step in sites if str(step.get("uses", "")).startswith("actions/setup-go@")),
+                          "Empty the Go module cache before the storage.googleapis.com run",
                           "Leave no proxy behind the ci-ok report", "Check report outcomes",
                           "Report ci-ok when this is the run's last job"])
         self.assertEqual([step["uses"] for step in selected if str(step.get("uses", "")).startswith("./")],

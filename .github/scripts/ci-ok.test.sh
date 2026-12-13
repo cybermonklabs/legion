@@ -455,7 +455,8 @@ echo "case: the fault-lane outputs and the four jobs' gates turn on only in a ru
 # download_retry_scope from the dispatch's own inputs and from nothing the planner answers
 # (.github/ci-notes/ci-job-download-retry.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run):
 # download-retry=true enables the lanes. all runs four jobs, images runs three image jobs,
-# images-main runs the main image job, and omp-payload runs the OMP sites and six worker legs.
+# images-main runs the main image job, and omp-payload runs the OMP and Go module recovery sites
+# and all three image jobs.
 # Evaluate the real output and job conditions independently of the planner's answer.
 read -r -d '' hand_run_program <<'PY' || true
 import json, sys
@@ -531,7 +532,7 @@ for scope in omitted all images images-main omp-payload; do
   case $scope in
     images) want="true:false:true|images|true|$(hand_run_lanes false true true true)" ;;
     images-main) want="true:false:true|images-main|true|$(hand_run_lanes false true false false)" ;;
-    omp-payload) want="true:true:true|omp-payload|true|$(hand_run_lanes true false false true)" ;;
+    omp-payload) want="true:true:true|omp-payload|true|$(hand_run_lanes true true true true)" ;;
     *) want="true:true:true|all|true|$(hand_run_lanes true true true true)" ;;
   esac
   for start in refs/heads/feature refs/heads/main every-job; do

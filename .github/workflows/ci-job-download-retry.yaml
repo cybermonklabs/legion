@@ -2,7 +2,8 @@ name: CI job download-retry
 
 # ci.yaml calls these four hand-started proof jobs; their scopes, budgets and rigs are in
 # .github/ci-notes/ci-job-download-retry.md and .github/ci-budgets.md.
-# omp-payload selects only the two OMP recovery groups and all six worker-image legs.
+# omp-payload selects the two OMP recovery groups and the two Go module recovery groups, and runs
+# the image jobs as images does.
 on:
   workflow_call:
     inputs:
@@ -25,7 +26,7 @@ on:
         type: string
         required: true
       download_retry_scope:
-        description: all runs both lanes; images runs all image jobs; images-main runs the main image job; omp-payload runs OMP recovery and workers only.
+        description: all runs both lanes; images runs all image jobs; images-main runs the main image job; omp-payload runs OMP and Go module recovery plus all image jobs.
         type: string
         required: false
         default: all
@@ -68,8 +69,8 @@ jobs:
         if: &all inputs.download_retry_scope == 'all'
         # Fits: other work 7313 s (run 47242151038) leaves 158 min.
         timeout-minutes: 57
+      # Both scopes of this job run the two Go module recovery arms below.
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        if: *all
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -268,13 +269,11 @@ jobs:
       # why: .github/ci-notes/ci-job-download-retry.md#the-sites-lanes-arms-with-a-window-per-host
       - name: Start the recovering fault for the Go modules on proxy.golang.org
         id: recover-go-index-proxy
-        if: *all
         run: |
           .github/scripts/download-retry-proof.sh start recover-go-index --mode recover --recover-after 60 --attempt-log
           .github/scripts/download-retry-proof.sh probe recover-go-index
       - name: Download packages/envoy's Go modules under the recovering fault on proxy.golang.org
         id: recover-go-index
-        if: *all
         continue-on-error: true
         # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 7186 s (run 47242151038) leaves 160 min.
@@ -288,7 +287,6 @@ jobs:
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
       - name: What the Go module download did under the recovering fault on proxy.golang.org
         id: report-recover-go-index
-        if: *all
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#the-sites-lanes-arms-with-a-window-per-host
         # 150 + 140 + 20 = 310 s: the helper's sleeps, the call measured at fbcc6647 and the probe.
@@ -298,11 +296,9 @@ jobs:
           --outcome ${{ steps.recover-go-index.outcome }} --attempts 5 --floor 0 --budget 310
           --faulted proxy.golang.org
       - name: Empty the Go module cache before the storage.googleapis.com run
-        if: *all
         run: go clean -modcache
       - name: Start the recovering fault for the Go modules on storage.googleapis.com
         id: recover-go-zips-proxy
-        if: *all
         run: |
           .github/scripts/download-retry-proof.sh start recover-go-zips \
             --mode recover --recover-after 60 --per-host-window --attempt-log \
@@ -310,7 +306,6 @@ jobs:
           .github/scripts/download-retry-proof.sh probe recover-go-zips
       - name: Download packages/envoy's Go modules under the recovering fault on storage.googleapis.com
         id: recover-go-zips
-        if: *all
         continue-on-error: true
         # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
         # Fits: other work 7190 s (run 47242151038) leaves 160 min.
@@ -324,7 +319,6 @@ jobs:
           retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
       - name: What the Go module download did under the recovering fault on storage.googleapis.com
         id: report-recover-go-zips
-        if: *all
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#the-sites-lanes-arms-with-a-window-per-host
         # 150 + 140 + 20 = 310 s, as above.
@@ -728,7 +722,7 @@ jobs:
   # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
   # Hand-run proof lane; keeps its 282-minute limit (.github/ci-budgets.md#the-budgets-note).
   download-retry-images:
-    if: inputs.download_retry_images == 'true' && inputs.download_retry_scope != 'omp-payload'
+    if: inputs.download_retry_images == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 282
     env:
@@ -916,7 +910,7 @@ jobs:
   # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
   # Hand-run proof lane; keeps its 135-minute limit (.github/ci-budgets.md#the-budgets-note).
   download-retry-images-apk:
-    if: inputs.download_retry_images == 'true' && inputs.download_retry_scope != 'images-main' && inputs.download_retry_scope != 'omp-payload'
+    if: inputs.download_retry_images == 'true' && inputs.download_retry_scope != 'images-main'
     name: download-retry-images-${{ matrix.run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 135

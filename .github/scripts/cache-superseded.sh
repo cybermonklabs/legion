@@ -5,18 +5,11 @@
 # gomod-superseded run it, each in a job of its own so the token that may delete caches is in no
 # job that builds or analyses code (.github/ci-notes/ci-caches.md#the-refill-superseded-job).
 #
-#   commit <family>        refill-superseded: KEEP is the key a fill saved, the readers' key
-#                          followed by `-$SHA`. Deletes every entry of REF created before KEEP's
-#                          whose key is the readers' key or starts with it and a `-`.
+#   commit <family>        refill-superseded and bazel-superseded: KEEP is the key a fill saved,
+#                          the readers' key followed by `-$SHA`. Deletes every entry of REF created
+#                          before KEEP's whose key is the readers' key or starts with it and a `-`.
 #                          ci-caches.yaml's fills run one at a time, so no entry is newer and every
-#                          other one goes.
-#   commit-batch <prefix>  bazel-superseded: reads one readers' key (`<base>`) per line on stdin
-#                          (shared platform keys `bazel-repository-<os>-<arch>`, where the `-`
-#                          after `<arch>` separates platforms, and per-job keys
-#                          `bazel-disk-<os>-<arch>-[<job>]`, where brackets stop one job's key from
-#                          starting another's), lists every entry of REF under `<prefix>` in one
-#                          paginated call, and applies the commit-mode rule to each `<base>`
-#                          (keeping `<base>-$SHA`).
+#                          other one goes. <family> names the entries in the messages alone.
 #   hash <family>          envoy-infra-superseded and codeql.yaml's gomod-superseded: KEEP is a
 #                          key holding a 64-hex hash of module files. Deletes every other entry of
 #                          REF of the family whose key is KEEP but for that hash, whatever its age:
@@ -34,18 +27,17 @@
 #                          variant and dotted version. Deletes only other dotted versions
 #                          under the same prefix; a key of another shape is refused.
 #
-# KEEP is required except in commit-batch, which keeps <base>-$SHA for each input base.
+# KEEP is required.
 # REF names the ref being filled; build mode also deletes other refs' old build entries.
-# SHA names the fill's commit in commit, commit-batch and build modes; GH_TOKEN and GH_REPO are
-# for gh. Each single-family mode reads one list and deletes three entries at most,
+# SHA names the fill's commit in commit and build modes; GH_TOKEN and GH_REPO are
+# for gh. Each mode reads one list and deletes three entries at most,
 # through retry_fetch at 30 s an attempt and gh_wait_reset within the job and step limits.
 # Build mode also reads main's head and compares different build commits from that list through
 # the same ladders before selecting up to three safe deletions. A list holds at most 1000 entries,
 # KEEP included, so at most 999 commits need a comparison; no key is split or printed raw, only
 # a numeric id and a validated 40-hex build commit. An unreadable main head keeps every entry,
 # and an unreadable comparison keeps that entry.
-# commit-batch retains the Bazel fill's one paginated list and per-base supersession policy.
-# None is deleted unless the kept key (KEEP, or <base>-$SHA in commit-batch) is among REF's entries.
+# None is deleted unless KEEP is among REF's entries.
 set -euo pipefail
 # shellcheck source=.github/scripts/ci-retry.sh
 source "$(dirname "$0")/ci-retry.sh"
@@ -55,34 +47,20 @@ source "$(dirname "$0")/gh-read.sh"
 mode=${1:-}
 family=${2:-}
 case "$mode:$family" in
-  commit:?* | commit-batch:?* | hash:?* | version:?* | build:) ;;
+  commit:?* | hash:?* | version:?* | build:) ;;
   *)
-    echo "::error::usage: cache-superseded.sh commit|hash|version <family>, cache-superseded.sh commit-batch <prefix>, or cache-superseded.sh build" >&2
+    echo "::error::usage: cache-superseded.sh commit|hash|version <family>, or cache-superseded.sh build" >&2
     exit 2
     ;;
 esac
 : "${REF:?REF must name the ref whose new entry is kept}"
-if [ "$mode" != commit-batch ]; then
-  : "${KEEP:?KEEP must name the key the fill saved}"
-fi
+: "${KEEP:?KEEP must name the key the fill saved}"
 
-# delete <label> <reason>: deletes each numeric id read from stdin through gh_wait_reset.
-delete() {
-  while read -r id; do
-    if ! [[ $id =~ ^[0-9]+$ ]]; then
-      echo "::error::the cache list gave an id that is not a number, so nothing more is deleted"
-      exit 1
-    fi
-    echo "Deleting $1 entry $id, $2"
-    gh_wait_reset gh cache delete "$id"
-  done
-}
-
-# kept <entries> <label> [<keep>]: succeeds when the kept entry is present, warns and returns 1
-# when absent, and exits with jq's status when the list cannot be read. Defaults to KEEP.
+# kept <entries> <label>: succeeds when KEEP is among REF's entries, warns and returns 1 when it
+# is absent, and exits with jq's status when the list cannot be read.
 kept() {
-  local rc=0 keep=${3:-${KEEP:-}}
-  jq -e --arg keep "$keep" --arg ref "$REF" 'any(.[]; .key == $keep and .ref == $ref)' <<<"$1" >/dev/null || rc=$?
+  local rc=0
+  jq -e --arg keep "$KEEP" --arg ref "$REF" 'any(.[]; .key == $keep and .ref == $ref)' <<<"$1" >/dev/null || rc=$?
   if [ "$rc" -eq 0 ]; then
     return 0
   elif [ "$rc" -gt 1 ]; then
@@ -97,17 +75,6 @@ kept() {
 # created before KEEP's.
 INDEXED='(map(.key == $keep and .ref == $ref) | index(true)) as $kept | to_entries[] | .key as $at | .value'
 SUPERSEDED="$INDEXED"' | select(.ref == $ref and $at > $kept and (.key == $base or (.key | startswith($base + "-")))) | .id'
-
-# supersede <entries> <label> <base> <keep>: warns and returns 0 when <keep> is not among REF's
-# entries; otherwise deletes every entry of REF created before <keep> whose key is <base> or
-# starts with <base>-. Uses a real pipe into delete so pipefail catches a jq failure.
-supersede() {
-  local entries=$1 label=$2 base=$3 keep=$4
-  kept "$entries" "$label" "$keep" || return 0
-  jq -r --arg keep "$keep" --arg base "$base" --arg ref "$REF" \
-    "$SUPERSEDED" \
-    <<<"$entries" | delete "$label" "which the new entry supersedes"
-}
 
 # The finders, of which the mode's arm below names one in finder: each sets found to the ids of
 # the list in entries to delete, one per line in the list's order.
@@ -184,17 +151,6 @@ case "$mode" in
     select=$SUPERSEDED
     finder=find_selected
     why="which the new entry supersedes"
-    ;;
-  commit-batch)
-    : "${SHA:?SHA must name the commit the fill saved under}"
-    mapfile -t bases
-    [ "${#bases[@]}" -gt 0 ] || exit 0
-    entries=$(gh_wait_reset gh cache list --ref "$REF" --key "$family" --sort created_at --order desc --limit 1000 --json id,key,ref)
-    for base in "${bases[@]}"; do
-      [ -n "$base" ] || continue
-      supersede "$entries" "$base" "$base" "$base-$SHA"
-    done
-    exit 0
     ;;
   hash)
     base=$family-
