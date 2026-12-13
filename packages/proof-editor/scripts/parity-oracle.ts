@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 export const packages = [
@@ -60,4 +60,123 @@ export function patchState(at: Tree, patched: boolean): void {
       }
     }
   }
+}
+
+interface PackageManifest {
+  name: string;
+  version: string;
+  dependencies?: Record<string, string>;
+  optionalDependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+  peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+}
+
+export interface Dependency {
+  name: string;
+  version: string;
+  directory: string;
+  dependencies: Record<string, Dependency>;
+}
+
+function packageAt(name: string, from: string): string | undefined {
+  // Manifests need not be exported, and type-only dependencies have no runtime entry to resolve.
+  for (let directory = from; ; directory = dirname(directory)) {
+    const candidate = join(directory, "node_modules", name);
+    if (existsSync(join(candidate, "package.json"))) return realpathSync(candidate);
+    if (dirname(directory) === directory) return undefined;
+  }
+}
+
+export function dependencyTree(from: string): Record<string, Dependency> {
+  const seen = new Map<string, Dependency>();
+  const visit = (name: string, directory: string): Dependency => {
+    const existing = seen.get(directory);
+    if (existing) return existing;
+    const manifest = JSON.parse(
+      readFileSync(join(directory, "package.json"), "utf8")
+    ) as PackageManifest;
+    const node: Dependency = {
+      name,
+      version: manifest.version,
+      directory,
+      dependencies: {},
+    };
+    seen.set(directory, node);
+    const names = new Set([
+      ...Object.keys(manifest.dependencies ?? {}),
+      ...Object.keys(manifest.optionalDependencies ?? {}),
+      ...Object.keys(manifest.peerDependencies ?? {}),
+    ]);
+    for (const child of [...names].sort()) {
+      const childDirectory = packageAt(child, directory);
+      if (childDirectory) {
+        node.dependencies[child] = visit(child, childDirectory);
+      } else if (
+        !(child in (manifest.optionalDependencies ?? {})) &&
+        !manifest.peerDependenciesMeta?.[child]?.optional
+      ) {
+        throw new Error(`${name} cannot resolve dependency ${child}`);
+      }
+    }
+    return node;
+  };
+  const roots: Record<string, Dependency> = {};
+  for (const name of ["remark-parse", "remark-gfm", ...packages.map((one) => one.name)]) {
+    const directory = packageAt(name, from);
+    if (!directory) throw new Error(`cannot resolve parity dependency ${name} from ${from}`);
+    roots[name] = visit(name, directory);
+  }
+  return roots;
+}
+
+export function oracleManifest(roots: Record<string, Dependency>): string {
+  const dependencies: Record<string, string> = {};
+  const overrides: Record<string, string> = {};
+  const seen = new Set<Dependency>();
+  const visit = (node: Dependency): void => {
+    if (seen.has(node)) return;
+    seen.add(node);
+    for (const child of Object.values(node.dependencies)) {
+      const key = `${node.name}@${node.version}>${child.name}`;
+      const prior = overrides[key];
+      if (prior && prior !== child.version) {
+        throw new Error(`${key} resolves both ${prior} and ${child.version} in this workspace`);
+      }
+      overrides[key] = child.version;
+      visit(child);
+    }
+  };
+  for (const [name, node] of Object.entries(roots)) {
+    dependencies[name] = node.version;
+    overrides[name] = node.version;
+    visit(node);
+  }
+  return `${JSON.stringify(
+    { name: "proof-editor-parity-oracle", private: true, dependencies, overrides },
+    null,
+    2
+  )}\n`;
+}
+
+export function checkVersions(roots: Record<string, Dependency>, from: string): void {
+  const seen = new Map<Dependency, Set<string>>();
+  const visit = (node: Dependency, directory: string | undefined): void => {
+    if (!directory) {
+      throw new Error(`${node.name}: workspace ${node.version}, oracle missing`);
+    }
+    const actual = JSON.parse(
+      readFileSync(join(directory, "package.json"), "utf8")
+    ) as PackageManifest;
+    if (actual.version !== node.version || actual.name !== node.name) {
+      throw new Error(`${node.name}: workspace ${node.version}, oracle ${actual.version}`);
+    }
+    const checked = seen.get(node) ?? new Set<string>();
+    if (checked.has(directory)) return;
+    checked.add(directory);
+    seen.set(node, checked);
+    for (const [name, child] of Object.entries(node.dependencies)) {
+      visit(child, packageAt(name, directory));
+    }
+  };
+  for (const [name, node] of Object.entries(roots)) visit(node, packageAt(name, from));
 }
