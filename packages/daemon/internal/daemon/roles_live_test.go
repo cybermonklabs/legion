@@ -110,7 +110,7 @@ func TestRolesLive(t *testing.T) {
 	l.step("retro-rated", l.retroRated)
 	l.step("control-no-model", func() {
 		l.on(unmodelled)
-		l.giveDeploymentPlan("implementer", "prober")
+		l.givePlan(deploymentTaskText, "implementer", "prober")
 		l.walkProber()
 		l.stepRead(2, "prober", "testing", stepRecordsModel)
 	})
@@ -120,7 +120,7 @@ func TestRolesLive(t *testing.T) {
 			l.forgetAllBut(refused)
 		})
 		l.on(refused)
-		status, body := l.registerPlan(l.document("plan.md", deploymentPlanOf("implementer", "checker")), 1)
+		status, body := l.registerPlan(l.document("plan.md", planOf(deploymentTaskText, "implementer", "checker")), 1)
 		if status != http.StatusConflict || !strings.Contains(body, "PLAN_REFUSED") || !strings.Contains(body, "checker") {
 			t.Fatalf("control: register_plan of `implementer checker` with checker out of the settings = %d %s, want 409 PLAN_REFUSED naming checker", status, body)
 		}
@@ -194,7 +194,7 @@ func roleNames(roles []config.Role) []claim.Role {
 func (l *rolesLive) planRegistered() {
 	t := l.t
 	t.Helper()
-	plan := l.document("plan.md", deploymentPlanOf("implementer", "checker"))
+	plan := l.document("plan.md", planOf(deploymentTaskText, "implementer", "checker"))
 	status, body := l.registerPlan(plan, 1)
 	if status != http.StatusOK {
 		t.Fatalf("register_plan of %s version 1 = %d %s, want 200", plan, status, body)

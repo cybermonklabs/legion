@@ -96,7 +96,7 @@ const roleTwiceThirdHead = "7c0ffee1a2b3c4d5e6f708192a3b4c5d6e7f8091"
 func (r *ownerStepsRig) walkRoleTwice() []stepRecordRead {
 	t := r.t
 	t.Helper()
-	r.givePlan(roleTwicePlan...)
+	r.givePlan(ownerStepsTaskText, roleTwicePlan...)
 	r.openGate(phase.Implementing)
 	r.github.open("legion/"+r.key, r.number)
 	implementer := r.worker(claim.RoleImplementer)
@@ -171,7 +171,7 @@ func TestASecondAgentOfOneRoleRunsInASessionOfItsOwn(t *testing.T) {
 func (r *ownerStepsRig) walkSecondAgent(steps []string) []stepRecordRead {
 	t := r.t
 	t.Helper()
-	r.givePlan(steps...)
+	r.givePlan(ownerStepsTaskText, steps...)
 	r.openGate(phase.Implementing)
 	r.github.open("legion/"+r.key, r.number)
 	implementer := r.worker(claim.RoleImplementer)
@@ -266,7 +266,7 @@ func TestOneKeyIsOneSessionAcrossTwoRoles(t *testing.T) {
 
 func (r *ownerStepsRig) walkOneKey(steps []string, keyed bool) []stepRecordRead {
 	r.t.Helper()
-	r.givePlan(steps...)
+	r.givePlan(ownerStepsTaskText, steps...)
 	r.openGate(phase.Implementing)
 	r.github.open("legion/"+r.key, r.number)
 	implementer := r.worker(claim.RoleImplementer)
@@ -315,7 +315,7 @@ func oneKeyHolds(r *ownerStepsRig, steps []stepRecordRead, keyed bool) error {
 
 func (r *ownerStepsRig) walkKeyB() []stepRecordRead {
 	r.t.Helper()
-	r.givePlan(roleTwiceKeyBPlan...)
+	r.givePlan(ownerStepsTaskText, roleTwiceKeyBPlan...)
 	r.openGate(phase.Implementing)
 	r.github.open("legion/"+r.key, r.number)
 	implementer := r.worker(claim.RoleImplementer)
@@ -362,7 +362,7 @@ func keyBHolds(r *ownerStepsRig, records []stepRecordRead) error {
 func TestAKeyedAgentReturnsToItsFirstStepInItsSession(t *testing.T) {
 	t.Parallel()
 	r := newAgentsRig(t)
-	r.givePlan(oneKeyPlan...)
+	r.givePlan(ownerStepsTaskText, oneKeyPlan...)
 	r.openGate(phase.Implementing)
 	r.github.open("legion/"+r.key, r.number)
 	agent := r.worker(claim.RoleImplementer)
@@ -423,7 +423,7 @@ func (r *stepRecordsRig) latestStepRun(position int) record.Run {
 func TestAnIssueThatRanUnderTheReleaseBeforeKeepsItsClaims(t *testing.T) {
 	t.Parallel()
 	r := newAgentsRig(t)
-	r.givePlan("implementer", "reviewer")
+	r.givePlan(ownerStepsTaskText, "implementer", "reviewer")
 	r.openGate(phase.Implementing)
 	r.github.open("legion/"+r.key, r.number)
 	r.work(claim.RoleImplementer, "implement", implementCompletion, phase.Reviewing)
@@ -447,7 +447,7 @@ func TestAnIssueThatRanUnderTheReleaseBeforeKeepsItsClaims(t *testing.T) {
 func TestAnIssueThatRanBeforeTheStepKeyKeepsItsRows(t *testing.T) {
 	t.Parallel()
 	r := newAgentsRig(t)
-	r.givePlan(oneKeyPlan...)
+	r.givePlan(ownerStepsTaskText, oneKeyPlan...)
 	r.openGate(phase.Implementing)
 	r.github.open("legion/"+r.key, r.number)
 	agent := r.worker(claim.RoleImplementer)
@@ -577,7 +577,7 @@ func newCredentialAgentsRig(t *testing.T, project config.Project) (*ownerStepsRi
 
 func (r *ownerStepsRig) walkThreeRoles() (*stepClaimant, int) {
 	r.t.Helper()
-	r.givePlan("implementer:a", "tester:a", "reviewer:a")
+	r.givePlan(ownerStepsTaskText, "implementer:a", "tester:a", "reviewer:a")
 	r.openGate(phase.Implementing)
 	r.github.open("legion/"+r.key, r.number)
 	agent := r.worker(claim.RoleImplementer)

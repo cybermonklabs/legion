@@ -360,7 +360,7 @@ func (l *issueBranchAfterMergeLive) nextChange() {
 // no issue_branch row of the issue unfinished in the outbox. It answers the implementer.
 func (l *issueBranchAfterMergeLive) startTask() *stepClaimant {
 	l.t.Helper()
-	l.givePlan(afterMergePlan...)
+	l.givePlan(ownerStepsTaskText, afterMergePlan...)
 	l.openGate(phase.Implementing)
 	implementer := l.worker(claim.RoleImplementer)
 	implementer.take()

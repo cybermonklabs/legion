@@ -56,7 +56,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			child := r.childInBacklog()
 			var given *record.StoredPlan
 			if tc.given {
-				artifact := r.documentOf(child, "plan.md", planOf("implementer", "reviewer"))
+				artifact := r.documentOf(child, "plan.md", planOf(ownerStepsTaskText, "implementer", "reviewer"))
 				if status, body := r.registerPlanOf(child, artifact, 1); status != http.StatusOK {
 					t.Fatalf("register_plan of %s's plan = %d %s, want 200", child, status, body)
 				}
@@ -66,7 +66,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 					t.Fatalf("the plan of %s at generation 0 = %+v, want version 1 of %s given by %s", child, given, artifact, architect)
 				}
 			}
-			r.givePlan("implementer", "reviewer")
+			r.givePlan(ownerStepsTaskText, "implementer", "reviewer")
 			r.openGate(phase.Implementing)
 			r.walkSteps([]string{"implementer", "reviewer"})
 			r.waitPhaseOf(root, phase.Verifying)

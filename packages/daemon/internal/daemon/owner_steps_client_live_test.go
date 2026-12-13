@@ -130,7 +130,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	var architectRegistered clientOutcome
 	l.check("control-client-plan-version-absent", func() {
 		l.on(planned)
-		plan = l.document("plan.md", planOf(clientPlan...))
+		plan = l.document("plan.md", planOf(ownerStepsTaskText, clientPlan...))
 		outcome := l.client(l.root, l.worker(claim.RoleArchitect), "register_plan", map[string]any{"issue": planned, "artifactId": plan, "version": 2}, nil)
 		l.note("register_plan of version 2, which Dispatch does not hold, with the architect's grant: %s", outcome)
 		err := planTaken(outcome, clientPlan)
@@ -191,7 +191,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	var taken clientOutcome
 	l.check("control-client-return-to-refused", func() {
 		l.on(returnRefused)
-		l.givePlan(clientPlan...)
+		l.givePlan(ownerStepsTaskText, clientPlan...)
 		l.openGate(phase.Implementing)
 		l.runStep("implementer", answerPass, phase.Testing)
 		tester := l.worker(claim.RoleTester)
@@ -228,7 +228,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	// holdReason with the one value `escalated` and must carry no hold reason that contract added.
 	l.check("older-client-reads", func() {
 		l.on(older)
-		l.givePlan(clientPlan...)
+		l.givePlan(ownerStepsTaskText, clientPlan...)
 		l.openGate(phase.Implementing)
 		l.runStep("implementer", answerPass, phase.Testing)
 		tester := l.worker(claim.RoleTester)
@@ -285,7 +285,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	// stopped task's report refused TASK_STOPPED, whose control is the pass just taken.
 	l.check("client-stop-task", func() {
 		l.on(stopped)
-		l.givePlan(clientPlan...)
+		l.givePlan(ownerStepsTaskText, clientPlan...)
 		l.openGate(phase.Implementing)
 		l.runStep("implementer", answerPass, phase.Testing)
 		l.worker(claim.RoleTester).take()

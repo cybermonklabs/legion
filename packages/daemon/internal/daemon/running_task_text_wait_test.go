@@ -216,7 +216,7 @@ func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	implementer := r.worker(claim.RoleImplementer)
 	holdsText(t, "implementer", takeText(implementer), one, two)
 	r.on(holding)
-	r.givePlan("implementer")
+	r.givePlan(ownerStepsTaskText, "implementer")
 	r.openGate(phase.Implementing)
 	holder := r.worker(claim.RoleImplementer)
 	holder.take()

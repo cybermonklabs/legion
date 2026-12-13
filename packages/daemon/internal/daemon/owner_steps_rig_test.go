@@ -162,10 +162,14 @@ func (r *ownerStepsRig) title() string {
 	return ""
 }
 
-// planOf is the text of a plan.md with one task a whose steps attribute names steps, or names none
-// for no steps.
-func planOf(steps ...string) string {
-	return ":::plan_task{#a steps=\"" + strings.Join(steps, " ") + "\"}\nMake the change the issue asks for.\n:::\n"
+// ownerStepsTaskText is the text of task a in a plan the owner's rig gives when the test asks for
+// no text of its own.
+const ownerStepsTaskText = "Make the change the issue asks for."
+
+// planOf is the text of a plan.md with one task a whose text is text and whose steps attribute
+// names steps, or names none for no steps.
+func planOf(text string, steps ...string) string {
+	return ":::plan_task{#a steps=\"" + strings.Join(steps, " ") + "\"}\n" + text + "\n:::\n"
 }
 
 // document uploads markdown as the document name onto the walk's issue (documentOf).
@@ -207,11 +211,12 @@ func (r *ownerStepsRig) registerPlanOf(issue, artifact string, version int) (int
 	return status, string(body)
 }
 
-// givePlan writes plan.md on the walk's issue with one task a naming steps (planOf) and has its
-// architect give version 1 of it, which the daemon must take.
-func (r *ownerStepsRig) givePlan(steps ...string) string {
+// givePlan writes plan.md on the walk's issue with one task a whose text is text and whose steps
+// attribute names steps (planOf), and has its architect give version 1 of it, which the daemon
+// must take.
+func (r *ownerStepsRig) givePlan(text string, steps ...string) string {
 	r.t.Helper()
-	artifact := r.document("plan.md", planOf(steps...))
+	artifact := r.document("plan.md", planOf(text, steps...))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		r.t.Fatalf("register_plan of %s's plan %q = %d %s, want 200", r.key, strings.Join(steps, " "), status, body)
 	}

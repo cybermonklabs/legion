@@ -78,7 +78,7 @@ func (m *restartedStepStartsMismatch) Error() string {
 func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 	t := r.t
 	t.Helper()
-	r.givePlan("implementer", "reviewer")
+	r.givePlan(ownerStepsTaskText, "implementer", "reviewer")
 	r.openGate(phase.Implementing)
 	implementer := r.worker(claim.RoleImplementer)
 	implementer.take()
@@ -249,7 +249,7 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 func (r *ownerStepsRig) stopAtTesting() string {
 	t := r.t
 	t.Helper()
-	r.givePlan("implementer", "tester")
+	r.givePlan(ownerStepsTaskText, "implementer", "tester")
 	r.openGate(phase.Implementing)
 	r.runStep("implementer", answerPass, phase.Testing)
 	tester := r.worker(claim.RoleTester)
@@ -276,7 +276,7 @@ func (r *ownerStepsRig) stopAtTesting() string {
 // it before its retro. It answers the issue's key.
 func (r *ownerStepsRig) holdForChildren() string {
 	r.t.Helper()
-	r.givePlan("implementer", "reviewer")
+	r.givePlan(ownerStepsTaskText, "implementer", "reviewer")
 	r.openGate(phase.Implementing)
 	r.seedChildInReviewing()
 	r.runStep("implementer", answerPass, phase.Reviewing)

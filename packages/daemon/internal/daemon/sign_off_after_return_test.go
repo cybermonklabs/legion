@@ -29,7 +29,7 @@ import (
 func TestTheSecondSignOffAtTheSameHeadAfterAReturnReachesMerging(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
-	r.givePlan("implementer", "tester", "acceptance:owner")
+	r.givePlan(ownerStepsTaskText, "implementer", "tester", "acceptance:owner")
 	r.openGate(phase.Implementing)
 
 	// headCovered fails the test unless an ancestry read covered task a's head at stepRecordsHead,

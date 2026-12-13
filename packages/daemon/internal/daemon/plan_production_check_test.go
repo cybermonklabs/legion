@@ -35,7 +35,7 @@ func TestAProductionCheckFollowsAPlan(t *testing.T) {
 	t.Run("a plan with a tester and a plan with none", func(t *testing.T) {
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2,
 			config.Project{ProductionCheck: claim.RoleTester})
-		r.givePlan("implementer", "tester")
+		r.givePlan(ownerStepsTaskText, "implementer", "tester")
 		r.openGate(phase.Implementing)
 		r.walkSteps([]string{"implementer", "tester"})
 		tester := r.worker(claim.RoleTester)
@@ -47,7 +47,7 @@ func TestAProductionCheckFollowsAPlan(t *testing.T) {
 		r.reportLook(tester, opened, lookID)
 
 		r.on(r.issues[1].key)
-		r.givePlan("implementer")
+		r.givePlan(ownerStepsTaskText, "implementer")
 		r.openGate(phase.Implementing)
 		r.walkSteps([]string{"implementer"})
 		fresh := r.worker(claim.RoleTester)
@@ -60,7 +60,7 @@ func TestAProductionCheckFollowsAPlan(t *testing.T) {
 
 	t.Run("control: production_check off opens none", func(t *testing.T) {
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
-		r.givePlan("implementer", "tester")
+		r.givePlan(ownerStepsTaskText, "implementer", "tester")
 		r.openGate(phase.Implementing)
 		r.walkSteps([]string{"implementer", "tester"})
 		for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {

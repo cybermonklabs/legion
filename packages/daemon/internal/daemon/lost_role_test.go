@@ -50,7 +50,7 @@ func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
 	running, waiting, byDefault := r.issues[0].key, r.issues[1].key, r.issues[2].key
 
 	r.on(running)
-	r.giveDeploymentPlan("implementer", "checker")
+	r.givePlan(deploymentTaskText, "implementer", "checker")
 	if first := r.firstStep(); first != phase.Implementing {
 		t.Fatalf("%s, given `implementer checker`, opened its gate at %s, want implementing", running, first)
 	}
@@ -58,7 +58,7 @@ func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
 	r.worker(deploymentChecker).take()
 
 	r.on(waiting)
-	r.giveDeploymentPlan("implementer", "checker")
+	r.givePlan(deploymentTaskText, "implementer", "checker")
 	if first := r.firstStep(); first != phase.Implementing {
 		t.Fatalf("%s, given `implementer checker`, opened its gate at %s, want implementing", waiting, first)
 	}

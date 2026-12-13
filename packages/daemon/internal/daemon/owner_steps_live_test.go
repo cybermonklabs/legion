@@ -116,7 +116,7 @@ func TestOwnerStepsLive(t *testing.T) {
 	})
 	l.check("walk-any-order", func() {
 		l.on(anyOrder)
-		l.givePlan(ownerStepsAnyOrder...)
+		l.givePlan(ownerStepsTaskText, ownerStepsAnyOrder...)
 		l.openGate(phase.Implementing)
 		l.walkSteps(ownerStepsAnyOrder)
 		if err := l.launchedInOrder([]claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}); err != nil {
@@ -168,7 +168,7 @@ func (l *ownerStepsLive) planWritten(steps []string) string {
 	t.Helper()
 	owner := l.worker(claim.RoleArchitect)
 	shell := cliShell{t: t, dir: l.reads.cliHome, session: owner.session, base: l.dispatch.base, token: l.dispatch.token}
-	out, code := shell.bun(nil, dispatchCLI(l.reads.root), "artifact", "--issue", l.key, "--name", "plan.md", "--content", planOf(steps...))
+	out, code := shell.bun(nil, dispatchCLI(l.reads.root), "artifact", "--issue", l.key, "--name", "plan.md", "--content", planOf(ownerStepsTaskText, steps...))
 	printed := string(out.stdout) + string(out.stderr)
 	if code != 0 {
 		t.Fatalf("`dispatch artifact --issue %s --name plan.md` as the owner's session %s exited %d: %s", l.key, owner.session, code, printed)
@@ -384,7 +384,7 @@ func (l *ownerStepsLive) defaultRowsHold() error {
 func (l *ownerStepsLive) refused() {
 	t := l.t
 	t.Helper()
-	plan := l.document("checker-plan.md", planOf("implementer", "checker"))
+	plan := l.document("checker-plan.md", planOf(ownerStepsTaskText, "implementer", "checker"))
 	status, body := l.registerPlan(plan, 1)
 	var refusal api.PlanRefusal
 	if status == http.StatusConflict {
@@ -407,7 +407,7 @@ func (l *ownerStepsLive) refused() {
 func (l *ownerStepsLive) noPlanRows() {
 	t := l.t
 	t.Helper()
-	l.givePlan(ownerStepsPlan...)
+	l.givePlan(ownerStepsTaskText, ownerStepsPlan...)
 	l.deletePlanRows()
 	l.note("gave %s the plan %v and deleted its rows from plan_steps, plan_tasks and issue_plans before its gate opened", l.key, ownerStepsPlan)
 	err := l.ownersPlanWalked(ownerStepsPlan)

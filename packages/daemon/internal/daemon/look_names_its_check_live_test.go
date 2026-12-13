@@ -57,7 +57,7 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 		}
 		return issue
 	}
-	l.givePlan("implementer", "tester")
+	l.givePlan(ownerStepsTaskText, "implementer", "tester")
 	l.openGate(phase.Implementing)
 	l.walkSteps([]string{"implementer", "tester"})
 	tester := l.worker(claim.RoleTester)

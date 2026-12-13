@@ -101,7 +101,7 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 	})
 
 	r.on(checked)
-	r.giveDeploymentPlan("implementer", "checker")
+	r.givePlan(deploymentTaskText, "implementer", "checker")
 	if err := r.walkImplementerChecker(); err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 	})
 
 	r.on(reordered)
-	r.giveDeploymentPlan("implementer", "reviewer", "tester")
+	r.givePlan(deploymentTaskText, "implementer", "reviewer", "tester")
 	if first := r.firstStep(); first != phase.Implementing {
 		t.Fatalf("%s, given `implementer reviewer tester`, opened its gate at %s, want implementing", reordered, first)
 	}
@@ -133,7 +133,7 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 
 	t.Run("control 1: a role with no model", func(t *testing.T) {
 		r.on(unmodelled)
-		r.giveDeploymentPlan("implementer", "prober")
+		r.givePlan(deploymentTaskText, "implementer", "prober")
 		if first := r.firstStep(); first != phase.Implementing {
 			t.Fatalf("%s, given `implementer prober`, opened its gate at %s, want implementing", unmodelled, first)
 		}
@@ -157,7 +157,7 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 
 	t.Run("control 2: the plan rows deleted before the gate opens", func(t *testing.T) {
 		r.on(rowsDeleted)
-		r.giveDeploymentPlan("implementer", "checker")
+		r.givePlan(deploymentTaskText, "implementer", "checker")
 		r.deletePlanRows()
 		err := r.walkImplementerChecker()
 		if want := rowsDeleted + "'s gate opened and its first step is planning"; err == nil || !strings.Contains(err.Error(), want) {
@@ -174,7 +174,7 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 			r.forgetAllBut(rowsDeleted, refused)
 		})
 		r.on(refused)
-		status, body := r.registerPlan(r.document("plan.md", deploymentPlanOf("implementer", "checker")), 1)
+		status, body := r.registerPlan(r.document("plan.md", planOf(deploymentTaskText, "implementer", "checker")), 1)
 		if status != http.StatusConflict || !strings.Contains(body, "PLAN_REFUSED") || !strings.Contains(body, "checker") {
 			t.Fatalf("register_plan of `implementer checker` with checker out of the settings = %d %s, want 409 PLAN_REFUSED naming checker", status, body)
 		}
@@ -424,22 +424,6 @@ func deploymentRoles(t *testing.T) []config.Role {
 	return []config.Role{
 		{Name: deploymentChecker, Type: "testing", PromptFile: write("checker.md", deploymentCheckerPrompt), Model: deploymentCheckerModel, GitHubApp: config.RoleAppReview},
 		{Name: deploymentProber, Type: "testing", PromptFile: write("prober.md", "You are the prober of this deployment: probe the change and report pass or fail."), GitHubApp: config.RoleAppReview},
-	}
-}
-
-// deploymentPlanOf is the text of a plan.md with one task a, whose steps attribute names steps and
-// whose text is deploymentTaskText.
-func deploymentPlanOf(steps ...string) string {
-	return ":::plan_task{#a steps=\"" + strings.Join(steps, " ") + "\"}\n" + deploymentTaskText + "\n:::\n"
-}
-
-// giveDeploymentPlan writes plan.md on the walk's issue with one task a naming steps
-// (deploymentPlanOf), whose text the checker's task must hold (walkImplementerChecker), and has its
-// architect give version 1 of it, which the daemon must take.
-func (r *ownerStepsRig) giveDeploymentPlan(steps ...string) {
-	r.t.Helper()
-	if status, body := r.registerPlan(r.document("plan.md", deploymentPlanOf(steps...)), 1); status != http.StatusOK {
-		r.t.Fatalf("register_plan of %s's plan %q = %d %s, want 200", r.key, strings.Join(steps, " "), status, body)
 	}
 }
 

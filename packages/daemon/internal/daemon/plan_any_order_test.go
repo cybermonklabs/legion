@@ -42,7 +42,7 @@ func TestAPlanInAnyOrderRunsToDone(t *testing.T) {
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
 	walked, control := r.issues[0].key, r.issues[1].key
 	order := []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}
-	r.givePlan("implementer", "reviewer", "tester")
+	r.givePlan(ownerStepsTaskText, "implementer", "reviewer", "tester")
 	r.openGate(phase.Implementing)
 	r.runStep("implementer", answerPass, phase.Reviewing)
 	r.runStep("reviewer", answerPass, phase.Testing)
@@ -57,7 +57,7 @@ func TestAPlanInAnyOrderRunsToDone(t *testing.T) {
 	}
 
 	r.on(control)
-	r.givePlan("implementer", "tester", "reviewer")
+	r.givePlan(ownerStepsTaskText, "implementer", "tester", "reviewer")
 	r.openGate(phase.Implementing)
 	r.walkSteps([]string{"implementer", "tester", "reviewer"})
 	err := r.launchedInOrder(order)
@@ -128,7 +128,7 @@ func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 	r.testerFirstRefused()
 
-	r.givePlan("implementer", "planner")
+	r.givePlan(ownerStepsTaskText, "implementer", "planner")
 	r.openGate(phase.Implementing)
 	implementer := r.worker(claim.RoleImplementer)
 	implementer.take()
@@ -160,7 +160,7 @@ const testerFirstReason = "step 1 of task a names tester, and no step before it 
 func (r *ownerStepsRig) testerFirstRefused() string {
 	t := r.t
 	t.Helper()
-	status, body := r.registerPlan(r.document("tester-first.md", planOf("tester", "implementer")), 1)
+	status, body := r.registerPlan(r.document("tester-first.md", planOf(ownerStepsTaskText, "tester", "implementer")), 1)
 	var refusal api.PlanRefusal
 	if status == http.StatusConflict {
 		if err := json.Unmarshal([]byte(body), &refusal); err != nil {

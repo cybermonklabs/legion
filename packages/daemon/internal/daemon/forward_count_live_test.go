@@ -419,7 +419,7 @@ func (l *forwardCountLive) walk(r *ownerStepsRig, issue string, steps ...string)
 	t := l.t
 	t.Helper()
 	r.on(issue)
-	r.givePlan(steps...)
+	r.givePlan(ownerStepsTaskText, steps...)
 	r.openGate(stepPhase(t, steps[0]))
 	r.walkTodaysLine()
 	for place, step := range steps {
