@@ -166,10 +166,11 @@ func ForMergedPullRequest(repo string, number int, base string) Scope {
 // request's tree, or LGT03 where it is not recorded. Where its issue stands in reviewing, the
 // approval's move out of reviewing binds the issue's slot past the review and admission restores
 // it in the same fact (admit's SettleFact): an admission grant, which reads the project's live
-// issues and writes its slots, so the take answers ErrConditionFailed before it takes anything and
-// the write runs again exclusive, its handlers once. An issue that enters reviewing after that read
-// and before the take is caught where admission reads: its project read is refused under the tree
-// scope, and the write runs again exclusive.
+// issues and writes its slots. The take reads that before it takes anything, as a hint, and where
+// the issue stands in reviewing answers ErrSlotOwed, so the write begins exclusive with the start
+// reason SlotOwed, its handlers once. Where it does not, the take reads it again under the tree's
+// key, and where a fact that committed between the two reads moved the issue to reviewing, ends the
+// shared attempt with no write (ErrConditionFailed): the write runs again exclusive.
 func ForApproval(repo string, number int) Scope {
 	ref := PullRequestRef{Repo: repo, Number: number}
 	return Scope{Kind: KindTrees, PullRequests: []PullRequestRef{ref}, Approval: &ref}
@@ -357,11 +358,14 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 		return err
 	}
 	if scope.Approval != nil && h.taken == nil {
-		if grant, err := approvalOwesSlot(ctx, tx, *scope.Approval); err != nil || grant {
-			if err != nil {
-				return err
-			}
-			return ErrConditionFailed
+		// The read before the take is a hint of where the approval begins (ErrSlotOwed); the read
+		// after the take decides.
+		grant, err := approvalOwesSlot(ctx, tx, *scope.Approval)
+		if err != nil {
+			return err
+		}
+		if grant {
+			return ErrSlotOwed
 		}
 	}
 	if len(scope.Sessions) != 0 {
@@ -444,7 +448,23 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	}
 	h.taken = &hold{kind: scope.Kind, roots: roots, issueKeys: scope.IssueKeys, projects: projects, base: scope.Base, unfenced: scope.unfenced}
 	startFlight(scope.Kind, roots)
-	return runAfterTake(ctx, scope, roots)
+	if err := runAfterTake(ctx, scope, roots); err != nil {
+		return err
+	}
+	if scope.Approval != nil && scope.Kind == KindTrees {
+		// A fact that committed between the read before the take and the take may have moved the
+		// issue to reviewing: read again under the key, and end the shared attempt with no write
+		// where the approval now owes the slot (INFRA-6726's architect,
+		// dispatch://INFRA-9065/comment/7942f69a-04c3-4723-ae43-64c0efc56337).
+		grant, err := approvalOwesSlot(ctx, tx, *scope.Approval)
+		if err != nil {
+			return err
+		}
+		if grant {
+			return ErrConditionFailed
+		}
+	}
+	return nil
 }
 
 // approvalOwesSlot is whether an approval of pull request ref owes its issue's slot: the pull
@@ -782,7 +802,10 @@ func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
 	if scope.Kind == KindExclusive || attempt >= MaxAttempts {
 		return Scope{}, "", false
 	}
-	if errors.Is(err, ErrConditionFailed) {
+	// An approval's ErrSlotOwed after its first attempt (one that a placement or deadlock retry
+	// tried again) is no start: its issue moved to reviewing between attempts, as a stale read before
+	// the take finds it under the key (ErrConditionFailed).
+	if errors.Is(err, ErrConditionFailed) || errors.Is(err, ErrSlotOwed) {
 		return ExclusiveOf(scope.Projects...), "condition", true
 	}
 	if errors.Is(err, ErrNeedsExclusive) {
