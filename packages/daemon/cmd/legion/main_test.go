@@ -30,6 +30,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -82,12 +84,24 @@ const noRoleState = "/nonexistent/legion-test-names-no-role-state"
 
 // noPrepushList and noPrepushCheck are the push step's trusted list (prepushRepositoriesFile) and
 // script (prepushCheckPath) of every in-process test and every run of this binary as `legion`
-// (TestMain), and of every `legion` these tests build (legionLinkFlags): paths with no directory,
-// so no such run reads the pod's real /var/run/legion/gh/prepush-repositories.txt or execs the
-// image's /opt/legion/githooks/prepush-check, which a pod that ships them holds.
+// (TestMain) that names no list and step of its test's own (testPrepushListEnv,
+// testPrepushCheckEnv), and of every `legion` these tests build (legionLinkFlags): paths with no
+// directory, so no such run reads the pod's real /var/run/legion/gh/prepush-repositories.txt or
+// runs the image's /opt/legion/githooks/prepush-check, which a pod that ships them holds.
 const (
 	noPrepushList  = "/nonexistent/legion-test-names-no-prepush-repositories.txt"
 	noPrepushCheck = "/nonexistent/legion-test-names-no-prepush-check"
+)
+
+// testPrepushListEnv and testPrepushCheckEnv name, to this package's test binary run as `legion`
+// (TestMain), a test's own trusted list and push step: the one way a test here gives a run of
+// `legion` a list or a step of its own, since no build of `legion` these tests make links any but
+// noPrepushList and noPrepushCheck (legionLinkFlags). Each is read on its own, so a test that
+// names one of the two gets that one, and the other stays noPrepushList or noPrepushCheck. Only
+// this test binary reads the variables; the legion binary moves neither path but at link time.
+const (
+	testPrepushListEnv  = "LEGION_TEST_PREPUSH_LIST"
+	testPrepushCheckEnv = "LEGION_TEST_PREPUSH_CHECK"
 )
 
 // builtPrepushRepositoriesFile and builtPrepushCheckPath are prepushRepositoriesFile and
@@ -181,9 +195,17 @@ func TestMain(m *testing.M) {
 		} else {
 			ghRoleStateBase = noRoleState
 		}
-		// No run as `legion` reads the pod's trusted list or execs the image's push step
-		// (noPrepushList, noPrepushCheck). The legion binary moves neither but at link time.
+		// No run as `legion` reads the pod's trusted list or runs the image's push step
+		// (noPrepushList, noPrepushCheck); a test that names a list or a step of its own
+		// (testPrepushListEnv, testPrepushCheckEnv) gets each one it names. The legion binary moves
+		// neither but at link time.
 		prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
+		if list := os.Getenv(testPrepushListEnv); list != "" {
+			prepushRepositoriesFile = list
+		}
+		if step := os.Getenv(testPrepushCheckEnv); step != "" {
+			prepushCheckPath = step
+		}
 		// A test's bounds of the jj step, of its words of ids and of the push's command, low
 		// enough that a push of a few commits reaches them. Only this test binary reads the
 		// variables; the legion binary has no such hook, and its bounds stay 100,000 and
@@ -408,10 +430,10 @@ func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	ghRoleStateBase = roleStateDir
 	// The push step's trusted list and script of every in-process test are the paths of no
 	// directory a run as `legion` takes (noPrepushList, noPrepushCheck), so no test reads the pod's
-	// real /var/run/legion/gh/prepush-repositories.txt or execs the image's
-	// /opt/legion/githooks/prepush-check, whose exec would replace this process. A test that needs
-	// either sets it itself (TestTheListReaderReadsOnlyTheFixedPath), or builds a `legion` that
-	// links its own (prepushLegion).
+	// real /var/run/legion/gh/prepush-repositories.txt or runs the image's
+	// /opt/legion/githooks/prepush-check as a child of this process. A test that needs either sets
+	// it itself (TestTheListReaderReadsOnlyTheFixedPath), or names its own to a run of this binary
+	// as `legion` (testPrepushListEnv, testPrepushCheckEnv).
 	prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
 	return m.Run()
 }
@@ -423,6 +445,18 @@ func legionState(t *testing.T) string {
 	home := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", home)
 	return registry.Path(nil, home)
+}
+
+// leadPathWithLauncherDir puts the launcher directory under stateDir first on this process's
+// PATH, as an operator's daemon unit does: a boot under `runtime: tmux` and `legion config check`
+// both refuse a PATH that does not lead with it (daemon's readTmux, tmux.CheckLauncherFirst), so
+// every test here that writes a tmux legion.yaml leads its own PATH with the directory that file
+// names. The machine's own PATH follows, so what a check resolves on it — the Oh My Pi
+// invocation, gh, git, jj, tmux — is what the machine has. It sets an environment variable of
+// the whole process, so a test that reaches it is not parallel.
+func leadPathWithLauncherDir(t *testing.T, stateDir string) {
+	t.Helper()
+	t.Setenv("PATH", workerbin.LauncherDir(stateDir)+string(filepath.ListSeparator)+os.Getenv("PATH"))
 }
 
 // legionConfig writes a configuration whose Postgres is deliberately unreachable: every test
@@ -1032,8 +1066,9 @@ func workflowConfig(t *testing.T, port int, extra string) (path, marker string) 
 	t.Setenv("LEGION_OMP_PATH", omp)
 	t.Setenv("LEGION_GH_PATH", omp)
 	dir := t.TempDir()
+	leadPathWithLauncherDir(t, filepath.Join(dir, "state"))
 	marker = filepath.Join(dir, "private-key-command-ran")
-	command := "touch " + marker + "; exit 1"
+	command := "touch " + shellprefix.Literal(marker) + "; exit 1"
 	body := fmt.Sprintf(`project: DEMO
 port: %d
 postgres_dsn: postgres://legion:legion@127.0.0.1:1/legion
@@ -1093,11 +1128,14 @@ func deploysIgnoredLine(key string) string {
 // demoProjectLines are the two lines of the one DEMO project workflowConfig and
 // kubernetesCheckConfig declare, which names neither `production_check` nor `default_steps`
 // (TestConfigCheckPrintsEachProjectsProductionCheck,
-// TestConfigCheckPrintsEachProjectsDefaultSteps); demoCheckConfigOK is them after the OK
-// line, which is what every check here prints before its first capability line.
+// TestConfigCheckPrintsEachProjectsDefaultSteps); modelsNoneLine is the line that follows the
+// project lines of a file that lists no `models`; demoCheckConfigOK is them after the OK line,
+// which is what every check here prints before its first capability line.
 var demoProjectLines = projectLines("DEMO")
 
-var demoCheckConfigOK = "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines
+const modelsNoneLine = "models: none\n"
+
+var demoCheckConfigOK = "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines + modelsNoneLine
 
 // tmuxCheckKeys are the top-level keys of a tmux legion.yaml `legion config check`
 // passes: the Stage 1 keys, the operator bearer and the github_apps a file with projects must
@@ -1166,6 +1204,7 @@ func projectsConfig(t *testing.T, projects string) string {
 	t.Setenv("LEGION_GH_PATH", omp)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "legion.yaml")
+	leadPathWithLauncherDir(t, filepath.Join(dir, "state"))
 	body := fmt.Sprintf("state_dir: %s\n%s%s", filepath.Join(dir, "state"), tmuxCheckKeys, projects)
 	for name, contents := range map[string]string{path: body, filepath.Join(dir, "operator-token"): "operator-token\n"} {
 		if err := os.WriteFile(name, []byte(contents), 0o600); err != nil {
@@ -1195,9 +1234,89 @@ func TestConfigCheckWarnsForEveryProjectThatStillSetsDeploys(t *testing.T) {
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" + deploysIgnoredLine("DEMO") + deploysIgnoredLine("OTHER") +
-		demoProjectLines + projectLines("OTHER") + tmuxCapabilityGaps + tmuxPauseUnavailable
+		demoProjectLines + projectLines("OTHER") + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+	}
+}
+
+// `legion config check` makes the test a boot makes of the daemon's PATH: it refuses one that is
+// not led by the launcher directory under the file's `state_dir`, the daemon's own PATH and the
+// one `runtime.tmux.pane_env` names alike, and names which of the two it read, the directory,
+// and a directory before it that holds a gh, a git or a jj. An operator runs the check as the
+// daemon's user with the daemon's environment, so what it reads is what the boot will read.
+//
+// A PATH led by a launcher directory that holds nothing yet passes: a deployment's first boot
+// runs before workerbin.Install has written one wrapper there.
+func TestConfigCheckRefusesAPathWithoutTheLauncherDirectoryFirst(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (legionState, projectsConfig and each row's own PATH).
+	legionState(t)
+	withGH, empty, tools := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, tool := range []string{"gh", "git"} {
+		if err := execfile.Write(filepath.Join(withGH, tool), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The git, the jj and the tmux a check that gets past the PATH test resolves for itself; its
+	// gh is the LEGION_GH_PATH projectsConfig sets. The jj answers a release the daemon runs
+	// (minimumJJ), and nothing here runs the tmux: boot resolves it and stats it alone.
+	for tool, body := range map[string]string{"git": "#!/bin/sh\nexit 0\n", "jj": "#!/bin/sh\nprintf 'jj 0.46.0\\n'\n", "tmux": "#!/bin/sh\nexit 0\n"} {
+		if err := execfile.Write(filepath.Join(tools, tool), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The launcher directory is the file's own, which only projectsConfig knows, so each row
+	// writes this mark where that directory goes and the file is rewritten once it is known.
+	const mark = "<the launcher directory>"
+	lead := func(dirs ...string) string { return strings.Join(dirs, string(filepath.ListSeparator)) }
+	for _, tc := range []struct {
+		name string
+		path string
+		says []string
+	}{
+		{name: "the launcher directory is on no entry", path: lead(withGH, empty),
+			says: []string{"does not hold the daemon's launcher directory "}},
+		{name: "a directory holding a gh leads", path: lead(withGH, mark, tools),
+			says: []string{"leads with " + withGH, withGH + " holds a gh and a git"}},
+		{name: "a directory holding none of the three leads", path: lead(empty, mark, withGH),
+			says: []string{"leads with " + empty}},
+		{name: "the launcher directory leads, and nothing is in it yet", path: lead(mark, tools)},
+	} {
+		for _, where := range []string{"the daemon's own PATH", "runtime.tmux.pane_env's PATH"} {
+			t.Run(tc.name+", "+where, func(t *testing.T) {
+				legionState(t)
+				paneEnv := where == "runtime.tmux.pane_env's PATH"
+				projects := "projects:\n  DEMO: {}\n"
+				if paneEnv {
+					projects += "runtime:\n  tmux:\n    pane_env:\n      PATH: " + tc.path + "\n"
+				}
+				config := projectsConfig(t, projects)
+				launcher := filepath.Join(filepath.Dir(config), "state", "bin")
+				if paneEnv {
+					rewrite(t, config, tc.path, strings.ReplaceAll(tc.path, mark, launcher))
+				} else {
+					t.Setenv("PATH", strings.ReplaceAll(tc.path, mark, launcher))
+				}
+
+				var out, errb bytes.Buffer
+				code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+
+				if len(tc.says) == 0 {
+					if code != 0 || errb.Len() != 0 {
+						t.Fatalf("exit code = %d, stderr %q; want 0 and no refusal", code, errb.String())
+					}
+					return
+				}
+				if code != 1 || out.Len() != 0 {
+					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1 and nothing on stdout", code, out.String(), errb.String())
+				}
+				for _, want := range append([]string{"legion config check: " + where + " ", launcher}, tc.says...) {
+					if !strings.Contains(errb.String(), want) {
+						t.Errorf("stderr %q does not name %q", errb.String(), want)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -1237,7 +1356,7 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
 		"projects.OTHER.production_check: off — a merge that closes one of its issues opens no production check\n" + defaultStepsTodayLine("OTHER") +
-		tmuxCapabilityGaps + tmuxPauseUnavailable
+		modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
@@ -1258,7 +1377,7 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" +
 		productionCheckTesterLine("DEMO") + "projects.DEMO.default_steps: [planner, implementer, tester, reviewer, acceptance:owner]" + runs +
 		productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, reviewer]" + runs +
-		tmuxCapabilityGaps + tmuxPauseUnavailable
+		modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
@@ -1279,7 +1398,7 @@ func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
 
 	head := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines
 	entries := `projects.DEMO.watched_workflows: ["acme/widgets/x.yaml@schedule,push", "acme/widgets/y.yml@schedule"] — `
-	tail := projectLines("OTHER") + tmuxCapabilityGaps + tmuxPauseUnavailable
+	tail := projectLines("OTHER") + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
 	got := out.String()
 	line, rest, cut := strings.Cut(strings.TrimPrefix(got, head), "\n")
 	if code != 0 || errb.Len() != 0 || !strings.HasPrefix(got, head) || !cut || !strings.HasPrefix(line, entries) || rest != tail {
@@ -1486,7 +1605,7 @@ func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	head, tail := "Config OK: project=DEMO design-gate-steps=spec\n", demoProjectLines+tmuxCapabilityGaps+tmuxPauseUnavailable
+	head, tail := "Config OK: project=DEMO design-gate-steps=spec\n", demoProjectLines+modelsNoneLine+tmuxCapabilityGaps+tmuxPauseUnavailable
 	warning, opens := strings.CutPrefix(out.String(), head)
 	warning, closes := strings.CutSuffix(warning, tail)
 	if code != 0 || !opens || !closes || strings.Count(warning, "\n") != 1 || !strings.HasSuffix(warning, "\n") ||
@@ -1545,7 +1664,11 @@ func TestConfigCheckRefusesWhatBootRefuses(t *testing.T) {
 				t.Fatal(err)
 			}
 			fixtureenv.Unset(t, "LEGION_GH_PATH")
+			// The shims directory stands behind the launcher directory, which every daemon PATH
+			// leads with (tmux.CheckLauncherFirst): the refusal under test is the one the gh
+			// lookup past that directory makes.
 			t.Setenv("PATH", shims+string(os.PathListSeparator)+os.Getenv("PATH"))
+			leadPathWithLauncherDir(t, filepath.Join(dir, "state"))
 		},
 			func(dir string) string {
 				return "legion config check: the first gh on PATH, " + filepath.Join(dir, "shims", "gh") + ", is a script, not the real gh"
@@ -1682,7 +1805,7 @@ func TestConfigCheckReadsTheLaunchSecretsAsBootDoes(t *testing.T) {
 			}
 			want := demoCheckConfigOK
 			if tc.key == seedKey {
-				want = "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + public + "\n" + demoProjectLines
+				want = "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + public + "\n" + demoProjectLines + modelsNoneLine
 			}
 			want += tmuxCapabilityGaps + tmuxPauseUnavailable
 			if tc.refusal == nil {
@@ -1744,7 +1867,7 @@ func TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes(t *testing.T) {
 				t.Fatalf("the check printed a seed: stdout %q stderr %q", out.String(), errb.String())
 			}
 			if tc.refusal == nil {
-				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-nkey-user=" + daemonUser + "\n" + demoProjectLines + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
+				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-nkey-user=" + daemonUser + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
 					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 				}
 			} else if want := "legion config check: " + tc.refusal(path); code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
@@ -1814,7 +1937,7 @@ func TestConfigCheckNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
 				}
 			}
 			if tc.refusal == "" {
-				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-service-account=" + account + "\n" + demoProjectLines + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
+				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-service-account=" + account + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
 					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 				}
 			} else if want := "legion config check: " + tc.refusal; code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
@@ -1856,7 +1979,7 @@ func TestConfigCheckRefusesWhatTheSandboxRuntimeRefuses(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			marker := filepath.Join(dir, "private-key-command-ran")
-			command := "touch " + marker + "; exit 1"
+			command := "touch " + shellprefix.Literal(marker) + "; exit 1"
 			body := fmt.Sprintf(`project: DEMO
 postgres_dsn: postgres://legion:legion@127.0.0.1:1/legion
 state_dir: %s
@@ -2136,7 +2259,12 @@ func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
 			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			secretsGap := "capability secrets is open: runtime.kubernetes.agent_secrets is not configured; to record a decision, add to legion.yaml: capabilities.decided.secrets: \"<reason>\"\n"
-			want := demoCheckConfigOK + strings.ReplaceAll(tc.roles, "<dir>", dir) + secretsGap + defaultCacheLine + tc.want
+			ok := demoCheckConfigOK
+			if tc.roles != "" {
+				// The role's model is the one model the file lists.
+				ok = strings.TrimSuffix(ok, modelsNoneLine) + "models: checker-model\n"
+			}
+			want := ok + strings.ReplaceAll(tc.roles, "<dir>", dir) + secretsGap + defaultCacheLine + tc.want
 			if code != 0 || out.String() != want || errb.Len() != 0 {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 			}
@@ -2233,7 +2361,7 @@ func TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", kubernetesCheckConfig(t, pod("state-implementer-2"))}, &out, &errb)
 	warning := "runtime.kubernetes.pod.volumes[0].name state-implementer-2 has the form state-<slot> of a volume Legion gives each slot of a pod, and collides with the state volume of the slot of an agent named implementer-2 wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume\n"
-	if want := "Config OK: project=DEMO design-gate-steps=spec\n" + warning + demoProjectLines + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
+	if want := "Config OK: project=DEMO design-gate-steps=spec\n" + warning + demoProjectLines + modelsNoneLine + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("a volume of an agent's slot: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 	out.Reset()

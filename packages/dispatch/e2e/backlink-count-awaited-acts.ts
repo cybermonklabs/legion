@@ -62,7 +62,6 @@ import {
   VERSIONS_TRIGGER,
   versionsList,
 } from "./editor";
-import { barAction } from "./filters";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { closeDetails, openDetails } from "./issue-page";
 import { SELECTORS as NODE_SELECTORS, nodeRow, nodeRows } from "./issue-page-g";
@@ -83,7 +82,7 @@ import {
   SELECTORS as THREAD_SELECTORS,
   threadsList,
 } from "./issue-page-threads";
-import { navigateInApp, pastePicture } from "./sends";
+import { pastePicture } from "./sends";
 import { sessionIds } from "./session-ids";
 
 /**
@@ -499,43 +498,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
         },
         moves: NOTHING,
         save: () => upload.click(),
-        setup: NOTHING,
-        target,
-      };
-    },
-  },
-
-  // A document the run makes on a small corpus issue's Artifacts tab and removes from its row
-  // there while it holds nothing, which is when Dispatch removes one (`document-way-back.e2e.ts`'s
-  // `createDocument` and its row's Remove, `DocumentWayBack.tsx`).
-  "remove-document-or-file": {
-    prepare: async ({ page, phone, tag }) => {
-      const target = await smallCorpusIssue();
-      const documents = `/issues/${target}/artifacts`;
-      await loadIssue(page, "today", target, "artifacts");
-      await clearMargin(page, phone);
-      // New document lives in the Artifacts tab's control bar, behind its **More** menu below
-      // 640 px (`filters.ts`'s `barAction`, as `create-document.e2e.ts` presses it).
-      await (await barAction(page, "New document")).click();
-      const form = page.getByRole("form", { name: "New document" });
-      await form.getByRole("textbox", { name: "Title" }).fill(`Awaited save ${tag}`);
-      await form.getByRole("button", { name: "Create" }).click();
-      await expect(page).toHaveURL(new RegExp(`${documents}/[^/?#]+$`));
-      await expect(documentEditor(page)).toBeAttached();
-      const slug = new URL(page.url()).pathname.split("/").at(-1) ?? "";
-      await navigateInApp(page, documents);
-      await clearMargin(page, phone);
-      const row = page.getByTestId(`artifact-${slug}`);
-      const remove = row.getByRole("button", { exact: true, name: "Remove" });
-      await expect(remove).toBeVisible();
-      return {
-        drawn: () => expect(row).toHaveCount(0),
-        drawnWhen: {
-          name: `the document's row artifact-${slug} gone from the Artifacts tab`,
-          parts: [toHaveCount(byTestId(`artifact-${slug}`), 0)],
-        },
-        moves: NOTHING,
-        save: () => remove.click(),
         setup: NOTHING,
         target,
       };

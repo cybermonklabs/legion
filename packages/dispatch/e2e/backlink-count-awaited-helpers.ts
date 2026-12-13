@@ -369,10 +369,11 @@ function removalFrame(liveSockets: LiveSockets, id: string): Promise<unknown> {
 
 /**
  * Removes `artifact`, which the run's own upload stored (`watchUpload`), once the act is read,
- * through the test hook (`removeTestArtifact`): `DELETE` removes only a document that is still
- * untouched, and each run must find the page as the first run found it, or the act's time grows
- * with run order on both servers. Then waits until the page has taken the removal in - its live
- * socket's `artifact.removed` frame, and `gone` drawn gone where the page draws the artifact - and
+ * through the test hook (`removeTestArtifact`): `DELETE` marks a document deleted and keeps its
+ * rows, and refuses a file or a picture, and each run must find the page as the first run found
+ * it, or the act's time grows with run order on both servers. Then waits until the page has taken
+ * the removal in - its live socket's `artifact.removed` frame, and `gone` drawn gone where the
+ * page draws the artifact - and
  * has had nothing in flight for `REMOVAL_QUIET_MS`, so the reads that frame sends land before the
  * next run's timed window.
  */

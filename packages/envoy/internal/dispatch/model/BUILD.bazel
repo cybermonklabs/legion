@@ -4,6 +4,7 @@ go_library(
     name = "model",
     srcs = [
         "canonical_login.go",
+        "kept_delivery.go",
         "model.go",
         "write_recipients.go",
     ],
@@ -27,6 +28,7 @@ go_test(
         "canonical_login_test.go",
         "command_line_test.go",
         "event_body_test.go",
+        "issue_relations_test.go",
         "reference_changes_test.go",
     ],
     embed = [":model"],

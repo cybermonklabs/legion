@@ -78,11 +78,15 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
     },
   "features/artifacts/DocumentWayBack.tsx#RemoveDocument|api.deleteArtifact|DELETE /api/v1/artifacts/{id}|<none>":
     {
-      countChanging: true,
+      countChanging: false,
       reason:
-        "Deleting an artifact removes its artifacts row and cascades into block_refs and document_blocks; RemoveDocument is mounted only on today's page's Artifacts view.",
-      requiredPages: ["today"],
-      rowId: "remove-document-or-file",
+        "Deleting a document writes its artifact_deletions mark and resolves its open asks, and keeps every row; the count reads neither the mark nor an ask's status.",
+    },
+  "features/artifacts/DocumentWayBack.tsx#RestoreDocument|api.restoreArtifact|POST /api/v1/artifacts/{id}/restores|<none>":
+    {
+      countChanging: false,
+      reason:
+        "Restoring a document clears its artifact_deletions mark and reopens the asks its delete resolved; the count reads neither the mark nor an ask's status.",
     },
   "features/doc/ProofDocument.tsx#ProofDocument|api.createArtifactVersion|POST /api/v1/artifacts/{id}/versions|summary":
     {

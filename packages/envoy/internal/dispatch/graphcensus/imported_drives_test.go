@@ -61,9 +61,9 @@ type writersRig struct {
 	database  *store.Store
 	documents *docs.Service
 	handler   http.Handler
-	// hooks is the same API with its test hooks mounted (Deps.TestHooksEnabled), for the one
-	// writer of the register that is a hook's (setNodeVisibility); the rig's own server mounts
-	// none, as a deployment's does not.
+	// hooks is the same API with its test hooks mounted (Deps.TestHooksEnabled), for the writers
+	// of the register that are hooks' (setNodeVisibility, removeTestArtifact); the rig's own server
+	// mounts none, as a deployment's does not.
 	hooks http.Handler
 	// arrived is signalled once the held mention's send reaches the listener, and release lets it
 	// answer.
@@ -71,7 +71,7 @@ type writersRig struct {
 	release func()
 	// The issue and its spec, the issue's notes document and the slug an anchor names it by, the
 	// comment whose held send the settle settles, the ask the follower follows, the targeted message
-	// the session's reply answers, and the untouched document the removal removes.
+	// the session's reply answers, and the document the test hook's removal removes.
 	issue, spec, notes, notesSlug, mentioned, ask, message, removable string
 }
 
@@ -541,14 +541,14 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindAsk), askAuthorCounted, followCounted),
 	}, {
-		// The removal of an untouched document of the issue, made just before by typing a title,
-		// with alice's trade-off lens on it, through DELETE's route, which runs the one removal of
-		// an artifact (runArtifactRemoval): its node stated gone, which the term artifact_removed
-		// counts, and the lens, stale once the row it recorded is deleted, stated gone in the
-		// removal's own write of the stale lenses on the document (refs.StaleLensesOn), whose state
-		// tuple the term lens counts.
-		Name: "api/artifact_removal.go#runArtifactRemoval", Database: r.database,
-		Sites: []string{"api/artifact_removal.go#runArtifactRemoval", "api/server.go#appendCausingEvent"},
+		// The test hook's physical removal (POST /api/v1/artifacts/{id}/_test/remove, on the rig's
+		// test hooks) of a document of the issue, made just before by typing a title, with alice's
+		// trade-off lens on it: its node stated gone, which the term artifact_removed counts, and
+		// the lens, stale once the row it recorded is deleted, stated gone in the removal's own write
+		// of the stale lenses on the document (refs.StaleLensesOn), whose state tuple the term lens
+		// counts.
+		Name: "api/artifact_removal_hook.go#removeTestArtifact", Database: r.database,
+		Sites: []string{"api/artifact_removal_hook.go#removeTestArtifact", "api/server.go#appendCausingEvent"},
 		Ready: func(t *testing.T) {
 			removable := decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
@@ -560,7 +560,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			}, "alice", http.StatusCreated)
 		},
 		Drive: func(t *testing.T) {
-			r.request(t, http.MethodDelete, "/api/v1/artifacts/"+r.removable, nil, "alice", http.StatusNoContent)
+			r.requestTo(t, r.hooks, "", http.MethodPost, "/api/v1/artifacts/"+r.removable+"/_test/remove", nil, "alice", http.StatusNoContent)
 		},
 		Counts: map[graphcensus.StoredKind][]string{
 			{graphstore.KindArtifact, graphstore.AttributeState}: {"artifact_removed"},

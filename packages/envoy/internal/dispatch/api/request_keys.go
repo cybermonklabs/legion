@@ -126,10 +126,10 @@ import (
 //     drops or moves the echo turns every stored write, and every such refusal, back into an
 //     unsettled one.
 //
-// A write without the header runs as it always did, unkeyed, and is logged at DEBUG: a script, a
-// test and the Legion daemon's outbox send writes that name no intent, and are expected to. A write
-// with the header never runs unkeyed: a caller the layer cannot resolve is answered that refusal,
-// and a body past its route's limit the route's 413, and neither runs the handler.
+// A write without the header runs as it always did, unkeyed, and is logged at DEBUG. Scripts,
+// tests and some Legion daemon writes send no key. A write with the header never runs unkeyed: a
+// caller the layer cannot resolve is answered that refusal, and a body past its route's limit the
+// route's 413, and neither runs the handler.
 
 const (
 	// keyedAnswerKept is the largest answer a key keeps. A larger one is still answered in full, but

@@ -13,10 +13,9 @@ import (
 
 // staleLensesOn reads the row of each stale lens that is not gone (StaleSQL) whose current part_of
 // stands on the document node at the address $1 (StaleLensesOnSQL), in id order, as
-// graphstore.ScanNode reads a node row. A document the DELETE route removes holds one empty
-// version, whose index holds no block, so no lens stands on a block of it; a written document the
-// test hook removes may hold one, which this read leaves out and the block-index tick's sweep
-// states gone (graphcensus's StateStaleLensesGone). The statement is built on its
+// graphstore.ScanNode reads a node row. It reads only the lenses on the document's own node: a
+// lens on a block of a written document the test hook removes is left to the block-index tick's
+// sweep (graphcensus's StateStaleLensesGone). The statement is built on its
 // first read, since StaleSQL reads standingKinds, which this package's init fills and no
 // initializer of the package may read.
 var staleLensesOn = sync.OnceValue(func() string {
@@ -26,9 +25,9 @@ var staleLensesOn = sync.OnceValue(func() string {
 
 // StaleLensesOnSQL is the select of columns over each stale lens that is not gone (StaleSQL),
 // aliased stale, whose current part_of stands on the document node at the address the SQL document
-// names, read into that node through graph_tuples_as_of_in: the lenses on one document that its
-// removal reads (StaleLensesOn), and that the tick's read of whether its events owe the object pass
-// reads at each address an event names (graphcensus's EventsOweObjectPass).
+// names, read into that node through graph_tuples_as_of_in: the lenses on one document that the
+// test hook's removal reads (StaleLensesOn), and that the tick's read of whether its events owe
+// the object pass reads at each address an event names (graphcensus's EventsOweObjectPass).
 func StaleLensesOnSQL(columns, document string) string {
 	return `
 	select ` + columns + `
@@ -44,12 +43,12 @@ func StaleLensesOnSQL(columns, document string) string {
 
 // StaleLensesOn answers the row of each stale lens that is not gone on the document node at the
 // address document, in id order (staleLensesOn): a lens whose recorded row
-// (graphstore.AttributeArtifactID) no longer stands at that address. A document's removal reads it
-// after the delete of the document's row, and takes each lens it answers gone with all that stands
-// beneath it (api's removeArtifact). It takes no lock of its own: the removal reads it under the
-// owner lock of the issue the address names. The api's reasoning writers take the same lock
-// first (lockIssueOwner, or lockReasoningOwners for a write that asserts a prevented_by and
-// for the pre-mortem conversion).
+// (graphstore.AttributeArtifactID) no longer stands at that address. The test hook's physical
+// removal reads it after the delete of the document's row, and takes each lens it answers gone
+// with all that stands beneath it (api's removeTestArtifact). It takes no lock of its own: the
+// removal reads it under the owner lock of the issue the address names. The api's reasoning
+// writers take the same lock first (lockIssueOwner, or lockReasoningOwners for a write that
+// asserts a prevented_by and for the pre-mortem conversion).
 func StaleLensesOn(ctx context.Context, q store.Queryer, document string) ([]graphstore.Node, error) {
 	rows, err := q.Query(ctx, staleLensesOn(), document)
 	if err != nil {

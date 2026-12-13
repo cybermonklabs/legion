@@ -82,12 +82,6 @@ export const AWAITED_SAVE_ROWS: readonly AwaitedSaveRow[] = [
     savedResult: "the artifact row",
   },
   {
-    act: "Remove a document or file",
-    id: "remove-document-or-file",
-    pages: ["today"],
-    savedResult: "the row gone, the button released",
-  },
-  {
     act: "New version or rebuild",
     id: "new-version-or-rebuild",
     pages: ["today"],

@@ -846,7 +846,6 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
     "Dashboard read more than five threads"
   ).toBeLessThanOrEqual(5);
 
-  // The reply control reads the agents only once the reader reaches it.
   reads.reset();
   await itemOf(waiting, { id: seed.threads.comment, kind: "thread" })
     .getByRole("textbox", { name: "Reply" })
@@ -854,13 +853,15 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
   await expectLoadSettled(reads);
   expect(
     beyondShell(reads.requests, shellRoutes, shellPolls)
-      .filter(
-        (sent) =>
-          !(sent.method === "GET" && sent.path === "/api/v1/agents") &&
-          !namedByR8(seed, sent.method, new URL(sent.path, "http://dashboard"), "stored_or_live")
-      )
+      .filter((sent) => {
+        const url = new URL(sent.path, "http://dashboard");
+        return (
+          !(sent.method === "GET" && url.pathname === "/api/v1/agents/states") &&
+          !namedByR8(seed, sent.method, url, "stored_or_live")
+        );
+      })
       .map((sent) => `${sent.method} ${sent.path}`),
-    "reaching the reply control sent a read other than the agents"
+    "reaching the reply control sent a read other than the agents' states"
   ).toEqual([]);
   await control.close();
 });
