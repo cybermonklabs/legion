@@ -2053,25 +2053,12 @@ Its trade names the session `DISPATCH_SESSION_ID` holds, else `AGENT_SECRETS_SES
 session, which the fixed session of the job's broker entry answers; with none, the broker refuses
 the trade and the command exits 1 naming the refusal. With no Dispatch or no credential set it
 exits 2, naming those variables. It keeps no session's state there, since no session runs it:
-only a refusal made before a credential is resolved, a usage error or AskGate's refusal of a
-write, goes to the ledger of the session the environment names, if any, and a failure of the
-credential, the broker's refusal of the trade among them, or of the request records nothing.
-A `GET` and an exact `POST /api/v1/markdown/round-trip` with no query read no AskGate record.
-That POST writes nothing and reads no row: it returns the markdown Dispatch would store for the
-JSON body's `markdown`, through the normal authenticated client.
-The exception includes no other POST, not even `markdown/file-round-trip`, and no path suffix or query.
-For every other request with `--method`, the AskGate record of every session the environment names
-(`ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, `DISPATCH_SESSION_ID`, `CODEX_THREAD_ID`) is read,
-host or no host.
-Where any record is on, or cannot be read, the command refuses the request before any request or
-credential trade with exit 1, naming the `dispatch` command that makes that write (`WRITE_ROUTES`),
-which AskGate reviews.
-The gate sits in the command itself, under a host and with none, and the refusal's ledger line
-carries AskGate's mark, so pi-envoy counts it.
-For such a request, a variable that holds no valid session id (1 to 128 letters, digits, `.`, `_`
-or `-`) is a usage error that names the variable.
-Where every record is off, or the environment names no session (CI, a terminal, a script), every
-method is sent.
+only a refusal made before a credential is resolved, or a usage error, goes to the ledger of the
+session the environment names, if any, and a failure of the credential, the broker's refusal of
+the trade among them, or of the request records nothing.
+It sends every method in every session, under a host and with none, whether or not AskGate
+reviews the session's Dispatch writes: AskGate reviews the named `dispatch` commands, and no
+`dispatch api` call.
 
 A GitHub Actions job runs it with no host plugin. The command is the `bin/dispatch` of
 `@sjawhar/codex-envoy`, which is that package's npm `bin`
@@ -2422,9 +2409,8 @@ It sends no other write. A tool reads much and writes little. Where a `dispatch`
 write, the write goes through that command, so AskGate reviews it wherever AskGate gates that
 command. The proxy's refusal of the write names that command, the first of its row of
 `WRITE_ROUTES` (`src/dispatch-commands/api.ts`). Where no other `dispatch` command sends a write
-under `/api/v1`, the refusal names `dispatch api --method`, which sends it outside a session whose
-AskGate reviews Dispatch writes. The comment is the one write that a tool needs, such as a report
-that it posts at the end of a run.
+under `/api/v1`, the refusal names `dispatch api --method`, which sends it. The comment is the one
+write that a tool needs, such as a report that it posts at the end of a run.
 The `Idempotency-Key` lets the tool send the comment again after a lost answer, and Dispatch posts
 it once. The proxy sends a request once, and once more only after `401 BROKER_TOKEN_NOT_ACTIVE`.
 So the tool sends the comment again itself, with the same key.
@@ -2804,5 +2790,4 @@ route needs the `person` scope, so Dispatch refuses a credential without it
 `409 ASK_RESOLVED` and `409 ISSUE_CLOSED` among them, is printed after its code (exit 1). The
 output names the ask, its issue, the person and the session Dispatch recorded, and the options and
 the text of the answer it holds. AskGate reviews the call, and the CLI asks for its marker
-(`gatedWrite`, `src/askgate-marker.ts`), as for a comment; `dispatch api` refuses a POST to the
-answer route in such a session and names `dispatch answer`.
+(`gatedWrite`, `src/askgate-marker.ts`), as for a comment.
