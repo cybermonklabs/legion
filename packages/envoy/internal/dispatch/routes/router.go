@@ -224,8 +224,6 @@ type AppContextOptions struct {
 	// cmd/dispatch registers on its shared listener hub where a broker is configured; nil hears
 	// none. See api.DepsInput.
 	CredentialDecisions *api.CredentialDecisions
-	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See api.Deps.LegionStatusScope.
-	LegionStatusScope bool
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See api.Deps.IssueCreateScope.
 	IssueCreateScope bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
@@ -370,7 +368,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentSecretsURL:          opts.AgentSecretsURL,
 		AgentSecretsTokenFile:    opts.AgentSecretsTokenFile,
 		CredentialDecisions:      opts.CredentialDecisions,
-		LegionStatusScope:        opts.LegionStatusScope,
 		IssueCreateScope:         opts.IssueCreateScope,
 		SearchHedgeAfter:         opts.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,

@@ -1016,6 +1016,15 @@ const NoRecordedPullRequestLine = "workflow: a checks settlement was dropped: no
 // troubleshooting page match its text.
 const DispatchEventNotStoredLine = "intake: a Dispatch event that Dispatch does not store was dropped"
 
+// OutdatedIssueFactLine is the line, at info, that names a Dispatch issue fact of an issue the
+// workflow records nothing of at or below that issue's applied sequence (settleObserved,
+// Result.OutdatedBy): an event the handlers took only cues from and changed no state for, or a view
+// that reached no handler. The commonest are the echo of the daemon's own status write, whose view
+// applied at that same sequence first, and a nak's redelivery or a replay of an older event after a
+// newer one applied. It names the fact's event id, its issue, its sequence and the applied one, so
+// the count of these lines is the count of such facts the consumer acknowledged.
+const OutdatedIssueFactLine = "intake: an issue fact at or below its unrecorded issue's applied sequence left the issue as it was"
+
 // unreadFieldLine is the warning that names a field of a decoded event the decoder could not read
 // and took as absent, one line for each such field: the consumer writes it for the delivered
 // payload of a message that is no Dispatch fact (consumeMessage), and for the event Dispatch
@@ -1469,6 +1478,13 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 	// refusal: no handler ran to make one.
 	if result.Duplicate {
 		return duplicateOutcome()
+	}
+	// An outdated issue fact is acknowledged as an applied fact is, since its transaction committed
+	// its mark and its position.
+	if result.OutdatedBy != 0 {
+		issue, _ := decoded.Fact.(DispatchIssue)
+		log(slog.LevelInfo, OutdatedIssueFactLine,
+			"event_id", decoded.EventID, "issue", issue.Key, "seq", issue.Seq, "applied", result.OutdatedBy)
 	}
 	if result.Refusal != nil {
 		log(slog.LevelWarn, "committed refusal",

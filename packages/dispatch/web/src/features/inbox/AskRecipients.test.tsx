@@ -583,8 +583,9 @@ test("AskRecipients never asks for subscribers unless the signed-in principal is
       { name: /^Reaches/ }
     );
     expect(heading.textContent).toBe("Reaches 2");
-    // The followers' names mount scoped roster views as the list draws them. Those need no
-    // person scope; the subscriber read does.
+    // The followers' names mount scoped roster views as the list draws them; once those have
+    // begun, the card's fetches have all started, and the subscriber read, which the card makes
+    // only once the sign-in read says the principal is a person, is not among them.
     await waitFor(() => expect(views.agents.subscribes().length).toBeGreaterThan(0));
     expect(listAgentStates).not.toHaveBeenCalled();
     expect(getIssueSubscribers).not.toHaveBeenCalled();
