@@ -243,10 +243,13 @@ function markdownOf(markdown: unknown, batch: Batch, member: number) {
   };
 }
 
-async function versions(id: string): Promise<unknown> {
+async function documentState(id: string): Promise<{
+  readonly pending: unknown;
+  readonly versions: readonly { readonly number: number; readonly renderer: number }[];
+}> {
   return JSON.parse(
     await sql(
-      `select coalesce(jsonb_agg(jsonb_build_object('number',number,'renderer',renderer_version,'named',named,'markdown',markdown) order by number),'[]'::jsonb)::text from artifact_versions where artifact_id='${id}'`
+      `select jsonb_build_object('pending', (select to_jsonb(p) from doc_settlements_pending p where artifact_id='${id}'), 'versions', coalesce((select jsonb_agg(jsonb_build_object('number',number,'renderer',renderer_version) order by number) from artifact_versions where artifact_id='${id}'),'[]'::jsonb))::text`
     )
   );
 }
@@ -258,6 +261,12 @@ interface SurfaceResult {
   readonly pageWrite?: unknown;
   readonly stored?: unknown;
   readonly detail?: unknown;
+  readonly settlement?: {
+    readonly textChanged: boolean;
+    readonly versionWritten: boolean;
+    readonly pending: unknown;
+    readonly versions: readonly { readonly number: number; readonly renderer: number }[];
+  };
 }
 
 export async function runR9MemberMatrix(
@@ -343,6 +352,7 @@ export async function runR9MemberMatrix(
           surface,
           outcome,
           class: name ?? null,
+          ...(outcome === "no version" ? { settlement: result.settlement } : {}),
         })
       );
       if (name === undefined) return;
@@ -465,35 +475,39 @@ export async function runR9MemberMatrix(
           .poll(() => editor.evaluate((dom) => window.__dispatchEditorHandles?.has(dom) ?? false))
           .toBe(true);
         const before = await capture(editor, batch.tree);
-        await expect
+        const textChanged = await expect
           .poll(async () => (await getIssueArtifactText(issue.key, "spec", on)).markdown, {
             timeout: 10000,
           })
           .not.toBe("R9 seed.\n")
-          .catch(() => undefined);
-        await expect
+          .then(
+            () => true,
+            () => false
+          );
+        const versionWritten = await expect
           .poll(
-            () =>
-              sql(
-                `select not exists(select 1 from doc_settlements_pending where artifact_id='${id}')`
-              ),
+            async () =>
+              Number(await sql(`select count(*) from artifact_versions where artifact_id='${id}'`)),
             { timeout: 10000 }
           )
-          .toBe("t")
-          .catch(() => undefined);
+          .toBeGreaterThan(1)
+          .then(
+            () => true,
+            () => false
+          );
         const persisted = await getIssueArtifactText(issue.key, "spec", on);
         const retained = await capture(editor);
         const persistedShape =
           persisted.markdown_tree === undefined
             ? undefined
             : (await capture(editor, undefined, persisted.markdown_tree)).shape;
-        const afterVersions = await versions(id);
+        const saved = await documentState(id);
         await page.reload();
         await expect
           .poll(() => editor.evaluate((dom) => window.__dispatchEditorHandles?.has(dom) ?? false))
           .toBe(true);
         const reloaded = await capture(editor);
-        const versionCount = Array.isArray(afterVersions) ? afterVersions.length : 0;
+        const versionCount = saved.versions.length;
         documentResult = {
           outcome:
             persisted.markdown === "R9 seed.\n"
@@ -502,6 +516,7 @@ export async function runR9MemberMatrix(
                 ? undefined
                 : "no version",
           original: before.original,
+          settlement: { textChanged, versionWritten, ...saved },
           stages: {
             installed: before.shape,
             persisted: persistedShape,
