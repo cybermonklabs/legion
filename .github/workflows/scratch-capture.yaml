@@ -3,133 +3,13 @@ on:
   push:
     branches: [scratch/capture]
 env:
-  BASE_HEAD: c14040a488500b06ed7e8b6f81e28af0f5ce2185
+  CANDIDATE: 5fab251b218175ba6deef1f02b8778d16149e6c5
   GOMAXPROCS: "2"
 jobs:
-  native-amd64:
+  wrapper-after:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 1
-          ref: ${{ env.BASE_HEAD }}
-          path: baseline
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: baseline/tools/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      - uses: ./.github/actions/setup-bun
-      - uses: ./.github/actions/setup-bazel
-        with:
-          restore-cache: 'false'
-          restore-disk-cache: 'false'
-      - name: Capture native amd64 host analyses
-        id: native
-        working-directory: baseline
-        run: |
-          test "$(uname -m)" = x86_64
-          out="$RUNNER_TEMP/host-amd64"
-          mkdir -p "$out"
-          git rev-parse HEAD > "$out/head.txt"
-          test "$(cat "$out/head.txt")" = "$BASE_HEAD"
-          for configuration in default-amd64 pulumilive-amd64; do
-            flags=()
-            if [ "$configuration" = pulumilive-amd64 ]; then flags=(--config=pulumilive); fi
-            for kind in aquery cquery; do
-              if [ "$kind" = aquery ]; then
-                args=(bazel aquery --config=ci --jobs=2 "${flags[@]}" --include_artifacts=true --include_commandline=true --include_param_files=false --output=jsonproto --noshow_progress 'mnemonic("TestRunner", //packages/envoy/infra/host:host_test)')
-                stdout="$configuration.json"
-                stderr="$configuration.stderr"
-              else
-                args=(bazel cquery --config=ci --jobs=2 "${flags[@]}" --output=label --noshow_progress 'deps(labels(data, //packages/envoy/infra/host:host_test))')
-                stdout="$configuration.cquery.txt"
-                stderr="$configuration.cquery.stderr"
-              fi
-              printf '%s\0' "${args[@]}" > "$out/$configuration.$kind.argv0"
-              set +e
-              timeout 300 "${args[@]}" > "$out/$stdout" 2> "$out/$stderr"
-              status=$?
-              set -e
-              printf '%s\n' "$status" > "$out/$configuration.$kind.status"
-            done
-          done
-          OUT="$out" python3 - <<'PY'
-          import hashlib, json, os
-          from pathlib import Path
-          out = Path(os.environ['OUT'])
-          analyses = []
-          for configuration in ('default-amd64', 'pulumilive-amd64'):
-              for kind in ('aquery', 'cquery'):
-                  stdout = configuration + ('.json' if kind == 'aquery' else '.cquery.txt')
-                  stderr = configuration + ('.stderr' if kind == 'aquery' else '.cquery.stderr')
-                  analyses.append({'configuration': configuration, 'kind': kind,
-                      'argv': (out / f'{configuration}.{kind}.argv0').read_bytes().decode().rstrip('\0').split('\0'),
-                      'stdout': stdout, 'stderr': stderr,
-                      'exit_code': int((out / f'{configuration}.{kind}.status').read_text()),
-                      'stdout_sha256': hashlib.sha256((out / stdout).read_bytes()).hexdigest()})
-          manifest = {'schema': 1, 'head': (out / 'head.txt').read_text().strip(), 'architecture': 'amd64', 'analyses': analyses}
-          (out / 'host-analyses.json').write_text(json.dumps(manifest, indent=2) + '\n')
-          print(json.dumps(manifest, indent=2))
-          raise SystemExit(int(any(row['exit_code'] != 0 for row in analyses)))
-          PY
-      - name: Keep the host analyses
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: host-amd64
-          path: ${{ runner.temp }}/host-amd64
-          if-no-files-found: error
-          retention-days: 7
-      - name: Capture native amd64 runtime probe outputs
-        if: ${{ !cancelled() }}
-        run: TMPDIR="$RUNNER_TEMP" go run .github/scratch/infra8857/runtime-probe/capture.go "$RUNNER_TEMP/capture/runtime-amd64"
-      - name: Check the carried workflow surface
-        if: ${{ !cancelled() }}
-        working-directory: baseline
-        run: |
-          python3 .github/scripts/ci_citations.py
-          bash .github/scripts/ci-workflow-rules.test.sh
-          bash .github/scripts/check-image-trigger-paths.sh
-      - name: Check the carried module metadata lock
-        if: ${{ !cancelled() }}
-        working-directory: baseline
-        run: |
-          TMPDIR="$RUNNER_TEMP" go run ./tools/proxyreplay/cmd/proxy-info-lock "$PWD/packages/daemon/docker/go-proxy-info.lock"
-          git diff --binary > "$RUNNER_TEMP/capture/carried-lock.patch"
-          git diff --exit-code
-      - name: Generate the carried Bazel declarations
-        if: ${{ !cancelled() }}
-        working-directory: baseline
-        run: |
-          bazel --output_user_root="$RUNNER_TEMP/gazelle-bazel" --host_jvm_args=-Xmx1536m run --jobs=2 --local_resources=cpu=2 --local_resources=memory=2048 //:gazelle
-          git diff --binary -- '*BUILD.bazel' > "$RUNNER_TEMP/capture/carried-build.patch"
-          bazel --output_user_root="$RUNNER_TEMP/gazelle-bazel" shutdown
-          git diff --exit-code -- '*BUILD.bazel'
-      - name: Keep the capture
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: capture-amd64
-          path: ${{ runner.temp }}/capture
-          if-no-files-found: error
-          include-hidden-files: true
-          retention-days: 7
-  inventory-arm64:
-    needs: native-amd64
-    if: ${{ !cancelled() && needs.native-amd64.result != 'skipped' }}
-    permissions:
-      contents: read
-    runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -140,11 +20,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-          ref: ${{ env.BASE_HEAD }}
-          path: baseline
+          ref: ${{ env.CANDIDATE }}
+          path: candidate
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: baseline/tools/go.mod
+          go-version-file: candidate/tools/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
@@ -153,49 +33,19 @@ jobs:
         with:
           restore-cache: 'false'
           restore-disk-cache: 'false'
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: host-amd64
-          path: ${{ runner.temp }}/host-analysis-amd64
-      - name: Inspect the approved baseline declarations
-        id: inventory
+      - name: Exercise the composed wrapper contracts
         run: |
-          test "$(uname -m)" = aarch64
           mkdir -p "$RUNNER_TEMP/capture"
-          git rev-parse HEAD HEAD^ > "$RUNNER_TEMP/capture/revisions.txt"
-          sha256sum .github/scratch/infra8857/inventory.py .github/scratch/infra8857/targets-v3.json > "$RUNNER_TEMP/capture/inspector.sha256"
-          set +e
-          TMPDIR="$RUNNER_TEMP" python3 .github/scratch/infra8857/inventory.py --targets .github/scratch/infra8857/targets-v3.json --root "$GITHUB_WORKSPACE/baseline" --mode baseline --expected-head "$BASE_HEAD" --host-analysis-dir "$RUNNER_TEMP/host-analysis-amd64" --out "$RUNNER_TEMP/capture/inventory" --bazel bazel
-          status=$?
-          set -e
-          printf '%s\n' "$status" > "$RUNNER_TEMP/capture/inventory.status"
-          test "$status" -ne 2
-      - name: Refuse host analyses of another head
-        if: ${{ !cancelled() && steps.inventory.outcome != 'skipped' }}
-        run: |
-          cp -R "$RUNNER_TEMP/host-analysis-amd64" "$RUNNER_TEMP/host-analysis-wrong-head"
-          python3 - "$RUNNER_TEMP/host-analysis-wrong-head/host-analyses.json" <<'PY'
-          import json, sys
-          path = sys.argv[1]
-          document = json.load(open(path))
-          document['head'] = '0' * 40
-          open(path, 'w').write(json.dumps(document, indent=2) + '\n')
-          PY
-          set +e
-          TMPDIR="$RUNNER_TEMP" python3 .github/scratch/infra8857/inventory.py --targets .github/scratch/infra8857/targets-v3.json --root "$GITHUB_WORKSPACE/baseline" --mode baseline --expected-head "$BASE_HEAD" --host-analysis-dir "$RUNNER_TEMP/host-analysis-wrong-head" --out "$RUNNER_TEMP/capture/wrong-head" --bazel bazel
-          status=$?
-          set -e
-          printf '%s\n' "$status" > "$RUNNER_TEMP/capture/wrong-head.status"
-          test "$status" -eq 2
-          grep -F "host-analyses.json head '0000000000000000000000000000000000000000' is not the checkout head $BASE_HEAD" "$RUNNER_TEMP/capture/wrong-head/inventory.json"
-      - name: Capture native arm64 runtime probe outputs
-        if: ${{ !cancelled() }}
-        run: TMPDIR="$RUNNER_TEMP" go run .github/scratch/infra8857/runtime-probe/capture.go "$RUNNER_TEMP/capture/runtime-arm64"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE"
+          git -C candidate rev-parse HEAD > "$RUNNER_TEMP/capture/candidate-head.txt"
+          mkdir -p candidate/.github/scratch/infra8857
+          cp -R .github/scratch/infra8857/wrapper-fixture candidate/.github/scratch/infra8857/
+          TMPDIR="$RUNNER_TEMP" python3 candidate/.github/scratch/infra8857/wrapper-fixture/driver.py --mode after --out "$RUNNER_TEMP/capture/wrapper-after"
       - name: Keep the capture
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: capture-arm64
+          name: wrapper-after
           path: ${{ runner.temp }}/capture
           if-no-files-found: error
           include-hidden-files: true
