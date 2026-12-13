@@ -52,7 +52,9 @@ import { outage } from "./http-status";
  *  A browser sign-in holds them all. A personal token holds `p0` or `issue-create` only where its
  *  maker gave it, and may hold either alone: no mint gives either scope by default. A credential
  *  holding `approve` holds `person` too. Of the broker-issued tokens, only a Dispatch sign-in's
- *  holds `p0` or `issue-create`, where its person approved it (`DISPATCH_SIGN_IN_SCOPES`). The
+ *  holds `p0`, where its person approved it (`DISPATCH_SIGN_IN_SCOPES`). A Dispatch sign-in's holds
+ *  `issue-create` where its person approved it too, and so does a project controller's own token
+ *  whose account entry the broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks. The
  *  consent page starts `p0` unticked. A confirmed box sign-in's token holds `approve` but creates and
  *  approves no credential. The approve-only token calls the approve list's routes and
  *  caller-introspection routes. The broker's proxy spends it and never gives it to the box.
