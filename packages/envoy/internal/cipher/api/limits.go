@@ -231,7 +231,7 @@ func RereadOverallFor(budget ratelimit.Limit, replicas int) ratelimit.Limit {
 // the replica count depend on it.
 //
 // That floor is four, and it is measured rather than argued.
-// cmd/cipher/secret_e2e_test.go's TestSecretDeleteAndRestoreAreServedByTheBrokerAtOnce
+// cmd/cipher/secret_e2e_test.go's TestSecretE2EDeleteAndRestoreAreServedByTheBrokerAtOnce
 // drives the real client through one person's own sequence and sends four rereads: the delete,
 // the restore, the retag, and the NO_VALUE_KEY retag that expects the broker's no-current-value
 // refusal and meets RATE_LIMITED instead once this bucket is spent. An overlay changing only

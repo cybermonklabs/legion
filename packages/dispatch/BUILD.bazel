@@ -317,6 +317,7 @@ _SHARDS = 6
         directory = "packages/dispatch",
         env_inherit = _CI_IDENTITY,
         tags = [
+            "browser",
             "cpu:4",
             "no-sandbox",
         ],
@@ -336,7 +337,8 @@ _SHARDS = 6
 [
     step_test(
         name = "e2e_" + project.replace("-", "_"),
-        timeout = "moderate",
+        # why: .github/ci-notes/dispatch-browser.md#alone-budget
+        timeout = "long" if project == "chromium-alone" else "moderate",
         command = [
             "../../.github/scripts/dispatch-browser-alone-suite.sh",
             project,
@@ -349,7 +351,10 @@ _SHARDS = 6
         ],
         directory = "packages/dispatch",
         env_inherit = _CI_IDENTITY,
-        tags = ["no-sandbox"],
+        tags = [
+            "browser",
+            "no-sandbox",
+        ],
     )
     for project in [
         "chromium-alone",
@@ -385,6 +390,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -415,6 +421,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -436,6 +443,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -455,6 +463,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -474,6 +483,7 @@ step_test(
         "exclusive",
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -495,6 +505,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
