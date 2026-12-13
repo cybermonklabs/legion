@@ -185,7 +185,8 @@ The reads a step makes:
 - the envoy-infra release whose NATS grants production's users hold: `PinnedGrantsRelease` and its commit, `PinnedGrantsRevision`.
   It is not the listener's commit: the deployment repository renders the hub's users with the envoy-infra package it pins, which moves apart from the listener's image.
 
-The reads that give them, which `pinned.go` names beside each, and the read of the session age that moves with them:
+The reads that give them, which `pinned.go` names beside each, and the read of the session age that moves with them.
+Each file of the deployment repository is read at the commit envoy-cluster's last successful apply deployed, since that is what production runs: a newer commit on its default branch that no apply has carried yet moves nothing.
 
 1. `envoyImage` in the deployment repository's `envoy-cluster/Pulumi.prod.yaml` is `PinnedImage`.
 
