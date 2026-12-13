@@ -76,7 +76,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-envoy: the listener and natsd e2e-local.sh builds.
+      # go-envoy: the listener, natsd and fixturebuckets e2e-local.sh builds.
       # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -129,7 +129,8 @@ jobs:
       # Every scenario of the proof: reread, interrupt (stop and restart),
       # recreate-live (both shapes) and refuse (//packages/envoy/scripts:e2e_refill). The target
       # declares the curl, flock, jq and setsid the script needs, which its with_tools_test wrapper
-      # puts first on PATH, and runs the listener, natsd, refillrig and loopbackhost Bazel built.
+      # puts first on PATH, and runs the listener, natsd, refillrig, fixturebuckets and loopbackhost
+      # Bazel built.
       # Each scenario's listener and NATS logs, polls and judge commands are the target's
       # undeclared outputs, which this step uploads beside its BEP file.
       - name: Refill live proof

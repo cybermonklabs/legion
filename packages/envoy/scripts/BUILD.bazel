@@ -371,7 +371,8 @@ step_test(
         "bash packages/envoy/scripts/e2e-refill.sh --out \"$$TEST_TMPDIR/envoy-e2e-refill\" " +
         "--listener-bin \"$$TEST_SRCDIR/$$LEGION_REFILL_LISTENER_BIN\" " +
         "--natsd-bin \"$$TEST_SRCDIR/$$LEGION_REFILL_NATSD_BIN\" " +
-        "--refillrig-bin \"$$TEST_SRCDIR/$$LEGION_REFILL_RIG_BIN\" || status=$$?; " +
+        "--refillrig-bin \"$$TEST_SRCDIR/$$LEGION_REFILL_RIG_BIN\" " +
+        "--fixturebuckets-bin \"$$TEST_SRCDIR/$$LEGION_REFILL_FIXTUREBUCKETS_BIN\" || status=$$?; " +
         "rm -rf \"$$TEST_TMPDIR/envoy-e2e-refill/bin\"; " +
         "if [ -d \"$$TEST_TMPDIR/envoy-e2e-refill\" ]; then " +
         "cp -R \"$$TEST_TMPDIR/envoy-e2e-refill\" \"$$TEST_UNDECLARED_OUTPUTS_DIR/\"; fi; " +
@@ -382,12 +383,14 @@ step_test(
         "lib/listener-rig.sh",
         "lib/nats-host.sh",
         "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/loopbackhost",
         "//packages/envoy/internal/testnats/cmd/natsd",
         "//packages/envoy/internal/testnats/cmd/refillrig",
     ],
     env = {
         "LEGION_LOOPBACKHOST_BIN": "$(rlocationpath //packages/envoy/internal/testnats/cmd/loopbackhost)",
+        "LEGION_REFILL_FIXTUREBUCKETS_BIN": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets)",
         "LEGION_REFILL_LISTENER_BIN": "$(rlocationpath //packages/envoy/cmd/listener)",
         "LEGION_REFILL_NATSD_BIN": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd)",
         "LEGION_REFILL_RIG_BIN": "$(rlocationpath //packages/envoy/internal/testnats/cmd/refillrig)",
@@ -728,7 +731,7 @@ go_srcs(
 )
 
 # Job envoy-go (unit envoy-go/natslive-plain): callout-check.sh's proof of the hub behind the NATS
-# auth service on the local stack. dev-stack.sh builds the stack's eight commands with the host go
+# auth service on the local stack. dev-stack.sh builds the stack's nine commands with the host go
 # and runs them on the job's Postgres (LEGION_TEST_PG_DSN), on loopback ports, in the checkout:
 # no-sandbox. Its data is those commands' sources (go_srcs) and the scripts it sources.
 # keep
@@ -749,7 +752,7 @@ harness_test(
     ],
 )
 
-# The eight commands dev-stack.sh --callout builds.
+# The nine commands dev-stack.sh --callout builds.
 # keep
 go_srcs(
     name = "callout_check_go_srcs",
@@ -761,6 +764,7 @@ go_srcs(
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/natsprobe",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd",
     ],
 )
@@ -810,12 +814,14 @@ exports_files(
 # server, which //.github/ci/jobs:dispatch-two-builds-same_steps, the same-build unit's step
 # target, holds instead. The job's unit runs these before the two-build tests that read the
 # directories.
-# Each passes --receipt $TEST_UNDECLARED_OUTPUTS_DIR/build-dispatch-build-receipt, a file among its
-# test's undeclared outputs. The compact execution log records that file with its digest only for
-# an invocation with both --nozip_undeclared_test_outputs and --execution_log_compact_file, as
+# Each passes --receipt $TEST_UNDECLARED_OUTPUTS_DIR/build-dispatch-build-receipt, which writes the
+# receipt and build-dispatch-build-receipt.scripts/ among its test's undeclared outputs. The receipt
+# digests the parts later tests read; the snapshot retains every immediate web/assets/*.js file.
+# The compact execution log records those outputs with their digests only for an invocation
+# with both --nozip_undeclared_test_outputs and --execution_log_compact_file, as
 # tools/bazelci/cmd/bazel-shards runs each test group. A plain bazel test, as the job's step
 # "Build the earlier releases for reached two-build tests" and dispatch-two-builds-same's "Build
-# this tree as the previous build" run, writes the file too, but no execution log records it.
+# this tree as the previous build" run, writes both outputs too, but no execution log records them.
 [
     step_test(
         name = name,
