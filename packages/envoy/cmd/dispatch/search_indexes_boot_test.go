@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -68,9 +69,9 @@ func TestABootOnASmallSearchTableBuildsTheSearchIndexesBeforeItServes(t *testing
 // indexes to a background task and serves at once. The test holds the build's key on a session of
 // its own, as the backend of a process killed in mid-build holds it, so the task finds it held:
 // the process serves, logs that another session holds the key, and answers a search of the present
-// 503 SEARCH_ITEMS_NOT_FILLED, saying the indexes are still being built. Once the test lets the key
-// go, the task's next try, DISPATCH_TEST_SEARCH_INDEX_RETRY later, builds every index, and the same
-// search answers 200.
+// 200 from the indexes that are built, none, marked degraded indexes_building. Once the test lets
+// the key go, the task's next try, DISPATCH_TEST_SEARCH_INDEX_RETRY later, builds every index, and
+// the same search answers 200 unmarked.
 func TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes(t *testing.T) {
 	t.Parallel()
 	database := withoutSearchIndexesForBoot(t)
@@ -94,10 +95,10 @@ func TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes(t *testing.
 	process.waitForLog(t, 30*time.Second, `msg="dispatch: another session holds the search index build's advisory lock`)
 	const search = "/api/v1/search?q=orrery&keywords_only=true"
 	answer := process.send(t, http.MethodGet, search, "", asUser(dispatchTestLogin))
-	var refusal struct{ Code, Error string }
-	_ = json.Unmarshal(answer.body, &refusal)
-	if answer.status != http.StatusServiceUnavailable || refusal.Code != "SEARCH_ITEMS_NOT_FILLED" || !strings.Contains(refusal.Error, "the search indexes are still being built") {
-		t.Fatalf("GET %s while the key holds the build off answered %d %s; want 503 SEARCH_ITEMS_NOT_FILLED saying the indexes are still being built", search, answer.status, answer.body)
+	var degraded struct{ Degraded string }
+	_ = json.Unmarshal(answer.body, &degraded)
+	if answer.status != http.StatusOK || degraded.Degraded != contracts.SearchDegradedIndexesBuilding {
+		t.Fatalf("GET %s while the key holds the build off answered %d %s; want 200 marked degraded %s", search, answer.status, answer.body, contracts.SearchDegradedIndexesBuilding)
 	}
 	requireBootSearchIndexesReady(t, database, false, "while the key holds the build off")
 	var freed bool
@@ -106,13 +107,16 @@ func TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes(t *testing.
 	}
 	process.waitForLog(t, 60*time.Second, `msg="dispatch: built the search indexes in the background`)
 	requireBootSearchIndexesReady(t, database, true, "once the background build logged its end")
-	if answer := process.send(t, http.MethodGet, search, "", asUser(dispatchTestLogin)); answer.status != http.StatusOK {
-		t.Fatalf("GET %s after the background build answered %d %s; want 200", search, answer.status, answer.body)
+	answer = process.send(t, http.MethodGet, search, "", asUser(dispatchTestLogin))
+	degraded.Degraded = ""
+	_ = json.Unmarshal(answer.body, &degraded)
+	if answer.status != http.StatusOK || degraded.Degraded != "" {
+		t.Fatalf("GET %s after the background build answered %d %s; want 200 unmarked", search, answer.status, answer.body)
 	}
 }
 
-// presentSearch is a search of the present, which reads the search indexes and answers 503
-// SEARCH_ITEMS_NOT_FILLED until every one is built (api's searchIndexesReady).
+// presentSearch is a search of the present, which reads the valid search indexes and answers
+// 200 marked degraded indexes_building while any are not built (api's searchIndexesMissing).
 const presentSearch = "/api/v1/search?q=orrery&keywords_only=true"
 
 // requireNoSearchIndexBuildLogged fails the test where process logged any of messages, each a
@@ -155,11 +159,11 @@ func TestMigrateOnASmallSearchTableBuildsTheSearchIndexesForAStepOnProcess(t *te
 // test hook DISPATCH_TEST_SEARCH_INDEX_BACKGROUND, which migrate honours as the boot does) builds
 // no search index and says the serving processes build them. The step-on process builds none
 // before it is ready either, though the same hook would have the boot's build log its background
-// line: /readyz answers 200 while a search of the present answers 503 SEARCH_ITEMS_NOT_FILLED. Once
-// ready, the process finds them missing and starts the background task
+// line: /readyz answers 200 while a search of the present answers 200 marked degraded
+// indexes_building. Once ready, the process finds them missing and starts the background task
 // (startSearchIndexBuildOnceReady), which the test's hold of the build's key keeps waiting, as in
 // TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes; once the test lets the key go,
-// the task's next try builds every index and the same search answers 200.
+// the task's next try builds every index and the same search answers 200 unmarked.
 func TestAStepOnProcessBuildsTheSearchIndexesInTheBackgroundOnceReady(t *testing.T) {
 	t.Parallel()
 	database := withoutSearchIndexesForBoot(t)
@@ -183,10 +187,10 @@ func TestAStepOnProcessBuildsTheSearchIndexesInTheBackgroundOnceReady(t *testing
 	process := stepProcess(t, database, env)
 	waitReadyz(t, process)
 	answer := process.send(t, http.MethodGet, presentSearch, "", asUser(dispatchTestLogin))
-	var refusal struct{ Code, Error string }
-	_ = json.Unmarshal(answer.body, &refusal)
-	if answer.status != http.StatusServiceUnavailable || refusal.Code != "SEARCH_ITEMS_NOT_FILLED" || !strings.Contains(refusal.Error, "the search indexes are still being built") {
-		t.Fatalf("GET %s once /readyz answered 200 answered %d %s; want 503 SEARCH_ITEMS_NOT_FILLED saying the indexes are still being built", presentSearch, answer.status, answer.body)
+	var degraded struct{ Degraded string }
+	_ = json.Unmarshal(answer.body, &degraded)
+	if answer.status != http.StatusOK || degraded.Degraded != contracts.SearchDegradedIndexesBuilding {
+		t.Fatalf("GET %s while the key holds the build off answered %d %s; want 200 marked degraded %s", presentSearch, answer.status, answer.body, contracts.SearchDegradedIndexesBuilding)
 	}
 	requireNoSearchIndexBuildLogged(t, process, "once it was ready", searchIndexesBeforeServingLine, searchIndexesBackgroundLine)
 	process.waitForLog(t, 30*time.Second, `msg="`+searchIndexesOnceReadyLine+`"`)
@@ -198,7 +202,10 @@ func TestAStepOnProcessBuildsTheSearchIndexesInTheBackgroundOnceReady(t *testing
 	}
 	process.waitForLog(t, 60*time.Second, `msg="dispatch: built the search indexes in the background`)
 	requireBootSearchIndexesReady(t, database, true, "once the background build logged its end")
-	if answer := process.send(t, http.MethodGet, presentSearch, "", asUser(dispatchTestLogin)); answer.status != http.StatusOK {
-		t.Fatalf("GET %s after the background build answered %d %s; want 200", presentSearch, answer.status, answer.body)
+	answer = process.send(t, http.MethodGet, presentSearch, "", asUser(dispatchTestLogin))
+	degraded.Degraded = ""
+	_ = json.Unmarshal(answer.body, &degraded)
+	if answer.status != http.StatusOK || degraded.Degraded != "" {
+		t.Fatalf("GET %s after the background build answered %d %s; want 200 unmarked", presentSearch, answer.status, answer.body)
 	}
 }
