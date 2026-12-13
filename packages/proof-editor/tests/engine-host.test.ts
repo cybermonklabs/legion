@@ -206,14 +206,21 @@ test("a write's quote begins on its first line holding more than its marker", as
     ],
     ["a quote opening with a list", "- Item.\n  > - a\n  > - b\n", [[2, 2, 3]]],
     ["a quote opening with fenced code", "- Item.\n  > ```\n  > code\n  > ```\n", [[2, 2, 4]]],
-    ["a marker-only line after a quote's first line, in an item", "- Item.\n  > a\n  >\n  > b\n", [[2, 2, 4]]],
+    [
+      "a marker-only line after a quote's first line, in an item",
+      "- Item.\n  > a\n  >\n  > b\n",
+      [[2, 2, 4]],
+    ],
     ["a marker-only line after a quote's first line", "> a\n>\n> b\n", [[1, 0, 3]]],
     ["a quote of a marker-only line, in an item", "- Item.\n  >\n", [[2, 2, 2]]],
     ["a quote of a marker-only line", ">\n", [[1, 0, 1]]],
   ];
   for (const [name, input, quotes] of rows) {
     const doc = keeping.parseMarkdown(input);
-    const { markdown, blocks } = answered(host.call({ op: "write", doc: doc.toJSON() }), "markdown");
+    const { markdown, blocks } = answered(
+      host.call({ op: "write", doc: doc.toJSON() }),
+      "markdown"
+    );
     const paths: number[][] = [];
     const visit = (node: ProseMirrorNode, path: number[]) => {
       node.forEach((child, _offset, index) => {
