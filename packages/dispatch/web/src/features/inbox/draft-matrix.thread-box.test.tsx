@@ -408,7 +408,11 @@ function keptBox(field: HTMLTextAreaElement, name: "Reply" | "Comment" = "Reply"
   return { note: inboxNote(), same: inboxBoxField(name) === field, text: field.value };
 }
 
-const kept = (held: Held) => ({ note: held === "typed" ? "none" : held, same: true, text: BODY });
+const kept = (held: Held) => ({
+  note: held === "typed" ? ("none" as const) : held,
+  same: true,
+  text: BODY,
+});
 
 // A comment thread anchored in its issue's document is drawn alone at its press, while the
 // document is read and built, and its element is then moved whole into the slot under its block,
