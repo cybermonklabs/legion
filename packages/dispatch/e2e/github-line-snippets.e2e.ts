@@ -196,16 +196,45 @@ function linkKey(href: string): string {
   return queryKey(decodeURIComponent(url.pathname.split("/blob/")[1] ?? ""), from, to);
 }
 
-/** Every answer the snippet route gives `page` from now on, in the order each arrives. */
-function snippetAnswers(page: Page): SnippetAnswer[] {
+/** Every answer the snippet route gives `page` from now on, in the order each arrives. Each read
+ *  goes through the test, which keeps its answer: Chromium keeps no body of a read the page ends
+ *  early, so a response listener can lose one. The read carries the page read's headers and the
+ *  context's cookies. A read whose page has closed is not an answer. */
+async function snippetAnswers(page: Page): Promise<SnippetAnswer[]> {
   const answers: SnippetAnswer[] = [];
-  page.on("response", async (response) => {
-    const url = new URL(response.url());
-    if (!/\/api\/v[12]\/repositories\/[^/]+\/[^/]+\/snippet$/.test(url.pathname)) return;
-    const query = url.searchParams;
-    const key = queryKey(query.get("blob") ?? "", query.get("from") ?? "", query.get("to") ?? "");
-    answers.push({ body: await response.json(), key });
-  });
+  await page.route(
+    (url) => /\/api\/v[12]\/repositories\/[^/]+\/[^/]+\/snippet$/.test(url.pathname),
+    async (route) => {
+      const request = route.request();
+      if (
+        request.resourceType() !== "fetch" ||
+        new URL(request.url()).origin !== new URL(page.url()).origin
+      ) {
+        throw new Error(`not a same-origin fetch: ${request.resourceType()} ${request.url()}`);
+      }
+      // Chromium adds the fetch metadata after the route pauses the read, so a routed read
+      // sends the values Chromium gives a same-origin fetch().
+      const headers = {
+        ...Object.fromEntries(
+          Object.entries(await request.allHeaders()).filter(([name]) => name !== "cookie")
+        ),
+        "sec-fetch-dest": "empty",
+        "sec-fetch-mode": "cors",
+        "sec-fetch-site": "same-origin",
+      };
+      const response = await route.fetch({ headers }).catch((error: unknown) => {
+        if (page.isClosed()) return null;
+        throw error;
+      });
+      if (response === null) return;
+      const query = new URL(request.url()).searchParams;
+      const key = queryKey(query.get("blob") ?? "", query.get("from") ?? "", query.get("to") ?? "");
+      answers.push({ body: await response.json(), key });
+      await route.fulfill({ response }).catch((error: unknown) => {
+        if (!page.isClosed()) throw error;
+      });
+    }
+  );
   return answers;
 }
 
@@ -289,7 +318,7 @@ async function checkPlainForBob(
   const bob = await asUser(browser, "bob");
   try {
     const page = await bob.newPage();
-    const answers = snippetAnswers(page);
+    const answers = await snippetAnswers(page);
     const scope = await openSurface(page, surface, written);
     const links = linksAt(pinned);
     const asked = [links.branch, links.slash, links.commit, links.one, links.past].map(linkKey);
@@ -674,7 +703,7 @@ test("private and internal reader authority", async ({ page }) => {
       await expect(drawnInternal.locator("pre code")).toHaveText(tenToTwelve.join("\n"));
       await expect(snippet(aliceScope, sentence)).toHaveCount(0);
       const bobPage = await bob.newPage();
-      const answers = snippetAnswers(bobPage);
+      const answers = await snippetAnswers(bobPage);
       const bobScope = await openSurface(bobPage, surface, written);
       await expect(bobScope.locator(`a[href="${href}"]`).first(), `bob's ${surface}`).toBeVisible();
       await expect(
