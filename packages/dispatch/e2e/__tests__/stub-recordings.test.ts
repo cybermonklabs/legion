@@ -420,10 +420,11 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
  *  own option trees draw; the Go rows hold which (`api/chosen_label_trees_test.go`).
  *
  *  Three fields are read as words and not a text: an issue claim event's `reason`, while it holds
- *  one of the words `claimReasons` lists, and the `reason` of an attribution move and of a
- *  retraction, which the server answers with no tree (`eventPayloadTexts` reads no event of these
- *  types) and the app draws as characters (`DISPATCH_READING_SURFACES`' `attribution-move-reason`
- *  and `check-retraction-reason`). */
+ *  one of the words `claimReasons` lists, and the `reason` of an attribution move, a fixed
+ *  description of the deciding input, and of a retraction, which the server answers with no tree
+ *  (`eventPayloadTexts` reads no event of these types) and the app draws as characters
+ *  (`DISPATCH_READING_SURFACES`' `attribution-move-reason` and `check-retraction-reason`, each
+ *  `rendered: false`). */
 const storedTextFields = new Set(TREE_PAIRS.map(pairField));
 
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
