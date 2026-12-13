@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,6 +40,19 @@ const core = createRequire(corePackage);
 const bundle = core('playwright-core/lib/coreBundle');
 const {registry, registryDirectory} = bundle.registry;
 if (process.env.SELENIUM_REMOTE_URL) throw Error('Screenshot source selects a remote browser');
+// The combined WebKit validator can hide collisions between its GTK and WPE payloads.
+function libraryDirectories(executable) {
+  let directories;
+  const validate = registry._validateHostRequirements;
+  try {
+    registry._validateHostRequirements = (_sdk, root, linux) => { directories = linux.map(dir => path.join(root, dir)); };
+    executable._validateHostRequirements('javascript');
+  } finally {
+    registry._validateHostRequirements = validate;
+  }
+  if (!directories || !directories.length) throw Error('No native browser library directories');
+  return directories;
+}
 let browser;
 const browsers = [];
 if (!profile) {
@@ -66,7 +80,7 @@ if (!profile) {
     const headless = bundle.utils.debugMode() === 'inspector' ? false : (use.headless ?? launch.headless ?? true);
     const selected = registry.findExecutable(engine === 'chromium' && headless ? 'chromium-headless-shell' : engine);
     if (!selected || !selected.directory || !selected.executablePath()) throw Error('No selected browser payload for ' + name);
-    browsers.push({project:name, engine, executable:selected.executablePath(), directory:selected.directory});
+    browsers.push({project:name, engine, executable:selected.executablePath(), directory:selected.directory, library_directories:libraryDirectories(selected)});
   }
   browser = {executablePath:() => browsers[0].executable, directory:browsers[0].directory};
 }
@@ -94,12 +108,45 @@ function css(file) {
     }
     css(imported);
   }
-  for (const m of text.matchAll(/(?:font-family|--font-(?:sans|serif|mono))\s*:\s*([^;{}]+)/g)) {
-    for (let name of m[1].split(',')) {
-      name = name.trim().replace(/^['"]|['"]$/g, '');
-      if (!name || name.includes('var(') || ['inherit','initial','unset','revert','revert-layer'].includes(name)) continue;
+  function splitTopLevel(value) {
+    const parts = [];
+    let depth = 0, quote = '', start = 0;
+    for (let i = 0; i < value.length; i++) {
+      const ch = value[i];
+      if (quote) {
+        if (ch === '\\') { i++; continue; }
+        if (ch === quote) quote = '';
+      } else if (ch === '\'' || ch === '"') quote = ch;
+      else if (ch === '(') depth++;
+      else if (ch === ')' && depth > 0) depth--;
+      else if (ch === ',' && depth === 0) {
+        parts.push(value.slice(start, i));
+        start = i + 1;
+      }
+    }
+    parts.push(value.slice(start));
+    return parts;
+  }
+  function collectFamilies(value) {
+    for (let item of splitTopLevel(value)) {
+      item = item.trim();
+      if (!item) continue;
+      if (item.startsWith('--theme(') && item.endsWith(')')) {
+        collectFamilies(item.slice(8, -1));
+        continue;
+      }
+      if (item.startsWith('var(') && item.endsWith(')')) {
+        for (const fallback of splitTopLevel(item.slice(4, -1)).slice(1)) collectFamilies(fallback);
+        continue;
+      }
+      if (item.startsWith('--')) continue;
+      const name = item.replace(/^(['"])([\s\S]*)\1$/, '$2');
+      if (!name || ['inherit','initial','unset','revert','revert-layer'].includes(name)) continue;
       families.add(name);
     }
+  }
+  for (const m of text.matchAll(/(?:^|[;\s{])(?:font-family|--font-(?:sans|serif|mono))\s*:\s*([^;{}]+)/g)) {
+    collectFamilies(m[1]);
   }
   for (const m of text.matchAll(/local\(\s*['"]([^'"]+)['"]\s*\)/g)) families.add(m[1]);
 }
@@ -131,34 +178,39 @@ const loaderFiles = ['/etc/ld.so.cache', ...existing(['/etc/ld.so.preload'])];
 const triplet = process.arch === 'x64' ? 'x86_64-linux-gnu' : process.arch === 'arm64' ? 'aarch64-linux-gnu' : null;
 if (!triplet) throw Error('Unresolved native loader search directories');
 const loaderDirectories = ['/lib/' + triplet, '/usr/lib/' + triplet, '/lib', '/usr/lib'];
-console.log(JSON.stringify({...(profile ? {browsers} : {}), executable:browser.executablePath(), directory:browser.directory, registry:registryDirectory,
-  modules:[...new Set([...Object.keys(require.cache).filter(path.isAbsolute),corePackage,path.join(path.dirname(corePackage),'browsers.json')])],
+console.log(JSON.stringify({...(profile ? {browsers} : {}), engine:profile ? browsers[0].engine : browser.browserName,
+  executable:browser.executablePath(), directory:browser.directory, registry:registryDirectory,
+  library_directories:profile ? browsers[0].library_directories : libraryDirectories(browser),
+  modules:[...new Set([...Object.entries(require.cache).filter(([key, loaded]) => path.isAbsolute(key) && loaded !== module).map(([key]) => key),corePackage,path.join(path.dirname(corePackage),'browsers.json')])],
   stylesheets:[...stylesheets],families:[...families],locale_directories:localeDirectories,locale_files:localeFiles,
   locale_aliases:localeAliases,gconv_directories:gconvDirectories,timezone_files:timezoneFiles,loader_files:loaderFiles,loader_directories:loaderDirectories}));
 `
 
 type browserRuntimeSelection struct {
-	Executable        string                  `json:"executable"`
-	Directory         string                  `json:"directory"`
-	Registry          string                  `json:"registry"`
-	Modules           []string                `json:"modules"`
-	Stylesheets       []string                `json:"stylesheets"`
-	Families          []string                `json:"families"`
-	LocaleDirectories []string                `json:"locale_directories"`
-	LocaleFiles       []string                `json:"locale_files"`
-	LocaleAliases     []string                `json:"locale_aliases"`
-	GconvDirectories  []string                `json:"gconv_directories"`
-	TimezoneFiles     []string                `json:"timezone_files"`
-	LoaderFiles       []string                `json:"loader_files"`
-	LoaderDirectories []string                `json:"loader_directories"`
-	Browsers          []browserRuntimePayload `json:"browsers"`
+	Engine             string                  `json:"engine"`
+	LibraryDirectories []string                `json:"library_directories"`
+	Executable         string                  `json:"executable"`
+	Directory          string                  `json:"directory"`
+	Registry           string                  `json:"registry"`
+	Modules            []string                `json:"modules"`
+	Stylesheets        []string                `json:"stylesheets"`
+	Families           []string                `json:"families"`
+	LocaleDirectories  []string                `json:"locale_directories"`
+	LocaleFiles        []string                `json:"locale_files"`
+	LocaleAliases      []string                `json:"locale_aliases"`
+	GconvDirectories   []string                `json:"gconv_directories"`
+	TimezoneFiles      []string                `json:"timezone_files"`
+	LoaderFiles        []string                `json:"loader_files"`
+	LoaderDirectories  []string                `json:"loader_directories"`
+	Browsers           []browserRuntimePayload `json:"browsers"`
 }
 
 type browserRuntimePayload struct {
-	Project    string `json:"project"`
-	Engine     string `json:"engine"`
-	Executable string `json:"executable"`
-	Directory  string `json:"directory"`
+	Project            string   `json:"project"`
+	Engine             string   `json:"engine"`
+	Executable         string   `json:"executable"`
+	Directory          string   `json:"directory"`
+	LibraryDirectories []string `json:"library_directories"`
 }
 
 func (r *runner) browserRuntime() (any, error) {
@@ -225,26 +277,28 @@ func (r *runner) browserRuntimeFor(root, profile string) (any, error) {
 		len(selected.LocaleDirectories) == 0 || len(selected.GconvDirectories) == 0 || len(selected.TimezoneFiles) == 0 || len(selected.LoaderFiles) == 0 || len(selected.LoaderDirectories) == 0 {
 		return nil, errors.New("incomplete host browser runtime discovery")
 	}
-	if !isExecutable(selected.Executable) {
-		return nil, fmt.Errorf("browser runtime executable is missing or not executable: %s", selected.Executable)
+	if profile != "" && len(selected.Browsers) == 0 {
+		return nil, errors.New("profile discovery selected no browser payloads")
 	}
-	realDirectory, err := resolve(selected.Directory)
-	if err != nil {
-		return nil, err
+	payloads := selected.Browsers
+	if profile == "" {
+		payloads = []browserRuntimePayload{{
+			Engine: selected.Engine, Executable: selected.Executable, Directory: selected.Directory,
+			LibraryDirectories: selected.LibraryDirectories,
+		}}
 	}
-	realExecutable, err := resolve(selected.Executable)
-	if err != nil {
-		return nil, err
+	for _, payload := range payloads {
+		if err := c.prepareBrowserPayload(payload); err != nil {
+			return nil, err
+		}
 	}
-	relative, err := filepath.Rel(realDirectory, realExecutable)
-	if err != nil || relative == ".." || strings.HasPrefix(relative, "../") {
-		return nil, errors.New("browser runtime executable is outside its selected payload")
-	}
-	if err := c.add(selected.Directory, false); err != nil {
-		return nil, err
-	}
-	if err := c.add(selected.Executable, false); err != nil {
-		return nil, err
+	for _, payload := range payloads {
+		if err := c.add(payload.Directory, false); err != nil {
+			return nil, err
+		}
+		if err := c.inspection(payload.Executable); err != nil {
+			return nil, err
+		}
 	}
 	for _, paths := range [][]string{selected.Modules, selected.Stylesheets, selected.LocaleDirectories, selected.LocaleFiles, selected.LocaleAliases, selected.GconvDirectories, selected.TimezoneFiles, selected.LoaderFiles} {
 		for _, path := range paths {
@@ -335,35 +389,260 @@ func (r *runner) browserRuntimeFor(root, profile string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	for _, source := range slices.Sorted(maps.Keys(c.loaders)) {
+		loader := c.loaders[source]
+		c.loader = loader
+		contextLibraries, err := c.browserDynamicLibraries(dynamic, selected.LoaderDirectories, selected.LoaderFiles...)
+		c.loader = nil
+		if err != nil {
+			return nil, err
+		}
+		loader.value["dynamic_libraries"] = contextLibraries
+	}
 	value := map[string]any{
-		"executable": selected.Executable, "directory": selected.Directory, "registry": selected.Registry,
-		"closure": c.value(), "inspections": inspections, "environment": browserRuntimeEnvironment(),
+		"engine": selected.Engine, "executable": selected.Executable, "directory": selected.Directory, "registry": selected.Registry,
+		"library_directories": selected.LibraryDirectories,
+		"closure":             c.value(), "inspections": inspections, "environment": browserRuntimeEnvironment(),
 		"font_configurations": configs, "font_catalog": catalog, "font_resolutions": resolutions,
 		"locale_selection": locale, "dynamic_libraries": libraries,
 	}
 	if profile != "" {
-		if len(selected.Browsers) == 0 {
-			return nil, errors.New("profile discovery selected no browser payloads")
-		}
 		payloads := make([]any, len(selected.Browsers))
 		for index, payload := range selected.Browsers {
-			if !filepath.IsAbs(payload.Executable) || !filepath.IsAbs(payload.Directory) || !isExecutable(payload.Executable) {
-				return nil, errors.New("profile discovery returned an invalid browser payload")
-			}
-			if err := c.add(payload.Directory, false); err != nil {
-				return nil, err
-			}
-			if err := c.inspection(payload.Executable); err != nil {
-				return nil, err
-			}
 			payloads[index] = map[string]any{
 				"project": payload.Project, "engine": payload.Engine,
 				"executable": payload.Executable, "directory": payload.Directory,
+				"library_directories": payload.LibraryDirectories,
 			}
 		}
 		value["browsers"] = payloads
 	}
 	return value, nil
+}
+
+func (c *browserClosure) prepareBrowserPayload(payload browserRuntimePayload) error {
+	if !filepath.IsAbs(payload.Executable) || !filepath.IsAbs(payload.Directory) || !isExecutable(payload.Executable) {
+		return fmt.Errorf("browser runtime discovery returned an invalid browser payload: %s", payload.Executable)
+	}
+	directory, err := resolve(payload.Directory)
+	if err != nil {
+		return err
+	}
+	executable, err := resolve(payload.Executable)
+	if err != nil {
+		return err
+	}
+	relative, err := filepath.Rel(directory, executable)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, "../") {
+		return errors.New("browser runtime executable is outside its selected payload")
+	}
+	switch payload.Engine {
+	case "chromium":
+		return nil
+	case "firefox":
+		if len(payload.LibraryDirectories) != 1 || !filepath.IsAbs(payload.LibraryDirectories[0]) {
+			return errors.New("browser runtime has no Firefox loader directory")
+		}
+		libraries := payload.LibraryDirectories[0]
+		real, err := resolve(libraries)
+		if err != nil {
+			return err
+		}
+		if real != filepath.Dir(executable) {
+			return errors.New("browser runtime Firefox loader directory does not contain its launcher")
+		}
+		// Plugins reuse Firefox's preloaded SONAMEs instead of the host's colliding NSS libraries.
+		libraryPath := libraries
+		if ambient := os.Getenv("LD_LIBRARY_PATH"); ambient != "" {
+			libraryPath += ":" + ambient
+		}
+		if err := c.loaderContext(libraries, payload.Executable, libraryPath); err != nil {
+			return err
+		}
+		manifest := libraries + "/dependentlibs.list"
+		text, err := c.browserSource(manifest)
+		if err != nil {
+			return err
+		}
+		preloaded := strings.Fields(text)
+		if len(preloaded) == 0 {
+			return errors.New("browser runtime Firefox loader manifest is empty")
+		}
+		for _, name := range preloaded {
+			if name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
+				return fmt.Errorf("browser runtime %s: unresolved preloaded library %s", manifest, name)
+			}
+			if err := c.add(libraries+"/"+name, false); err != nil {
+				return err
+			}
+		}
+		loader := c.loaders[payload.Executable]
+		loader.value["manifest"] = manifest
+		loader.value["preloaded_libraries"] = preloaded
+		return nil
+	case "webkit":
+		return c.webkitLoaderContexts(payload)
+	default:
+		return fmt.Errorf("browser runtime discovery selected an unsupported engine: %s", payload.Engine)
+	}
+}
+
+func (c *browserClosure) browserSource(path string) (string, error) {
+	if err := c.add(path, false); err != nil {
+		return "", err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	data, readErr := io.ReadAll(io.LimitReader(file, browserDiscoveryBytes+1))
+	closeErr := file.Close()
+	if readErr != nil {
+		return "", readErr
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	if len(data) > browserDiscoveryBytes {
+		return "", fmt.Errorf("browser runtime %s: configuration byte limit exceeded (%d bytes)", path, browserDiscoveryBytes)
+	}
+	return string(data), nil
+}
+
+func (c *browserClosure) webkitLoaderContexts(payload browserRuntimePayload) error {
+	if err := c.inspection(payload.Executable); err != nil {
+		return err
+	}
+	dispatcher, err := c.browserSource(payload.Executable)
+	if err != nil {
+		return err
+	}
+	var folders []string
+	var launcher string
+	for line := range strings.SplitSeq(dispatcher, "\n") {
+		line = strings.TrimSpace(line)
+		if value, ok := strings.CutPrefix(line, `MINIBROWSER_FOLDER="`); ok {
+			value = strings.TrimSuffix(value, ";")
+			value, ok = strings.CutSuffix(value, `"`)
+			if !ok || value == "" || value == "." || value == ".." || strings.ContainsAny(value, "/\\$\"`") {
+				return errors.New("browser runtime cannot resolve WebKit payload selection")
+			}
+			if !slices.Contains(folders, value) {
+				folders = append(folders, value)
+			}
+		}
+		if value, ok := strings.CutPrefix(line, `MINIBROWSER="$SCRIPT_PATH/$MINIBROWSER_FOLDER/`); ok {
+			value, ok = strings.CutSuffix(value, `"`)
+			if !ok || value == "" || value == "." || value == ".." || strings.ContainsAny(value, "/\\$\"`") {
+				return errors.New("browser runtime cannot resolve the WebKit payload wrapper")
+			}
+			if launcher != "" && launcher != value {
+				return errors.New("browser runtime has conflicting WebKit payload wrappers")
+			}
+			launcher = value
+		}
+	}
+	if len(folders) == 0 || launcher == "" {
+		return errors.New("browser runtime has no installed WebKit payload wrappers")
+	}
+	tools := map[string]any{}
+	for _, name := range []string{"dirname", "readlink", "uname"} {
+		path := lookPath(name, c.walk.r.host.Path)
+		if path == "" {
+			return fmt.Errorf("browser runtime wrapper tool is missing: %s", name)
+		}
+		if err := c.inspection(path); err != nil {
+			return err
+		}
+		tools[name] = path
+	}
+	for _, folder := range folders {
+		directory := pathParent(payload.Executable) + "/" + folder
+		if !slices.Contains(payload.LibraryDirectories, directory) {
+			return fmt.Errorf("browser runtime %s: WebKit wrapper is outside the installed registry's library directories", directory)
+		}
+		source := directory + "/" + launcher
+		if err := c.inspection(source); err != nil {
+			return err
+		}
+		text, err := c.browserSource(source)
+		if err != nil {
+			return err
+		}
+		real, err := resolve(source)
+		if err != nil {
+			return err
+		}
+		origin := filepath.Dir(real)
+		environment := map[string]any{}
+		initialized, executable := false, ""
+		expand := func(value string) (string, error) {
+			value, ok := strings.CutPrefix(value, `"`)
+			if ok {
+				value, ok = strings.CutSuffix(value, `"`)
+			}
+			if !ok || !initialized {
+				return "", fmt.Errorf("browser runtime %s: unresolved WebKit wrapper expression", source)
+			}
+			value = strings.ReplaceAll(value, "${MYDIR}", origin)
+			if strings.ContainsAny(value, "$\\\"`") {
+				return "", fmt.Errorf("browser runtime %s: unsupported WebKit wrapper expansion", source)
+			}
+			return value, nil
+		}
+		for line := range strings.SplitSeq(text, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			if executable != "" {
+				return fmt.Errorf("browser runtime %s: unexpected command after WebKit exec", source)
+			}
+			switch {
+			case line == `MYDIR="$(dirname $(readlink -f $0))"`:
+				initialized = true
+			case strings.HasPrefix(line, "export "):
+				name, expression, ok := strings.Cut(strings.TrimPrefix(line, "export "), "=")
+				if !ok || name == "" || name == "MYDIR" || name[0] >= '0' && name[0] <= '9' || strings.IndexFunc(name, func(ch rune) bool {
+					return ch != '_' && (ch < 'A' || ch > 'Z') && (ch < '0' || ch > '9')
+				}) >= 0 || strings.HasPrefix(name, "LD_") && name != "LD_LIBRARY_PATH" {
+					return fmt.Errorf("browser runtime %s: unsupported WebKit wrapper environment", source)
+				}
+				value, err := expand(expression)
+				if err != nil {
+					return err
+				}
+				environment[name] = value
+			case strings.HasPrefix(line, "exec "):
+				expression, ok := strings.CutSuffix(strings.TrimPrefix(line, "exec "), ` "$@"`)
+				if !ok {
+					return fmt.Errorf("browser runtime %s: unsupported WebKit wrapper exec", source)
+				}
+				executable, err = expand(expression)
+				if err != nil {
+					return err
+				}
+			default:
+				return fmt.Errorf("browser runtime %s: unsupported WebKit wrapper command", source)
+			}
+		}
+		libraryPath, ok := environment["LD_LIBRARY_PATH"].(string)
+		if !ok || libraryPath == "" || !filepath.IsAbs(executable) || !isExecutable(executable) {
+			return fmt.Errorf("browser runtime %s: incomplete WebKit wrapper context", source)
+		}
+		if err := c.loaderContext(directory, source, libraryPath); err != nil {
+			return err
+		}
+		loader := c.loaders[source]
+		loader.value["dispatcher"] = payload.Executable
+		loader.value["environment"] = environment
+		loader.value["executable"] = executable
+		loader.value["tools"] = tools
+		if err := c.inspection(executable); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func escapeFontPattern(family string) string {
@@ -400,6 +679,17 @@ type browserClosure struct {
 	missing     map[string]any
 	links       map[string]any
 	added       map[string]bool
+	loaders     map[string]*browserLoaderContext
+	loader      *browserLoaderContext
+}
+
+type browserLoaderContext struct {
+	directory   string
+	real        string
+	source      string
+	libraryPath string
+	runner      *runner
+	value       map[string]any
 }
 
 func newBrowserClosure(r *runner, entries, bytes int64) *browserClosure {
@@ -408,12 +698,100 @@ func newBrowserClosure(r *runner, entries, bytes int64) *browserClosure {
 	}
 	return &browserClosure{
 		walk:  headerWalk{r: r, root: "/", entryLimit: entries, byteLimit: bytes, links: map[string]any{}, ancestors: map[string]bool{}, resolving: map[string]bool{}},
-		files: map[string]any{}, directories: map[string]string{}, missing: map[string]any{}, links: map[string]any{}, added: map[string]bool{},
+		files: map[string]any{}, directories: map[string]string{}, missing: map[string]any{}, links: map[string]any{}, added: map[string]bool{}, loaders: map[string]*browserLoaderContext{},
 	}
 }
 
 func (c *browserClosure) value() map[string]any {
-	return map[string]any{"files": c.files, "directories": c.directories, "links": c.links, "missing": c.missing}
+	contexts := map[string]any{}
+	for source, loader := range c.loaders {
+		contexts[source] = loader.value
+	}
+	return map[string]any{"files": c.files, "directories": c.directories, "links": c.links, "missing": c.missing, "loader_contexts": contexts}
+}
+
+func (c *browserClosure) loaderContext(directory, source, libraryPath string) error {
+	real, err := resolve(directory)
+	if err != nil {
+		return err
+	}
+	if previous := c.loaders[source]; previous != nil {
+		if previous.directory != directory || previous.libraryPath != libraryPath {
+			return fmt.Errorf("browser runtime %s: conflicting loader contexts", source)
+		}
+		return nil
+	}
+	for _, previous := range c.loaders {
+		if previous.directory == directory && previous.libraryPath != libraryPath {
+			return fmt.Errorf("browser runtime %s: conflicting loader contexts", directory)
+		}
+	}
+	if err := c.count(source); err != nil {
+		return err
+	}
+	// Only byte digests can be shared when the same ELF binds different SONAMEs in different processes.
+	scoped := *c.walk.r
+	scoped.libraries = map[string]map[string]string{}
+	scoped.libraryPaths = map[string][]string{}
+	scoped.libraryEnvironment = environmentWith("LD_LIBRARY_PATH", libraryPath)
+	c.loaders[source] = &browserLoaderContext{
+		directory: directory, real: real, source: source, libraryPath: libraryPath, runner: &scoped,
+		value: map[string]any{"directory": directory, "path": real, "source": source, "LD_LIBRARY_PATH": libraryPath},
+	}
+	return c.inspection(source)
+}
+
+func (c *browserClosure) runtime(logical, real string, digest fileDigest, value map[string]any) error {
+	if !digest.elf {
+		return nil
+	}
+	loader := c.loader
+	if loader == nil {
+		for pass := 0; pass < 2 && loader == nil; pass++ {
+			longest := -1
+			for _, candidate := range c.loaders {
+				path, directory := logical, candidate.directory
+				if pass == 1 {
+					path, directory = real, candidate.real
+				}
+				if path == directory || strings.HasPrefix(path, directory+"/") {
+					if loader == nil || len(directory) > longest || len(directory) == longest && candidate.source < loader.source {
+						loader, longest = candidate, len(directory)
+					}
+				}
+			}
+		}
+	}
+	r := c.walk.r
+	runtimes, key := value, "runtime"
+	if loader != nil {
+		r = loader.runner
+		key = loader.source
+		runtimes, _ = value["runtime_contexts"].(map[string]any)
+		if runtimes == nil {
+			runtimes = map[string]any{}
+			value["runtime_contexts"] = runtimes
+		}
+	}
+	if _, exists := runtimes[key]; exists {
+		return nil
+	}
+	previous := c.loader
+	c.loader = loader
+	defer func() { c.loader = previous }()
+	runtimes[key] = nil
+	libraries, err := r.resolvedLibrariesVisiting(real, true, func(path string) error { return c.add(path, false) })
+	if err != nil {
+		delete(runtimes, key)
+		return err
+	}
+	runtimes[key] = map[string]any{"bytes": digest.sum, "libraries": libraries}
+	for _, path := range r.libraryPaths[real] {
+		if err := c.add(path, false); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *browserClosure) lookup(path, dir, rest, logicalParent string) (string, fs.FileInfo, error) {
@@ -506,6 +884,14 @@ func (c *browserClosure) add(path string, optional bool) error {
 		path = absolute + "/" + path
 	}
 	if c.added[path] {
+		if value, ok := c.files[path].(map[string]any); ok {
+			real := value["path"].(string)
+			digest, err := c.walk.r.digest(real, nil)
+			if err != nil {
+				return err
+			}
+			return c.runtime(path, real, digest, value)
+		}
 		return nil
 	}
 	real, info, err := c.lookup(path, "/", path, "/")
@@ -533,6 +919,13 @@ func (c *browserClosure) count(path string) error {
 
 func (c *browserClosure) visit(logical, real string, info fs.FileInfo) error {
 	if c.added[logical] {
+		if info.Mode().IsRegular() {
+			digest, err := c.walk.r.digest(real, info)
+			if err != nil {
+				return err
+			}
+			return c.runtime(logical, real, digest, c.files[logical].(map[string]any))
+		}
 		return nil
 	}
 	if err := c.count(logical); err != nil {
@@ -549,17 +942,8 @@ func (c *browserClosure) visit(logical, real string, info fs.FileInfo) error {
 		c.walk.bytes += digest.size
 		value := map[string]any{"bytes": digest.sum, "mode": int(info.Mode()), "path": real}
 		c.files[logical], c.added[logical] = value, true
-		if digest.elf {
-			libraries, err := c.walk.r.resolvedLibrariesVisiting(real, true, func(path string) error { return c.add(path, false) })
-			if err != nil {
-				return err
-			}
-			value["runtime"] = map[string]any{"bytes": digest.sum, "libraries": libraries}
-			for _, path := range c.walk.r.libraryPaths[real] {
-				if err := c.add(path, false); err != nil {
-					return err
-				}
-			}
+		if err := c.runtime(logical, real, digest, value); err != nil {
+			return err
 		}
 		return nil
 	}
@@ -782,7 +1166,11 @@ func (c *browserClosure) browserDynamicLibraries(report string, directories []st
 	for name, required := range requests {
 		paths := []string{}
 		search := slices.Clone(directories)
-		if value := os.Getenv("LD_LIBRARY_PATH"); value != "" {
+		libraryPath := os.Getenv("LD_LIBRARY_PATH")
+		if c.loader != nil {
+			libraryPath = c.loader.libraryPath
+		}
+		if value := libraryPath; value != "" {
 			if strings.ContainsAny(value, "${}") {
 				return nil, errors.New("browser runtime cannot resolve dynamic loader search tokens")
 			}

@@ -101,6 +101,194 @@ func TestBrowserRuntimeLibraryCyclesReuseScanAndAccountAliases(t *testing.T) {
 	}
 }
 
+func TestBrowserRuntimeLibraryContextsKeepCollisionsAndCyclesSeparate(t *testing.T) {
+	root, host := fixtureRunner(t)
+	writeFixture(t, root+"/shared.so", "\x7fELF shared plugin", 0o755)
+	writeFixture(t, root+"/ambient/libcollision.so", "ambient library", 0o644)
+	for _, name := range []string{"firefox", "gtk", "wpe"} {
+		writeFixture(t, root+"/"+name+"/launcher", "#!/bin/sh\nexit 0\n", 0o755)
+		writeFixture(t, root+"/"+name+"/libcollision.so", "\x7fELF "+name+" library", 0o644)
+		if err := os.Symlink("../shared.so", root+"/"+name+"/plugin.so"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFixture(t, root+"/bin1/ldd", `#!/bin/sh
+case "$1" in
+  '`+root+`/shared.so')
+    directory="${LD_LIBRARY_PATH:-`+root+`/ambient}"
+    if [ ! -f "$directory/libcollision.so" ]; then
+      printf 'libcollision.so => not found\n'
+      exit 1
+    fi
+    printf 'libcollision.so => %s/libcollision.so (0x1)\n' "$directory"
+    ;;
+  '`+root+`/'*'/libcollision.so')
+    printf 'shared.so => `+root+`/shared.so (0x2)\n'
+    ;;
+esac
+`, 0o755)
+	t.Setenv("LD_LIBRARY_PATH", "")
+	compute := func() (*browserClosure, error) {
+		r := newRunner(host)
+		if _, err := r.executableInputs(root + "/shared.so"); err != nil {
+			return nil, err
+		}
+		c := newBrowserClosure(r, 100, 1<<20)
+		for _, name := range []string{"firefox", "gtk", "wpe"} {
+			directory := root + "/" + name
+			if err := c.loaderContext(directory, directory+"/launcher", directory); err != nil {
+				return nil, err
+			}
+			if err := c.add(directory, false); err != nil {
+				return nil, err
+			}
+		}
+		return c, nil
+	}
+	closure, err := compute()
+	if err != nil {
+		t.Fatal(err)
+	}
+	contexts := closure.files[root+"/shared.so"].(map[string]any)["runtime_contexts"].(map[string]any)
+	if len(contexts) != 3 {
+		t.Fatalf("shared cyclic dependency retained %d loader contexts, want 3", len(contexts))
+	}
+	for _, name := range []string{"firefox", "gtk", "wpe"} {
+		libraries := contexts[root+"/"+name+"/launcher"].(map[string]any)["libraries"].(map[string]string)
+		if len(libraries) != 1 || libraries[root+"/"+name+"/libcollision.so"] == "" {
+			t.Fatalf("%s reused another payload's colliding library: %#v", name, libraries)
+		}
+	}
+	before := identityOf(t, closure.value())
+	writeFixture(t, root+"/wpe/libcollision.so", "\x7fELF changed WPE library", 0o644)
+	closure, err = compute()
+	if err != nil || identityOf(t, closure.value()) == before {
+		t.Fatalf("context-specific library bytes were omitted: %v", err)
+	}
+	before = identityOf(t, closure.value())
+	writeFixture(t, root+"/gtk/launcher", "#!/bin/sh\nexit 2\n", 0o755)
+	closure, err = compute()
+	if err != nil || identityOf(t, closure.value()) == before {
+		t.Fatalf("loader context source bytes were omitted: %v", err)
+	}
+	if err := os.Remove(root + "/wpe/libcollision.so"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := compute(); err == nil || !strings.Contains(err.Error(), "unresolved runtime library") {
+		t.Fatalf("missing library reused a successful colliding context: %v", err)
+	}
+}
+
+func TestBrowserRuntimeWebKitWrapperLibraryContexts(t *testing.T) {
+	root, host := fixtureRunner(t)
+	directory := root + "/webkit"
+	dispatcher := directory + "/pw_run.sh"
+	writeFixture(t, dispatcher, `#!/bin/sh
+SCRIPT_PATH="$(cd "$(dirname "$0")" ; pwd -P)"
+MINIBROWSER_FOLDER="gtk";
+if [ "$*" = "--headless" ]; then
+  MINIBROWSER_FOLDER="wpe";
+fi
+MINIBROWSER="$SCRIPT_PATH/$MINIBROWSER_FOLDER/MiniBrowser"
+exec "$MINIBROWSER" "$@"
+`, 0o755)
+	writeFixture(t, root+"/shared.so", "\x7fELF shared browser process", 0o755)
+	writeFixture(t, root+"/ambient/libcollision.so", "\x7fELF ambient collision", 0o644)
+	wrapper := func(order string) string {
+		return "#!/bin/sh\n" + `MYDIR="$(dirname $(readlink -f $0))"` + "\n" +
+			`export WEBKIT_EXEC_PATH="${MYDIR}/bin"` + "\n" +
+			`export WEBKIT_INJECTED_BUNDLE_PATH="${MYDIR}/lib"` + "\n" +
+			`export LD_LIBRARY_PATH="` + order + "\"\n" +
+			`exec "${MYDIR}/bin/MiniBrowser" "$@"` + "\n"
+	}
+	for _, name := range []string{"gtk", "wpe"} {
+		base := directory + "/" + name
+		writeFixture(t, base+"/MiniBrowser", wrapper("${MYDIR}/lib:${MYDIR}/sys/lib"), 0o755)
+		for _, subdir := range []string{"lib", "sys/lib"} {
+			writeFixture(t, base+"/"+subdir+"/libcollision.so", "\x7fELF "+name+" "+subdir+" library", 0o644)
+		}
+		if err := os.Mkdir(base+"/bin", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("../../../shared.so", base+"/bin/MiniBrowser"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"dirname", "readlink", "uname"} {
+		writeFixture(t, root+"/bin1/"+name, "\x7fELF "+name, 0o755)
+	}
+	writeFixture(t, root+"/bin1/ldd", `#!/bin/sh
+if [ "$1" = '`+root+`/shared.so' ]; then
+  first="${LD_LIBRARY_PATH%%:*}/libcollision.so"
+  second="${LD_LIBRARY_PATH#*:}/libcollision.so"
+  if [ -f "$first" ]; then
+    printf 'libcollision.so => %s (0x1)\n' "$first"
+  elif [ -f "$second" ]; then
+    printf 'libcollision.so => %s (0x2)\n' "$second"
+  else
+    printf 'libcollision.so => not found\n'
+    exit 1
+  fi
+fi
+`, 0o755)
+	t.Setenv("LD_LIBRARY_PATH", root+"/ambient")
+	compute := func() (*browserClosure, error) {
+		c := newBrowserClosure(newRunner(host), 200, 1<<20)
+		payload := browserRuntimePayload{
+			Engine: "webkit", Directory: directory, Executable: dispatcher,
+			LibraryDirectories: []string{directory + "/gtk", directory + "/wpe"},
+		}
+		if err := c.prepareBrowserPayload(payload); err != nil {
+			return nil, err
+		}
+		if err := c.add(directory, false); err != nil {
+			return nil, err
+		}
+		return c, nil
+	}
+	closure, err := compute()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertLibrary := func(c *browserClosure, name, subdir string) {
+		t.Helper()
+		source := directory + "/" + name + "/MiniBrowser"
+		file := c.files[directory+"/"+name+"/bin/MiniBrowser"].(map[string]any)
+		runtime := file["runtime_contexts"].(map[string]any)[source].(map[string]any)
+		libraries := runtime["libraries"].(map[string]string)
+		if len(libraries) != 1 || libraries[directory+"/"+name+"/"+subdir+"/libcollision.so"] == "" {
+			t.Fatalf("%s resolved in another wrapper's loader context: %#v", name, libraries)
+		}
+	}
+	assertLibrary(closure, "gtk", "lib")
+	assertLibrary(closure, "wpe", "lib")
+	before := identityOf(t, closure.value())
+	writeFixture(t, directory+"/wpe/MiniBrowser", wrapper("${MYDIR}/sys/lib:${MYDIR}/lib"), 0o755)
+	closure, err = compute()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertLibrary(closure, "gtk", "lib")
+	assertLibrary(closure, "wpe", "sys/lib")
+	if identityOf(t, closure.value()) == before {
+		t.Fatal("changed native wrapper library order did not change the declaration")
+	}
+	for _, subdir := range []string{"lib", "sys/lib"} {
+		if err := os.Remove(directory + "/wpe/" + subdir + "/libcollision.so"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := compute(); err == nil || !strings.Contains(err.Error(), "unresolved runtime library") {
+		t.Fatalf("missing wrapper library fell back to the ambient collision: %v", err)
+	}
+	if err := os.Remove(directory + "/gtk/MiniBrowser"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := compute(); err == nil || !strings.Contains(err.Error(), directory+"/gtk/MiniBrowser") {
+		t.Fatalf("missing installed native wrapper was omitted: %v", err)
+	}
+}
+
 func fixtureBrowserRuntime(t *testing.T, profile ...string) (string, Host) {
 	t.Helper()
 	root, host := fixtureRunner(t)
@@ -123,6 +311,7 @@ func fixtureBrowserRuntime(t *testing.T, profile ...string) (string, Host) {
 		t.Fatal(err)
 	}
 	selection := map[string]any{
+		"engine": "chromium", "library_directories": []string{root + "/browser"},
 		"executable": root + "/browser/chrome", "directory": root + "/browser", "registry": root + "/browser-registry",
 		"modules": []string{root + "/modules/registry.js"}, "stylesheets": []string{root + "/styles/app.css"},
 		"families":           []string{"Fixture", "sans-serif"},
@@ -137,10 +326,19 @@ func fixtureBrowserRuntime(t *testing.T, profile ...string) (string, Host) {
 			t.Fatal(err)
 		}
 		writeFixture(t, root+"/selected/"+profile[0], "\x7fELF selected browser", 0o755)
+		engine := strings.TrimSuffix(profile[0], "-alone")
+		if engine != "firefox" && engine != "webkit" {
+			engine = "chromium"
+		}
 		selection["browsers"] = []browserRuntimePayload{{
-			Project: profile[0], Engine: strings.TrimSuffix(profile[0], "-alone"),
+			Project: profile[0], Engine: engine,
 			Executable: root + "/selected/" + profile[0], Directory: root + "/selected",
+			LibraryDirectories: []string{root + "/selected"},
 		}}
+		if engine == "firefox" {
+			writeFixture(t, root+"/selected/dependentlibs.list", "libfixture.so\n", 0o644)
+			writeFixture(t, root+"/selected/libfixture.so", "bundled Firefox library", 0o644)
+		}
 	}
 	data, err := json.Marshal(selection)
 	if err != nil {
@@ -220,7 +418,7 @@ func TestBrowserRuntimeOptInPreservesUnselectedIdentity(t *testing.T) {
 	if identityOf(t, selected) != identityOf(t, baseline) {
 		t.Fatal("selection changed the existing runner value")
 	}
-	writeFixture(t, root+"/bin1/bun", "#!/bin/sh\nexit 99\n", 0o755)
+	writeFixture(t, root+"/browser/resources/data.pak", "changed browser-only resource", 0o755)
 	t.Setenv("PLAYWRIGHT_BROWSERS_PATH", root+"/not-installed")
 	host.Required = []string{"git"}
 	after, err := Runner(host)
@@ -555,6 +753,19 @@ func TestBrowserRuntimeProfilePayloads(t *testing.T) {
 			t.Fatal("missing selected browser produced runtime inputs")
 		}
 	})
+	for _, name := range []string{"dependentlibs.list", "libfixture.so"} {
+		t.Run("missing Firefox preload/"+name, func(t *testing.T) {
+			const profile = "firefox-alone"
+			root, host := fixtureBrowserRuntime(t, profile)
+			path := root + "/selected/" + name
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if value, err := newRunner(host).browserRuntimeFor(root, profile); err == nil || value != nil || !strings.Contains(err.Error(), path) {
+				t.Fatalf("missing Firefox preloaded input returned %#v, %v", value, err)
+			}
+		})
+	}
 	t.Run("missing profile selection", func(t *testing.T) {
 		root, host := fixtureBrowserRuntime(t)
 		if _, err := newRunner(host).browserRuntimeFor(root, "firefox-alone"); err == nil {

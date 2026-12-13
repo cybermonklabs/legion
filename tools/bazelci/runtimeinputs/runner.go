@@ -26,7 +26,7 @@ import (
 
 // runnerTools are the programs whose bytes the runner's value holds, by the name each is run by.
 var runnerTools = [...]string{
-	"ar", "as", "awk", "base64", "basename", "bash", "cat", "cc", "chmod", "cmp", "cp", "curl", "cut",
+	"ar", "as", "awk", "base64", "basename", "bash", "bun", "cat", "cc", "chmod", "cmp", "cp", "curl", "cut",
 	"date", "dirname", "docker", "env", "find", "flock", "gcc", "getent", "git", "grep", "gzip", "head", "id",
 	"jj", "jq", "ld", "ln", "ls", "mkdir", "mkfifo", "mktemp", "mv", "node", "openssl", "paste",
 	"pgrep", "pkg-config", "printenv", "ps", "python3", "readlink", "realpath", "rm", "rmdir", "sed", "seq",
@@ -184,6 +184,8 @@ type runner struct {
 	sum          [sha256.Size]byte
 	// emptyLibraries is the one read-only library value of every program that is not ELF.
 	emptyLibraries map[string]string
+
+	libraryEnvironment []string
 }
 
 func newRunner(host Host) *runner {
@@ -243,9 +245,9 @@ func (r *runner) resolvedLibrariesVisiting(program string, elf bool, visit func(
 	// ldd exits nonzero for a program that is not dynamic, and prints no library for it.
 	var out []byte
 	if visit == nil {
-		out, _, err = command("", nil, ldd, program)
+		out, _, err = command("", r.libraryEnvironment, ldd, program)
 	} else {
-		out, _, err = commandWithinLimit(commandTimeout, browserDiscoveryBytes, "", nil, ldd, program)
+		out, _, err = commandWithinLimit(commandTimeout, browserDiscoveryBytes, "", r.libraryEnvironment, ldd, program)
 	}
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {

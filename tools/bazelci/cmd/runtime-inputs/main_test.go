@@ -220,7 +220,7 @@ func TestRuntimeInputRequiredInputs(t *testing.T) {
 	t.Setenv("PATH", root)
 	t.Setenv("GIT_TEMPLATE_DIR", root+"/absent")
 	t.Setenv("LEGION_TEST_OMP", "")
-	for _, name := range strings.Fields("ar as awk base64 basename bash cat cc chmod cmp cp curl cut date dirname docker env find flock gcc getent git grep gzip head id jj jq ld ln ls mkdir mkfifo mktemp mv node openssl paste pgrep pkg-config printenv ps python3 readlink realpath rm rmdir sed seq setsid sh sha256sum sleep sort stat strace tail tar tee timeout tmux touch tr uname unzip wc wget xargs omp python libpq docker_daemon") {
+	for _, name := range strings.Fields("ar as awk base64 basename bash bun cat cc chmod cmp cp curl cut date dirname docker env find flock gcc getent git grep gzip head id jj jq ld ln ls mkdir mkfifo mktemp mv node openssl paste pgrep pkg-config printenv ps python3 readlink realpath rm rmdir sed seq setsid sh sha256sum sleep sort stat strace tail tar tee timeout tmux touch tr uname unzip wc wget xargs yes omp python libpq docker_daemon") {
 		t.Run("missing/"+name, func(t *testing.T) {
 			assertCommandFailure(t, []string{"runner", "--require", name}, "missing required runner inputs: "+name)
 		})
@@ -234,6 +234,23 @@ func TestRuntimeInputRequiredInputs(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"--require", "python", "runner", "--require", "docker"}, &stdout, &stderr); code != 0 || !strings.HasPrefix(stdout.String(), "LEGION_RUNNER_TOOLS=") || stderr.Len() != 0 {
 		t.Fatalf("available clients: exit %d stdout %q stderr %q", code, &stdout, &stderr)
+	}
+	write(t, root+"/bun", "#!/bin/sh\necho v1\n", 0o755)
+	var bunOut1, bunOut2, bunErr bytes.Buffer
+	if code := run([]string{"runner", "--require", "bun"}, &bunOut1, &bunErr); code != 0 || !strings.HasPrefix(bunOut1.String(), "LEGION_RUNNER_TOOLS=") || bunErr.Len() != 0 {
+		t.Fatalf("required bun present: exit %d stdout %q stderr %q", code, &bunOut1, &bunErr)
+	}
+	write(t, root+"/bun", "#!/bin/sh\necho v2\n", 0o755)
+	if code := run([]string{"runner", "--require", "bun"}, &bunOut2, &bunErr); code != 0 || bunOut2.String() == bunOut1.String() || bunErr.Len() != 0 {
+		t.Fatalf("mutated bun bytes did not change runner identity: exit %d before=%q after=%q stderr=%q", code, &bunOut1, &bunOut2, &bunErr)
+	}
+	if err := os.Remove(root + "/bun"); err != nil {
+		t.Fatal(err)
+	}
+	assertCommandFailure(t, []string{"runner", "--require", "bun"}, "missing required runner inputs: bun")
+	var unknownOut, unknownErr bytes.Buffer
+	if code := run([]string{"runner", "--require", "not_a_real_tool"}, &unknownOut, &unknownErr); code != 2 || unknownOut.Len() != 0 || !strings.Contains(unknownErr.String(), "unknown runner input: not_a_real_tool") {
+		t.Fatalf("unknown requirement: exit %d stdout %q stderr %q", code, &unknownOut, &unknownErr)
 	}
 	for _, path := range []string{root + "/missing", root + "/not-executable"} {
 		if path == root+"/not-executable" {
@@ -429,6 +446,7 @@ func TestRunnerBrowserRuntimeCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	selection := map[string]any{
+		"engine": "chromium", "library_directories": []string{root + "/browser"},
 		"executable": root + "/browser/chrome", "directory": root + "/browser", "registry": root + "/cache",
 		"modules": []string{root + "/modules/registry.js"}, "stylesheets": []string{root + "/styles/app.css"},
 		"families": []string{"Fixture"}, "locale_directories": []string{root + "/locale"},

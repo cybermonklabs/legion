@@ -123,7 +123,7 @@ The tool names are `bun`, `bun_checkout`, `checkout_state`, `go`, `go_workspace`
   A stale or modified developer install is refused, not trusted or overwritten.
   An undeclared workspace `node_modules` is also refused.
   On an archive mismatch, the same helper compares a second canonical stream with the declared archive and reports the first differing entry's relative path, type, mode, size and content or link-target SHA-256.
-  It prints no file contents or link targets and examines at most 65,536 member pairs or 256 MiB of payload; exceeding either diagnostic bound still refuses the original mismatch.
+  It prints no file contents or link targets and examines at most 65,536 member pairs or 1 GiB of payload; exceeding either diagnostic bound still refuses the original mismatch.
   `//bazel/tools:bun_checkout_test` exercises publication and real byte, type, link, mode, extra-entry and undeclared-workspace refusals without changing existing installs.
   A workflow can run `bazel run --config=ci //bazel/tools:publish_bun_checkout` to publish or verify the checkout before later steps consume the declared install.
   That entry delegates to the same `publish` command for the checkout it runs from and applies the same refusal rules.
@@ -198,7 +198,7 @@ The latter writes `test:ci --test_env=NAME=value` lines atomically; pass the fil
 An `env_inherit` value would override that file, so the API targets inherit only `LEGION_RUNNER_TOOLS`, not either service key.
 Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
 
-`LEGION_RUNNER_TOOLS` also covers native shell utilities (including `env`, `id`, `timeout`, `realpath`, `cat` and `tail`), `jj`, Node, tmux, the `LEGION_TEST_OMP` executable and dedicated install payload, Python and libpq, and stable Docker engine settings including its build commit.
+`LEGION_RUNNER_TOOLS` also covers native shell utilities (including `env`, `id`, `timeout`, `realpath`, `cat` and `tail`), Bun, `jj`, Node, tmux, the `LEGION_TEST_OMP` executable and dedicated install payload, Python and libpq, and stable Docker engine settings including its build commit.
 The runner inventory includes shell pipeline producers such as `yes`, which Pi Envoy's typed-shell suite runs for real endless output.
 CI-results' `placeholderOf` runs the actual `printenv` command to read `DISPATCH_RESULTS_TOKEN`.
 The selected executable's bytes and its loader-resolved library bytes enter the same Runner identity.
@@ -240,6 +240,7 @@ The shared writer and two-BEP comparator are available; configured named-service
 The seven non-shard Dispatch browser labels use `runtime-inputs browser --profile <name>`.
 Their existing direct-call helper prepares actual Dispatch/issuer/dashboard/previous/optional-retention inputs, native PostgreSQL phase metadata and the selected browser/native payloads through the same Go collector.
 Explicit prepared-path mode remains available; `--discover-runtime` reads the installed Playwright registry with the current project configuration and reuses the existing bounded loader/font/locale/timezone primitives.
+Firefox's preload manifest and each WebKit wrapper's ordered library path select separate loader contexts, so a shared ELF cannot reuse another browser process's colliding library resolution.
 The four alone profiles keep the unchanged image's PostgreSQL 18 binaries and producer-selected `pg_config` support trees.
 Multiprocess, embedder and ask-card keep the native digest-pinned Docker provider, image defaults, Unix sockets and stall semantics.
 These targets use the shared Bun checkout publisher and tool executor and retain their reports through the existing BEP restorer.

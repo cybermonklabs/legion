@@ -92,7 +92,7 @@ import json
 import sys
 import tarfile
 
-remaining = 256 * 1024 * 1024
+remaining = 1024 * 1024 * 1024
 
 class DiagnosticLimit(Exception):
     pass
@@ -138,7 +138,7 @@ try:
         else:
             raise DiagnosticLimit()
 except DiagnosticLimit:
-    print("bun-checkout.sh: first-difference diagnostic limit reached (65536 member pairs, 256 MiB payload)")
+    print("bun-checkout.sh: first-difference diagnostic limit reached (65536 member pairs, 1 GiB payload)")
 except (OSError, tarfile.TarError, ValueError) as error:
     print("bun-checkout.sh: first-difference diagnostic unavailable (" + type(error).__name__ + ")")
 finally:
