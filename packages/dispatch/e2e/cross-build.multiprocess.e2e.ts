@@ -1874,3 +1874,137 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
     await context.close();
   }
 });
+
+// SLOW(>=2s): a tab of B saves both writers' documents and waits for a durable version.
+test("a previous tab saves a table document from either writer", async ({ browser }) => {
+  test.setTimeout(120_000);
+  test.skip(noPreviousBuild !== undefined, noPreviousBuild);
+  const input = readFileSync(
+    join(
+      envoyDir,
+      "internal",
+      "dispatch",
+      "pmdoc",
+      "testdata",
+      "corpus",
+      "tables-then-empty-items.md"
+    ),
+    "utf8"
+  );
+  const context = await splitContext(browser, "b", "b");
+  await context.addInitScript(() => {
+    window.__dispatchEditorHandles = new WeakMap();
+  });
+  await createProject({ key: "XBT", name: "Mixed-build table saves" }, { process: "b" });
+  const observations: unknown[] = [];
+  try {
+    for (const writer of ["b", "a"] as const) {
+      const issue = await createIssue(
+        { project: "XBT", title: `Table document from ${writer}`, spec: input, force: true },
+        { process: writer }
+      );
+      const id = issue.primary_artifact_id;
+      const on = { process: "b" as const, headers: { "Dispatch-Trees": "1" } };
+      const state = async () => ({
+        served: await getIssueArtifactText(issue.key, "spec", on),
+        stored: JSON.parse(
+          await sql(
+            `select jsonb_build_object('versions', (select coalesce(jsonb_agg(jsonb_build_object('number',number,'renderer',renderer_version,'markdown',markdown) order by number),'[]'::jsonb) from artifact_versions where artifact_id='${id}'), 'pending', (select to_jsonb(p) from doc_settlements_pending p where artifact_id='${id}'))::text`
+          )
+        ),
+      });
+      const page = await context.newPage();
+      const pageErrors: string[] = [];
+      const httpErrors: { status: number; url: string; body: string }[] = [];
+      const pendingResponses: Promise<void>[] = [];
+      page.on("pageerror", (error) => pageErrors.push(String(error)));
+      page.on("response", (response) => {
+        if (response.status() >= 400)
+          pendingResponses.push(
+            response.text().then(
+              (body) => {
+                httpErrors.push({ status: response.status(), url: response.url(), body });
+              },
+              (error: unknown) => {
+                httpErrors.push({
+                  status: response.status(),
+                  url: response.url(),
+                  body: String(error),
+                });
+              }
+            )
+          );
+      });
+      await page.goto(`/issues/${issue.key}/spec`);
+      const editor = documentEditor(page);
+      await expect(connectedDot(page)).toHaveText("connected");
+      await expect
+        .poll(() => editor.evaluate((dom) => window.__dispatchEditorHandles?.has(dom) ?? false))
+        .toBe(true);
+      const readTree = () =>
+        editor.evaluate((dom) => {
+          const handle = window.__dispatchEditorHandles?.get(dom);
+          if (handle === undefined) throw new Error("the editor has no test handle");
+          return handle.view.state.doc.toJSON();
+        });
+      const before = await state();
+      const initialTree = await readTree();
+      const editable = await editor.isEditable();
+      let versionWritten = false;
+      if (editable) {
+        await editor.focus();
+        await editor.press("Control+Home");
+        await editor.press("Control+Shift+ArrowRight");
+        await page.keyboard.insertText("Edited ");
+        await expect(editor).toContainText(
+          "Edited list items opening in a container on the line after a table."
+        );
+        versionWritten = await expect
+          .poll(
+            async () =>
+              Number(await sql(`select count(*) from artifact_versions where artifact_id='${id}'`)),
+            { timeout: 15000 }
+          )
+          .toBeGreaterThan(before.stored.versions.length)
+          .then(
+            () => true,
+            () => false
+          );
+      }
+      const after = await state();
+      const editedTree = await readTree();
+      await page.reload();
+      await expect
+        .poll(() => editor.evaluate((dom) => window.__dispatchEditorHandles?.has(dom) ?? false))
+        .toBe(true);
+      const reloadedTree = await readTree();
+      await Promise.all(pendingResponses);
+      const observation = {
+        writer,
+        editor: "b",
+        server: "b",
+        transport: "WebSocket",
+        status: editable ? (versionWritten ? "versioned" : "no-version") : "not-editable",
+        editable,
+        versionWritten,
+        before,
+        after,
+        initialTree,
+        editedTree,
+        reloadedTree,
+        pageErrors,
+        httpErrors,
+        alerts: await page.getByRole("alert").allTextContents(),
+      };
+      console.log("TABLES-BROWSER", JSON.stringify(observation));
+      observations.push(observation);
+      await page.close();
+    }
+    await test.info().attach("tables-browser-answers", {
+      body: JSON.stringify(observations, null, 2),
+      contentType: "application/json",
+    });
+  } finally {
+    await context.close();
+  }
+});

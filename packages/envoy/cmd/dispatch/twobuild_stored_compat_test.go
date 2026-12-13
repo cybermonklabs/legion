@@ -849,8 +849,35 @@ func TestStoredCompatTablesThenEmptyItemsAcrossBuilds(t *testing.T) {
 					header.Set("Dispatch-Trees", "1")
 					answer := reader.send(t, http.MethodGet, route, "", header)
 					t.Logf("TABLES-READ baseline=%s writer=%s reader=%s route=%s status=%d answer=%s", builds.build.commit, builds.buildName(writer), builds.buildName(reader), route, answer.status, answer.body)
+					var displayed struct {
+						Tree json.RawMessage `json:"markdown_tree"`
+					}
+					if err := json.Unmarshal(answer.body, &displayed); err == nil {
+						mode := "latest"
+						if strings.Contains(route, "/versions/") {
+							mode = "version"
+						}
+						t.Logf("TABLES-DISPLAY baseline=%s writer=%s reader=%s mode=%s status=%d tree=%s", builds.build.commit, builds.buildName(writer), builds.buildName(reader), mode, answer.status, displayed.Tree)
+					}
 				}
 			}
+			edited := previous.send(t, http.MethodPost, "/api/v1/artifacts/"+id+"/edits", jsonBody(t, map[string]any{
+				"ops": []map[string]string{{
+					"op": "replace", "find": "Empty list items opening in a container on the line after a table.",
+					"with": "Edited list items opening in a container on the line after a table.",
+				}},
+				"actor": map[string]string{"kind": "session", "id": "stored-compat-agent"},
+			}), agentBearer())
+			t.Logf("TABLES-AGENT-EDIT baseline=%s writer=%s editor=%s status=%d answer=%s", builds.build.commit, builds.buildName(writer), builds.buildName(previous), edited.status, edited.body)
+			var versions json.RawMessage
+			if err := builds.database.Pool.QueryRow(context.Background(), `select coalesce(jsonb_agg(jsonb_build_object('number',number,'renderer',renderer_version,'markdown',markdown) order by number),'[]'::jsonb) from artifact_versions where artifact_id=$1`, id).Scan(&versions); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("TABLES-AFTER-AGENT-STORED baseline=%s writer=%s versions=%s", builds.build.commit, builds.buildName(writer), versions)
+			header := asUser(dispatchTestLogin)
+			header.Set("Dispatch-Trees", "1")
+			after := previous.send(t, http.MethodGet, "/api/v1/artifacts/"+id+"/text?blocks=true", "", header)
+			t.Logf("TABLES-AFTER-AGENT-READ baseline=%s writer=%s reader=%s status=%d answer=%s", builds.build.commit, builds.buildName(writer), builds.buildName(previous), after.status, after.body)
 		})
 	}
 }
