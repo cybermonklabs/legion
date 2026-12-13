@@ -6,6 +6,7 @@
  * What the Answered by you page's tests proved of its rows is proved here of Done's.
  */
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
@@ -621,6 +622,81 @@ test("a Change answer leaves body focus alone after the reader's later control i
     expect(document.body).toHaveFocus();
   } finally {
     later.remove();
+    unmount();
+    widthWas();
+  }
+});
+
+// Each field is a whole stored text: one leading mark is a byte order mark; a second is content.
+// The later, unmarked key must link in both cases, so a missing rendering cannot pass the check.
+test.each(
+  ["subject", "chosen options", "answer", "reply"].flatMap((field) =>
+    [1, 2].map((marks) => [field, marks] as const)
+  )
+)("Done reads its %s with %i leading byte order marks", async (field, marks) => {
+  const widthWas = widenToReadingPane();
+  const text = `${"\ufeff".repeat(marks)}CORE-1 confirmed\n\nCORE-2 ships Friday.`;
+  const question = field === "subject" ? text : "Which release path?";
+  const option = field === "chosen options" ? text : "Ship";
+  const answer = field === "answer" ? text : "Go now.";
+  const reply = field === "reply" ? text : "Ship it.";
+  doneReads({
+    answers: () =>
+      answersPage([
+        replyEntry({
+          question,
+          question_tree: displayTree(question),
+          reply: { body: reply, body_tree: displayTree(reply), id: "comment-9" },
+        }),
+        answerEntry({
+          answer: {
+            ...SHIP_ANSWER,
+            selected: [option],
+            selected_trees: [displayTree(option) as DisplayTree],
+            text: answer,
+            text_tree: displayTree(answer),
+          },
+          question,
+          question_tree: displayTree(question),
+        }),
+      ]),
+  });
+  restores.push(
+    spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  for (const key of ["CORE-1", "CORE-2"]) {
+    client.setQueryData(["issue-summary", key], {
+      documents: [],
+      key,
+      project: "CORE",
+      status: "in_progress",
+      title: "Cut the release",
+    });
+  }
+  restores.push(
+    spyOn(api, "getIssueSummary").mockImplementation(() => Promise.withResolvers<never>().promise)
+  );
+  const { unmount } = renderInbox("/?show=done", { client });
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const target = await waitFor(() => {
+      const found =
+        field === "subject"
+          ? row("ask-1").querySelector<HTMLElement>("[data-inbox-row-head]")
+          : pane.querySelector<HTMLElement>('[data-done-record="ask-1"]');
+      if (found === null) throw new Error(`no ${field}`);
+      expect(found.textContent).toContain("ships Friday.");
+      return found;
+    });
+    await waitFor(() =>
+      expect(
+        [...target.querySelectorAll("[data-dispatch-ref]")].map((reference) =>
+          reference.getAttribute("data-dispatch-ref")
+        )
+      ).toEqual(marks === 1 ? ["dispatch://CORE-1", "dispatch://CORE-2"] : ["dispatch://CORE-2"])
+    );
+  } finally {
     unmount();
     widthWas();
   }

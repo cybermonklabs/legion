@@ -214,6 +214,7 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
             source={source}
             surface="answers-reply"
             tree={reply.body_tree}
+            wholeText
           />
         </div>
         <div className={meta}>
@@ -246,6 +247,7 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
                       surface="answers-chosen-options"
                       tree={answer.selected_trees?.[index]}
                       variant="inline"
+                      wholeText
                     />
                   </span>
                 </Pill>
@@ -259,6 +261,7 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
                 source={source}
                 surface="answers-answer"
                 tree={answer.text_tree}
+                wholeText
               />
             </div>
           )}

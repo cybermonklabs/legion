@@ -10,6 +10,8 @@ body: |-
   Each row of `GET /api/v1/me/answers` now names the person its ask waits on, and an answer row
   names its event and, for an answer made through a personal token, the session and the token's
   scopes. `GET /api/v2/me/answers` answers as before.
+  Done reads an answered ask's question, chosen options, answer text and reply as whole Markdown
+  texts: one leading byte order mark is ignored, and a second remains content.
 time: 2026-12-06T01:38:19Z
 custom:
   Issue: INFRA-8121
