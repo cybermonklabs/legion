@@ -376,7 +376,7 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 			return fmt.Errorf("end pause %d: %w", pause.ID, err)
 		}
 		deleted, err := tx.Exec(ctx, `delete from outbox where `+pauseStopRowsOfPause+`
-			and split_part(issue, '-', 1) = $2 and (lease_until is null or lease_until <= $3)`,
+			and project = $2 and (lease_until is null or lease_until <= $3)`,
 			pause.ID, req.Project, req.At)
 		if err != nil {
 			return fmt.Errorf("delete the stop rows of pause %d: %w", pause.ID, err)

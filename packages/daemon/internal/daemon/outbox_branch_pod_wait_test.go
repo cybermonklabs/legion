@@ -72,9 +72,10 @@ func startTaskBranchInPodMadeAt(t *testing.T, made sandbox.PodContract, waits bo
 	rt.ScriptIssuePod(issue.Key, "pod-1")
 	sup.deps.Runtime = &branchPodRuntime{Runtime: rt, recorded: map[string]sandbox.PodContract{"pod-1": made}}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
-		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: claim.IssueBranch(issue.Key)}, nil
-		},
+		}},
 	}
 	const branch = "legion/LEGION-208.b"
 	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,

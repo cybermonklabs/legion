@@ -118,6 +118,8 @@ export function ReplyQuote({
         This passage was removed.
       </span>
     ) : author === undefined || quotedText !== "" ? (
+      // A passage is a block cut from inside the parent's body, a piece; the parent's body quoted
+      // whole is a whole stored text (`MarkdownPreview`'s `wholeText`).
       <MarkdownPreview
         className="min-w-0"
         lead={author === undefined ? `${unknownParent}${quotedText === "" ? "" : " — "}` : "— "}
@@ -126,6 +128,7 @@ export function ReplyQuote({
         source={source}
         surface="reply-quote"
         tree={quotedTree}
+        wholeText={!passage}
       />
     ) : null;
   // A quote that names its author from the cache, or draws in the new page's palette, is drawn

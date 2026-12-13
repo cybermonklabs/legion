@@ -179,6 +179,7 @@ go_test(
         "status_write_test.go",
         "step_records_test.go",
         "step_role_test.go",
+        "step_start_fence_test.go",
         "stopped_before_work_test.go",
         "stopped_worker_test.go",
         "tick_slots_test.go",
@@ -213,6 +214,7 @@ go_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],  # keep
     deps = [
         "//packages/daemon/internal/api",
