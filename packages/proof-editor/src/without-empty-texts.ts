@@ -132,7 +132,7 @@ function readingOf(block: MarkdownNode): string | undefined {
 }
 
 /** The textblocks of `node` that hold something, in document order. */
-function textblocksOf(node: MarkdownNode, found: MarkdownNode[] = []): MarkdownNode[] {
+export function textblocksOf(node: MarkdownNode, found: MarkdownNode[] = []): MarkdownNode[] {
   if (TEXTBLOCKS.includes(node.type)) {
     if (readingOf(node) !== undefined) found.push(node);
   } else {
@@ -186,7 +186,7 @@ function withMarkersAfterNextLine(block: MarkdownNode): MarkdownNode {
 }
 
 /** `node` with each of its nodes that is a key of `replaced` replaced by that key's value. */
-function withReplaced(
+export function withReplaced(
   node: MarkdownNode,
   replaced: ReadonlyMap<MarkdownNode, MarkdownNode>
 ): MarkdownNode {

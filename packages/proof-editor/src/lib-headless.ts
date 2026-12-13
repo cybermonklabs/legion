@@ -31,6 +31,7 @@ import { applyEngineReadOptions, type EngineReadOptions } from "./engine-read-op
 import { hardBreakHandlers } from "./hard-break-before-html.js";
 import { attentionHandlers } from "./inline-attention.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
+import { remarkPlainAddresses } from "./plain-addresses.js";
 import { proofMarkHandler } from "./proof-mark-writer.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
 import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
@@ -375,7 +376,10 @@ export async function createHeadlessProof(
     .use(remarkWithoutEmptyTexts, readWriterSyntax)
     // A letter outside the Basic Multilingual Plane beside a run is one character reference
     // (./whole-character-references.ts).
-    .use(remarkWholeCharacterReferences);
+    .use(remarkWholeCharacterReferences)
+    // Last, so each textblock it reads back is written as the whole writing writes it: plain text
+    // that a GFM literal autolink would read as a link stays plain (./plain-addresses.ts).
+    .use(remarkPlainAddresses, readWriterSyntax);
   let serializer: ((doc: ProseMirrorNode) => string) | undefined;
   const serializeMarkdown = (doc: ProseMirrorNode): string => {
     currentDoc = doc;
