@@ -11,9 +11,12 @@ import (
 // lock. The two-key namespace is separate from Dispatch's one-key rank, document and event locks.
 // It is the one statement of a project's dependency lock: the api package's
 // lockIssueDependencyWrite takes each project's lock through it, and its id is hashtext of the
-// project key, so a caller holding several takes them in ProjectsInLockOrder's order.
+// project key, so a caller holding several takes them in ProjectsInLockOrder's order. Every
+// dependency lock wait lifts the session's default statement_timeout while keeping any bound the
+// transaction set of its own (ExecLockWait), since another dependency write holds it through its
+// walk.
 func LockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `
+	if err := ExecLockWait(ctx, tx, `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
 	`, project); err != nil {
 		return fmt.Errorf("lock project issue dependencies: %w", err)
@@ -49,7 +52,7 @@ func LockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string
 // The key is its own name rather than LockProjectIssueDependencies' namespace with a literal
 // second key, so a project whose key happens to hash to that literal cannot collide with it.
 func LockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `
+	if err := ExecLockWait(ctx, tx, `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
 	`); err != nil {
 		return fmt.Errorf("lock deployment issue dependencies: %w", err)

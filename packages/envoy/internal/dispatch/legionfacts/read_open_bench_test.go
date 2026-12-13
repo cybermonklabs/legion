@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The project BenchmarkReadOpenAtInfrasSize reads: INFRA's stored rows at the size R8's load gives
@@ -50,7 +51,7 @@ func BenchmarkReadOpenAtInfrasSize(b *testing.B) {
 	`, time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC), benchmarkedRows); err != nil {
 		b.Fatalf("seed the stored rows: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `analyze issue_facts`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze issue_facts`); err != nil {
 		b.Fatalf("analyze issue_facts: %v", err)
 	}
 	at := time.Date(2026, 11, 27, 12, 30, 0, 0, time.UTC)
