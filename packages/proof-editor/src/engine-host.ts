@@ -37,7 +37,12 @@ import { closeUnchecked, type ParserStackLike, readRefusal, setWithin } from "./
 import { refusesTypedNesting } from "./strict-typed-refusals.js";
 import { contentRunsOf, type DirectiveFacts } from "./syntax-facts.js";
 import { type TableCodePipe, tableCodePipes } from "./table-code-pipes.js";
-import { closingFenceOf, markdownSource, openingLineOf } from "./typed-block-drawing.js";
+import {
+  closingFenceOf,
+  MisplacedDisplayBlock,
+  markdownSource,
+  openingLineOf,
+} from "./typed-block-drawing.js";
 import { PastTheCeiling, underTheLimits, writingCeiling } from "./writing-ceiling.js";
 
 /** What the host throws to end a syntax-only read once the remark steps have left their tree. */
@@ -234,7 +239,8 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     markdown: string,
     policy: ReadPolicy,
     syntax: boolean,
-    count = true
+    count = true,
+    whole = true
   ): EngineAnswer => {
     const engine = assembly(policy.typedBlocks, policy.mintIds);
     const trace = new ReadTrace(
@@ -247,7 +253,8 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     const parse = ():
       | { doc: ProseMirrorNode }
       | { answer: EngineAnswer }
-      | { stop: EarlyElementStop } => {
+      | { stop: EarlyElementStop }
+      | { misplaced: MisplacedDisplayBlock } => {
       tracer.read = trace;
       setWithin(policy.within);
       try {
@@ -258,9 +265,18 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
             inline: policy.inline,
             stored: policy.stored,
             displayHTML: policy.displayHTML,
+            displayMisplaced: policy.displayMisplaced,
           }),
         };
       } catch (error) {
+        if (error instanceof MisplacedDisplayBlock) {
+          try {
+            trace.enterRoot(error.tree as MdastNode);
+          } catch (refusal) {
+            return { answer: refusalOrError(refusal, false) };
+          }
+          return { misplaced: error };
+        }
         if (error instanceof EarlyElementStop) return { stop: error };
         if (error === SYNTAX_READ && trace.syntax !== undefined) {
           return {
@@ -305,9 +321,15 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
     const parsed = weighed.result;
     if ("answer" in parsed) return parsed.answer;
     if ("stop" in parsed) return pastTheStop(markdown, policy, parsed.stop);
+    if ("misplaced" in parsed) {
+      return whole
+        ? readDisplaySpans(markdown, policy, syntax, parsed.misplaced)
+        : literalDisplay(markdown, policy, syntax);
+    }
     const doc = parsed.doc;
     const blocks = trace.blocks();
-    const json = doc.toJSON();
+    const json =
+      !whole && trace.root?.children?.length === 0 ? { type: "doc", content: [] } : doc.toJSON();
     const elements =
       trace.elements === undefined
         ? {}
@@ -325,6 +347,89 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
           askBlocks: readAskBlocks(trace.syntax, currentSchema),
           ...elements,
         };
+  };
+
+  /** A failed whole display loses cross-span reference context just as a block read on its own
+   *  does. Each reread uses this host's same assembly and the operation's remaining budget. */
+  const readDisplaySpans = (
+    markdown: string,
+    policy: ReadPolicy,
+    syntax: boolean,
+    misplaced: MisplacedDisplayBlock
+  ): EngineAnswer => {
+    const parts = displayParts(misplaced.blocks as readonly MdastNode[], markdown);
+    const bytes = utf8Offsets(markdown);
+    const content: unknown[] = [];
+    const blocks: BlockSpan[] = [];
+    const trees: SyntaxNode[] = [];
+    let elements = 0;
+    for (const part of parts) {
+      const source = markdown.slice(part.from, part.to);
+      // Only the document's own first span may open front matter. A leading LF uses the same
+      // parser without giving a body span document-start syntax or dropping its leading BOM.
+      const prefix = part.front ? "" : "\n";
+      const from = bytes(part.from);
+      const to = bytes(part.to);
+      const shift = from - prefix.length;
+      const budget = policy.elements;
+      const piecePolicy: ReadPolicy = {
+        ...policy,
+        elements:
+          budget === undefined
+            ? undefined
+            : {
+                ...budget,
+                remaining: budget.remaining - elements,
+                server: Math.max(budget.server - from, 0) + prefix.length,
+              },
+      };
+      let answer = read(prefix + source, piecePolicy, syntax, false, false);
+      if (!("doc" in answer)) {
+        if ("refusal" in answer && answer.refusal.kind === "elements") {
+          const refusal = JSON.parse(answer.refusal.message) as { at: number };
+          return {
+            refusal: {
+              ...answer.refusal,
+              message: JSON.stringify({ ...refusal, at: Math.max(refusal.at + shift, 0) }),
+            },
+          };
+        }
+        answer = literalDisplay(prefix + source, piecePolicy, syntax);
+      }
+      if (!("doc" in answer)) return answer;
+      const doc = answer.doc as { content?: readonly unknown[] };
+      const base = content.length;
+      content.push(...(doc.content ?? []));
+      for (const block of answer.blocks) {
+        blocks.push({
+          path: [base + (block.path[0] ?? 0), ...block.path.slice(1)],
+          from: block.from + shift,
+          to: block.to + shift,
+        });
+      }
+      elements += answer.elements ?? 0;
+      if (answer.syntax !== undefined) {
+        shiftDisplaySyntax(answer.syntax, (offset) => offset + shift);
+        answer.syntax.from = from;
+        answer.syntax.to = to;
+        if (part.front) trees.push(...(answer.syntax.children ?? []));
+        else trees.push(answer.syntax);
+      }
+    }
+    if (content.length === 0) content.push({ type: "paragraph" });
+    const answered = {
+      doc: { type: "doc", content },
+      blocks,
+      ...(policy.elements === undefined ? {} : { elements }),
+    };
+    if (!syntax) return answered;
+    const root: SyntaxNode = {
+      type: "root",
+      from: 0,
+      to: bytes(markdown.length),
+      children: trees,
+    };
+    return { ...answered, syntax: root, askBlocks: readAskBlocks(root, currentSchema) };
   };
 
   /** The answer of a read whose parse stopped at its element guard. `stop` names its places as
@@ -762,9 +867,8 @@ const SYNTAX_FIELDS = [
   "value",
 ] as const;
 
-/** The facts of the syntax a parse records in a node's `data` (./syntax-facts.ts), which a syntax
- *  node carries in its own `data`. Every number in one is a UTF-16 offset into the parsed text,
- *  as a node's position is, and the syntax node carries it as a UTF-8 byte offset. */
+/** The facts a read exposes in UTF-8 bytes. Only their position fields and arrays of positions
+ *  change units: fence widths, flags and leading-column counts are not source offsets. */
 const SYNTAX_FACTS = [
   "resource",
   "fence",
@@ -778,6 +882,47 @@ const SYNTAX_FACTS = [
   "quotePrefixes",
   "valueStarts",
 ] as const;
+
+const SOURCE_OFFSET_FIELDS: Record<string, true> = {
+  start: true,
+  end: true,
+  labelEnd: true,
+  openerEnd: true,
+  closerStart: true,
+  contentStart: true,
+  markerEnd: true,
+};
+
+function mapSourceFact(
+  fact: unknown,
+  offset: (index: number) => number,
+  copy: boolean
+): unknown {
+  if (Array.isArray(fact)) {
+    const result: unknown[] = copy ? new Array(fact.length) : fact;
+    for (let index = 0; index < fact.length; index++) {
+      const value = fact[index];
+      result[index] =
+        typeof value === "number" ? offset(value) : mapSourceFact(value, offset, copy);
+    }
+    return result;
+  }
+  if (fact !== null && typeof fact === "object") {
+    const fields = fact as Record<string, unknown>;
+    const result: Record<string, unknown> = copy ? {} : fields;
+    for (const key of Object.keys(fields)) {
+      const value = fields[key];
+      result[key] =
+        typeof value === "number"
+          ? SOURCE_OFFSET_FIELDS[key] === true
+            ? offset(value)
+            : value
+          : mapSourceFact(value, offset, copy);
+    }
+    return result;
+  }
+  return fact;
+}
 
 /** What one read records while it parses. */
 class ReadTrace {
@@ -857,15 +1002,17 @@ class ReadTrace {
     if (facts && data !== undefined) {
       const held: Record<string, unknown> = {};
       for (const fact of SYNTAX_FACTS) {
-        if (data[fact] !== undefined) held[fact] = this.#inBytes(data[fact]);
+        if (data[fact] !== undefined) held[fact] = mapSourceFact(data[fact], this.#bytes, true);
       }
       const runs = contentRunsOf(node, this.#bytes);
       if (runs !== undefined) held.contentRuns = runs;
       const directive = data.directive as DirectiveFacts | undefined;
       if (directive !== undefined) {
         held.directive = {
-          opening: this.#inBytes(directive.opening),
-          ...(directive.closing === undefined ? {} : { closing: this.#inBytes(directive.closing) }),
+          opening: mapSourceFact(directive.opening, this.#bytes, true),
+          ...(directive.closing === undefined
+            ? {}
+            : { closing: mapSourceFact(directive.closing, this.#bytes, true) }),
         };
         const columns = data.contentColumns as readonly number[];
         const runs: ContentRun[] = [];
@@ -885,18 +1032,6 @@ class ReadTrace {
       syntax.children = node.children.map((child) => this.#syntaxOf(child, facts));
     }
     return syntax;
-  }
-
-  /** A fact of the syntax with each of its offsets in UTF-8 bytes (SYNTAX_FACTS). */
-  #inBytes(fact: unknown): unknown {
-    if (typeof fact === "number") return this.#bytes(fact);
-    if (Array.isArray(fact)) return fact.map((item) => this.#inBytes(item));
-    if (fact !== null && typeof fact === "object") {
-      return Object.fromEntries(
-        Object.entries(fact).map(([key, value]) => [key, this.#inBytes(value)])
-      );
-    }
-    return fact;
   }
 
   /** Each block of the document built from an mdast node carrying a position, in document order.
@@ -1448,4 +1583,119 @@ function openerAttributes(node: MdastNode): WrittenAttribute[] {
     if (name !== "id") append(name);
   }
   return out;
+}
+
+interface DisplayPart {
+  readonly from: number;
+  readonly to: number;
+  readonly front?: boolean;
+}
+
+function displayParts(nodes: readonly MdastNode[], markdown: string): DisplayPart[] {
+  const mark = leadingMark(markdown);
+  let body = mark;
+  const parts: DisplayPart[] = [];
+  const first = nodes[0];
+  if (first?.type === "yaml") {
+    body = (first.position?.end.offset ?? 0) + mark;
+    while (body < markdown.length && markdown[body] !== "\n") body++;
+    if (markdown[body] === "\n") body++;
+    parts.push({ from: 0, to: body, front: true });
+  }
+  const starts: number[] = [];
+  const startOf = (node: MdastNode): number | undefined =>
+    node.position?.start.offset ??
+    (node.children?.[0] === undefined ? undefined : startOf(node.children[0]));
+  const append = (node: MdastNode): void => {
+    const start = startOf(node);
+    if (start === undefined) return;
+    const at = start + mark;
+    if (at >= body && (starts.length === 0 || at > (starts.at(-1) ?? body))) {
+      starts.push(at);
+    }
+  };
+  for (const node of nodes) {
+    if (node.type !== "yaml") append(node);
+  }
+  if (starts.length === 0) starts.push(body);
+  starts[0] = body;
+  for (const [index, from] of starts.entries()) {
+    parts.push({ from, to: starts[index + 1] ?? markdown.length });
+  }
+  return parts;
+}
+
+function literalDisplay(markdown: string, policy: ReadPolicy, syntax: boolean): EngineAnswer {
+  let start = 0;
+  let end = markdown.length;
+  while (start < end && markdown[start] === "\n") start++;
+  while (end > start && markdown[end - 1] === "\n") end--;
+  const text = markdown.slice(start, end);
+  const content: unknown[] = [];
+  const children: SyntaxNode[] = [];
+  const bytes = utf8Offsets(markdown);
+  if (text.replace(/^[ \t\n]+/, "") !== "") {
+    let from = start;
+    for (const line of text.split("\n")) {
+      if (from > start) {
+        content.push({ type: "hardbreak", attrs: { isInline: false } });
+        children.push({ type: "break", from: bytes(from - 1), to: bytes(from) });
+      }
+      if (line !== "") {
+        content.push({ type: "text", text: line });
+        children.push({
+          type: "text",
+          value: line,
+          from: bytes(from),
+          to: bytes(from + line.length),
+        });
+      }
+      from += line.length + 1;
+    }
+  }
+  const root: SyntaxNode = {
+    type: "root",
+    from: 0,
+    to: bytes(markdown.length),
+    children:
+      content.length === 0
+        ? []
+        : [{ type: "paragraph", from: bytes(start), to: bytes(end), children }],
+  };
+  const budget = policy.elements;
+  const count =
+    budget === undefined
+      ? undefined
+      : countElements(root, new TextEncoder().encode(markdown), budget);
+  if (count !== undefined && count.passedAt >= 0) {
+    return { refusal: { kind: "elements", message: JSON.stringify({ at: count.passedAt }) } };
+  }
+  return {
+    doc: {
+      type: "doc",
+      content: content.length === 0 ? [] : [{ type: "paragraph", content }],
+    },
+    blocks: content.length === 0 ? [] : [{ path: [0], from: bytes(start), to: bytes(end) }],
+    ...(syntax ? { syntax: root } : {}),
+    ...(count === undefined ? {} : { elements: count.weight }),
+  };
+}
+
+/** Span reads answer source facts in their own bytes. Only offsets move: a compressed content
+ *  run's count, stride and column, and a code line's leading-column facts, keep their units. */
+function shiftDisplaySyntax(node: SyntaxNode, offset: (index: number) => number): void {
+  if (node.from >= 0) node.from = offset(node.from);
+  if (node.to >= 0) node.to = offset(node.to);
+  const data = node.data as Record<string, unknown> | undefined;
+  if (data !== undefined) {
+    for (const key of SYNTAX_FACTS) {
+      if (data[key] !== undefined) data[key] = mapSourceFact(data[key], offset, false);
+    }
+    if (data.directive !== undefined) data.directive = mapSourceFact(data.directive, offset, false);
+    const runs = data.contentRuns as ContentRun[] | undefined;
+    if (runs !== undefined) {
+      for (const run of runs) run[0] = offset(run[0]);
+    }
+  }
+  for (const child of node.children ?? []) shiftDisplaySyntax(child, offset);
 }
