@@ -150,34 +150,50 @@ interface TaskBoxQuote {
   /** The words of the chosen item's first paragraph. */
   first: string;
   positive: boolean;
-  quote: string;
+  /** The quote, absent where a refused quote has no finder text to name: no box quote can select
+   *  the item then, under any reading of it. */
+  quote?: string;
   selected: boolean;
   word: string;
   withText: string;
 }
 
-/** The words and inline atoms of a node as its source writes them: the empty comment of a
- *  textless task is its paragraph's whole source, though it holds no words (`text`). */
-function source(node: Node): string {
-  if (node.type === "html") return String(node.attrs?.value ?? "");
-  if (node.type !== "text" && node.type !== "hardbreak")
-    return (node.content ?? []).map(source).join("");
-  return text(node);
+/** A block's text as the quote finder reads it (pmdoc's buildFlattenedText): its text nodes in
+ *  order, one space where an atom or a hard break stands between two of them, and nothing for an
+ *  `html` node, whose value the finder never matches. */
+function finderText(block: Node): string {
+  let out = "";
+  let gap = false;
+  const visit = (node: Node): void => {
+    if (node.type === "text") {
+      if (gap && out !== "") out += " ";
+      out += node.text ?? "";
+      gap = false;
+      return;
+    }
+    if (node.content === undefined) {
+      gap = true;
+      return;
+    }
+    for (const child of node.content) visit(child);
+  };
+  visit(block);
+  return out;
 }
 
 /** A row's task-box quote. A quote that must select names a task by its words, or a plain item by
- *  its literal box. A quote that must be refused names, after a box, the text the tree holds where
- *  the chosen item's own text stands, so that only a reading of that text as the item's task
- *  could select it: the item's own words, else its source (a textless task's empty comment), else
- *  the source of the first block after it that holds any. That block's leading box stays in its
- *  text, since the finder takes the quote's first box as the selector and matches the text after
- *  it, except where the block is a task's first paragraph, whose source spells that task's own box:
- *  that box becomes the quote's box. With no list item, the quote names the document's first such
- *  source. */
+ *  its literal box. A quote that must be refused names, after a box, the text the finder reads
+ *  where the chosen item's own text stands, so that only a reading of that text as the item's task
+ *  could select it: the item's own text, else that of the first block after it that holds any. A
+ *  task's box is its state, not text, so a box that text holds is literal and stays in it, after
+ *  the selector the finder takes the quote's first box as. The text stops before its first
+ *  backtick or `**`, which the finder reads as an inline delimiter and, left open, refuses the
+ *  quote for (pmdoc's UnbalancedInlineMark) rather than miss it. With no list item, the quote
+ *  names the document's first such text. Where no block holds any, there is no quote. */
 export function taskBoxQuote(entry: Entry): TaskBoxQuote {
   const candidates: { node: Node; path: number[]; prefix: string }[] = [];
-  // Every node in document order, with the source of each that holds inline content.
-  const order: { path: string; source?: string }[] = [];
+  // Every node in document order, with the finder's text of each.
+  const order: { node: Node; text: string }[] = [];
   walk(entry.pm_json, (node, path) => {
     if (node.type === "list_item" && node.content?.[0]?.type === "paragraph") {
       candidates.push({
@@ -187,7 +203,7 @@ export function taskBoxQuote(entry: Entry): TaskBoxQuote {
       });
     }
     const inline = node.content?.some(({ type }) => type === "text" || type === "html") ?? false;
-    order.push({ path: path.join("."), source: inline ? source(node) : undefined });
+    order.push({ node, text: inline ? finderText(node) : "" });
   });
   const recordedMiss =
     entry.name.includes("noblank-ordered") ||
@@ -212,33 +228,29 @@ export function taskBoxQuote(entry: Entry): TaskBoxQuote {
   const prefix = chosen?.prefix ?? "- ";
   const first = chosen === undefined ? "" : text(at(chosen.node, [0]));
   const isTask = typeof chosen?.node.attrs?.checked === "boolean";
-  let box = chosen?.node.attrs?.checked === false ? "[ ]" : "[x]";
-  let own = first || (chosen === undefined ? "" : source(at(chosen.node, [0])));
+  const box = chosen?.node.attrs?.checked === false ? "[ ]" : "[x]";
+  let own = chosen === undefined ? "" : finderText(at(chosen.node, [0]));
   if (own === "") {
     const opening =
-      chosen === undefined
-        ? -1
-        : order.findIndex(({ path }) => path === [...chosen.path, 0].join("."));
-    const next = order.slice(opening + 1).find((node) => (node.source ?? "") !== "");
-    own = next?.source ?? "";
-    const path = next === undefined || next.path === "" ? [] : next.path.split(".").map(Number);
-    const holder = path.length === 0 ? undefined : at(entry.pm_json, path.slice(0, -1));
-    const taskOpening =
-      holder?.type === "list_item" &&
-      typeof holder.attrs?.checked === "boolean" &&
-      path.at(-1) === 0;
-    if (taskOpening && /^\[[ xX]\]/.test(own)) {
-      box = own.slice(0, 3);
-      own = own.slice(3).trim();
-    }
+      chosen === undefined ? -1 : order.findIndex(({ node }) => node === at(chosen.node, [0]));
+    own = order.slice(opening + 1).find(({ text }) => text !== "")?.text ?? "";
   }
   const word = `TASKFORM_${entry.name.replaceAll(/[^A-Za-z0-9]/g, "_")}`;
   const selected = positive !== undefined || literal !== undefined;
-  // The finder reads a quote's backticks and `**` as code and strong delimiters and refuses one
-  // left open (pmdoc's UnbalancedInlineMark), so a refused quote escapes the tree's own to keep
-  // them its text.
-  const said = selected ? own : own.replaceAll(/[\\`*]/g, "\\$&");
-  let quote = said === "" ? `${prefix}${box}` : `${prefix}${box} ${said}`;
+  const delimiter = selected ? -1 : own.search(/`|\*\*/);
+  if (delimiter >= 0) {
+    own = own.slice(0, delimiter);
+    if (own.trim() === "") {
+      throw new Error(`${entry.name}: the refused quote's text opens with a delimiter`);
+    }
+  }
+  // A measured miss quotes its item's text as written, which the grammar cannot write at the
+  // start of a paragraph (TestTaskBoxQuotesAgree's taskBoxQuoteMisses).
+  let quote: string | undefined = `${prefix}${box} ${own}`;
+  if (!selected && !recordedMiss) {
+    own = own.trimEnd();
+    quote = own === "" ? undefined : `${prefix}${box} ${own}`;
+  }
   if (positive === undefined && literal !== undefined) quote = `${prefix}${first.slice(0, 3)}`;
   const withText = selected ? `${prefix}${isTask ? `${box} ` : ""}${word}` : word;
   return { chosen, first, positive: positive !== undefined, quote, selected, word, withText };
@@ -254,6 +266,18 @@ export async function taskBoxReading(id: string, entry: Entry, record: RowRecord
   const tree = before.markdown_tree as Node;
   expectFormReading(tree, entry);
   const { chosen, first, positive, quote, selected, word, withText } = taskBoxQuote(entry);
+  if (quote === undefined) {
+    record.reads.task_box = {
+      before,
+      before_durable: beforeDurable,
+      before_version: beforeVersion,
+      not_applicable: "no finder text to quote",
+      reason:
+        "the item and every block after it hold no text the quote finder reads (it never matches an html node's value), so no box quote can select the item under any classification, and no FIND is sent",
+      selected,
+    };
+    return;
+  }
   const answer = await answered(
     () =>
       editArtifact(id, {

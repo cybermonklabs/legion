@@ -419,29 +419,49 @@ const controls = [
       form: fixture(entry.name.replace("noblank", "blank")),
     })),
 ];
-for (const { entry, form } of controls) {
-  // SLOW(>=2s): the control loads the actual writable editor before rejecting a non-form reading.
-  test(`task-form control:near:${entry.name}`, async ({ page }, info) => {
-    const record = recordFor(entry);
-    try {
-      const loaded = await loadWithSetMarkdown(page, entry);
-      const control = {
-        ...loaded,
-        asserted_form: form.name,
-        rejection: null as string | null,
-      };
-      record.reads.control = control;
-      expect(loaded.refusal).toBeUndefined();
-      expect(() => {
+// Two controls to a row: one control's time straddles the slow-row band across runners
+// (1.2 s to 5.8 s), and two together stay over it on the fastest runner measured.
+const controlRows: (typeof controls)[] = [];
+for (const control of controls) {
+  const last = controlRows.at(-1);
+  if (last === undefined || last.length === 2) controlRows.push([control]);
+  else last.push(control);
+}
+if (controlRows.at(-1)?.length === 1 && controlRows.length > 1) {
+  controlRows.at(-2)?.push(...(controlRows.pop() ?? []));
+}
+for (const row of controlRows) {
+  // SLOW(>=2s): each control of the row loads the actual writable editor on a page and document
+  // of its own before rejecting a non-form reading.
+  test(`task-form control:near:${row.map(({ entry }) => entry.name).join("+")}`, async ({
+    context,
+  }, info) => {
+    for (const { entry, form } of row) {
+      await test.step(entry.name, async () => {
+        const record = recordFor(entry);
+        const page = await context.newPage();
         try {
-          expectFormReading(loaded.tree, form);
-        } catch (error) {
-          control.rejection = error instanceof Error ? error.message : String(error);
-          throw error;
+          const loaded = await loadWithSetMarkdown(page, entry);
+          const control = {
+            ...loaded,
+            asserted_form: form.name,
+            rejection: null as string | null,
+          };
+          record.reads.control = control;
+          expect(loaded.refusal).toBeUndefined();
+          expect(() => {
+            try {
+              expectFormReading(loaded.tree, form);
+            } catch (error) {
+              control.rejection = error instanceof Error ? error.message : String(error);
+              throw error;
+            }
+          }, "the form assertion must reject the non-form tree").toThrow();
+        } finally {
+          await attach(info, record);
+          await page.close();
         }
-      }, "the form assertion must reject the non-form tree").toThrow();
-    } finally {
-      await attach(info, record);
+      });
     }
   });
 }
