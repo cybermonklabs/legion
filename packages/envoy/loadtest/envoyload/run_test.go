@@ -1611,3 +1611,32 @@ func TestTheWorkDeadlineEndsEachPreparationStep(t *testing.T) {
 		})
 	}
 }
+
+func TestARunValidatesItsSessionPluginOffer(t *testing.T) {
+	t.Parallel()
+	for _, duplicate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("duplicate-%t", duplicate), func(t *testing.T) {
+			t.Parallel()
+			rf := runTestFile(t, runTestLoadRun)
+			offer := []any{
+				map[string]any{"plugin": "@sjawhar/pi-envoy", "plugin_version": "16.12.1"},
+				map[string]any{"plugin": "@sjawhar/claude-envoy", "plugin_version": "1.0.0"},
+			}
+			if duplicate {
+				offer[1] = offer[0]
+			}
+			rf.Knobs = map[string]any{"session_plugins": offer}
+			_, err := ValidateRunFile(rf, nil)
+			_, renderErr := RenderJobManifest(jobTestOptions(runTestYAML(t, rf)))
+			if duplicate {
+				for _, got := range []error{err, renderErr} {
+					if got == nil || !strings.Contains(got.Error(), "knobs.session_plugins") {
+						t.Errorf("a duplicate session plugin pair answered %v, want validation to name its knob", got)
+					}
+				}
+			} else if err != nil || renderErr != nil {
+				t.Errorf("a valid session plugin offer failed validation (%v) or rendering (%v)", err, renderErr)
+			}
+		})
+	}
+}

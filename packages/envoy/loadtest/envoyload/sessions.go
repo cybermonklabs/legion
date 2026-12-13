@@ -91,14 +91,53 @@ func (p AnswerPolicy) draw(rng *rand.Rand) string {
 }
 
 // SessionSpec is one simulated session: its id, the instance of the listener it is assigned to,
-// the topics it follows, how it answers, and how often it registers again (0 for
-// DefaultRegistrationInterval).
+// the topics it follows, how it answers, how often it registers again (0 for
+// DefaultRegistrationInterval), and the plugin and plugin version every registration of it names,
+// "" for none.
 type SessionSpec struct {
 	ID                   string
 	Listener             string
 	Topics               []string
 	Policy               AnswerPolicy
 	RegistrationInterval time.Duration
+	Plugin               string
+	PluginVersion        string
+}
+
+const sessionPluginsKnob = "session_plugins"
+
+type sessionPlugin struct {
+	Plugin        string
+	PluginVersion string
+}
+
+// Reject padded values rather than silently offering labels other than the ones the listener's
+// trimmed counters will serve.
+func sessionPlugins(v any) ([]sessionPlugin, error) {
+	if v == nil {
+		return nil, nil
+	}
+	entries, ok := v.([]any)
+	if !ok || len(entries) == 0 {
+		return nil, fmt.Errorf("%v is not a list of plugin and plugin_version pairs", v)
+	}
+	offer := make([]sessionPlugin, 0, len(entries))
+	for i, entry := range entries {
+		fields, isMap := entry.(map[string]any)
+		plugin, isPlugin := fields["plugin"].(string)
+		version, isVersion := fields["plugin_version"].(string)
+		pair := sessionPlugin{Plugin: plugin, PluginVersion: version}
+		switch {
+		case !isMap || len(fields) != 2 || !isPlugin || !isVersion:
+			return nil, fmt.Errorf("entry %d %v is not a mapping of a plugin and a plugin_version, each a string", i, entry)
+		case plugin == "" || version == "" || plugin != strings.TrimSpace(plugin) || version != strings.TrimSpace(version):
+			return nil, fmt.Errorf("entry %d names plugin %q and plugin_version %q: each must be a value with no space at either end", i, plugin, version)
+		case slices.Contains(offer, pair):
+			return nil, fmt.Errorf("entry %d repeats plugin %q at plugin_version %q", i, plugin, version)
+		}
+		offer = append(offer, pair)
+	}
+	return offer, nil
 }
 
 // FrameTranscript is one relay frame a session read and its answer.
@@ -131,7 +170,7 @@ type RegistrationTranscript struct {
 	SessionID        string
 	ListenerInstance string
 	ListenerAddr     string
-	// At is when the session took the answer, or the call failed.
+	// At is when the session took the answer, or the call failed or its context ended.
 	At     time.Time
 	Topics []string
 	// ResumeSeq and ResumeStreamID are the resume point the registration sent, 0 and "" for none.
@@ -141,9 +180,19 @@ type RegistrationTranscript struct {
 	GapAnswer     bool
 	ConsumerStart uint64
 	// Status is 200 for an answer the listener took, the status of a refusal, and 0 for a call that
-	// got no answer; Err is the failure, "" for none.
+	// got no answer, one its context ended among them; Err is the failure, "" for none.
 	Status int
 	Err    string
+	// RequestRecorded distinguishes a recorded request from an older transcript with no request
+	// fields. For an accepted registration, SentAt and At bracket the listener's count and entry
+	// write; a call that got no answer can still be admitted after At. ResumePresent keeps a
+	// literal zero resume distinct from an absent one.
+	RequestRecorded  bool
+	SentAt           time.Time
+	Plugin           string
+	PluginVersion    string
+	ClientInstanceID string
+	ResumePresent    bool
 }
 
 // GapTracker counts one session's gap notices as its client reads them

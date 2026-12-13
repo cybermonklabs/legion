@@ -96,17 +96,26 @@ func (c *Client) SetRole(ctx context.Context, sessionID, role, clientInstanceID 
 const SessionsRoute = "/v1/sessions"
 
 // DeleteSession deletes a session's registration as a client's stop does
-// (DELETE /v1/sessions/<session id>?client_instance_id=<instance>), reading nothing of the answer
-// but its status. The listener deletes only an entry its own cache holds whose recorded instance is
-// clientInstanceID, and answers 200 whether it deleted one or not.
-func (c *Client) DeleteSession(ctx context.Context, sessionID, clientInstanceID string) error {
+// (DELETE /v1/sessions/<session id>?client_instance_id=<instance>) and answers the outcome the
+// listener names. The listener deletes only an entry its own cache holds whose recorded instance
+// is clientInstanceID, and answers 200 whether it deleted one or kept it, with Deleted saying
+// which. The answer is nil when a 2xx answer does not decode, as the empty 200 of a listener that
+// judges no condition: the caller then knows no outcome, as from an answer whose Deleted is nil.
+func (c *Client) DeleteSession(ctx context.Context, sessionID, clientInstanceID string) (*listenerwire.DeleteSessionResponse, error) {
 	path := SessionsRoute + "/" + url.PathEscape(sessionID) + "?" + url.Values{"client_instance_id": {clientInstanceID}}.Encode()
 	request, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.URL+path, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = c.do(request, path)
-	return err
+	body, err := c.do(request, path)
+	if err != nil {
+		return nil, err
+	}
+	var answer listenerwire.DeleteSessionResponse
+	if json.Unmarshal(body, &answer) != nil {
+		return nil, nil
+	}
+	return &answer, nil
 }
 
 // Sessions reads GET /v1/sessions and answers its status and up to 1 MiB of its body, decoding

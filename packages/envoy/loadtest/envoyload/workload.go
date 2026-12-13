@@ -2578,6 +2578,8 @@ type workloadSessions struct {
 	*ListenerSessions
 	work *loadWorkload
 	mu   sync.Mutex
+	// plugins is knobs.session_plugins' offer: schedule session n registers as plugins[n mod len].
+	plugins []sessionPlugin
 	// specs is each running session's spec as its schedule gave it, with its assigned listener.
 	specs         map[string]SessionSpec
 	roles         map[string]string
@@ -2614,14 +2616,19 @@ func keepAliveInterval(interval time.Duration) time.Duration {
 	return interval * 3 / 2
 }
 
-// StartSession starts spec's session, on the listener its number places it on, with the keep-alive
-// interval of its schedule's interval. A session that runs from an earlier step is not started
-// again but reconciled with spec (carrySession).
+// StartSession starts spec's session, on the listener its number places it on, as the plugin
+// knobs.session_plugins offers at that number, with the keep-alive interval of its schedule's
+// interval. A session that runs from an earlier step is not started again but reconciled with spec
+// (carrySession).
 func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) error {
 	if digits, ok := strings.CutPrefix(spec.ID, scheduleSessionPrefix); ok {
 		number, err := strconv.Atoi(digits)
 		if err != nil {
 			return err
+		}
+		if len(s.plugins) != 0 {
+			plugin := s.plugins[number%len(s.plugins)]
+			spec.Plugin, spec.PluginVersion = plugin.Plugin, plugin.PluginVersion
 		}
 		// A session's place among the listeners' shares is its number times the golden ratio's
 		// conjugate, modulo 1. The places of sessions 0 to n-1 spread evenly over [0, 1) for every
@@ -3389,6 +3396,10 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	// stops the sessions its schedule drops (beginStep), starts those it adds, and the run's end
 	// abandons them (abandonSessions).
 	if w.sessions == nil {
+		plugins, err := sessionPlugins(w.oc.Run.Run.Knobs[sessionPluginsKnob])
+		if err != nil {
+			return fmt.Errorf("load workload: knobs.%s: %w", sessionPluginsKnob, err)
+		}
 		listeners := map[string]*listenerclient.Client{}
 		for _, replica := range w.liveReplicas() {
 			listeners[replica.InstanceID] = w.clients[replica.InstanceID]
@@ -3406,7 +3417,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			return err
 		}
 		w.recordMu.Lock()
-		w.sessions = &workloadSessions{ListenerSessions: driver, work: w, specs: map[string]SessionSpec{}, roles: map[string]string{}}
+		w.sessions = &workloadSessions{ListenerSessions: driver, work: w, plugins: plugins, specs: map[string]SessionSpec{}, roles: map[string]string{}}
 		w.recordMu.Unlock()
 	}
 	sessions := w.sessions
@@ -6153,7 +6164,8 @@ func (w *loadWorkload) webhookReplayInProcess(ctx context.Context, e *EventConte
 		return nil, fmt.Errorf("register %s on %s: %w", session, topic, err)
 	}
 	defer func() {
-		err = errors.Join(err, client.DeleteSession(context.WithoutCancel(ctx), session, instance))
+		_, deleteErr := client.DeleteSession(context.WithoutCancel(ctx), session, instance)
+		err = errors.Join(err, deleteErr)
 	}()
 	if err := e.sleep(ctx, driveRegistryWait); err != nil {
 		return nil, err
@@ -6965,6 +6977,21 @@ func (v *DriverView) Settle(ctx context.Context) (DriverSettle, error) {
 	return v.w.driver().awaitSettle(ctx)
 }
 
+// PauseRegistrations holds every registration of the run's sessions until resume, and returns once
+// each registration already sent has its answer recorded, so a scrape between them reads a fixed
+// set. A held registration cannot be cut short, so the caller resumes before it stops, moves or
+// waits on anything that registers. It fails where the run has no session driver: before its first
+// step starts its sessions, or once the run abandoned them at its cut.
+func (v *DriverView) PauseRegistrations() (resume func(), err error) {
+	v.w.recordMu.Lock()
+	sessions := v.w.sessions
+	v.w.recordMu.Unlock()
+	if sessions == nil {
+		return nil, errors.New("driver view: the run has no session driver: no step has started its sessions, or the run abandoned them at its cut")
+	}
+	return sessions.PauseRegistrations(), nil
+}
+
 // StoredThrough waits until the run's own ordered stream consumer (OfferedTracker) has recorded
 // the notification stream through seq (OfferedTracker.DrainTo), within ctx, and answers every
 // message it recorded, through seq and past it, in stream order, a copy (OfferedTracker.Stored).
@@ -7082,7 +7109,7 @@ func (v *DriverView) Record() DriverRecord {
 	w := v.w
 	rec := DriverRecord{At: time.Now().UTC(), Frames: []FrameTranscript{}, Registrations: []RegistrationTranscript{},
 		Arrivals: []RelayFrameArrival{}, LiveSessions: []SessionSpec{}, BaselineSeries: map[string][]string{},
-		Ledger: DriverLedger{Sessions: []LedgerSession{}, Roles: []LedgerRole{}}, ConnectionGaps: []ConnectionGap{}, SubscriptionDrops: []SubscriptionDrop{}}
+		Ledger: DriverLedger{Sessions: []LedgerSession{}, Roles: []LedgerRole{}, Registrations: []RegistrationTranscript{}, Stops: []StopTranscript{}}, ConnectionGaps: []ConnectionGap{}, SubscriptionDrops: []SubscriptionDrop{}}
 	if sessions := w.recordedSessions(); sessions != nil {
 		rec.Ledger = sessions.driverLedger()
 		rec.ConnectionGaps, rec.SubscriptionDrops = sessions.connectionGapRecords()

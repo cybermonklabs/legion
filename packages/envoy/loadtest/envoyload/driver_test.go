@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/jsapitap"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -3310,5 +3311,186 @@ func TestProgramsStoppedKeepsObservationAliveAndCleansEveryHook(t *testing.T) {
 				t.Errorf("the final program map does not record the observer's close: %+v", observer)
 			}
 		})
+	}
+}
+
+// Knob session_plugins gives schedule session n the offer's entry at n modulo its length, and each
+// registration a listener takes names it: the sessions' starts, the scheduled registrations of the
+// sessions the second step carries, and the churned session's start again in each step. The record's
+// ledger and each phase's offered labels name the same pairs.
+func TestSessionPluginsFollowEachScheduleSessionThroughCarryAndChurn(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	pi, claude := sessionPlugin{Plugin: "@sjawhar/pi-envoy", PluginVersion: "16.12.1"}, sessionPlugin{Plugin: "@sjawhar/claude-envoy", PluginVersion: "1.0.0"}
+	want := map[string]sessionPlugin{scheduleSessionID(0): pi, scheduleSessionID(1): claude, scheduleSessionID(2): pi}
+	type taken struct {
+		session string
+		plugin  sessionPlugin
+		at      time.Time
+	}
+	var mu sync.Mutex
+	var registrations []taken
+	var rec DriverRecord
+	tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+		oc.Driver.On(MomentBeforeEndStop, func(_ context.Context, v *DriverView) error {
+			rec = v.Record()
+			return nil
+		})
+		return nil
+	}}
+	run := driverTestRun(ctx, t, "driver-session-plugins", []string{ObserverCore, driverTestObserver}, tc, nil)
+	driverTestSecondPhase(run)
+	run.effective.Run.Knobs = map[string]any{sessionPluginsKnob: []any{
+		map[string]any{"plugin": pi.Plugin, "plugin_version": pi.PluginVersion},
+		map[string]any{"plugin": claude.Plugin, "plugin_version": claude.PluginVersion},
+	}}
+	run.options.Schedule = driverTestSchedule(Schedule{
+		Churn:         []ProfileChurn{{At: 500 * time.Millisecond, Session: 0}},
+		Registrations: []ProfileRegistration{{At: 200 * time.Millisecond, Session: 1, Topics: 1}, {At: 200 * time.Millisecond, Session: 2, Topics: 1}},
+	})
+	run.rig.beforeSubscribe = func(_ *http.Request, body listenerwire.SubscribeRequest) error {
+		mu.Lock()
+		defer mu.Unlock()
+		registrations = append(registrations, taken{body.SessionID, sessionPlugin{Plugin: body.Plugin, PluginVersion: body.PluginVersion}, time.Now().UTC()})
+		return nil
+	}
+	end := run.run(ctx, t, "driver-session-plugins")
+	driverTestComplete(t, end)
+
+	var phases []struct {
+		StartedAt time.Time        `json:"started_at"`
+		EndedAt   time.Time        `json:"ended_at"`
+		Sessions  stepSessions     `json:"sessions"`
+		Stops     []StopTranscript `json:"session_stops"`
+		Offered   []OfferedLabel   `json:"offered_labels"`
+	}
+	if err := json.Unmarshal(end.Phases, &phases); err != nil || len(phases) != 2 {
+		t.Fatalf("the record's phases are %s (%v), want two steps", end.Phases, err)
+	}
+	if carried := phases[1].Sessions; carried.Carried != 3 || carried.Started != 0 {
+		t.Fatalf("the second step came by its sessions as %+v, want all 3 carried", carried)
+	}
+	mu.Lock()
+	seen := slices.Clone(registrations)
+	mu.Unlock()
+	for _, r := range seen {
+		if r.plugin != want[r.session] {
+			t.Errorf("the listener took a registration of %s naming %+v, want %+v", r.session, r.plugin, want[r.session])
+		}
+	}
+	within := func(session string, from, to time.Time) bool {
+		return slices.ContainsFunc(seen, func(r taken) bool { return r.session == session && r.at.After(from) && r.at.Before(to) })
+	}
+	for _, id := range []string{scheduleSessionID(1), scheduleSessionID(2)} {
+		if !within(id, phases[1].StartedAt, phases[1].EndedAt) {
+			t.Errorf("carried session %s made no registration the listener took in the second step %v to %v", id, phases[1].StartedAt, phases[1].EndedAt)
+		}
+	}
+	for i, phase := range phases {
+		if len(phase.Stops) != 1 || phase.Stops[0].SessionID != scheduleSessionID(0) {
+			t.Fatalf("step %d stopped %+v, want the churn of %s", i, phase.Stops, scheduleSessionID(0))
+		}
+		if !within(scheduleSessionID(0), phase.Stops[0].Delete.AnsweredAt, phase.EndedAt) {
+			t.Errorf("step %d's churned session made no registration after its stop at %v", i, phase.Stops[0].Delete.AnsweredAt)
+		}
+		for label, values := range map[string][]string{"plugin": {claude.Plugin, pi.Plugin}, "plugin_version": {claude.PluginVersion, pi.PluginVersion}} {
+			if !slices.ContainsFunc(phase.Offered, func(o OfferedLabel) bool {
+				return o.Metric == "envoy_registrations_total" && o.Label == label && slices.Equal(o.Values, values)
+			}) {
+				t.Errorf("step %d offered labels %+v, want envoy_registrations_total %s %v", i, phase.Offered, label, values)
+			}
+		}
+	}
+	if len(rec.Ledger.Sessions) != 3 {
+		t.Fatalf("the ledger holds sessions %+v, want the run's 3", rec.Ledger.Sessions)
+	}
+	for _, sess := range rec.Ledger.Sessions {
+		if got := (sessionPlugin{Plugin: sess.Plugin, PluginVersion: sess.PluginVersion}); got != want[sess.SessionID] {
+			t.Errorf("the ledger names session %s's plugin %+v, want %+v", sess.SessionID, got, want[sess.SessionID])
+		}
+	}
+}
+
+// A hook pauses the registrations of real sessions on real listeners: the pause returns once each
+// registration sent before it has its answer recorded, none begins while it holds, and the sessions'
+// keep-alive registrations go on once it resumes. A run with no session driver yet refuses a pause.
+func TestTheDriverPausesRealSessionRegistrationsAndResumesThem(t *testing.T) {
+	t.Parallel()
+	binary := listenertest.Binary(t, listenertest.Build{})
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var absentErr error
+	var pausedAt, resumedAt time.Time
+	var registrations []RegistrationTranscript
+	var before, during int
+	tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+		oc.Driver.On(MomentServersServe, func(_ context.Context, v *DriverView) error {
+			resume, err := v.PauseRegistrations()
+			absentErr = err
+			if resume != nil {
+				resume()
+				return errors.New("a run with no session driver returned a registration resume function")
+			}
+			return nil
+		})
+		oc.Driver.On(MomentBeforeEndStop, func(ctx context.Context, v *DriverView) error {
+			resume, err := v.PauseRegistrations()
+			if err != nil {
+				return err
+			}
+			defer resume()
+			pausedAt = time.Now().UTC()
+			initial := v.Record().Ledger.Registrations
+			before = len(initial)
+			for _, registration := range initial {
+				if registration.At.After(pausedAt) {
+					return fmt.Errorf("the pause returned before registration %+v had its answer recorded", registration)
+				}
+			}
+			if err := workloadSleep(ctx, 450*time.Millisecond); err != nil {
+				return err
+			}
+			during = len(v.Record().Ledger.Registrations)
+			resumedAt = time.Now().UTC()
+			resume()
+			for {
+				registrations = v.Record().Ledger.Registrations
+				if slices.ContainsFunc(registrations, func(r RegistrationTranscript) bool {
+					return !r.SentAt.Before(resumedAt) && r.Status == http.StatusOK
+				}) {
+					return nil
+				}
+				if err := workloadSleep(ctx, 10*time.Millisecond); err != nil {
+					return fmt.Errorf("no session registered after the driver resumed registrations: %w", err)
+				}
+			}
+		})
+		return nil
+	}}
+	run := driverTestRun(ctx, t, "driver-pause-registrations", []string{ObserverCore, driverTestObserver}, tc, nil)
+	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+		return Schedule{Seed: seed, Duration: time.Second, Sessions: []ProfileSession{
+			{ID: 0, Topics: 1, AnswerPolicy: "done", RegistrationInterval: 100 * time.Millisecond},
+			{ID: 1, Topics: 1, AnswerPolicy: "done", RegistrationInterval: 100 * time.Millisecond},
+			{ID: 2, Topics: 1, AnswerPolicy: "done", RegistrationInterval: 100 * time.Millisecond},
+		}}, nil
+	}
+	driverTestUseRealListeners(t, run, binary)
+	end := run.run(ctx, t, "driver-pause-registrations")
+	driverTestComplete(t, end)
+	if absentErr == nil || !strings.Contains(absentErr.Error(), "no session driver") {
+		t.Errorf("pausing before the run has sessions answered %v, want the named cause", absentErr)
+	}
+	if before < 3 || during != before || resumedAt.Sub(pausedAt) < 450*time.Millisecond {
+		t.Errorf("the pause from %v to %v recorded %d then %d registrations, want at least 3 before and none added", pausedAt, resumedAt, before, during)
+	}
+	for _, registration := range registrations {
+		if !registration.RequestRecorded || registration.SentAt.IsZero() || registration.At.Before(registration.SentAt) {
+			t.Errorf("a real registration lacks its request/answer bracket: %+v", registration)
+		}
+		if !registration.SentAt.Before(pausedAt) && registration.SentAt.Before(resumedAt) {
+			t.Errorf("a real registration began while the driver was paused: %+v", registration)
+		}
 	}
 }

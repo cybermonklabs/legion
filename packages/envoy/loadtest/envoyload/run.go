@@ -757,6 +757,10 @@ func (c *runCheck) expectations(rf *RunFile) {
 // sideAKnobs are the knobs of README "Knobs", each with the check of its value. A knob of another
 // side is that side's run rule's to check.
 var sideAKnobs = map[string]func(any) error{
+	sessionPluginsKnob: func(v any) error {
+		_, err := sessionPlugins(v)
+		return err
+	},
 	"reads_skew":           durationKnob,
 	"reads_response_delay": durationKnob,
 	"audit_pending_limit":  countKnob,
