@@ -159,6 +159,10 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			want: envSets("LEGION_ROLE_IDENTITIES", byRoles)},
 		{name: "a provider key for the identities of the issue's roles", keys: map[string]string{"LEGION_ROLE_IDENTITIES": "identities"},
 			want: keyNames("LEGION_ROLE_IDENTITIES", byRoles)},
+		{name: "the launch's role catalog", pod: env(runtime.RoleProfileVariable, "legacy"),
+			want: envSets(runtime.RoleProfileVariable, "every launch sets (the role catalog the agent runs)")},
+		{name: "a provider key for the launch's role catalog", keys: map[string]string{runtime.RoleProfileVariable: "profile"},
+			want: keyNames(runtime.RoleProfileVariable, "every launch sets (the role catalog the agent runs)")},
 		{name: "a variable pointing at a launch secret", pod: env("ENVOY_TOKEN_FILE", "/etc/envoy"), want: envSets("ENVOY_TOKEN_FILE", byEnvoy)},
 		// The daemon names its controller's Slack channels from the project's slack_channels alone: an
 		// operator's value would have the controller hear another project's mentions.
@@ -363,6 +367,31 @@ func TestCheckPodNamesATokenShapedProviderVariableByNoText(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// An operator's pod may not name the agent directory Oh My Pi keeps a file session under
+// (PI_CODING_AGENT_DIR). Legion's runtime sets none, so Oh My Pi would take the operator's and
+// keep the session, its path key and its profile there, where nothing of this deployment reads
+// them: a pod's disk dies with the pod, and every session a resume reads is a row in the session
+// database. The tmux runtime refuses the same name in a pane and in a provider key
+// (runtime.SessionPlacingNames, tmux.CheckOperatorNames), so the name is refused under either
+// runtime; here a provider key of it is refused too, since the shim would export it into Oh My
+// Pi's environment.
+func TestCheckPodRefusesPICodingAgentDir(t *testing.T) {
+	t.Parallel()
+	const who = "moves the agent directory Oh My Pi keeps a file session under (Legion's runtime sets none, and keeps every pod's sessions in the database runtime.kubernetes.session_store names)"
+	check := func(pod Pod, keys map[string]string) error {
+		return CheckPod(pod, claim.Roles, keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"},
+			[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange)
+	}
+	want := "runtime.kubernetes.pod.env sets PI_CODING_AGENT_DIR, which " + who
+	if err := check(Pod{Env: map[string]string{"PI_CODING_AGENT_DIR": "/srv/agent"}}, nil); err == nil || err.Error() != want {
+		t.Fatalf("CheckPod of an operator's agent directory = %v, want %q", err, want)
+	}
+	want = "provider_keys names PI_CODING_AGENT_DIR, which " + who + ": a provider key must name a variable nothing else in the pod sets"
+	if err := check(Pod{}, map[string]string{"PI_CODING_AGENT_DIR": "agent-dir"}); err == nil || err.Error() != want {
+		t.Fatalf("CheckPod of a provider key naming the agent directory = %v, want %q", err, want)
 	}
 }
 
