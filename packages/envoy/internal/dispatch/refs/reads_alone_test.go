@@ -13,8 +13,9 @@ import (
 )
 
 // twoBuildTexts are documents as the earlier build and this one store them: each spelling pair
-// of the stored-compatibility rows, alone, in a quote, in a list item, in a check and in a
-// decision, and the documents of this package's tests of another writer's spelling.
+// of the stored-compatibility rows, and an empty attribute quoted and bare, as a browser before
+// the one engine wrote it, each alone, in a quote, in a list item, in a check and in a decision,
+// and the documents of this package's tests of another writer's spelling.
 func twoBuildTexts() map[string]string {
 	pairs := [][2]string{
 		{"See [**RFC** [7231]](https://x.test) for details.\n", "See [**RFC** \\[7231\\]](https://x.test) for details.\n"},

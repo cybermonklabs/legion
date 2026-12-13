@@ -137,8 +137,8 @@ var typedFenceRun = regexp.MustCompile(`(?m)^(\s*):{3,}`)
 
 func withoutSpelling(markdown string) string {
 	markdown = typedFenceRun.ReplaceAllString(markdown, "$1:::")
-	// An attribute holding the empty string reads the same written bare, as the engine writes
-	// it (`title`), or quoted, as the renderer does (`title=""`).
+	// An attribute holding the empty string reads the same written bare (`title`), as a browser
+	// before the one engine wrote it, or quoted (`title=""`).
 	markdown = emptyAttribute.ReplaceAllString(markdown, "$1")
 	// A setext underline's length is syntax: the engine writes one `=`, the renderer three.
 	markdown = setextEquals.ReplaceAllString(markdown, "$1=")
