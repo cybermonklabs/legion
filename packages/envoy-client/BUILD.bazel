@@ -109,9 +109,9 @@ bun_script_test(
 # builds (//packages/envoy:<stack>_go_srcs) and //:go_work, and runs outside the sandbox,
 # reading the job's Go caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE
 # and GOPROXY); the Dispatch stack reads the job's Postgres service through
-# DISPATCH_TEST_DATABASE_URL, which --config=ci passes. In the job, test/envoy-stack.ts starts the
-# natsd and listener the job links before Bazel runs (LEGION_ENVOY_STACK_BIN, which the job's
-# step passes with --test_env) and builds neither.
+# DISPATCH_TEST_DATABASE_URL, which --config=ci passes. In the job, test/envoy-stack.ts uses the
+# natsd, fixturebuckets and listener the job links before Bazel runs (LEGION_ENVOY_STACK_BIN,
+# which the job's step passes with --test_env) and builds none of them.
 _STALL_ENV = {
     "LEGION_E2E_DISPATCH_STACK": "1",
     "LEGION_E2E_ENVOY_STACK": "1",
