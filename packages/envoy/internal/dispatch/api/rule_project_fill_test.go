@@ -661,9 +661,12 @@ func TestTheFillSetsEachOldRowAndKeepsEachAnswer(t *testing.T) {
 				}
 				moved := w.number(`select seq from comment_watermarks where issue_key = 'PX-1'`)
 				copied := w.text(`select rule_project from comments where id = $1::uuid`, stale)
+				now := w.text(`select xmin::text from comments where id = $1::uuid`, stale)
 				if control {
-					if moved == watermark || copied != "PX" {
-						t.Fatalf("without the batch's read of the mark the watermark stayed at %d (was %d) and the stale comment holds %q: this control shows the read is what stops the batch", moved, watermark, copied)
+					// With writing off, the copy trigger restores BX, so the attempted repair is
+					// still an UPDATE but no longer a copy change that the watermark guard skips.
+					if moved <= watermark || now == xmin || copied != "BX" {
+						t.Fatalf("without the batch's read of the mark: watermark %d -> %d, stale comment xmin %s -> %s, copy %q; want an advanced watermark and a new row version with the old copy", watermark, moved, xmin, now, copied)
 					}
 					return
 				}
@@ -671,9 +674,9 @@ func TestTheFillSetsEachOldRowAndKeepsEachAnswer(t *testing.T) {
 					t.Errorf("the comment watermark moved from %d to %d after the arrival: the batch after it wrote a content row", watermark, moved)
 				}
 				if copied != "BX" {
-					t.Errorf("the stale comment holds %q after the arrival, want B, which no batch after it wrote", copied)
+					t.Errorf("the stale comment holds %q after the arrival, want BX, which no batch after it wrote", copied)
 				}
-				if now := w.text(`select xmin::text from comments where id = $1::uuid`, stale); now != xmin {
+				if now != xmin {
 					t.Errorf("the stale comment's row is a new version (xmin %s, was %s) after the arrival", now, xmin)
 				}
 				if w.lines("dispatch: the rule project fill finished") != 0 {
@@ -998,12 +1001,14 @@ func TestTheFillSetsEachOldRowAndKeepsEachAnswer(t *testing.T) {
 			w.project("PX")
 			request := "00000000-0000-4000-8000-0000000000c2"
 			w.exec(`insert into going_requests (id, author, project, words, ends_at) values ($1::uuid, '{}', 'PX', 'going', now() + interval '1 day')`, request)
-			// The posts already hold their project, so the first batch examines them and writes none:
-			// a post the fill updates gets a new ctid past the cursor and is examined a second time,
-			// and here the batch after the first is the one that finds no next row.
+			// With writing off, the copy trigger clears even an explicit project on insert.
+			// Keep correct copies so the first scan writes nothing: an update would move a
+			// post's ctid past the cursor and leave another populated batch before EOF.
+			w.exec(`alter table going_request_posts disable trigger a_rule_project_copy`)
 			for index := 1; index <= 3; index++ {
 				w.exec(`insert into going_request_posts (request_id, comment_id, rule_project) values ($1::uuid, $2::uuid, 'PX')`, request, fmt.Sprintf("00000000-0000-4000-8000-%012d", index))
 			}
+			w.exec(`alter table going_request_posts enable trigger a_rule_project_copy`)
 			w.age()
 			var vacuumed chan error
 			fill := w.fill(7)
@@ -1011,6 +1016,9 @@ func TestTheFillSetsEachOldRowAndKeepsEachAnswer(t *testing.T) {
 				if table != "going_request_posts" || step != store.RuleProjectFillBatchLocked || vacuumed != nil ||
 					w.number(`select examined from rule_project_fill where table_name = 'going_request_posts'`) == 0 {
 					return nil
+				}
+				if written := w.number(`select written from rule_project_fill where table_name = 'going_request_posts'`); written != 0 {
+					return fmt.Errorf("the posts already holding their project were rewritten %d times before the empty final batch", written)
 				}
 				// The batch that finds no next row holds its table's lock: a VACUUM FULL waits for it,
 				// and runs once the batch has committed the walk's end.
