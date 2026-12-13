@@ -24,6 +24,11 @@ type scope struct {
 	// listReadsLoose reports, in a list item's frame, whether goldmark's looseness reads the item's
 	// list's spread as it is (loosenessReadsSpread).
 	listReadsLoose bool
+	// hasNext reports whether the container around this one writes another block after it, or, in
+	// a list item's frame, whether another item follows it in its list; listHasNext reports, in a
+	// list item's frame, whether the container around the list writes another block after the
+	// list (escapedFollows).
+	hasNext, listHasNext bool
 }
 
 type footnoteScope struct {
@@ -40,9 +45,9 @@ func (r *renderer) scope() scope {
 
 func (r *renderer) inFootnote() bool { return r.scope().footnote != nil }
 
-func (r *renderer) enter(container *Node, prefix string) {
+func (r *renderer) enter(container *Node, prefix string, hasNext bool) {
 	frame := r.scope()
-	frame.node, frame.prefix = container, prefix
+	frame.node, frame.prefix, frame.hasNext, frame.listHasNext = container, prefix, hasNext, false
 	switch container.Type {
 	case "blockquote":
 		frame.quotes++
@@ -54,15 +59,16 @@ func (r *renderer) enter(container *Node, prefix string) {
 	r.scopes = append(r.scopes, frame)
 }
 
-func (r *renderer) enterTyped(container *Node, prefix string, colons int) {
-	r.enter(container, prefix)
+func (r *renderer) enterTyped(container *Node, prefix string, colons int, hasNext bool) {
+	r.enter(container, prefix, hasNext)
 	frame := &r.scopes[len(r.scopes)-1]
 	frame.typed = &typedScope{prefix: prefix, colons: colons, quotes: frame.quotes}
 }
 
-func (r *renderer) enterItem(item *Node, indent string, listReadsLoose bool) {
-	r.enter(item, indent)
-	r.scopes[len(r.scopes)-1].listReadsLoose = listReadsLoose
+func (r *renderer) enterItem(item *Node, indent string, listReadsLoose, hasNext, listHasNext bool) {
+	r.enter(item, indent, hasNext)
+	frame := &r.scopes[len(r.scopes)-1]
+	frame.listReadsLoose, frame.listHasNext = listReadsLoose, listHasNext
 }
 
 func (r *renderer) leave() { r.scopes = r.scopes[:len(r.scopes)-1] }

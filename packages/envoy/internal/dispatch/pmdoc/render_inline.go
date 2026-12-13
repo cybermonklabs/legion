@@ -728,7 +728,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			closeAll()
 			active = inlineMarks{}
 			value := attrsOf[HTMLAttrs](n.Attrs.Core).Value.Value()
-			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n])
+			r.writeInlineHTML(n, escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n])
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
 			closeAll()

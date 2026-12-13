@@ -63,11 +63,12 @@ func readFlowHTML(markdown string) flowHTMLRead {
 
 // A paragraph holding only multiline HTML that a reader takes as one whole block of HTML holding
 // exactly that value is written with every later line behind its holder's prefix, so the block
-// keeps its whole value in the list item or quote that holds it, and the blocks after it keep
-// their places. So is such HTML once the words before it are deleted, as the one-tag
-// `<div a="…">` row is. Both writers answer the same markdown and ranges, the HTML paragraph's
-// range is the block's own source, and a splice of a later top-level block reads as the whole
-// render.
+// keeps its whole value in the list item, quote or footnote definition that holds it, or in the
+// typed block one of those holds, and the blocks after it keep their places. So is such HTML once
+// the words before it are deleted, as the one-tag `<div a="…">` row is. A block of kind 6 or 7
+// runs to a blank line, so in a tight item it is written before one, which keeps the next block
+// apart from it. Both writers answer the same markdown and ranges, the HTML paragraph's range is
+// the block's own source, and a splice of a later top-level block reads as the whole render.
 func TestMultilineFlowHTMLStaysInItsHolder(t *testing.T) {
 	t.Parallel()
 	values := []string{
@@ -81,6 +82,15 @@ func TestMultilineFlowHTMLStaysInItsHolder(t *testing.T) {
 	quote := func(children ...*Node) *Node { return &Node{Type: "blockquote", Children: children} }
 	ordered := func(items ...*Node) *Node {
 		return &Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(9.0), Spread: Some(false)}}, Children: items}
+	}
+	reference := func() *Node {
+		return &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "x"}, {Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("a")}}}}}
+	}
+	requirement := func(children ...*Node) *Node {
+		return &Node{Type: "requirement", Attrs: Attrs{BlockID: Some("r1")}, Children: children}
+	}
+	callout := func(children ...*Node) *Node {
+		return &Node{Type: "callout", Attrs: Attrs{BlockID: Some("c1")}, Children: children}
 	}
 	// Each holder places html in the blocks build makes, which the paragraph "After" follows, and
 	// paragraphs names the containers each other paragraph reads in.
@@ -117,6 +127,48 @@ func TestMultilineFlowHTMLStaysInItsHolder(t *testing.T) {
 		{"an item in a quote", "Blockquote>List>ListItem", func(html *Node) []*Node {
 			return []*Node{quote(bulletList(false, listItem(true, paragraph("words"), html), listItem(false, paragraph("right"))))}
 		}, map[string]string{"words": "Blockquote>List>ListItem", "right": "Blockquote>List>ListItem"}},
+		{"a tight item before a quote", "List>ListItem", func(html *Node) []*Node {
+			return []*Node{bulletList(false, listItem(false, html, quote(paragraph("quoted"))), listItem(false, paragraph("right")))}
+		}, map[string]string{"quoted": "List>ListItem>Blockquote", "right": "List>ListItem"}},
+		{"a footnote definition after words", "Footnote", func(html *Node) []*Node {
+			return []*Node{reference(), footnoteDefinition("a", paragraph("words"), html)}
+		}, map[string]string{"words": "Footnote"}},
+		{"a footnote definition's first block", "Footnote", func(html *Node) []*Node {
+			return []*Node{reference(), footnoteDefinition("a", html, paragraph("tail"))}
+		}, map[string]string{"tail": "Footnote"}},
+		{"a footnote definition in an item", "List>ListItem>Footnote", func(html *Node) []*Node {
+			return []*Node{bulletList(false, listItem(false, reference(), footnoteDefinition("a", paragraph("words"), html, paragraph("tail"))), listItem(false, paragraph("right")))}
+		}, map[string]string{"words": "List>ListItem>Footnote", "tail": "List>ListItem>Footnote", "right": "List>ListItem"}},
+		{"a quote in a footnote definition", "Footnote>Blockquote", func(html *Node) []*Node {
+			return []*Node{reference(), footnoteDefinition("a", quote(paragraph("words"), html, paragraph("tail")))}
+		}, map[string]string{"words": "Footnote>Blockquote", "tail": "Footnote>Blockquote"}},
+		{"a typed block in an item", "List>ListItem>TypedDirective", func(html *Node) []*Node {
+			return []*Node{bulletList(false, listItem(false, paragraph("outer"), requirement(paragraph("words"), html, paragraph("tail"))), listItem(false, paragraph("right")))}
+		}, map[string]string{"outer": "List>ListItem", "words": "List>ListItem>TypedDirective", "tail": "List>ListItem>TypedDirective", "right": "List>ListItem"}},
+		{"a typed block in an item, last", "List>ListItem>TypedDirective", func(html *Node) []*Node {
+			return []*Node{bulletList(false, listItem(false, paragraph("outer"), requirement(paragraph("words"), html)), listItem(false, paragraph("right")))}
+		}, map[string]string{"outer": "List>ListItem", "words": "List>ListItem>TypedDirective", "right": "List>ListItem"}},
+		{"a typed block in a quote", "Blockquote>TypedDirective", func(html *Node) []*Node {
+			return []*Node{quote(requirement(paragraph("words"), html, paragraph("tail")), paragraph("quoted"))}
+		}, map[string]string{"words": "Blockquote>TypedDirective", "tail": "Blockquote>TypedDirective", "quoted": "Blockquote"}},
+		{"a typed block in a quote, last", "Blockquote>TypedDirective", func(html *Node) []*Node {
+			return []*Node{quote(requirement(paragraph("words"), html))}
+		}, map[string]string{"words": "Blockquote>TypedDirective"}},
+		{"a typed block in a footnote definition", "Footnote>TypedDirective", func(html *Node) []*Node {
+			return []*Node{reference(), footnoteDefinition("a", requirement(paragraph("words"), html, paragraph("tail")))}
+		}, map[string]string{"words": "Footnote>TypedDirective", "tail": "Footnote>TypedDirective"}},
+		{"a typed block in a footnote definition, last", "Footnote>TypedDirective", func(html *Node) []*Node {
+			return []*Node{reference(), footnoteDefinition("a", requirement(paragraph("words"), html))}
+		}, map[string]string{"words": "Footnote>TypedDirective"}},
+		{"an item in a top-level typed block", "TypedDirective>List>ListItem", func(html *Node) []*Node {
+			return []*Node{callout(bulletList(false, listItem(true, paragraph("words"), html), listItem(false, paragraph("right"))), paragraph("tail"))}
+		}, map[string]string{"words": "TypedDirective>List>ListItem", "right": "TypedDirective>List>ListItem", "tail": "TypedDirective"}},
+		{"a quote in a top-level typed block", "TypedDirective>Blockquote", func(html *Node) []*Node {
+			return []*Node{callout(quote(paragraph("words"), html), paragraph("tail"))}
+		}, map[string]string{"words": "TypedDirective>Blockquote", "tail": "TypedDirective"}},
+		{"a footnote definition in a top-level typed block", "TypedDirective>Footnote", func(html *Node) []*Node {
+			return []*Node{callout(reference(), footnoteDefinition("a", paragraph("words"), html), paragraph("tail"))}
+		}, map[string]string{"words": "TypedDirective>Footnote", "tail": "TypedDirective"}},
 	}
 	for _, holder := range holders {
 		for index, value := range values {

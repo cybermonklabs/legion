@@ -276,6 +276,139 @@ func htmlBlockStart(line string, interrupt bool) bool {
 	return kind != 0 && !(interrupt && kind == ast.HTMLBlockType7)
 }
 
+// htmlFlowWhole is the kind of block of HTML the browser editor's parser reads value as, written
+// from a line's start with each later line behind the prefix of the containers around it, which
+// that parser takes off each line before it reads the rest, and whether that block holds every
+// line of value and nothing more. The block opens on the first line (htmlFlowKind), which starts
+// with its `<`: the editor draws the block without the spaces and tabs before it, so a value that
+// starts with one is read otherwise. Kinds 6 and 7 run to a line of spaces and tabs alone, so none
+// of value's later lines is one, and the block ends at value's end only where a blank line or the
+// end of its container follows (itemBlocks). Kinds 1 to 5 run to the end of the first line that
+// closes them (htmlFlowCloses), which is value's last. A carriage return stands only before a line
+// feed, as half of a CR LF line ending: the caller keeps a value holding a lone one out
+// (loneCRHTML).
+func htmlFlowWhole(value string) (ast.HTMLBlockType, bool) {
+	first, rest, multiline := strings.Cut(value, "\n")
+	if !multiline || first == "" || first[0] != '<' {
+		return 0, false
+	}
+	kind := htmlFlowKind(first, 0)
+	switch kind {
+	case 0:
+		return 0, false
+	case ast.HTMLBlockType6, ast.HTMLBlockType7:
+		for {
+			line, after, more := strings.Cut(rest, "\n")
+			if strings.Trim(strings.TrimSuffix(line, "\r"), " \t") == "" {
+				return 0, false
+			}
+			if !more {
+				return kind, true
+			}
+			rest = after
+		}
+	}
+	if htmlFlowCloses(strings.TrimSuffix(first, "\r"), kind, true) {
+		return 0, false
+	}
+	for {
+		line, after, more := strings.Cut(rest, "\n")
+		closes := htmlFlowCloses(strings.TrimSuffix(line, "\r"), kind, false)
+		if !more {
+			return kind, closes
+		}
+		if closes {
+			return 0, false
+		}
+		rest = after
+	}
+}
+
+// htmlFlowCloses reports whether line, one line of a block of HTML of kind 1 to 5 with no line
+// ending, closes it, state for state as the continuation of micromark's html-flow reads it
+// (packages/proof-editor/src/html-flow.ts, continuation and the states after it): kind 1 at the
+// closing tag of a raw text name, `</pre>` among them, kind 2 at `-->`, kind 3 at `?>`, kind 4 at
+// `>`, kind 5 at `]]>`. Each line starts anew, in the continuation, except the block's opening
+// line, which opening says the line is: its continuation starts past the opening, right inside
+// its declaration for kinds 2, 3 and 4, so `<!-->`, `<?>` and `<!x>` close where they open.
+func htmlFlowCloses(line string, kind ast.HTMLBlockType, opening bool) bool {
+	const (
+		continuation = iota
+		commentInside
+		rawTagOpen
+		rawEndTag
+		cdataInside
+		declarationInside
+	)
+	state, index, nameFrom := continuation, 0, 0
+	if opening {
+		switch kind {
+		case ast.HTMLBlockType1:
+			index = 1
+			for index < len(line) && (isASCIILetter(line[index]) || line[index] >= '0' && line[index] <= '9' || line[index] == '-') {
+				index++
+			}
+		case ast.HTMLBlockType2:
+			index, state = len("<!--"), declarationInside
+		case ast.HTMLBlockType3:
+			index, state = len("<?"), declarationInside
+		case ast.HTMLBlockType4:
+			index, state = len("<!x"), declarationInside
+		case ast.HTMLBlockType5:
+			index = len("<![CDATA[")
+		}
+	}
+	for ; index < len(line); index++ {
+		char := line[index]
+		switch state {
+		case commentInside:
+			if char == '-' {
+				state = declarationInside
+				continue
+			}
+		case rawTagOpen:
+			if char == '/' {
+				state, nameFrom = rawEndTag, index+1
+				continue
+			}
+		case rawEndTag:
+			// micromark reads a raw text name eight letters long at most (htmlRawSizeMax).
+			if char == '>' && htmlNameIn(htmlRawNames, line[nameFrom:index]) {
+				return true
+			}
+			if isASCIILetter(char) && index-nameFrom < 8 {
+				continue
+			}
+		case cdataInside:
+			if char == ']' {
+				state = declarationInside
+				continue
+			}
+		case declarationInside:
+			if char == '>' {
+				return true
+			}
+			if char == '-' && kind == ast.HTMLBlockType2 {
+				continue
+			}
+		}
+		state = continuation
+		switch {
+		case char == '-' && kind == ast.HTMLBlockType2:
+			state = commentInside
+		case char == '<' && kind == ast.HTMLBlockType1:
+			state = rawTagOpen
+		case char == '>' && kind == ast.HTMLBlockType4:
+			return true
+		case char == '?' && kind == ast.HTMLBlockType3:
+			state = declarationInside
+		case char == ']' && kind == ast.HTMLBlockType5:
+			state = cdataInside
+		}
+	}
+	return false
+}
+
 // completeAttributes reads a complete opening tag's attributes from line[*at] on, state by state
 // as micromark's html-flow does (completeAttributeNameBefore and the states after it), up to the
 // tag's `>`: it leaves *at there, or at a character that is not `>`, which no complete tag holds,

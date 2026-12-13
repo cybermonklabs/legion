@@ -32,7 +32,12 @@ func (r *renderer) htmlProbeHead() string {
 	return opener.String()
 }
 
-// writeInlineHTML writes an inline HTML value. A value on the line a hard break opens
+// writeInlineHTML writes n's inline HTML value. A value holding a line feed in a paragraph has its
+// later lines written behind the prefix of the containers around the paragraph where, written as
+// they are, they would leave those containers (writeHTMLLines): a whole block of HTML the paragraph
+// holds alone (flowHTMLOf), and a value whose lines would take something written after the
+// paragraph out of them (htmlLinesPlaced). Every other value off a hard break's line is written as
+// it is. A value on the line a hard break opens
 // (onBreakLine, htmlOnBreakLines) that holds a line feed has each later line judged after the real
 // line above it, as Go's reader reads the two in their containers: the line the value starts on,
 // as the run wrote it, the text and the marks before the value included (indentHTMLLine indents it
@@ -47,9 +52,19 @@ func (r *renderer) htmlProbeHead() string {
 // refuses in a paragraph however it is indented (paragraphDirectiveReason) - no other indentation
 // does. Each probe reads the containers' openers, a lone `|`, which is a paragraph line no table
 // heads, the line above and the candidate: one line of the value besides the candidate, so the
-// probes and the writing are linear in the value's size. Every other value is written as it is.
-func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
+// probes and the writing are linear in the value's size.
+func (r *renderer) writeInlineHTML(n *Node, value, prefix string, onBreakLine bool) {
 	first, rest, multiline := strings.Cut(value, "\n")
+	if multiline && !onBreakLine && r.paragraph.open {
+		if n == r.paragraph.flow {
+			r.writeHTMLLines(first, rest, prefix)
+			return
+		}
+		if columns, placed := r.htmlLinesPlaced(n, value, prefix); placed {
+			r.writeHTMLLines(first, rest, prefix+columns)
+			return
+		}
+	}
 	if !multiline || !onBreakLine {
 		r.writeSyntax(value)
 		return
@@ -123,6 +138,216 @@ func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
 		}
 		rest = after
 	}
+}
+
+// flowHTMLOf is the html node paragraph n holds alone where it is written as a whole block of HTML
+// in the containers around n, and whether that block runs to a blank line, as kinds 6 and 7 do: a
+// value the browser editor's parser reads as one block holding every line of it (htmlFlowWhole),
+// in a list item, a quote or a footnote definition, or a typed block one of those holds, where
+// those containers' prefix before each later line keeps the block in them. A value written so
+// keeps its characters and its container in both readers. The paragraph opens the block only on
+// its own first line, so not after a task item's checkbox, and no later line may close the typed
+// block it stands right in (valueClosesTypedBlock). At the document's level and right in a
+// top-level typed block no prefix is written, and a value is written as it is.
+func (r *renderer) flowHTMLOf(n *Node) (*Node, bool) {
+	if len(n.Children) != 1 || n.Children[0].Type != "html" || r.loneCRHTML[n.Children[0]] {
+		return nil, false
+	}
+	frame := r.scope()
+	if frame.items == 0 && frame.quotes == 0 && frame.footnote == nil || r.checkboxEnd == r.b.Len() {
+		return nil, false
+	}
+	value := attrsOf[HTMLAttrs](n.Children[0].Attrs.Core).Value.Value()
+	kind, whole := htmlFlowWhole(value)
+	if !whole || r.valueClosesTypedBlock(value) {
+		return nil, false
+	}
+	return n.Children[0], kind == ast.HTMLBlockType6 || kind == ast.HTMLBlockType7
+}
+
+// htmlLinesPlaced reports whether the later lines of n's value, which holds a line feed, are
+// written behind prefix, and how many more columns past it: where, written as they are, they would
+// leave the containers around the paragraph (htmlLinesLeave) and take something written after it
+// out of them (escapedFollows). A line of more than spaces and tabs leaves every container that
+// writes a prefix, and a line of spaces and tabs alone each quote. The first line of an item's
+// first block, on the item's marker line, sets the item's content column: the spaces before a
+// block of HTML opening there, three at most, are the item's, so its later lines stand that much
+// further in. A value holding a lone carriage return, which no writing keeps (loneCRHTML), is
+// written as it is, and so is one a later line of which would close the typed block around it.
+func (r *renderer) htmlLinesPlaced(n *Node, value, prefix string) (string, bool) {
+	if r.loneCRHTML[n] || r.valueClosesTypedBlock(value) {
+		return "", false
+	}
+	first, _, _ := strings.Cut(value, "\n")
+	flow := r.paragraph.from == r.b.Len() && r.checkboxEnd != r.b.Len() && htmlFlowKind(first, 0) != 0
+	nonBlank, blank := htmlLinesLeave(value, flow)
+	outer, outerQuote := -1, -1
+	for index, frame := range r.scopes {
+		switch frame.node.Type {
+		case "blockquote":
+			if outerQuote < 0 {
+				outerQuote = index
+			}
+			fallthrough
+		case "list_item", "footnote_definition":
+			if outer < 0 {
+				outer = index
+			}
+		}
+	}
+	if !(nonBlank && outer >= 0 && r.escapedFollows(outer) || blank && outerQuote >= 0 && r.escapedFollows(outerQuote)) {
+		return "", false
+	}
+	line := r.b.Bytes()[markdownLineStart(r.b.Bytes(), r.b.Len()):]
+	if !flow || r.scope().node.Type != "list_item" || string(line) == prefix {
+		return "", true
+	}
+	return first[:len(first)-len(strings.TrimLeft(first, " "))], true
+}
+
+// htmlLinesLeave reports how the later lines of value, written as they are with no prefix, leave
+// the containers around the paragraph holding it: nonBlank where a line of more than spaces and
+// tabs stands where no container takes it lazily - after the first line opened a block of HTML
+// (flow), whose lines no container takes so, or after a line of spaces and tabs alone ended the
+// paragraph - and blank where a line of spaces and tabs alone stands, which ends every quote
+// around it.
+func htmlLinesLeave(value string, flow bool) (nonBlank, blank bool) {
+	_, rest, _ := strings.Cut(value, "\n")
+	ended := flow
+	for {
+		line, after, more := strings.Cut(rest, "\n")
+		if strings.Trim(strings.TrimSuffix(line, "\r"), " \t") == "" {
+			blank, ended = true, true
+		} else if ended {
+			nonBlank = true
+		}
+		if !more {
+			return nonBlank, blank
+		}
+		rest = after
+	}
+}
+
+// escapedFollows reports whether something written after the paragraph being written stands in
+// the container of scopes[outer], so that a line that ends that container would take it out too: a
+// block after the paragraph, or after a container between, the closing fence of a typed block
+// between, an item after a list item, or a block after a list one of those items holds. An item
+// after the outer container itself, a list item, stands in its list, which that line ends too;
+// what follows a quote or a footnote definition stands outside it.
+func (r *renderer) escapedFollows(outer int) bool {
+	if r.paragraph.hasNext {
+		return true
+	}
+	for index := len(r.scopes) - 1; index > outer; index-- {
+		frame := r.scopes[index]
+		if _, typed := typedBlock(frame.node.Type); typed || frame.hasNext || frame.listHasNext {
+			return true
+		}
+	}
+	return r.scopes[outer].node.Type == "list_item" && r.scopes[outer].hasNext
+}
+
+// valueClosesTypedBlock reports whether a later line of value, written behind the prefix of the
+// typed block the paragraph stands right in, would close that block: colons alone, as many as its
+// fence or more, under four columns in (closesTypedBlock).
+func (r *renderer) valueClosesTypedBlock(value string) bool {
+	frame := r.scope()
+	if frame.typed == nil {
+		return false
+	}
+	if _, typed := typedBlock(frame.node.Type); !typed {
+		return false
+	}
+	_, rest, _ := strings.Cut(value, "\n")
+	for {
+		line, after, more := strings.Cut(rest, "\n")
+		if fenceColons(line) >= frame.typed.colons && textColumn(line, 0) < 4 {
+			return true
+		}
+		if !more {
+			return false
+		}
+		rest = after
+	}
+}
+
+// writeHTMLLines writes an HTML value, first and the lines after it in rest, each later line
+// behind the prefix of the containers around it (htmlLinePrefix). A value's last line feed, with
+// nothing after it, is written as the end of the line before it in a list item with no quote
+// between, where a line holding only its prefix would be a blank line of the item, which the
+// browser editor reads as spacing it, and no block of HTML holds that line feed in either reader.
+func (r *renderer) writeHTMLLines(first, rest, prefix string) {
+	r.writeSyntax(first)
+	for {
+		line, after, more := strings.Cut(rest, "\n")
+		if !more && line == "" && r.itemBelowQuotes() != nil {
+			return
+		}
+		r.writeSyntax("\n")
+		r.writeSyntax(r.htmlLinePrefix(prefix, line))
+		r.writeSyntax(line)
+		if !more {
+			return
+		}
+		rest = after
+	}
+}
+
+// htmlLinePrefix is the prefix written before line, a later line of an HTML value: prefix, except
+// on a line of spaces and tabs alone, which the container prefix takes nothing of. A footnote
+// definition's continuation takes no columns of such a line, so a footnote definition with no quote
+// between writes no indentation of its own there, where those columns would be the value's; an
+// empty line takes the prefix without its trailing spaces, as a blank line between blocks does.
+func (r *renderer) htmlLinePrefix(prefix, line string) string {
+	if strings.Trim(strings.TrimSuffix(line, "\r"), " \t") != "" {
+		return prefix
+	}
+	if frame := r.scope(); frame.footnote != nil && frame.quotes == frame.footnote.quotes {
+		prefix = prefix[:frame.footnote.indentAt] + prefix[frame.footnote.indentAt+len(definitionIndent):]
+	}
+	if line == "" {
+		return strings.TrimRight(prefix, " ")
+	}
+	return prefix
+}
+
+// loneCRHTML is each html node of written, which asWritten wrote from doc, whose value doc holds
+// with a lone carriage return (HoldsALoneCR), in a paragraph, or nil where none is. asWritten keeps
+// doc's blocks, and each textblock's html nodes in their order (htmlOnBreakLines), so the two
+// trees are walked together.
+func loneCRHTML(doc, written *Node) map[*Node]bool {
+	var found map[*Node]bool
+	var walk func(node, written *Node)
+	walk = func(node, written *Node) {
+		switch node.Type {
+		case "paragraph":
+			next := 0
+			for _, child := range node.Children {
+				if child.Type != "html" {
+					continue
+				}
+				for written.Children[next].Type != "html" {
+					next++
+				}
+				if HoldsALoneCR(attrsOf[HTMLAttrs](child.Attrs.Core).Value.Value()) {
+					if found == nil {
+						found = map[*Node]bool{}
+					}
+					found[written.Children[next]] = true
+				}
+				next++
+			}
+		case "heading", "table_cell", "table_header":
+		default:
+			for index, child := range node.Children {
+				if !isInlineNodeType(child.Type) {
+					walk(child, written.Children[index])
+				}
+			}
+		}
+	}
+	walk(doc, written)
+	return found
 }
 
 // htmlOnBreakLines is each html node of written, which asWritten wrote from doc, that stands in

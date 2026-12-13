@@ -26,6 +26,15 @@ import (
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
 //
+// Version 12 writes each later line of a paragraph's multiline HTML behind the prefix of the
+// containers around it where the browser editor's parser reads the HTML as one whole block of it in
+// a list item, a quote, a footnote definition or a typed block one of those holds (flowHTMLOf), and
+// a blank line after such a block of kind 6 or 7 before the next block of its tight list item;
+// earlier versions wrote those lines as the value holds them, which left the block's later lines
+// and the blocks after it outside the container. It writes so too the lines of HTML that, written
+// as they are, would take something written after the paragraph out of those containers
+// (htmlLinesPlaced).
+//
 // Version 11 writes a list item that opens with an empty paragraph before a list it cannot write on
 // its marker's line (writesSublistOnMarkerLine) as its marker alone, the list on the lines after it,
 // since a line of markers alone, as `- - - `, reads as a thematic break; writes a blank line between
@@ -90,7 +99,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 11
+const RendererVersion = 12
 
 type renderer struct {
 	b                bytes.Buffer
@@ -119,6 +128,19 @@ type renderer struct {
 	// tree as the caller gave it (htmlOnBreakLines): indentHTMLLine judges the line of those alone,
 	// and writeInlineHTML their later lines.
 	breakLineHTML map[*Node]bool
+	// loneCRHTML is each html node of the tree being written whose value the caller gave with a
+	// lone carriage return, which the written tree holds as a line feed (literalLineFeeds): no
+	// writing keeps that value, so its lines are written as they are (flowHTMLOf).
+	loneCRHTML map[*Node]bool
+	// blockHasNext reports, while a container writes its blocks, whether another of them follows
+	// the one being written (blocks, blocksNoTrailing, itemBlocks); the block reads it as it opens.
+	blockHasNext bool
+	// paragraph is the paragraph being written, while its inline nodes are (writeInlineHTML).
+	paragraph paragraphWriting
+	// openFlowHTML is the last paragraph written as a whole block of HTML of kind 6 or 7, which
+	// ends only at a blank line, so the next block of its list item is written after one
+	// (itemBlocks).
+	openFlowHTML *Node
 	// runEnds is the marks at the end of each text of the tree being written that asWritten
 	// merged from runs whose strong or emphasis markers differ (asWrittenWithRunEnds), which
 	// spaceOnlyMark reads; nil where it merged none.
@@ -162,6 +184,18 @@ type renderer struct {
 	// layout, when the render records one (RenderWithLayout), is what it records of the
 	// document's top-level blocks as it writes them.
 	layout *Layout
+}
+
+// paragraphWriting is a paragraph being written: where in the markdown it starts, whether another
+// block of its container follows it, and the html node it holds alone where that node is written
+// as a whole block of HTML in the containers around it, with whether that block runs to a blank
+// line, as kinds 6 and 7 do (flowHTMLOf).
+type paragraphWriting struct {
+	open        bool
+	from        int
+	hasNext     bool
+	flow        *Node
+	endsAtBlank bool
 }
 
 // BlockOffset identifies one rendered block in byte offsets of the markdown, with the
@@ -268,7 +302,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	// with, is written as nothing, as the browser editor's writers write it; a final run that holds
 	// a soft line break is written as nothing too (childrenAsWritten).
 	written, ends := asWrittenWithRunEnds(doc)
-	breakLineHTML := htmlOnBreakLines(doc, written)
+	breakLineHTML, loneCR := htmlOnBreakLines(doc, written), loneCRHTML(doc, written)
 	doc = written
 	if holdsOnlyAnEmptyParagraph(doc) {
 		r = &renderer{spanBudget: spanCells}
@@ -278,14 +312,14 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 		return r, nil
 	}
 	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, breakLineHTML, ends, false, spanCells, recordLayout)
+	r = renderBlocks(doc, labels, breakLineHTML, loneCR, ends, false, spanCells, recordLayout)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	// An empty code block in a typed block in a spread list item is written with a line between its
 	// fences, as the writer before sjawhar/legion#1464 wrote it, except in a document holding a
 	// shape this parser reads only as the browser editor does, where that line is refused
 	// (emptyCodeWrittenBare): there the document is written again with the fences alone.
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, breakLineHTML, ends, true, spanCells, recordLayout)
+		r = renderBlocks(doc, labels, breakLineHTML, loneCR, ends, true, spanCells, recordLayout)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -296,8 +330,8 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, ends runEnds, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, runEnds: ends, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
+func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML, loneCR map[*Node]bool, ends runEnds, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
+	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, loneCRHTML: loneCR, runEnds: ends, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
@@ -391,6 +425,9 @@ func (r *renderer) blocks(nodes []*Node, prefix string) {
 		}
 		r.otherListMarker = otherMarkers[i]
 		spans := r.spanBudget
+		// A top-level block's place among the others decides nothing it writes, as in a splice
+		// (escapedFollows).
+		r.blockHasNext = false
 		r.block(n, prefix)
 		if r.layout != nil {
 			r.layout.record(r, n, otherMarkers[i], spans)
@@ -412,6 +449,7 @@ func (r *renderer) blocksNoTrailing(nodes []*Node, prefix string) {
 			r.writeSyntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + prefix)
 		}
 		r.otherListMarker = otherMarkers[i]
+		r.blockHasNext = i < len(nodes)-1
 		r.block(n, prefix)
 	}
 }
@@ -450,7 +488,7 @@ func listItemMarker(ordered bool, number int, other bool) string {
 }
 
 func (r *renderer) block(n *Node, prefix string) {
-	start := r.b.Len()
+	start, hasNext := r.b.Len(), r.blockHasNext
 	blockOffset := -1
 	if n.Type != "doc" && !isInlineNodeType(n.Type) {
 		if id := n.ID(); id != "" {
@@ -468,17 +506,23 @@ func (r *renderer) block(n *Node, prefix string) {
 	}
 	switch n.Type {
 	case "paragraph":
+		flow, endsAtBlank := r.flowHTMLOf(n)
+		r.paragraph = paragraphWriting{open: true, from: start, hasNext: hasNext, flow: flow, endsAtBlank: endsAtBlank}
 		r.paragraphInline(n.Children, prefix)
+		r.paragraph = paragraphWriting{}
+		if endsAtBlank {
+			r.openFlowHTML = n
+		}
 	case "heading":
 		r.heading(n, prefix)
 	case "blockquote":
 		r.writeSyntax("> ")
-		r.enter(n, prefix+"> ")
+		r.enter(n, prefix+"> ", hasNext)
 		r.blocksNoTrailing(n.Children, prefix+"> ")
 		r.blanksEndingQuotedList(n.Children, prefix+"> ", r.quoteEndsAtFence())
 		r.leave()
 	case "bullet_list", "ordered_list":
-		r.list(n, prefix)
+		r.list(n, prefix, hasNext)
 	case "code_block":
 		language := attrsOf[CodeBlockAttrs](n.Attrs.Core).Language.Value()
 		fence := codeBlockFence(n)
@@ -528,7 +572,7 @@ func (r *renderer) block(n *Node, prefix string) {
 		// The browser editor's parser reads the lines of a definition a list item holds as the
 		// item's, so in a tight item a blank line between two of its blocks would spread the item.
 		tightAround := r.inTightItemBelowQuotes()
-		r.enter(n, prefix+definitionIndent)
+		r.enter(n, prefix+definitionIndent, hasNext)
 		if tightAround {
 			r.itemBlocks(n.Children, false, prefix, prefix+definitionIndent, false)
 		} else {
@@ -573,7 +617,7 @@ func (r *renderer) block(n *Node, prefix string) {
 		if opensWithAParagraph(n.Type) && opensWithUnwrittenParagraph(n) {
 			children = children[1:]
 		}
-		r.enterTyped(n, prefix, colons)
+		r.enterTyped(n, prefix, colons, hasNext)
 		if tight {
 			// A typed block's lines are the list item's, so a tight item's typed block writes its
 			// blocks as the item writes its own (itemBlocks): a blank line between two of them
@@ -657,7 +701,9 @@ func (r *renderer) heading(n *Node, prefix string) {
 	}
 }
 
-func (r *renderer) list(n *Node, prefix string) {
+// list writes list n, whose container writes another block after it where hasNext says so, which
+// each item's frame keeps beside whether an item follows it (escapedFollows).
+func (r *renderer) list(n *Node, prefix string, hasNext bool) {
 	other, afterTable := r.otherListMarker, r.listAfterTable
 	r.listAfterTable = false
 	start := 1
@@ -722,7 +768,7 @@ func (r *renderer) list(n *Node, prefix string) {
 		if skipped {
 			children = children[1:]
 		}
-		r.enterItem(item, indent, readsLoose)
+		r.enterItem(item, indent, readsLoose, index < len(n.Children)-1, hasNext)
 		if bare {
 			r.writeSyntax("\n" + indent)
 		}
@@ -814,7 +860,9 @@ func opensWithEmptyParagraph(item *Node) bool {
 // cannot open on the line after the block before it (opensAfterBlock, mergesIntoQuote), written after a block that
 // ends in a paragraph a lazy line continues (blockEndsInParagraph), would be read as that
 // paragraph's own text - a paragraph taken into the quote before it, a list that interrupts no
-// paragraph read as text, an empty item's marker read as a setext underline. The item then reads
+// paragraph read as text, an empty item's marker read as a setext underline - and after a
+// paragraph written as a whole block of HTML of kind 6 or 7 (openFlowHTML), which runs on to a
+// blank line and would take any block after it into its HTML. The item then reads
 // back spread. Whole-document writes refuse a tree that still holds the item tight
 // (RefuseMisreadDocument); an edit takes that spread before its stored text is judged
 // (SettleDerived, RefuseMisreadStored), while settlement stores its rendering unjudged.
@@ -830,7 +878,7 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 			// reads with the table as one paragraph (continuesTable).
 			textBeforeTable := index > 1 && blocks[index-2].Type == "paragraph" && len(blocks[index-2].Children) > 0
 			if spread || afterParagraph && child.Type == "paragraph" || previous.Type == "table" && continuesTable(child, textBeforeTable) ||
-				!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) || mergesIntoQuote(previous, child) {
+				!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) || mergesIntoQuote(previous, child) || previous == r.openFlowHTML {
 				blanks = 1
 			}
 			if isList(previous) {
@@ -867,6 +915,7 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 		r.asteriskRule = child.Type == "hr" && (afterParagraph && !spread || firstRule && index == 0)
 		r.otherListMarker = otherMarkers[index]
 		r.listAfterTable = afterTable && isList(child)
+		r.blockHasNext = index < len(blocks)-1
 		r.block(child, indent)
 	}
 }

@@ -3,14 +3,14 @@ package pmdoc
 import "testing"
 
 // Multiline HTML that is not a whole block of HTML on its own keeps the bytes and the range the
-// renderer wrote before multiline flow HTML took its holder's prefix: HTML that opens no block,
-// HTML after words in its paragraph, HTML after a task item's checkbox, and values a reader takes
-// as more than one block or as another value - a blank line in a block of kind 6, text after a
-// raw block's end, a final line feed, spaces before the opening tag. HTML of one line keeps its
-// bytes in every holder. A footnote definition keeps the bytes of every such paragraph, a whole
-// block of HTML too, since the correction takes list items and quotes alone, and so does a typed
-// block, whose lines carry no prefix of their own. Each row's markdown and HTML paragraph range
-// are the renderer's at the base the correction started from.
+// renderer wrote before multiline flow HTML took its holder's prefix, where its lines take nothing
+// written after the paragraph out of the containers around it: HTML that opens no block, HTML after
+// words in its paragraph, HTML after a task item's checkbox, and values a reader takes as more
+// than one block or as another value - a blank line in a block of kind 6, text after a raw block's
+// end, a final line feed, spaces before the opening tag - where nothing of the holder follows
+// them. HTML of one line keeps its bytes in every holder, and so does HTML in a top-level typed
+// block, whose lines carry no prefix of their own. Each row's markdown and HTML paragraph range are
+// the renderer's at the base the correction started from.
 func TestMultilineHTMLOutsideAWholeFlowBlockKeepsItsBytes(t *testing.T) {
 	t.Parallel()
 	reference := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "x"}, {Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("a")}}}}}
@@ -53,25 +53,18 @@ func TestMultilineHTMLOutsideAWholeFlowBlockKeepsItsBytes(t *testing.T) {
 		{"<span a=\"\nfoo\n\">", "quote", true, "> x <span a=\"\nfoo\n\">\n\nright\n", 2, 20},
 		{"<span a=\"\nfoo\n\">", "task", false, "- [ ] <span a=\"\nfoo\n\">\n- right\n", 6, 22},
 		{"<span a=\"\nfoo\n\">", "task", true, "- [ ] x <span a=\"\nfoo\n\">\n- right\n", 6, 24},
-		{"<div>\n\nbody\n</div>", "item", false, "- <div>\n\nbody\n</div>\n- right\n", 2, 20},
-		{"<div>\n\nbody\n</div>", "item", true, "- x <div>\n\nbody\n</div>\n- right\n", 2, 22},
 		{"<div>\n\nbody\n</div>", "quote", false, "> <div>\n\nbody\n</div>\n\nright\n", 2, 20},
 		{"<div>\n\nbody\n</div>", "quote", true, "> x <div>\n\nbody\n</div>\n\nright\n", 2, 22},
-		{"<div>\n\nbody\n</div>", "task", false, "- [ ] <div>\n\nbody\n</div>\n- right\n", 6, 24},
-		{"<div>\n\nbody\n</div>", "task", true, "- [ ] x <div>\n\nbody\n</div>\n- right\n", 6, 26},
-		{"<pre>\n</pre>\nmore", "item", false, "- <pre>\n</pre>\nmore\n- right\n", 2, 19},
 		{"<pre>\n</pre>\nmore", "item", true, "- x <pre>\n</pre>\nmore\n- right\n", 2, 21},
 		{"<pre>\n</pre>\nmore", "quote", false, "> <pre>\n</pre>\nmore\n\nright\n", 2, 19},
 		{"<pre>\n</pre>\nmore", "quote", true, "> x <pre>\n</pre>\nmore\n\nright\n", 2, 21},
 		{"<pre>\n</pre>\nmore", "task", false, "- [ ] <pre>\n</pre>\nmore\n- right\n", 6, 23},
 		{"<pre>\n</pre>\nmore", "task", true, "- [ ] x <pre>\n</pre>\nmore\n- right\n", 6, 25},
-		{"<pre>\ncode\n</pre>\n", "item", false, "- <pre>\ncode\n</pre>\n\n- right\n", 2, 20},
 		{"<pre>\ncode\n</pre>\n", "item", true, "- x <pre>\ncode\n</pre>\n\n- right\n", 2, 22},
 		{"<pre>\ncode\n</pre>\n", "quote", false, "> <pre>\ncode\n</pre>\n\n\nright\n", 2, 20},
 		{"<pre>\ncode\n</pre>\n", "quote", true, "> x <pre>\ncode\n</pre>\n\n\nright\n", 2, 22},
 		{"<pre>\ncode\n</pre>\n", "task", false, "- [ ] <pre>\ncode\n</pre>\n\n- right\n", 6, 24},
 		{"<pre>\ncode\n</pre>\n", "task", true, "- [ ] x <pre>\ncode\n</pre>\n\n- right\n", 6, 26},
-		{" <pre>\ncode\n</pre>", "item", false, "-  <pre>\ncode\n</pre>\n- right\n", 2, 20},
 		{" <pre>\ncode\n</pre>", "item", true, "- x  <pre>\ncode\n</pre>\n- right\n", 2, 22},
 		{" <pre>\ncode\n</pre>", "quote", false, ">  <pre>\ncode\n</pre>\n\nright\n", 2, 20},
 		{" <pre>\ncode\n</pre>", "quote", true, "> x  <pre>\ncode\n</pre>\n\nright\n", 2, 22},
@@ -81,17 +74,10 @@ func TestMultilineHTMLOutsideAWholeFlowBlockKeepsItsBytes(t *testing.T) {
 		{"<pre>\ncode\n</pre>", "quote", true, "> x <pre>\ncode\n</pre>\n\nright\n", 2, 21},
 		{"<pre>\ncode\n</pre>", "task", false, "- [ ] <pre>\ncode\n</pre>\n- right\n", 6, 23},
 		{"<pre>\ncode\n</pre>", "task", true, "- [ ] x <pre>\ncode\n</pre>\n- right\n", 6, 25},
-		{"<pre>\ncode\n</pre>", "footnote", false, "x[^a]\n\n[^a]: words\n\n    <pre>\ncode\n</pre>\n\nright\n", 24, 41},
-		{"<pre>\n\n  code  \n\tx\t\n> not a quote\n- not an item\n</pre>", "footnote", false, "x[^a]\n\n[^a]: words\n\n    <pre>\n\n  code  \n\tx\t\n> not a quote\n- not an item\n</pre>\n\nright\n", 24, 78},
-		{"<div>\nbody\n</div>", "footnote", false, "x[^a]\n\n[^a]: words\n\n    <div>\nbody\n</div>\n\nright\n", 24, 41},
-		{"<span>\nbody\n</span>", "footnote", false, "x[^a]\n\n[^a]: words\n\n    <span>\nbody\n</span>\n\nright\n", 24, 43},
-		{"<!--\n \t \nc\n-->", "footnote", false, "x[^a]\n\n[^a]: words\n\n    <!--\n \t \nc\n-->\n\nright\n", 24, 38},
-		{"<div a=\"\nfoo\n\">", "footnote", false, "x[^a]\n\n[^a]: words\n\n    <div a=\"\nfoo\n\">\n\nright\n", 24, 39},
 		{"<div>\n", "item", false, "- <div>\n\n- right\n", 2, 8},
 		{"<div>\n", "quote", false, "> <div>\n\n\nright\n", 2, 8},
 		{"<div>\n", "footnote", false, "x[^a]\n\n[^a]: words\n\n    <div>\n\n\nright\n", 24, 30},
 		{"<div>\n", "footnote in item", false, "- x[^a]\n  [^a]: words\n\n      <div>\n\n\n      after\n- right\n", 29, 35},
-		{"<div>\n", "quote in footnote", false, "x[^a]\n\n[^a]: > words\n    >\n    > <div>\n\n    >\n    > after\n\nright\n", 33, 39},
 		{"<div>\n", "typed", false, ":::requirement{#r1}\nwords\n\n<div>\n\n\nafter\n:::\n\nright\n", 27, 33},
 		{"<div>", "item", false, "- <div>\n- right\n", 2, 7},
 		{"<div>", "quote", false, "> <div>\n\nright\n", 2, 7},

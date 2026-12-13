@@ -641,7 +641,9 @@ func (s *splicer) render(old int) bool {
 	r := s.r
 	r.otherListMarker = other
 	spans := r.spanBudget
-	r.breakLineHTML, r.runEnds = htmlOnBreakLines(node, written), ends
+	r.breakLineHTML, r.loneCRHTML, r.runEnds = htmlOnBreakLines(node, written), loneCRHTML(node, written), ends
+	// A top-level block's place among the others decides nothing it writes (escapedFollows).
+	r.blockHasNext = false
 	r.block(written, "")
 	if r.err != nil || r.wroteBlankEmptyCode || r.spanBudget <= 0 || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 {
 		return false
