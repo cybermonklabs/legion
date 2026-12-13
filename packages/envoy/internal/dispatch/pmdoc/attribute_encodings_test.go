@@ -30,6 +30,24 @@ const attributeCaptureCommand = `cd packages/envoy && PMDOC_CAPTURE_BASE=%s PMDO
 // again each row PMDOC_CAPTURE_ROWS names, by its name, of any source, as that revision encodes it.
 const attributeRecaptureCommand = `cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE=%s PMDOC_CAPTURE_ROWS=%s PMDOC_CAPTURE_REASON=%s PMDOC_CAPTURE_ENCODINGS="$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/`
 
+// correctedReference is the class of a row recaptured at a corrected reference: the base and a
+// correctness change alone, whose reading of the row no build before the change gives. The class
+// keeps such a row apart from the base's rows and ties it to the commit that recorded it.
+const correctedReference = "corrected-reference"
+
+// Run this command in a copy of the corrected reference, with this harness and the existing
+// fixture. It recaptures the rows PMDOC_CAPTURE_ROWS names as that reference encodes them, and
+// marks each with the class.
+const attributeCorrectedRecaptureCommand = `cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE=%s PMDOC_CAPTURE_CLASS=corrected-reference PMDOC_CAPTURE_ROWS=%s PMDOC_CAPTURE_REASON=%s PMDOC_CAPTURE_ENCODINGS="$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/`
+
+// recaptureCommand is the command a recapture of class records.
+func recaptureCommand(class string) string {
+	if class == correctedReference {
+		return attributeCorrectedRecaptureCommand
+	}
+	return attributeRecaptureCommand
+}
+
 type attributeEncodingCapture struct {
 	Command           string                   `json:"command"`
 	Base              *string                  `json:"base"`
@@ -48,15 +66,16 @@ type attributeEncodingInput struct {
 	Fields      map[string]string `json:"fields"`
 	CapturedAt  string            `json:"captured_at,omitempty"`
 	Reason      string            `json:"reason,omitempty"`
+	Class       string            `json:"class,omitempty"`
 }
 
 func quoteAttributeCaptureArg(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func attributeRecaptureRows(command, base, reason string) []string {
+func attributeRecaptureRows(class, command, base, reason string) []string {
 	// Match the entire command except the quoted row list, including the base and reason.
-	prefix, suffix, _ := strings.Cut(fmt.Sprintf(attributeRecaptureCommand,
+	prefix, suffix, _ := strings.Cut(fmt.Sprintf(recaptureCommand(class),
 		quoteAttributeCaptureArg(base), "\x00", quoteAttributeCaptureArg(reason)), "\x00")
 	rows, ok := strings.CutPrefix(command, prefix+"'")
 	if !ok {
@@ -73,13 +92,13 @@ func attributeRecaptureRows(command, base, reason string) []string {
 	return strings.Split(names, ",")
 }
 
-func (capture *attributeEncodingCapture) recordRecapture(base, names, reason string) {
-	command := fmt.Sprintf(attributeRecaptureCommand, quoteAttributeCaptureArg(base),
+func (capture *attributeEncodingCapture) recordRecapture(class, base, names, reason string) {
+	command := fmt.Sprintf(recaptureCommand(class), quoteAttributeCaptureArg(base),
 		quoteAttributeCaptureArg(names), quoteAttributeCaptureArg(reason))
 	rows := strings.Split(names, ",")
 	slices.Sort(rows)
 	for i, previous := range capture.RecaptureCommands {
-		previousRows := attributeRecaptureRows(previous, base, reason)
+		previousRows := attributeRecaptureRows(class, previous, base, reason)
 		slices.Sort(previousRows)
 		if slices.Equal(previousRows, rows) {
 			capture.RecaptureCommands[i] = command
@@ -97,6 +116,7 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 	}
 	names := os.Getenv("PMDOC_CAPTURE_ROWS")
 	reason := os.Getenv("PMDOC_CAPTURE_REASON")
+	class := os.Getenv("PMDOC_CAPTURE_CLASS")
 	partial := names != ""
 	selected := make(map[string]bool)
 	if partial {
@@ -109,6 +129,9 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 			}
 			selected[name] = true
 		}
+	}
+	if class != "" && (class != correctedReference || !partial) {
+		t.Fatalf("PMDOC_CAPTURE_CLASS %q: the one class is %q, which a recapture of named rows records", class, correctedReference)
 	}
 	// Full captures are for comparing revisions by hand, not for committing.
 	full := path != "" && !partial && os.Getenv("PMDOC_CAPTURE_ENCODINGS_FULL") == "1"
@@ -123,7 +146,7 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 	} else {
 		if partial {
 			readAttributeCaptureJSON(t, path, &capture)
-			capture.recordRecapture(base, names, reason)
+			capture.recordRecapture(class, base, names, reason)
 		} else {
 			readAttributeCaptureJSON(t, attributeCapturePath, &capture)
 		}
@@ -158,12 +181,18 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 			continue
 		}
 		recaptured[input.Name] = true
+		if path == "" && input.Class != "" && input.Class != correctedReference {
+			t.Errorf("%s: class %q is not %q, the one class a recapture records", input.Name, input.Class, correctedReference)
+		}
+		if path == "" && input.Class != "" && input.CapturedAt == "" {
+			t.Errorf("%s: a row of class %q names no commit that recorded it (captured_at)", input.Name, input.Class)
+		}
 		if path == "" && input.CapturedAt != "" {
 			named := slices.ContainsFunc(capture.RecaptureCommands, func(command string) bool {
-				return slices.Contains(attributeRecaptureRows(command, input.CapturedAt, input.Reason), input.Name)
+				return slices.Contains(attributeRecaptureRows(input.Class, command, input.CapturedAt, input.Reason), input.Name)
 			})
 			if !named {
-				t.Errorf("%s: no recapture command names this row with its captured_at %q and reason %q", input.Name, input.CapturedAt, input.Reason)
+				t.Errorf("%s: no recapture command of class %q names this row with its captured_at %q and reason %q", input.Name, input.Class, input.CapturedAt, input.Reason)
 			}
 		}
 		t.Run(input.Source+"/"+filepath.Base(input.Name), func(t *testing.T) {
@@ -237,6 +266,7 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 				if partial {
 					input.CapturedAt = base
 					input.Reason = reason
+					input.Class = class
 				}
 				return
 			}
