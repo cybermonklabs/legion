@@ -825,7 +825,16 @@ func TestLibsVMergedViewAScopeChangeTakesTheWatermarkItsRetriedRegistrationAnswe
 	r.settled()
 	r.clock.Set(retryAt)
 	r.registered(s, n)
-	r.positionOf(n, "N's registration written", func(p native.NativePosition) bool { return p.Outcome == native.OutcomeRegistered })
+	// N's first read follows the registration at once and writes over its position, so its key holds
+	// registered only for a moment; the session's wire keeps every write it sent.
+	awaitRecorded(t, "N's registered position on the session's wire", tap.carried, func(all []carried) (struct{}, bool) {
+		for _, p := range positionsWritten(t, all, n) {
+			if p.Outcome == native.OutcomeRegistered {
+				return struct{}{}, true
+			}
+		}
+		return struct{}{}, false
+	})
 	lost.Release()
 	if c := r.countOf(nativeclient.CountReplyUnmatched, 1); c.Detail != sent.reply {
 		t.Fatalf("the session counted %q as a reply naming no request, want the late answer's subject %s", c.Detail, sent.reply)
