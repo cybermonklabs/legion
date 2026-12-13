@@ -110,11 +110,10 @@ func (r *storeWriterRig) ownAskDecline() storeWriter {
 	}
 }
 
-// holdOwnMarkUnderTheNextEvents holds a mark's relation repeat key, as
-// holdGoneTupleUnderTheNextEvents holds a gone tuple's. The thread pass already owns the
-// writer's user_threads row and earlier statements already wrote graph_tuples, so neither a row
-// hold nor a table hold could stop the write at its own read mark or dismissal. The holder
-// states the mark under the next event ids through FromPerson and rolls them all back on release.
+// The thread pass already owns the writer's user_threads row, and earlier statements wrote
+// graph_tuples, so neither a row hold nor a table hold could stop the write at its own read mark
+// or dismissal. The holder states the mark under the next event ids through FromPerson and
+// rolls them all back on release.
 func holdOwnMarkUnderTheNextEvents(login *string, kind, toKind string, toID *string) func(*testing.T, context.Context, pgx.Tx, storeWriterRun) {
 	return func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
 		t.Helper()

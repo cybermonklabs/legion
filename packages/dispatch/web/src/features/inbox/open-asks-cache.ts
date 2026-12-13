@@ -1,7 +1,7 @@
 /**
- * The optimistic writes over the reads of the open asks (`openAsksKey`): every project's read the
- * Inbox, the margin, the Agents page and the Machines page share, and each project's own. Every
- * write that moves an open ask on the press - a hand-on, a snooze, an answer or a decline -
+ * The optimistic writes over the reads of the open asks (`openAsksKey`), which the Inbox reads
+ * while its filter shows anyone's asks but the reader's own.
+ * Every write that moves an open ask on the press - a hand-on, a snooze, an answer or a decline -
  * moves it in each of them as well as in the one read (`one-read-cache.ts`), puts it back
  * where the server refuses the write, and reads them again once the server has decided it. The
  * helpers over both at once (`inboxAsksKeys`, `cancelInboxAsks`, `inboxAsksSnapshot`,

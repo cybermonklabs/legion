@@ -63,7 +63,7 @@ import { MentionComposer } from "../conversation/MentionComposer";
 import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { AgentName } from "../refs/AgentName";
-import { agentsQuery } from "../refs/agent-registry";
+import { registeredAgent, useAgentStates } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
@@ -701,8 +701,8 @@ function AgentThreadBody({
 }): ReactNode {
   const sessionId = thread.session.id;
   const read: MessageRead | undefined = agentConversation(thread);
-  const live = useQuery(agentsQuery());
-  const agent = live.data?.find((candidate) => candidate.session_id === sessionId);
+  const live = useAgentStates({ sessions: [sessionId] });
+  const agent = registeredAgent(live.agents, sessionId);
   const sendKey = threadSendKey(thread.thread_id);
   const hold = useSending(sendKey);
   // The row carries its conversation, so an open's result is drawn with no read of its own.

@@ -65,17 +65,8 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // tells the next why their write is safe, and whoever adds an entry writes the reason the entry
 // above theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Entries that take no owner lock each say why. Reasons are shared within these categories:
-// cmd/dispatch-seed's loaders, the boot rename pass's statement builders, the migration runners'
-// version-table writers, the backfill's passes over tables no item owns and the broker's
-// hold-store writers.
-// Everything else on the list holds the item's owner, which is what makes the
-// advisory lock at refs.LockItemOwner enough: those that take it in a transaction they open are
-// rows of the lock table, which proves it by holding it (item_row_owner_lock_test.go), and those
-// that write inside a transaction their caller opened rest on the lock that caller took, which no
-// test here or there drives; the gap map (itemRowLockNoRow) names each with why, and
-// TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in one of the two. That any of
-// them still takes or holds it is read off no entry here.
+// Exceptions explain why no item owner applies. All other writers rely on the lock they take
+// or their caller holds; the lock table, not this census of names, proves that lock is taken.
 var itemRowWriters = map[string]map[string]string{
 	"cmd/dispatch-seed/write_items.go": {
 		"writeAsks":     seedLoaderException,
@@ -240,11 +231,6 @@ var itemRowWriters = map[string]map[string]string{
 	"internal/dispatch/store/cursor_fill.go": {
 		"batch": cursorFillException,
 	},
-	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisionsOn": repoRenamePassException,
-		"nameWrite":    repoRenamePassException,
-		"urlWrite":     repoRenamePassException,
-	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     versionTableException,
 		"writeFixes": versionTableException,
@@ -267,18 +253,6 @@ const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a comm
 	"shell, filling an empty database before any server is started on it, so while it writes " +
 	"there is no other writer for a lock to serialise it against; pointed at a database a " +
 	"server serves it would take the owner lock like every serving writer"
-
-// repoRenamePassException is why the boot rename pass's three statement builders are on the
-// census with no lock. They build the statements of store.RewriteRenamedRepositories from a table
-// name, which is the shape this scan cannot read (unspelledTableWrites), and every table they are
-// given holds one of the stored repository fields repoRenameLines lists, none of them an item
-// row: the pass writes no comment, message or ask and no block-state row of one, so there is no
-// owner lock for it to take. The only advisory lock it takes is its own, one line at a time
-// (repoRenameLockNamespace), and cmd/dispatch runs it once at boot, before the process serves.
-const repoRenamePassException = "none, and none to take: these build the statements of the boot " +
-	"rename pass (store.RewriteRenamedRepositories), whose tables are those of the stored " +
-	"repository fields repoRenameLines lists, no item row. It runs once at boot, before " +
-	"the process serves (cmd/dispatch's renameRepositories boot task)"
 
 // cursorFillException is why a boot fill's batch (store's CursorFill.batch) is on the census with
 // no lock. It advances the fill's cursor and done flag in the fill's progress row, whose table
@@ -470,10 +444,8 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 // without taking its owner. No writer a server runs is one: the lock table holds those that open
 // their own transaction behind a held owner lock (item_row_owner_lock_test.go), those that write
 // inside a transaction their caller opened rest on the lock that caller took, which that table
-// does not drive (itemRowLockNoRow names each with why), and the entries here that take no owner
-// lock each say why they take none. What this test keeps out is a writer arriving unnamed:
-// a `delete from comments` added tomorrow (dispatch://INFRA-1523) reds here until its function is
-// on the census with the lock it takes.
+// does not drive (itemRowLockNoRow names each with why). A writer missing from the census fails
+// this test even if it takes the correct lock.
 //
 // What it catches is a missing name, in either direction: a writer the scan finds that no entry
 // names, and an entry whose function no longer exists. What it does not catch is the lock. The
@@ -678,11 +650,6 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"settleOwedStatement": itemRowCallersTransaction,
 	},
 	"internal/dispatch/store/cursor_fill.go": {"batch": itemRowNoOwnerLock},
-	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisionsOn": itemRowNoOwnerLock,
-		"nameWrite":    itemRowNoOwnerLock,
-		"urlWrite":     itemRowNoOwnerLock,
-	},
 }
 
 // TestTheLockTablePlacesEveryWriterTheCensusNames holds the lock table and the census to each
