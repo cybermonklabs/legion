@@ -181,6 +181,7 @@ filegroup(
         "//packages/envoy/internal/cipher/reread:all_files",
         "//packages/envoy/internal/cipher/rulehost:all_files",
         "//packages/envoy/internal/cipher/secrets:all_files",
+        "//packages/envoy/internal/cipher/secrets/secretstest:all_files",
         "//packages/envoy/internal/cipher/secretstore:all_files",
         "//packages/envoy/internal/cipher/secretstore/aws:all_files",
         "//packages/envoy/internal/cipher/secretstore/aws/awstest:all_files",
@@ -236,6 +237,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/delivery/citebody:all_files",
         "//packages/envoy/internal/dispatch/delivery/deliveryseed:all_files",
         "//packages/envoy/internal/dispatch/delivery/deliverytest:all_files",
+        "//packages/envoy/internal/dispatch/delivery/distinct:all_files",
         "//packages/envoy/internal/dispatch/delivery/linearhistory:all_files",
         "//packages/envoy/internal/dispatch/delivery/measures:all_files",
         "//packages/envoy/internal/dispatch/deliveryaudit:all_files",
@@ -276,6 +278,9 @@ filegroup(
         "//packages/envoy/internal/dispatch/legionfacts:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent/cmd:all_files",
+        "//packages/envoy/internal/dispatch/mergebot:all_files",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:all_files",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotstore:all_files",
         "//packages/envoy/internal/dispatch/mergewindow:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/cancel:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts:all_files",
@@ -420,6 +425,7 @@ filegroup(
         "//packages/envoy/listenfd:all_files",
         "//packages/envoy/loadtest:all_files",
         "//packages/envoy/loadtest/browsertype:all_files",
+        "//packages/envoy/loadtest/cmd/webhook-corpus:all_files",
         "//packages/envoy/loadtest/listenerclient:all_files",
         "//packages/envoy/lockwaittest:all_files",
         "//packages/envoy/mergegroupcancel:all_files",
@@ -586,6 +592,7 @@ filegroup(
         "//packages/envoy/internal/cipher/reread:context_files",
         "//packages/envoy/internal/cipher/rulehost:context_files",
         "//packages/envoy/internal/cipher/secrets:context_files",
+        "//packages/envoy/internal/cipher/secrets/secretstest:context_files",
         "//packages/envoy/internal/cipher/secretstore:context_files",
         "//packages/envoy/internal/cipher/secretstore/aws:context_files",
         "//packages/envoy/internal/cipher/secretstore/aws/awstest:context_files",
@@ -641,6 +648,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/delivery/citebody:context_files",
         "//packages/envoy/internal/dispatch/delivery/deliveryseed:context_files",
         "//packages/envoy/internal/dispatch/delivery/deliverytest:context_files",
+        "//packages/envoy/internal/dispatch/delivery/distinct:context_files",
         "//packages/envoy/internal/dispatch/delivery/linearhistory:context_files",
         "//packages/envoy/internal/dispatch/delivery/measures:context_files",
         "//packages/envoy/internal/dispatch/deliveryaudit:context_files",
@@ -681,6 +689,9 @@ filegroup(
         "//packages/envoy/internal/dispatch/legionfacts:context_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent:context_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent/cmd:context_files",
+        "//packages/envoy/internal/dispatch/mergebot:context_files",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:context_files",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotstore:context_files",
         "//packages/envoy/internal/dispatch/mergewindow:context_files",
         "//packages/envoy/internal/dispatch/mergewindow/cancel:context_files",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts:context_files",
@@ -825,6 +836,7 @@ filegroup(
         "//packages/envoy/listenfd:context_files",
         "//packages/envoy/loadtest:context_files",
         "//packages/envoy/loadtest/browsertype:context_files",
+        "//packages/envoy/loadtest/cmd/webhook-corpus:context_files",
         "//packages/envoy/loadtest/listenerclient:context_files",
         "//packages/envoy/lockwaittest:context_files",
         "//packages/envoy/mergegroupcancel:context_files",
@@ -941,6 +953,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -987,6 +1000,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
     visibility = [
         "//packages/envoy/infra/host/heldportwrapper:__pkg__",
@@ -1123,7 +1137,10 @@ step_test(
 # (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it (bazel/go/defs.bzl,
 # go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
 # keep
-go_vet_darwin(name = "go_vet_darwin")
+go_vet_darwin(
+    name = "go_vet_darwin",
+    tags = ["x86_64"],
+)
 
 # The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job
 # builds them for the legs, and the multiprocess and embedder jobs build the server), and the
@@ -1431,6 +1448,7 @@ go_srcs(
         "//packages/envoy/internal/cipher/reread",
         "//packages/envoy/internal/cipher/rulehost",
         "//packages/envoy/internal/cipher/secrets",
+        "//packages/envoy/internal/cipher/secrets/secretstest",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/aws",
         "//packages/envoy/internal/cipher/secretstore/aws/awstest",
@@ -1484,6 +1502,7 @@ go_srcs(
         "//packages/envoy/internal/dispatch/delivery/citebody",
         "//packages/envoy/internal/dispatch/delivery/deliveryseed",
         "//packages/envoy/internal/dispatch/delivery/deliverytest",
+        "//packages/envoy/internal/dispatch/delivery/distinct",
         "//packages/envoy/internal/dispatch/delivery/linearhistory",
         "//packages/envoy/internal/dispatch/delivery/measures",
         "//packages/envoy/internal/dispatch/deliveryaudit",
@@ -1524,6 +1543,9 @@ go_srcs(
         "//packages/envoy/internal/dispatch/legionfacts",
         "//packages/envoy/internal/dispatch/legionfacts/independent",
         "//packages/envoy/internal/dispatch/legionfacts/independent/cmd",
+        "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
@@ -1663,6 +1685,7 @@ go_srcs(
         "//packages/envoy/listenfd",
         "//packages/envoy/loadtest",
         "//packages/envoy/loadtest/browsertype",
+        "//packages/envoy/loadtest/cmd/webhook-corpus",
         "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/mergegroupcancel",
@@ -1808,6 +1831,7 @@ filegroup(
         "//packages/envoy/internal/cipher/reread:go_files",
         "//packages/envoy/internal/cipher/rulehost:go_files",
         "//packages/envoy/internal/cipher/secrets:go_files",
+        "//packages/envoy/internal/cipher/secrets/secretstest:go_files",
         "//packages/envoy/internal/cipher/secretstore:go_files",
         "//packages/envoy/internal/cipher/secretstore/aws:go_files",
         "//packages/envoy/internal/cipher/secretstore/aws/awstest:go_files",
@@ -1863,6 +1887,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/delivery/citebody:go_files",
         "//packages/envoy/internal/dispatch/delivery/deliveryseed:go_files",
         "//packages/envoy/internal/dispatch/delivery/deliverytest:go_files",
+        "//packages/envoy/internal/dispatch/delivery/distinct:go_files",
         "//packages/envoy/internal/dispatch/delivery/linearhistory:go_files",
         "//packages/envoy/internal/dispatch/delivery/measures:go_files",
         "//packages/envoy/internal/dispatch/deliveryaudit:go_files",
@@ -1903,6 +1928,9 @@ filegroup(
         "//packages/envoy/internal/dispatch/legionfacts:go_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent:go_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent/cmd:go_files",
+        "//packages/envoy/internal/dispatch/mergebot:go_files",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:go_files",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotstore:go_files",
         "//packages/envoy/internal/dispatch/mergewindow:go_files",
         "//packages/envoy/internal/dispatch/mergewindow/cancel:go_files",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts:go_files",
@@ -2047,6 +2075,7 @@ filegroup(
         "//packages/envoy/listenfd:go_files",
         "//packages/envoy/loadtest:go_files",
         "//packages/envoy/loadtest/browsertype:go_files",
+        "//packages/envoy/loadtest/cmd/webhook-corpus:go_files",
         "//packages/envoy/loadtest/listenerclient:go_files",
         "//packages/envoy/lockwaittest:go_files",
         "//packages/envoy/mergegroupcancel:go_files",

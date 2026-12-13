@@ -44,7 +44,7 @@
 # Dispatch stores, as a result's role, the role its recording session holds on the issue, so
 # before its first result the run gives its own session the tester role of k1's issue, as the
 # Legion daemon of PROJECT publishes it (`hold_roles`, lib.sh), which the shared bearer may write
-# only on a server with DISPATCH_LEGION_STATUS_SCOPE off and a PROJECT with proven sessions off.
+# only on a PROJECT with proven sessions off.
 #
 # It writes nine issues in PROJECT and closes every one of them, also when a check fails; on exit
 # it deletes the pull_request_heads rows it staged and empties the fake GitHub. Nothing it writes
@@ -306,7 +306,7 @@ stage_head() {
     -v state="$5" -v issue="$2" -v title="$2 the ci-check acceptance run" <<'SQL'
 insert into pull_request_heads
   (repo, number, head_sha, state, issue_key, attribution_source, title, attribution_rule, checked_at)
-values (:'repo', :'number', :'sha', :'state', :'issue', 'title_body', :'title', 12, now())
+values (:'repo', :'number', :'sha', :'state', :'issue', 'title_body', :'title', 14, now())
 on conflict (repo, number) do update set
   head_sha = excluded.head_sha, state = excluded.state, issue_key = excluded.issue_key,
   title = excluded.title, attribution_rule = excluded.attribution_rule, checked_at = excluded.checked_at;

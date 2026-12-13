@@ -7,6 +7,7 @@
 // listener's interests, the step before its flush, so the flush is waiting when the close lands.
 import { expect, test } from "bun:test"
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
+import { settled } from "@legion/test-fixtures/wait"
 import { nkeys } from "nats"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines"
 import { waitFor } from "./channel-session-harness"
@@ -195,10 +196,32 @@ for (const host of HOSTS) {
           async () =>
             stderr().includes(`${CLOSED}; dialing a new one`) && stderr().includes(GAVE_UP),
         )
+        // The hub turns from refusing each dial to holding the next one. A dial it greeted while it
+        // refused can have its CONNECT on the way as it turns. Were refusals lifted first, that
+        // CONNECT would be admitted, and with PINGs unanswered (`startWithPendingFlush`) its
+        // handshake would wait out the dial's own timeout (`NATS_DIAL_TIMEOUT_MS`, 10 s) before the
+        // held dial came. So the hub holds first, and stops refusing only once no dial it greeted is
+        // left open. The row turns as the hub greets a dial, before that dial's CONNECT can arrive,
+        // so each run meets that dial.
+        const greetedAt = broker.connections
+        await settled(
+          "a dial the hub greets while it refuses",
+          broker.until(() => broker.connections > greetedAt),
+        )
         const acceptedAt = broker.connections
-        broker.refuseConnects = false
         broker.holdNext()
+        await whileRunning(
+          run,
+          "each dial the hub greeted refused and closed",
+          async () => broker.liveConnections === broker.heldConnections,
+        )
+        broker.refuseConnects = false
         await whileRunning(run, "a replacement dial in flight", async () => {
+          if (broker.liveConnections > broker.heldConnections) {
+            throw new Error(
+              `a dial the hub does not hold is open after it stopped refusing: its CONNECT is admitted, so the stop would meet that dial's handshake rather than the held dial: ${run.state()}`,
+            )
+          }
           return broker.connections > acceptedAt
         })
 

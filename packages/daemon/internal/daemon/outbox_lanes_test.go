@@ -184,7 +184,7 @@ func (d *postingDispatch) HandOver(context.Context, dispatch.Issue, string) erro
 func (d *postingDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("postingDispatch releases no claim")
 }
-func (d *postingDispatch) PostMessage(_ context.Context, key, body string) error {
+func (d *postingDispatch) PostMessage(_ context.Context, key, body, _ string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.posted == nil {
@@ -294,7 +294,7 @@ func (d *laneBoard) HandOver(context.Context, dispatch.Issue, string) error {
 func (d *laneBoard) ReleaseClaim(context.Context, string) error {
 	return errors.New("laneBoard releases no claim")
 }
-func (d *laneBoard) PostMessage(context.Context, string, string) error { return nil }
+func (d *laneBoard) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *laneBoard) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
@@ -482,11 +482,12 @@ func startLaneTree(t *testing.T, log *slog.Logger) *laneTree {
 	tree.runner = &outbox{
 		pool: tree.pool, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, tokens: outboxTokens{}, project: "legion",
 		stateDir: t.TempDir(), dispatch: tree.client, notices: tree.publisher, log: log,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			tree.provisions.Add(1)
-			return workspace.Workspace{}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				tree.provisions.Add(1)
+				return workspace.Workspace{}, nil
+			},
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 	}
 	tree.records = wakingRecords(tree.runner)
 	runLanes(t, tree.runner, tree.clock, tree.spawn.gate.open)
