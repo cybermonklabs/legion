@@ -5,21 +5,42 @@ package storetest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // InnerConn answers tx.Conn(): the production build's store has no way to reach the connection a
 // store transaction hides (store.InnerConnForTest is the testhooks build's alone), so a store
-// transaction refuses it here as it refuses any caller.
-func InnerConn(tx pgx.Tx) *pgx.Conn { return tx.Conn() }
+// transaction refuses it here as it refuses any caller, with a panic that names the tag.
+func InnerConn(tx pgx.Tx) *pgx.Conn {
+	defer needsTestHooks("InnerConn")
+	return tx.Conn()
+}
 
 // CopyFromText copies through tx.Conn() unrecorded: the production build's store records no
-// fixture's COPY (store.CopyFromTextForTest is the testhooks build's alone).
+// fixture's COPY (store.CopyFromTextForTest is the testhooks build's alone), and a store
+// transaction refuses it with a panic that names the tag.
 func CopyFromText(ctx context.Context, tx pgx.Tx, source io.Reader, sql string) (pgconn.CommandTag, error) {
+	defer needsTestHooks("CopyFromText")
 	return tx.Conn().PgConn().CopyFrom(ctx, source, sql)
+}
+
+// needsTestHooks turns a store transaction's refusal of Conn (store.RefusedMethodError) into a
+// panic that names the build whose helper reaches the connection, so an untagged go test says how
+// to run it. Any other panic, a refusal at a cut among them, goes on as it was.
+func needsTestHooks(helper string) {
+	refused := recover()
+	if err, ok := refused.(error); ok && errors.As(err, new(*store.RefusedMethodError)) {
+		panic(fmt.Sprintf("storetest.%s reaches a store transaction's connection only in the testhooks build: run the test with -tags testhooks (%v)", helper, err))
+	}
+	if refused != nil {
+		panic(refused)
+	}
 }
 
 // SerializationFailure arms nothing and answers why: the production build's store has no conflict

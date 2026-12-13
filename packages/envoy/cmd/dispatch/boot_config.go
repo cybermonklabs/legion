@@ -206,12 +206,12 @@ type bootConfig struct {
 	SearchFillStandbyRetry time.Duration
 	// SearchIndexBackground has the boot read search_items as larger than searchIndexSyncLimit,
 	// whatever its size, so it leaves the search indexes to the background task
-	// (buildSearchIndexesAtBoot). Only DISPATCH_TEST_SEARCH_INDEX_BACKGROUND=1, under the test
-	// hooks, sets it, since no test can afford a table of that size.
+	// (buildSearchIndexesAtBoot). Only DISPATCH_TEST_SEARCH_INDEX_BACKGROUND=1, in dispatchd-test,
+	// sets it, since no test can afford a table of that size.
 	SearchIndexBackground bool
 	// SearchIndexRetry replaces the background build's interval between tries
 	// (api.SearchIndexBuildRetry, a minute), zero for that. Only DISPATCH_TEST_SEARCH_INDEX_RETRY,
-	// under the test hooks, sets it, so a test whose held key keeps the build waiting sees it try
+	// in dispatchd-test, sets it, so a test whose held key keeps the build waiting sees it try
 	// again soon after the key is free; resolveBootConfig refuses one longer than a minute.
 	SearchIndexRetry time.Duration
 	// HTTPDrain is how long shutdown waits for the requests in flight before the document service
@@ -223,14 +223,14 @@ type bootConfig struct {
 	// ShutdownProbe bounds each health probe by which the shutdown learns that the database has
 	// stopped answering, zero for production's: store.HealthProbeTimeout's two seconds, and
 	// drainPollInterval between two; shutdownProbes turns it into the shutdown's silenceBounds. Only
-	// DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT, under the test hooks, sets it, since a test whose
+	// DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT, in dispatchd-test, sets it, since a test whose
 	// database stops answering waits silentProbes probes out before the process exits;
 	// resolveBootConfig refuses one longer than store.HealthProbeTimeout, which no probe runs past
 	// whatever its context, so the setting can only shorten a probe.
 	ShutdownProbe time.Duration
 	// SearchFillReleaseTimeout bounds the keyword fill's release of its hold as the process stops
 	// (textversions.Config.ReleaseTimeout), zero for the hold's renewal interval, five seconds; only
-	// DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT, under the test hooks, sets it, since a test whose
+	// DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT, in dispatchd-test, sets it, since a test whose
 	// database stops answering at shutdown waits the release out. resolveBootConfig refuses one
 	// longer than that interval (textversions.MaxReleaseTimeout), so it can only shorten the
 	// release.
