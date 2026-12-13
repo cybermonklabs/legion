@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The setups part's hold and twelve refusal checks, on its one compile of deep.qnt.
+# The setups part's holds and twelve refusal checks, on the run's one compile of deep.qnt.
 # Run from the repository root with PROBE=hold or one focus listed below and RUNNER_TEMP set.
-# The non-check compile step writes compiled/deep.tla and its SHA-256 sidecar there.
+# The leg's download step writes the compiled module as compiled/deep.tla and its SHA-256 sidecar there.
 # With PROBE=hold, FOCUS_NAMES is a space-separated list of setup or plan names (empty selects all).
 # HOLD_NAME names its data/log/trace files, defaulting to deep-hold-approved. Both inputs are hold-only.
 # Each run binds both constants with gen/families.ts and checks every family_data.qnt property,

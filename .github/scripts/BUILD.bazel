@@ -373,7 +373,8 @@ harness_test(
     ],
 )
 
-# Job test: the outcome lines of each model job's check steps, with a stand-in go and spec-check.
+# Job test: the outcome lines of each model job's check steps, with a stand-in go and spec-check. Its deep cases
+# run the real part helper, which reads the setup groups of the plan-workflow model.
 harness_test(
     name = "model_outcomes_test",
     src = "model-outcomes.test.sh",
@@ -382,6 +383,20 @@ harness_test(
         "model-outcomes.sh",
         "plan-workflow-deep-part.sh",
         "test-lib.sh",
+        "//tests/models:plan-workflow",
+    ],
+)
+
+# Job test: what each setups and family leg of plan-workflow's deep run binds and reports, and that the setups
+# matrix of ci-job-models.yaml selects every name of the model's setup groups once.
+harness_test(
+    name = "plan_workflow_deep_part_test",
+    src = "plan-workflow-deep-part.test.sh",
+    data = [
+        "plan-workflow-deep-part.sh",
+        "test-lib.sh",
+        "//:github_workflows",
+        "//tests/models:plan-workflow",
     ],
 )
 

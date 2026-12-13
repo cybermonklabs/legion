@@ -4,42 +4,13 @@ name: CI job models
 on:
   workflow_call:
     inputs:
-      job:
-        description: >-
-          The id of ci.yaml's job that calls this file: `model-fixture`, `model-airlock`,
-          `model-plan-workflow` or `formal-models-deep`. This file's jobs for that caller run, and
-          the others are skipped.
-        type: string
-        required: true
-      ci-ok-changes:
-        description: >-
-          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end a fast job with ci-ok's report
-          (.github/actions/ci-ok-report), as every job of ci.yaml ends. formal-models-deep passes
-          none.
-        type: string
-        default: ''
-      models:
-        description: >-
-          For formal-models-deep: the space-separated IDs of the models whose deep parts run, or
-          every model's when empty.
-        type: string
-        default: ''
-      deep-scope:
-        description: "For formal-models-deep: daily, weekly, dispatch or all parts (ci.md#what-formal-models-deep-runs)."
-        type: string
-        default: 'daily'
-      ref-is-main:
-        description: >-
-          For formal-models-deep: `.github/workflows/ci.yaml#ref_is_main`, 'true' on a run of
-          exactly refs/heads/main, the one run whose fuzz part saves its corpus.
-        type: string
-        default: ''
+      job: {type: string, required: true}
+      ci-ok-changes: {type: string, default: ''}
+      models: {type: string, default: ''}
+      deep-scope: {type: string, default: 'daily'}
+      ref-is-main: {type: string, default: ''}
     secrets:
-      dispatch_results:
-        description: >-
-          ci.yaml's DISPATCH_RESULTS, the config of .github/actions/dispatch-results (its README.md),
-          which reports each job's results of its spec checks to Dispatch.
-        required: false
+      dispatch_results: {required: false}
 
 # why: .github/ci-notes/ci.md#why-goproxy-falls-through-to-direct
 env:
@@ -67,7 +38,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # Quint and its evaluator on PATH, and the JRE and Apalache, each from its pinned row.
       - name: Install the pinned Quint, its evaluator, the JRE and Apalache
         uses: ./.github/actions/install-model-tools
         with:
@@ -161,7 +131,6 @@ jobs:
           path: ${{ steps.fuzz-cache.outputs.path }}
           key: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-airlock:${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ${{ format('formal-models-fuzz-{0}-{1}-airlock:', runner.os, runner.arch) }}
-      # The digest of the runner's elan row, which the elan home's key below ends with.
       - id: elan-row
         name: Read the digest of the runner's elan row
         run: |
@@ -181,7 +150,6 @@ jobs:
       - id: check-airlock-theorems-rest-on-leans-three-axioms
         name: Hold the theorems to Lean's three axioms
         run: packages/envoy/scripts/airlock-lean-axioms.sh packages/envoy/internal/cipher/proxyrules/lean
-      # A test that finds no model skips, so the step refuses an AIRLOCK_MODEL that names none.
       - id: check-airlock-go-agrees-with-the-model-on-the-seeds
         name: Compare the Go airlock with the model
         run: |
@@ -326,7 +294,6 @@ jobs:
         name: Typecheck family_data.qnt
         if: *fast-checks
         run: ../../../.github/scripts/quint-check.sh typecheck family_data.qnt
-      # The family module and the three corpus modules of the deep run, in a leg of their own.
       - id: check-plan-workflow-checks-typecheck-family-infra1232-normal-approved
         name: Typecheck family_1232_approved.qnt
         if: &fast-checks-facades ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'checks-typecheck-facades' }}
@@ -363,7 +330,6 @@ jobs:
             versionReferences identity composedWaits handoverAndClaims childWaitsAndReadiness dispositionRetained externalInterruption
           KEEPS: &keeps attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck
         run: ../../../.github/scripts/quint-check.sh hold plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 ${{ env.HOLDS }} ${{ env.KEEPS }}
-      # The trace quint-check.sh keeps where the hold run breaks a property.
       - name: Keep the approved leg's traces
         if: ${{ !cancelled() && matrix.leg == 'approved' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -430,7 +396,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [workflow, rules, faults]
+        leg: [workflow, rules, faults, setup-groups]
     timeout-minutes: ${{ matrix.leg == 'faults' && 7 || 10 }}
     env: *fast-unit
     defaults: *fast-directory
@@ -453,6 +419,10 @@ jobs:
         name: Test faults_test.qnt, the planted faults
         if: &leg-faults ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'faults' }}
         run: ../../../.github/scripts/quint-check.sh test faults_test.qnt --seed 0x6542 --samples 1
+      - id: check-plan-workflow-checks-test-setup-groups
+        name: Test setup_groups_test.qnt, the deep run's setup groups
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'setup-groups' }}
+        run: ../../../.github/scripts/quint-check.sh test setup_groups_test.qnt --seed 0x6542 --samples 1
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - id: outcomes
         name: List the outcome of each check step for its check
@@ -528,7 +498,6 @@ jobs:
         name: Reach didMerge
         if: &group-1 ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.group == '1' }}
         env: {WITNESS: didMerge}
-        # WITNESS_STEPS bounds a witness whose shortest run is longer than 30 steps.
         run: &witness ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps "${WITNESS_STEPS:-30}" --tlc-fallback --heap 2G --workers 1 "not($WITNESS)"
       - id: check-plan-workflow-witnesses-did-add-part
         name: Reach didAddPart
@@ -833,11 +802,9 @@ jobs:
     if: inputs.job == 'formal-models-deep' && (inputs.models == '' || contains(format(' {0} ', inputs.models), ' fixture ') || contains(format(' {0} ', inputs.models), ' airlock '))
     runs-on: ubuntu-24.04-arm
     strategy:
-      # One part's failure leaves the others running, so each gives its own result.
       fail-fast: false
       matrix:
         part: [fixture-simulate, fixture-tlc, airlock-fuzz]
-        # The `models` input names the models whose parts run; empty, it names every model.
         exclude:
           - part: ${{ inputs.models != '' && !contains(format(' {0} ', inputs.models), ' fixture ') && 'fixture-simulate' || '' }}
           - part: ${{ inputs.models != '' && !contains(format(' {0} ', inputs.models), ' fixture ') && 'fixture-tlc' || '' }}
@@ -898,7 +865,6 @@ jobs:
           path: ${{ steps.fuzz-cache.outputs.path }}
           key: formal-models-fuzz-${{ runner.os }}-${{ runner.arch }}-airlock:${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ${{ format('formal-models-fuzz-{0}-{1}-airlock:', runner.os, runner.arch) }}
-      # The digest of the runner's elan row, which the elan home's key below ends with.
       - id: elan-row
         if: matrix.part == 'airlock-fuzz'
         name: Read the digest of the runner's elan row
@@ -961,9 +927,10 @@ jobs:
     if: inputs.job == 'formal-models-deep' && (inputs.models == '' || contains(format(' {0} ', inputs.models), ' plan-workflow '))
     runs-on: &tlc-runner ubuntu-24.04-arm
     timeout-minutes: 283
-    outputs:
+    outputs: &compile-outputs
       sha256: ${{ steps.compile.outputs.sha256 }}
-    steps:
+    env: {MODULE: family_data, ARTIFACT: plan-workflow-compiled}
+    steps: &compile-steps
       - *fast-checkout
       - &patched-tools
         name: Install the pinned model tools and the patched compile
@@ -975,19 +942,24 @@ jobs:
         name: Start the pinned Apalache server
         run: *apalache-server
       - id: compile
-        name: Compile family_data.qnt
+        name: Compile ${{ env.MODULE }}.qnt
         working-directory: tests/models/plan-workflow
-        run: ../../../.github/scripts/quint-check.sh compile family_data.qnt "$RUNNER_TEMP/compiled/family_data.tla"
-      # No attempt in the name: a re-run of a failed part reads what the first attempt compiled.
+        run: ../../../.github/scripts/quint-check.sh compile "$MODULE.qnt" "$RUNNER_TEMP/compiled/$MODULE.tla"
       - name: Keep the compiled module and its SHA-256
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: plan-workflow-compiled
+          name: ${{ env.ARTIFACT }}
           path: ${{ runner.temp }}/compiled/
           if-no-files-found: error
           overwrite: true
+  plan-workflow-deep-compile:
+    if: inputs.job == 'formal-models-deep' && (inputs.models == '' || contains(format(' {0} ', inputs.models), ' plan-workflow ')) && inputs.deep-scope != 'weekly'
+    runs-on: *tlc-runner
+    timeout-minutes: 360
+    outputs: *compile-outputs
+    env: {MODULE: deep, ARTIFACT: plan-workflow-deep-compiled}
+    steps: *compile-steps
 
-  # The setups, the corpus plans, the simulator and shard 0's equality part, 360 minutes each.
   # why: .github/ci-notes/ci.md#what-formal-models-deep-runs
   plan-workflow-tlc:
     needs: plan-workflow-compile
@@ -997,9 +969,9 @@ jobs:
       fail-fast: false
       matrix:
         part: >-
-          ${{ inputs.deep-scope == 'daily' && fromJSON('["plan-workflow-setups-approved","plan-workflow-corpus-INFRA-4681-normal-approved","plan-workflow-corpus-INFRA-3193-normal-approved","plan-workflow-corpus-INFRA-3585-normal-approved","plan-workflow-simulator-approved"]')
+          ${{ inputs.deep-scope == 'daily' && fromJSON('["plan-workflow-family-approved","plan-workflow-corpus-INFRA-4681-normal-approved","plan-workflow-corpus-INFRA-3193-normal-approved","plan-workflow-corpus-INFRA-3585-normal-approved","plan-workflow-simulator-approved"]')
           || inputs.deep-scope == 'weekly' && fromJSON('["plan-workflow-equal-shard-approved-0"]')
-          || fromJSON('["plan-workflow-setups-approved","plan-workflow-corpus-INFRA-4681-normal-approved","plan-workflow-corpus-INFRA-3193-normal-approved","plan-workflow-corpus-INFRA-3585-normal-approved","plan-workflow-simulator-approved","plan-workflow-equal-shard-approved-0"]') }}
+          || fromJSON('["plan-workflow-family-approved","plan-workflow-corpus-INFRA-4681-normal-approved","plan-workflow-corpus-INFRA-3193-normal-approved","plan-workflow-corpus-INFRA-3585-normal-approved","plan-workflow-simulator-approved","plan-workflow-equal-shard-approved-0"]') }}
     timeout-minutes: 360
     env: &tlc-env
       SHA256: ${{ needs.plan-workflow-compile.outputs.sha256 }}
@@ -1011,7 +983,7 @@ jobs:
         uses: ./.github/actions/install-model-tools
         with:
           java: ${{ !contains(toJSON(matrix), 'simulator') }}
-          patched-compile: ${{ contains(toJSON(matrix), 'setups') || contains(toJSON(matrix), 'equal') }}
+          patched-compile: ${{ contains(toJSON(matrix), 'equal') }}
       # why: .github/ci-notes/ci.md#what-formal-models-deep-runs
       - if: ${{ !cancelled() }}
         name: Read the plan-workflow part's kind, text, shard, plan and properties
@@ -1020,7 +992,7 @@ jobs:
           TOOLS: ${{ steps.tools.outcome }}
           HOLDS: *holds
         run: .github/scripts/plan-workflow-deep-part.sh
-      - if: env.GEN != '' && env.KIND != ''
+      - if: env.GEN != '' && env.KIND != '' || env.KIND == 'setups'
         uses: ./.github/actions/setup-bun
       - if: env.GEN != '' && env.KIND != ''
         name: Download the compiled module
@@ -1028,85 +1000,76 @@ jobs:
         with: &compiled-artifact
           name: plan-workflow-compiled
           path: ${{ runner.temp }}/compiled
+      - if: env.KIND == 'setups'
+        name: Download the compiled deep module
+        uses: *download-artifact
+        with: {name: plan-workflow-deep-compiled, path: '${{ runner.temp }}/compiled'}
+      - if: env.KIND == 'setups'
+        name: Take the deep module's SHA-256 from its compile job
+        run: printf '%s  deep.tla\n' "$SHA256" > "$RUNNER_TEMP/compiled/deep.tla.sha256"
       - if: ${{ !cancelled() && env.GEN != '' && env.KIND != '' }}
         name: Write the part's data module
         run: read -ra gen <<< "$GEN" && bun tests/models/plan-workflow/gen/families.ts "${gen[@]}"
-      - if: env.KIND == 'setups' || env.KIND == 'equal'
+      - if: env.KIND == 'equal'
         name: Start the pinned Apalache server
         run: *apalache-server
-      - name: Compile deep.qnt once for the setups and refusal probes
-        if: &setups ${{ !cancelled() && env.KIND == 'setups' }}
-        working-directory: tests/models/plan-workflow
-        run: ../../../.github/scripts/quint-check.sh compile deep.qnt "$RUNNER_TEMP/compiled/deep.tla"
       - id: check-plan-workflow-setups-deep-hold
-        name: Hold every declared property in deep.qnt
-        if: *setups
-        env: {PROBE: hold}
+        name: Hold every declared property in deep.qnt on ${{ env.GROUP }}
+        if: ${{ !cancelled() && env.PROBE == 'hold' }}
+        env: {FOCUS_NAMES: '${{ env.GROUP }}', HOLD_NAME: 'deep-hold${{ env.OUTCOMES_SUFFIX }}'}
         run: &refusal .github/scripts/plan-workflow-refusal.sh
       - id: check-plan-workflow-setups-family-hold
         name: Hold HOLDS and FAMILY_KEEPS on ${{ env.PLAN }} on the compiled module
-        if: *setups
+        if: ${{ !cancelled() && env.KIND == 'family' }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh tlc-data hold "$COMPILED" "$SHA256" "$DATA" FAMILY_PLANS=PlansData "$RUNNER_TEMP/traces/family-hold-$TEXT.json" ${{ env.HOLDS }} ${{ env.FAMILY_KEEPS }}
       - id: check-plan-workflow-setups-refusal-both-author
         name: Probe both-author
-        if: *setups
-        env: {PROBE: both-author}
+        if: ${{ !cancelled() && env.PROBE == 'both-author' }}
         run: *refusal
       - id: check-plan-workflow-setups-refusal-ineligible
         name: Probe ineligible
-        if: *setups
-        env: {PROBE: ineligible}
+        if: ${{ !cancelled() && env.PROBE == 'ineligible' }}
         run: *refusal
       - id: check-plan-workflow-setups-refusal-review-by-implementer
         name: Probe review-by-implementer
-        if: *setups
-        env: {PROBE: review-by-implementer}
+        if: ${{ !cancelled() && env.PROBE == 'review-by-implementer' }}
         run: *refusal
       - id: check-plan-workflow-setups-refusal-needs-added-part
         name: Probe needs-added-part
-        if: *setups
-        env: {PROBE: needs-added-part}
+        if: ${{ !cancelled() && env.PROBE == 'needs-added-part' }}
         run: *refusal
       - id: check-plan-workflow-setups-refusal-owner-and-implementation
         name: Probe owner-and-implementation
-        if: *setups
-        env: {PROBE: owner-and-implementation}
+        if: ${{ !cancelled() && env.PROBE == 'owner-and-implementation' }}
         run: *refusal
       - id: check-plan-workflow-setups-refusal-steps-and-owner
         name: Probe steps-and-owner (lastStepPass)
-        if: *setups
-        env: {PROBE: steps-and-owner}
+        if: ${{ !cancelled() && env.PROBE == 'steps-and-owner' }}
         run: *refusal
       - id: check-plan-workflow-setups-refusal-no-attester
         name: Probe no-attester
-        if: *setups
-        env: {PROBE: no-attester}
+        if: ${{ !cancelled() && env.PROBE == 'no-attester' }}
         run: *refusal
       - id: check-plan-workflow-setups-refusal-merge-cycle
         name: Probe merge-cycle
-        if: *setups
-        env: {PROBE: merge-cycle}
+        if: ${{ !cancelled() && env.PROBE == 'merge-cycle' }}
         run: *refusal
       - id: check-plan-workflow-setups-refusal-early-merge-cycle
         name: Probe early-merge-cycle
-        if: *setups
-        env: {PROBE: early-merge-cycle}
+        if: ${{ !cancelled() && env.PROBE == 'early-merge-cycle' }}
         run: *refusal
       - id: check-plan-workflow-setups-refusal-plain-cycle
         name: Probe plain-cycle
-        if: *setups
-        env: {PROBE: plain-cycle}
+        if: ${{ !cancelled() && env.PROBE == 'plain-cycle' }}
         run: *refusal
       - id: check-plan-workflow-setups-refusal-refused-merge
         name: Probe refused-merge
-        if: *setups
-        env: {PROBE: refused-merge}
+        if: ${{ !cancelled() && env.PROBE == 'refused-merge' }}
         run: *refusal
       - id: check-plan-workflow-setups-refusal-needs-part
         name: Probe needs-part
-        if: *setups
-        env: {PROBE: needs-part}
+        if: ${{ !cancelled() && env.PROBE == 'needs-part' }}
         run: *refusal
       - id: check-plan-workflow-shard
         name: Hold every property of family_data.qnt on shard ${{ env.SHARD }} of 512
@@ -1131,7 +1094,6 @@ jobs:
         if: ${{ !cancelled() && env.KIND == 'equal' }}
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/plan-workflow-equality.sh run "$MODULE" "$DATA" "$COMPILED" "$SHA256" "$RUNNER_TEMP/traces/$EQUAL"
-      # The traces quint-check.sh keeps where a run broke a property, in one artifact for the leg and attempt.
       - name: Keep the leg's traces
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -1141,6 +1103,27 @@ jobs:
           if-no-files-found: ignore
       - *deep-outcomes
       - *fast-results
+
+  # why: .github/ci-notes/ci.md#what-formal-models-deep-runs
+  plan-workflow-setups:
+    needs: plan-workflow-deep-compile
+    if: ${{ !cancelled() && inputs.job == 'formal-models-deep' && (inputs.models == '' || contains(format(' {0} ', inputs.models), ' plan-workflow ')) && inputs.deep-scope != 'weekly' }}
+    runs-on: *tlc-runner
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        focus: [group01, group02, group03, group04, group05, group06, group07, group08, group09, group10, group11, group12,
+          group13, group14, group15, group16, group17, group18, group19, group20, group21, group22, group23, group24, group25,
+          group26, group27, group28, group29, group30, group31, group32, group33, group34, group35, group36, group37, group38,
+          group39, group40, group41, group42, group43, group44, group45, group46, group47, group48, group49, group50, group51,
+          group52, group53, group54, group55, group56, group57, group58, group59, group60, group61, group62, group63, group64,
+          plan, both-author, ineligible, review-by-implementer, needs-added-part, owner-and-implementation, steps-and-owner,
+          no-attester, merge-cycle, early-merge-cycle, plain-cycle, refused-merge, needs-part]
+    timeout-minutes: 360
+    env:
+      SHA256: ${{ needs.plan-workflow-deep-compile.outputs.sha256 }}
+    steps: *tlc-steps
 
   # why: .github/ci-notes/ci.md#what-formal-models-deep-runs
   plan-workflow-shards-0:
