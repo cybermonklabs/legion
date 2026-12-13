@@ -19,7 +19,7 @@ import (
 // one row for each issue, so a new assignment replaces the issue's last one (PutReviewAssignment).
 // An assignment is of the run it was written in: the write records nothing where Issue left
 // Generation, the read answers none once it has, and each clear of a generation that covers the
-// issue deletes it (runStatements).
+// issue deletes it (clearReviewAssignments).
 type ReviewAssignment struct {
 	Issue      string
 	Generation uint64

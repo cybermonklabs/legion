@@ -62,7 +62,7 @@ const reviewAssignCaller = "review_assign"
 //
 // The assignment is a record of its own, which no workflow decision reads, so the route applies no
 // fact. It is bound to the issue's generation (record.ReviewAssignment.Generation), and each clear
-// of a generation that covers the issue deletes it (record's runStatements).
+// of a generation that covers the issue deletes it (record's clearReviewAssignments).
 func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	var req ReviewAssignRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,

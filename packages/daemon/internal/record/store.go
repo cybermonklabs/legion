@@ -3584,6 +3584,9 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssue
 	if err := clearNeverMergedConfirmations(ctx, tx, where, key, describe); err != nil {
 		return nil, err
 	}
+	if err := clearReviewAssignments(ctx, tx, where, key, describe); err != nil {
+		return nil, err
+	}
 	if err := s.clearSlotBindings(ctx, tx, by, key); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -3629,6 +3632,9 @@ func (s *Postgres) ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue s
 		return err
 	}
 	if err := clearNeverMergedConfirmations(ctx, tx, where, issue, describe); err != nil {
+		return err
+	}
+	if err := clearReviewAssignments(ctx, tx, where, issue, describe); err != nil {
 		return err
 	}
 	phases := where + " and not (role = '" + string(claim.RoleArchitect) +
@@ -3688,10 +3694,6 @@ func runStatements(where, phases string) []string {
 		// which is owed until it lands. Each link keeps its refusal, which is a fact of the pull
 		// request and not of the run.
 		"update pull_request_links set told_at = null, cleared_read = false where (told_at is not null or cleared_read) and " + where,
-		// An architect's assignment of a pull request to the issue's reviewer is of the run it was
-		// written in (ReviewAssignment), so it goes with the run: the next run's reviewer reviews its
-		// own pull request, or what its architect assigns it again.
-		"delete from review_assignments where " + where,
 		// The step goes from each row below, and a role keeps a row for each step it ran, the
 		// implementer one for its retro beside them, so the rows of one role fold first into the one
 		// PhaseRowOf picks, the first in phaseRowNowOrder: the highest entry, the number the role's
@@ -3738,6 +3740,21 @@ func clearNeverMergedConfirmations(ctx context.Context, tx pgx.Tx, where, key, d
 		and key in (select issue from (select key as issue from issues) covered where `+where+`)`, key)
 	if err != nil {
 		return fmt.Errorf("%s: reset the never-merged confirmation: %w", describe, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+// clearReviewAssignments deletes the review assignments of the issues where selects, with key as
+// $1: an architect's assignment of a pull request to an issue's reviewer is of the run it was
+// written in (ReviewAssignment), so it goes with the run, and the next run's reviewer reviews its
+// own pull request or what its architect assigns it again. It is a statement of its own, not one
+// of runStatements, so the texts each clear's loop sends stay within what the claims-read
+// inventory walks (textcheck/claimwalk's maxCombinations).
+func clearReviewAssignments(ctx context.Context, tx pgx.Tx, where, key, describe string) error {
+	tag, err := tx.Exec(ctx, "delete from review_assignments where "+where, key)
+	if err != nil {
+		return fmt.Errorf("%s: delete the review assignments: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
 	return nil

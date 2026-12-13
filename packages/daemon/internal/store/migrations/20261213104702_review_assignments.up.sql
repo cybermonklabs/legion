@@ -8,8 +8,8 @@
 -- records no open pull request of its own and stands at that generation (the daemon's
 -- recordedReviewPR, record's ReviewAssignmentOf). A new assignment replaces the row (record's
 -- PutReviewAssignment), which writes nothing where the issue left that generation, and each clear
--- of a generation that covers the issue deletes it (record's runStatements), the clear of a next
--- change among them.
+-- of a generation that covers the issue deletes it (record's clearReviewAssignments), the clear
+-- of a next change among them.
 --
 -- There is no down file. The way back is the transaction that ends this header, its last
 -- paragraph (migrations.WayBack). The release before reads no assignment, so its reviewer of an
