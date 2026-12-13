@@ -2,7 +2,6 @@ package pmdoc
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"unsafe"
 )
@@ -227,6 +226,7 @@ func (d ValidDocument) TableRows() (map[string][]TableRow, error) {
 // one read-only Cells slice, every block in a cell shares one read-only TablePosition, their Row,
 // Column and Header point into storage the table's paths share, and a listed cell's opening words
 // and header are the strings its path holds. It validates doc first (ValidateDocument).
+// Call BlockPathIndexAndTableRows instead when the caller needs only individual paths.
 func BlockPathsAndTableRows(doc *Node) (map[string]BlockPath, map[string][]TableRow, error) {
 	valid, err := ValidateDocument(doc, "BlockPathsAndTableRows")
 	if err != nil {
@@ -239,9 +239,15 @@ func (d ValidDocument) BlockPathsAndTableRows() (map[string]BlockPath, map[strin
 	if d.doc == nil {
 		return BlockPathsAndTableRows(nil)
 	}
-	walker := blockPathWalker{paths: map[string]BlockPath{}, rows: map[string][]TableRow{}, spans: &tableSpans{budget: maxSpanCells}}
-	walker.children(d.doc, nil)
-	return walker.paths, walker.rows, nil
+	index, rows, err := d.BlockPathIndexAndTableRows()
+	if err != nil {
+		return nil, nil, err
+	}
+	paths := make(map[string]BlockPath, len(index.byID))
+	for id, slot := range index.byID {
+		paths[id] = index.path(slot)
+	}
+	return paths, rows, nil
 }
 
 func listRows(table *Node, cells [][]string, heads [][]int) []TableRow {
@@ -259,82 +265,6 @@ func listRows(table *Node, cells [][]string, heads [][]int) []TableRow {
 		}
 	}
 	return listed
-}
-
-type blockPathWalker struct {
-	paths map[string]BlockPath
-	rows  map[string][]TableRow
-	stack []BlockPathEntry
-	spans *tableSpans
-}
-
-func (w *blockPathWalker) children(parent *Node, table *TablePosition) {
-	for index, child := range parent.Children {
-		if isInlineNodeType(child.Type) {
-			continue
-		}
-		id, hasID := child.Attrs.BlockID.Get()
-		w.stack = append(w.stack, BlockPathEntry{Type: child.Type, ID: id, Index: index})
-		if child.Type == "table" {
-			w.table(child, id, hasID)
-		} else {
-			w.record(child, id, hasID, table)
-			w.children(child, table)
-		}
-		w.stack = w.stack[:len(w.stack)-1]
-	}
-}
-
-func (w *blockPathWalker) record(node *Node, id string, hasID bool, table *TablePosition) {
-	if !hasID {
-		return
-	}
-	if _, taken := w.paths[id]; taken {
-		return
-	}
-	w.paths[id] = BlockPath{ID: id, Type: node.Type, Path: slices.Clone(w.stack), Table: table}
-}
-
-func (w *blockPathWalker) table(table *Node, id string, hasID bool) {
-	w.record(table, id, hasID, &TablePosition{ID: id})
-	layout := layoutTable(w.spans, table)
-	headers := make([]string, len(table.Children[0].Children))
-	for index, cell := range table.Children[0].Children {
-		headers[index] = oneLineText(cell)
-	}
-	// ordinals[i] is i, so every Row and Column points into one slice rather than an int each.
-	widest := len(table.Children)
-	for _, row := range table.Children {
-		widest = max(widest, len(row.Children))
-	}
-	ordinals := make([]int, widest)
-	for index := range ordinals {
-		ordinals[index] = index
-	}
-	cells, heads := make([][]string, len(table.Children)), make([][]int, len(table.Children))
-	var noHeader string
-	for rowIndex, row := range table.Children {
-		rowID, rowHasID := row.Attrs.BlockID.Get()
-		w.stack = append(w.stack, BlockPathEntry{Type: row.Type, ID: rowID, Index: rowIndex})
-		cells[rowIndex], heads[rowIndex] = cellOpenings(row), layout.cellHeaders(table, rowIndex)
-		w.record(row, rowID, rowHasID, &TablePosition{ID: id, Row: &ordinals[rowIndex], Cells: cells[rowIndex]})
-		for column, cell := range row.Children {
-			header := &noHeader
-			if h := heads[rowIndex][column]; h >= 0 {
-				header = &headers[h]
-			}
-			position := &TablePosition{ID: id, Row: &ordinals[rowIndex], Column: &ordinals[column], Header: header, Cells: cells[rowIndex]}
-			cellID, cellHasID := cell.Attrs.BlockID.Get()
-			w.stack = append(w.stack, BlockPathEntry{Type: cell.Type, ID: cellID, Index: column})
-			w.record(cell, cellID, cellHasID, position)
-			w.children(cell, position)
-			w.stack = w.stack[:len(w.stack)-1]
-		}
-		w.stack = w.stack[:len(w.stack)-1]
-	}
-	if _, earlier := w.rows[id]; id != "" && !earlier {
-		w.rows[id] = listRows(table, cells, heads)
-	}
 }
 
 // oneLineText is node's text on one line, as the renderer writes a table cell (hard breaks as
@@ -391,6 +321,10 @@ func (idx *BlockPathIndex) Lookup(id string) (BlockPath, bool) {
 	if !ok {
 		return BlockPath{}, false
 	}
+	return idx.path(slot), true
+}
+
+func (idx *BlockPathIndex) path(slot int32) BlockPath {
 	depth := 0
 	for cur := slot; cur >= 0; cur = idx.nodes[cur].parent {
 		depth++
@@ -401,7 +335,7 @@ func (idx *BlockPathIndex) Lookup(id string) (BlockPath, bool) {
 		entries[pos] = BlockPathEntry{Type: node.typ, ID: node.id, Index: int(node.index)}
 	}
 	leaf := idx.nodes[slot]
-	return BlockPath{ID: leaf.id, Type: leaf.typ, Path: entries, Table: leaf.table}, true
+	return BlockPath{ID: leaf.id, Type: leaf.typ, Path: entries, Table: leaf.table}
 }
 
 // HeapBytes is the retained heap weight of idx's slice, lookup map and node strings, adding every

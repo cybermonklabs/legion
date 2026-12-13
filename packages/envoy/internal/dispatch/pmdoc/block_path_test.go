@@ -556,9 +556,28 @@ func TestBlockPathIndexMatchesBlockPathsAndTableRows(t *testing.T) {
 	for name, doc := range placementDocuments(t) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			wantPaths, wantRows, err := BlockPathsAndTableRows(doc)
+			wantRows, err := TableRows(doc)
 			if err != nil {
-				t.Fatalf("BlockPathsAndTableRows: %v", err)
+				t.Fatalf("TableRows: %v", err)
+			}
+			wantPaths := map[string]BlockPath{}
+			Walk(doc, func(node *Node) bool {
+				id, hasID := node.Attrs.BlockID.Get()
+				if !hasID || node.Type == "doc" || isInlineNodeType(node.Type) {
+					return true
+				}
+				if _, earlier := wantPaths[id]; earlier {
+					return true
+				}
+				path, err := BlockPathOf(doc, id)
+				if err != nil {
+					t.Fatalf("BlockPathOf(%q): %v", id, err)
+				}
+				wantPaths[id] = path
+				return true
+			})
+			if len(wantPaths) == 0 {
+				t.Fatal("the document carries no block id")
 			}
 			index, gotRows, err := BlockPathIndexAndTableRows(doc)
 			if err != nil {
@@ -572,7 +591,7 @@ func TestBlockPathIndexMatchesBlockPathsAndTableRows(t *testing.T) {
 				if !ok || !reflect.DeepEqual(got, want) {
 					t.Fatalf("%s: Lookup(%q) = %+v (%t), want %+v", name, id, got, ok, want)
 				}
-				// Each lookup owns its slice, so mutating it cannot corrupt later lookups.
+				// A caller may rewrite its result without changing another caller's path.
 				if len(got.Path) > 0 {
 					got.Path[0].ID = "mutated"
 					again, _ := index.Lookup(id)
@@ -586,24 +605,23 @@ func TestBlockPathIndexMatchesBlockPathsAndTableRows(t *testing.T) {
 			}
 		})
 	}
-	// An unstamped ancestor still appears on its descendant's path, and duplicate IDs keep the first.
 	doc := &Node{Type: "doc", Children: []*Node{
 		{Type: "blockquote", Children: []*Node{
 			{Type: "paragraph", Attrs: Attrs{BlockID: Some("dup")}},
 		}},
 		{Type: "paragraph", Attrs: Attrs{BlockID: Some("dup")}},
 	}}
-	wantPaths, _, err := BlockPathsAndTableRows(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
+	want := BlockPath{ID: "dup", Type: "paragraph", Path: []BlockPathEntry{
+		{Type: "blockquote", Index: 0},
+		{Type: "paragraph", ID: "dup", Index: 0},
+	}}
 	index, _, err := BlockPathIndexAndTableRows(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, ok := index.Lookup("dup")
-	if !ok || !reflect.DeepEqual(got, wantPaths["dup"]) {
-		t.Fatalf("unstamped ancestor / duplicate id: got %+v (%t), want %+v", got, ok, wantPaths["dup"])
+	if !ok || !reflect.DeepEqual(got, want) {
+		t.Fatalf("unstamped ancestor / duplicate id: got %+v (%t), want %+v", got, ok, want)
 	}
 	var zero ValidDocument
 	if _, _, err := zero.BlockPathIndexAndTableRows(); err == nil {
