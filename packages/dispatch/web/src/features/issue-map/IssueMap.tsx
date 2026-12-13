@@ -341,7 +341,7 @@ function MapCard({
   onFocusChange: (key: string | undefined) => void;
   onHoverChange: (key: string | undefined) => void;
   style?: CSSProperties;
-  words: readonly string[];
+  words: CardWords | undefined;
 }): ReactNode {
   const state = cardState(card.status);
   useRelativeTimeTick(state === "bright");
@@ -349,6 +349,8 @@ function MapCard({
   const struck = state === "done" ? "line-through" : "";
   const title = state === "bright" ? textPrimaryOnSurface : textSecondaryOnSurfaceMuted;
   const facts = state === "bright" ? textSecondaryOnSurface : textMutedOnSurfaceMuted;
+  const lines = words?.lines ?? [];
+  const outside = words?.outside ?? [];
   return (
     <Link
       className={cardClassName(state, marked)}
@@ -383,11 +385,17 @@ function MapCard({
         <Timestamp at={card.active_at} />
         {today ? <span className="font-medium">Today</span> : null}
       </span>
-      {words.length === 0 ? null : (
+      {lines.length + outside.length === 0 ? null : (
         <span className={`mt-1 block text-xs [overflow-wrap:anywhere] ${facts}`}>
-          {words.map((line) => (
+          {lines.map((line) => (
             <span className="block" key={line}>
               {line}
+            </span>
+          ))}
+          {outside.map((wait) => (
+            <span className="block" key={`outside:${wait.key}`}>
+              {`Waits on ${wait.key} ${wait.title} · `}
+              <StatusWord status={wait.status} wording="plain" />
             </span>
           ))}
         </span>
@@ -434,7 +442,7 @@ function Lane({
           marked={marked.has(lane.head.key)}
           onFocusChange={onFocusChange}
           onHoverChange={onHoverChange}
-          words={words.get(lane.head.key)?.lines ?? []}
+          words={words.get(lane.head.key)}
         />
       )}
       <div className={wide ? "grid items-start gap-x-12 gap-y-4" : "flex flex-col gap-y-4"}>
@@ -446,7 +454,7 @@ function Lane({
             style={wide ? { gridColumn: column, gridRow: row } : undefined}
             onFocusChange={onFocusChange}
             onHoverChange={onHoverChange}
-            words={words.get(card.key)?.lines ?? []}
+            words={words.get(card.key)}
           />
         ))}
       </div>
