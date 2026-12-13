@@ -708,6 +708,192 @@ test("wrong expired replayed or switched-person completion is refused", async ({
   });
 });
 
+/** The answer of a Dispatch build with no completion route to the relay's POST (`writeNoRoute`),
+ *  as an older build answers it while a release rolls out. */
+const olderBuildCompletion = {
+  body: JSON.stringify({
+    code: "NOT_FOUND",
+    error: "no route for POST /auth/github/complete",
+    hint: "GET /api/v1 lists every route",
+  }),
+  status: 404,
+};
+
+/** What the relay page says when every attempt met a build without the completion route: the
+ *  contracts' NO_ROUTE_ROLLING_RELEASE_MESSAGE. */
+const rollingReleaseRefusal =
+  "GitHub was not linked: The Dispatch process that answered does not offer this action yet, " +
+  "because a new release of Dispatch is in progress. Try again in one minute.";
+
+/** Answers the first `refusals` completion POSTs `page` sends with `answer`, and lets each later one
+ *  reach Dispatch. Answers the relay page's address as it sent each POST, and the route's removal. */
+async function answerCompletions(
+  page: Page,
+  refusals: number,
+  answer: { readonly status: number; readonly body: string }
+): Promise<{ readonly posted: string[]; readonly unroute: () => Promise<void> }> {
+  const posted: string[] = [];
+  const completion = "**/auth/github/complete";
+  await page.route(completion, async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.fallback();
+      return;
+    }
+    posted.push(page.url());
+    if (posted.length > refusals) {
+      await route.fallback();
+      return;
+    }
+    await route.fulfill({
+      body: answer.body,
+      contentType: "application/json",
+      status: answer.status,
+    });
+  });
+  return { posted, unroute: () => page.unroute(completion) };
+}
+
+/** A second completion POST would leave the relay page at most 1.25 s after the first answer
+ *  (its first wait, jittered by a quarter), so a row that holds that none followed waits past it. */
+const pastTheFirstWait = 2_000;
+
+// SLOW(>=2s): two completion POSTs meet an older build's missing route, and the third links after the relay's 1 and 2 s waits.
+test("the relay sends its completion again past an older build's missing route", async ({
+  page,
+}) => {
+  const alice = githubUsers.alice;
+  const { repo } = await seedPrivateSource([alice], [alice]);
+  await projectNaming(repo);
+  const { posted } = await answerCompletions(page, 2, olderBuildCompletion);
+  await startLink(page, alice.login);
+  const exchanges = (await fakeGithubOAuth()).counts.token_code ?? 0;
+  await page.getByRole("button", { exact: true, name: "Authorize" }).click();
+  await expect(page, "the relay's landing once a build with the route answered").toHaveURL(
+    /\/settings(?:[?#].*)?$/,
+    { timeout: 15_000 }
+  );
+  await expect(githubAction(page, "Disconnect GitHub")).toBeVisible();
+  await expectLinked(page.context(), alice);
+  expect(
+    posted.length,
+    "completion POSTs: two older-build refusals, then the one that linked"
+  ).toBe(3);
+  for (const address of posted)
+    expect(address, "the relay's address as it posted").not.toContain("code=");
+  expect(
+    ((await fakeGithubOAuth()).counts.token_code ?? 0) - exchanges,
+    "codes the fake GitHub exchanged"
+  ).toBe(1);
+});
+
+// SLOW(>=2s): every completion POST meets an older build's missing route, through the relay's 1, 2 and 4 s waits.
+test("the relay says a release is in progress after its last wait", async ({ page }) => {
+  const alice = githubUsers.alice;
+  const { repo } = await seedPrivateSource([alice], [alice]);
+  await projectNaming(repo);
+  const { posted } = await answerCompletions(page, 4, olderBuildCompletion);
+  await startLink(page, alice.login);
+  const exchanges = (await fakeGithubOAuth()).counts.token_code ?? 0;
+  await page.getByRole("button", { exact: true, name: "Authorize" }).click();
+  await expect(page.locator("#status"), "the relay's refusal once every wait is spent").toHaveText(
+    rollingReleaseRefusal,
+    { timeout: 15_000 }
+  );
+  await page.waitForTimeout(pastTheFirstWait);
+  expect(posted.length, "completion POSTs: the first and one after each of three waits").toBe(4);
+  expect(page.url(), "the relay's address").not.toContain("code=");
+  expect((await fakeGithubOAuth()).counts.token_code ?? 0, "codes the fake GitHub exchanged").toBe(
+    exchanges
+  );
+  await expectUnlinked(page.context());
+});
+
+// SLOW(>=2s): waits out the relay's first retry wait to show no second POST followed the answer.
+test("the relay shows a completion whose outcome is unknown as possibly linked", async ({
+  page,
+}) => {
+  const alice = githubUsers.alice;
+  const { repo } = await seedPrivateSource([alice], [alice]);
+  await projectNaming(repo);
+  const unknown = "GitHub may have been linked. Open Settings to see whether it is connected.";
+  const { posted } = await answerCompletions(page, 1, {
+    body: JSON.stringify({ code: "GITHUB_LINK_OUTCOME_UNKNOWN", error: unknown }),
+    status: 500,
+  });
+  await startLink(page, alice.login);
+  await page.getByRole("button", { exact: true, name: "Authorize" }).click();
+  await expect(page.locator("#status"), "the relay's word for an unknown outcome").toHaveText(
+    unknown
+  );
+  await expect(page.getByRole("link", { name: "Back to Settings" })).toBeVisible();
+  await page.waitForTimeout(pastTheFirstWait);
+  expect(posted.length, "completion POSTs").toBe(1);
+});
+
+// SLOW(>=2s): each of three refusals waits out the relay's first retry wait to show no second POST followed.
+test("the relay sends no completion again after any other refusal", async ({ page }) => {
+  const alice = githubUsers.alice;
+  const { repo } = await seedPrivateSource([alice, githubUsers.bob], [alice, githubUsers.bob]);
+  await projectNaming(repo);
+  for (const [what, code, status, error] of [
+    ["a not-found that is no missing route", "NOT_FOUND", 404, "not found"],
+    [
+      "a link ended while it completed",
+      "GITHUB_LINK_ENDED",
+      409,
+      "the GitHub link was ended while it completed; start again in Settings",
+    ],
+  ] as const) {
+    await test.step(what, async () => {
+      const { posted, unroute } = await answerCompletions(page, 1, {
+        body: JSON.stringify({ code, error }),
+        status,
+      });
+      try {
+        await startLink(page, alice.login);
+        const exchanges = (await fakeGithubOAuth()).counts.token_code ?? 0;
+        await page.getByRole("button", { exact: true, name: "Authorize" }).click();
+        await expect(page.locator("#status"), `${what}: the relay's refusal`).toHaveText(
+          `GitHub was not linked: ${error}`
+        );
+        await page.waitForTimeout(pastTheFirstWait);
+        expect(posted.length, `${what}: completion POSTs`).toBe(1);
+        expect(
+          (await fakeGithubOAuth()).counts.token_code ?? 0,
+          `${what}: codes the fake GitHub exchanged`
+        ).toBe(exchanges);
+        await expectUnlinked(page.context());
+      } finally {
+        await unroute();
+      }
+    });
+  }
+
+  await test.step("Dispatch's own refusal of a switched person", async () => {
+    const { held } = await startHeldFlow(page, alice.login, dispatchOrigin());
+    await switchAuthentication(page.context(), dispatchOrigin(), verifiedPeople.bob);
+    let posts = 0;
+    const count = (request: { method(): string; url(): string }) => {
+      if (
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === "/auth/github/complete"
+      )
+        posts += 1;
+    };
+    page.on("request", count);
+    try {
+      await expectRefusedCallback(
+        await settleCallback(page, () => page.goto(held)),
+        "Alice's flow completed by Bob"
+      );
+      await page.waitForTimeout(pastTheFirstWait);
+      expect(posts, "completion POSTs after Dispatch's refusal").toBe(1);
+    } finally {
+      page.off("request", count);
+    }
+  });
+});
+
 // SLOW(>=2s): holds Bob's and Alice's callbacks, opens Bob's code under Alice's state, then links Bob's own callback.
 test("a callback carrying another flow's authorization code is refused", async ({ page }) => {
   const alice = githubUsers.alice;

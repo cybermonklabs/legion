@@ -284,7 +284,9 @@
 //
 // GitHub not answering, refusing the client's own credentials, or answering with no token or
 // account, such as a rate-limited /user, returns 502 GITHUB_LINK_FAILED. A pending row or a
-// connection that the database cannot read or write returns 500 GITHUB_LINK_FAILED.
+// connection that the database cannot read or write returns 500 GITHUB_LINK_FAILED. A connection
+// write whose COMMIT answered an error, and whose outcome the database could not then be asked,
+// returns 500 GITHUB_LINK_OUTCOME_UNKNOWN: the account may be linked, and Settings shows whether.
 //
 // The origin guard runs before the start and the completion, and an Authorization header does not
 // skip it. For a request that carries a session cookie or an IAP assertion, it returns 403

@@ -12,6 +12,9 @@ body: |-
   file, ref and claim tables without changing existing rows. Connection tokens use the GitHub
   token seal. Account status reads connection metadata. Test-only routes read and age durable
   state. Both snippet API versions send private, no-store and authority headers with line answers.
+  A native GitHub cost receipt names a call made with a linked reader's token `credential: user`,
+  with no installation: it spends that person's GitHub budget, and the cost reader charges it to
+  no installation's budget.
 time: 2026-12-09T00:13:04Z
 custom:
     Issue: github-snippet-authority

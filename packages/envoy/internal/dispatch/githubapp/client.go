@@ -409,6 +409,16 @@ func (c *Client) scopeOf(as Credential) string {
 	return c.TokenScope(as.token)
 }
 
+// authorization is the Authorization header of a call made with as. A user access token is
+// registered with the rate counter first, so the call's native receipt names a person's token
+// and not an installation token the counter does not know.
+func (c *Client) authorization(as Credential) string {
+	if as.user != 0 {
+		c.rate.RegisterUser(as.token)
+	}
+	return "Bearer " + as.token
+}
+
 // graphQLScope is the GraphQL scope of the queries made with a token whose installation scope is
 // installation (TokenScope): GraphQLScope for "", a token that names no installation, else
 // "graphql:" and installation.
@@ -1134,7 +1144,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	}
 	target := c.base + "/graphql"
 	ctx, retainPrice := c.rate.GraphQLReceipt(ctx)
-	body, status, header, err := c.sendPartial(ctx, c.http, installation, http.MethodPost, target, "Bearer "+as.token, mediaTypeJSON, "", bytes.NewReader(payload), limit)
+	body, status, header, err := c.sendPartial(ctx, c.http, installation, http.MethodPost, target, c.authorization(as), mediaTypeJSON, "", bytes.NewReader(payload), limit)
 	retainPrice(body)
 	if err != nil {
 		return body, status, header, err

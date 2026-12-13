@@ -106,13 +106,15 @@ type Counter struct {
 	receipts  *ReceiptStream
 }
 
-// registration names a token's installation or marks an App JWT, and records when it was registered.
+// registration names a token's installation or the credential of a token that is no
+// installation's, and records when it was registered.
 type registration struct {
 	installation string
 	at           time.Time
 
-	// app marks an App JWT: native receipts identify it, but legacy own-call counts exclude it.
-	app bool
+	// credential marks a token that spends no installation's budget: "app" for an App JWT, "user"
+	// for a person's user access token. Native receipts name it; legacy own-call counts exclude it.
+	credential string
 }
 
 // window is one counter of one installation.
@@ -242,7 +244,7 @@ func (c *Counter) noteSecondary(request *http.Request, response *http.Response) 
 	held, registered := c.tokens[hash]
 	at := c.now()
 	c.mu.Unlock()
-	if !registered || held.app || at.Sub(held.at) > tokenLife {
+	if !registered || held.credential != "" || at.Sub(held.at) > tokenLife {
 		return
 	}
 	message := strings.ToLower(peekBody(response))
@@ -330,7 +332,7 @@ func (c *Counter) count(request *http.Request, headers http.Header) {
 	defer c.mu.Unlock()
 	held, ok := c.tokens[hash]
 	now := c.now()
-	if !ok || held.app || now.Sub(held.at) > tokenLife {
+	if !ok || held.credential != "" || now.Sub(held.at) > tokenLife {
 		return
 	}
 	counts, accepted := c.observe(held.installation, resource, Bucket{Used: used, Limit: limit, Reset: reset}, now)

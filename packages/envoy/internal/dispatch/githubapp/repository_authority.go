@@ -58,7 +58,7 @@ func (c *Client) RepositoryAuthorityREST(ctx context.Context, as Credential, own
 		return Repository{}, ErrNoAppKey
 	}
 	body, status, header, err := c.request(ctx, c.scopeOf(as), http.MethodGet,
-		c.base+"/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo), "Bearer "+as.token, mediaTypeJSON, "", nil, responseLimit)
+		c.base+"/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(repo), c.authorization(as), mediaTypeJSON, "", nil, responseLimit)
 	if err != nil {
 		return Repository{}, err
 	}

@@ -470,11 +470,12 @@ The harness does not enable RUM for the OIDC sign-in test or when B runs a relea
 the harness also starts `packages/envoy/cmd/dev-oidc-issuer` (`e2e/run-signin-issuer.sh`), and
 both servers take it as their sign-in issuer, under one `DISPATCH_SIGNING_KEY` per run. Only
 `e2e/signin.multiprocess.e2e.ts` and the verified GitHub specs run then.
-The sign-in spec starts a sign-in at `/auth/start` on Dispatch A and completes it at `/auth/callback` on B:
+The sign-in spec starts a sign-in at `/auth/start` on Dispatch A and completes it at `/auth/callback` on B.
+The command names it alone, since the verified GitHub specs also need the inputs of [The verified GitHub profile](#the-verified-github-profile):
 
 ```bash
 DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password=dispatch&sslmode=disable' \
-  DISPATCH_E2E_SIGNIN=oidc bun run e2e:multiprocess
+  DISPATCH_E2E_SIGNIN=oidc bun run e2e:multiprocess e2e/signin.multiprocess.e2e.ts
 ```
 
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`

@@ -109,6 +109,9 @@ const (
 	// codeGitHubLinkFailed is a completion GitHub did not answer, answered in a way that names no
 	// token or account, or whose flow or connection the database could not record.
 	codeGitHubLinkFailed = "GITHUB_LINK_FAILED"
+	// codeGitHubLinkOutcomeUnknown is a completion whose write the database neither confirmed nor
+	// refused (store.ErrGitHubLinkOutcomeUnknown): the account may be linked.
+	codeGitHubLinkOutcomeUnknown = "GITHUB_LINK_OUTCOME_UNKNOWN"
 )
 
 // githubLinkTTL is githubLinkMaxAge as a duration.
@@ -298,6 +301,14 @@ func (r *router) authGitHubCallback(w http.ResponseWriter, req *http.Request) {
 // Origin, which the origin guard compares (enforceCookieOrigin), and no Referer under the page's
 // no-referrer policy; a form's navigation would send Origin: null there. A completed link returns
 // the browser to Settings; a refusal stays on the page and says why.
+//
+// While a release rolls out, an older build that has no completion route answers the POST with
+// writeNoRoute's 404, before any handler runs. The page cannot be reloaded for another try, since
+// the fragment is gone, so the script sends that same POST again as every page request does
+// (cmd/dispatch/README.md, "Two builds at once", Routes): after 1, 2 and 4 seconds, each jittered
+// by a quarter, and then says a release is in progress in the words of the contracts'
+// NO_ROUTE_ROLLING_RELEASE_MESSAGE. Every other answer ends the page's attempt; one that says the
+// link may have been recorded (GITHUB_LINK_OUTCOME_UNKNOWN) is shown as itself, not as a refusal.
 const githubLinkRelayScript = `(function () {
   var fragment = new URLSearchParams(location.hash.slice(1));
   history.replaceState(null, "", location.pathname);
@@ -306,20 +317,33 @@ const githubLinkRelayScript = `(function () {
   body.set("state", fragment.get("state") || "");
   var status = document.getElementById("status");
   var again = document.getElementById("again");
+  var waits = [1000, 2000, 4000];
   function refused(reason) {
     status.textContent = "GitHub was not linked: " + reason;
     again.hidden = false;
   }
-  fetch("` + githubLinkCompletePath + `", { method: "POST", body: body, credentials: "same-origin", referrerPolicy: "no-referrer", cache: "no-store" })
-    .then(function (response) {
-      if (response.ok) {
-        location.replace("` + githubLinkSettingsPage + `");
-        return;
-      }
-      return response.json().catch(function () { return {}; }).then(function (answer) {
-        refused(answer.error || "the server answered " + response.status);
-      });
-    }, function () { refused("the server could not be reached"); });
+  function complete(attempt) {
+    fetch("` + githubLinkCompletePath + `", { method: "POST", body: body, credentials: "same-origin", referrerPolicy: "no-referrer", cache: "no-store" })
+      .then(function (response) {
+        if (response.ok) {
+          location.replace("` + githubLinkSettingsPage + `");
+          return;
+        }
+        return response.json().catch(function () { return {}; }).then(function (answer) {
+          if (answer.code === "` + codeGitHubLinkOutcomeUnknown + `") {
+            status.textContent = answer.error;
+            again.hidden = false;
+          } else if (response.status !== 404 || answer.code !== "NOT_FOUND" || answer.error !== "no route for POST ` + githubLinkCompletePath + `") {
+            refused(answer.error || "the server answered " + response.status);
+          } else if (attempt === waits.length) {
+            refused("The Dispatch process that answered does not offer this action yet, because a new release of Dispatch is in progress. Try again in one minute.");
+          } else {
+            setTimeout(function () { complete(attempt + 1); }, waits[attempt] * (0.75 + Math.random() * 0.5));
+          }
+        });
+      }, function () { refused("the server could not be reached"); });
+  }
+  complete(0);
 })();`
 
 // githubLinkRelayPage is the relay document authGitHubRelay answers.
@@ -377,7 +401,9 @@ func (r *router) authGitHubRelay(w http.ResponseWriter, _ *http.Request) {
 // the route's own GitHub client. GitHub's refusal of the code or of the token at /user is 400
 // GITHUB_LINK_REFUSED, a completion an unlink or a revocation overtook is 409 GITHUB_LINK_ENDED,
 // and GitHub not answering, or answering with no token or account, is 502 GITHUB_LINK_FAILED; a
-// token no connection keeps is revoked at GitHub. A server whose link is unconfigured, or that
+// token no connection keeps is revoked at GitHub. A write whose COMMIT answered an error that the
+// database then neither confirms nor refuses is 500 GITHUB_LINK_OUTCOME_UNKNOWN, and its token is
+// kept, since the connection may hold it. A server whose link is unconfigured, or that
 // keeps no connections, answers 503 GITHUB_LINK_UNCONFIGURED. A completed link answers 200
 // {"ok": true}, which the relay document follows to Settings. Every answer the handler writes sends
 // Cache-Control: no-store and Referrer-Policy: no-referrer, and none carries a token.
@@ -448,6 +474,14 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err := connections.CompleteLink(work, claim, user, tokens, client); err != nil {
+		if errors.Is(err, store.ErrGitHubLinkOutcomeUnknown) {
+			// The connection may hold the token, so it is kept: revoking a token the connection
+			// holds would leave the account connected with a token GitHub refuses, which nothing
+			// repairs, while a token no connection holds is used by nothing.
+			slog.Error("dispatch: a GitHub account link's outcome is unknown", "email", email, "error", err)
+			writeCodeError(w, http.StatusInternalServerError, "GitHub may have been linked. Open Settings to see whether it is connected.", codeGitHubLinkOutcomeUnknown)
+			return
+		}
 		revokeUnkeptGitHubToken(work, client, tokens.AccessToken)
 		if errors.Is(err, store.ErrGitHubLinkEnded) {
 			writeCodeError(w, http.StatusConflict, "the GitHub link was ended while it completed; start again in Settings", codeGitHubLinkEnded)

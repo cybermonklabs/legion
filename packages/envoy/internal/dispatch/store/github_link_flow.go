@@ -28,6 +28,10 @@ var (
 	// ended the flow, or while the principal's connection generation moved (an unlink, a
 	// revocation, another completion): it links nothing.
 	ErrGitHubLinkEnded = errors.New("the GitHub link ended while it completed")
+	// ErrGitHubLinkOutcomeUnknown is a completion whose COMMIT answered no outcome and whose
+	// outcome could not be read afterwards either: the connection may hold its tokens, so the
+	// caller must not revoke them.
+	ErrGitHubLinkOutcomeUnknown = errors.New("the GitHub link completion's outcome is unknown")
 )
 
 // GitHubLinkClaim is a link flow a completion took (ClaimLink): its nonce and principal, the
@@ -107,7 +111,11 @@ func (s *GitHubConnections) ClaimLink(ctx context.Context, nonce, person string,
 //
 // It answers nil once the write commits and reads nothing of the database after it, so no later
 // failure can make the caller revoke tokens the connection holds; on an error nothing is revoked
-// and the tokens are the caller's to revoke. A caller reads the connection it wrote with Get.
+// and the tokens are the caller's to revoke. A COMMIT that answers an error may still have
+// committed (its answer lost on the way back), so CompleteLink then settles the outcome
+// (completionStands) before it answers: nil where the write stands, the commit's error where it
+// does not, and ErrGitHubLinkOutcomeUnknown, whose tokens the caller must keep, where the database
+// cannot say. A caller reads the connection it wrote with Get.
 func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkClaim, user githuboauth.User, tokens githuboauth.Tokens, provider GitHubProvider) error {
 	key := githubauthority.ReaderKey{Issuer: claim.Principal.Issuer, Subject: claim.Principal.Subject, GitHubUserID: user.ID}
 	access, refresh := s.sealTokens(githubConnectionOwner(key), tokens)
@@ -158,10 +166,45 @@ func (s *GitHubConnections) CompleteLink(ctx context.Context, claim GitHubLinkCl
 		return ErrGitHubLinkEnded
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit the GitHub link completion: %w", err)
+		stands, settled := s.completionStands(ctx, claim, access)
+		if !settled {
+			return fmt.Errorf("%w: commit the GitHub link completion: %w", ErrGitHubLinkOutcomeUnknown, err)
+		}
+		if !stands {
+			return fmt.Errorf("commit the GitHub link completion: %w", err)
+		}
 	}
 	s.revoke(ctx, provider, claim.Principal, replacedUserID, replaced, "the token a GitHub relink replaced")
 	return nil
+}
+
+// completionStands reads, after a COMMIT of claim's completion answered an error, whether the
+// completion's write stands: the principal's connected row holds access, the very sealed access
+// token the completion wrote, which no other write ever holds, at the connection generation it
+// wrote, one past claim's. The completion's transaction deleted claim's pending row first and holds
+// that row's lock until it commits or aborts, and a COMMIT whose answer was lost can still be
+// committing, so the read waits on that lock: only once the transaction has ended does the
+// connection row tell its outcome. An unlink or relink after the commit leaves another row, which
+// is no write of this completion's. settled is false where the database could not be read within
+// ctx.
+func (s *GitHubConnections) completionStands(ctx context.Context, claim GitHubLinkClaim, access string) (stands, settled bool) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, false
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select 1 from github_pending_links where nonce = $1 and issuer = $2 and subject = $3 for update`,
+		claim.Nonce, claim.Principal.Issuer, claim.Principal.Subject); err != nil {
+		return false, false
+	}
+	var held int
+	err = tx.QueryRow(ctx, `select count(*) from github_connections
+		where issuer = $1 and subject = $2 and state = 'connected' and access_token = $3 and connection_generation = $4`,
+		claim.Principal.Issuer, claim.Principal.Subject, access, claim.ConnectionGeneration+1).Scan(&held)
+	if err != nil {
+		return false, false
+	}
+	return held == 1, true
 }
 
 // expiresAfter is lifetime after from, or nil, which the database keeps as no expiry, for a

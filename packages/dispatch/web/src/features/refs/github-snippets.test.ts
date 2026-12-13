@@ -1,5 +1,5 @@
 import { afterEach, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
-import type { GitHubSnippetAnswer } from "@legion/contracts";
+import type { GitHubSnippetAnswer, GitHubSnippetRead } from "@legion/contracts";
 import { settled } from "@legion/test-fixtures/wait";
 
 import { api } from "../../api/client";
@@ -12,6 +12,7 @@ import {
   type GitHubLineLink,
   gitHubSnippetFigure,
   gitHubSnippetHeader,
+  invalidateGitHubSnippets,
   parseGitHubLineLink,
   requestGitHubSnippet,
   setGitHubSnippetReader,
@@ -334,6 +335,41 @@ test("lines at a commit are drawn again an hour later while their authority rema
   setSystemTime(start + AN_HOUR_MS);
   expect(await drawnFor(link)).toEqual(NOTES_LINES);
   expect(route).toHaveBeenCalledTimes(1);
+});
+
+test("a link mounted after its repository was invalidated reads again rather than join the read begun before, which answers its own drawing null", async () => {
+  setGitHubSnippetReader("invalidated-read-reader");
+  const old = Promise.withResolvers<GitHubSnippetRead>();
+  const metadata = { repositoryId: "3130", deadline: Date.now() + 86_400_000 };
+  const route = spyOn(api, "getGitHubSnippet")
+    .mockReturnValueOnce(old.promise)
+    .mockResolvedValueOnce({ snippet: NOTES_LINES, metadata })
+    .mockRejectedValue(new Error("the route was read more often than the row answers"));
+  snippetRoute = route;
+  const link = notesAtACommit();
+  const drawnBefore = Promise.withResolvers<DrawnGitHubSnippet | null>();
+  const cancelBefore = requestGitHubSnippet(link, drawnBefore.resolve);
+  invalidateGitHubSnippets(["3130"]);
+  const drawnAfter = Promise.withResolvers<DrawnGitHubSnippet | null>();
+  const cancelAfter = requestGitHubSnippet(link, drawnAfter.resolve);
+  try {
+    old.resolve({ snippet: NOTES_LINES, metadata });
+    expect(
+      await settled("the draw of the link mounted after the invalidation", drawnAfter.promise),
+      "the link mounted after the invalidation"
+    ).toEqual(NOTES_LINES);
+    expect(
+      await settled("the draw of the read begun before the invalidation", drawnBefore.promise),
+      "the drawing that waited on the read begun before the invalidation"
+    ).toBeNull();
+    expect(route).toHaveBeenCalledTimes(2);
+    // The late answer neither replaced the newer read's retained lines nor started a read.
+    expect(await drawnFor(link), "the link mounted once both reads answered").toEqual(NOTES_LINES);
+    expect(route).toHaveBeenCalledTimes(2);
+  } finally {
+    cancelBefore();
+    cancelAfter();
+  }
 });
 
 test("a snippet's header names the repository, the path, the lines and the commit", () => {

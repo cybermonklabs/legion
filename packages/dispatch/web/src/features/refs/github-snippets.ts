@@ -344,10 +344,18 @@ const answers = new Map<
     readonly repositoryId: string | null;
   }
 >();
-const reading = new Map<string, { readonly waiting: Set<SnippetDraw>; readonly serial: number }>();
+type SnippetRead = { readonly waiting: Set<SnippetDraw>; readonly serial: number };
+/** The read a drawing of each key joins. */
+const reading = new Map<string, SnippetRead>();
+/** Every read still out, those a newer read replaced in `reading` among them. */
+const inFlight = new Set<SnippetRead>();
 const drawings = new Set<SnippetDraw>();
 let serial = 0;
 let allInvalidatedAt = 0;
+/** The latest targeted invalidation a read was out for. A read begun before it may be of an
+ * invalidated repository, which only its answer names, so a drawing that starts later does not
+ * join it. */
+let targetedInvalidatedAt = 0;
 const repositoryInvalidatedAt = new Map<string, number>();
 
 /** Withdraw matching drawings and reads without re-requesting source on an open body. A read
@@ -359,7 +367,8 @@ export function invalidateGitHubSnippets(repositoryIds?: readonly string[]): voi
   if (ids === null) {
     allInvalidatedAt = serial;
     repositoryInvalidatedAt.clear();
-  } else if (reading.size !== 0) {
+  } else if (inFlight.size !== 0) {
+    targetedInvalidatedAt = serial;
     for (const id of ids) repositoryInvalidatedAt.set(id, serial);
   }
   for (const [key, answer] of answers) {
@@ -410,9 +419,10 @@ function startSnippet(drawing: SnippetDraw): void {
     return;
   }
   let pending = reading.get(key);
-  if (pending === undefined) {
+  if (pending === undefined || pending.serial < targetedInvalidatedAt) {
     pending = { waiting: new Set(), serial };
     reading.set(key, pending);
+    inFlight.add(pending);
     const started = pending;
     const requestStart = Date.now();
     api
@@ -423,8 +433,11 @@ function startSnippet(drawing: SnippetDraw): void {
       })
       .then(
         (answer) => {
-          if (reading.get(key) !== started) return;
-          reading.delete(key);
+          // A read a newer one replaced still answers its own drawings, and leaves the key's
+          // entry and retained answer to the newer read.
+          const current = reading.get(key) === started;
+          if (current) reading.delete(key);
+          inFlight.delete(started);
           const snippet = drawableGitHubSnippet(answer.snippet);
           const metadata = answer.metadata;
           const repositoryId = metadata?.repositoryId ?? null;
@@ -432,7 +445,7 @@ function startSnippet(drawing: SnippetDraw): void {
             started.serial < allInvalidatedAt ||
             (repositoryId !== null &&
               started.serial < (repositoryInvalidatedAt.get(repositoryId) ?? 0));
-          if (reading.size === 0) repositoryInvalidatedAt.clear();
+          if (inFlight.size === 0) repositoryInvalidatedAt.clear();
           const valid =
             metadata !== null &&
             metadata !== undefined &&
@@ -449,7 +462,7 @@ function startSnippet(drawing: SnippetDraw): void {
                   )
                 : 0;
           const drawn = snippet !== null && !valid ? null : snippet;
-          if (!invalidated && deadline > Date.now())
+          if (current && !invalidated && deadline > Date.now())
             rememberUpTo(answers, ANSWERS_LIMIT, key, { snippet: drawn, deadline, repositoryId });
           for (const waiter of started.waiting) {
             waiter.repositoryId = repositoryId;
@@ -457,9 +470,9 @@ function startSnippet(drawing: SnippetDraw): void {
           }
         },
         () => {
-          if (reading.get(key) !== started) return;
-          reading.delete(key);
-          if (reading.size === 0) repositoryInvalidatedAt.clear();
+          if (reading.get(key) === started) reading.delete(key);
+          inFlight.delete(started);
+          if (inFlight.size === 0) repositoryInvalidatedAt.clear();
           for (const waiter of started.waiting) waiter.draw(null);
         }
       );
@@ -478,7 +491,7 @@ export function requestGitHubSnippet(
   if (ready) startSnippet(drawing);
   return () => {
     drawings.delete(drawing);
-    for (const pending of reading.values()) pending.waiting.delete(drawing);
+    for (const pending of inFlight) pending.waiting.delete(drawing);
   };
 }
 
