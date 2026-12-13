@@ -280,14 +280,17 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		case strings.HasSuffix(pattern, "/rewrites"):
 		default:
 			body["question"] = "Which revised option should proceed?"
-			actorSession := session
 			if entry.Field == "?session" {
-				actorSession = strings.TrimSpace(session)
-				if actorSession == "" {
-					actorSession = actRowRewordSession
+				if cred == actRowCredPersonal {
+					actorSession := strings.TrimSpace(session)
+					if actorSession == "" {
+						actorSession = actRowRewordSession
+					}
+					body["actor"] = map[string]string{"kind": "session", "id": actorSession}
 				}
+			} else {
+				body["actor"] = map[string]string{"kind": "session", "id": session}
 			}
-			body["actor"] = map[string]string{"kind": "session", "id": actorSession}
 		}
 		if strings.Contains(entry.Branch, "/unchanged/") {
 			ans := actRowSendAs(t, env.Stack, credPersonCookie, http.MethodPut, version+"/asks/"+id+"/state", actRowJSON(body))
