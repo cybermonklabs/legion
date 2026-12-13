@@ -1,0 +1,51 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "agenthistory",
+    srcs = [
+        "agenthistory.go",
+        "backfill.go",
+        "mirror.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agenthistory",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/backoff",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/registrywrite",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/supervise",
+        "//packages/envoy/listenerwire",
+    ],
+)
+
+go_test(
+    name = "agenthistory_test",
+    srcs = [
+        "backfill_parts_test.go",
+        "backfill_seance_moved_test.go",
+        "backfill_seance_test.go",
+        "backfill_test.go",
+        "listener_contract_test.go",
+        "mirror_test.go",
+    ],
+    data = [
+        "//packages/envoy/cmd/listener:testdata/legion-daemon-writes.json",  # keep
+    ],
+    embed = [":agenthistory"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/registrywrite",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/envoy/listenerwire",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

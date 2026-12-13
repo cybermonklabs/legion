@@ -33,6 +33,15 @@
 // packages using it run one after another (go test -p 1). The leak check at the end of each test
 // depends on that rule too: with one binary on a server and one test holding it, every connection
 // it holds is this binary's, so one that appeared while a test held the server is that test's own.
+//
+// A host with neither — no server named and no Docker answering — has nothing to run these tests
+// against. A test that takes a server of the pool (URL, JetStream) is then skipped naming both
+// remedies, as internal/testpg's are without a Postgres (testdb.SkipMessage), rather than failing
+// at the start of a container no Docker can run. A test that asks for a server admitting its own
+// nkey users (StartNkeyAuthorizedUsers) is skipped naming Docker alone, since a named server is
+// shared and cannot enforce them (nkeySkipMessage), and one that runs an image of its own
+// (StartImage) still fails. Whether Docker answers is asked of the docker CLI every start runs
+// (dockerAnswers).
 package testnats
 
 import (
@@ -79,6 +88,23 @@ const (
 	externalURLEnv     = "LEGION_TEST_NATS_URL"
 	externalMonitorEnv = "LEGION_TEST_NATS_MONITOR_URL"
 )
+
+// skipMessage is what a test asking for the package's shared server is skipped with when there is
+// neither a server named nor a Docker to start a container on, so nothing to test against. The
+// error of the Docker check is appended to it, as the reason that half is missing.
+const skipMessage = "no NATS server to test against: " + externalURLEnv + " and " + externalMonitorEnv + " are unset and Docker does not answer here." +
+	" Run a nats-server of your own, with JetStream and its monitoring endpoint, and name it:\n" +
+	"  nats-server -js -m 8222 &\n" +
+	"  " + externalURLEnv + "=nats://127.0.0.1:4222 " + externalMonitorEnv + "=http://127.0.0.1:8222 go test ./...\n" +
+	"or run the tests where Docker answers, and they start a container of their own."
+
+// nkeySkipMessage is what a test asking for a server of its own, admitting that test's nkey users
+// (StartNkeyAuthorizedUsers), is skipped with when Docker does not answer. Naming a running server
+// in externalURLEnv and externalMonitorEnv is no remedy for this one: that server is shared, and
+// admits everyone, so it cannot enforce the users the test asks for.
+const nkeySkipMessage = "no Docker here to run a NATS server admitting this test's nkey users, and the server " + externalURLEnv +
+	" and " + externalMonitorEnv + " name cannot stand in for it, as it enforces no users of the test's own." +
+	" Run this test where Docker answers."
 
 // server is one server of the package's pool: its container (nil for the external one), its client
 // URL and its monitoring endpoint's base URL, and the leak check's record of it (leakcheck.go),
@@ -175,10 +201,11 @@ func Main(m *testing.M) int {
 // one carries no message into the next test, though it does carry its sequence, and one whose
 // consumers were deleted first carries no consumer's position. The purge and the consumer deletes
 // in empty, the reset's one implementation, state the mechanism and name the source lines; the
-// comments elsewhere in this package point to them rather than stating it again. Last, the reset
-// arms the leak check (leakcheck.go), which fails t at its end for a client connection t left open
-// on the server, and after that check leaveEmpty empties the server once more, so t leaves it as it
-// was handed over.
+// comments elsewhere in this package point to them rather than stating it again. Where neither
+// server is to be had — none named and no Docker answering — t is skipped naming both remedies
+// (skipMessage). Last, the reset arms the leak check (leakcheck.go), which fails t at its end for a
+// client connection t left open on the server, and after that check leaveEmpty empties the server
+// once more, so t leaves it as it was handed over.
 func URL(t testing.TB) string {
 	t.Helper()
 	return reset(t).url
@@ -189,6 +216,15 @@ func reset(t testing.TB) *server {
 	t.Helper()
 	if !mainRuns {
 		t.Fatal("testnats: the package's TestMain must return testnats.Main(m), which removes the package's NATS containers")
+	}
+	// The skip is decided before the take, not inside the pool's start: a run with no Docker and
+	// no server named skips every test that asks for one, while a Docker that answers and then
+	// fails to start a container fails them (take, newServer). dockerAnswers is asked once per
+	// test binary, so the second test to be skipped is skipped at once.
+	if url, _, err := external(); err == nil && url == "" {
+		if err := dockerAnswers(); err != nil {
+			t.Skipf("%s (%v)", skipMessage, err)
+		}
 	}
 	s := take(t)
 	refuseOlderServer(t, s)
@@ -473,6 +509,21 @@ func drained(t testing.TB, s *server) {
 	}
 }
 
+// Clients lists the open client connections of the server t holds, each by id and name as
+// Connection.String prints it, as the reset's own wait reads them (drained). A test that stops
+// something which held a connection asserts on them itself, so the leak reds in the test that
+// caused it rather than in the next test to take the server, where the drain names a connection
+// and no cause. The test must hold the server already, through URL or JetStream.
+func Clients(t testing.TB) []string {
+	t.Helper()
+	connections := Connections(t)
+	clients := make([]string, len(connections))
+	for i, c := range connections {
+		clients[i] = c.String()
+	}
+	return clients
+}
+
 // Connections is what the server t holds says its open client connections are, each by id and
 // name, as the drain reads them; it fails t when t holds no server of the package or the
 // monitoring endpoint cannot be read. A test of what a process leaves behind on its server reads
@@ -727,9 +778,30 @@ func assertCreatedEmpty(t testing.TB, stream jetstream.Stream, name string) {
 		name, strings.Join(held, "; "))
 }
 
+// dockerAnswers reports, as the error there is none, whether this host has the Docker these
+// helpers start their containers on: whether the docker CLI runs here and the daemon it reaches
+// answers (dockerHealth). It is asked once per test binary, so the tests after the first one
+// skipped are skipped at once rather than waiting on the check each. A Docker that answers and
+// then fails to start a container is no business of this check: that is the test's own failure.
+var dockerAnswers = sync.OnceValue(dockerHealth)
+
+// dockerHealth asks the daemon the docker CLI reaches for its version, through the same CLI every
+// start runs (docker, container.go), so the Docker checked is the one a start would use, within
+// readinessTimeout. A host with no docker CLI, and one whose daemon does not answer, answer the
+// CLI's error.
+func dockerHealth() error {
+	ctx, cancel := context.WithTimeout(context.Background(), readinessTimeout)
+	defer cancel()
+	if _, err := docker(ctx, nil, "version", "--format", "{{.Server.Version}}"); err != nil {
+		return fmt.Errorf("ask the Docker daemon for its version: %w", err)
+	}
+	return nil
+}
+
 // StartNkeyAuthorized runs a NATS container of its own, with JetStream, that accepts only clients
 // authenticating as the nkey user whose public key is user, removed when t ends, and returns its
-// client URL once the server answers there (answering).
+// client URL once the server answers there (answering). It skips t where Docker does not answer
+// (StartNkeyAuthorizedUsers).
 func StartNkeyAuthorized(t testing.TB, user string) string {
 	t.Helper()
 	_, url := StartNkeyAuthorizedUsers(t, Image, NkeyUser{Public: user})
@@ -745,8 +817,13 @@ type NkeyUser struct {
 
 // StartNkeyAuthorizedUsers is StartNkeyAuthorized for a server of image admitting users alone,
 // each with its permissions. It returns the container, for a test that reads the server's log.
+// Such a server is this test's own, so a host with no Docker skips the test rather than standing
+// a shared server in for it (nkeySkipMessage).
 func StartNkeyAuthorizedUsers(t testing.TB, image string, users ...NkeyUser) (*Container, string) {
 	t.Helper()
+	if err := dockerAnswers(); err != nil {
+		t.Skipf("%s (%v)", nkeySkipMessage, err)
+	}
 	entries := make([]string, 0, len(users))
 	for _, user := range users {
 		entry := fmt.Sprintf("{ nkey: %q", user.Public)
