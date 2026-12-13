@@ -17,10 +17,14 @@ import (
 //   - A pull request event (the ten types that name a pull request by its repository and number)
 //     takes the tree of that pull request's issue. A pull request that is not recorded raises
 //     LGT03 at the take, and the fact runs exclusive; an opened fact of one is the one that records
-//     it. A synchronize, a close and a dequeue of a pull request that is not recorded write nothing,
-//     so they take no tree (treelock.ForPullRequestIfRecorded): each handler reads the pull request
-//     in its transaction and, finding it recorded, ends the attempt (treelock.ErrConditionFailed),
-//     and the fact runs again exclusive.
+//     it. A synchronize of a pull request that is not recorded writes nothing, so it takes no tree
+//     (treelock.ForPullRequestIfRecorded): its handler reads the pull request in its transaction
+//     and, finding it recorded, ends the attempt (treelock.ErrConditionFailed), and the synchronize
+//     runs again exclusive. A close and a dequeue of one stay exclusive (LGT03): applied before the
+//     opened that records the pull request, a dequeue is lost and a close loses the merge state the
+//     opened's read would have recorded, so they wait for the replay of an unrecorded pull
+//     request's facts (INFRA-6726's architect,
+//     dispatch://INFRA-9065/comment/7729ed1a-fda5-4d61-a398-bf0a93b7b31b).
 //   - A base push (decodePush's push to a branch that is no issue's and no linked head) writes
 //     only where an open recorded pull request is based on its branch, so it takes no tree and may
 //     read the open pull requests on that base (treelock.ForBase); finding one, its handler ends the
@@ -90,9 +94,9 @@ func typeScope(fact Fact) treelock.Scope {
 		// merge (workflow's tellBaseMerged), reading them across the project.
 		return treelock.Exclusive()
 	case PullRequestClosed:
-		return pullRequestIfRecorded(f.Repo, f.Number)
+		return pullRequestScope(f.Repo, f.Number)
 	case PullRequestDequeued:
-		return pullRequestIfRecorded(f.Repo, f.Number)
+		return pullRequestScope(f.Repo, f.Number)
 	case BasePush:
 		return treelock.ForBase(f.Repo, f.Branch)
 	case Push:
