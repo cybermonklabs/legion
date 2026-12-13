@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The two-build version read-back sends every read at the cut, so losing `as_of`
+  support cannot hide behind the current build's route declarations. The previous
+  release's answer decides whether to compare the full answer or accept a newly
+  supported cut as a logged addition. The fork-point comparison also checks a
+  renamed response component's own schema keywords, not only its fields.
+time: 2026-12-13T17:35:00Z
+custom:
+    Issue: read-back-cut-answers
