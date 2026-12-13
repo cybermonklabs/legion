@@ -3980,16 +3980,30 @@ test("a decision in a retired document that is otherwise read-only draws its rec
   }
 });
 
-test("a decision in a retired document whose other disposition is unknown draws nothing of its own and opens no room", async () => {
+test("a decision in a retired document whose other disposition is unknown takes the base's path: no early form, its room tried and its block's own card", async () => {
   const ask = decisionAsk();
   const readiness = spyOn(api, "blockReadiness").mockResolvedValue(readinessOf(retired()));
   const asks = mockAskReads([ask]);
-  const { runtime, view } = renderPane({ ask, seed: (client) => seedDocument(client, document()) });
+  const { runtime, view } = renderPane({
+    ask,
+    createEditor: drawLiveAskBlock(SHIP_IT_BLOCK),
+    seed: (client) => {
+      seedDocument(client, document());
+      client.setQueryData(["asks", "CORE-1"], [ask]);
+    },
+  });
   try {
     await waitFor(() => expect(readiness).toHaveBeenCalled());
-    await settleWithNoRoom(runtime);
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
     expect(view.container.querySelector("[data-inbox-pane-early]")).toBeNull();
-    expect(screen.queryByRole("textbox", ANSWER_BOX)).toBeNull();
+    act(() => runtime.sync());
+    await waitFor(() =>
+      expect(
+        view.container.querySelector(`[data-dispatch-ask-block] [data-ask-card="${ask.id}"]`)
+      ).not.toBeNull()
+    );
+    expect(view.container.querySelector("[data-inbox-decision-footer]")).toBeNull();
+    expect(view.container.querySelector("[data-inbox-retired-context]")).toBeNull();
     expect(view.container).not.toHaveTextContent("This document is retired.");
   } finally {
     view.unmount();

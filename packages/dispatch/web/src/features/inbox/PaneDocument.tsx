@@ -713,11 +713,12 @@ function earlyDecisionOf(
 ): EarlyDecision {
   if (readiness === undefined) return { kind: failed ? "ended" : "waiting" };
   // A retired document's room is refused, and the projection gives the disposition apart from
-  // retirement; an unknown one grants nothing, so the form waits with nothing of its own. Any
-  // other refusal leaves the question to the column's path.
+  // retirement. Without that disposition, as with any other refusal, nothing here may grant or
+  // complete the question, so it takes the column's path, as the base does.
   const retirement = retirementOf(readiness);
-  if (readiness.admission.state === "refused" && retirement === undefined) return { kind: "ended" };
-  if (retirement === "unknown") return { kind: "waiting" };
+  if (readiness.admission.state === "refused" && (retirement ?? "unknown") === "unknown") {
+    return { kind: "ended" };
+  }
   const node = readinessNode(readiness);
   if (node === undefined) return { kind: "ended" };
   if (!ownerRead) return { kind: "waiting" };
@@ -841,12 +842,9 @@ function DocumentPaneBody({
           ask: decisionAsk,
           blockId,
         });
-  // A retired document opens no live room: its question completes from its readiness, and its
-  // current text is drawn without one (`RetiredContext`).
-  const retired =
-    decision !== undefined &&
-    readiness.data !== undefined &&
-    retirementOf(readiness.data) !== undefined;
+  // A retired document whose disposition is known opens no live room: its question completes
+  // from its readiness, and its current text is drawn without one (`RetiredContext`).
+  const retired = earlyForm?.kind === "ready" && earlyForm.retired;
   if (decision !== undefined && blockFound === true && earlyItem !== item && lateItem !== item) {
     setLateItem(item);
   }
