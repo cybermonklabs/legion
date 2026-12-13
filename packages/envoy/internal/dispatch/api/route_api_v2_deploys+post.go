@@ -26,7 +26,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"repository holds no such commit, and 409 DEPLOY_NOT_NEWEST for a deploy older than the program's " +
 			"current one, a new generation among them, or a generation below the program's newest. A deploy is a " +
 			"deployment-wide fact, so a credential scoped to one project is refused it. " +
-			"Dispatch lowercases repo and applies known repository renames. A failed GitHub read does not prove the commit absent. " +
+			"Dispatch lowercases repo. A failed GitHub read does not prove the commit absent. " +
 			"recorded_by comes from the credential, never the body. An unbound personal token records its proved account and token ID, name and scopes in act. " +
 			"A credential proving a nonempty session keeps that session as writer. This audit attribution grants no person scope. " +
 			"A generation is keyed within its repository and program. The record takes only that repository/program advisory lock, not an issue-owner lock. " +

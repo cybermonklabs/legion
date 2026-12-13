@@ -56,6 +56,14 @@ var (
 	specFormBrokenRefusal = apicode.Refusal{Condition: apicode.SpecFormBroken, Code: apicode.SpecForm}
 )
 
+// The refusals of the delete and the restore of a document that the /api/v2 rows declare: an
+// artifact that is no document of an issue or a project (deletedNotDocumentRefusal), and, of the
+// delete alone, a document the issue cannot do without (documentNotDeletableRefusal).
+var (
+	deletedKindRefusal  = apicode.Refusal{Condition: apicode.DeletedNotDocument, Code: apicode.ArtifactKindMismatch}
+	notDeletableRefusal = apicode.Refusal{Condition: apicode.DocumentNotDeletable, Code: apicode.ArtifactNotDeletable}
+)
+
 // artifactRowText is what the descriptions say of the row.
 const artifactRowText = "Each artifact is one row: its own fields " +
 	"(kind doc, image or file), latest_version, the number of its newest " +
@@ -219,6 +227,11 @@ type artifactV2 struct {
 	CreatedAt time.Time   `json:"created_at"`
 	// Retired is true only for a retired document. Standing artifacts omit the member.
 	Retired bool `json:"retired,omitempty"`
+	// DeletedAt and DeletedBy are a deleted document's mark (model.Artifact's), on the row of a
+	// list asked include_deleted=true and of a reference read that names the document; absent on
+	// a live document.
+	DeletedAt *time.Time   `json:"deleted_at,omitempty"`
+	DeletedBy *model.Actor `json:"deleted_by,omitempty"`
 	// LatestVersion, LatestVersionAt and LatestVersionSize are the number of the artifact's newest
 	// version, when it was written and how many bytes it stores (model.Version's Size), each null
 	// for an artifact with none and the size null for a version that records none; VersionCount
@@ -273,7 +286,8 @@ func newArtifactV2(artifact model.Artifact) artifactV2 {
 		ID: artifact.ID, IssueKey: artifact.IssueKey, Project: artifact.Project, SessionID: artifact.SessionID,
 		RefKey: artifact.RefKey, Slug: artifact.Slug, Name: artifact.Name, Kind: artifact.Kind,
 		Primary: artifact.Primary, Role: artifact.Role, CreatedBy: artifact.CreatedBy, CreatedAt: artifact.CreatedAt,
-		Retired: artifact.Retired, VersionCount: len(artifact.Versions),
+		Retired: artifact.Retired, DeletedAt: artifact.DeletedAt, DeletedBy: artifact.DeletedBy,
+		VersionCount: len(artifact.Versions),
 	}
 	for index := range artifact.Versions {
 		version := &artifact.Versions[index]
@@ -289,10 +303,12 @@ func newArtifactV2(artifact model.Artifact) artifactV2 {
 
 // artifactRowsV2 is artifacts, each read with its details, as rows, include's members on each
 // document, and the trees of every approval's reason and every markdown for a caller that asked
-// for them. at(index) is the place of each row in the answer, by which a read at a cut names what
-// it leaves out of include's members. At a cut a document's text and blocks are those of its
-// newest version then, read as GET /api/v1/artifacts/{id}/text and the /api/v1 block routes read
-// them at a cut (documentText, artifactBlocksAtTheCut), and the live document is not read.
+// for them. A deleted document, which only a list asked include_deleted=true answers, carries its
+// mark and no text and no blocks: a reader of its text is refused (loadArtifactForRequest).
+// at(index) is the place of each row in the answer, by which a read at a cut names what it leaves
+// out of include's members. At a cut a document's text and blocks are those of its newest version
+// then, read as GET /api/v1/artifacts/{id}/text and the /api/v1 block routes read them at a cut
+// (documentText, artifactBlocksAtTheCut), and the live document is not read.
 func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts []model.Artifact, include artifactV2Include,
 	at func(index int) string) ([]artifactV2, error) {
 	_, atCut := asof.CutFrom(ctx)
@@ -300,7 +316,7 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 	for index := range artifacts {
 		row := &rows[index]
 		*row = newArtifactV2(artifacts[index])
-		if row.Kind != "doc" {
+		if row.Kind != "doc" || row.DeletedAt != nil {
 			continue
 		}
 		switch {
@@ -356,6 +372,8 @@ type artifactListV2Query struct {
 	pageQuery
 	// Slug keeps the artifacts at this slug and the standing documents of this exact file name.
 	Slug string `query:"slug"`
+	// IncludeDeleted lists the issue's deleted documents too, each with its mark and no text.
+	IncludeDeleted bool `query:"include_deleted"`
 	// Include adds each document's text (text) and its blocks (blocks), each of which renders
 	// each listed row whole, so a page that names one holds at most includedPageMax (renders).
 	Include []string `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
@@ -369,6 +387,9 @@ type projectArtifactsV2Query struct {
 	// Issue is none for the project's own artifacts, which no issue holds, or one issue's key.
 	Issue queryFilter[string] `query:"issue"`
 	Slug  string              `query:"slug"`
+	// IncludeDeleted lists the deleted documents too, each with its mark and no text; it may be
+	// given beside issue.
+	IncludeDeleted bool `query:"include_deleted"`
 	// Include adds each document's text (text) and its blocks (blocks), each of which renders
 	// each listed row whole, so a page that names one holds at most includedPageMax (renders).
 	Include []string `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
@@ -417,11 +438,20 @@ func (list *artifactList) bySlugOrStanding(slug string) {
 	list.where("(slug = " + placeholder + " or (kind = 'doc' and name = " + placeholder + " and " + standing + "))")
 }
 
+// live leaves out every document its delete marked, which an owner's list does unless it is
+// asked include_deleted=true: an anti-join on the document's row of artifact_deletions, which the
+// count of the list, which joins no mark, reads as the page does. At a cut the mark is the one
+// each document held then (the artifact_deletions shadow).
+func (list *artifactList) live() {
+	list.where("not exists (select 1 from artifact_deletions d where d.artifact_id = artifacts.id and d.deleted_at is not null)")
+}
+
 // answerArtifactList answers one page of the artifacts list holds, oldest first, as artifact rows
-// with include's members, and the count of them all. At a cut the statements read the artifacts
-// shadow, so a document removed after the cut is neither listed nor counted, and each row leaves
-// out what the records at the cut do not give of its approval (approvalsAtTheCut) and of its
-// blocks (artifactRowsV2), as the /api/v1 lists and block routes at a cut leave them out.
+// with include's members, and the count of them all. At a cut the statements read the artifacts,
+// retirement and deletion shadows, so a document deleted after the cut is listed and counted as
+// it stood then; one an earlier build removed kept no row. Each row leaves out what the records
+// at the cut do not give of its approval (approvalsAtTheCut) and of its blocks (artifactRowsV2),
+// as the /api/v1 lists and block routes at a cut leave them out.
 func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list artifactList, query pageQuery, include []string) {
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	clause := strings.Join(list.conditions, " and ")
@@ -433,7 +463,7 @@ func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list
 	limit, offset := list.argument(query.Limit), list.argument(query.Offset)
 	rows, err := pool.Query(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts where `+clause+`
+		from artifacts`+docs.ArtifactDeletionJoin+` where `+clause+`
 		order by created_at, id limit `+limit+` offset `+offset, list.arguments...)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the artifacts: %w", err))
@@ -457,11 +487,16 @@ func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list
 	WriteJSON(w, http.StatusOK, newPage(items, total, query))
 }
 
-// requireArtifactV2 answers whether the artifact id names exists, and where it does not writes 404
-// ARTIFACT_NOT_FOUND (requireHeldV2).
+// requireArtifactV2 answers whether the artifact id names exists and is no deleted document, and
+// where it does not writes 404 ARTIFACT_NOT_FOUND, or 410 ARTIFACT_DELETED for a document its
+// delete marked (loadLiveArtifactRowByID): each route that holds its path's artifact to it reads or
+// writes the document itself.
 func (s *server) requireArtifactV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "artifact", `select exists (select 1 from artifacts where id = $1)`,
-		errorf(apicode.ArtifactNotFound, "artifact not found"))
+	if _, err := loadLiveArtifactRowByID(r.Context(), s.deps.Store.Pool, id); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	return true
 }
 
 // agentArtifactListAuthority is the authority of GET /api/v2/agents/{session_id}/artifacts's list
@@ -502,10 +537,11 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // listIssueArtifactsV2 answers GET /api/v2/issues/{key}/artifacts: an issue's artifacts, as GET
-// /api/v1/issues/{key}/artifacts lists them, filtered as its slug reads resolve one. At a cut it
-// lists them as that list and the slug reads read them at the cut (answerArtifactList), an issue
-// made after the cut being 404 ISSUE_NOT_FOUND (requireIssueV2); include=text is refused before
-// the handler runs (refuseCutElements).
+// /api/v1/issues/{key}/artifacts lists them, filtered as its slug reads resolve one, a deleted
+// document left out unless the query asks include_deleted=true. At a cut it lists them as that
+// list and the slug reads read them at the cut (answerArtifactList), an issue made after the cut
+// being 404 ISSUE_NOT_FOUND (requireIssueV2); include=text is refused before the handler runs
+// (refuseCutElements).
 func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
 	w.Header().Add("Vary", contracts.DispatchAsksHeader)
@@ -520,16 +556,20 @@ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	var list artifactList
 	list.where("issue_key = " + list.argument(key))
 	list.bySlugOrStanding(query.Slug)
+	if !query.IncludeDeleted {
+		list.live()
+	}
 	s.answerArtifactList(w, r, list, query.pageQuery, query.Include)
 }
 
 // listProjectArtifactsV2 answers GET /api/v2/projects/{key}/artifacts: a project's artifacts, as
 // GET /api/v1/projects/{key}/artifacts lists them, issue=none in place of unlinked=true, and slug=
 // filtered as its slug reads resolve one, but over every owner the list holds: with issue=none the
-// project's own, as those reads, and without issue= each of its issues' too. At a cut it lists them
-// as that list and the slug reads read them at the cut (answerArtifactList), a project made after
-// the cut being 404 PROJECT_NOT_FOUND; include=text and issue=<key> are refused before the handler
-// runs (refuseCutElements).
+// project's own, as those reads, and without issue= each of its issues' too. A deleted document
+// is left out unless the query asks include_deleted=true. At a cut it lists them as that list and
+// the slug reads read them at the cut (answerArtifactList), a project made after the cut being
+// 404 PROJECT_NOT_FOUND; include=text and issue=<key> are refused before the handler runs
+// (refuseCutElements).
 func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
 	w.Header().Add("Vary", contracts.DispatchAsksHeader)
@@ -552,23 +592,28 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 		list.where("issue_key = " + list.argument(query.Issue.Value))
 	}
 	list.bySlugOrStanding(query.Slug)
+	if !query.IncludeDeleted {
+		list.live()
+	}
 	s.answerArtifactList(w, r, list, query.pageQuery, query.Include)
 }
 
 // getArtifactV2 answers GET /api/v2/artifacts/{id}: one artifact by id, as GET
-// /api/v1/artifacts/{id} reads it (loadArtifact), with what include= adds in place of the /text and
-// /blocks reads. At a cut it reads the artifact as GET /api/v1/artifacts/{id} reads it at the cut,
-// an artifact made or removed after the cut being 404 ARTIFACT_NOT_FOUND, leaving out what the
-// records at the cut do not give of its approval (approvalAtTheCut), and include= adds the text
-// and the blocks of the document's newest version then (artifactRowsV2), as GET
-// /api/v1/artifacts/{id}/text?blocks=true answers them at the cut.
+// /api/v1/artifacts/{id} reads it (loadArtifactForRequest, which refuses a deleted document), with
+// what include= adds in place of the /text and /blocks reads. At a cut it reads the artifact as
+// GET /api/v1/artifacts/{id} reads it at the cut: an artifact made after the cut, or removed by an
+// earlier build that kept no row, is 404 ARTIFACT_NOT_FOUND; the deletion mark at the cut decides
+// whether it is 410 ARTIFACT_DELETED. It leaves out what the records at the cut do not give of its
+// approval (approvalAtTheCut), and include= adds the text and the blocks of the document's newest
+// version then (artifactRowsV2), as GET /api/v1/artifacts/{id}/text?blocks=true answers them at
+// the cut.
 func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
 	w.Header().Add("Vary", contracts.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -665,7 +710,7 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	artifact, _, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
+	artifact, _, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, readsDeleted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -709,7 +754,7 @@ func (s *server) createArtifactAskV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	owner, ok := s.documentOwnerForHandler(w, r)
+	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
 	if !ok {
 		return
 	}
@@ -733,7 +778,7 @@ func (s *server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) 
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	artifact, err := loadLiveArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -785,7 +830,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
+	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, readsDeleted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -817,7 +862,7 @@ func (s *server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	owner, ok := s.documentOwnerForHandler(w, r)
+	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
 	if !ok {
 		return
 	}
@@ -1041,7 +1086,7 @@ func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx, pool := r.Context(), s.deps.Store.Pool
-	artifact, err := loadArtifactRowByID(ctx, pool, r.PathValue("id"))
+	artifact, err := loadLiveArtifactRowByID(ctx, pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1106,7 +1151,7 @@ func (s *server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

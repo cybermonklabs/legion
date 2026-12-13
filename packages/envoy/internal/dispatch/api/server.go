@@ -156,16 +156,12 @@ type Deps struct {
 	// fetches one project twice at once. The source row, not this sharing, orders every process's
 	// writes (architecture.Importer).
 	Architecture *architecture.Importer
-	// Renames is the rename pairs the boot read (store.ReadRepoRenames). The results routes name
-	// a check's repository by its canonical name under them, and GET /api/v1/issues/resolve finds
-	// a link stored under either name of a pair. The zero value holds no pairs.
-	Renames refs.Renames
 	// Attributor attributes the pull requests a results read or a recorded result reads through
 	// for (delivery.Attributor.ReadThroughCommitPulls), owes the merge window the reads of the
 	// pull requests whose links an issue write changes (delivery.Attributor.QueueLinkedReads), and
 	// marks their head rows after the write (delivery.Attributor.LeaveLinkedHeadsUnread). NewDeps
-	// builds it of Renames and MergeWindowRepos, so it attributes by the same pairs renamedRepo and
-	// resolveIssueRef read, and owes the merge window the reads the process's own Attributor does.
+	// builds it of MergeWindowRepos, so it owes the merge window the reads the process's own
+	// Attributor does.
 	Attributor *delivery.Attributor
 	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
 	// names them, and none where it does not run; MergeWindowQueueCaps is each one's configured cap
@@ -454,9 +450,6 @@ type DepsInput struct {
 	TestModels               map[string]reviewer.Model
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
-	// Renames is the rename pairs the boot read; see Deps.Renames. The zero value holds none.
-	// NewDeps builds Deps.Attributor of them.
-	Renames refs.Renames
 	// MergeWindowRepos is the repositories the merge window runs for, as the boot reads
 	// DISPATCH_MERGE_WINDOW_REPOS, and none where the window does not run (cmd/dispatch's main):
 	// Deps.Attributor owes the window a read of an open pull request of one of them whose link an
@@ -626,8 +619,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
 		GitHub:                   github,
 		Architecture:             architecture.NewImporter(input.Store, github, input.Events),
-		Renames:                  input.Renames,
-		Attributor:               delivery.NewAttributor(input.Renames).WithMergeWindow(input.MergeWindowRepos),
+		Attributor:               delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
 		MergeWindowRepos:         input.MergeWindowRepos,
 		MergeWindowQueueCaps:     input.MergeWindowQueueCaps,
 		ConflictWorker:           input.ConflictWorker,
@@ -1573,14 +1565,15 @@ func parseQueryInt(query url.Values, field string, min, max int) (value int, pre
 // parseQueryBool reads one query parameter as true or false, as parseQueryInt reads one as an
 // integer: present is false when the request carried no value the route reads, and a value that
 // is neither "true" nor "false" is present with valid false, so each route writes its own code
-// and message around it. Three handlers read such a parameter, in two ways: search's
+// and message around it. Four handlers read such a parameter, in three ways: search's
 // ?keywords_only= (GET /api/v1/search and GET /api/v1/search/results), the ?keywords_only= of GET
-// /api/v1/projects/{key}/related, and the ?planned_or_rated= of GET /api/v1/projects/{key}/plans.
-// Both readings are carried here rather than either being changed: trim cuts the value's
-// surrounding whitespace before it is read, which search does and the related and plans routes do
-// not, and readFirst reads the parameter as url.Values.Get does - the first value, however many
+// /api/v1/projects/{key}/related, the ?planned_or_rated= of GET /api/v1/projects/{key}/plans, and
+// the /api/v1 document lists' ?include_deleted= (includeDeletedQuery). Every reading is carried
+// here rather than one being changed to match another: trim cuts the value's surrounding
+// whitespace before it is read, which search does and the related, plans and document-list routes
+// do not; readFirst reads the parameter as url.Values.Get does - the first value, however many
 // were sent, and a blank one as no value at all - which the related and plans routes do where
-// search refuses a repeated or a blank one.
+// search and the document-list routes refuse a repeated or a blank one.
 func parseQueryBool(query url.Values, field string, trim, readFirst bool) (value, present, valid bool) {
 	values, ok := query[field]
 	if !ok {

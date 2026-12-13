@@ -95,7 +95,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Otherwise ci_check leaves it an ordinary check. CI reads every open head, or the newest merged final head if none is open. " +
 			"ci_repo restricts bases, required heads and CI reads to that repository, and every check class to that repository's actual heads or branches, " +
 			"including the merge required on a branch and the current deploy of a production or graph check. " +
-			"Names compare without case, trim one trailing .git and apply known renames. " +
+			"Names compare without case and trim one trailing .git. " +
 			"A result of another repository never counts, even at the same SHA. Missing applicable heads or invalid nonempty scope " +
 			"do not fall back to the issue's repository. Without ci_repo, all applicable repositories participate in bases, required heads and CI reads, and a blank " +
 			"ci_repo retains all unscoped required-head obligations. Ordinary checks derive no CI result. An unordered merged set gives read_failed. " +
