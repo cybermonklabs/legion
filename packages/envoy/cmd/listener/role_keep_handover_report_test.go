@@ -255,17 +255,34 @@ func (r *reportRig) pausedBeforeItEnded(t *testing.T, ended <-chan struct{}) boo
 // walk that forwarded it does.
 func (r *reportRig) moveCursorPastTheCopy(t *testing.T) {
 	t.Helper()
+	r.writeCursor(t, func(bus.KeptRoleCursor) bus.KeptRoleCursor { return bus.KeptRoleCursor{Kept: r.kept.sequence} })
+}
+
+// leaveForwardClaim writes the role's drain cursor as a walk leaves it whose forward of the rig's
+// copy failed while the stream may hold that forward (roleKeepLaneCursor.release): the next walk
+// takes the copy over as one whose forward may have reached the holder.
+func (r *reportRig) leaveForwardClaim(t *testing.T) {
+	t.Helper()
+	r.writeCursor(t, func(c bus.KeptRoleCursor) bus.KeptRoleCursor {
+		return bus.KeptRoleCursor{Kept: c.Kept, ForwardUnconfirmed: r.kept.sequence}
+	})
+}
+
+// writeCursor replaces the role's drain cursor with what next makes of the one the stream holds.
+func (r *reportRig) writeCursor(t *testing.T, next func(bus.KeptRoleCursor) bus.KeptRoleCursor) {
+	t.Helper()
 	ctx := testwait.Context(t)
 	stored, err := r.harness.client.ReadKeptRoleCursor(ctx, r.role)
 	if err != nil {
 		t.Fatalf("read role %s's drain cursor: %v", r.role, err)
 	}
-	body, err := json.Marshal(bus.KeptRoleCursor{Kept: r.kept.sequence})
+	cursor := next(stored.Cursor)
+	body, err := json.Marshal(cursor)
 	if err != nil {
 		t.Fatalf("encode role %s's drain cursor: %v", r.role, err)
 	}
 	if _, err := r.harness.client.PublishCursorAt(ctx, bus.KeptRoleCursorSubject(r.role), body, stored.Sequence); err != nil {
-		t.Fatalf("move role %s's drain cursor past the copy at %d: %v", r.role, r.kept.sequence, err)
+		t.Fatalf("write role %s's drain cursor %+v: %v", r.role, cursor, err)
 	}
 }
 
@@ -427,6 +444,11 @@ func TestAHandoverReportsAnActiveWalkFailureAtShutdown(t *testing.T) {
 			err        error
 			connection bool
 			cancelled  bool
+			// unconfirmed is a walk that leaves the copy forward-unconfirmed: its own forward's send
+			// went unanswered (bus.ErrUnacknowledged), so the stream may hold it, or it took over
+			// a forward claim (forwardClaimed) and its forward failed.
+			unconfirmed    bool
+			forwardClaimed bool
 		}{
 			{name: "grant_refused", err: bus.ErrPublishDenied},
 			{name: "other_failure", err: errors.New("forward service refused this message")},
@@ -435,6 +457,9 @@ func TestAHandoverReportsAnActiveWalkFailureAtShutdown(t *testing.T) {
 			{name: "cancelled", err: context.Canceled, cancelled: true},
 			{name: "reconnecting_with_cancellation", err: errors.Join(bus.ErrReconnecting, context.Canceled), connection: true},
 			{name: "grant_refused_with_cancellation", err: errors.Join(bus.ErrPublishDenied, context.Canceled)},
+			{name: "grant_refused_with_reconnect", err: errors.Join(bus.ErrPublishDenied, bus.ErrReconnecting)},
+			{name: "lost_after_it_may_have_stored", err: errors.Join(bus.ErrUnacknowledged, bus.ErrRequestLostWithConnection), unconfirmed: true},
+			{name: "taken_over_forward_claim", err: bus.ErrReconnecting, unconfirmed: true, forwardClaimed: true},
 		} {
 			t.Run(start.name+"/"+row.name, func(t *testing.T) {
 				t.Parallel()
@@ -443,6 +468,9 @@ func TestAHandoverReportsAnActiveWalkFailureAtShutdown(t *testing.T) {
 					held.forward(attempt)
 					return row.err
 				})
+				if row.forwardClaimed {
+					rig.leaveForwardClaim(t)
+				}
 				ended, shutdown := start.run(t, rig)
 				testwait.Receive(t, "the handover's forward to start before shutdown", held.made)
 				shutdown()
@@ -450,6 +478,8 @@ func TestAHandoverReportsAnActiveWalkFailureAtShutdown(t *testing.T) {
 				testwait.Receive(t, "the handover to report the active walk and return", ended)
 
 				switch {
+				case row.unconfirmed:
+					rig.requireErrorLine(t, reportedError{unconfirmed: true, connection: true})
 				case row.connection:
 					rig.requireNoErrorLine(t, "the independent connection failure of the active walk at shutdown")
 					rig.requireShutdownLine(t, walkLine)
