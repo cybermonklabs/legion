@@ -423,7 +423,7 @@ func costShapeName(shape string) string {
 // newest event. Every tick reads the events after its build's cursor, and a process's first one
 // starts that cursor no later than the horizon the backfill recorded, so a tick after the
 // documents drain can still mark the corpus's own documents owed and index them again, which would
-// write a node inside a measured window, or after the run has taken the store off the corpus.
+// write a node inside a measured window.
 func costBlockIndexDrained(t *testing.T, arm *costArm, within time.Duration) {
 	t.Helper()
 	owedRead := `select count(*) from document_block_versions where version is null`

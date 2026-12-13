@@ -246,38 +246,6 @@ func projectStatementSites(s sourcetest.Statement, users map[string][]string) []
 	return []string{s.Site()}
 }
 
-// constantUsers is, for each named package-level value, each function of its package whose body
-// names it.
-func constantUsers(t *testing.T, names map[string]bool, fixtures ...[]sourcetest.Source) map[string][]string {
-	t.Helper()
-	users := map[string][]string{}
-	var sources []sourcetest.Source
-	if len(fixtures) != 0 {
-		sources = fixtures[0]
-	} else {
-		sources = sourceFacts(t).sources
-	}
-	for _, source := range sources {
-		path := ruleProjectPath(source.Path)
-		dir := filepath.ToSlash(filepath.Dir(path))
-		for _, decl := range source.File.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			named := map[string]bool{}
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				if id, ok := n.(*ast.Ident); ok && names[dir+" "+id.Name] && !named[id.Name] {
-					named[id.Name] = true
-					users[dir+" "+id.Name] = append(users[dir+" "+id.Name], path+" "+fn.Name.Name)
-				}
-				return true
-			})
-		}
-	}
-	return users
-}
-
 func everyLockTimeoutWriterIsListed(t *testing.T, _ *ruleProjectInventory) {
 	projectControl(t, "setsLockTimeout", func(s sourcetest.Statement) []string {
 		var p []string
@@ -298,7 +266,7 @@ func everyLockTimeoutWriterIsListed(t *testing.T, _ *ruleProjectInventory) {
 			}
 		}
 	}
-	users := constantUsers(t, names)
+	users := constantUsers(t, names, sourceFacts(t).sources)
 	seen := map[string]bool{}
 	var problems []string
 	for _, s := range writers {
@@ -337,6 +305,9 @@ func projectSourceColumns(t *testing.T, i *ruleProjectInventory) map[string]map[
 func skipSourceProblems(s sourcetest.Statement, sources map[string]map[string]bool) []string {
 	if !strings.Contains(strings.ToLower(s.SQL), "skip locked") {
 		return nil
+	}
+	if reviewed, problems := goingNodeSkipSourceProblems(s); reviewed {
+		return problems
 	}
 	tree, err := sourcetest.ParseSQL(s.SQL)
 	if err != nil {
@@ -388,7 +359,7 @@ func skipSourceProblems(s sourcetest.Statement, sources map[string]map[string]bo
 						problems = append(problems, s.Site()+": FOR UPDATE SKIP LOCKED of lookup source "+table)
 					}
 				} else if strength == pg.LockClauseStrength_LCS_FORNOKEYUPDATE && !(s.Path == "internal/dispatch/store/ownerlock.go" && s.Value == "ownerLockTry") {
-					problems = append(problems, s.Site()+": a second source skip conflicts with a lookup's above-READ-COMMITTED FOR SHARE hold on "+table+"; only ownerLockTry is reviewed")
+					problems = append(problems, s.Site()+": source skip conflicts with a lookup's above-READ-COMMITTED FOR SHARE hold on "+table+" outside the reviewed owner/going try-lock consumers")
 				}
 			}
 		}
@@ -554,7 +525,7 @@ var copyReaderReasons = map[string]string{
 }
 
 // Evaluate the real helpers rather than treating their alias arguments as SQL row values.
-func requestSQLConstants(t *testing.T, graph *lockGraph) map[string]string {
+func requestSQLConstants(t *testing.T, graph *lockGraph, sourceBuilders ...map[string]sourcetest.StringBuilder) map[string]string {
 	t.Helper()
 	builders0 := map[string]func() string{
 		"access.VisibleProjectsSQL": access.VisibleProjectsSQL,
@@ -582,6 +553,25 @@ func requestSQLConstants(t *testing.T, graph *lockGraph) map[string]string {
 		"store.PersonSeesProjectSQL":  store.PersonSeesProjectSQL,
 		"graphstore.CurrentTupleRead": graphstore.CurrentTupleRead,
 	}
+	for _, into := range sourceBuilders {
+		bind := func(name string, resolve func(...string) string) {
+			if err := sourcetest.BindStringBuilder(into, name, resolve); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, build := range builders0 {
+			bind(name, func(...string) string { return build() })
+		}
+		for name, build := range builders1 {
+			bind(name, func(args ...string) string { return build(args[0]) })
+		}
+		for name, build := range builders2 {
+			bind(name, func(args ...string) string { return build(args[0], args[1]) })
+		}
+		for name, build := range builders3 {
+			bind(name, func(args ...string) string { return build(args[0], args[1], args[2]) })
+		}
+	}
 	// These are the executable alternatives selected by readPriorities and issue listings,
 	// including every fast-path inherited read; expanding only literals loses predicates and joins.
 	seeds := map[string]string{
@@ -600,6 +590,28 @@ func requestSQLConstants(t *testing.T, graph *lockGraph) map[string]string {
 		"model.DeliveryClaimLapseInterval":   model.DeliveryClaimLapseInterval,
 		"refs.IssuePriorityTerms":            refs.IssuePriorityTerms,
 		"refs.IssuePriorityJoin":             refs.IssuePriorityJoin,
+		"api.goingRunStateOf":                goingRunStateOf,
+		"api.searchBM25ReadPlanSettings":     searchBM25ReadPlanSettings,
+		"api.searchBM25ReadPlanReset":        searchBM25ReadPlanReset,
+		"api.issueRowsStatement":             issueRowsStatement,
+		"api.eventAdvancesAtEvents":          eventAdvancesAtEvents,
+		"api.relatedOtherProjectsSQL":        relatedOtherProjectsSQL,
+		"api.personPageShownQuery":           personPageShownQuery,
+		"api.personNodesQuery":               personNodesQuery,
+		"api.lensesOnNodeQuery":              lensesOnNodeQuery,
+		"api.lensesByIDQuery":                lensesByIDQuery,
+		"api.lensFindingsQuery":              lensFindingsQuery,
+		"api.treeIssuesQuery":                treeIssuesQuery,
+		"api.aliasedVerificationRole":        aliasedVerificationRole,
+		"api.aliasedPlanRole":                aliasedPlanRole,
+		"api.verificationRolePredicate":      verificationRolePredicate,
+		"api.storedGoneQuery":                storedGoneQuery,
+		"api.goneNodeUnderIssueQuery":        goneNodeUnderIssueQuery,
+		"api.issueProposedQuery":             issueProposedQuery,
+		"api.gateReviewsStatement":           gateReviewsStatement,
+		"api.gateVersionsStatement":          gateVersionsStatement,
+		"asof.AsksWordingUnknownStatement":   asof.AsksWordingUnknownStatement,
+		"graphstore.TerminalFrameNamesSQL":   graphstore.TerminalFrameNamesSQL,
 	}
 	registryKinds := discoverMapLiteralStringKeys(t, graph, "/internal/dispatch/refs/visibility.go", "nodeRegistry")
 	if !slices.Equal(registryKinds, refs.VisibilityKinds()) {
@@ -2366,7 +2378,7 @@ func guardedRequestSQLArguments(g *lockGraph, caller *lockFunction, call *ast.Ca
 	return choices, nil
 }
 
-func requestSQLInputSets(t *testing.T, g *lockGraph, reached map[*lockFunction]bool, fn *lockFunction, constants map[string]string, builders map[string]sourcetest.StringBuilder) []map[string]string {
+func requestSQLInputSets(t *testing.T, g *lockGraph, reached map[*lockFunction]bool, fn *lockFunction, constants map[string]string, builders map[string]sourcetest.StringBuilder) []any {
 	t.Helper()
 	var parameter string
 	switch fn {
@@ -2377,7 +2389,7 @@ func requestSQLInputSets(t *testing.T, g *lockGraph, reached map[*lockFunction]b
 	case g.named["refs.itemPrefixCandidates"], g.named["refs.itemShortIDCandidates"]:
 		parameter = "kind"
 	default:
-		return []map[string]string{nil}
+		return []any{nil}
 	}
 	parameterIndex := -1
 	for _, declaration := range fn.source.File.Decls {
@@ -2398,7 +2410,7 @@ func requestSQLInputSets(t *testing.T, g *lockGraph, reached map[*lockFunction]b
 	if parameterIndex < 0 {
 		t.Fatalf("%s: SQL input parameter %s no longer matches its declaration", fn.name, parameter)
 	}
-	var inputs []map[string]string
+	var inputs []any
 	seen := map[string]bool{}
 	for caller := range reached {
 		for _, call := range ownCalls(caller) {
@@ -2424,9 +2436,81 @@ func requestSQLInputSets(t *testing.T, g *lockGraph, reached map[*lockFunction]b
 	}
 	if len(inputs) == 0 {
 		t.Errorf("%s: no source-derived caller SQL inputs assembled", fn.name)
-		return []map[string]string{nil}
+		return []any{nil}
 	}
 	t.Logf("bound %d exact caller SQL input tuples for %s", len(inputs), fn.name)
+	return inputs
+}
+
+func requestSQLCallerInputs(g *lockGraph, reached map[*lockFunction]bool, constants map[string]string, builders map[string]sourcetest.StringBuilder) func(*lockFunction) []any {
+	type sendingCall struct {
+		caller *lockFunction
+		call   *ast.CallExpr
+	}
+	callers := map[*lockFunction][]sendingCall{}
+	for caller := range reached {
+		for _, call := range ownCalls(caller) {
+			for _, callee := range g.callees(call) {
+				if reached[callee] {
+					callers[callee] = append(callers[callee], sendingCall{caller, call})
+				}
+			}
+		}
+	}
+	declarations := map[*lockFunction]*ast.FuncDecl{}
+	for fn := range reached {
+		for _, declared := range fn.source.File.Decls {
+			if declaration, ok := declared.(*ast.FuncDecl); ok && declaration.Body == fn.body {
+				declarations[fn] = declaration
+				break
+			}
+		}
+	}
+	memo := map[*lockFunction][]any{}
+	active := map[*lockFunction]bool{}
+	var inputs func(*lockFunction) []any
+	inputs = func(fn *lockFunction) []any {
+		if bound, found := memo[fn]; found {
+			return bound
+		}
+		if active[fn] {
+			return []any{nil}
+		}
+		active[fn] = true
+		var bound []any
+		if declaration := declarations[fn]; declaration != nil {
+			for _, send := range callers[fn] {
+				for _, input := range sourcetest.SQLCallInputsWithFlow(send.caller.body, send.caller.pkg, constants, builders, g.info, send.call, declaration, inputs(send.caller)...) {
+					bound = append(bound, input)
+				}
+			}
+		} else {
+			for closure, literal := range g.literals {
+				if literal != fn {
+					continue
+				}
+				var parent *lockFunction
+				for candidate := range reached {
+					if candidate != fn && candidate.body.Pos() < closure.Pos() && closure.End() < candidate.body.End() &&
+						(parent == nil || candidate.body.End()-candidate.body.Pos() < parent.body.End()-parent.body.Pos()) {
+						parent = candidate
+					}
+				}
+				if parent != nil {
+					for _, input := range sourcetest.SQLCapturedInputsWithFlow(parent.body, parent.pkg, constants, builders, g.info, closure, inputs(parent)...) {
+						bound = append(bound, input)
+					}
+				}
+				break
+			}
+		}
+		delete(active, fn)
+		if len(bound) == 0 {
+			bound = []any{nil}
+		}
+		memo[fn] = bound
+		return bound
+	}
 	return inputs
 }
 
@@ -2475,8 +2559,8 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 		projectPassingControl(t, name, judge)
 	}
 	g := copyLockGraph(t)
-	constants := requestSQLConstants(t, g)
-	builders := sourcetest.StringBuilders(g.sources)
+	builders := sourcetest.StringBuilders(g.sources, g.info)
+	constants := requestSQLConstants(t, g, builders)
 	forwarders, forwardedParams := sourcetest.SQLForwardingExecutors(g.sources, g.info)
 	priorityPages, priorityPageSend := priorityPageConsumerCandidates(t, g, constants, forwarders)
 	listingsV1, listingSendV1 := listingConsumerCandidates(t, g, 1, listingTextsV1)
@@ -2532,6 +2616,7 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 		t.Logf("reviewed inherited consumer %s requires %s: %s", name, review.gate, review.reason)
 	}
 	reached := projectRequestFunctions(t, g)
+	var callerInputs func(*lockFunction) []any
 	checked := 0
 	for fn := range reached {
 		path := ruleProjectPath(fn.source.Path)
@@ -2549,45 +2634,72 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 		if fn.pkg == "api" && name == "readPriorities" {
 			candidates = priorityConsumerCandidates(t, fn, g, constants, builders)
 		} else {
-			for _, inputs := range requestSQLInputSets(t, g, reached, fn, constants, builders) {
-				for _, candidate := range sourcetest.SQLCandidatesWithFlow(fn.body, fn.pkg, constants, builders, g.info, forwarders, forwardedParams[fn.body], inputs) {
-					if candidate.Err != nil && candidate.Call != nil && candidate.Arg != nil {
-						argText := types.ExprString(candidate.Arg)
-						errText := candidate.Err.Error()
-						bound := false
-						for index, site := range boundSites {
-							if site.path == "internal/dispatch/api/priority_page.go" && candidate.Call != priorityPageSend ||
-								site.path == "internal/dispatch/api/issue_queries.go" && candidate.Call != listingSendV1 ||
-								site.path == "internal/dispatch/api/v2_issues.go" && candidate.Call != listingSendV2 {
-								continue
-							}
-							if site.path == path && site.function == name && site.arg == argText && strings.Contains(errText, site.errContains) {
-								if boundCalls[index] != nil && boundCalls[index] != candidate.Call {
-									t.Errorf("%s %s (%s): more than one executable call matches one bound capture", path, name, site.arg)
-									continue
-								}
-								matchedBound[index] = true
-								boundCalls[index] = candidate.Call
-								for _, captured := range site.candidates {
-									captured.Call, captured.Arg = candidate.Call, candidate.Arg
-									candidates = append(candidates, captured)
-								}
-								bound = true
-								break
-							}
-						}
-						if bound {
+			inputSets := requestSQLInputSets(t, g, reached, fn, constants, builders)
+			flowed := sourcetest.SQLCandidatesWithFlow(fn.body, fn.pkg, constants, builders, g.info, forwarders, forwardedParams[fn.body], inputSets...)
+			hasUnknown := slices.ContainsFunc(flowed, func(candidate sourcetest.SQLCandidate) bool { return candidate.Err != nil })
+			hasBoundSite := slices.ContainsFunc(boundSites, func(site boundCaptureSite) bool { return site.path == path && site.function == name })
+			if hasUnknown && !hasBoundSite && len(inputSets) == 1 && inputSets[0] == nil {
+				if callerInputs == nil {
+					callerInputs = requestSQLCallerInputs(g, reached, constants, builders)
+				}
+				if bound := callerInputs(fn); len(bound) != 1 || bound[0] != nil {
+					flowed = sourcetest.SQLCandidatesWithFlow(fn.body, fn.pkg, constants, builders, g.info, forwarders, forwardedParams[fn.body], bound...)
+				}
+			}
+			for _, candidate := range flowed {
+				if candidate.Family != nil {
+					candidates = append(candidates, requestCopyCandidate{SQLCandidate: candidate})
+					continue
+				}
+				if candidate.Call != nil && candidate.Arg != nil {
+					argText := types.ExprString(candidate.Arg)
+					errText := ""
+					if candidate.Err != nil {
+						errText = candidate.Err.Error()
+					}
+					bound := false
+					for index, site := range boundSites {
+						if site.path == "internal/dispatch/api/priority_page.go" && candidate.Call != priorityPageSend ||
+							site.path == "internal/dispatch/api/issue_queries.go" && candidate.Call != listingSendV1 ||
+							site.path == "internal/dispatch/api/v2_issues.go" && candidate.Call != listingSendV2 {
 							continue
 						}
+						if site.path != path || site.function != name || site.arg != argText ||
+							candidate.Err != nil && (site.errContains == "" || !strings.Contains(errText, site.errContains)) {
+							continue
+						}
+						if boundCalls[index] != nil && boundCalls[index] != candidate.Call {
+							t.Errorf("%s %s (%s): more than one executable call matches one bound capture", path, name, site.arg)
+							continue
+						}
+						matchedBound[index] = true
+						boundCalls[index] = candidate.Call
+						matchedSQL := false
+						for _, captured := range site.candidates {
+							if candidate.Err == nil && (candidate.Family != nil || captured.SQL != candidate.SQL) {
+								continue
+							}
+							captured.Call, captured.Arg = candidate.Call, candidate.Arg
+							candidates = append(candidates, captured)
+							matchedSQL = true
+						}
+						if !matchedSQL {
+							t.Errorf("%s %s (%s): source SQL has no exact compiled-producer capture: %s", path, name, site.arg, candidate.SQL)
+						}
+						bound = matchedSQL
+						break
 					}
-					candidates = append(candidates, requestCopyCandidate{SQLCandidate: candidate})
+					if bound {
+						continue
+					}
 				}
+				candidates = append(candidates, requestCopyCandidate{SQLCandidate: candidate})
 			}
 		}
 		for _, candidate := range candidates {
-			sql := candidate.SQL
-			if candidate.Err != nil {
-				t.Errorf("%s %s: cannot assemble candidate copy read: %v: %s", path, name, candidate.Err, sql)
+			sql, assemblyErr := candidate.AnalysisSQL()
+			if assemblyErr != nil {
+				t.Errorf("%s %s: cannot assemble candidate copy read: %v: %s", path, name, assemblyErr, candidate.SQL)
 				continue
 			}
 			if candidate.Call == nil && candidate.Arg != nil && !sourcetest.NamesColumn(sql) {
@@ -2599,13 +2711,13 @@ func noRequestStatementReadsACopy(t *testing.T, i *ruleProjectInventory) {
 			p, err := sourcetest.CopyReads(sql, class, columns, candidate.inherited)
 			if err != nil {
 				if candidate.Call != nil || candidate.Arg == nil || sourcetest.NamesColumn(sql) {
-					t.Errorf("%s %s: cannot parse candidate copy read: %v: %s", path, name, err, sql)
+					t.Errorf("%s %s: cannot parse candidate copy read: %v: %s", path, name, err, candidate.SQL)
 				}
 				continue
 			}
 			checked++
 			for _, problem := range p {
-				t.Errorf("%s %s: %s: %s", path, name, problem, sql)
+				t.Errorf("%s %s: %s: %s", path, name, problem, candidate.SQL)
 			}
 			if bound, err := asof.Bind(sql, asof.CutAt(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))); err == nil && bound != sql {
 				p, err := sourcetest.CopyReads(bound, class, columns, candidate.inherited)
@@ -3215,50 +3327,6 @@ func everyWriteRunsAtReadCommitted(t *testing.T, _ *ruleProjectInventory) {
 	}
 }
 
-// Arm review rows state the possible node kinds and role, not merely which file is allowed.
-type projectArmReview struct {
-	nodes, role    string
-	project, owner bool
-}
-
-var projectArmReviews = map[string]projectArmReview{
-	"outbox.recordBatch":                        {"person, session, role and page", "system pool", false, true},
-	"outbox.recordFallbackCopies":               {"person/session delivery facts", "system pool", false, true},
-	"asks.queueFollow":                          {"session only", "Follow as owner; PlannedFollow.Queue as request", false, false},
-	"asks.queueActorFollowerNode":               {"session only", "Follow as owner", false, true},
-	"docs.settlementReconciliation.claimCopies": {"none (claims only)", "caller's role", false, false},
-	"docs.issueRestore.writeFacts":              {"person nodes without project or parties; restored tuples and claims", "system-only decisions restore", false, true},
-	"graphcensus.writeRoleBatch":                {"role/page without project", "system pool", false, true},
-	"graphcensus.writeSessionBatch":             {"session without project", "system pool", false, true},
-	"graphstore.QueueAuthored":                  {"person/session without project", "selected by actor", false, false},
-	"graphstore.QueueSessionRecorded":           {"session without project", "owner", false, true},
-}
-
-func armCallProblems(source sourcetest.Source, seen map[string]bool) []string {
-	var p []string
-	for _, decl := range source.File.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok {
-			continue
-		}
-		for _, call := range sourcetest.CallsNames(fn.Body) {
-			if call != "WriteArms" && call != "WriteArmsUncaused" {
-				continue
-			}
-			key := source.File.Name.Name + "." + sourcetest.FunctionName(fn)
-			if seen != nil {
-				seen[key] = true
-			}
-			review, listed := projectArmReviews[key]
-			if !listed {
-				p = append(p, source.Path+" "+key+": unreviewed "+call+" caller: state the node kinds and the statement's role")
-			} else if review.project && !review.owner {
-				p = append(p, key+": project-bearing "+review.nodes+" arms run as "+review.role+", not as owner")
-			}
-		}
-	}
-	return p
-}
 func everyArmCallIsReviewed(t *testing.T, _ *ruleProjectInventory) {
 	fixture := parseRuleProjectFixture(t, "arm_control.go.txt")
 	sourcetest.RequireControl(t, "unlisted qualified and same-package arm calls", armCallProblems(fixture, nil))
@@ -3699,7 +3767,7 @@ func everyGraphNodesWriteKeepsItsTuplesCopies(t *testing.T, inventory *ruleProje
 			}
 		}
 	}
-	users := constantUsers(t, names)
+	users := constantUsers(t, names, sourceFacts(t).sources)
 	for _, statement := range statements {
 		reportProjectProblems(t, graphNodeWriterProblems(statement, projectStatementSites(statement, users)))
 	}
@@ -3944,11 +4012,118 @@ func everyWriterOfAClearedTableHoldsTheOwnerOrRoomLock(t *testing.T, i *ruleProj
 	} // no RLS or lookup, hence no artifact lock
 	fixture := parseRuleProjectFixture(t, "cleared_writer_control.go.txt")
 	sourcetest.RequireControl(t, "FillDocumentSearch without room locks", clearedWriterProblems([]sourcetest.Source{fixture}, nil, tables))
+	t.Run("forwarded_error_flow", testClearedWriterErrorFlow)
 	reportProjectProblems(t, clearedWriterProblems(sourceFacts(t).sources, sourceFacts(t).constants, tables, copyLockGraph(t)))
 	_ = i
 }
 
-type clearedLockState struct{ held, live bool }
+func testClearedWriterErrorFlow(t *testing.T) {
+	t.Helper()
+	for _, control := range []struct {
+		name, wrapper, guard string
+		problems             bool
+	}{
+		{"forwarded error", "_, err := readResult(); return err", "if err := s.check(skip); err != nil { return err }", false},
+		{"checked wrapper", "_, err := readResult(); if err != nil { return err }; return nil", "if err := s.check(skip); err != nil { return err }", false},
+		{"direct return", "return readError()", "if err := s.check(skip); err != nil { return err }", false},
+		{"aliased error", "_, err := readResult(); forwarded := err; return forwarded", "if err := s.check(skip); err != nil { return err }", false},
+		{"declared error", "var value, err = readResult(); _ = value; return err", "if err := s.check(skip); err != nil { return err }", false},
+		{"shadowed error", "_, err := readResult(); { err := probe(); if err != nil { return err } }; return err", "if err := s.check(skip); err != nil { return err }", false},
+		{"inverted guard", "_, err := readResult(); return err", "err := s.check(skip); if nil != err { return err }", false},
+		{"switch guard", "_, err := readResult(); return err", "switch err := s.check(skip); { case err != nil: return err }", false},
+		{"sentinel refusals before lock", "if skip { return refused }; if !skip { err := refused; return err }; _, err := readResult(); return err", "if err := s.check(skip); err != nil { return err }", false},
+		{"reassigned sentinel before lock", "if skip { return reassigned }; _, err := readResult(); return err", "if err := s.check(skip); err != nil { return err }", true},
+		{"address-taken sentinel before lock", "if skip { return exposed }; _, err := readResult(); return err", "if err := s.check(skip); err != nil { return err }", true},
+		{"custom sentinel before lock", "if skip { return customRefusal }; _, err := readResult(); return err", "if err := s.check(skip); err != nil { return err }", true},
+		{"zero sentinel before lock", "if skip { return unset }; _, err := readResult(); return err", "if err := s.check(skip); err != nil { return err }", true},
+		{"field error before lock", "if skip { return service{}.err }; _, err := readResult(); return err", "if err := s.check(skip); err != nil { return err }", true},
+		{"qualified sentinel before lock", "if skip { return errors.Refused }; _, err := readResult(); return err", "if err := s.check(skip); err != nil { return err }", false},
+		{"qualified error before lock", "if skip { return errors.MaybeNil }; _, err := readResult(); return err", "if err := s.check(skip); err != nil { return err }", true},
+		{"stdlib refusals before lock", "if skip { return errors.New(\"refused\") }; if !skip { err := fmt.Errorf(\"refused\"); return err }; _, err := readResult(); return err", "if err := s.check(skip); err != nil { return err }", false},
+		{"ignored wrapper error", "_, _ = readResult(); return nil", "if err := s.check(skip); err != nil { return err }", true},
+		{"ignored caller error", "_, err := readResult(); return err", "_ = s.check(skip)", true},
+		{"overwritten error", "_, err := readResult(); err = probe(); return err", "if err := s.check(skip); err != nil { return err }", true},
+		{"overwritten with nil", "_, err := readResult(); err = nil; return err", "if err := s.check(skip); err != nil { return err }", true},
+		{"overwritten in loop", "_, err := readResult(); for skip { err = probe(); break }; return err", "if err := s.check(skip); err != nil { return err }", true},
+		{"overwritten in range", "_, err := readResult(); for range []bool{skip} { err = probe() }; return err", "if err := s.check(skip); err != nil { return err }", true},
+		{"unbound error", "_, _ = readResult(); var err error; return err", "if err := s.check(skip); err != nil { return err }", true},
+		{"non-nil branch", "_, err := readResult(); return err", "if err := s.check(skip); err == nil { return nil }", true},
+		{"non-nil wrapper branch", "_, err := readResult(); if err != nil { return nil }; return err", "if err := s.check(skip); err != nil { return err }", true},
+		{"nil before lock", "if skip { return nil }; _, err := readResult(); return err", "if err := s.check(skip); err != nil { return err }", true},
+		{"unbound nil before lock", "if skip { var err error; return err }; _, err := readResult(); return err", "if err := s.check(skip); err != nil { return err }", true},
+		{"custom New before lock", "if skip { return New() }; _, err := readResult(); return err", "if err := s.check(skip); err != nil { return err }", true},
+		{"custom Errorf before lock", "if skip { err := Errorf(\"refused\"); return err }; _, err := readResult(); return err", "if err := s.check(skip); err != nil { return err }", true},
+		{"custom New declared before lock", "if skip { var err = New(); return err }; _, err := readResult(); return err", "if err := s.check(skip); err != nil { return err }", true},
+		{"unchecked alternative", "_, err := readResult(); return err", "if err := s.check(skip); err != nil && !skip { return err }", true},
+		{"one unlocked branch", "var err error; if skip { _, err = readResult() } else { err = probe() }; return err", "if err := s.check(skip); err != nil { return err }", true},
+		{"one unlocked callee", "read := readResult; if skip { read = unlockedResult }; _, err := read(); return err", "if err := s.check(skip); err != nil { return err }", true},
+		{"new transaction", "_, err := readResult(); return err", "if err := s.check(skip); err != nil { return err }; _, _ = store.Begin()", true},
+		{"pending error across begin", "_, err := readResult(); return err", "err := s.check(skip); _, _ = store.Begin(); if err != nil { return err }", true},
+		{"committed callback", "_, err := readResult(); return err", "if err := store.BeginFunc(func() error { return s.check(skip) }); err != nil { return err }", true},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			graph := sourceInventoryLockGraph(t, map[string]string{
+				"errors": `package errors
+type failure struct{ text string }
+func (f *failure) Error() string { return f.text }
+func New(text string) error { return &failure{text} }
+var MaybeNil error
+var Refused = New("refused")
+`,
+				"fmt": `package fmt
+import "errors"
+func Errorf(format string, args ...any) error { return errors.New(format) }
+`,
+				"control/store": `package store
+func LockOwnerAndRead() error { return nil }
+func Begin() (int, error) { return 0, nil }
+func BeginFunc(write func() error) error { return write() }
+`,
+				"control/api": `package api
+import ("control/store"; "errors"; "fmt")
+var refusals = []error{errors.New("refused"), fmt.Errorf("refused")}
+var refused, reassigned, exposed = errors.New("refused"), errors.New("refused"), errors.New("refused")
+var exposedAt = &exposed
+var customRefusal = New()
+var unset error
+func reset() { reassigned = nil }
+type service struct{ err error }
+func readResult() (int, error) {
+	if err := store.LockOwnerAndRead(); err != nil { return 0, err }
+	return 1, nil
+}
+func readError() error { _, err := readResult(); return err }
+func unlockedResult() (int, error) { return 0, nil }
+func probe() error { return nil }
+func New() error { return nil }
+func Errorf(format string) error { return nil }
+func (service) check(skip bool) error { ` + control.wrapper + ` }
+func write(sql string) {}
+func run(skip bool) error {
+	s := service{}
+	return func() error {
+		` + control.guard + `
+		write("insert into document_search (artifact_id) values ('document')")
+		return nil
+	}()
+}
+`,
+			}, "control/api")
+			problems := clearedWriterProblems(graph.sources, nil, map[string]bool{"document_search": true}, graph)
+			if got := len(problems) != 0; got != control.problems {
+				t.Errorf("cleared writer problems = %v, want finding=%t", problems, control.problems)
+			}
+		})
+	}
+}
+
+type clearedLockError struct {
+	held, nonNil bool
+}
+type clearedLockState struct {
+	held, live bool
+	errors     map[types.Object]clearedLockError
+}
 type clearedLockKey struct {
 	fn   *lockFunction
 	held bool
@@ -3963,6 +4138,7 @@ type clearedLockWalk struct {
 	result    map[clearedLockKey]bool
 	problems  []string
 	stack     []string
+	sentinels map[types.Object]bool
 }
 
 func clearedWriterProblems(sources []sourcetest.Source, constants map[string]string, tables map[string]bool, graphs ...*lockGraph) []string {
@@ -3970,6 +4146,7 @@ func clearedWriterProblems(sources []sourcetest.Source, constants map[string]str
 	var functions []*lockFunction
 	if len(graphs) > 0 {
 		w.graph = graphs[0]
+		w.sentinels = w.provenSentinels()
 		functions = w.graph.functions
 	} else {
 		for _, source := range sources {
@@ -4044,7 +4221,172 @@ func joinClearedLocks(a, b clearedLockState) clearedLockState {
 	if !b.live {
 		return a
 	}
-	return clearedLockState{held: a.held && b.held, live: true}
+	joined := clearedLockState{held: a.held && b.held, live: true}
+	for object, left := range a.errors {
+		if right, found := b.errors[object]; found {
+			if joined.errors == nil {
+				joined.errors = map[types.Object]clearedLockError{}
+			}
+			joined.errors[object] = clearedLockError{
+				held:   (a.held || left.held || left.nonNil) && (b.held || right.held || right.nonNil),
+				nonNil: left.nonNil && right.nonNil,
+			}
+		}
+	}
+	return joined
+}
+func (state clearedLockState) bindError(object types.Object, value clearedLockError) clearedLockState {
+	if object == nil {
+		return state
+	}
+	state.errors = maps.Clone(state.errors)
+	if state.errors == nil {
+		state.errors = map[types.Object]clearedLockError{}
+	}
+	state.errors[object] = value
+	return state
+}
+func (w *clearedLockWalk) errorObject(value ast.Expr) types.Object {
+	if w.graph == nil {
+		return nil
+	}
+	var object types.Object
+	switch value := ast.Unparen(value).(type) {
+	case *ast.Ident:
+		if value.Name != "_" {
+			object = w.graph.info.ObjectOf(value)
+		}
+	case *ast.SelectorExpr:
+		if w.graph.info.Selections[value] == nil {
+			object = w.graph.info.ObjectOf(value.Sel)
+		}
+	}
+	if object != nil && types.Identical(object.Type(), types.Universe.Lookup("error").Type()) {
+		return object
+	}
+	return nil
+}
+func (w *clearedLockWalk) callReturnsError(call *ast.CallExpr) bool {
+	if w.graph == nil {
+		return false
+	}
+	result := w.graph.info.TypeOf(call)
+	if tuple, ok := result.(*types.Tuple); ok {
+		if tuple.Len() == 0 {
+			return false
+		}
+		result = tuple.At(tuple.Len() - 1).Type()
+	}
+	return result != nil && types.Identical(result, types.Universe.Lookup("error").Type())
+}
+func (w *clearedLockWalk) nonNilError(call *ast.CallExpr) bool {
+	if w.graph == nil {
+		return false
+	}
+	var object types.Object
+	switch fun := ast.Unparen(call.Fun).(type) {
+	case *ast.Ident:
+		object = w.graph.info.Uses[fun]
+	case *ast.SelectorExpr:
+		object = w.graph.info.Uses[fun.Sel]
+	}
+	constructor, ok := object.(*types.Func)
+	if !ok || constructor.Pkg() == nil || constructor.Signature().Recv() != nil {
+		return false
+	}
+	path := constructor.Pkg().Path()
+	return path == "errors" && constructor.Name() == "New" || path == "fmt" && constructor.Name() == "Errorf"
+}
+
+// provenSentinels is every package-level variable the graph's sources initialise with a non-nil
+// constructor call and never assign, range into or take the address of again, so its value is
+// always that error.
+func (w *clearedLockWalk) provenSentinels() map[types.Object]bool {
+	sentinels := map[types.Object]bool{}
+	for _, source := range w.graph.sources {
+		for _, declared := range source.File.Decls {
+			declaration, ok := declared.(*ast.GenDecl)
+			if !ok || declaration.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range declaration.Specs {
+				value := spec.(*ast.ValueSpec)
+				if len(value.Values) != len(value.Names) {
+					continue
+				}
+				for index, name := range value.Names {
+					call, ok := ast.Unparen(value.Values[index]).(*ast.CallExpr)
+					if object := w.graph.info.Defs[name]; ok && object != nil && w.nonNilError(call) {
+						sentinels[object] = true
+					}
+				}
+			}
+		}
+	}
+	for _, source := range w.graph.sources {
+		ast.Inspect(source.File, func(node ast.Node) bool {
+			var targets []ast.Expr
+			switch n := node.(type) {
+			case *ast.AssignStmt:
+				targets = n.Lhs
+			case *ast.RangeStmt:
+				if n.Tok == token.ASSIGN {
+					targets = []ast.Expr{n.Key, n.Value}
+				}
+			case *ast.UnaryExpr:
+				if n.Op == token.AND {
+					targets = []ast.Expr{n.X}
+				}
+			}
+			for _, target := range targets {
+				switch t := ast.Unparen(target).(type) {
+				case *ast.Ident:
+					delete(sentinels, w.graph.info.Uses[t])
+				case *ast.SelectorExpr:
+					delete(sentinels, w.graph.info.Uses[t.Sel])
+				}
+			}
+			return true
+		})
+	}
+	return sentinels
+}
+func (w *clearedLockWalk) errorValue(bound map[types.Object]clearedLockError, value ast.Expr) clearedLockError {
+	object := w.errorObject(value)
+	result := bound[object]
+	result.nonNil = result.nonNil || w.sentinels[object]
+	return result
+}
+func (w *clearedLockWalk) condition(state clearedLockState, condition ast.Expr, truth bool) clearedLockState {
+	switch expr := ast.Unparen(condition).(type) {
+	case *ast.UnaryExpr:
+		if expr.Op == token.NOT {
+			return w.condition(state, expr.X, !truth)
+		}
+	case *ast.BinaryExpr:
+		if expr.Op == token.LAND && truth || expr.Op == token.LOR && !truth {
+			return w.condition(w.condition(state, expr.X, truth), expr.Y, truth)
+		}
+		if expr.Op != token.EQL && expr.Op != token.NEQ {
+			return state
+		}
+		value, other := expr.X, expr.Y
+		if id, ok := ast.Unparen(value).(*ast.Ident); ok && id.Name == "nil" {
+			value, other = other, value
+		}
+		nilValue, ok := ast.Unparen(other).(*ast.Ident)
+		object := w.errorObject(value)
+		if !ok || nilValue.Name != "nil" || object == nil {
+			return state
+		}
+		bound := state.errors[object]
+		bound.nonNil = truth == (expr.Op == token.NEQ)
+		if !bound.nonNil {
+			state.held = state.held || bound.held
+		}
+		return state.bindError(object, bound)
+	}
+	return state
 }
 func (w *clearedLockWalk) statements(fn *lockFunction, list []ast.Stmt, state clearedLockState, returns *[]bool) clearedLockState {
 	for _, statement := range list {
@@ -4057,19 +4399,79 @@ func (w *clearedLockWalk) statements(fn *lockFunction, list []ast.Stmt, state cl
 }
 func (w *clearedLockWalk) statement(fn *lockFunction, node ast.Stmt, state clearedLockState, returns *[]bool) clearedLockState {
 	switch s := node.(type) {
-	case *ast.ReturnStmt:
-		for _, value := range s.Results {
-			state.held = w.expression(fn, value, state.held)
+	case *ast.AssignStmt:
+		prior := state.errors
+		for index, value := range s.Rhs {
+			var onNil bool
+			state, onNil = w.expression(fn, value, state)
+			if state.errors == nil {
+				prior = nil
+			}
+			target := index
+			call, returnsError := ast.Unparen(value).(*ast.CallExpr)
+			returnsError = returnsError && w.callReturnsError(call)
+			if len(s.Rhs) == 1 {
+				target = len(s.Lhs) - 1
+				for _, other := range s.Lhs[:target] {
+					state = state.bindError(w.errorObject(other), clearedLockError{})
+				}
+			}
+			if target >= len(s.Lhs) {
+				continue
+			}
+			bound := w.errorValue(prior, value)
+			if returnsError {
+				bound = clearedLockError{held: onNil}
+				bound.nonNil = w.nonNilError(call)
+			}
+			state = state.bindError(w.errorObject(s.Lhs[target]), bound)
 		}
-		// An explicit error return does not continue the caller's successful write path.
+	case *ast.DeclStmt:
+		for _, spec := range s.Decl.(*ast.GenDecl).Specs {
+			declaration, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for _, name := range declaration.Names {
+				state = state.bindError(w.errorObject(name), clearedLockError{})
+			}
+			for index, value := range declaration.Values {
+				var onNil bool
+				state, onNil = w.expression(fn, value, state)
+				target := index
+				if len(declaration.Values) == 1 {
+					target = len(declaration.Names) - 1
+				}
+				bound := w.errorValue(state.errors, value)
+				if call, ok := ast.Unparen(value).(*ast.CallExpr); ok && w.callReturnsError(call) {
+					bound = clearedLockError{held: onNil}
+					bound.nonNil = w.nonNilError(call)
+				}
+				state = state.bindError(w.errorObject(declaration.Names[target]), bound)
+			}
+		}
+	case *ast.ReturnStmt:
+		onNil := state.held
+		for _, value := range s.Results {
+			state, onNil = w.expression(fn, value, state)
+		}
 		success := len(s.Results) == 0
 		if len(s.Results) > 0 {
-			last := s.Results[len(s.Results)-1]
+			last := ast.Unparen(s.Results[len(s.Results)-1])
 			if id, ok := last.(*ast.Ident); ok && id.Name == "nil" {
 				success = true
-			}
-			if call, ok := last.(*ast.CallExpr); ok && functionLeaf(call.Fun) != "Errorf" && functionLeaf(call.Fun) != "New" {
+			} else if object := w.errorObject(last); object != nil {
+				bound := w.errorValue(state.errors, last)
+				success = !bound.nonNil
+				state.held = state.held || bound.held
+			} else if w.graph != nil && types.Identical(w.graph.info.TypeOf(last), types.Universe.Lookup("error").Type()) {
 				success = true
+			}
+			if call, ok := last.(*ast.CallExpr); ok {
+				success = !w.nonNilError(call)
+				if success {
+					state.held = onNil
+				}
 			}
 		}
 		if success {
@@ -4082,16 +4484,19 @@ func (w *clearedLockWalk) statement(fn *lockFunction, node ast.Stmt, state clear
 		if s.Init != nil {
 			state = w.statement(fn, s.Init, state, returns)
 		}
-		state.held = w.expression(fn, s.Cond, state.held)
-		yes := w.statements(fn, s.Body.List, state, returns)
-		no := state
+		state, _ = w.expression(fn, s.Cond, state)
+		yes := w.statements(fn, s.Body.List, w.condition(state, s.Cond, true), returns)
+		no := w.condition(state, s.Cond, false)
 		if s.Else != nil {
-			no = w.statement(fn, s.Else, state, returns)
+			no = w.statement(fn, s.Else, no, returns)
 		}
 		return joinClearedLocks(yes, no)
 	case *ast.RangeStmt:
-		state.held = w.expression(fn, s.X, state.held)
-		body := w.statements(fn, s.Body.List, state, returns)
+		state, _ = w.expression(fn, s.X, state)
+		bodyState := state.bindError(w.errorObject(s.Key), clearedLockError{})
+		bodyState = bodyState.bindError(w.errorObject(s.Value), clearedLockError{})
+		body := w.statements(fn, s.Body.List, bodyState, returns)
+		state.errors = joinClearedLocks(state, body).errors
 		// A batch locks every id it writes; with no id the later upsert writes no row.
 		// TestFillDocumentSearchLocksEachRoomBeforeItWrites separately drives that identity.
 		if body.live && body.held {
@@ -4101,37 +4506,62 @@ func (w *clearedLockWalk) statement(fn *lockFunction, node ast.Stmt, state clear
 		if s.Init != nil {
 			state = w.statement(fn, s.Init, state, returns)
 		}
-		state.held = w.expression(fn, s.Cond, state.held)
-		w.statements(fn, s.Body.List, state, returns)
+		state, _ = w.expression(fn, s.Cond, state)
+		body := w.statements(fn, s.Body.List, state, returns)
+		if s.Post != nil && body.live {
+			body = w.statement(fn, s.Post, body, returns)
+		}
+		state.errors = joinClearedLocks(state, body).errors
 	case *ast.SwitchStmt:
 		if s.Init != nil {
 			state = w.statement(fn, s.Init, state, returns)
 		}
-		state.held = w.expression(fn, s.Tag, state.held)
+		state, _ = w.expression(fn, s.Tag, state)
 		var joined clearedLockState
 		exhaustive := false
+		remaining := state
 		for _, item := range s.Body.List {
 			clause := item.(*ast.CaseClause)
+			branch := remaining
 			if clause.List == nil {
 				exhaustive = true
+				if s.Tag == nil {
+					for _, other := range s.Body.List {
+						for _, condition := range other.(*ast.CaseClause).List {
+							branch = w.condition(branch, condition, false)
+						}
+					}
+				}
+			} else if s.Tag == nil {
+				if len(clause.List) == 1 {
+					branch = w.condition(branch, clause.List[0], true)
+				}
+				for _, condition := range clause.List {
+					remaining = w.condition(remaining, condition, false)
+				}
 			}
-			joined = joinClearedLocks(joined, w.statements(fn, clause.Body, state, returns))
+			joined = joinClearedLocks(joined, w.statements(fn, clause.Body, branch, returns))
 		}
 		if !exhaustive {
-			joined = joinClearedLocks(joined, state)
+			joined = joinClearedLocks(joined, remaining)
 		}
 		return joined
 	case *ast.DeferStmt, *ast.GoStmt:
 		// A deferred rollback releases, never acquires, the lock needed before a write.
 	default:
-		state.held = w.expression(fn, node, state.held)
+		state, _ = w.expression(fn, node, state)
 	}
 	return state
 }
-func (w *clearedLockWalk) expression(fn *lockFunction, node ast.Node, held bool) bool {
+func (w *clearedLockWalk) expression(fn *lockFunction, node ast.Node, state clearedLockState) (clearedLockState, bool) {
 	if node == nil {
-		return held
+		return state, state.held
 	}
+	var rootCall *ast.CallExpr
+	if expr, ok := node.(ast.Expr); ok {
+		rootCall, _ = ast.Unparen(expr).(*ast.CallExpr)
+	}
+	onNil := state.held
 	ast.Inspect(node, func(n ast.Node) bool {
 		if _, ok := n.(*ast.FuncLit); ok {
 			return false
@@ -4141,10 +4571,10 @@ func (w *clearedLockWalk) expression(fn *lockFunction, node ast.Node, held bool)
 			return true
 		}
 		if selector, ok := call.Fun.(*ast.SelectorExpr); ok {
-			held = w.expression(fn, selector.X, held)
+			state, _ = w.expression(fn, selector.X, state)
 		}
 		for _, arg := range call.Args {
-			held = w.expression(fn, arg, held)
+			state, _ = w.expression(fn, arg, state)
 		}
 		name := functionLeaf(call.Fun)
 		if w.graph != nil {
@@ -4152,6 +4582,8 @@ func (w *clearedLockWalk) expression(fn *lockFunction, node ast.Node, held bool)
 				name = resolved
 			}
 		}
+		before := state
+		locked := false
 		switch name {
 		case "api.server.queueFileVersion":
 			// Only the file/image branch calls this writer; artifactRowIsUntouched
@@ -4160,8 +4592,7 @@ func (w *clearedLockWalk) expression(fn *lockFunction, node ast.Node, held bool)
 		case "refs.readSourceUnderOwner":
 			// The unlocked branch is a direct message. Its refs have from_kind
 			// message, never the artifact source ForgetDocument clears.
-			held = true
-			return false
+			locked = true
 		}
 		switch name {
 		// lockedOwnerRead returns the reader an owner check calls at once, which takes the owner's
@@ -4176,43 +4607,76 @@ func (w *clearedLockWalk) expression(fn *lockFunction, node ast.Node, held bool)
 		// writes a document the calling transaction created, which no other transaction, the
 		// removal's included, can read before it commits (docs.WriteDocumentText's created).
 		case "store.LockOwner", "store.LockOwners", "store.LockOwnersShared", "store.TryLockOwners", "store.LockOwnerAndRead", "api.lockedOwnerRead", "docs.Service.joinLiveWrite", "docs.lockArtifactOwner", "docs.API.ReplaceText", "docs.API.SeedText", "docs.LockDocumentRoom", "docs.lockDocumentRoom", "store.lockDocumentSearchRooms":
-			held = true
-			return false
-		}
-		for _, arg := range call.Args {
-			sql, known := sourcetest.LiteralText(arg, fn.pkg, w.constants)
-			if !known {
-				continue
-			}
-			sql = strings.ToLower(sql)
-			for table := range w.tables {
-				insert := regexp.MustCompile(`\binsert\s+into\s+(?:public\.)?` + regexp.QuoteMeta(table) + `\s*\(`).MatchString(sql)
-				move := changedColumns(sql)[table]["artifact_id"]
-				if table == "search_term_queue" && !strings.Contains(sql, "artifact_id") {
-					insert = false
-				}
-				if (insert || move) && !held {
-					w.problems = append(w.problems, ruleProjectPath(fn.source.Path)+" "+fn.name+": "+table+" writer runs before an owner or room lock on the path "+strings.Join(w.stack, " > "))
-				}
-			}
+			locked = true
 		}
 		leaf := functionLeaf(call.Fun)
 		transaction := leaf == "Begin" || leaf == "BeginTx" || leaf == "BeginFunc" || leaf == "BeginTxFunc" || leaf == "RetryDeadlock"
-		before := held
 		if transaction {
-			held = false
+			state.held = false
+			state.errors = nil
 		}
-		for _, callee := range w.callees(call) {
-			// The beginning helper returns its transaction with the locks its read acquired;
-			// a callback-taking transaction helper commits them before it returns.
-			held = w.function(callee, held) || held
+		entry := state.held
+		if locked {
+			state.held = true
+		} else {
+			for _, arg := range call.Args {
+				sql, known := sourcetest.LiteralText(arg, fn.pkg, w.constants)
+				if !known {
+					continue
+				}
+				sql = strings.ToLower(sql)
+				for table := range w.tables {
+					insert := regexp.MustCompile(`\binsert\s+into\s+(?:public\.)?` + regexp.QuoteMeta(table) + `\s*\(`).MatchString(sql)
+					move := changedColumns(sql)[table]["artifact_id"]
+					if table == "search_term_queue" && !strings.Contains(sql, "artifact_id") {
+						insert = false
+					}
+					if (insert || move) && !state.held {
+						w.problems = append(w.problems, ruleProjectPath(fn.source.Path)+" "+fn.name+": "+table+" writer runs before an owner or room lock on the path "+strings.Join(w.stack, " > "))
+					}
+				}
+			}
+			callees := w.callees(call)
+			if w.callReturnsError(call) && w.graph != nil {
+				var callbacks []*lockFunction
+				for _, argument := range call.Args {
+					callbacks = append(callbacks, w.graph.functionValue(argument)...)
+				}
+				allHeld, found := true, false
+				for _, callee := range callees {
+					if slices.Contains(callbacks, callee) {
+						continue
+					}
+					allHeld = w.function(callee, entry) && allHeld
+					found = true
+				}
+				state.held = state.held || found && allHeld
+				for _, callback := range callbacks {
+					state.held = w.function(callback, state.held) || state.held
+				}
+			} else {
+				for _, callee := range callees {
+					state.held = w.function(callee, state.held) || state.held
+				}
+			}
+		}
+		after := state.held
+		if w.callReturnsError(call) {
+			state.held = entry
 		}
 		if transaction && (leaf == "BeginFunc" || leaf == "BeginTxFunc" || leaf == "RetryDeadlock") {
-			held = before
+			state = before
+			after = before.held
+		}
+		if call == rootCall {
+			onNil = after
 		}
 		return false
 	})
-	return held
+	if rootCall == nil {
+		onNil = state.held
+	}
+	return state, onNil
 }
 
 // R4 fixture dispositions are keyed by declaration, not line number. Every use is inventoried;
@@ -4227,7 +4691,6 @@ var removedProjectFixtureReasons = map[string]string{
 	"internal/dispatch/refs/block_parent_test.go unwriteTheStore":                                                          "delete block nodes: pre-store parent projection",
 	"internal/dispatch/api/object_node_removal_test.go TestARemovalOfADocumentWithNoNodeDatesTheNodeAtItsCreation":         "delete artifact node: pre-store document",
 	"internal/dispatch/api/going_run_issue_patch_test.go TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt": "delete issue node: pre-backfill state",
-	"cmd/dispatch/read_cost_test.go readCostTakeTheStoreOff":                                                               "delete project-bearing block/comment nodes: pre-store cost corpus",
 }
 var safeProjectFixtureReasons = map[string]string{
 	"internal/dispatch/pmdoc/schemanodes/atomic_schema_test.go":                                                                                  "supertag and attribute schema nodes hold no project",

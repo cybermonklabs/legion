@@ -65,6 +65,25 @@ func (b *Broker) LockOwners(ctx context.Context, tx pgx.Tx, owners ...model.Even
 	return store.LockOwners(ctx, tx, locks...)
 }
 
+// LockAppendOwner takes, in tx, what Append takes of e's owner before its insert (lockEventOwner):
+// the owner lock, then the owner's row `for no key update`, and the transaction id; an ownerless
+// event takes the id alone. It is for a transaction that writes, before it appends e, rows that a
+// change of the owner's row cascades to: that change holds the native row lock, which the
+// advisory lock does not serialise - SQL run as the owner takes no advisory lock - so the row must
+// be held before those rows, or the transaction would hold them while it waits for the row.
+func (b *Broker) LockAppendOwner(ctx context.Context, tx pgx.Tx, e model.Event) error {
+	if b == nil {
+		return fmt.Errorf("event broker required")
+	}
+	if _, err := eventOwnerKey(e); err != nil {
+		return err
+	}
+	return store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		lockEventOwner(batch, &e)
+		return nil
+	})
+}
+
 // Append assigns the next sequence of the event's owner, writes e in tx, and returns the appended
 // event with its database-assigned ID, sequence and time. Its statements go to the server as one
 // batch (QueueAppend). The caller must call Publish only after tx commits.

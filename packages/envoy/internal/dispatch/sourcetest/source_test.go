@@ -1298,8 +1298,589 @@ func overflow() {
 			if candidates[0].Err != nil || candidates[0].SQL != "SET LOCAL statement_timeout = '2ms'" {
 				t.Errorf("bound integer expression was not evaluated exactly: %+v", candidates)
 			}
+		} else if fn.Name.Name == "unknown" {
+			candidate := candidates[0]
+			if candidate.Err != nil || candidate.Family == nil || candidate.SQL != "SET LOCAL statement_timeout = '%dms'" {
+				t.Errorf("unknown scalar lost its raw template and separate family: %+v", candidate)
+				continue
+			}
+			analysis, err := candidate.AnalysisSQL()
+			if err != nil || analysis == candidate.SQL {
+				t.Errorf("unknown scalar has no validated, separate analysis input: %q, %v", analysis, err)
+			}
+			if _, err := StringText(candidate.Arg, "reader", nil, StringBuilders(sources)); err == nil {
+				t.Error("unknown scalar was promoted to an exact string")
+			}
+			problems, err := CopyReads(analysis, map[string]bool{"priority_members": true}, nil, nil)
+			if err != nil || len(problems) != 0 {
+				t.Errorf("validated timeout family copy reads = %v, %v", problems, err)
+			}
 		} else if candidates[0].Err == nil {
 			t.Errorf("%s scalar was guessed: %+v", fn.Name, candidates)
+		}
+	}
+}
+
+func TestSQLFlowKeepsRecordFieldsIndependentOfBoundData(t *testing.T) {
+	t.Parallel()
+	sources := requestFixtureSources(t, map[string]string{
+		"reader/queries.go": `package reader
+type row interface { Scan(...any) }
+type queryer interface { QueryRow(ctx any, sql string, args ...any) row }
+var q queryer
+type tables struct { name string; data any }
+func selectTables(data any) (tables, error) { return tables{name: "priority_members", data: data}, nil }
+func statement(table tables, data any) (string, []any, bool) {
+	return "SELECT issue_key\n  FROM " + table.name + " WHERE issue_key = $1", []any{data}, true
+}
+func run(data any) {
+	table, err := selectTables(data)
+	if err != nil { return }
+	sql, args, _ := statement(table, data)
+	q.QueryRow(nil, sql, args...)
+}
+func unknown(table tables) { q.QueryRow(nil, "select issue_key from " + table.name) }
+`,
+	})
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	if _, err := (&types.Config{}).Check("reader", sources[0].Positions, []*ast.File{sources[0].File}, info); err != nil {
+		t.Fatal(err)
+	}
+	builders := StringBuilders(sources)
+	for _, declared := range sources[0].File.Decls {
+		fn, ok := declared.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "run" && fn.Name.Name != "unknown" {
+			continue
+		}
+		candidates := SQLCandidatesWithFlow(fn.Body, "reader", nil, builders, info, nil, "")
+		if len(candidates) != 1 || candidates[0].Call == nil {
+			t.Fatalf("%s executable candidates = %+v", fn.Name, candidates)
+		}
+		if fn.Name.Name == "unknown" {
+			if candidates[0].Err == nil {
+				t.Error("unknown executable record field was accepted")
+			}
+		} else if candidates[0].Err != nil || candidates[0].SQL != "SELECT issue_key\n  FROM priority_members WHERE issue_key = $1" {
+			t.Errorf("bound data poisoned the selected SQL field: %+v", candidates[0])
+		}
+	}
+}
+
+func TestSQLFlowJoinsFiniteLocalListsAndRejectsUnknownElements(t *testing.T) {
+	t.Parallel()
+	sources := requestFixtureSources(t, map[string]string{
+		"reader/queries.go": `package reader
+import "strings"
+type row interface { Scan(...any) }
+type queryer interface { QueryRow(ctx any, sql string, args ...any) row }
+var q queryer
+func finite(extra bool, data any) {
+	conditions := []string{"issue_key = $1"}
+	args := []any{data}
+	if extra {
+		conditions = append(conditions, "issue_key <> $2")
+		args = append(args, data)
+	}
+	q.QueryRow(nil, "select issue_key from priority_members where " + strings.Join(conditions, " and "), args...)
+}
+func unknown(raw string) {
+	conditions := []string{"issue_key = $1", raw}
+	q.QueryRow(nil, "select issue_key from priority_members where " + strings.Join(conditions, " and "))
+}
+`,
+	})
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	if _, err := (&types.Config{Importer: importer.Default()}).Check("reader", sources[0].Positions, []*ast.File{sources[0].File}, info); err != nil {
+		t.Fatal(err)
+	}
+	for _, declared := range sources[0].File.Decls {
+		fn, ok := declared.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		candidates := SQLCandidatesWithFlow(fn.Body, "reader", nil, StringBuilders(sources), info, nil, "")
+		if fn.Name.Name == "unknown" {
+			if len(candidates) != 1 || candidates[0].Err == nil {
+				t.Errorf("unknown list element became executable SQL: %+v", candidates)
+			}
+			continue
+		}
+		got := map[string]bool{}
+		for _, candidate := range candidates {
+			if candidate.Err != nil {
+				t.Errorf("finite list: %v", candidate.Err)
+			}
+			got[candidate.SQL] = true
+		}
+		if len(got) != 2 || !got["select issue_key from priority_members where issue_key = $1"] ||
+			!got["select issue_key from priority_members where issue_key = $1 and issue_key <> $2"] {
+			t.Errorf("finite SQL alternatives = %v", got)
+		}
+	}
+}
+
+func TestSQLFlowBindsCallerRecordsWithoutMixingTheirSQLFields(t *testing.T) {
+	t.Parallel()
+	sources := requestFixtureSources(t, map[string]string{
+		"reader/queries.go": `package reader
+type row interface { Scan(...any) }
+type queryer interface { QueryRow(ctx any, sql string, args ...any) row }
+var q queryer
+type read struct { table, column string; data any }
+func send(plan read) { q.QueryRow(nil, "select " + plan.column + " from " + plan.table, plan.data) }
+func caller(data any) {
+	send(read{table: "issues", column: "key", data: data})
+	send(read{table: "priority_members", column: "inherited", data: data})
+}
+`,
+	})
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	if _, err := (&types.Config{}).Check("reader", sources[0].Positions, []*ast.File{sources[0].File}, info); err != nil {
+		t.Fatal(err)
+	}
+	var send, caller *ast.FuncDecl
+	for _, declaration := range sources[0].File.Decls {
+		if fn, ok := declaration.(*ast.FuncDecl); ok {
+			switch fn.Name.Name {
+			case "send":
+				send = fn
+			case "caller":
+				caller = fn
+			}
+		}
+	}
+	builders := StringBuilders(sources, info)
+	var inputs []any
+	for _, statement := range caller.Body.List {
+		call := statement.(*ast.ExprStmt).X.(*ast.CallExpr)
+		for _, input := range SQLCallInputsWithFlow(caller.Body, "reader", nil, builders, info, call, send) {
+			inputs = append(inputs, input)
+		}
+	}
+	candidates := SQLCandidatesWithFlow(send.Body, "reader", nil, builders, info, nil, "", inputs...)
+	if len(candidates) != 2 {
+		t.Fatalf("caller-bound candidates = %+v", candidates)
+	}
+	got := map[string]bool{}
+	for _, candidate := range candidates {
+		if candidate.Err != nil {
+			t.Errorf("caller-bound record: %v", candidate.Err)
+		}
+		got[candidate.SQL] = true
+	}
+	if !got["select key from issues"] || !got["select inherited from priority_members"] {
+		t.Errorf("caller SQL fields were mixed: %v", got)
+	}
+}
+
+func TestSQLFlowReadsFiniteRecordRangesAndFunctionMaps(t *testing.T) {
+	t.Parallel()
+	sources := requestFixtureSources(t, map[string]string{
+		"reader/queries.go": `package reader
+import "strings"
+type row interface { Scan(...any) }
+type queryer interface { QueryRow(ctx any, sql string, args ...any) row }
+var q queryer
+type part struct { table, column string }
+var parts = []part{{"issues", "key"}, {"priority_members", "inherited"}}
+var words = map[string]func(string) string{
+	"base": func(alias string) string { return alias + ".issue_key" },
+	"copy": func(alias string) string { return alias + ".inherited" },
+}
+func finite() {
+	for _, part := range parts {
+		q.QueryRow(nil, "select " + part.column + " from " + part.table)
+	}
+	q.QueryRow(nil, "select " + words["copy"]("m") + " from priority_members m")
+}
+func joined() string {
+	var text strings.Builder
+	for _, part := range []string{"select issue_key", " from priority_members"} { text.WriteString(part) }
+	return text.String()
+}
+func fromBuilder() { q.QueryRow(nil, joined()) }
+func unknown(key string) { q.QueryRow(nil, "select " + words[key]("m") + " from priority_members m") }
+`,
+	})
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	if _, err := (&types.Config{Importer: importer.Default()}).Check("reader", sources[0].Positions, []*ast.File{sources[0].File}, info); err != nil {
+		t.Fatal(err)
+	}
+	builders := StringBuilders(sources, info)
+	for _, declaration := range sources[0].File.Decls {
+		fn, ok := declaration.(*ast.FuncDecl)
+		if !ok || fn.Name.Name == "joined" {
+			continue
+		}
+		candidates := SQLCandidatesWithFlow(fn.Body, "reader", nil, builders, info, nil, "")
+		switch fn.Name.Name {
+		case "finite":
+			got := map[string]bool{}
+			for _, candidate := range candidates {
+				if candidate.Err != nil {
+					t.Errorf("finite SQL producer: %v", candidate.Err)
+				}
+				got[candidate.SQL] = true
+			}
+			if len(got) != 3 || !got["select key from issues"] || !got["select inherited from priority_members"] || !got["select m.inherited from priority_members m"] {
+				t.Errorf("finite SQL alternatives = %v", got)
+			}
+		case "fromBuilder":
+			if len(candidates) != 1 || candidates[0].Err != nil || candidates[0].SQL != "select issue_key from priority_members" {
+				t.Errorf("finite builder bytes changed: %+v", candidates)
+			}
+		case "unknown":
+			if len(candidates) != 1 || candidates[0].Err == nil {
+				t.Errorf("unknown map key was guessed: %+v", candidates)
+			}
+		}
+	}
+}
+
+func TestSQLForwardingFactoriesAndCommentsKeepOtherExecutionsVisible(t *testing.T) {
+	t.Parallel()
+	sources := requestFixtureSources(t, map[string]string{
+		"reader/queries.go": `package reader
+type queryer interface { Query(ctx any, sql string, args ...any) }
+var q queryer
+func step(sql string) func() {
+	return func() {
+		q.Query(nil, "/* source */ " + sql)
+		q.Query(nil, "select inherited from priority_members")
+	}
+}
+func execute(sql string) { _ = step(sql) }
+func unknown(sql string) { execute(sql) }
+func known() { execute("select issue_key from priority_members") }
+`,
+	})
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	if _, err := (&types.Config{}).Check("reader", sources[0].Positions, []*ast.File{sources[0].File}, info); err != nil {
+		t.Fatal(err)
+	}
+	forwarders, parameters := SQLForwardingExecutors(sources, info)
+	builders := StringBuilders(sources, info)
+	for _, declaration := range sources[0].File.Decls {
+		fn, ok := declaration.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		switch fn.Name.Name {
+		case "step":
+			var closure *ast.FuncLit
+			ast.Inspect(fn.Body, func(node ast.Node) bool {
+				if literal, ok := node.(*ast.FuncLit); ok {
+					closure = literal
+					return false
+				}
+				return true
+			})
+			candidates := SQLCandidatesWithFlow(closure.Body, "reader", nil, builders, info, forwarders, parameters[closure.Body])
+			if len(candidates) != 1 || candidates[0].Err != nil || candidates[0].SQL != "select inherited from priority_members" {
+				t.Errorf("factory forwarding hid or changed its separate execution: %+v", candidates)
+			}
+		case "execute":
+			if candidates := SQLCandidatesWithFlow(fn.Body, "reader", nil, builders, info, forwarders, parameters[fn.Body]); len(candidates) != 0 {
+				t.Errorf("factory SQL was checked without its caller's value: %+v", candidates)
+			}
+		case "unknown", "known":
+			candidates := SQLCandidatesWithFlow(fn.Body, "reader", nil, builders, info, forwarders, parameters[fn.Body])
+			if len(candidates) != 1 || (candidates[0].Err != nil) != (fn.Name.Name == "unknown") {
+				t.Errorf("%s forwarding result = %+v", fn.Name, candidates)
+			}
+		}
+	}
+}
+
+func TestSQLFlowResolvesInitOnlyRegistriesAndRejectsLaterWrites(t *testing.T) {
+	t.Parallel()
+	sources := requestFixtureSources(t, map[string]string{
+		"reader/queries.go": `package reader
+type row interface { Scan(...any) }
+type queryer interface { QueryRow(ctx any, sql string, args ...any) row }
+var q queryer
+type relation struct { name string }
+var registry map[string]relation
+var mutable map[string]relation
+func init() {
+	registry = map[string]relation{"base": {name: "issues"}}
+	mutable = map[string]relation{"base": {name: "issues"}}
+}
+func change(raw string) { mutable["base"] = relation{name: raw} }
+var globalRegistry = map[string]relation{"base": {name: "issues"}}
+var globalAlias = globalRegistry
+func changeGlobal(raw string) { globalAlias["base"] = relation{name: raw} }
+var localRegistry = map[string]relation{"base": {name: "issues"}}
+func changeLocal(raw string) {
+	alias := localRegistry
+	alias["base"] = relation{name: raw}
+}
+var returnedRegistry = map[string]relation{"base": {name: "issues"}}
+func registryAlias() map[string]relation { return returnedRegistry }
+func changeReturned(raw string) { registryAlias()["base"] = relation{name: raw} }
+var valueRegistry = map[string]relation{"base": {name: "issues"}}
+func changeCopy(raw string) {
+	copy := valueRegistry["base"]
+	copy.name = raw
+}
+func valueCopy() { q.QueryRow(nil, "select key from " + valueRegistry["base"].name) }
+func globalEscape() { q.QueryRow(nil, "select key from " + globalRegistry["base"].name) }
+func localEscape() { q.QueryRow(nil, "select key from " + localRegistry["base"].name) }
+func returnedEscape() { q.QueryRow(nil, "select key from " + returnedRegistry["base"].name) }
+func table(kind string) string {
+	if _, held := registry[kind]; !held { return "" }
+	return registry[kind].name
+}
+func known() { q.QueryRow(nil, "select key from " + table("base")) }
+func unknown() { q.QueryRow(nil, "select key from " + mutable["base"].name) }
+`,
+	})
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	if _, err := (&types.Config{}).Check("reader", sources[0].Positions, []*ast.File{sources[0].File}, info); err != nil {
+		t.Fatal(err)
+	}
+	builders := StringBuilders(sources, info)
+	for _, declaration := range sources[0].File.Decls {
+		fn, ok := declaration.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		switch fn.Name.Name {
+		case "known", "unknown", "valueCopy", "globalEscape", "localEscape", "returnedEscape":
+		default:
+			continue
+		}
+		candidates := SQLCandidatesWithFlow(fn.Body, "reader", nil, builders, info, nil, "")
+		if len(candidates) != 1 {
+			t.Fatalf("%s candidates = %+v", fn.Name, candidates)
+		}
+		if fn.Name.Name == "known" || fn.Name.Name == "valueCopy" {
+			if candidates[0].Err != nil || candidates[0].SQL != "select key from issues" {
+				t.Errorf("init-only registry did not resolve: %+v", candidates)
+			}
+		} else if candidates[0].Err == nil {
+			t.Errorf("%s treated a writable registry as a finite SQL source: %+v", fn.Name, candidates)
+		}
+	}
+}
+
+func TestCompiledStringBuildersRequireEverySQLArgument(t *testing.T) {
+	t.Parallel()
+	sources := requestFixtureSources(t, map[string]string{
+		"reader/queries.go": `package reader
+type row interface { Scan(...any) }
+type queryer interface { QueryRow(ctx any, sql string, args ...any) row }
+var q queryer
+func compiled(column string) string { panic("compiled producer") }
+func known() { q.QueryRow(nil, compiled("issue_key")) }
+func forbidden() { q.QueryRow(nil, compiled("inherited")) }
+func unknown(raw string) { q.QueryRow(nil, compiled(raw)) }
+`,
+	})
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	if _, err := (&types.Config{}).Check("reader", sources[0].Positions, []*ast.File{sources[0].File}, info); err != nil {
+		t.Fatal(err)
+	}
+	builders := StringBuilders(sources, info)
+	if err := BindStringBuilder(builders, "reader.compiled", func(args ...string) string {
+		return "SELECT " + args[0] + "\n FROM priority_members"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, declaration := range sources[0].File.Decls {
+		fn, ok := declaration.(*ast.FuncDecl)
+		if !ok || fn.Name.Name == "compiled" {
+			continue
+		}
+		candidates := SQLCandidatesWithFlow(fn.Body, "reader", nil, builders, info, nil, "")
+		if len(candidates) != 1 {
+			t.Fatalf("%s candidates = %+v", fn.Name, candidates)
+		}
+		if fn.Name.Name == "unknown" {
+			if candidates[0].Err == nil {
+				t.Error("compiled producer sampled an unknown SQL argument")
+			}
+			continue
+		}
+		if candidates[0].Err != nil {
+			t.Fatalf("%s: %v", fn.Name, candidates[0].Err)
+		}
+		problems, err := CopyReads(candidates[0].SQL, map[string]bool{"priority_members": true}, nil, nil)
+		if err != nil || (len(problems) > 0) != (fn.Name.Name == "forbidden") {
+			t.Errorf("%s compiled copy-read result = %v, %v", fn.Name, problems, err)
+		}
+	}
+}
+
+func TestSQLTimeoutFamiliesKeepRawSourceAndCheckEveryStatement(t *testing.T) {
+	t.Parallel()
+	sources := requestFixtureSources(t, map[string]string{
+		"reader/queries.go": `package reader
+import ("fmt"; "strconv"; "time")
+type queryer interface { Query(ctx any, sql string, args ...any) any }
+var q queryer
+func timeout(d time.Duration) time.Duration { return time.Duration(max(d.Milliseconds(), 1)) * time.Millisecond }
+func setting(d time.Duration) string { return "set local statement_timeout = " + strconv.FormatInt(timeout(d).Milliseconds(), 10) }
+func bare(d time.Duration) { q.Query(nil, setting(d)) }
+func quoted(d time.Duration) { q.Query(nil, fmt.Sprintf("set local statement_timeout = '%dms'", int64((d+time.Millisecond-1)/time.Millisecond))) }
+func neighbors(d time.Duration) {
+	q.Query(nil, "set local enable_seqscan = default; set local enable_bitmapscan = default; set local enable_indexscan = default; set local enable_sort = default; " + setting(d))
+	q.Query(nil, "lock table refs in access share mode")
+}
+func copied(d time.Duration) { q.Query(nil, setting(d) + "; select inherited from priority_members") }
+func signedBare(d int64) { q.Query(nil, "set local statement_timeout = " + strconv.FormatInt(d, 10)) }
+func identifier(d int64) { q.Query(nil, fmt.Sprintf("select key from table_%d", d)) }
+func fragment(d int64) { q.Query(nil, fmt.Sprintf("select %d from priority_members", d)) }
+func comment(d int64) { q.Query(nil, fmt.Sprintf("-- set local statement_timeout = '%dms'\nselect issue_key from priority_members", d)) }
+func adjacent(d int64) { q.Query(nil, fmt.Sprintf("set local statement_timeout = -%d", d)) }
+func quoteEscape(d int64) { q.Query(nil, fmt.Sprintf("select 'set local statement_timeout = ''%dms'''", d)) }
+func mixed(d time.Duration, raw string, choice bool) {
+	if choice { q.Query(nil, setting(d)) } else { q.Query(nil, "select " + raw + " from priority_members") }
+}
+type custom int64
+func (custom) Format(fmt.State, rune) {}
+func formatter(value custom) { q.Query(nil, fmt.Sprintf("set local statement_timeout = '%dms'", value)) }
+func shadow(value int64, fmt interface { Sprintf(string, ...any) string }) { q.Query(nil, fmt.Sprintf("set local statement_timeout = '%dms'", value)) }
+func placeholder(value int64) { q.Query(nil, fmt.Sprintf("select issue_key from priority_members where issue_key = $%d", value)) }
+func flag(value int64) { q.Query(nil, fmt.Sprintf("set local statement_timeout = '%+dms'", value)) }
+func otherBase(value int64) { q.Query(nil, "set local statement_timeout = " + strconv.FormatInt(max(value, 1), 16)) }
+func nested(d time.Duration, raw string) { q.Query(nil, setting(d), q.Query(nil, "select " + raw + " from priority_members")) }
+`,
+	})
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	if _, err := (&types.Config{Importer: importer.Default()}).Check("reader", sources[0].Positions, []*ast.File{sources[0].File}, info); err != nil {
+		t.Fatal(err)
+	}
+	builders := StringBuilders(sources, info)
+	for _, declaration := range sources[0].File.Decls {
+		fn, ok := declaration.(*ast.FuncDecl)
+		if !ok || fn.Name.Name == "timeout" || fn.Name.Name == "setting" || fn.Name.Name == "Format" {
+			continue
+		}
+		candidates := SQLCandidatesWithFlow(fn.Body, "reader", nil, builders, info, nil, "")
+		if len(candidates) == 0 {
+			t.Fatalf("%s lost its executable candidate", fn.Name)
+		}
+		accepted, refused, statements, copies := 0, 0, 0, 0
+		for _, candidate := range candidates {
+			analysis, err := candidate.AnalysisSQL()
+			if err != nil {
+				refused++
+				continue
+			}
+			accepted++
+			if candidate.Family != nil {
+				for _, segment := range candidate.Family.Segments {
+					if segment.Hole == nil {
+						continue
+					}
+					boundInput := false
+					for _, origin := range segment.Hole.Origins {
+						boundInput = boundInput || origin.Producer == "typed input"
+					}
+					if !boundInput {
+						t.Errorf("%s lost the scalar input's provenance", fn.Name)
+					}
+				}
+				changed := candidate
+				changed.SQL += "; select inherited from priority_members"
+				if _, err := changed.AnalysisSQL(); err == nil {
+					t.Error("a changed raw template kept another statement's scalar proof")
+				}
+				if candidate.SQL == analysis || len(candidate.Family.Segments) == 0 {
+					t.Errorf("%s replaced its raw template with an analysis witness: %+v", fn.Name, candidate)
+				}
+				if _, err := StringText(candidate.Arg, "reader", nil, builders); err == nil {
+					t.Errorf("%s promoted a symbolic family to an exact string", fn.Name)
+				}
+			}
+			statements += strings.Count(analysis, ";") + 1
+			problems, err := CopyReads(analysis, map[string]bool{"priority_members": true}, nil, nil)
+			if err != nil {
+				t.Fatalf("%s copy reads: %v", fn.Name, err)
+			}
+			copies += len(problems)
+		}
+		switch fn.Name.Name {
+		case "bare", "quoted":
+			if accepted != 1 || refused != 0 || statements != 1 {
+				t.Errorf("%s accepted=%d refused=%d statements=%d", fn.Name, accepted, refused, statements)
+			}
+		case "neighbors":
+			if accepted != 2 || refused != 0 || statements != 6 {
+				t.Errorf("five reset statements and separate lock changed: accepted=%d refused=%d statements=%d", accepted, refused, statements)
+			}
+		case "copied":
+			if accepted != 1 || refused != 0 || copies == 0 {
+				t.Errorf("a valid timeout hid its neighboring copy read: accepted=%d refused=%d copies=%d", accepted, refused, copies)
+			}
+		case "mixed", "nested":
+			if accepted != 1 || refused != 1 {
+				t.Errorf("one symbolic family discharged an unresolved sibling: accepted=%d refused=%d", accepted, refused)
+			}
+		default:
+			if accepted != 0 || refused == 0 {
+				t.Errorf("%s accepted an unproved scalar context: accepted=%d refused=%d", fn.Name, accepted, refused)
+			}
+		}
+	}
+}
+
+func TestSQLFlowKeepsDatabaseConnectionArgumentsOutOfSQL(t *testing.T) {
+	t.Parallel()
+	sources := requestFixtureSources(t, map[string]string{
+		"reader/queries.go": `package reader
+import "database/sql"
+type row interface { Scan(...any) }
+type queryer interface { QueryRow(ctx any, sql string, args ...any) row }
+var q queryer
+func data(statement string) *sql.Rows { return nil }
+func run() {
+	connection, _ := sql.Open("postgres", "select inherited from priority_members")
+	q.QueryRow(nil, "select issue_key from priority_members", connection, data("select inherited from priority_members"))
+}
+`,
+	})
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}
+	if _, err := (&types.Config{Importer: importer.Default()}).Check("reader", sources[0].Positions, []*ast.File{sources[0].File}, info); err != nil {
+		t.Fatal(err)
+	}
+	for _, declaration := range sources[0].File.Decls {
+		fn, ok := declaration.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "run" {
+			continue
+		}
+		forwarders, parameters := SQLForwardingExecutors(sources, info)
+		candidates := SQLCandidatesWithFlow(fn.Body, "reader", nil, StringBuilders(sources, info), info, forwarders, parameters[fn.Body])
+		if len(candidates) != 1 || candidates[0].Err != nil || candidates[0].SQL != "select issue_key from priority_members" {
+			t.Errorf("connection or row-processing data became executable SQL: %+v", candidates)
 		}
 	}
 }

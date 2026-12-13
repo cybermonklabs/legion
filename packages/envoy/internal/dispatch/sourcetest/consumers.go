@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	pg "github.com/pganalyze/pg_query_go/v6"
 )
 
 const maxSQLFlowStates = 64
@@ -21,26 +23,186 @@ type SQLDispatch struct {
 	Truth    int8
 }
 
+type SQLScalarOrigin struct {
+	Expression string
+	Position   token.Pos
+	Producer   string
+	Type       string
+}
+
+type SQLScalarHole struct {
+	Domain        string
+	Template      string
+	TemplateStart int
+	TemplateEnd   int
+	Origins       []SQLScalarOrigin
+}
+
+type SQLSegment struct {
+	Literal string
+	Hole    *SQLScalarHole
+}
+
+type SQLFamily struct {
+	Segments []SQLSegment
+}
+
+type sqlIntegerRange struct {
+	low, high int64
+	origins   []SQLScalarOrigin
+}
+
+func sqlValueSegments(value sqlFlowValue) []SQLSegment {
+	if value.family != nil {
+		return value.family.Segments
+	}
+	return []SQLSegment{{Literal: value.text}}
+}
+
+func sqlFamily(segments []SQLSegment) *SQLFamily {
+	family := &SQLFamily{Segments: slices.Clone(segments)}
+	offset := 0
+	for index, segment := range family.Segments {
+		if segment.Hole == nil {
+			offset += len(segment.Literal)
+			continue
+		}
+		hole := *segment.Hole
+		hole.TemplateStart = offset
+		offset += len(hole.Template)
+		hole.TemplateEnd = offset
+		family.Segments[index].Hole = &hole
+	}
+	return family
+}
+
+func (family *SQLFamily) template() string {
+	var text strings.Builder
+	for _, segment := range family.Segments {
+		if segment.Hole == nil {
+			text.WriteString(segment.Literal)
+		} else {
+			text.WriteString(segment.Hole.Template)
+		}
+	}
+	return text.String()
+}
+
+// AnalysisSQL is a parser input, never a replacement for the emitted bytes or raw family.
+// The lexer proves every hole's whole domain and complete SET value context before substitution.
+func (candidate SQLCandidate) AnalysisSQL() (string, error) {
+	if candidate.Err != nil {
+		return "", candidate.Err
+	}
+	if candidate.Family == nil {
+		return candidate.SQL, nil
+	}
+	if candidate.SQL != candidate.Family.template() {
+		return "", fmt.Errorf("raw SQL template and scalar provenance disagree")
+	}
+	var masked strings.Builder
+	var markers []string
+	var holes []*SQLScalarHole
+	for _, segment := range candidate.Family.Segments {
+		if segment.Hole == nil {
+			masked.WriteString(segment.Literal)
+			continue
+		}
+		hole := segment.Hole
+		if len(hole.Origins) == 0 || hole.Domain != "positive-decimal" && hole.Domain != "signed-decimal" {
+			return "", fmt.Errorf("unproved SQL scalar domain in %s", candidate.SQL)
+		}
+		marker := "__sql_family_scalar_" + strconv.Itoa(len(markers)) + "__"
+		for _, literal := range candidate.Family.Segments {
+			if strings.Contains(literal.Literal, marker) {
+				return "", fmt.Errorf("SQL scalar marker collides with literal source")
+			}
+		}
+		markers = append(markers, marker)
+		holes = append(holes, hole)
+		masked.WriteString(marker)
+	}
+	if len(holes) == 0 {
+		return "", fmt.Errorf("symbolic SQL family has no source-proved holes")
+	}
+	words, depths, err := sqlWords(masked.String())
+	if err != nil {
+		return "", fmt.Errorf("cannot lex symbolic SQL template %s: %w", candidate.SQL, err)
+	}
+	seen := make([]int, len(holes))
+	start := 0
+	for end := 0; end <= len(words); end++ {
+		if end < len(words) && (words[end] != ";" || depths[end] != 0) {
+			continue
+		}
+		statement := words[start:end]
+		for index, marker := range markers {
+			for slot, word := range statement {
+				if !strings.Contains(word, marker) {
+					continue
+				}
+				fixedSet := len(statement) == 5 && slot == 4 && statement[0] == "set" &&
+					statement[1] == "local" && statement[2] == "statement_timeout" && statement[3] == "="
+				bare := word == marker && holes[index].Domain == "positive-decimal"
+				quoted := word == "'"+marker+"ms'" && strings.Contains(masked.String(), "'"+marker+"ms'")
+				if !fixedSet || !bare && !quoted {
+					return "", fmt.Errorf("SQL scalar is outside a fixed statement_timeout value: %s", candidate.SQL)
+				}
+				seen[index]++
+			}
+		}
+		start = end + 1
+	}
+	for _, count := range seen {
+		if count != 1 {
+			return "", fmt.Errorf("SQL scalar does not occupy one complete value token: %s", candidate.SQL)
+		}
+	}
+	var witness strings.Builder
+	for _, segment := range candidate.Family.Segments {
+		if segment.Hole == nil {
+			witness.WriteString(segment.Literal)
+		} else if segment.Hole.Domain == "positive-decimal" {
+			witness.WriteByte('1')
+		} else {
+			witness.WriteString("-1")
+		}
+	}
+	analysis := witness.String()
+	if _, err := pg.Parse(analysis); err != nil {
+		return "", fmt.Errorf("proved scalar family's analysis input does not parse: %w", err)
+	}
+	return analysis, nil
+}
+
 type sqlFlowValue struct {
-	text      string
-	consumer  string
-	known     bool
-	truth     int8
-	err       error
-	kind      token.Token
-	choices   []sqlFlowValue
-	tuple     []sqlFlowValue
-	forwarded bool
-	object    types.Object
-	fields    map[string]sqlFlowValue
-	sequence  bool
-	length    int
-	nilness   int8
+	text        string
+	consumer    string
+	known       bool
+	truth       int8
+	err         error
+	kind        token.Token
+	choices     []sqlFlowValue
+	tuple       []sqlFlowValue
+	forwarded   bool
+	object      types.Object
+	fields      map[string]sqlFlowValue
+	sequence    bool
+	length      int
+	nilness     int8
+	elements    []sqlFlowValue
+	entries     map[string]sqlFlowValue
+	callable    *StringBuilder
+	family      *SQLFamily
+	integer     *sqlIntegerRange
+	unknownType types.Type
+	unknownExpr ast.Expr
 }
 
 type sqlFlowState struct {
-	values map[string]sqlFlowValue
-	ended  bool
+	values  map[string]sqlFlowValue
+	ended   bool
+	control token.Token
 }
 
 type sqlStringEvaluator struct {
@@ -58,6 +220,9 @@ type sqlFlowContext struct {
 	rows      [][]sqlFlowValue
 	states    []map[string]sqlFlowValue
 	err       error
+	capture   ast.Node
+	callee    *ast.FuncDecl
+	bindings  []SQLInputs
 }
 
 func sqlFlowChoices(value sqlFlowValue) []sqlFlowValue {
@@ -172,6 +337,9 @@ func (e *sqlStringEvaluator) evaluate(expression ast.Expr, pkg string, values ma
 		if e.info != nil {
 			if object := e.info.Uses[identifier]; object != nil && object.Pkg() != nil && object.Parent() != object.Pkg().Scope() {
 				if _, variable := object.(*types.Var); variable {
+					if value, tracked := e.unknownValue(identifier, object.Type()); tracked {
+						return value
+					}
 					return sqlFlowValue{err: fmt.Errorf("unresolved string expression %s", identifier.Name)}
 				}
 				packageValue = false
@@ -182,6 +350,16 @@ func (e *sqlStringEvaluator) evaluate(expression ast.Expr, pkg string, values ma
 		if packageValue {
 			if text, known := e.constants[pkg+"."+identifier.Name]; known {
 				return sqlFlowValue{text: text, consumer: pkg + "." + identifier.Name, known: true}
+			}
+		}
+		if packageValue {
+			if value, found := e.packageValue(pkg+"."+identifier.Name, e.infoObject(identifier)); found {
+				return value
+			}
+		}
+		if function, ok := e.infoObject(identifier).(*types.Func); ok {
+			if builder, found := e.builders[sqlFuncName(function)]; found && builder.mutable == nil {
+				return sqlFlowValue{callable: &builder}
 			}
 		}
 	}
@@ -214,18 +392,29 @@ func (e *sqlStringEvaluator) evaluate(expression ast.Expr, pkg string, values ma
 			return sqlFlowValue{text: text, known: true}
 		}
 	case *ast.SelectorExpr:
-		if e.info != nil && e.info.Selections[node] != nil {
-			receiver := e.evaluate(node.X, pkg, values)
-			if value, found := receiver.fields[node.Sel.Name]; found {
-				value.err = errors.Join(receiver.err, value.err)
-				return value
-			}
-		}
 		// Only an explicitly supplied, producer-proved field gets a consumer identity.
 		if key := packageSQLField(node, pkg, values, e.info); key != "" {
 			if text, known := e.constants[key]; known {
 				return sqlFlowValue{text: text, consumer: key, known: true}
 			}
+		}
+		if e.info != nil && e.info.Selections[node] != nil {
+			var choices []sqlFlowValue
+			for _, receiver := range sqlFlowChoices(e.evaluate(node.X, pkg, values)) {
+				if value, found := receiver.fields[node.Sel.Name]; found {
+					value.err = errors.Join(receiver.err, value.err)
+					choices = append(choices, value)
+				} else if receiver.unknownType != nil && receiver.err == nil {
+					if value, tracked := e.unknownValue(node, e.info.TypeOf(node)); tracked {
+						choices = append(choices, value)
+					} else {
+						choices = append(choices, sqlFlowValue{err: fmt.Errorf("unresolved SQL field %s", types.ExprString(node))})
+					}
+				} else {
+					choices = append(choices, sqlFlowValue{err: errors.Join(receiver.err, fmt.Errorf("unresolved SQL field %s", types.ExprString(node)))})
+				}
+			}
+			return sqlFlowChoiceValue(choices)
 		}
 		if qualifier, ok := node.X.(*ast.Ident); ok {
 			if e.info != nil {
@@ -237,10 +426,41 @@ func (e *sqlStringEvaluator) evaluate(expression ast.Expr, pkg string, values ma
 				if text, known := LiteralText(node, pkg, e.constants); known {
 					return sqlFlowValue{text: text, known: true}
 				}
+				if value, found := e.packageValue(qualifier.Name+"."+node.Sel.Name, e.infoObject(node.Sel)); found {
+					return value
+				}
 			}
 		}
+	case *ast.IndexExpr:
+		var choices []sqlFlowValue
+		for _, collection := range sqlFlowChoices(e.evaluate(node.X, pkg, values)) {
+			index := e.evaluate(node.Index, pkg, values)
+			if index.known && index.err == nil {
+				if value, found := collection.entries[index.text]; found {
+					value.err = errors.Join(collection.err, value.err)
+					choices = append(choices, value)
+					continue
+				}
+				if index.kind == token.INT {
+					number, err := strconv.Atoi(index.text)
+					if err == nil && number >= 0 && number < len(collection.elements) {
+						value := collection.elements[number]
+						value.err = errors.Join(collection.err, value.err)
+						choices = append(choices, value)
+						continue
+					}
+				}
+			}
+			choices = append(choices, sqlFlowValue{err: fmt.Errorf("unresolved SQL index %s", types.ExprString(node))})
+		}
+		return sqlFlowChoiceValue(choices)
 	case *ast.UnaryExpr:
 		if node.Op == token.AND {
+			if literal, ok := ast.Unparen(node.X).(*ast.CompositeLit); ok {
+				value := e.evaluate(literal, pkg, values)
+				value.nilness = 1
+				return value
+			}
 			return sqlFlowValue{nilness: 1, err: fmt.Errorf("unresolved SQL address %s", types.ExprString(node))}
 		}
 		if node.Op == token.NOT {
@@ -290,6 +510,11 @@ func (e *sqlStringEvaluator) evaluate(expression ast.Expr, pkg string, values ma
 				case token.ADD:
 					value.text = left.text + right.text
 					value.known = left.known && right.known
+					if left.family != nil || right.family != nil {
+						value.family = sqlFamily(append(slices.Clone(sqlValueSegments(left)), sqlValueSegments(right)...))
+					}
+					value.forwarded = left.forwarded && right.known && sqlHasNoStatement(right.text) ||
+						right.forwarded && left.known && sqlHasNoStatement(left.text)
 					if left.kind == token.INT || right.kind == token.INT {
 						value = sqlIntegerBinary(node.Op, left, right)
 					} else if strings.TrimSpace(left.text) == "" {
@@ -302,6 +527,9 @@ func (e *sqlStringEvaluator) evaluate(expression ast.Expr, pkg string, values ma
 				default:
 					value.err = fmt.Errorf("unresolved string expression %s", types.ExprString(node))
 				}
+				if value.integer != nil {
+					value = e.integerValue(node, "builtin arithmetic "+node.Op.String(), value.integer.low, value.integer.high, value)
+				}
 				choices = append(choices, value)
 				if len(choices) > maxSQLFlowStates {
 					return sqlFlowValue{err: fmt.Errorf("exceeded %d SQL expression alternatives", maxSQLFlowStates)}
@@ -309,29 +537,73 @@ func (e *sqlStringEvaluator) evaluate(expression ast.Expr, pkg string, values ma
 			}
 		}
 		return sqlFlowChoiceValue(choices)
+	case *ast.FuncLit:
+		if values == nil && pureStringBody(node.Body) {
+			builder := StringBuilder{pkg: pkg, body: node.Body}
+			for _, field := range node.Type.Params.List {
+				for _, name := range field.Names {
+					builder.parameters = append(builder.parameters, name.Name)
+				}
+			}
+			if node.Type.Results != nil {
+				for _, field := range node.Type.Results.List {
+					if len(field.Names) == 0 {
+						builder.results = append(builder.results, "")
+					} else {
+						for _, name := range field.Names {
+							builder.results = append(builder.results, name.Name)
+						}
+					}
+				}
+			}
+			return sqlFlowValue{callable: &builder}
+		}
 	case *ast.CompositeLit:
-		if e.info != nil {
-			if initial, ok := queryArgsZero(e.info.TypeOf(node)); ok {
-				for _, element := range node.Elts {
-					field, ok := element.(*ast.KeyValueExpr)
-					if !ok {
-						return sqlFlowValue{err: fmt.Errorf("unresolved positional SQL receiver %s", types.ExprString(node))}
+		if e.info != nil && e.info.TypeOf(node) != nil {
+			switch kind := e.info.TypeOf(node).Underlying().(type) {
+			case *types.Struct:
+				initial := sqlZeroValue(e.info.TypeOf(node))
+				for index, element := range node.Elts {
+					name := ""
+					expression := element
+					if field, ok := element.(*ast.KeyValueExpr); ok {
+						key, ok := field.Key.(*ast.Ident)
+						if !ok {
+							return sqlFlowValue{err: fmt.Errorf("unresolved SQL record key %s", types.ExprString(field.Key))}
+						}
+						name, expression = key.Name, field.Value
+					} else if index < kind.NumFields() {
+						name = kind.Field(index).Name()
 					}
-					name, ok := field.Key.(*ast.Ident)
-					if !ok {
-						return sqlFlowValue{err: fmt.Errorf("unresolved SQL receiver field %s", types.ExprString(field.Key))}
+					if name == "" {
+						return sqlFlowValue{err: fmt.Errorf("unresolved SQL record field %s", types.ExprString(element))}
 					}
-					initial.fields[name.Name] = e.evaluate(field.Value, pkg, values)
+					initial.fields[name] = e.evaluate(expression, pkg, values)
 				}
 				return initial
-			}
-			if _, ok := e.info.TypeOf(node).(*types.Slice); ok {
+			case *types.Slice, *types.Array:
+				initial := sqlFlowValue{sequence: true, length: len(node.Elts)}
 				for _, element := range node.Elts {
 					if _, keyed := element.(*ast.KeyValueExpr); keyed {
-						return sqlFlowValue{err: fmt.Errorf("unresolved sparse bound SQL arguments %s", types.ExprString(node))}
+						return sqlFlowValue{err: fmt.Errorf("unresolved sparse SQL sequence %s", types.ExprString(node))}
 					}
+					initial.elements = append(initial.elements, e.evaluate(element, pkg, values))
 				}
-				return sqlFlowValue{sequence: true, length: len(node.Elts)}
+				return initial
+			case *types.Map:
+				initial := sqlFlowValue{entries: map[string]sqlFlowValue{}}
+				for _, element := range node.Elts {
+					pair, ok := element.(*ast.KeyValueExpr)
+					if !ok {
+						return sqlFlowValue{err: fmt.Errorf("unresolved SQL map entry %s", types.ExprString(element))}
+					}
+					key := e.evaluate(pair.Key, pkg, values)
+					if !key.known || key.err != nil {
+						return sqlFlowValue{err: fmt.Errorf("unresolved SQL map key %s", types.ExprString(pair.Key))}
+					}
+					initial.entries[key.text] = e.evaluate(pair.Value, pkg, values)
+				}
+				return initial
 			}
 		}
 	case *ast.CallExpr:
@@ -351,11 +623,63 @@ func (e *sqlStringEvaluator) evaluate(expression ast.Expr, pkg string, values ma
 						return value
 					}
 				}
+				if low, high, proved := sqlIntegerBounds(value); proved {
+					return e.integerValue(node, "builtin integer conversion", low, high, value)
+				}
 			}
 		}
 		if identifier, ok := node.Fun.(*ast.Ident); ok && e.info != nil {
 			if builtin, ok := e.info.Uses[identifier].(*types.Builtin); ok {
 				switch builtin.Name() {
+				case "make":
+					if len(node.Args) >= 2 {
+						length := e.evaluate(node.Args[1], pkg, values)
+						number, err := strconv.Atoi(length.text)
+						if slice, ok := e.info.TypeOf(node).Underlying().(*types.Slice); ok && length.known && length.kind == token.INT && length.err == nil && err == nil && number >= 0 {
+							value := sqlFlowValue{sequence: true, length: number}
+							if number <= maxSQLFlowStates {
+								value.elements = make([]sqlFlowValue, number)
+								for index := range value.elements {
+									value.elements[index] = sqlZeroValue(slice.Elem())
+								}
+							}
+							return value
+						}
+					}
+				case "min", "max":
+					var selected sqlFlowValue
+					complete := len(node.Args) > 0
+					for index, argument := range node.Args {
+						value := e.evaluate(argument, pkg, values)
+						number, err := strconv.ParseInt(value.text, 10, 64)
+						previous, _ := strconv.ParseInt(selected.text, 10, 64)
+						complete = complete && value.known && value.kind == token.INT && value.err == nil && err == nil
+						if index == 0 || builtin.Name() == "min" && number < previous || builtin.Name() == "max" && number > previous {
+							selected = value
+						}
+					}
+					if complete {
+						return selected
+					}
+					var inputs []sqlFlowValue
+					var low, high int64
+					proved := len(node.Args) > 0
+					for index, argument := range node.Args {
+						value := e.evaluate(argument, pkg, values)
+						a, b, known := sqlIntegerBounds(value)
+						proved = proved && known
+						inputs = append(inputs, value)
+						if index == 0 {
+							low, high = a, b
+						} else if builtin.Name() == "max" {
+							low, high = max(low, a), max(high, b)
+						} else {
+							low, high = min(low, a), min(high, b)
+						}
+					}
+					if proved {
+						return e.integerValue(node, "builtin "+builtin.Name(), low, high, inputs...)
+					}
 				case "len":
 					if len(node.Args) == 1 {
 						sequence := e.evaluate(node.Args[0], pkg, values)
@@ -364,7 +688,6 @@ func (e *sqlStringEvaluator) evaluate(expression ast.Expr, pkg string, values ma
 						}
 					}
 				case "append":
-					// Elements stay bound data; reading an element as SQL is still unresolved.
 					if len(node.Args) > 0 {
 						sequence := e.evaluate(node.Args[0], pkg, values)
 						if sequence.sequence && sequence.err == nil {
@@ -377,8 +700,12 @@ func (e *sqlStringEvaluator) evaluate(expression ast.Expr, pkg string, values ma
 									break
 								}
 								sequence.length += appended.length
+								sequence.elements = append(slices.Clone(sequence.elements), appended.elements...)
 							} else {
 								sequence.length += len(node.Args) - 1
+								for _, argument := range node.Args[1:] {
+									sequence.elements = append(slices.Clone(sequence.elements), e.evaluate(argument, pkg, values))
+								}
 							}
 							return sequence
 						}
@@ -413,28 +740,58 @@ func (e *sqlStringEvaluator) evaluate(expression ast.Expr, pkg string, values ma
 		}
 		var choices []sqlFlowValue
 		for _, arguments := range e.expressionList(node.Args, pkg, values) {
-			if value, known := e.boundCall(node, key, pkg, arguments); known {
+			if value, known := e.boundCall(node, key, pkg, arguments, values); known {
 				choices = append(choices, value)
 				continue
 			}
-			if key == "strings.Join" && len(node.Args) == 2 && len(arguments) == 2 {
-				if list, ok := node.Args[0].(*ast.CompositeLit); ok {
-					for _, items := range e.expressionList(list.Elts, pkg, values) {
-						parts := make([]string, len(items))
-						value := sqlFlowValue{known: arguments[1].known, err: arguments[1].err}
-						for index, item := range items {
-							parts[index] = item.text
-							value.known = value.known && item.known
-							value.err = errors.Join(value.err, item.err)
-						}
-						value.text = strings.Join(parts, arguments[1].text)
-						choices = append(choices, value)
-					}
+			if key == "strings.Join" && len(arguments) == 2 && arguments[0].sequence && (e.info == nil || e.standardCall(node, "strings", "Join")) {
+				parts := make([]string, len(arguments[0].elements))
+				value := sqlFlowValue{known: arguments[1].known, err: errors.Join(arguments[0].err, arguments[1].err)}
+				if len(parts) != arguments[0].length {
+					value.known = false
+					value.err = errors.Join(value.err, fmt.Errorf("unresolved SQL sequence elements"))
+				}
+				for index, item := range arguments[0].elements {
+					parts[index] = item.text
+					value.known = value.known && item.known
+					value.err = errors.Join(value.err, item.err)
+				}
+				value.text = strings.Join(parts, arguments[1].text)
+				choices = append(choices, value)
+				continue
+			}
+			builder, known := e.builders[key]
+			if !known && key == "" {
+				function := e.evaluate(node.Fun, pkg, values)
+				if function.callable != nil {
+					builder, known = *function.callable, true
+					key = "\x00function:" + strconv.Itoa(int(builder.body.Pos()))
+				}
+			}
+			if known && builder.variadic && len(arguments) >= len(builder.parameters)-1 && !node.Ellipsis.IsValid() {
+				start := len(builder.parameters) - 1
+				tail := slices.Clone(arguments[start:])
+				arguments = append(slices.Clone(arguments[:start]), sqlFlowValue{sequence: true, length: len(tail), elements: tail})
+			}
+			if known && builder.resolve != nil && len(arguments) == len(builder.parameters) {
+				texts := make([]string, len(arguments))
+				complete := true
+				for index, argument := range arguments {
+					complete = complete && argument.known && argument.kind != token.INT && argument.err == nil
+					texts[index] = argument.text
+				}
+				if complete {
+					choices = append(choices, sqlFlowValue{known: true, text: builder.resolve(texts...)})
 					continue
 				}
 			}
-			builder, known := e.builders[key]
-			if !known || builder.mutable != nil || len(arguments) != len(builder.parameters) || e.active[key] {
+			if !known || builder.unsupported || builder.mutable != nil || len(arguments) != len(builder.parameters) || e.active[key] {
+				if !known && e.info != nil {
+					if value, data := e.unknownValue(node, e.info.TypeOf(node)); data && value.unknownType != nil {
+						choices = append(choices, value)
+						continue
+					}
+				}
 				choices = append(choices, sqlFlowValue{text: literalsWithin(node), err: fmt.Errorf("unresolved string expression %s", types.ExprString(node))})
 				continue
 			}
@@ -450,6 +807,10 @@ func (e *sqlStringEvaluator) evaluate(expression ast.Expr, pkg string, values ma
 				bound[builder.receiver] = receiver
 			}
 			for index, argument := range arguments {
+				if argument.integer != nil && index < len(node.Args) {
+					argument = e.integerValue(node.Args[index], "binding "+key+"."+builder.parameters[index],
+						argument.integer.low, argument.integer.high, argument)
+				}
 				argument.object = nil
 				bound[builder.parameters[index]] = argument
 			}
@@ -478,8 +839,236 @@ func (e *sqlStringEvaluator) evaluate(expression ast.Expr, pkg string, values ma
 	return sqlFlowValue{text: literalsWithin(expression), err: fmt.Errorf("unresolved string expression %s", types.ExprString(expression))}
 }
 
+func (e *sqlStringEvaluator) infoObject(identifier *ast.Ident) types.Object {
+	if e.info == nil {
+		return nil
+	}
+	return e.info.ObjectOf(identifier)
+}
+
+func (e *sqlStringEvaluator) packageValue(key string, object types.Object) (sqlFlowValue, bool) {
+	builder, found := e.builders["\x00value:"+key]
+	if !found || e.info == nil || object == nil || object.Pos() != builder.declaration.Pos() {
+		return sqlFlowValue{}, false
+	}
+	activeKey := "\x00value:" + key
+	if e.active[activeKey] {
+		return sqlFlowValue{err: fmt.Errorf("recursive SQL value %s", key)}, true
+	}
+	e.active[activeKey] = true
+	value := e.evaluate(builder.value, builder.pkg, nil)
+	delete(e.active, activeKey)
+	if builder.valueIndex >= 0 {
+		var choices []sqlFlowValue
+		for _, row := range sqlFlowChoices(value) {
+			if builder.valueIndex < len(row.tuple) {
+				choices = append(choices, row.tuple[builder.valueIndex])
+			} else {
+				choices = append(choices, sqlFlowValue{err: fmt.Errorf("unresolved initializer result %s", key)})
+			}
+		}
+		value = sqlFlowChoiceValue(choices)
+	}
+	return value, true
+}
+
+func sqlZeroValue(t types.Type) sqlFlowValue {
+	if t == nil {
+		return sqlFlowValue{err: fmt.Errorf("unresolved SQL zero type")}
+	}
+	if named, ok := types.Unalias(t).(*types.Named); ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "strings" && named.Obj().Name() == "Builder" {
+		return sqlFlowValue{fields: map[string]sqlFlowValue{"\x00text": {known: true}}}
+	}
+	switch kind := t.Underlying().(type) {
+	case *types.Basic:
+		switch {
+		case kind.Info()&types.IsString != 0:
+			return sqlFlowValue{known: true}
+		case kind.Info()&types.IsBoolean != 0:
+			return sqlFlowValue{truth: -1}
+		case kind.Info()&types.IsInteger != 0:
+			return sqlFlowValue{known: true, text: "0", kind: token.INT}
+		}
+	case *types.Struct:
+		value := sqlFlowValue{fields: make(map[string]sqlFlowValue, kind.NumFields())}
+		for index := range kind.NumFields() {
+			field := kind.Field(index)
+			value.fields[field.Name()] = sqlZeroValue(field.Type())
+		}
+		return value
+	case *types.Slice:
+		return sqlFlowValue{sequence: true, nilness: -1}
+	case *types.Pointer, *types.Interface, *types.Map, *types.Signature:
+		return sqlFlowValue{nilness: -1}
+	}
+	return sqlFlowValue{err: fmt.Errorf("unresolved SQL zero type %s", t)}
+}
+
+func sqlIntegerBounds(value sqlFlowValue) (int64, int64, bool) {
+	if value.err != nil || value.kind != token.INT {
+		return 0, 0, false
+	}
+	if value.known {
+		number, err := strconv.ParseInt(value.text, 10, 64)
+		return number, number, err == nil
+	}
+	if value.integer != nil {
+		return value.integer.low, value.integer.high, true
+	}
+	return 0, 0, false
+}
+
+func (e *sqlStringEvaluator) integerValue(expression ast.Expr, producer string, low, high int64, inputs ...sqlFlowValue) sqlFlowValue {
+	value := sqlFlowValue{kind: token.INT, integer: &sqlIntegerRange{low: low, high: high}}
+	for _, input := range inputs {
+		value.err = errors.Join(value.err, input.err)
+		if input.integer != nil {
+			value.integer.origins = append(value.integer.origins, input.integer.origins...)
+		}
+	}
+	kind := ""
+	if e.info != nil && e.info.TypeOf(expression) != nil {
+		kind = types.TypeString(e.info.TypeOf(expression), func(pkg *types.Package) string { return pkg.Path() })
+	}
+	value.integer.origins = append(value.integer.origins, SQLScalarOrigin{
+		Expression: types.ExprString(expression), Position: expression.Pos(), Producer: producer, Type: kind,
+	})
+	return value
+}
+
+func (e *sqlStringEvaluator) unknownValue(expression ast.Expr, kind types.Type) (sqlFlowValue, bool) {
+	if kind == nil {
+		return sqlFlowValue{}, false
+	}
+	if basic, ok := kind.Underlying().(*types.Basic); ok && basic.Info()&types.IsInteger != 0 && basic.Info()&types.IsUnsigned == 0 {
+		return e.integerValue(expression, "typed input", -1<<63, 1<<63-1), true
+	}
+	underlying := kind.Underlying()
+	if pointer, ok := underlying.(*types.Pointer); ok {
+		underlying = pointer.Elem().Underlying()
+	}
+	if _, record := underlying.(*types.Struct); record {
+		return sqlFlowValue{unknownType: kind, unknownExpr: expression}, true
+	}
+	return sqlFlowValue{}, false
+}
+
+func (e *sqlStringEvaluator) standardCall(call *ast.CallExpr, path, name string) bool {
+	if e.info == nil {
+		return false
+	}
+	selector, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	function, ok := e.info.ObjectOf(selector.Sel).(*types.Func)
+	return ok && function.Pkg() != nil && function.Pkg().Path() == path && function.Name() == name
+}
+
+func sqlRangeBinary(operator token.Token, left, right sqlFlowValue) *sqlIntegerRange {
+	a, b, leftOK := sqlIntegerBounds(left)
+	c, d, rightOK := sqlIntegerBounds(right)
+	if !leftOK || !rightOK {
+		return nil
+	}
+	rangeValue := &sqlIntegerRange{low: 1<<63 - 1, high: -1 << 63}
+	rangeValue.origins = append(rangeValue.origins, left.integerOrigins()...)
+	rangeValue.origins = append(rangeValue.origins, right.integerOrigins()...)
+	for _, pair := range [][2]int64{{a, c}, {a, d}, {b, c}, {b, d}} {
+		x, y := pair[0], pair[1]
+		var number int64
+		var exact bool
+		switch operator {
+		case token.ADD, token.SUB, token.MUL:
+			number, exact = constant.Int64Val(constant.BinaryOp(constant.MakeInt64(x), operator, constant.MakeInt64(y)))
+		case token.QUO:
+			exact = !(c <= 0 && d >= 0) && !(x == -1<<63 && y == -1)
+			if exact {
+				number = x / y
+			}
+		}
+		if !exact {
+			rangeValue.low, rangeValue.high = -1<<63, 1<<63-1
+			return rangeValue
+		}
+		rangeValue.low, rangeValue.high = min(rangeValue.low, number), max(rangeValue.high, number)
+	}
+	return rangeValue
+}
+
+func (value sqlFlowValue) integerOrigins() []SQLScalarOrigin {
+	if value.integer == nil {
+		return nil
+	}
+	return value.integer.origins
+}
+
+func (e *sqlStringEvaluator) formattedFamily(call *ast.CallExpr, arguments []sqlFlowValue) (sqlFlowValue, bool) {
+	if e.info == nil || !e.standardCall(call, "fmt", "Sprintf") || call.Ellipsis.IsValid() ||
+		len(arguments) == 0 || !arguments[0].known || arguments[0].err != nil {
+		return sqlFlowValue{}, false
+	}
+	format := arguments[0].text
+	var segments []SQLSegment
+	start, argument := 0, 1
+	symbolic := false
+	for index := 0; index < len(format); index++ {
+		if format[index] != '%' {
+			continue
+		}
+		segments = append(segments, SQLSegment{Literal: format[start:index]})
+		index++
+		if index == len(format) {
+			return sqlFlowValue{}, false
+		}
+		if format[index] == '%' {
+			segments = append(segments, SQLSegment{Literal: "%"})
+			start = index + 1
+			continue
+		}
+		if format[index] != 'd' || argument >= len(arguments) || argument >= len(call.Args) ||
+			!types.Identical(e.info.TypeOf(call.Args[argument]), types.Typ[types.Int64]) {
+			return sqlFlowValue{}, false
+		}
+		value := arguments[argument]
+		low, _, proved := sqlIntegerBounds(value)
+		if !proved {
+			return sqlFlowValue{}, false
+		}
+		if value.known {
+			segments = append(segments, SQLSegment{Literal: value.text})
+		} else if value.integer != nil {
+			domain := "signed-decimal"
+			if low > 0 {
+				domain = "positive-decimal"
+			}
+			origins := append(slices.Clone(value.integer.origins), SQLScalarOrigin{
+				Expression: types.ExprString(call), Position: call.Pos(), Producer: "fmt.Sprintf %d", Type: "int64",
+			})
+			segments = append(segments, SQLSegment{Hole: &SQLScalarHole{Domain: domain, Template: "%d", Origins: origins}})
+			symbolic = true
+		} else {
+			return sqlFlowValue{}, false
+		}
+		argument++
+		start = index + 1
+	}
+	if !symbolic || argument != len(arguments) {
+		return sqlFlowValue{}, false
+	}
+	segments = append(segments, SQLSegment{Literal: format[start:]})
+	family := sqlFamily(segments)
+	return sqlFlowValue{text: family.template(), family: family}, true
+}
+
 func sqlIntegerBinary(operator token.Token, left, right sqlFlowValue) sqlFlowValue {
 	value := sqlFlowValue{kind: token.INT, err: errors.Join(left.err, right.err)}
+	if (!left.known || !right.known) && left.err == nil && right.err == nil {
+		if interval := sqlRangeBinary(operator, left, right); interval != nil {
+			value.integer = interval
+			return value
+		}
+	}
 	if !left.known || !right.known || left.kind != token.INT || right.kind != token.INT {
 		value.err = errors.Join(value.err, fmt.Errorf("unresolved integer SQL expression"))
 		return value
@@ -514,7 +1103,7 @@ func sqlIntegerBinary(operator token.Token, left, right sqlFlowValue) sqlFlowVal
 	return value
 }
 
-func (e *sqlStringEvaluator) boundCall(call *ast.CallExpr, key, pkg string, arguments []sqlFlowValue) (sqlFlowValue, bool) {
+func (e *sqlStringEvaluator) boundCall(call *ast.CallExpr, key, pkg string, arguments []sqlFlowValue, locals map[string]sqlFlowValue) (sqlFlowValue, bool) {
 	bound := &ast.CallExpr{Fun: call.Fun}
 	value := sqlFlowValue{known: true}
 	for _, argument := range arguments {
@@ -543,8 +1132,122 @@ func (e *sqlStringEvaluator) boundCall(call *ast.CallExpr, key, pkg string, argu
 			}
 		}
 	}
+	if e.info != nil {
+		switch key {
+		case "strings.Builder.String", "strings.NewReplacer", "strings.Replacer.Replace", "strings.ReplaceAll":
+			if !e.standardCall(call, "strings", key[strings.LastIndexByte(key, '.')+1:]) {
+				return sqlFlowValue{err: fmt.Errorf("unresolved string producer %s", types.ExprString(call.Fun))}, true
+			}
+		}
+	}
 	switch key {
+	case "strings.Builder.String":
+		if selector, ok := call.Fun.(*ast.SelectorExpr); ok && len(arguments) == 0 {
+			receiver := e.evaluate(selector.X, pkg, locals)
+			if text, found := receiver.fields["\x00text"]; found {
+				text.err = errors.Join(receiver.err, text.err)
+				return text, true
+			}
+		}
+	case "strings.NewReplacer":
+		if len(arguments)%2 == 0 && value.known && value.err == nil {
+			return sqlFlowValue{fields: map[string]sqlFlowValue{"\x00replacements": {sequence: true, length: len(arguments), elements: slices.Clone(arguments)}}}, true
+		}
+	case "strings.Replacer.Replace":
+		if selector, ok := call.Fun.(*ast.SelectorExpr); ok && len(arguments) == 1 {
+			receiver := e.evaluate(selector.X, pkg, locals)
+			if pairs, found := receiver.fields["\x00replacements"]; found && receiver.err == nil && len(pairs.elements)%2 == 0 {
+				replacements := make([]string, len(pairs.elements))
+				for index, pair := range pairs.elements {
+					replacements[index] = pair.text
+				}
+				value.text = strings.NewReplacer(replacements...).Replace(arguments[0].text)
+				return value, true
+			}
+		}
+	case "fmt.Errorf":
+		if e.standardCall(call, "fmt", "Errorf") {
+			return sqlFlowValue{nilness: 1}, true
+		}
+	case "errors.New":
+		if e.standardCall(call, "errors", "New") {
+			return sqlFlowValue{nilness: 1}, true
+		}
+	case "slices.Clone":
+		if len(arguments) == 1 && (e.info == nil || e.standardCall(call, "slices", "Clone")) {
+			return arguments[0], true
+		}
+	case "time.Time.Sub", "time.Since", "cmp.Or":
+		path, name := "time", "Sub"
+		if key == "time.Since" {
+			name = "Since"
+		} else if key == "cmp.Or" {
+			path, name = "cmp", "Or"
+		}
+		if e.info != nil && e.info.TypeOf(call) != nil {
+			kind, integer := e.info.TypeOf(call).Underlying().(*types.Basic)
+			if integer && kind.Info()&types.IsInteger != 0 && kind.Info()&types.IsUnsigned == 0 && e.standardCall(call, path, name) {
+				return e.integerValue(call, path+"."+name, -1<<63, 1<<63-1, arguments...), true
+			}
+		}
+	case "time.Duration.Milliseconds":
+		if e.info != nil && !e.standardCall(call, "time", "Milliseconds") {
+			return sqlFlowValue{err: fmt.Errorf("unresolved duration conversion %s", types.ExprString(call.Fun))}, true
+		}
+		if selector, ok := call.Fun.(*ast.SelectorExpr); ok && len(arguments) == 0 {
+			receiver := e.evaluate(selector.X, pkg, locals)
+			if receiver.known && receiver.kind == token.INT && receiver.err == nil {
+				number, err := strconv.ParseInt(receiver.text, 10, 64)
+				if err == nil {
+					return sqlFlowValue{known: true, kind: token.INT, text: strconv.FormatInt(number/1000000, 10)}, true
+				}
+			}
+			if low, high, proved := sqlIntegerBounds(receiver); proved && e.standardCall(call, "time", "Milliseconds") {
+				return e.integerValue(call, "time.Duration.Milliseconds", low/1000000, high/1000000, receiver), true
+			}
+		}
+	case "strconv.FormatInt":
+		if e.info != nil && !e.standardCall(call, "strconv", "FormatInt") {
+			return sqlFlowValue{err: fmt.Errorf("unresolved integer formatter %s", types.ExprString(call.Fun))}, true
+		}
+		if len(arguments) == 2 && arguments[0].known && arguments[0].kind == token.INT && arguments[1].known && arguments[1].kind == token.INT {
+			number, numberErr := strconv.ParseInt(arguments[0].text, 10, 64)
+			base, baseErr := strconv.Atoi(arguments[1].text)
+			if numberErr == nil && baseErr == nil && base >= 2 && base <= 36 {
+				return sqlFlowValue{known: true, text: strconv.FormatInt(number, base)}, true
+			}
+		}
+		if len(arguments) == 2 && arguments[1].known && arguments[1].kind == token.INT && arguments[1].text == "10" &&
+			e.standardCall(call, "strconv", "FormatInt") {
+			if low, _, proved := sqlIntegerBounds(arguments[0]); proved && arguments[0].integer != nil {
+				domain := "signed-decimal"
+				if low > 0 {
+					domain = "positive-decimal"
+				}
+				origin := e.integerValue(call, "strconv.FormatInt base 10", low, arguments[0].integer.high, arguments[0])
+				template := types.ExprString(call)
+				family := sqlFamily([]SQLSegment{{Hole: &SQLScalarHole{Domain: domain, Template: template, Origins: origin.integer.origins}}})
+				return sqlFlowValue{text: template, family: family}, true
+			}
+		}
 	case "fmt.Sprintf":
+		if e.info != nil && !e.standardCall(call, "fmt", "Sprintf") {
+			return sqlFlowValue{err: fmt.Errorf("unresolved formatting producer %s", types.ExprString(call.Fun))}, true
+		}
+		if e.info != nil {
+			for _, argument := range call.Args[1:] {
+				if _, builtin := e.info.TypeOf(argument).(*types.Basic); !builtin {
+					return sqlFlowValue{err: fmt.Errorf("formatting input %s has an opaque or custom type", types.ExprString(argument))}, true
+				}
+			}
+		}
+		if family, proved := e.formattedFamily(call, arguments); proved {
+			return family, true
+		}
+		if len(arguments) > 0 && !value.known {
+			return sqlFlowValue{text: arguments[0].text, err: errors.Join(value.err,
+				fmt.Errorf("unresolved formatted SQL expression %s", types.ExprString(call)))}, true
+		}
 		if len(arguments) > 0 {
 			args := make([]any, len(arguments)-1)
 			for index, argument := range arguments[1:] {
@@ -674,11 +1377,15 @@ func (e *sqlStringEvaluator) mutableBuilder(call *ast.CallExpr, pkg string) (Str
 		return StringBuilder{}, false
 	}
 	function, ok := selection.Obj().(*types.Func)
-	if !ok || function.Pos() != builder.mutable.Name.Pos() || function.Pkg() == nil || function.Pkg().Path() != "github.com/sjawhar/envoy/internal/dispatch/refs" {
+	if !ok || function.Pos() != builder.mutable.Name.Pos() {
 		return StringBuilder{}, false
 	}
 	receiver, ok := function.Signature().Recv().Type().(*types.Pointer)
-	return builder, ok && queryArgsType(receiver.Elem())
+	if !ok {
+		return StringBuilder{}, false
+	}
+	_, record := receiver.Elem().Underlying().(*types.Struct)
+	return builder, record
 }
 
 func unchangedSQLParameter(body *ast.BlockStmt, name string) bool {
@@ -740,7 +1447,7 @@ func (e *sqlStringEvaluator) mutableCall(call *ast.CallExpr, builder StringBuild
 		return []sqlFlowState{state}
 	}
 	if !direct || receiver.fields == nil || receiver.err != nil || e.active[key] {
-		return fail(errors.Join(receiver.err, fmt.Errorf("SQL receiver %s must be an unescaped local queryArgs", types.ExprString(selector.X))))
+		return fail(errors.Join(receiver.err, fmt.Errorf("SQL receiver %s must be an unescaped local record", types.ExprString(selector.X))))
 	}
 	var states []sqlFlowState
 	for _, arguments := range e.expressionList(call.Args, pkg, state.values) {
@@ -762,15 +1469,19 @@ func (e *sqlStringEvaluator) mutableCall(call *ast.CallExpr, builder StringBuild
 			return fail(errors.Join(context.err, fmt.Errorf("unresolved SQL method return %s", types.ExprString(call))))
 		}
 		for index, row := range context.rows {
-			if len(row) != 1 {
+			if len(row) > 1 {
 				return fail(fmt.Errorf("unresolved multi-value SQL method %s", types.ExprString(call)))
 			}
 			next := sqlFlowState{values: maps.Clone(state.values)}
 			value := context.states[index][builder.receiver]
 			value.object = state.values[name.Name].object
 			next.values[name.Name] = value
-			row[0].err = errors.Join(row[0].err, value.err)
-			next.values[sqlFlowCallKey(call)] = row[0]
+			result := sqlFlowValue{}
+			if len(row) == 1 {
+				result = row[0]
+				result.err = errors.Join(result.err, value.err)
+			}
+			next.values[sqlFlowCallKey(call)] = result
 			for argument, parameter := range builder.parameters {
 				identifier, ok := ast.Unparen(call.Args[argument]).(*ast.Ident)
 				assumption := context.states[index][parameter].nilness
@@ -793,7 +1504,8 @@ func (e *sqlStringEvaluator) prepare(node ast.Node, pkg string, states []sqlFlow
 	invalidate := func(identifier *ast.Ident, reason string) {
 		for _, state := range states {
 			value := state.values[identifier.Name]
-			if value.fields != nil && (value.object == nil || e.info != nil && e.info.ObjectOf(identifier) == value.object) {
+			affectsRecord := reason != "escapes by alias" || e.info != nil && queryArgsType(e.info.TypeOf(identifier))
+			if affectsRecord && value.fields != nil && (value.object == nil || e.info != nil && e.info.ObjectOf(identifier) == value.object) {
 				value.err = fmt.Errorf("SQL receiver %s %s", identifier.Name, reason)
 				state.values[identifier.Name] = value
 			}
@@ -840,19 +1552,60 @@ func (e *sqlStringEvaluator) prepare(node ast.Node, pkg string, states []sqlFlow
 			return e.prepare(node.Y, pkg, states, false)
 		}
 	case *ast.CallExpr:
+		if SQLCallName(node, pkg, e.info) == "strings.Builder.String" {
+			return states
+		}
+		if SQLCallName(node, pkg, e.info) == "strings.Builder.WriteString" && len(node.Args) == 1 {
+			selector, selected := node.Fun.(*ast.SelectorExpr)
+			if selected {
+				if name, direct := selector.X.(*ast.Ident); direct {
+					var advanced []sqlFlowState
+					for _, state := range states {
+						for _, argument := range sqlFlowChoices(e.evaluate(node.Args[0], pkg, state.values)) {
+							next := sqlFlowState{values: maps.Clone(state.values)}
+							receiver := state.values[name.Name]
+							receiver.fields = maps.Clone(receiver.fields)
+							prior, found := receiver.fields["\x00text"]
+							value := sqlFlowValue{
+								text: prior.text + argument.text, known: found && prior.known && argument.known,
+								err: errors.Join(receiver.err, prior.err, argument.err),
+							}
+							if !mutable {
+								value.err = errors.Join(value.err, fmt.Errorf("SQL builder is modified by unsupported control flow"))
+							}
+							if receiver.fields == nil {
+								receiver.fields = map[string]sqlFlowValue{}
+							}
+							receiver.fields["\x00text"] = value
+							next.values[name.Name] = receiver
+							advanced = append(advanced, next)
+						}
+					}
+					return boundSQLFlowStates(advanced)
+				}
+			}
+		}
 		selector, method := ast.Unparen(node.Fun).(*ast.SelectorExpr)
 		var receiver *ast.Ident
 		if method {
 			receiver, _ = ast.Unparen(selector.X).(*ast.Ident)
 		}
 		builder, supported := e.mutableBuilder(node, pkg)
+		pureMethod := method && e.builders[SQLCallName(node, pkg, e.info)].body != nil && !supported
 		tracked := supported
 		if receiver != nil {
 			for _, state := range states {
-				tracked = tracked || state.values[receiver.Name].fields != nil
+				if state.values[receiver.Name].fields != nil && e.info != nil {
+					if selection := e.info.Selections[selector]; selection != nil {
+						if signature, ok := selection.Obj().Type().(*types.Signature); ok && signature.Recv() != nil {
+							_, pointer := signature.Recv().Type().(*types.Pointer)
+							tracked = tracked || pointer && !pureMethod
+						}
+					}
+				}
 			}
 		}
-		if !tracked {
+		if !tracked && !pureMethod {
 			states = e.prepare(node.Fun, pkg, states, mutable)
 		}
 		for _, argument := range node.Args {
@@ -906,14 +1659,38 @@ func isFlowTrackedType(t types.Type) bool {
 	if t == nil {
 		return true
 	}
-	if queryArgsType(t) {
+	switch kind := t.Underlying().(type) {
+	case *types.Basic:
+		return kind.Info()&(types.IsString|types.IsBoolean|types.IsInteger) != 0
+	case *types.Struct, *types.Slice, *types.Array, *types.Map, *types.Pointer:
 		return true
+	case *types.Interface:
+		return types.Implements(t, types.Universe.Lookup("error").Type().Underlying().(*types.Interface))
 	}
-	basic, ok := t.Underlying().(*types.Basic)
-	if !ok {
-		return false
+	return false
+}
+
+func sqlHasNoStatement(text string) bool {
+	tree, err := pg.Parse(text)
+	return err == nil && len(tree.Stmts) == 0
+}
+
+func sqlForwardedObject(expression ast.Expr, info *types.Info) types.Object {
+	switch expression := ast.Unparen(expression).(type) {
+	case *ast.Ident:
+		return info.ObjectOf(expression)
+	case *ast.BinaryExpr:
+		if expression.Op == token.ADD {
+			for _, pair := range [][2]ast.Expr{{expression.X, expression.Y}, {expression.Y, expression.X}} {
+				if value := info.Types[pair[1]].Value; value != nil && value.Kind() == constant.String && sqlHasNoStatement(constant.StringVal(value)) {
+					if object := sqlForwardedObject(pair[0], info); object != nil {
+						return object
+					}
+				}
+			}
+		}
 	}
-	return basic.Info()&(types.IsString|types.IsBoolean|types.IsInteger) != 0
+	return nil
 }
 
 // SQLForwardingExecutors discovers unmodified SQL parameters, including captures by transaction
@@ -929,6 +1706,7 @@ func SQLForwardingExecutors(sources []Source, info *types.Info) (map[string]int,
 		paramName map[int]string
 		bound     map[types.Object]types.Object
 		closures  []*ast.FuncLit
+		factory   bool
 	}
 	var functions []candidate
 	for _, source := range sources {
@@ -998,7 +1776,12 @@ func SQLForwardingExecutors(sources []Source, info *types.Info) (map[string]int,
 			if len(params) == 0 {
 				continue
 			}
-			functions = append(functions, candidate{name: key, body: fn.Body, params: params, paramName: paramName, bound: bound, closures: closures})
+			factory := false
+			for result := range object.Signature().Results().Len() {
+				_, callback := object.Signature().Results().At(result).Type().Underlying().(*types.Signature)
+				factory = factory || callback
+			}
+			functions = append(functions, candidate{name: key, body: fn.Body, params: params, paramName: paramName, bound: bound, closures: closures, factory: factory})
 		}
 	}
 	forwarders := map[string]int{}
@@ -1022,11 +1805,10 @@ func SQLForwardingExecutors(sources []Source, info *types.Info) (map[string]int,
 				if index < 0 {
 					return true
 				}
-				ident, ok := ast.Unparen(call.Args[index]).(*ast.Ident)
-				if !ok {
+				target := sqlForwardedObject(call.Args[index], info)
+				if target == nil {
 					return true
 				}
-				target := info.ObjectOf(ident)
 				if origin, ok := fn.bound[target]; ok {
 					target = origin
 				}
@@ -1059,6 +1841,9 @@ func SQLForwardingExecutors(sources []Source, info *types.Info) (map[string]int,
 					forwardedParams[fn.body] = fn.paramName[found]
 					changed = true
 				}
+				if fn.factory {
+					forwarders["\x00factory:"+fn.name] = found
+				}
 				for body, parameter := range captured {
 					forwardedParams[body] = parameter
 				}
@@ -1078,6 +1863,7 @@ func sqlFlowStateKey(state sqlFlowState) string {
 	} else {
 		builder.WriteByte('A')
 	}
+	builder.WriteString(strconv.Itoa(int(state.control)))
 	names := make([]string, 0, len(state.values))
 	for name := range state.values {
 		names = append(names, name)
@@ -1104,6 +1890,30 @@ func sqlFlowStateKey(state sqlFlowState) string {
 		}
 		if value.fields != nil {
 			builder.WriteString("R" + sqlFlowStateKey(sqlFlowState{values: value.fields}))
+		}
+		if value.entries != nil {
+			builder.WriteString("M" + sqlFlowStateKey(sqlFlowState{values: value.entries}))
+		}
+		if value.unknownType != nil {
+			builder.WriteString("U" + types.TypeString(value.unknownType, func(pkg *types.Package) string { return pkg.Path() }))
+			builder.WriteString(fmt.Sprintf("@%d:%s", value.unknownExpr.Pos(), types.ExprString(value.unknownExpr)))
+		}
+		if value.integer != nil {
+			builder.WriteString(fmt.Sprintf("N%d:%d:%#v", value.integer.low, value.integer.high, value.integer.origins))
+		}
+		if value.family != nil {
+			for _, segment := range value.family.Segments {
+				builder.WriteString(fmt.Sprintf("S%d:%s", len(segment.Literal), segment.Literal))
+				if segment.Hole != nil {
+					builder.WriteString(fmt.Sprintf("H%#v", *segment.Hole))
+				}
+			}
+		}
+		for _, element := range value.elements {
+			builder.WriteString("I" + sqlFlowStateKey(sqlFlowState{values: map[string]sqlFlowValue{"": element}}))
+		}
+		if value.callable != nil {
+			builder.WriteString("B" + strconv.Itoa(int(value.callable.body.Pos())))
 		}
 		if value.forwarded {
 			builder.WriteByte('F')
@@ -1185,7 +1995,53 @@ func SQLReturns(body *ast.BlockStmt, pkg string, constants map[string]string, bu
 	return returned
 }
 
-func initialSQLValues(body *ast.BlockStmt, info *types.Info, initial map[string]string) (map[string]sqlFlowValue, error) {
+// SQLInputs retains one caller's correlated values, including fields and bound-argument counts.
+// Its contents can only come from the same source-flow reader as the executable statement.
+type SQLInputs struct {
+	values map[string]sqlFlowValue
+}
+
+// SQLCallInputsWithFlow binds a call's actual arguments at its sending point, not every string
+// mentioned by its caller. Unknown data remains unknown when a callee reads it as SQL.
+func SQLCallInputsWithFlow(body *ast.BlockStmt, pkg string, constants map[string]string, builders map[string]StringBuilder, info *types.Info, call *ast.CallExpr, callee *ast.FuncDecl, initial ...any) []SQLInputs {
+	return sqlInputsWithFlow(body, pkg, constants, builders, info, call, callee, initial...)
+}
+
+// SQLCapturedInputsWithFlow keeps a closure's captured SQL attached to the state that creates it.
+func SQLCapturedInputsWithFlow(body *ast.BlockStmt, pkg string, constants map[string]string, builders map[string]StringBuilder, info *types.Info, closure *ast.FuncLit, initial ...any) []SQLInputs {
+	return sqlInputsWithFlow(body, pkg, constants, builders, info, closure, nil, initial...)
+}
+
+func sqlInputsWithFlow(body *ast.BlockStmt, pkg string, constants map[string]string, builders map[string]StringBuilder, info *types.Info, target ast.Node, callee *ast.FuncDecl, initial ...any) []SQLInputs {
+	if len(initial) == 0 {
+		initial = []any{nil}
+	}
+	var bindings []SQLInputs
+	for _, input := range initial {
+		values, err := initialSQLValues(body, info, input)
+		if err != nil {
+			bindings = append(bindings, SQLInputs{values: map[string]sqlFlowValue{"\x00error": {err: err}}})
+			continue
+		}
+		evaluator := &sqlStringEvaluator{constants: constants, builders: builders, info: info, active: map[string]bool{}}
+		context := &sqlFlowContext{evaluator: evaluator, initial: values, capture: target, callee: callee}
+		sqlFlow(body, pkg, constants, builders, nil, info, nil, "", false, false, nil, context)
+		bindings = append(bindings, context.bindings...)
+	}
+	return bindings
+}
+
+func initialSQLValues(body *ast.BlockStmt, info *types.Info, input any) (map[string]sqlFlowValue, error) {
+	if input == nil {
+		return nil, nil
+	}
+	if bound, ok := input.(SQLInputs); ok {
+		return maps.Clone(bound.values), nil
+	}
+	initial, ok := input.(map[string]string)
+	if !ok {
+		return nil, fmt.Errorf("unsupported initial SQL inputs %T", input)
+	}
 	values := make(map[string]sqlFlowValue, len(initial))
 	if len(initial) == 0 {
 		return values, nil
@@ -1219,9 +2075,9 @@ func initialSQLValues(body *ast.BlockStmt, info *types.Info, initial map[string]
 
 // SQLCandidatesWithFlow keeps caller tuples separate so a column from one invocation cannot
 // acquire the relation or forwarding permission of another.
-func SQLCandidatesWithFlow(body *ast.BlockStmt, pkg string, constants map[string]string, builders map[string]StringBuilder, info *types.Info, forwarders map[string]int, forwardedParam string, initial ...map[string]string) []SQLCandidate {
+func SQLCandidatesWithFlow(body *ast.BlockStmt, pkg string, constants map[string]string, builders map[string]StringBuilder, info *types.Info, forwarders map[string]int, forwardedParam string, initial ...any) []SQLCandidate {
 	if len(initial) == 0 {
-		initial = []map[string]string{nil}
+		initial = []any{nil}
 	}
 	var dispatches []SQLDispatch
 	for _, tuple := range initial {
@@ -1244,7 +2100,8 @@ func SQLCandidatesWithFlow(body *ast.BlockStmt, pkg string, constants map[string
 		if dispatch.Call != nil {
 			callPos = dispatch.Call.Pos()
 		}
-		key := fmt.Sprintf("%d\x00%s\x00%s", callPos, dispatch.SQL, errText)
+		familyKey := sqlFlowStateKey(sqlFlowState{values: map[string]sqlFlowValue{"": {family: dispatch.Family}}})
+		key := fmt.Sprintf("%d\x00%s\x00%s\x00%s", callPos, dispatch.SQL, errText, familyKey)
 		if seen[key] {
 			continue
 		}
@@ -1348,7 +2205,46 @@ func sqlFlow(
 
 	var walkExpr func(ast.Node, sqlFlowState, bool)
 	walkExpr = func(node ast.Node, state sqlFlowState, standalone bool) {
+		if context != nil && context.capture == nil {
+			return
+		}
 		if context != nil {
+			ast.Inspect(node, func(node ast.Node) bool {
+				if node == context.capture {
+					if context.callee == nil {
+						context.bindings = append(context.bindings, SQLInputs{values: maps.Clone(state.values)})
+						return false
+					}
+					call := context.capture.(*ast.CallExpr)
+					var parameters []*ast.Ident
+					for _, field := range context.callee.Type.Params.List {
+						parameters = append(parameters, field.Names...)
+					}
+					for _, arguments := range evaluator.expressionList(call.Args, pkg, state.values) {
+						bound := make(map[string]sqlFlowValue, len(parameters)+1)
+						for index, parameter := range parameters {
+							value := sqlFlowValue{err: fmt.Errorf("missing caller SQL argument %s", parameter.Name)}
+							if index < len(arguments) {
+								value = arguments[index]
+							}
+							value.object = info.Defs[parameter]
+							bound[parameter.Name] = value
+						}
+						if receiver := context.callee.Recv; receiver != nil && len(receiver.List) == 1 && len(receiver.List[0].Names) == 1 {
+							if method, ok := call.Fun.(*ast.SelectorExpr); ok {
+								value := evaluate(method.X, pkg, state.values)
+								name := receiver.List[0].Names[0]
+								value.object = info.Defs[name]
+								bound[name.Name] = value
+							}
+						}
+						context.bindings = append(context.bindings, SQLInputs{values: bound})
+					}
+					return false
+				}
+				_, closure := node.(*ast.FuncLit)
+				return !closure
+			})
 			return
 		}
 		ast.Inspect(node, func(node ast.Node) bool {
@@ -1358,25 +2254,30 @@ func sqlFlow(
 			if call, ok := node.(*ast.CallExpr); ok {
 				if index := dispatchIndex(call); index >= 0 {
 					arg := call.Args[index]
-					forwarded := false
-					// Transitive forwarder discovery must not erase an unresolved caller argument.
-					if ident, ok := ast.Unparen(arg).(*ast.Ident); ok && state.values[ident.Name].forwarded && sqlArgument(call, info) == index {
-						forwarded = true
-					}
+					value := evaluate(arg, pkg, state.values)
+					factoryIndex, factory := forwarders["\x00factory:"+SQLCallName(call, pkg, info)]
+					executorIndex, executor := forwarders[SQLCallName(call, pkg, info)]
+					native := sqlArgument(call, info) == index ||
+						info != nil && executor && executorIndex == index && sqlDatabaseResults(info.TypeOf(call.Fun))
+					forwarded := value.forwarded && (native || factory && factoryIndex == index)
 					if !forwarded {
 						for _, value := range sqlFlowChoices(evaluate(arg, pkg, state.values)) {
-							if !value.known && value.err == nil {
+							if !value.known && value.family == nil && value.err == nil {
 								value.err = fmt.Errorf("unresolved executable SQL argument %s", types.ExprString(arg))
 							}
 							dispatches = append(dispatches, SQLDispatch{
 								SQLCandidate: SQLCandidate{
-									SQL:  value.text,
-									Err:  value.err,
-									Call: call,
-									Arg:  arg,
+									SQL:    value.text,
+									Err:    value.err,
+									Call:   call,
+									Arg:    arg,
+									Family: value.family,
 								},
 								Consumer: value.consumer,
 							})
+							if candidate := &dispatches[len(dispatches)-1].SQLCandidate; candidate.Err == nil && candidate.Family != nil {
+								_, candidate.Err = candidate.AnalysisSQL()
+							}
 						}
 					}
 					walkExpr(arg, state, false)
@@ -1424,9 +2325,10 @@ func sqlFlow(
 				}
 				dispatches = append(dispatches, SQLDispatch{
 					SQLCandidate: SQLCandidate{
-						SQL: value.text,
-						Err: value.err,
-						Arg: expression,
+						SQL:    value.text,
+						Err:    value.err,
+						Arg:    expression,
+						Family: value.family,
 					},
 					Consumer: value.consumer,
 				})
@@ -1442,6 +2344,10 @@ func sqlFlow(
 			var advanced []sqlFlowState
 			for _, state := range states {
 				if state.ended {
+					continue
+				}
+				if state.control != token.ILLEGAL {
+					advanced = append(advanced, state)
 					continue
 				}
 				advanced = append(advanced, statement(next, state)...)
@@ -1464,7 +2370,7 @@ func sqlFlow(
 			states = evaluator.prepare(next, pkg, states, true)
 		case *ast.ExprStmt:
 			states = evaluator.prepare(next.X, pkg, states, true)
-		case *ast.BlockStmt, *ast.IfStmt, *ast.SwitchStmt, *ast.DeclStmt:
+		case *ast.BlockStmt, *ast.IfStmt, *ast.SwitchStmt, *ast.DeclStmt, *ast.RangeStmt:
 		default:
 			states = evaluator.prepare(next, pkg, states, false)
 		}
@@ -1474,8 +2380,107 @@ func sqlFlow(
 		}
 		return dedupFlowStates(advanced)
 	}
+	unsupported := func(next ast.Stmt, state sqlFlowState) []sqlFlowState {
+		prepared := evaluator.prepare(next, pkg, []sqlFlowState{state}, false)
+		if len(prepared) > 0 {
+			state = prepared[0]
+		}
+		ast.Inspect(next, func(node ast.Node) bool {
+			if _, closure := node.(*ast.FuncLit); closure {
+				return false
+			}
+			if _, returned := node.(*ast.ReturnStmt); returned && context != nil && context.capture == nil {
+				context.err = fmt.Errorf("SQL helper returns inside unsupported control flow %T", next)
+			}
+			if assignment, ok := node.(*ast.AssignStmt); ok {
+				for _, left := range assignment.Lhs {
+					if name, ok := left.(*ast.Ident); ok && name.Name != "_" {
+						if info == nil || isFlowTrackedType(info.TypeOf(left)) {
+							state.values[name.Name] = sqlFlowValue{err: fmt.Errorf("SQL value %s is modified by unsupported control flow", name.Name)}
+						}
+					}
+					if field, ok := left.(*ast.SelectorExpr); ok {
+						if name, ok := field.X.(*ast.Ident); ok && state.values[name.Name].fields != nil {
+							value := state.values[name.Name]
+							value.err = fmt.Errorf("SQL receiver %s is modified by unsupported control flow", name.Name)
+							state.values[name.Name] = value
+						}
+					}
+				}
+			}
+			return true
+		})
+		walkExpr(next, state, includeStandalone)
+		invalidateSQLAddresses(next, state.values)
+		return []sqlFlowState{state}
+	}
 	applyStatement = func(next ast.Stmt, state sqlFlowState) []sqlFlowState {
 		switch next := next.(type) {
+		case *ast.RangeStmt:
+			sequence := evaluate(next.X, pkg, state.values)
+			if !sequence.sequence || sequence.err != nil || len(sequence.elements) != sequence.length {
+				return unsupported(next, state)
+			}
+			before := maps.Clone(state.values)
+			states := []sqlFlowState{state}
+			var complete []sqlFlowState
+			for index, element := range sequence.elements {
+				var advanced []sqlFlowState
+				for _, state := range states {
+					if state.ended {
+						continue
+					}
+					bound := sqlFlowState{values: maps.Clone(state.values)}
+					for position, expression := range []ast.Expr{next.Key, next.Value} {
+						name, ok := expression.(*ast.Ident)
+						if !ok || name.Name == "_" {
+							continue
+						}
+						value := element
+						if position == 0 {
+							value = sqlFlowValue{known: true, kind: token.INT, text: strconv.Itoa(index)}
+						}
+						value.object = nil
+						if info != nil {
+							value.object = info.ObjectOf(name)
+						}
+						bound.values[name.Name] = value
+					}
+					for _, result := range statement(next.Body, bound) {
+						switch result.control {
+						case token.BREAK:
+							result.control = token.ILLEGAL
+							complete = append(complete, result)
+						case token.CONTINUE:
+							result.control = token.ILLEGAL
+							advanced = append(advanced, result)
+						default:
+							advanced = append(advanced, result)
+						}
+					}
+				}
+				states = boundSQLFlowStates(advanced)
+			}
+			states = append(states, complete...)
+			if next.Tok == token.DEFINE {
+				for _, state := range states {
+					for _, expression := range []ast.Expr{next.Key, next.Value} {
+						if name, ok := expression.(*ast.Ident); ok && name.Name != "_" {
+							if prior, present := before[name.Name]; present {
+								state.values[name.Name] = prior
+							} else {
+								delete(state.values, name.Name)
+							}
+						}
+					}
+				}
+			}
+			return states
+		case *ast.BranchStmt:
+			if next.Label != nil || next.Tok != token.BREAK && next.Tok != token.CONTINUE {
+				return unsupported(next, state)
+			}
+			state.control = next.Tok
 		case *ast.BlockStmt:
 			before := maps.Clone(state.values)
 			states := block(next.List, []sqlFlowState{state})
@@ -1506,6 +2511,11 @@ func sqlFlow(
 							tracked = true
 						}
 					}
+					if item, ok := left.(*ast.IndexExpr); ok {
+						if name, ok := item.X.(*ast.Ident); ok && state.values[name.Name].sequence {
+							tracked = true
+						}
+					}
 				}
 				if !tracked {
 					return []sqlFlowState{state}
@@ -1523,9 +2533,41 @@ func sqlFlow(
 				return []sqlFlowState{state}
 			}
 			var states []sqlFlowState
-			for _, row := range evaluator.expressionList(expressions, pkg, state.values) {
+			rows := evaluator.expressionList(expressions, pkg, state.values)
+			if len(next.Lhs) == 2 && len(next.Rhs) == 1 && info != nil {
+				if index, ok := ast.Unparen(next.Rhs[0]).(*ast.IndexExpr); ok {
+					if _, mapped := info.TypeOf(index.X).Underlying().(*types.Map); mapped {
+						collection, key := evaluate(index.X, pkg, state.values), evaluate(index.Index, pkg, state.values)
+						if collection.entries != nil && collection.err == nil && key.known && key.err == nil {
+							value, present := collection.entries[key.text]
+							held := int8(1)
+							if !present {
+								value, held = sqlZeroValue(info.TypeOf(index)), -1
+							}
+							rows = [][]sqlFlowValue{{value, {truth: held}}}
+						}
+					}
+				}
+			}
+			for _, row := range rows {
 				bound := sqlFlowState{values: maps.Clone(state.values)}
 				for index, left := range next.Lhs {
+					if item, ok := left.(*ast.IndexExpr); ok {
+						if name, ok := item.X.(*ast.Ident); ok {
+							sequence := state.values[name.Name]
+							position := evaluate(item.Index, pkg, state.values)
+							number, err := strconv.Atoi(position.text)
+							if sequence.sequence && len(sequence.elements) == sequence.length && position.known && position.kind == token.INT &&
+								position.err == nil && err == nil && number >= 0 && number < len(sequence.elements) && len(row) == len(next.Lhs) {
+								sequence.elements = slices.Clone(sequence.elements)
+								sequence.elements[number] = row[index]
+							} else {
+								sequence.err = fmt.Errorf("unresolved SQL sequence assignment %s", types.ExprString(item))
+							}
+							bound.values[name.Name] = sequence
+						}
+						continue
+					}
 					if field, ok := left.(*ast.SelectorExpr); ok {
 						if name, ok := field.X.(*ast.Ident); ok && state.values[name.Name].fields != nil {
 							receiver := state.values[name.Name]
@@ -1661,7 +2703,7 @@ func sqlFlow(
 			return restoreSQLScope(before, dedupFlowStates(branches), []ast.Stmt{next.Init})
 		case *ast.ReturnStmt:
 			walkExpr(next, state, includeStandalone)
-			if context != nil {
+			if context != nil && context.capture == nil {
 				rows := evaluator.expressionList(next.Results, pkg, state.values)
 				if len(next.Results) == 0 {
 					row := make([]sqlFlowValue, len(context.results))
@@ -1681,7 +2723,7 @@ func sqlFlow(
 			} else if collectReturns && len(next.Results) > 0 {
 				for _, value := range sqlFlowChoices(evaluate(next.Results[0], pkg, state.values)) {
 					returned = append(returned, SQLDispatch{
-						SQLCandidate: SQLCandidate{SQL: value.text, Err: value.err},
+						SQLCandidate: SQLCandidate{SQL: value.text, Err: value.err, Family: value.family},
 						Consumer:     value.consumer,
 						Truth:        value.truth,
 					})
@@ -1691,7 +2733,7 @@ func sqlFlow(
 		case *ast.ExprStmt, *ast.DeferStmt, *ast.GoStmt:
 			walkExpr(next, state, includeStandalone)
 			invalidateSQLAddresses(next, state.values)
-			if context != nil {
+			if context != nil && context.capture == nil {
 				switch next.(type) {
 				case *ast.DeferStmt, *ast.GoStmt:
 					context.err = fmt.Errorf("unsupported deferred or concurrent SQL helper effect")
@@ -1733,9 +2775,7 @@ func sqlFlow(
 									}
 								}
 								if info != nil {
-									if receiver, ok := queryArgsZero(info.TypeOf(name)); ok {
-										initial = receiver
-									}
+									initial = sqlZeroValue(info.TypeOf(name))
 									initial.object = info.ObjectOf(name)
 								}
 								state.values[name.Name] = initial
@@ -1746,33 +2786,7 @@ func sqlFlow(
 			}
 			return states
 		default:
-			if context != nil {
-				context.err = fmt.Errorf("unsupported SQL helper control flow %T", next)
-			}
-			ast.Inspect(next, func(node ast.Node) bool {
-				if _, closure := node.(*ast.FuncLit); closure {
-					return false
-				}
-				if assignment, ok := node.(*ast.AssignStmt); ok {
-					for _, left := range assignment.Lhs {
-						if name, ok := left.(*ast.Ident); ok && name.Name != "_" {
-							if info == nil || isFlowTrackedType(info.TypeOf(left)) {
-								state.values[name.Name] = sqlFlowValue{err: fmt.Errorf("SQL value %s is modified by unsupported control flow", name.Name)}
-							}
-						}
-						if field, ok := left.(*ast.SelectorExpr); ok {
-							if name, ok := field.X.(*ast.Ident); ok && state.values[name.Name].fields != nil {
-								value := state.values[name.Name]
-								value.err = fmt.Errorf("SQL receiver %s is modified by unsupported control flow", name.Name)
-								state.values[name.Name] = value
-							}
-						}
-					}
-				}
-				return true
-			})
-			walkExpr(next, state, includeStandalone)
-			invalidateSQLAddresses(next, state.values)
+			return unsupported(next, state)
 		}
 		return []sqlFlowState{state}
 	}
@@ -1797,6 +2811,14 @@ func sqlFlow(
 			initial.values[name] = sqlFlowValue{truth: truth}
 		}
 	}
-	block(body.List, []sqlFlowState{initial})
+	states := block(body.List, []sqlFlowState{initial})
+	if context != nil && context.capture == nil && len(context.results) == 0 {
+		for _, state := range states {
+			if !state.ended {
+				context.rows = append(context.rows, nil)
+				context.states = append(context.states, maps.Clone(state.values))
+			}
+		}
+	}
 	return dispatches, returned
 }

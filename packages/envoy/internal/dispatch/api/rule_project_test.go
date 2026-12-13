@@ -16,14 +16,19 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	pg "github.com/pganalyze/pg_query_go/v6"
 	pgquery "github.com/wasilibs/go-pgquery"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // The baseline is an explicit migration set so a final role migration cannot hide feature DDL.
@@ -1167,8 +1172,7 @@ func requireTheDependsOfEachStatement(t *testing.T, database *store.Store) {
 	}
 }
 
-// ruleProjectFillFile is the fill's own file (section 6, "Where"), the one Go file that may name a
-// lookup.
+// The fill has its own bounded-writer inventory; graphstore admissions are statement-specific.
 const ruleProjectFillFile = "internal/dispatch/store/rule_project_fill.go"
 
 // lookupName matches the name of a lookup of P2.
@@ -1216,29 +1220,125 @@ func parseRuleProjectFixture(t *testing.T, name string) sourcetest.Source {
 	return sourcetest.Source{Path: path, File: file, Positions: positions}
 }
 
+// constantUsers is, for each named package-level value, each function of its package whose body
+// names it.
+func constantUsers(t *testing.T, names map[string]bool, sources []sourcetest.Source) map[string][]string {
+	t.Helper()
+	users := map[string][]string{}
+	for _, source := range sources {
+		path := strings.TrimPrefix(filepath.ToSlash(source.Path), sourcetest.ModuleRoot+"/")
+		dir := filepath.ToSlash(filepath.Dir(path))
+		for _, decl := range source.File.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			named := map[string]bool{}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok && names[dir+" "+id.Name] && !named[id.Name] {
+					named[id.Name] = true
+					users[dir+" "+id.Name] = append(users[dir+" "+id.Name], path+" "+fn.Name.Name)
+				}
+				return true
+			})
+		}
+	}
+	return users
+}
+
+// Arm review rows state the possible node kinds and role, not merely which file is allowed.
+type projectArmReview struct {
+	nodes, role    string
+	project, owner bool
+}
+
+var projectArmReviews = map[string]projectArmReview{
+	"outbox.recordBatch":                        {"person, session, role and page", "system pool", false, true},
+	"outbox.recordFallbackCopies":               {"person/session delivery facts", "system pool", false, true},
+	"asks.queueFollow":                          {"session only", "Follow as owner; PlannedFollow.Queue as request", false, false},
+	"asks.queueActorFollowerNode":               {"session only", "Follow as owner", false, true},
+	"docs.settlementReconciliation.claimCopies": {"none (claims only)", "caller's role", false, false},
+	"docs.issueRestore.writeFacts":              {"person nodes without project or parties; restored tuples and claims", "system-only decisions restore", false, true},
+	"graphcensus.writeRoleBatch":                {"role/page without project", "system pool", false, true},
+	"graphcensus.writeSessionBatch":             {"session without project", "system pool", false, true},
+	"graphstore.QueueAuthored":                  {"person/session without project", "selected by actor", false, false},
+	"graphstore.QueueSessionRecorded":           {"session without project", "owner", false, true},
+}
+
+func armCallProblems(source sourcetest.Source, seen map[string]bool) []string {
+	var p []string
+	var parents []ast.Node
+	ast.Inspect(source.File, func(node ast.Node) bool {
+		if node == nil {
+			parents = parents[:len(parents)-1]
+			return false
+		}
+		var reference ast.Expr
+		switch value := node.(type) {
+		case *ast.SelectorExpr:
+			if value.Sel.Name == "WriteArms" || value.Sel.Name == "WriteArmsUncaused" {
+				reference = value
+			}
+		case *ast.Ident:
+			if value.Name == "WriteArms" || value.Name == "WriteArmsUncaused" {
+				switch parent := parents[len(parents)-1].(type) {
+				case *ast.SelectorExpr:
+				case *ast.FuncDecl:
+					if parent.Name != value {
+						reference = value
+					}
+				default:
+					reference = value
+				}
+			}
+		}
+		if reference != nil {
+			call, direct := parents[len(parents)-1].(*ast.CallExpr)
+			if !direct || call.Fun != reference {
+				p = append(p, source.Path+": unresolved arm function reference")
+			}
+		}
+		parents = append(parents, node)
+		return true
+	})
+	for _, decl := range source.File.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		for _, call := range sourcetest.CallsNames(fn.Body) {
+			if call != "WriteArms" && call != "WriteArmsUncaused" {
+				continue
+			}
+			key := source.File.Name.Name + "." + sourcetest.FunctionName(fn)
+			if seen != nil {
+				seen[key] = true
+			}
+			review, listed := projectArmReviews[key]
+			if !listed {
+				p = append(p, source.Path+" "+key+": unreviewed "+call+" caller: state the node kinds and the statement's role")
+			} else if review.project && !review.owner {
+				p = append(p, key+": project-bearing "+review.nodes+" arms run as "+review.role+", not as owner")
+			}
+		}
+	}
+	return p
+}
+
 // everyLookupIsCalledOnlyByItsWriters (section 2, the lookups' bullet): a lookup locks the rows it
 // reads and refuses a read-only transaction, so only its writers call one. In the head's catalog
 // every object that depends on a lookup (pg_depend) and every function whose body names one is a
 // lookup, whose own callers are held the same way, or a trigger function of this change, a function
 // returning trigger that the base does not hold; a policy, a view, a constraint or any other function
-// fails it. In the module's Go SQL, read by the AST, no statement outside the fill's own file names a
-// lookup. Its negative control is a fixture Go source holding a read-side query that names a lookup,
-// which the reading of the Go SQL must flag.
+// fails it. Go entry points are the fill and the finite owner-run graphstore copy repairs;
+// their full parsed statements, source provenance and sending roles are checked separately.
 func everyLookupIsCalledOnlyByItsWriters(t *testing.T, inventory *ruleProjectInventory) {
 	sources := sourcetest.ModuleSources(t)
 	constants, err := sourcetest.StringConstants(sources)
 	if err != nil {
 		t.Fatalf("read the module's string constants: %v", err)
 	}
-	t.Run("a_read_side_query_that_names_a_lookup_is_flagged", func(t *testing.T) {
-		fixture := parseRuleProjectFixture(t, "lookup_reader.go.txt")
-		if readers := lookupReaders([]sourcetest.Source{fixture}, constants); len(readers) != 1 || !strings.Contains(readers[0], "projectOfIssue") {
-			t.Fatalf("the reading of the Go SQL finds %v in %s, want its one read-side query of a lookup, in projectOfIssue", readers, fixture.Path)
-		}
-	})
-	for _, reader := range lookupReaders(sources, constants) {
-		t.Errorf("%s names a lookup outside the fill's own file (%s): a lookup locks the rows it reads and refuses a read-only transaction, so only its writers, the triggers and the fill, call one", reader, ruleProjectFillFile)
-	}
+	checkLookupRepairConsumers(t, sources, constants)
 
 	lookups := inventory.head.lookups()
 	if !requireLookups(t, lookups) {
@@ -1283,6 +1383,994 @@ func everyLookupIsCalledOnlyByItsWriters(t *testing.T, inventory *ruleProjectInv
 			}
 		}
 	}
+}
+
+const lookupRepairDirectory = "internal/dispatch/graphstore"
+
+var lookupRepairBuilderTables = map[string]string{
+	"tupleProjectRepair":     "graph_tuples",
+	"blockNodeProjectRepair": "graph_nodes",
+}
+
+var lookupRepairConsumerFiles = map[string]string{
+	"queueTupleProjectRepair": "project_repair.go",
+	"FillScopes":              "scope.go",
+	"writeArms":               "arms.go",
+}
+
+func lookupRepairPath(path string) string {
+	return strings.TrimPrefix(filepath.ToSlash(path), sourcetest.ModuleRoot+"/")
+}
+
+func lookupRepairCall(call *ast.CallExpr, qualifier, name string) bool {
+	selected, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || selected.Sel.Name != name {
+		return false
+	}
+	id, ok := selected.X.(*ast.Ident)
+	return ok && id.Name == qualifier && id.Obj == nil
+}
+
+func lookupRepairIdent(expression ast.Expr, name string) bool {
+	id, ok := expression.(*ast.Ident)
+	return ok && id.Name == name
+}
+
+func lookupRepairParameter(fields *ast.FieldList, reference ast.Expr) bool {
+	use, ok := reference.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	if fields == nil {
+		return false
+	}
+	for _, field := range fields.List {
+		star, ok := field.Type.(*ast.StarExpr)
+		if !ok {
+			continue
+		}
+		selected, ok := star.X.(*ast.SelectorExpr)
+		if !ok || selected.Sel.Name != "WriteBatch" || !lookupRepairIdent(selected.X, "store") {
+			continue
+		}
+		for _, id := range field.Names {
+			if id.Name == use.Name && id.Obj != nil && id.Obj == use.Obj {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func lookupRepairBuilderShape(fn *ast.FuncDecl, rows string) bool {
+	if fn.Body == nil || len(fn.Body.List) != 1 || fn.Type.Params == nil || len(fn.Type.Params.List) != 1 {
+		return false
+	}
+	param := fn.Type.Params.List[0]
+	if len(param.Names) != 1 || !lookupRepairIdent(param.Type, "string") {
+		return false
+	}
+	returned, ok := fn.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(returned.Results) != 1 {
+		return false
+	}
+	var parts []ast.Expr
+	var split func(ast.Expr)
+	split = func(expression ast.Expr) {
+		if add, ok := expression.(*ast.BinaryExpr); ok && add.Op == token.ADD {
+			split(add.X)
+			split(add.Y)
+		} else {
+			parts = append(parts, expression)
+		}
+	}
+	split(returned.Results[0])
+	if len(parts) != 4 || !lookupRepairIdent(parts[1], param.Names[0].Name) || !lookupRepairIdent(parts[3], rows) {
+		return false
+	}
+	left, leftOK := sourcetest.LiteralText(parts[0], "", nil)
+	right, rightOK := sourcetest.LiteralText(parts[2], "", nil)
+	return leftOK && rightOK && left == "with scoped as materialized (" && right == ")"
+}
+
+func lookupRepairScopeTest(call *ast.CallExpr) bool {
+	if !lookupRepairCall(call, "slices", "ContainsFunc") || len(call.Args) != 2 || !lookupRepairIdent(call.Args[0], "nodes") {
+		return false
+	}
+	predicate, ok := call.Args[1].(*ast.FuncLit)
+	if !ok || len(predicate.Body.List) != 1 || predicate.Type.Params == nil ||
+		len(predicate.Type.Params.List) != 1 || len(predicate.Type.Params.List[0].Names) != 1 {
+		return false
+	}
+	param := predicate.Type.Params.List[0].Names[0].Name
+	returned, ok := predicate.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(returned.Results) != 1 {
+		return false
+	}
+	or, ok := returned.Results[0].(*ast.BinaryExpr)
+	if !ok || or.Op != token.LOR {
+		return false
+	}
+	project, pOK := or.X.(*ast.BinaryExpr)
+	parties, qOK := or.Y.(*ast.BinaryExpr)
+	if !pOK || !qOK || project.Op != token.NEQ || parties.Op != token.GTR {
+		return false
+	}
+	field, fOK := project.X.(*ast.SelectorExpr)
+	empty, eOK := sourcetest.LiteralText(project.Y, "", nil)
+	length, lOK := parties.X.(*ast.CallExpr)
+	zero, zOK := parties.Y.(*ast.BasicLit)
+	if !fOK || field.Sel.Name != "Project" || !lookupRepairIdent(field.X, param) || !eOK || empty != "" ||
+		!lOK || !lookupRepairIdent(length.Fun, "len") || len(length.Args) != 1 || !zOK || zero.Kind != token.INT || zero.Value != "0" {
+		return false
+	}
+	list, ok := length.Args[0].(*ast.SelectorExpr)
+	return ok && list.Sel.Name == "Parties" && lookupRepairIdent(list.X, param)
+}
+
+func lookupRepairFiniteMarked(expression ast.Expr) bool {
+	switch value := expression.(type) {
+	case *ast.BasicLit:
+		return value.Kind == token.STRING
+	case *ast.BinaryExpr:
+		return value.Op == token.ADD && lookupRepairFiniteMarked(value.X) && lookupRepairFiniteMarked(value.Y)
+	case *ast.CallExpr:
+		if !lookupRepairCall(value, "strconv", "Itoa") || len(value.Args) != 1 {
+			return false
+		}
+		if lookupRepairIdent(value.Args[0], "markSpan") {
+			return true
+		}
+		bits, ok := value.Args[0].(*ast.BinaryExpr)
+		return ok && bits.Op == token.OR && lookupRepairIdent(bits.X, "markProject") && lookupRepairIdent(bits.Y, "markParties")
+	}
+	return false
+}
+
+func lookupRepairForcedQueue(fn *ast.FuncDecl, call *ast.CallExpr, parents []ast.Node) bool {
+	if len(parents) == 0 {
+		return false
+	}
+	queued, ok := parents[len(parents)-1].(*ast.CallExpr)
+	if !ok || len(queued.Args) < 2 || queued.Args[1] != call {
+		return false
+	}
+	method, ok := queued.Fun.(*ast.SelectorExpr)
+	if !ok || method.Sel.Name != "Queue" && method.Sel.Name != "QueueBuilt" {
+		return false
+	}
+	for index := len(parents) - 1; index >= 0; index-- {
+		closure, ok := parents[index].(*ast.FuncLit)
+		if !ok {
+			continue
+		}
+		if index == 0 || closure.Type.Params == nil || len(closure.Type.Params.List) != 1 ||
+			len(closure.Type.Params.List[0].Names) != 1 {
+			return false
+		}
+		switched, ok := parents[index-1].(*ast.CallExpr)
+		if !ok || !lookupRepairCall(switched, "store", "QueueSwitchedToOwner") ||
+			len(switched.Args) != 2 || switched.Args[1] != closure ||
+			!lookupRepairParameter(closure.Type.Params, method.X) {
+			return false
+		}
+		for _, parent := range parents[:index] {
+			switch parent.(type) {
+			case *ast.GoStmt, *ast.DeferStmt:
+				return false
+			}
+		}
+		for index := index - 1; index >= 0; index-- {
+			if enclosing, ok := parents[index].(*ast.FuncLit); ok {
+				return lookupRepairParameter(enclosing.Type.Params, switched.Args[0])
+			}
+		}
+		return lookupRepairParameter(fn.Type.Params, switched.Args[0])
+	}
+	return false
+}
+
+func lookupRepairFiniteArm(expression ast.Expr, builder *ast.CallExpr) bool {
+	if expression == builder {
+		return true
+	}
+	switch value := expression.(type) {
+	case *ast.BasicLit:
+		return value.Kind == token.STRING
+	case *ast.BinaryExpr:
+		return value.Op == token.ADD && lookupRepairFiniteArm(value.X, builder) && lookupRepairFiniteArm(value.Y, builder)
+	}
+	return false
+}
+
+func lookupRepairArmAppend(parents []ast.Node, builder *ast.CallExpr) bool {
+	for index := len(parents) - 1; index >= 0; index-- {
+		if call, ok := parents[index].(*ast.CallExpr); ok && lookupRepairIdent(call.Fun, "append") {
+			return len(call.Args) == 2 && lookupRepairIdent(call.Args[0], "arms") && lookupRepairFiniteArm(call.Args[1], builder)
+		}
+	}
+	return false
+}
+
+func lookupRepairSourceProblems(t *testing.T, sources []sourcetest.Source, complete bool) []string {
+	t.Helper()
+	allowed := map[string][]string{
+		"tupleProjectRepairRows":     {"project_repair.go tupleProjectRepair"},
+		"blockNodeProjectRepairRows": {"project_repair.go blockNodeProjectRepair"},
+		"tupleProjectRepair":         {"project_repair.go queueTupleProjectRepair", "scope.go FillScopes", "arms.go writeArms"},
+		"blockNodeProjectRepair":     {"project_repair.go queueTupleProjectRepair", "scope.go FillScopes", "arms.go writeArms"},
+		"markedProjectNodes":         {"project_repair.go queueTupleProjectRepair"},
+		"writeArms":                  {"arms.go WriteArms", "arms.go WriteArmsUncaused"},
+	}
+	names := map[string]bool{}
+	for name := range allowed {
+		names[lookupRepairDirectory+" "+name] = true
+	}
+	var problems []string
+	for key, sites := range constantUsers(t, names, sources) {
+		name := strings.TrimPrefix(key, lookupRepairDirectory+" ")
+		for _, site := range sites {
+			if !slices.Contains(allowed[name], strings.TrimPrefix(site, lookupRepairDirectory+"/")) {
+				problems = append(problems, site+": unreviewed reference to "+name)
+			}
+		}
+	}
+	seen := map[string]int{}
+	for _, source := range sources {
+		if filepath.ToSlash(filepath.Dir(lookupRepairPath(source.Path))) != lookupRepairDirectory {
+			continue
+		}
+		for _, declared := range source.File.Decls {
+			fn, ok := declared.(*ast.FuncDecl)
+			if !ok {
+				ast.Inspect(declared, func(node ast.Node) bool {
+					spec, ok := node.(*ast.ValueSpec)
+					if !ok {
+						return true
+					}
+					for _, name := range spec.Names {
+						if name.Name == "tupleProjectRepairRows" || name.Name == "blockNodeProjectRepairRows" {
+							if len(spec.Names) != 1 || len(spec.Values) != 1 {
+								problems = append(problems, source.Path+": unresolved lookup rows")
+							} else if literal, ok := spec.Values[0].(*ast.BasicLit); !ok || literal.Kind != token.STRING {
+								problems = append(problems, source.Path+": non-literal lookup rows")
+							}
+						}
+						if name.Name == "markedProjectNodes" && (len(spec.Values) != 1 || !lookupRepairFiniteMarked(spec.Values[0])) {
+							problems = append(problems, source.Path+": unresolved markedProjectNodes")
+						}
+					}
+					for _, value := range spec.Values {
+						ast.Inspect(value, func(node ast.Node) bool {
+							if id, ok := node.(*ast.Ident); ok && names[lookupRepairDirectory+" "+id.Name] {
+								problems = append(problems, source.Path+": package-level alias of "+id.Name)
+							}
+							return true
+						})
+					}
+					return false
+				})
+				continue
+			}
+			site := filepath.Base(source.Path) + " " + fn.Name.Name
+			if _, builder := lookupRepairBuilderTables[fn.Name.Name]; builder {
+				if !lookupRepairBuilderShape(fn, fn.Name.Name+"Rows") {
+					problems = append(problems, site+": unresolved repair builder")
+				}
+			}
+			scopeTests := 0
+			var parents []ast.Node
+			ast.Inspect(fn.Body, func(node ast.Node) bool {
+				if node == nil {
+					parents = parents[:len(parents)-1]
+					return false
+				}
+				if fn.Name.Name == "writeArms" {
+					if assigned, ok := node.(*ast.AssignStmt); ok {
+						for _, left := range assigned.Lhs {
+							if lookupRepairIdent(left, "hasScope") {
+								scopeTests++
+								valid := assigned.Tok == token.DEFINE && len(assigned.Lhs) == 1 && len(assigned.Rhs) == 1
+								if valid {
+									call, ok := assigned.Rhs[0].(*ast.CallExpr)
+									valid = ok && lookupRepairScopeTest(call)
+								}
+								if !valid {
+									problems = append(problems, site+": unresolved hasScope predicate")
+								}
+							}
+						}
+					}
+					if literal, ok := node.(*ast.BasicLit); ok && literal.Kind == token.STRING {
+						text, _ := strconv.Unquote(literal.Value)
+						if strings.Contains(text, "graph_block_node_projects_repaired") || strings.Contains(text, "graph_tuple_projects_repaired") {
+							admitted := false
+							for _, parent := range parents {
+								if call, ok := parent.(*ast.CallExpr); ok && lookupRepairIdent(call.Fun, "append") {
+									ast.Inspect(call, func(child ast.Node) bool {
+										if built, ok := child.(*ast.CallExpr); ok {
+											if id, ok := built.Fun.(*ast.Ident); ok && lookupRepairBuilderTables[id.Name] != "" {
+												admitted = lookupRepairArmAppend(append(parents, call), built)
+											}
+										}
+										return true
+									})
+								}
+							}
+							if !admitted {
+								problems = append(problems, site+": repair arm output escapes its finite append")
+							}
+						}
+					}
+				}
+				if id, ok := node.(*ast.Ident); ok && names[lookupRepairDirectory+" "+id.Name] {
+					seen[id.Name+" "+site]++
+					if _, builder := lookupRepairBuilderTables[id.Name]; builder || id.Name == "writeArms" {
+						call, direct := parents[len(parents)-1].(*ast.CallExpr)
+						if !direct || call.Fun != id {
+							problems = append(problems, site+": unresolved repair function reference")
+						}
+					}
+				}
+				if call, ok := node.(*ast.CallExpr); ok {
+					if id, ok := call.Fun.(*ast.Ident); ok && lookupRepairBuilderTables[id.Name] != "" {
+						switch {
+						case len(call.Args) != 1:
+							problems = append(problems, site+": unresolved repair scope")
+						case fn.Name.Name == "writeArms":
+							scoped := false
+							for index, parent := range parents {
+								if branch, ok := parent.(*ast.IfStmt); ok && lookupRepairIdent(branch.Cond, "hasScope") &&
+									index+1 < len(parents) && parents[index+1] == branch.Body {
+									scoped = true
+								}
+								if _, closure := parent.(*ast.FuncLit); closure {
+									scoped = false
+								}
+								switch parent.(type) {
+								case *ast.GoStmt, *ast.DeferStmt, *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.SelectStmt:
+									problems = append(problems, site+": unresolved repair-arm control flow")
+								}
+							}
+							if !scoped {
+								problems = append(problems, site+": repair arm outside hasScope")
+							}
+							if !lookupRepairArmAppend(parents, call) {
+								problems = append(problems, site+": unresolved repair-arm SQL expression")
+							}
+						default:
+							if !lookupRepairForcedQueue(fn, call, parents) {
+								problems = append(problems, site+": repair queued outside QueueSwitchedToOwner on its batch")
+							}
+						}
+						if len(call.Args) == 1 {
+							literal, ok := call.Args[0].(*ast.BasicLit)
+							if !(ok && literal.Kind == token.STRING) && !lookupRepairIdent(call.Args[0], "markedProjectNodes") {
+								problems = append(problems, site+": unresolved repair scope expression")
+							}
+						}
+					}
+				}
+				parents = append(parents, node)
+				return true
+			})
+			if fn.Name.Name == "writeArms" && scopeTests != 1 {
+				problems = append(problems, site+": unresolved hasScope definition")
+			}
+		}
+	}
+	if complete {
+		for name, sites := range allowed {
+			for _, site := range sites {
+				want := 1
+				if name == "markedProjectNodes" {
+					want = 2
+				}
+				if seen[name+" "+site] != want {
+					problems = append(problems, site+": unresolved or additional "+name+" reference")
+				}
+			}
+		}
+	}
+	return problems
+}
+
+// These independent SQL contracts pin the lookup inputs, copied outputs, changed-value filters
+// and lock order. Comparing parsed trees admits formatting changes, not an extra expression
+// smuggled into an otherwise reviewed UPDATE or its surrounding statement.
+const lookupTupleRepairContract = `
+	, ends as materialized (
+		select seq, bool_or(is_from) as is_from, bool_or(is_to) as is_to
+		from (
+			select t.seq, true as is_from, false as is_to
+			from scoped n cross join lateral (
+				select seq from graph_tuples t where t.from_kind = n.kind and t.from_id = n.id offset 0
+			) t
+			union all
+			select t.seq, false, true
+			from scoped n cross join lateral (
+				select seq from graph_tuples t
+				where t.to_kind = n.kind and t.to_id = n.id and t.to_kind <> 'value' offset 0
+			) t
+			union all
+			select t.seq, true, false
+			from scoped n cross join lateral (
+				select seq from graph_tuples t
+				where t.from_kind in ('ask_block', 'comment_block', 'message_block')
+				  and (split_part(split_part(t.from_id, '#', 1), '/', 1) || '/' ||
+				       split_part(split_part(t.from_id, '#', 1), '/', 2)) = n.kind || '/' || n.id
+				  and split_part(split_part(t.from_id, '#', 1), '/', 1) = n.kind
+				  and split_part(split_part(t.from_id, '#', 1), '/', 2) = n.id offset 0
+			) t
+			union all
+			select t.seq, false, true
+			from scoped n cross join lateral (
+				select seq from graph_tuples t
+				where t.to_kind in ('ask_block', 'comment_block', 'message_block')
+				  and (split_part(split_part(t.to_id, '#', 1), '/', 1) || '/' ||
+				       split_part(split_part(t.to_id, '#', 1), '/', 2)) = n.kind || '/' || n.id
+				  and split_part(split_part(t.to_id, '#', 1), '/', 1) = n.kind
+				  and split_part(split_part(t.to_id, '#', 1), '/', 2) = n.id offset 0
+			) t
+		) matched group by seq
+	), locked as materialized (
+		select t.seq, t.from_kind, t.from_id, t.to_kind, t.to_id, e.is_from, e.is_to
+		from ends e join graph_tuples t on t.seq = e.seq
+		order by t.seq for no key update of t
+	), repaired as materialized (
+		select t.seq, t.is_from, t.is_to,
+		       case when t.is_from then dispatch_rule_project_of_node(t.from_kind, t.from_id) end as from_project,
+		       case when t.is_to then dispatch_rule_project_of_node(t.to_kind, t.to_id) end as to_project,
+		       case when t.is_from then dispatch_rule_project_of_node_check(t.from_kind, t.from_id) end as from_check_project,
+		       case when t.is_to then dispatch_rule_project_of_node_check(t.to_kind, t.to_id) end as to_check_project,
+		       case when t.is_from then dispatch_rule_project_of_node_source(t.from_kind, t.from_id) end as from_source_project,
+		       case when t.is_to then dispatch_rule_project_of_node_source(t.to_kind, t.to_id) end as to_source_project
+		from locked t
+	)
+	update graph_tuples t
+	set from_rule_project = case when r.is_from then r.from_project else t.from_rule_project end,
+	    to_rule_project = case when r.is_to then r.to_project else t.to_rule_project end,
+	    from_check_rule_project = case when r.is_from then r.from_check_project else t.from_check_rule_project end,
+	    to_check_rule_project = case when r.is_to then r.to_check_project else t.to_check_rule_project end,
+	    from_source_rule_project = case when r.is_from then r.from_source_project else t.from_source_rule_project end,
+	    to_source_rule_project = case when r.is_to then r.to_source_project else t.to_source_rule_project end
+	from repaired r where t.seq = r.seq
+	  and ((r.is_from and (t.from_rule_project, t.from_check_rule_project, t.from_source_rule_project)
+	          is distinct from (r.from_project, r.from_check_project, r.from_source_project))
+	    or (r.is_to and (t.to_rule_project, t.to_check_rule_project, t.to_source_rule_project)
+	          is distinct from (r.to_project, r.to_check_project, r.to_source_project)))`
+
+const lookupBlockRepairContract = `
+	, block_ends as materialized (
+		select child.kind, child.id from scoped owner cross join lateral (
+			select kind, id from graph_nodes child
+			where child.kind in ('ask_block', 'comment_block', 'message_block')
+			  and (split_part(split_part(child.id, '#', 1), '/', 1) || '/' ||
+			       split_part(split_part(child.id, '#', 1), '/', 2)) = owner.kind || '/' || owner.id
+			  and split_part(split_part(child.id, '#', 1), '/', 1) = owner.kind
+			  and split_part(split_part(child.id, '#', 1), '/', 2) = owner.id
+			offset 0
+		) child
+	), locked as materialized (
+		select child.kind, child.id from block_ends named
+		join graph_nodes child on child.kind = named.kind and child.id = named.id
+		order by child.kind, child.id for no key update of child
+	), repaired as materialized (
+		select kind, id, dispatch_rule_project_of_node(kind, id) as project,
+		       dispatch_rule_project_of_node_source(kind, id) as source_project
+		from locked
+	)
+	update graph_nodes child
+	set rule_project = repaired.project, source_rule_project = repaired.source_project
+	from repaired where child.kind = repaired.kind and child.id = repaired.id
+	  and (child.rule_project, child.source_rule_project)
+	      is distinct from (repaired.project, repaired.source_project)`
+
+var lookupRepairScopeContracts = map[string]string{
+	"queueTupleProjectRepair": `
+		select g.kind, g.id from unnest($1::text[], $2::text[], $5::text[], $6::text[]) as named(kind, id, project_key, parties)
+		cross join lateral (
+			select kind, id, project_key, parties, source_event from graph_nodes g
+			where g.kind = named.kind and g.id = named.id offset 0
+		) g
+		where (named.project_key is not null or named.parties is not null)
+		  and (g.project_key is not null or g.parties is not null) and dispatch_rule_project_writing()
+		  and ($4::boolean or (g.source_event < 0 and (-g.source_event) / 16 = $3::bigint
+		       and ((-g.source_event) % 16)::integer & 12 <> 0))`,
+	"FillScopes": `
+		select g.kind, g.id from graph_nodes g
+		join unnest($1::text[], $2::text[], $3::text[], $4::text[]) as named(kind, id, project_key, parties)
+		  on named.kind = g.kind and named.id = g.id
+		where ((named.project_key is not null and g.project_key = named.project_key)
+		    or (named.parties is not null and g.project_key is null and array_to_string(g.parties, ' ') = named.parties))
+		  and dispatch_rule_project_writing()`,
+	"writeArms": `
+		select kind, id from graph_nodes_written
+		where (project_key is not null or parties is not null) and dispatch_rule_project_writing()`,
+}
+
+type lookupRepairSQLNode interface {
+	ProtoReflect() protoreflect.Message
+}
+
+func lookupRepairTreesEqual(left, right protoreflect.Message) bool {
+	if !left.IsValid() || !right.IsValid() {
+		return left.IsValid() == right.IsValid()
+	}
+	if left.Descriptor().FullName() != right.Descriptor().FullName() {
+		return false
+	}
+	fields := left.Descriptor().Fields()
+	for index := range fields.Len() {
+		field := fields.Get(index)
+		switch field.Name() {
+		case "location", "stmt_location", "stmt_len":
+			continue
+		}
+		if field.IsMap() {
+			return false
+		}
+		if field.IsList() {
+			a, b := left.Get(field).List(), right.Get(field).List()
+			if a.Len() != b.Len() {
+				return false
+			}
+			for index := range a.Len() {
+				if !lookupRepairValuesEqual(field, a.Get(index), b.Get(index)) {
+					return false
+				}
+			}
+		} else if left.Has(field) != right.Has(field) || !lookupRepairValuesEqual(field, left.Get(field), right.Get(field)) {
+			return false
+		}
+	}
+	return true
+}
+
+func lookupRepairValuesEqual(field protoreflect.FieldDescriptor, left, right protoreflect.Value) bool {
+	switch field.Kind() {
+	case protoreflect.MessageKind, protoreflect.GroupKind:
+		return lookupRepairTreesEqual(left.Message(), right.Message())
+	case protoreflect.BytesKind:
+		return slices.Equal(left.Bytes(), right.Bytes())
+	default:
+		return left.Interface() == right.Interface()
+	}
+}
+
+func lookupRepairSQLCalls(message lookupRepairSQLNode) []*pg.FuncCall {
+	var calls []*pg.FuncCall
+	sourcetest.WalkSQL(message.ProtoReflect(), func(node protoreflect.Message) {
+		if call, ok := node.Interface().(*pg.FuncCall); ok {
+			parts := call.GetFuncname()
+			if len(parts) > 0 && strings.HasPrefix(parts[len(parts)-1].GetString_().GetSval(), lookupPrefix) {
+				calls = append(calls, call)
+			}
+		}
+	})
+	return calls
+}
+
+func lookupRepairSQLProblems(family, sql string) ([]string, []string) {
+	tree, err := sourcetest.ParseSQL(sql)
+	if err != nil {
+		return nil, []string{"unresolved assembled SQL: " + err.Error()}
+	}
+	allowedCalls := map[*pg.FuncCall]bool{}
+	allowedReads := map[*pg.RangeVar]bool{}
+	armNames := map[*pg.UpdateStmt]string{}
+	sourcetest.WalkSQL(tree.ProtoReflect(), func(node protoreflect.Message) {
+		if cte, ok := node.Interface().(*pg.CommonTableExpr); ok && cte.GetCtequery().GetUpdateStmt() != nil {
+			armNames[cte.GetCtequery().GetUpdateStmt()] = cte.GetCtename()
+		}
+	})
+	var tables, problems []string
+	sourcetest.WalkSQL(tree.ProtoReflect(), func(node protoreflect.Message) {
+		update, ok := node.Interface().(*pg.UpdateStmt)
+		if !ok || len(lookupRepairSQLCalls(update)) == 0 {
+			return
+		}
+		table := update.GetRelation().GetRelname()
+		scope := lookupRepairScopeContracts[family]
+		body := lookupTupleRepairContract
+		switch table {
+		case "graph_nodes":
+			body = lookupBlockRepairContract
+			if family == "writeArms" {
+				body += " returning 1"
+			}
+		case "graph_tuples":
+			if family == "writeArms" {
+				scope += " and (select count(*) from graph_block_node_projects_repaired) >= 0"
+			}
+		default:
+			problems = append(problems, "lookup reaches a non-copy mutation of "+table)
+			return
+		}
+		if family == "writeArms" {
+			want := "graph_tuple_projects_repaired"
+			if table == "graph_nodes" {
+				want = "graph_block_node_projects_repaired"
+			}
+			if armNames[update] != want {
+				problems = append(problems, "unreviewed repair arm output "+armNames[update])
+				return
+			}
+		}
+		expected, err := sourcetest.ParseSQL("with scoped as materialized (" + scope + ")" + body)
+		if err != nil {
+			problems = append(problems, "invalid repair contract: "+err.Error())
+			return
+		}
+		if scope == "" || !lookupRepairTreesEqual(update.ProtoReflect(), expected.GetStmts()[0].GetStmt().GetUpdateStmt().ProtoReflect()) {
+			problems = append(problems, table+": lookup repair differs from the scoped, gated, ordered, identical-copy UPDATE contract")
+			return
+		}
+		tables = append(tables, table)
+		for _, call := range lookupRepairSQLCalls(update) {
+			allowedCalls[call] = true
+		}
+		sourcetest.WalkSQL(update.ProtoReflect(), func(node protoreflect.Message) {
+			if relation, ok := node.Interface().(*pg.RangeVar); ok {
+				allowedReads[relation] = true
+			}
+		})
+	})
+	for _, call := range lookupRepairSQLCalls(tree) {
+		if !allowedCalls[call] {
+			problems = append(problems, "lookup outside a proved copy repair")
+		}
+	}
+	sourcetest.WalkSQL(tree.ProtoReflect(), func(node protoreflect.Message) {
+		if relation, ok := node.Interface().(*pg.RangeVar); ok && !allowedReads[relation] {
+			switch relation.GetRelname() {
+			case "repaired", "graph_block_node_projects_repaired", "graph_tuple_projects_repaired":
+				problems = append(problems, "lookup repair output escapes through "+relation.GetRelname())
+			}
+		}
+	})
+	return tables, problems
+}
+
+type lookupRepairRun struct {
+	name, family string
+	statements   []string
+}
+
+func lookupRepairRuns(t *testing.T) []lookupRepairRun {
+	t.Helper()
+	who := model.Actor{Kind: "user", ID: "alice"}
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var runs []lookupRepairRun
+	for _, scope := range []string{"project", "parties"} {
+		node := graphstore.IssueNode("COPY-1", "COPY", who, at)
+		if scope == "parties" {
+			node.Project, node.Parties = "", []string{graphstore.PartyPerson("alice")}
+		}
+		batch := func(name, family string, send func(pgx.Tx) error) {
+			run := lookupRepairRun{name: name + "/" + scope, family: family}
+			for _, statement := range explaintest.BatchedBy(t, send) {
+				run.statements = append(run.statements, statement.SQL)
+			}
+			runs = append(runs, run)
+		}
+		for _, kept := range []bool{false, true} {
+			node.KeepsCause = kept
+			batch(fmt.Sprintf("queueTupleProjectRepair/kept=%t", kept), "queueTupleProjectRepair", func(tx pgx.Tx) error {
+				return graphstore.Write(t.Context(), tx, []graphstore.Node{node}, nil)
+			})
+		}
+		batch("FillScopes", "FillScopes", func(tx pgx.Tx) error {
+			_, err := graphstore.FillScopes(t.Context(), tx, []graphstore.Scope{{
+				Kind: node.Kind, ID: node.ID, Project: node.Project, Parties: node.Parties,
+			}})
+			return err
+		})
+		for _, uncaused := range []bool{false, true} {
+			for mask := range 8 {
+				var tuples []graphstore.Tuple
+				var claims []graphstore.Claim
+				if mask&1 != 0 {
+					tuples = append(tuples, graphstore.Tuple{
+						FromKind: "page", FromID: "copy", Kind: "part_of", ToKind: "role", ToID: "copy-role",
+						At: at, Who: who, Asserted: true,
+					})
+				}
+				if mask&2 != 0 {
+					tuples = append(tuples, graphstore.Tuple{
+						FromKind: node.Kind, FromID: node.ID, Kind: "project", ToKind: "value", ToID: "COPY",
+						At: at, Who: who, Asserted: true,
+					})
+				}
+				if mask&4 != 0 {
+					claims = []graphstore.Claim{{
+						FromKind: "page", FromID: "copy", Kind: "part_of", ToKind: "role", ToID: "copy-role",
+						At: at, Who: who,
+					}}
+				}
+				var arms string
+				var err error
+				if uncaused {
+					arms, _, _, err = graphstore.WriteArmsUncaused(1, []graphstore.Node{node}, tuples, claims)
+				} else {
+					arms, _, err = graphstore.WriteArms(1, []graphstore.Node{node}, tuples, claims)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				runs = append(runs, lookupRepairRun{
+					name: fmt.Sprintf("writeArms/uncaused=%t/arms=%d/%s", uncaused, mask, scope), family: "writeArms",
+					statements: []string{"with " + arms + " select 1"},
+				})
+			}
+		}
+	}
+	return runs
+}
+
+func lookupRepairRoleProblems(statements []string) []string {
+	forced := false
+	var problems []string
+	ownerSwitch, err := sourcetest.ParseSQL(`
+		select set_config('role', 'none', true)
+		where set_config('dispatch.copy_repair_role', current_setting('role'), true) is not null`)
+	if err != nil {
+		return []string{"invalid forced-owner contract: " + err.Error()}
+	}
+	for _, sql := range statements {
+		tree, err := sourcetest.ParseSQL(sql)
+		if err != nil {
+			problems = append(problems, "unresolved queued statement: "+err.Error())
+			continue
+		}
+		if len(lookupRepairSQLCalls(tree)) != 0 && !forced {
+			problems = append(problems, "lookup queued outside a forced owner section")
+		}
+		changesRole := false
+		sourcetest.WalkSQL(tree.ProtoReflect(), func(message protoreflect.Message) {
+			if setting, ok := message.Interface().(*pg.VariableSetStmt); ok && setting.GetName() == "role" {
+				changesRole = true
+			}
+			call, ok := message.Interface().(*pg.FuncCall)
+			if !ok || len(call.GetFuncname()) == 0 ||
+				call.GetFuncname()[len(call.GetFuncname())-1].GetString_().GetSval() != "set_config" ||
+				len(call.GetArgs()) != 3 {
+				return
+			}
+			key := call.GetArgs()[0].GetAConst().GetSval().GetSval()
+			if key == "" {
+				changesRole = true
+				problems = append(problems, "unresolved execution-role setting")
+			}
+			changesRole = changesRole || key == "role"
+			if key == "dispatch.copy_repair_role" && !lookupRepairTreesEqual(tree.ProtoReflect(), ownerSwitch.ProtoReflect()) {
+				problems = append(problems, "unproved forced-owner switch")
+			}
+		})
+		if changesRole {
+			forced = lookupRepairTreesEqual(tree.ProtoReflect(), ownerSwitch.ProtoReflect())
+		}
+	}
+	if forced {
+		problems = append(problems, "forced owner section has no role restoration")
+	}
+	return problems
+}
+
+type provedLookupRepairRead struct {
+	site, expression string
+}
+
+func checkLookupRepairConsumers(t *testing.T, sources []sourcetest.Source, constants map[string]string) map[provedLookupRepairRead]bool {
+	t.Helper()
+	t.Run("a_read_side_query_that_names_a_lookup_is_flagged", func(t *testing.T) {
+		fixture := parseRuleProjectFixture(t, "lookup_reader.go.txt")
+		if readers := lookupReaders([]sourcetest.Source{fixture}, constants); len(readers) != 1 || !strings.Contains(readers[0], "projectOfIssue") {
+			t.Fatalf("the reading of the Go SQL finds %v in %s, want its one read-side query of a lookup, in projectOfIssue", readers, fixture.Path)
+		}
+	})
+	report := func(problems []string) {
+		t.Helper()
+		for _, problem := range problems {
+			t.Error(problem)
+		}
+	}
+	report(lookupRepairSourceProblems(t, sources, true))
+	definitions := map[string]bool{
+		lookupRepairDirectory + "/project_repair.go tupleProjectRepairRows":     true,
+		lookupRepairDirectory + "/project_repair.go blockNodeProjectRepairRows": true,
+		lookupRepairDirectory + "/project_repair.go tupleProjectRepair":         true,
+		lookupRepairDirectory + "/project_repair.go blockNodeProjectRepair":     true,
+	}
+	seenDefinitions := map[string]bool{}
+	seenArms := map[string]bool{}
+	for _, source := range sources {
+		report(armCallProblems(source, seenArms))
+		for _, located := range sourcetest.SQLStatementsByFunction(source.File, constants) {
+			site := ruleProjectSite(source.Path, located)
+			if lookupName.MatchString(located.Statement) &&
+				lookupRepairPath(source.Path) != ruleProjectFillFile {
+				if !definitions[site] {
+					t.Errorf("%s: lookup outside the fill or a proved repair definition", site)
+				}
+				seenDefinitions[site] = true
+			}
+			if strings.Contains(located.Statement, "graph_block_node_projects_repaired") ||
+				strings.Contains(located.Statement, "graph_tuple_projects_repaired") {
+				if site != lookupRepairDirectory+"/arms.go writeArms" {
+					t.Errorf("%s: unreviewed consumer of a repair arm output", site)
+				}
+			}
+		}
+	}
+	for site := range definitions {
+		if !seenDefinitions[site] {
+			t.Errorf("%s: reviewed lookup definition is absent", site)
+		}
+	}
+	for caller := range projectArmReviews {
+		if !seenArms[caller] {
+			t.Errorf("%s: reviewed arm caller is absent", caller)
+		}
+	}
+	runs := lookupRepairRuns(t)
+	for _, run := range runs {
+		t.Run(run.name, func(t *testing.T) {
+			var tables []string
+			for _, sql := range run.statements {
+				found, problems := lookupRepairSQLProblems(run.family, sql)
+				tables = append(tables, found...)
+				for _, problem := range problems {
+					t.Error(problem)
+				}
+			}
+			slices.Sort(tables)
+			if !slices.Equal(tables, []string{"graph_nodes", "graph_tuples"}) {
+				t.Errorf("%s: assembled repair sinks %v, want item-block graph_nodes and graph_tuples", run.name, tables)
+			}
+			if run.family != "writeArms" {
+				for _, problem := range lookupRepairRoleProblems(run.statements) {
+					t.Error(problem)
+				}
+			}
+			if !t.Failed() {
+				role := "QueueSwitchedToOwner on b (forced)"
+				if run.family == "writeArms" {
+					role = "hasScope-gated arms; sending roles checked against projectArmReviews"
+				}
+				t.Logf("%s: scoped copy-only graph_nodes and graph_tuples sinks; %s", run.name, role)
+			}
+		})
+	}
+	for _, uncaused := range []bool{false, true} {
+		node := graphstore.IssueNode("COPY-1", "", model.Actor{Kind: "user", ID: "alice"}, time.Time{})
+		var arms string
+		var err error
+		if uncaused {
+			arms, _, _, err = graphstore.WriteArmsUncaused(1, []graphstore.Node{node}, nil, nil)
+		} else {
+			arms, _, err = graphstore.WriteArms(1, []graphstore.Node{node}, nil, nil)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree, err := sourcetest.ParseSQL("with " + arms + " select 1")
+		if err != nil || len(lookupRepairSQLCalls(tree)) != 0 {
+			t.Fatalf("uncaused=%t: an unscoped arm has lookup SQL or cannot be parsed: %v", uncaused, err)
+		}
+	}
+	lookupRepairControls(t, runs)
+	if t.Failed() {
+		return nil
+	}
+	proved := map[provedLookupRepairRead]bool{}
+	for _, source := range sources {
+		for _, located := range rawStatements(source.File, constants) {
+			site := ruleProjectSite(source.Path, located)
+			if definitions[site] {
+				proved[provedLookupRepairRead{site: site, expression: located.Statement}] = true
+			}
+		}
+	}
+	return proved
+}
+
+func lookupRepairControls(t *testing.T, runs []lookupRepairRun) {
+	t.Helper()
+	fixture := parseRuleProjectFixture(t, "lookup_reader.go.txt")
+	for _, control := range []struct{ name, consumer, reason string }{
+		{"queueTupleProjectRepairOutsideTheSwitch", "queueTupleProjectRepair", "outside QueueSwitchedToOwner"},
+		{"fillScopesRepairUnderQueueAsOwner", "FillScopes", "outside QueueSwitchedToOwner"},
+		{"writeArmsRepairOutsideTheScope", "writeArms", "outside hasScope"},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			var declarations []ast.Decl
+			for _, decl := range fixture.File.Decls {
+				if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == control.name {
+					copied := *fn
+					copied.Name = ast.NewIdent(control.consumer)
+					declarations = append(declarations, &copied)
+				}
+			}
+			file := *fixture.File
+			file.Decls = declarations
+			source := sourcetest.Source{Path: lookupRepairDirectory + "/" + lookupRepairConsumerFiles[control.consumer], File: &file}
+			problems := lookupRepairSourceProblems(t, []sourcetest.Source{source}, false)
+			if !slices.ContainsFunc(problems, func(problem string) bool { return strings.Contains(problem, control.reason) }) {
+				t.Fatalf("control %s: got %v, want %s", control.name, problems, control.reason)
+			}
+		})
+	}
+	t.Run("unreviewed_lookup_constant_consumer", func(t *testing.T) {
+		source := fixture
+		source.Path = lookupRepairDirectory + "/project_repair.go"
+		problems := lookupRepairSourceProblems(t, []sourcetest.Source{source}, false)
+		for _, rows := range []string{"tupleProjectRepairRows", "blockNodeProjectRepairRows"} {
+			if !slices.ContainsFunc(problems, func(problem string) bool {
+				return strings.Contains(problem, "unreviewedRepair") && strings.Contains(problem, rows)
+			}) {
+				t.Fatalf("unreviewed %s was not refused: %v", rows, problems)
+			}
+		}
+	})
+	var block, tuple, arms string
+	for _, run := range runs {
+		for _, sql := range run.statements {
+			normalized := strings.TrimSpace(sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(sql), " "))
+			if run.family == "queueTupleProjectRepair" {
+				if strings.Contains(normalized, "update graph_nodes child") {
+					block = normalized
+				}
+				if strings.Contains(normalized, "update graph_tuples t") {
+					tuple = normalized
+				}
+			} else if run.family == "writeArms" && arms == "" {
+				arms = normalized
+			}
+		}
+	}
+	if block == "" || tuple == "" || arms == "" {
+		t.Fatal("missing actual SQL for the repair controls")
+	}
+	selectPrefix, _, foundSelect := strings.Cut(block, " update graph_nodes child set")
+	if !foundSelect {
+		t.Fatal("missing copy UPDATE for the SELECT-output control")
+	}
+	for _, control := range []struct{ name, family, sql, before, after string }{
+		{"lookup_to_base_column", "queueTupleProjectRepair", block, "set rule_project = repaired.project,", "set project_key = repaired.project, rule_project = repaired.project,"},
+		{"lookup_to_select_output", "queueTupleProjectRepair", block, block, selectPrefix + " select repaired.project from repaired"},
+		{"lookup_to_returning", "queueTupleProjectRepair", block, block, block + " returning repaired.project"},
+		{"missing_writing_gate", "queueTupleProjectRepair", tuple, "and dispatch_rule_project_writing()", ""},
+		{"missing_lock_order", "queueTupleProjectRepair", tuple, "order by t.seq for no key update of t", "for no key update of t"},
+		{"missing_row_lock", "queueTupleProjectRepair", tuple, "for no key update of t", ""},
+		{"missing_identical_copy_filter", "queueTupleProjectRepair", block, "and (child.rule_project, child.source_rule_project) is distinct from (repaired.project, repaired.source_project)", ""},
+		{"lookup_outside_repaired_cte", "queueTupleProjectRepair", tuple, "then r.from_project else", "then dispatch_rule_project_of_node(t.from_kind, t.from_id) else"},
+		{"arm_returning_lookup", "writeArms", arms, "returning 1)", "returning repaired.project)"},
+		{"arm_output_count", "writeArms", arms, " select 1", " select count(*) from graph_block_node_projects_repaired"},
+		{"arm_broader_scan", "writeArms", arms, "from graph_nodes_written where (project_key", "from graph_nodes where (project_key"},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			if strings.Count(control.sql, control.before) == 0 {
+				t.Fatalf("control %s does not modify the actual statement", control.name)
+			}
+			changed := strings.Replace(control.sql, control.before, control.after, 1)
+			if _, err := sourcetest.ParseSQL(changed); err != nil {
+				t.Fatalf("control %s is not valid SQL: %v", control.name, err)
+			}
+			if _, problems := lookupRepairSQLProblems(control.family, changed); len(problems) == 0 {
+				t.Fatalf("control %s was admitted", control.name)
+			}
+		})
+	}
+	t.Run("same_repair_without_forced_owner_execution", func(t *testing.T) {
+		var statements []string
+		for _, sql := range runs[0].statements {
+			if !strings.Contains(sql, "dispatch.copy_repair_role") {
+				statements = append(statements, sql)
+			}
+		}
+		sourcetest.RequireControl(t, "same repair without forced owner execution", lookupRepairRoleProblems(statements))
+	})
 }
 
 // keysOnTheirOwnLock are the three keys section 5 rule 3 relies on PostgreSQL's own lock for: a
@@ -1854,10 +2942,10 @@ func (s sqlTokens) readsAny(words map[string]bool) bool {
 	return false
 }
 
-// copyReadersWithoutBaseBranch is each statement of sources that reads a copy without its base
-// branch (readsWithoutBaseBranch), outside the fill's own file and graphstore's repair of its
-// tuples, and each string that names a copy and that PostgreSQL's lexer cannot read.
-func copyReadersWithoutBaseBranch(sources []sourcetest.Source, constants map[string]string, copies map[string]bool) []string {
+// Copy-repair definitions are admitted only after every finite consumer, sink and execution
+// role has passed the shared proof. The admission includes the exact source expression, so
+// another read in the same file or caller still needs its base branch.
+func copyReadersWithoutBaseBranch(sources []sourcetest.Source, constants map[string]string, copies map[string]bool, proved map[provedLookupRepairRead]bool) []string {
 	var readers []string
 	names := slices.Sorted(maps.Keys(copies))
 	for _, source := range sources {
@@ -1865,8 +2953,10 @@ func copyReadersWithoutBaseBranch(sources []sourcetest.Source, constants map[str
 		if strings.HasSuffix(path, "/"+ruleProjectFillFile) {
 			continue
 		}
-		graphstore := strings.Contains(path, "/internal/dispatch/graphstore/")
 		for _, located := range rawStatements(source.File, constants) {
+			if proved[provedLookupRepairRead{site: ruleProjectSite(source.Path, located), expression: located.Statement}] {
+				continue
+			}
 			if !sqlStatement.MatchString(located.Statement) || !slices.ContainsFunc(names, func(name string) bool { return projectMentionsWord(located.Statement, name) }) {
 				continue
 			}
@@ -1876,9 +2966,6 @@ func copyReadersWithoutBaseBranch(sources []sourcetest.Source, constants map[str
 				continue
 			}
 			for _, statement := range statements {
-				if _, repairs := statement.updates()["graph_tuples"]; graphstore && repairs {
-					continue
-				}
 				if statement.readsWithoutBaseBranch(copies, nil) {
 					readers = append(readers, ruleProjectSite(source.Path, located)+": "+statement.String())
 				}
@@ -1894,10 +2981,11 @@ var takeOutTheReadingTest = regexp.MustCompile(`(?i)\(\s*select\s+(?:public\.)?d
 // everyCopyReaderHasItsBaseBranch (P13): every reader of a copy takes the base's branch wherever the
 // viewer's set is null or reading is off. Each SQL string of the module, read by the AST, and each
 // function body of the head's pg_proc that names a copy, outside P4, P5 and every other trigger
-// function, the lookups, dispatch_rule_project_columns, the fill's own file and graphstore's repair,
-// also calls dispatch_viewer_projects(), names a parameter of type text[] that carries it, or calls
-// dispatch_rule_project_reading() in the same statement, read by PostgreSQL's lexer
-// (readsWithoutBaseBranch). Its negative controls are a fixture of guards that only seem to stand by
+// function, the lookups, dispatch_rule_project_columns, the fill's own file and graphstore's
+// independently proved copy-repair expressions, also calls dispatch_viewer_projects(), names
+// a parameter of type text[] that carries it, or calls dispatch_rule_project_reading() in the
+// same statement, read by PostgreSQL's lexer (readsWithoutBaseBranch).
+// Its negative controls include guards that only seem to stand by
 // a read (in a block comment, in a line comment, in another statement of the same string, in a string
 // constant), each of which must be named while a guarded read is not; and projectOfComment's
 // statement with its test of reading taken out (section 9), which must name projectOfComment.
@@ -1907,10 +2995,58 @@ func everyCopyReaderHasItsBaseBranch(t *testing.T, inventory *ruleProjectInvento
 	if err != nil {
 		t.Fatalf("read the module's string constants: %v", err)
 	}
+	var proved map[provedLookupRepairRead]bool
+	t.Run("graphstore_copy_repairs_are_owner_copy_writes", func(t *testing.T) {
+		proved = checkLookupRepairConsumers(t, sources, constants)
+	})
+	t.Run("copy_repairs_without_their_proof_are_named", func(t *testing.T) {
+		var repairSources []sourcetest.Source
+		for _, source := range sources {
+			if lookupRepairPath(source.Path) == lookupRepairDirectory+"/project_repair.go" {
+				repairSources = append(repairSources, source)
+			}
+		}
+		readers := copyReadersWithoutBaseBranch(repairSources, constants, sectionOneCopies, nil)
+		for _, definition := range []string{"tupleProjectRepairRows", "blockNodeProjectRepairRows", "tupleProjectRepair", "blockNodeProjectRepair"} {
+			if !slices.ContainsFunc(readers, func(reader string) bool {
+				return strings.Contains(reader, " "+definition+":")
+			}) {
+				t.Fatalf("unproved repair %s was not named: %v", definition, readers)
+			}
+		}
+	})
+	t.Run("same_path_read_and_update_are_not_copy_repairs", func(t *testing.T) {
+		if len(proved) == 0 {
+			t.Fatal("the same-path control has no proved repair expressions to distinguish")
+		}
+		path := sourcetest.ModuleRoot + "/" + lookupRepairDirectory + "/project_repair.go"
+		positions := token.NewFileSet()
+		file, err := parser.ParseFile(positions, path, `package graphstore
+func tupleProjectRepair() {
+	_ = `+"`"+`update graph_tuples
+		set from_rule_project = (select rule_project from comments)
+		returning from_rule_project`+"`"+`
+}
+func blockNodeProjectRepair() {
+	_ = `+"`"+`select rule_project, source_rule_project from graph_nodes`+"`"+`
+}
+`, 0)
+		if err != nil {
+			t.Fatalf("parse same-path copy-reader controls: %v", err)
+		}
+		readers := copyReadersWithoutBaseBranch([]sourcetest.Source{{Path: path, File: file, Positions: positions}}, constants, sectionOneCopies, proved)
+		for _, function := range []string{"tupleProjectRepair", "blockNodeProjectRepair"} {
+			if !slices.ContainsFunc(readers, func(reader string) bool {
+				return strings.Contains(reader, " "+function+":")
+			}) {
+				t.Fatalf("same-path %s was admitted by another expression's proof: %v", function, readers)
+			}
+		}
+	})
 	t.Run("a_guard_outside_the_reads_statement_is_named", func(t *testing.T) {
 		fixture := parseRuleProjectFixture(t, "copy_reader_controls.go.txt")
 		named := map[string]bool{}
-		for _, reader := range copyReadersWithoutBaseBranch([]sourcetest.Source{fixture}, constants, sectionOneCopies) {
+		for _, reader := range copyReadersWithoutBaseBranch([]sourcetest.Source{fixture}, constants, sectionOneCopies, nil) {
 			for _, function := range []string{"guardInABlockComment", "guardInALineComment", "guardInASecondStatement", "guardInAStringConstant", "guardedRead", "shadowAlias", "aliasBesideARead"} {
 				if strings.Contains(reader, " "+function+":") {
 					named[function] = true
@@ -1998,13 +3134,13 @@ func everyCopyReaderHasItsBaseBranch(t *testing.T, inventory *ruleProjectInvento
 		if err != nil {
 			t.Fatalf("parse projectOfComment's statement with its test of reading taken out: %v", err)
 		}
-		readers := copyReadersWithoutBaseBranch([]sourcetest.Source{{Path: "project_scope_without_its_reading_test.go", File: file}}, constants, copies)
+		readers := copyReadersWithoutBaseBranch([]sourcetest.Source{{Path: "project_scope_without_its_reading_test.go", File: file}}, constants, copies, nil)
 		if len(readers) != 1 || !strings.Contains(readers[0], "projectOfComment") {
 			t.Fatalf("with its test of reading taken out, projectOfComment's statement is named as %v, want projectOfComment named", readers)
 		}
 	})
 
-	for _, reader := range copyReadersWithoutBaseBranch(sources, constants, copies) {
+	for _, reader := range copyReadersWithoutBaseBranch(sources, constants, copies, proved) {
 		t.Errorf("%s reads a copy, and its statement calls neither dispatch_viewer_projects() nor dispatch_rule_project_reading(): while reading is off it would read a copy the fill has not set (P13)", reader)
 	}
 	lookups := inventory.head.lookups()

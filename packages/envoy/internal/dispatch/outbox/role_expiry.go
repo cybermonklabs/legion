@@ -137,9 +137,9 @@ func holdsPublisherHold(ctx context.Context, tx pgx.Tx, instance uuid.UUID) (boo
 // reads, posts or claims anything those writes touch. Under READ COMMITTED a takeover that
 // committed before this statement is seen here, and the transaction rolls back. The lock is held
 // only across the commit, never while the transaction waits on anything else - an event owner's
-// lock that appendUndelivered takes, say - so the hold's renewal, which writes the same row, never
-// waits behind such a wait: the hold is lost after its TTL less its margin (4 s) with no renewal,
-// which is shorter than recordTimeout.
+// lock that an undelivered record takes (lockUndeliveredOwner, appendUndelivered), say - so the
+// hold's renewal, which writes the same row, never waits behind such a wait: the hold is lost
+// after its TTL less its margin (4 s) with no renewal, which is shorter than recordTimeout.
 func lockPublisherHold(ctx context.Context, tx pgx.Tx, instance uuid.UUID) (bool, error) {
 	var mine bool
 	err := tx.QueryRow(ctx, `
@@ -207,6 +207,122 @@ func oneEvent(appended *model.Event, err error) ([]model.Event, error) {
 	return []model.Event{*appended}, nil
 }
 
+func copiedProjectsWriting(ctx context.Context, tx pgx.Tx) (bool, error) {
+	var writing bool
+	err := tx.QueryRow(ctx, `select dispatch_rule_project_writing()`).Scan(&writing)
+	return writing, err
+}
+
+func namesOwner(e model.Event) bool {
+	return e.IssueKey != nil || e.ArtifactID != nil || e.ProjectKey != nil
+}
+
+func sameOwner(a, b model.Event) bool {
+	same := func(x, y *string) bool { return x == nil && y == nil || x != nil && y != nil && *x == *y }
+	return same(a.IssueKey, b.IssueKey) && same(a.ArtifactID, b.ArtifactID) && same(a.ProjectKey, b.ProjectKey)
+}
+
+// Owner-issued source updates take the owner's native row without the application advisory lock.
+// Acquire that row before source/dependent rows to keep the cascade's lock order.
+// Roll back a stale owner's savepoint before following its replacement, releasing every old lock.
+// Delivery eligibility must be rechecked under the advisory lock, then its source pinned even
+// for an empty attempt set, so an owner move cannot admit work under another owner's lock.
+func lockOwnerThenSource(ctx context.Context, deps Deps, tx pgx.Tx, owner model.Event, check func(pgx.Tx) (model.Event, bool, error), pin func(pgx.Tx) (model.Event, error)) (model.Event, bool, error) {
+	attempt, err := tx.Begin(ctx)
+	if err != nil {
+		return model.Event{}, false, err
+	}
+	needed := true
+	if check != nil {
+		if err := deps.Broker.LockOwners(ctx, attempt, owner); err != nil {
+			_ = attempt.Rollback(ctx)
+			return model.Event{}, false, err
+		}
+		current, pending, err := check(attempt)
+		if err != nil {
+			_ = attempt.Rollback(ctx)
+			return model.Event{}, false, err
+		}
+		if !sameOwner(owner, current) {
+			return current, false, attempt.Rollback(ctx)
+		}
+		needed = pending
+	}
+	if needed && namesOwner(owner) {
+		if err := deps.Broker.LockAppendOwner(ctx, attempt, owner); err != nil {
+			if rollback := attempt.Rollback(ctx); rollback != nil {
+				return model.Event{}, false, errors.Join(err, rollback)
+			}
+			if errors.Is(err, pgx.ErrNoRows) {
+				return model.Event{}, false, unresolvedOwner{err}
+			}
+			return model.Event{}, false, err
+		}
+	}
+	stands, err := pin(attempt)
+	if err != nil {
+		_ = attempt.Rollback(ctx)
+		return model.Event{}, false, err
+	}
+	if sameOwner(owner, stands) {
+		return stands, true, attempt.Commit(ctx)
+	}
+	return stands, false, attempt.Rollback(ctx)
+}
+
+// Only a no-row acquisition whose savepoint rolled back can be rechecked without retaining locks.
+type unresolvedOwner struct{ error }
+
+func (u unresolvedOwner) Unwrap() error { return u.error }
+
+// The early owner acquisition can race work that already became a no-op.
+// Recheck its fence only after the failed acquisition's locks have been released.
+func redecideUnresolved(err error, redecide func() (bool, error)) error {
+	if !errors.As(err, new(unresolvedOwner)) {
+		return err
+	}
+	owed, again := redecide()
+	if again != nil {
+		return errors.Join(err, again)
+	}
+	if owed {
+		return err
+	}
+	return nil
+}
+
+// A source update holds its owner while cascading through the event to its expiries.
+// Taking that owner before an expiry prevents the later append from reversing this lock order.
+// The event pin prevents a concurrent owner move from changing the eventual append owner.
+func lockUndeliveredOwner(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64) error {
+	writing, err := copiedProjectsWriting(ctx, tx)
+	if err != nil || !writing {
+		return err
+	}
+	var owner model.Event
+	err = tx.QueryRow(ctx, `select issue_key, artifact_id::text, project_key from events where id = $1`, eventID).
+		Scan(&owner.IssueKey, &owner.ArtifactID, &owner.ProjectKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	pin := func(tx pgx.Tx) (model.Event, error) {
+		var held model.Event
+		err := tx.QueryRow(ctx, `select issue_key, artifact_id::text, project_key from events where id = $1 for key share`, eventID).
+			Scan(&held.IssueKey, &held.ArtifactID, &held.ProjectKey)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return model.Event{}, nil
+		}
+		return held, err
+	}
+	for stable := false; err == nil && !stable; {
+		owner, stable, err = lockOwnerThenSource(ctx, deps, tx, owner, nil, pin)
+	}
+	if errors.As(err, new(unresolvedOwner)) {
+		return fmt.Errorf("append the role.undelivered record of event %d: %w", eventID, err)
+	}
+	return err
+}
+
 // endRoleDelivery is the one way an event's delivery to a role ends, in tx, for both reasons it
 // ends - its last keep expired (recordExpiry) or no copy of it can be kept again (recordCannotKeep):
 // every row of the pair still owed a keep is settled undelivered, and the event's role.undelivered
@@ -214,8 +330,8 @@ func oneEvent(appended *model.Event, err error) ([]model.Event, error) {
 // record however many of its rows end, and no row of it is left owed. record is that record's
 // payload but for its EventType, which appendUndelivered reads: the pair (EventID, Role), the
 // caller's own row's attempt as Keeps, that copy's keep and drop times, and the reason. The caller
-// has written its own row, the Keeps'th, settled undelivered; ended reads whether any other row of
-// the pair was undelivered before it.
+// has written its own row, the Keeps'th, settled undelivered, after taking the event's owner if
+// an append is due (lockUndeliveredOwner). ended reads whether another row already ended the pair.
 func endRoleDelivery(ctx context.Context, deps Deps, tx pgx.Tx, record model.RoleUndeliveredEventPayload) (*model.Event, error) {
 	var ended bool
 	if err := tx.QueryRow(ctx, `
@@ -708,6 +824,11 @@ func recordExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID, rec
 	return holds, nil
 }
 
+const expiryCannotKeepQuery = `
+		update outbox_role_copy_expiries set settled_at = now(), outcome = $5
+		where event_id = $1 and role = $2 and keep_attempt = $3 and settled_at is null and next_attempt_at = $4
+	`
+
 // recordCannotKeep settles row, a claimed expiry whose copy cannot be kept again (cannotKeep: the
 // stream no longer holds it, or holds in its place a message no read can decode or another event's
 // copy, or NATS refused its keep or its forward for good), and ends its event's delivery to its
@@ -718,7 +839,11 @@ func recordExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID, rec
 // row's copy had ended. Then row is settled carried and nothing else is written: the delivery goes
 // on through that copy, which ends in its own expiry or in a session. Otherwise row is settled
 // undelivered and the pair ends as the bound ends it (endRoleDelivery, with row's reason): its
-// other owed rows are settled and its role.undelivered record is appended once. The pass records
+// other owed rows are settled and its role.undelivered record is appended once. Before resolving
+// that record's owner it checks the claim and whether the pair has ended: neither a stale claim
+// nor an already-ended pair needs the append's owner lock. While copied projects act, a record
+// still due takes its event's owner before it writes row (lockUndeliveredOwner); an owner whose
+// row is gone by then has those checks read again (redecideUnresolved). The pass records
 // its kept and forwarded rows before it records any of these (keepExpiredCopiesAgain), so a
 // sibling this pass delivered is read here.
 //
@@ -728,26 +853,44 @@ func recordExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID, rec
 func recordCannotKeep(ctx context.Context, deps Deps, instance uuid.UUID, row cannotKeep) error {
 	held := row.held
 	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) ([]model.Event, error) {
-		var carried bool
-		if err := tx.QueryRow(ctx, `
-			select exists (
-				select 1 from outbox_role_copy_expiries other, outbox_role_copy_expiries ending
-				where ending.event_id = $1 and ending.role = $2 and ending.keep_attempt = $3
-				  and other.event_id = $1 and other.role = $2 and other.keep_attempt <> $3
-				  and (other.settled_at is null
-				       or (other.outcome = any($4) and other.settled_at >= ending.received_at))
-			)
-		`, held.eventID, held.role, held.attempt, []string{expiryKept, expiryForwarded, expirySkipped}).Scan(&carried); err != nil {
+		var claimed, carried, ended bool
+		decide := func() error {
+			return tx.QueryRow(ctx, `
+				select exists (
+					select 1 from outbox_role_copy_expiries
+					where event_id = $1 and role = $2 and keep_attempt = $3 and settled_at is null and next_attempt_at = $5
+				), exists (
+					select 1 from outbox_role_copy_expiries other, outbox_role_copy_expiries ending
+					where ending.event_id = $1 and ending.role = $2 and ending.keep_attempt = $3
+					  and other.event_id = $1 and other.role = $2 and other.keep_attempt <> $3
+					  and (other.settled_at is null
+					       or (other.outcome = any($4) and other.settled_at >= ending.received_at))
+				), exists (
+					select 1 from outbox_role_copy_expiries
+					where event_id = $1 and role = $2 and keep_attempt <> $3 and outcome = $6
+				)
+			`, held.eventID, held.role, held.attempt, []string{expiryKept, expiryForwarded, expirySkipped}, held.claim, expiryUndelivered).
+				Scan(&claimed, &carried, &ended)
+		}
+		if err := decide(); err != nil {
 			return nil, err
+		}
+		if claimed && !carried && !ended {
+			if err := redecideUnresolved(lockUndeliveredOwner(ctx, deps, tx, held.eventID), func() (bool, error) {
+				err := decide()
+				return claimed && !carried && !ended, err
+			}); err != nil {
+				return nil, err
+			}
+		}
+		if !claimed {
+			return nil, nil
 		}
 		outcome := expiryUndelivered
 		if carried {
 			outcome = expiryCarried
 		}
-		tag, err := tx.Exec(ctx, `
-			update outbox_role_copy_expiries set settled_at = now(), outcome = $5
-			where event_id = $1 and role = $2 and keep_attempt = $3 and settled_at is null and next_attempt_at = $4
-		`, held.eventID, held.role, held.attempt, held.claim, outcome)
+		tag, err := tx.Exec(ctx, expiryCannotKeepQuery, held.eventID, held.role, held.attempt, held.claim, outcome)
 		if err != nil || tag.RowsAffected() == 0 {
 			return nil, err
 		}

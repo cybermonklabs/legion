@@ -4,15 +4,7 @@
 
 package main
 
-// The read corpora and readers a read cost tool of this tag uses: the four corpora, what each
-// shape is held to, the state before the backfill the head's arm is put in, and the eight reads
-// measured over each shape in each state (readCostMeasure). #3178's check c-read-cost, which drove
-// them, is gone from main; the INFRA-1098 tree's branches use readCostEdges, readCostOther and
-// readCostPointerAt. graph_cost_test.go holds the two arms, the clock and the order statistic,
-// and write_cost_test.go the document generator and the corpus writers.
-
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -21,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -60,10 +51,8 @@ const (
 	// nothing else of the corpus does, so the search of a shape matches that shape's corpus
 	// (readCostShapePhrase).
 	readCostPhrase = "zarf"
-	// readCostBefore and readCostAfter are the two states of this child's arm every read is
-	// measured in, named on every line and in every failure that reports a reading of either.
-	readCostBefore = "before the backfill"
-	readCostAfter  = "after the backfill"
+
+	readCostAfter = "after the backfill"
 )
 
 // readCostShape is one corpus and what the eight reads address on it.
@@ -455,72 +444,6 @@ func readCostEdges(t *testing.T, arm *costArm, direction, ref string) model.Grap
 	return answer
 }
 
-// ───── the eight reads ────────────────────────────────────────────────────
-
-// readCostRead is one read this child changes, measured over each of the four shapes.
-type readCostRead struct {
-	name string
-	// headOnly marks a read the commit before this child does not serve at all, which has no
-	// arm to be compared with and is reported rather than held to the budget.
-	headOnly bool
-	take     func(t *testing.T, arm *costArm, shape *readCostShape) time.Duration
-}
-
-func readCostReads() []readCostRead {
-	return []readCostRead{
-		{name: "the list of a kind", take: func(t *testing.T, arm *costArm, shape *readCostShape) time.Duration {
-			taken, _ := arm.timed(t, http.MethodGet, "/api/v1/block-links?from="+
-				url.QueryEscape(shape.documentRef)+"&to="+
-				url.QueryEscape(shape.documentRef), "", http.StatusOK)
-			return taken
-		}},
-		{name: "search", take: func(t *testing.T, arm *costArm, shape *readCostShape) time.Duration {
-			taken, _ := arm.timed(t, http.MethodGet,
-				"/api/v1/search?project="+readCostProject+"&q="+url.QueryEscape(shape.phrase), "", http.StatusOK)
-			return taken
-		}},
-		{name: "the tuples out of a node", take: func(t *testing.T, arm *costArm, shape *readCostShape) time.Duration {
-			taken, _ := arm.timed(t, http.MethodGet,
-				"/api/v1/references?from="+url.QueryEscape(shape.outOf), "", http.StatusOK)
-			return taken
-		}},
-		{name: "the tuples into a node", take: func(t *testing.T, arm *costArm, shape *readCostShape) time.Duration {
-			taken, _ := arm.timed(t, http.MethodGet,
-				"/api/v1/references?to="+url.QueryEscape(shape.into), "", http.StatusOK)
-			return taken
-		}},
-		{name: "the backlink counts", take: func(t *testing.T, arm *costArm, shape *readCostShape) time.Duration {
-			taken, _ := arm.timed(t, http.MethodGet, "/api/v1/issues/"+shape.issue, "", http.StatusOK)
-			return taken
-		}},
-		{name: "the tree expansion from a document", take: func(t *testing.T, arm *costArm, shape *readCostShape) time.Duration {
-			taken, _ := arm.timed(t, http.MethodGet, "/api/v1/artifacts/"+shape.document+"/blocks", "", http.StatusOK)
-			return taken
-		}},
-		{name: "the chain read", take: readCostWalk},
-		{name: "the person page", headOnly: true, take: func(t *testing.T, arm *costArm, shape *readCostShape) time.Duration {
-			taken, _ := arm.timed(t, http.MethodGet, "/api/v1/people/"+costLogin+"/nodes", "", http.StatusOK)
-			return taken
-		}},
-	}
-}
-
-// readCostWalk is the chain read: the walk from the chain's first block along the pointer each
-// block holds, down to the leaf. One reading is the whole walk, and the run holds every walk to
-// the chain's own length, so a chain that broke is a failure here rather than a fast reading.
-func readCostWalk(t *testing.T, arm *costArm, shape *readCostShape) time.Duration {
-	t.Helper()
-	taken, steps := readCostWalkOnce(t, arm, shape)
-	if steps != shape.chainSteps {
-		t.Fatalf("%s: the walk down %q took %d read(s), want the %d its chain holds: a chain that is not the stated shape is not the measurement this check asks for",
-			arm.name, shape.name, steps, shape.chainSteps)
-	}
-	return taken
-}
-
-// readCostWalkOnce is that walk, with the step count it took: the measurement holds every walk
-// to the count the shape states, and the pass before the measurement reads that count for a
-// shape whose chain is whatever its corpus gave it.
 func readCostWalkOnce(t *testing.T, arm *costArm, shape *readCostShape) (time.Duration, int) {
 	t.Helper()
 	total, steps, at := time.Duration(0), 0, shape.chain
@@ -544,167 +467,6 @@ func readCostWalkOnce(t *testing.T, arm *costArm, shape *readCostShape) (time.Du
 		}
 	}
 	return total, steps
-}
-
-// ───── the state before the backfill ──────────────────────────────────────
-
-// readCostProjectionTables are the three tables whose rows graph_edges answers from an old arm
-// while the row names no node, and from the store's own arm once it names one.
-var readCostProjectionTables = []string{"comments", "document_blocks", "block_refs"}
-
-// readCostBeforeTheBackfill puts this child's arm in the state between its migration and its
-// backfill, which is also what a pod of the release before writes during a roll: every row of
-// the corpus as that release writes it, naming no node, and the store holding nothing the
-// backfill writes for those rows. The view then answers every row from its old arms, which is
-// the first of the two readings R21 and R22 ask for. The run holds the arm to that state before
-// it reads anything, and analyses what the clearing left, as it analyses the corpus it wrote.
-func readCostBeforeTheBackfill(t *testing.T, head *costArm) {
-	t.Helper()
-	readCostTakeTheStoreOff(t, head)
-	requireReadCostNodes(t, head, readCostBefore, false)
-	head.analyze(t)
-	var kinds []string
-	if err := head.pool.QueryRow(context.Background(),
-		`select coalesce(array_agg(distinct kind order by kind), '{}') from graph_nodes`).Scan(&kinds); err != nil {
-		t.Fatalf("%s: read the node kinds the store holds: %v", head.name, err)
-	}
-	t.Logf("%s, %s: the store holds nodes of the kinds %v alone%s", head.name, readCostBefore, kinds, costStoreCounts(t, head))
-}
-
-// readCostTakeTheStoreOff is graph_edges_cutover_test.go's unwriteTheStoreOfADocument over the
-// whole corpus, which is all this database holds. It takes off every column this child's
-// migrations add to a projection row and the release before leaves null (each row's node, a
-// block's parent, a document's store version and the backfill's mark), and every node and tuple
-// of the kinds the backfill writes for those rows: blocks, comments and their authors, and the
-// sessions, roles and pages beside them. The type nodes the migrations seed stay, as they stand
-// before any backfill. It is the test's own fixture and no production path.
-func readCostTakeTheStoreOff(t *testing.T, arm *costArm) {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := arm.pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("%s: begin taking the store off the corpus: %v", arm.name, err)
-	}
-	defer tx.Rollback(ctx)
-	// The rows go first: each names its node under a foreign key, so a node deleted while a row
-	// still names it would be refused.
-	for _, statement := range []string{
-		`update comments set node_kind = null, node_address = null`,
-		`update document_blocks set node_kind = null, node_address = null, parent_block_id = null`,
-		`update block_refs set node_kind = null, node_address = null`,
-		`update document_block_versions set store_version = null, store_owed_at = null`,
-	} {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: take the store's columns off the corpus (%s): %v", arm.name, statement, err)
-		}
-	}
-	kinds := []string{refs.BlockNodeKind, graphstore.KindComment, graphstore.KindPerson,
-		graphstore.KindSession, graphstore.KindRole, graphstore.KindPage}
-	for _, statement := range []string{
-		`delete from graph_tuples where from_kind = any($1) or to_kind = any($1)`,
-		`delete from graph_nodes where kind = any($1)`,
-	} {
-		if _, err := tx.Exec(ctx, statement, kinds); err != nil {
-			t.Fatalf("%s: take the store's rows of the corpus away (%s): %v", arm.name, statement, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("%s: commit taking the store off the corpus: %v", arm.name, err)
-	}
-}
-
-// requireReadCostNodes holds this child's arm to the state its readings are named by: before the
-// backfill no row of the three projection tables names its node, and after it every row does. It
-// prints how many rows of each table it read and fails on a table holding none, because a rule
-// over every row of an empty table holds of nothing.
-func requireReadCostNodes(t *testing.T, arm *costArm, state string, named bool) {
-	t.Helper()
-	held := make([]string, 0, len(readCostProjectionTables))
-	for _, table := range readCostProjectionTables {
-		rows := arm.count(t, `select count(*) from `+table)
-		naming := arm.count(t, `select count(*) from `+table+` where node_kind is not null`)
-		switch {
-		case rows == 0:
-			t.Fatalf("%s, %s: %s holds no row, so a rule over the node_kind of every row of the corpus holds of nothing",
-				arm.name, state, table)
-		case !named && naming != 0:
-			t.Fatalf("%s, %s: %d of the %d %s row(s) name their node (node_kind is not null), want none: graph_edges answers such a row from the store's own arm, so a reading of it is no reading of the old arms' per-row test",
-				arm.name, state, naming, rows, table)
-		case named && naming != rows:
-			t.Fatalf("%s, %s: %d of the %d %s row(s) name no node (node_kind is null), want none: graph_edges answers such a row from an old arm, so a reading of it is no reading of the store's own arm",
-				arm.name, state, rows-naming, rows, table)
-		}
-		held = append(held, fmt.Sprintf("%d of the %d %s row(s) name their node", naming, rows, table))
-	}
-	t.Logf("%s, %s: %s", arm.name, state, strings.Join(held, ", "))
-}
-
-// ───── the measurement ────────────────────────────────────────────────────
-
-// readCostMeasure takes every reading of the eight reads over the four shapes with this child's
-// arm in one state, interleaved with the same reads at the commit before this child, prints them
-// all, and holds each read's p99 to the budget. The commit before this child is read again beside
-// each state, because two readings are compared only where they were taken together, under one
-// load of this pod. Every line and every failure names the state.
-func readCostMeasure(t *testing.T, state string, head, base *costArm, shapes map[*costArm][]*readCostShape) {
-	t.Helper()
-	// No tick of either server's own runs inside a measured window. The lease goes back once
-	// this state's readings are taken, because the backfill between the two states leaves a
-	// mark that this child's own reconciliation drains.
-	for _, arm := range []*costArm{head, base} {
-		defer costHoldBlockIndex(t, arm)()
-	}
-	headName := head.name + ", " + state
-	readings := []costReading{}
-	held := map[string]map[string]costReading{}
-	for _, read := range readCostReads() {
-		held[read.name] = map[string]costReading{}
-		for shapeIndex, shape := range shapes[head] {
-			measured := []*costArm{head, base}
-			if read.headOnly {
-				measured = []*costArm{head}
-			}
-			taken := costInterleaved(t, read.name, shape.name, costReadReadings, measured, func(subject *costArm, _ int) time.Duration {
-				subject.ready(t)
-				return read.take(t, subject, shapes[subject][shapeIndex])
-			})
-			for _, subject := range measured {
-				reading := taken[subject]
-				if subject == head {
-					reading.arm = headName
-				}
-				readings = append(readings, reading)
-				held[read.name][shape.name+" @ "+subject.name] = reading
-			}
-		}
-	}
-	t.Logf("the readings with %s:", headName)
-	costTableOf(t, readings)
-
-	for _, read := range readCostReads() {
-		for _, shape := range shapes[head] {
-			here := held[read.name][shape.name+" @ "+head.name]
-			if read.headOnly {
-				t.Logf("%s over %q, %s: p99 %.1f ms. "+
-					"%s serves no such read - GET /api/v1/people/{login}/nodes "+
-					"is this child's own route - so this reading is held to no rise: there is no reading "+
-					"at the older arm to rise from.",
-					read.name, shape.name, headName, costMilliseconds(here.p99()), base.name)
-				continue
-			}
-			before := held[read.name][shape.name+" @ "+base.name]
-			rise := here.p99() - before.p99()
-			t.Logf("%s over %q, %s: p99 %.1f ms against %.1f ms at %s, a rise of %.1f ms against the %s budget",
-				read.name, shape.name, headName, costMilliseconds(here.p99()),
-				costMilliseconds(before.p99()), base.name, costMilliseconds(rise), costBudget)
-			if rise > costBudget {
-				t.Errorf("%s over %q, %s: p99 %.1f ms against %.1f ms at %s, a rise of %.1f ms, over the %s budget (this child's readings %s; %s's %s)",
-					read.name, shape.name, headName, costMilliseconds(here.p99()),
-					costMilliseconds(before.p99()), base.name, costMilliseconds(rise), costBudget,
-					here.printed(), base.name, before.printed())
-			}
-		}
-	}
 }
 
 // readCostShapePhrase is the word one shape's main document carries and no other document of the

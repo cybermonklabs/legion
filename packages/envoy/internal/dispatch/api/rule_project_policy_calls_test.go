@@ -25,6 +25,22 @@ type ruleProjectCounter struct {
 
 func newRuleProjectCounter(t *testing.T, database *store.Store) *ruleProjectCounter {
 	t.Helper()
+	counter := &ruleProjectCounter{database: database}
+	copiedProjectExec(t, database.Pool, `create sequence public.rp_party_session_inputs`)
+	counter.names = wrapRuleProjectCounterFunctions(t, database, func(name string) string {
+		sequence := "rp_calls_" + name
+		copiedProjectExec(t, database.Pool, "create sequence public."+pgx.Identifier{sequence}.Sanitize())
+		record := fmt.Sprintf("perform nextval('public.%s');", sequence)
+		if name == "dispatch_party_visible" {
+			record += "perform nextval('public.rp_party_session_inputs') from unnest($1) party where party like 'session:%';"
+		}
+		return record
+	})
+	return counter
+}
+
+func wrapRuleProjectCounterFunctions(t *testing.T, database *store.Store, record func(string) string) []string {
+	t.Helper()
 	names := []string{"dispatch_viewer_projects", "dispatch_party_visible", "dispatch_session_content_visible", "dispatch_message_visible", "dispatch_message_source_visible", "dispatch_message_party_visible", "dispatch_node_source_visible", "dispatch_result_missing_visible", "dispatch_block_address_visible", "dispatch_event_session_visible", "dispatch_role_visible"}
 	for name, kind := range policyFunctionKinds {
 		if kind == kindParentProject || kind == kindProjectRule || kind == kindOtherRule {
@@ -33,8 +49,6 @@ func newRuleProjectCounter(t *testing.T, database *store.Store) *ruleProjectCoun
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
-	counter := &ruleProjectCounter{database: database}
-	copiedProjectExec(t, database.Pool, `create sequence public.rp_party_session_inputs`)
 	for _, name := range names {
 		var definition, arguments, result string
 		var count int
@@ -45,24 +59,17 @@ func newRuleProjectCounter(t *testing.T, database *store.Store) *ruleProjectCoun
 			t.Fatalf("count %s: %v", name, err)
 		}
 		original := "rp_original_" + name
-		sequence := "rp_calls_" + name
 		copiedProjectExec(t, database.Pool, strings.Replace(definition, "public."+name+"(", "public."+original+"(", 1))
-		copiedProjectExec(t, database.Pool, "create sequence public."+pgx.Identifier{sequence}.Sanitize())
 		var parameters []string
 		for i := range count {
 			parameters = append(parameters, "$"+strconv.Itoa(i+1))
 		}
-		partyInputs := ""
-		if name == "dispatch_party_visible" {
-			partyInputs = "perform nextval('public.rp_party_session_inputs') from unnest($1) party where party like 'session:%';"
-		}
 		copiedProjectExec(t, database.Pool, fmt.Sprintf(`create or replace function public.%s(%s) returns %s
 			language plpgsql stable security definer cost %g set search_path=pg_catalog,public as $counter$
-			begin perform nextval('public.%s'); %s return public.%s(%s); end $counter$`,
-			name, arguments, result, cost, sequence, partyInputs, original, strings.Join(parameters, ",")))
-		counter.names = append(counter.names, name)
+			begin %s return public.%s(%s); end $counter$`,
+			name, arguments, result, cost, record(name), original, strings.Join(parameters, ",")))
 	}
-	return counter
+	return names
 }
 
 func (c *ruleProjectCounter) reset(t *testing.T) {
@@ -93,11 +100,19 @@ func (c *ruleProjectCounter) counts(t *testing.T) map[string]int64 {
 
 func ruleProjectNoRowCalls(t *testing.T, counts map[string]int64) {
 	t.Helper()
+	for _, finding := range ruleProjectHeldProjectCalls(counts) {
+		t.Error(finding)
+	}
+}
+
+func ruleProjectHeldProjectCalls(counts map[string]int64) []string {
+	var findings []string
 	for _, name := range slices.Sorted(maps.Keys(counts)) {
 		if name != "dispatch_viewer_projects" && counts[name] != 0 {
-			t.Errorf("%s called %d times for held projects", name, counts[name])
+			findings = append(findings, fmt.Sprintf("%s called %d times for held projects", name, counts[name]))
 		}
 	}
+	return findings
 }
 
 func ruleProjectReadRows(t *testing.T, q store.Queryer, statement string, args ...any) []string {

@@ -1,10 +1,6 @@
 package main
 
-// The bounds the 8,001-block document version is held to, and the rule that takes the lower of
-// them. This file carries no build tag, unlike the basebuild cost helpers that read these bounds
-// (read_cost_test.go reads costBudget, write_cost_test.go writeCostOverRatio and
-// writeCostOverAllowance), so every run of this package's tests holds the rule, with no database
-// and no base build.
+// These bounds have no build tag so their comparison stays testable without a base build.
 
 import (
 	"testing"
@@ -12,11 +8,7 @@ import (
 )
 
 const (
-	// costBudget is the most a read's p99 may rise above the same read at the base before a read
-	// cost tool fails it (read_cost_test.go's readCostMeasure). The write cost readers hold their
-	// request paths to ratios instead (write_cost_test.go, writeCostEditRatio and the two beside
-	// it, and writeCostOverRatio), and the 8,001-block version to this rise beside its ratio, the
-	// lower allowance deciding (writeCostOverAllowance).
+	// Keep the absolute rise cap alongside the ratio: either can give the smaller allowance.
 	costBudget = 100 * time.Millisecond
 	// writeCostOverRatio is the 8,001-block version's ratio bound, measured as the other ratio
 	// bounds are, over three clean runs (write_cost_test.go, beside writeCostEditRatio).

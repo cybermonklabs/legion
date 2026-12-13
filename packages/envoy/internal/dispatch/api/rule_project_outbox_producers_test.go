@@ -600,7 +600,7 @@ func init() {
 			"comment_deliveries":            "POST issue comments -> writeComment (request viewer); system mention-sender lanes -> completeCommentDelivery/settleDeliveryAttempt (post owner lock)",
 			"comment_mentions":              "POST issue comments -> writeComment's mention ledger (request viewer)",
 			"comment_fallback_copies":       "outbox.Run -> destinations.leftTo -> holdFallbackCopy, with the real mention sender held on its session lane past its claim lease",
-			"kept_delivery_expiries":        "outbox.Run -> recordKeptExpiry -> settleKeptDelivery -> store.RecordKeptDeliveryExpiry (publisher hold, system store and post owner lock)",
+			"kept_delivery_expiries":        "outbox.Run -> recordKeptExpiry -> settleKeptDelivery -> settleKeptDeliveryAttempts -> store.RecordKeptDeliveryExpiry (publisher hold, system store and post owner lock)",
 			"outbox_role_copy_expiries":     "outbox.Run -> readKeptExpiries -> recordKeptExpiry -> recordExpiry, from notices of real stream-stored route copies (system store, publisher hold)",
 			"outbox_role_undelivered_notes": "outbox.Run -> recordExpiry -> endRoleDelivery -> appendUndelivered -> noteUndelivered after three real keeps (system store, publisher hold and event owner lock)",
 			"event_write_ids":               "POST /api/v2/issues/{key}/status-writes -> createIssueStatusWrite -> writeIssue -> queueWriteID (person request viewer and issue owner lock)",

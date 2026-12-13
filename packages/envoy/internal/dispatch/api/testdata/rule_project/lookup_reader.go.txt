@@ -1,13 +1,20 @@
-// The negative control of TestEachRowHoldsTheProjectItsRuleReads/every_lookup_is_called_only_by_its_writers
-// (plan section 2, the lookups' bullet): a read-side query that names a lookup, which the inventory's
-// reading of the module's Go SQL must flag. No build compiles this file: it is a .go.txt under testdata,
-// which the module's source walk does not read.
+// The negative controls of TestEachRowHoldsTheProjectItsRuleReads/every_lookup_is_called_only_by_its_writers
+// (plan section 2, the lookups' bullet, and section 5 rule 4): a read-side query that names a lookup,
+// which the inventory's reading of the module's Go SQL must flag; and graphstore's copy repairs built
+// on their consumers' paths in the ways the inventory must refuse - queued outside
+// store.QueueSwitchedToOwner, queued under the conditional store.QueueAsOwner, built as an arm outside
+// `if hasScope`, and named by a declaration that is none of their reviewed consumers. The inventory
+// reads the repairs' functions as declarations of graphstore. No build compiles this file: it is a
+// .go.txt under testdata, which the module's source walk does not read.
 package fixture
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // projectOfIssue answers an issue's project through dispatch_rule_project_of_issue, a lookup, on a
@@ -16,4 +23,46 @@ func projectOfIssue(ctx context.Context, tx pgx.Tx, key string) (string, error) 
 	var project string
 	err := tx.QueryRow(ctx, `select public.dispatch_rule_project_of_issue(i.key) from public.issues i where i.key = $1`, key).Scan(&project)
 	return project, err
+}
+
+// queueTupleProjectRepairOutsideTheSwitch is queueTupleProjectRepair with its two repairs queued on
+// the batch itself: a transaction of the request's role runs their lookups.
+func queueTupleProjectRepairOutsideTheSwitch(b *store.WriteBatch, arguments func() ([]any, error)) {
+	b.QueueBuilt("repair the projects of a scoped node's item blocks", blockNodeProjectRepair(markedProjectNodes), arguments)
+	b.QueueBuilt("repair the projects of a scoped node's tuples", tupleProjectRepair(markedProjectNodes), arguments)
+}
+
+// fillScopesRepairUnderQueueAsOwner is FillScopes' repair after the fill under store.QueueAsOwner,
+// whose switch Send drops where the transaction need not switch, the all-public fast path among
+// them: there the request's role runs its lookups.
+func fillScopesRepairUnderQueueAsOwner(b *store.WriteBatch, kinds, ids, projects, parties []*string) {
+	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+		b.Queue("repair stored item-block projects after the scope fill", blockNodeProjectRepair(`
+			select g.kind, g.id from graph_nodes g
+			join unnest($1::text[], $2::text[], $3::text[], $4::text[]) as named(kind, id, project_key, parties)
+			  on named.kind = g.kind and named.id = g.id
+			where g.project_key = named.project_key and dispatch_rule_project_writing()
+		`), kinds, ids, projects, parties)
+	})
+}
+
+// writeArmsRepairOutsideTheScope is writeArms' item-block repair arm built for every write that has
+// nodes, so a sender whose nodes carry no scope, reviewed as such, runs its lookups.
+func writeArmsRepairOutsideTheScope(nodes []Node) ([]string, bool) {
+	var arms []string
+	hasScope := slices.ContainsFunc(nodes, func(node Node) bool { return node.Project != "" || len(node.Parties) > 0 })
+	if len(nodes) > 0 {
+		arms = append(arms, `graph_block_node_projects_repaired as (`+blockNodeProjectRepair(`
+			select kind, id from graph_nodes_written
+			where (project_key is not null or parties is not null) and dispatch_rule_project_writing()
+		`)+` returning 1)`)
+	}
+	return arms, hasScope
+}
+
+// unreviewedRepair puts both repairs' rows behind a scope of its own: a consumer the inventory has
+// not reviewed for its scope, its gate or its role.
+func unreviewedRepair(b *store.WriteBatch) {
+	b.Queue("repair every node's item blocks", `with scoped as materialized (select kind, id from graph_nodes)`+blockNodeProjectRepairRows)
+	b.Queue("repair every node's tuples", `with scoped as materialized (select kind, id from graph_nodes)`+tupleProjectRepairRows)
 }

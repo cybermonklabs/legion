@@ -379,12 +379,19 @@ func literalsWithin(expression ast.Expr) string {
 }
 
 type StringBuilder struct {
-	body       *ast.BlockStmt
-	pkg        string
-	parameters []string
-	results    []string
-	receiver   string
-	mutable    *ast.FuncDecl
+	body        *ast.BlockStmt
+	pkg         string
+	parameters  []string
+	results     []string
+	receiver    string
+	mutable     *ast.FuncDecl
+	variadic    bool
+	value       ast.Expr
+	valueIndex  int
+	declaration *ast.Ident
+	function    *ast.FuncDecl
+	unsupported bool
+	resolve     func(...string) string
 }
 
 func pureStringBody(body *ast.BlockStmt) bool {
@@ -401,13 +408,15 @@ func pureStringBody(body *ast.BlockStmt) bool {
 				pure = false
 			}
 			for _, left := range node.Lhs {
-				if _, ok := left.(*ast.Ident); !ok {
+				switch left.(type) {
+				case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr:
+				default:
 					pure = false
 				}
 			}
 		case ast.Stmt:
 			switch node.(type) {
-			case *ast.BlockStmt, *ast.IfStmt, *ast.SwitchStmt, *ast.CaseClause, *ast.ReturnStmt, *ast.DeclStmt, *ast.EmptyStmt:
+			case *ast.BlockStmt, *ast.IfStmt, *ast.SwitchStmt, *ast.CaseClause, *ast.ReturnStmt, *ast.DeclStmt, *ast.EmptyStmt, *ast.RangeStmt, *ast.ExprStmt, *ast.BranchStmt:
 			default:
 				pure = false
 			}
@@ -436,29 +445,317 @@ func queryArgsMethod(fn *ast.FuncDecl, pkg string) bool {
 	return false
 }
 
+func localSQLMethod(fn *ast.FuncDecl) bool {
+	if fn.Recv == nil || len(fn.Recv.List) != 1 || len(fn.Recv.List[0].Names) != 1 {
+		return false
+	}
+	if _, pointer := fn.Recv.List[0].Type.(*ast.StarExpr); !pointer {
+		return false
+	}
+	receiver := fn.Recv.List[0].Names[0].Name
+	pure := true
+	mutated := false
+	ast.Inspect(fn.Body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			pure = false
+		case *ast.AssignStmt:
+			if node.Tok != token.DEFINE && node.Tok != token.ASSIGN && node.Tok != token.ADD_ASSIGN {
+				pure = false
+			}
+			for _, left := range node.Lhs {
+				if _, local := left.(*ast.Ident); local {
+					continue
+				}
+				field, ok := left.(*ast.SelectorExpr)
+				if !ok {
+					pure = false
+					continue
+				}
+				root, ok := field.X.(*ast.Ident)
+				pure = pure && ok && root.Name == receiver
+				mutated = true
+			}
+		case ast.Stmt:
+			switch node.(type) {
+			case *ast.BlockStmt, *ast.IfStmt, *ast.SwitchStmt, *ast.CaseClause, *ast.ReturnStmt, *ast.DeclStmt, *ast.EmptyStmt:
+			default:
+				pure = false
+			}
+		}
+		return pure
+	})
+	return pure && mutated
+}
+
+func sqlReferenceType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	switch kind := t.Underlying().(type) {
+	case *types.Map, *types.Slice, *types.Pointer, *types.Interface, *types.Chan:
+		return true
+	case *types.Basic:
+		return kind.Kind() == types.UnsafePointer
+	case *types.Array:
+		return sqlReferenceType(kind.Elem())
+	case *types.Struct:
+		for index := range kind.NumFields() {
+			if sqlReferenceType(kind.Field(index).Type()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // String-return bodies are templates, not executions. Only finite local control flow is
 // interpreted; a database result or an unsupported builder still fails at its executable use.
-func StringBuilders(sources []Source) map[string]StringBuilder {
+func StringBuilders(sources []Source, typed ...*types.Info) map[string]StringBuilder {
 	builders := map[string]StringBuilder{}
 	ambiguous := map[string]bool{}
+	var info *types.Info
+	if len(typed) > 0 {
+		info = typed[0]
+	}
+	mutated := map[types.Object]int{}
+	initializers := map[types.Object]ast.Expr{}
+	if info != nil {
+		var storage func(ast.Expr)
+		storage = func(expression ast.Expr) {
+			var object types.Object
+			switch expression := ast.Unparen(expression).(type) {
+			case *ast.Ident:
+				object = info.ObjectOf(expression)
+			case *ast.SelectorExpr:
+				if info.Selections[expression] == nil {
+					object = info.ObjectOf(expression.Sel)
+				} else {
+					storage(expression.X)
+				}
+			case *ast.IndexExpr:
+				storage(expression.X)
+			case *ast.SliceExpr:
+				storage(expression.X)
+			case *ast.StarExpr:
+				storage(expression.X)
+			}
+			if variable, ok := object.(*types.Var); ok && variable.Pkg() != nil && variable.Parent() == variable.Pkg().Scope() {
+				mutated[variable]++
+			}
+		}
+		var escape func(ast.Expr)
+		escape = func(expression ast.Expr) {
+			expression = ast.Unparen(expression)
+			if method, ok := expression.(*ast.SelectorExpr); ok {
+				if selection := info.Selections[method]; selection != nil && selection.Kind() == types.MethodVal {
+					signature, ok := selection.Obj().Type().(*types.Signature)
+					if ok && signature.Recv() != nil {
+						if _, pointer := signature.Recv().Type().(*types.Pointer); pointer {
+							storage(method.X)
+						} else {
+							escape(method.X)
+						}
+					}
+					return
+				}
+			}
+			if !sqlReferenceType(info.TypeOf(expression)) {
+				return
+			}
+			switch expression := expression.(type) {
+			case *ast.Ident:
+				storage(expression)
+			case *ast.SelectorExpr:
+				if info.Selections[expression] == nil {
+					storage(expression)
+				} else {
+					escape(expression.X)
+				}
+			case *ast.IndexExpr:
+				escape(expression.X)
+			case *ast.SliceExpr:
+				storage(expression.X)
+			case *ast.StarExpr:
+				escape(expression.X)
+			case *ast.UnaryExpr:
+				if expression.Op == token.AND {
+					storage(expression.X)
+					escape(expression.X)
+				}
+			case *ast.TypeAssertExpr:
+				escape(expression.X)
+			case *ast.CompositeLit:
+				for _, element := range expression.Elts {
+					if pair, ok := element.(*ast.KeyValueExpr); ok {
+						escape(pair.Key)
+						escape(pair.Value)
+					} else {
+						escape(element)
+					}
+				}
+			case *ast.CallExpr:
+				if selector, ok := expression.Fun.(*ast.SelectorExpr); ok {
+					if function, ok := info.ObjectOf(selector.Sel).(*types.Func); ok && function.Pkg() != nil && function.Name() == "Clone" && len(expression.Args) == 1 {
+						switch function.Pkg().Path() {
+						case "slices":
+							if sequence, ok := info.TypeOf(expression).Underlying().(*types.Slice); ok && !sqlReferenceType(sequence.Elem()) {
+								return
+							}
+						case "maps":
+							if mapped, ok := info.TypeOf(expression).Underlying().(*types.Map); ok && !sqlReferenceType(mapped.Key()) && !sqlReferenceType(mapped.Elem()) {
+								return
+							}
+						}
+					}
+				}
+				for _, argument := range expression.Args {
+					escape(argument)
+				}
+				escape(expression.Fun)
+			}
+		}
+		for _, source := range sources {
+			for _, declared := range source.File.Decls {
+				fn, ok := declared.(*ast.FuncDecl)
+				if !ok || fn.Name.Name != "init" || fn.Body == nil {
+					continue
+				}
+				for _, statement := range fn.Body.List {
+					assignment, ok := statement.(*ast.AssignStmt)
+					if !ok || assignment.Tok != token.ASSIGN || len(assignment.Lhs) != 1 || len(assignment.Rhs) != 1 {
+						continue
+					}
+					name, named := assignment.Lhs[0].(*ast.Ident)
+					if _, literal := assignment.Rhs[0].(*ast.CompositeLit); named && literal {
+						object := info.ObjectOf(name)
+						if object != nil && object.Pkg() != nil && object.Parent() == object.Pkg().Scope() {
+							initializers[object] = assignment.Rhs[0]
+						}
+					}
+				}
+			}
+			ast.Inspect(source.File, func(node ast.Node) bool {
+				var target ast.Expr
+				switch node := node.(type) {
+				case *ast.AssignStmt:
+					for _, value := range node.Rhs {
+						escape(value)
+					}
+					for _, left := range node.Lhs {
+						ast.Inspect(left, func(node ast.Node) bool {
+							if name, ok := node.(*ast.Ident); ok {
+								mutated[info.ObjectOf(name)]++
+							}
+							return true
+						})
+					}
+				case *ast.ValueSpec:
+					for _, value := range node.Values {
+						escape(value)
+					}
+				case *ast.ReturnStmt:
+					for _, value := range node.Results {
+						escape(value)
+					}
+				case *ast.IncDecStmt:
+					target = node.X
+				case *ast.UnaryExpr:
+					if node.Op == token.AND {
+						target = node.X
+					}
+				case *ast.CallExpr:
+					escape(node.Fun)
+					name := ""
+					if selector, ok := node.Fun.(*ast.SelectorExpr); ok {
+						if function, ok := info.ObjectOf(selector.Sel).(*types.Func); ok && function.Pkg() != nil {
+							name = function.Pkg().Path() + "." + function.Name()
+						}
+					}
+					arguments := node.Args
+					if identifier, ok := node.Fun.(*ast.Ident); ok {
+						if builtin, ok := info.Uses[identifier].(*types.Builtin); ok {
+							switch builtin.Name() {
+							case "len", "cap":
+								return true
+							case "append":
+								arguments = arguments[:min(len(arguments), 1)]
+							}
+						}
+					}
+					if name == "maps.Keys" || name == "slices.Clone" || name == "strings.Join" {
+						break
+					}
+					for _, argument := range arguments {
+						escape(argument)
+					}
+				}
+				if target != nil {
+					ast.Inspect(target, func(node ast.Node) bool {
+						if name, ok := node.(*ast.Ident); ok {
+							mutated[info.ObjectOf(name)]++
+						}
+						return true
+					})
+				}
+				return true
+			})
+		}
+	}
 	for _, source := range sources {
 		for _, declared := range source.File.Decls {
+			if general, ok := declared.(*ast.GenDecl); ok && general.Tok == token.VAR && info != nil {
+				for _, spec := range general.Specs {
+					value, ok := spec.(*ast.ValueSpec)
+					if !ok || len(value.Values) != 0 && len(value.Values) != len(value.Names) && len(value.Values) != 1 {
+						continue
+					}
+					for index, name := range value.Names {
+						object := info.Defs[name]
+						if object == nil {
+							continue
+						}
+						var expression ast.Expr
+						part := -1
+						if len(value.Values) == 0 {
+							if mutated[object] != 1 || initializers[object] == nil {
+								continue
+							}
+							expression = initializers[object]
+						} else {
+							if mutated[object] != 0 {
+								continue
+							}
+							expression, part = value.Values[0], index
+							if len(value.Values) == len(value.Names) {
+								expression, part = value.Values[index], -1
+							}
+						}
+						key := "\x00value:" + source.File.Name.Name + "." + name.Name
+						if _, exists := builders[key]; exists {
+							ambiguous[key] = true
+							delete(builders, key)
+						} else if !ambiguous[key] {
+							builders[key] = StringBuilder{pkg: source.File.Name.Name, value: expression, valueIndex: part, declaration: name}
+						}
+					}
+				}
+			}
 			fn, ok := declared.(*ast.FuncDecl)
-			if !ok || fn.Body == nil || fn.Type.Results == nil {
+			if !ok || fn.Body == nil || fn.Type.Results == nil && !localSQLMethod(fn) {
 				continue
 			}
-			builder := StringBuilder{body: fn.Body, pkg: source.File.Name.Name}
+			builder := StringBuilder{body: fn.Body, pkg: source.File.Name.Name, function: fn}
 			supported := pureStringBody(fn.Body)
-			if queryArgsMethod(fn, builder.pkg) {
+			if queryArgsMethod(fn, builder.pkg) || localSQLMethod(fn) {
 				builder.mutable = fn
 				supported = true
 			}
-			for _, field := range fn.Type.Results.List {
-				result, ok := field.Type.(*ast.Ident)
-				if !ok || result.Name != "string" {
-					supported = false
-					break
-				}
+			var results []*ast.Field
+			if fn.Type.Results != nil {
+				results = fn.Type.Results.List
+			}
+			for _, field := range results {
 				if len(field.Names) == 0 {
 					builder.results = append(builder.results, "")
 				} else {
@@ -468,15 +765,15 @@ func StringBuilders(sources []Source) map[string]StringBuilder {
 				}
 			}
 			for _, field := range fn.Type.Params.List {
-				if _, ok := field.Type.(*ast.Ident); !ok && builder.mutable == nil {
-					supported = false
-					break
+				if _, variadic := field.Type.(*ast.Ellipsis); variadic {
+					builder.variadic = true
 				}
 				for _, name := range field.Names {
 					builder.parameters = append(builder.parameters, name.Name)
 				}
 			}
-			if !supported || len(builder.results) == 0 {
+			builder.unsupported = !supported
+			if len(builder.results) == 0 && builder.mutable == nil {
 				continue
 			}
 			key := builder.pkg + "." + fn.Name.Name
@@ -528,6 +825,32 @@ func StringBuilders(sources []Source) map[string]StringBuilder {
 	return builders
 }
 
+// BindStringBuilder uses the real producer only after its source arguments resolve completely.
+// It cannot turn bound data or an unknown SQL operand into a sampled value.
+func BindStringBuilder(builders map[string]StringBuilder, name string, resolve func(...string) string) error {
+	builder, found := builders[name]
+	if !found || builder.function == nil || builder.receiver != "" || builder.variadic || builder.mutable != nil || builder.function.Type.Results == nil {
+		return fmt.Errorf("no source string producer %s", name)
+	}
+	for _, field := range builder.function.Type.Params.List {
+		kind, ok := field.Type.(*ast.Ident)
+		if !ok || kind.Name != "string" {
+			return fmt.Errorf("source producer %s has a non-string parameter", name)
+		}
+	}
+	results := builder.function.Type.Results.List
+	if len(results) != 1 || len(results[0].Names) > 1 {
+		return fmt.Errorf("source producer %s has multiple results", name)
+	}
+	kind, ok := results[0].Type.(*ast.Ident)
+	if !ok || kind.Name != "string" {
+		return fmt.Errorf("source producer %s does not return a string", name)
+	}
+	builder.resolve = resolve
+	builders[name] = builder
+	return nil
+}
+
 func stringBuilderKey(expression ast.Expr, pkg string) string {
 	switch expression := ast.Unparen(expression).(type) {
 	case *ast.Ident:
@@ -563,10 +886,11 @@ func stringText(expression ast.Expr, pkg string, constants map[string]string, bu
 }
 
 type SQLCandidate struct {
-	SQL  string
-	Err  error
-	Call *ast.CallExpr
-	Arg  ast.Expr
+	SQL    string
+	Err    error
+	Call   *ast.CallExpr
+	Arg    ast.Expr
+	Family *SQLFamily
 }
 
 func isTemplateBody(node ast.Node, builders map[string]StringBuilder) bool {
@@ -700,9 +1024,8 @@ func sqlArgument(call *ast.CallExpr, info *types.Info, extra ...map[string]int) 
 	case *ast.SelectorExpr:
 		name = function.Sel.Name
 	}
-	switch name {
-	case "Query", "QueryRow", "Exec", "Queue", "QueueBuilt":
-	default:
+	conventional := name == "Query" || name == "QueryRow" || name == "Exec" || name == "Queue" || name == "QueueBuilt"
+	if !conventional {
 		return -1
 	}
 	signature, ok := info.TypeOf(call.Fun).(*types.Signature)
@@ -727,23 +1050,29 @@ func sqlArgument(call *ast.CallExpr, info *types.Info, extra ...map[string]int) 
 	if index < 0 || index >= len(call.Args) {
 		return -1
 	}
-	if namedSQL < 0 {
-		databaseResult := false
-		for result := range signature.Results().Len() {
-			kind := types.Unalias(signature.Results().At(result).Type())
-			if pointer, ok := kind.(*types.Pointer); ok {
-				kind = types.Unalias(pointer.Elem())
-			}
-			if named, ok := kind.(*types.Named); ok && named.Obj().Pkg() != nil {
-				path := named.Obj().Pkg().Path()
-				databaseResult = databaseResult || path == "database/sql" ||
-					path == "github.com/jackc/pgx/v5" || path == "github.com/jackc/pgx/v5/pgconn" ||
-					(path == "github.com/sjawhar/envoy/internal/dispatch/store" && named.Obj().Name() == "Queued")
-			}
-		}
-		if !databaseResult {
-			return -1
-		}
+	if namedSQL < 0 && !sqlDatabaseResults(signature) {
+		return -1
 	}
 	return index
+}
+
+func sqlDatabaseResults(t types.Type) bool {
+	signature, ok := t.(*types.Signature)
+	if !ok {
+		return false
+	}
+	for result := range signature.Results().Len() {
+		kind := types.Unalias(signature.Results().At(result).Type())
+		if pointer, ok := kind.(*types.Pointer); ok {
+			kind = types.Unalias(pointer.Elem())
+		}
+		if named, ok := kind.(*types.Named); ok && named.Obj().Pkg() != nil {
+			path := named.Obj().Pkg().Path()
+			if path == "database/sql" || path == "github.com/jackc/pgx/v5" || path == "github.com/jackc/pgx/v5/pgconn" ||
+				path == "github.com/sjawhar/envoy/internal/dispatch/store" && named.Obj().Name() == "Queued" {
+				return true
+			}
+		}
+	}
+	return false
 }
